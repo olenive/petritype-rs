@@ -7,7 +7,6 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use crate::capacity::Counted;
 use crate::clock::SystemTime;
 use crate::deep::{Level, Way};
 use crate::encapsulated::Hold;
@@ -19,6 +18,7 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::net::{Net, slot_of};
 use crate::place::ErasedToken;
 use crate::place::exclusive;
+use crate::thread_limit::Counted;
 use crate::transition::{Abandoned, AbandonedFunction, Flight, Stage, Unreleased};
 
 use super::hand_over::{CameTo, Limit, Overdue, SharedError, own_failure, told_after};
@@ -1007,7 +1007,7 @@ impl Net {
     /// one, at any depth, that has returned, in that net
     /// ([`tell_returned`](Net::tell_returned)), what each net logged lifted
     /// into the net around it on the way back up: what a call that lands
-    /// deep records before it judges the capacity in threads, so that a
+    /// deep records before it judges the thread limit, so that a
     /// share no call inside would free is free. A net in a passive place is
     /// told as any is; one in a token a firing reads or took is passed
     /// over, its net held.

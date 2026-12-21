@@ -27,7 +27,7 @@ use support::Waiting;
 use support::gate::{Gate, InTurn, PATIENCE, Returns};
 
 /// Room for every transition function a test here holds in flight at once:
-/// no test here is about the capacity in threads.
+/// no test here is about the thread limit.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,

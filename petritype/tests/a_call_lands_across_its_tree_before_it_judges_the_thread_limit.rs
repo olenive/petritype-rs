@@ -27,7 +27,7 @@ use support::gate::{Deadline, Gate, Returns, patiently};
 
 /// A launch judged against a thread limit of `threads`, returning at
 /// launch.
-fn capped(threads: usize) -> Launch {
+fn limited(threads: usize) -> Launch {
     Launch {
         threads: NonZeroUsize::new(threads),
         wait: false,
@@ -188,7 +188,7 @@ fn work_returned_inside(office: &mut Office) -> (Firing, Firing) {
     assert!(reserved.is_reserved());
     let work = office.work;
     let working = inside(net, |inner| {
-        inner.fire_with(work, capped(1)).unwrap().expect("named")
+        inner.fire_with(work, limited(1)).unwrap().expect("named")
     });
     // Heard from here on, by every function in the tree.
     let returns = Returns::of(net);
@@ -227,16 +227,16 @@ fn a_fire_a_step_and_a_launch_land_a_result_inside_before_they_judge_the_thread_
         let net = &mut office.net;
         let launched: Vec<TransitionId> = match call {
             Launching::Named => net
-                .fire_with(other, capped(1))
+                .fire_with(other, limited(1))
                 .map(|fired| fired.iter().map(Firing::transition).collect()),
             Launching::Unnamed => net
-                .fire_with(None, capped(1))
+                .fire_with(None, limited(1))
                 .map(|fired| fired.iter().map(Firing::transition).collect()),
             Launching::Step => net
-                .step_with(capped(1))
+                .step_with(limited(1))
                 .map(|fired| fired.iter().map(Firing::transition).collect()),
             Launching::Launch => net
-                .launch_with(reserved.id(), Value::None, capped(1))
+                .launch_with(reserved.id(), Value::None, limited(1))
                 .map(|fired| vec![fired.transition()]),
         }
         .unwrap_or_else(|refused| panic!("{call:?}: refused: {refused}"));
@@ -308,7 +308,7 @@ fn a_call_on_a_net_a_scope_lends_lands_a_result_in_a_net_inside_it() {
         } = floors();
         let working = inside(&mut net, |middle| {
             inside(middle, |inner| {
-                inner.fire_with(work, capped(1)).unwrap().expect("named")
+                inner.fire_with(work, limited(1)).unwrap().expect("named")
             })
         });
         let returns = Returns::of(&mut net);
@@ -316,10 +316,10 @@ fn a_call_on_a_net_a_scope_lends_lands_a_result_in_a_net_inside_it() {
         returns.next();
         let launched = inside(&mut net, |middle| {
             if step {
-                middle.step_with(capped(1)).map(|fired| fired.len())
+                middle.step_with(limited(1)).map(|fired| fired.len())
             } else {
                 middle
-                    .fire_with(other, capped(1))
+                    .fire_with(other, limited(1))
                     .map(|fired| fired.iter().len())
             }
         });
@@ -417,14 +417,14 @@ fn a_catch_up_a_cancel_and_a_wait_land_inside_before_they_launch_a_try_due() {
             gate,
         } = retrying();
         let reserved = net.fire(approve).unwrap().expect("named");
-        let again = net.fire_with(again, capped(1)).unwrap().expect("named");
+        let again = net.fire_with(again, limited(1)).unwrap().expect("named");
         net.wait(std::slice::from_ref(&again)).unwrap();
         assert!(
             again.is_between_tries(),
             "{call:?}: its first call declined"
         );
         let working = inside(&mut net, |inner| {
-            inner.fire_with(work, capped(1)).unwrap().expect("named")
+            inner.fire_with(work, limited(1)).unwrap().expect("named")
         });
         let returns = Returns::of(&mut net);
         net.advance().unwrap();
@@ -573,12 +573,12 @@ fn a_round_lands_from_the_outermost_net_down() {
             match calls {
                 2 => {
                     inside(net, |inner| {
-                        inner.fire_with(work, capped(2)).unwrap().expect("named")
+                        inner.fire_with(work, limited(2)).unwrap().expect("named")
                     });
                 }
                 3 => {
                     net.switch_on(spin).unwrap();
-                    net.fire_with(spin, capped(2)).unwrap().expect("named");
+                    net.fire_with(spin, limited(2)).unwrap().expect("named");
                 }
                 4 => {
                     gate.open();

@@ -42,7 +42,7 @@ pub(crate) struct Summary {
     /// firing, at any depth.
     pub(crate) in_flight_within: bool,
     /// Each call of a transition function on a thread that counts against
-    /// the capacity in threads, here or inside, at rest or taken, with its
+    /// the thread limit, here or inside, at rest or taken, with its
     /// transition's share of a thread: the try of a firing launched, until
     /// the net records how it ended, and a function abandoned, until the
     /// net tells it returned.

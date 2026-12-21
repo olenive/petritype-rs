@@ -675,8 +675,8 @@ mod json {
 
     /// How a net settles a conflict is part of its shape: its tie-break
     /// always, in snake case, and its selector's name where it has one;
-    /// and each transition says how many calls of its function are counted
-    /// for each thread of the capacity. A snapshot says the same.
+    /// and each transition says how many calls of its function count as
+    /// one thread against the thread limit. A snapshot says the same.
     #[test]
     fn a_topology_carries_the_tie_break_the_selector_and_per_thread() {
         use petritype::{Offered, Selector, TieBreak};

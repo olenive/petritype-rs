@@ -1,5 +1,5 @@
-//! A call of a transition function on a thread counts against the capacity
-//! in threads from the launch of its try until the net records how that
+//! A call of a transition function on a thread counts against the thread
+//! limit from the launch of its try until the net records how that
 //! try ended: its result landed, its firing failed, or the try failed and
 //! the firing waits for its next. A function the engine abandoned counts
 //! until the net tells its return. So the count changes only at moments
@@ -29,8 +29,8 @@ use petritype::{
 mod support;
 use support::gate::{Deadline, Gate, Returns};
 
-/// A launch judged against a capacity of `threads`, returning at launch.
-fn capped(threads: usize) -> Launch {
+/// A launch judged against a thread limit of `threads`, returning at launch.
+fn limited(threads: usize) -> Launch {
     Launch {
         threads: NonZeroUsize::new(threads),
         wait: false,
@@ -162,7 +162,7 @@ fn a_returned_function_holds_its_thread_until_its_result_lands() {
         gate,
     } = desk();
     let returns = Returns::of(&mut net);
-    let held = net.fire_with(work, capped(1)).unwrap().expect("named");
+    let held = net.fire_with(work, limited(1)).unwrap().expect("named");
     assert_eq!(net.threads_in_use(), one_at(1));
     assert!(net.is_waiting_for_thread(other));
 
@@ -179,7 +179,7 @@ fn a_returned_function_holds_its_thread_until_its_result_lands() {
     assert!(held.outcome().is_none());
     assert_eq!(told(&mut net), [("launched", work)]);
 
-    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    let launched = net.fire_with(other, limited(1)).unwrap().expect("named");
     assert!(landed(&held), "the fire landed Work first");
     assert_eq!(told(&mut net), [("landed", work), ("launched", other)]);
     assert_eq!(net.threads_in_use(), one_at(1), "Other's call alone");
@@ -284,17 +284,17 @@ fn a_result_on_its_way_holds_its_thread_and_a_launch_waits_for_it() {
         display,
     } = filing();
     let returns = Returns::of(&mut net);
-    let filed = net.fire_with(file, capped(1)).unwrap().expect("named");
+    let filed = net.fire_with(file, limited(1)).unwrap().expect("named");
     display.arrivals(1);
 
     assert_eq!(net.threads_in_use(), one_at(1));
     assert!(net.is_waiting_for_thread(other));
     assert_eq!(
-        waiting(net.fire_with(other, capped(1))),
+        waiting(net.fire_with(other, limited(1))),
         (other, vec![1]),
         "the one thread is File's until its end is recorded"
     );
-    assert_eq!(net.step_with(capped(1)).unwrap(), [], "nothing launches");
+    assert_eq!(net.step_with(limited(1)).unwrap(), [], "nothing launches");
     assert!(net.is_waiting_for_thread(other), "Other waits, firable");
     assert_eq!(net.count(other_in.id()), 1, "Other's token is in place");
     assert_eq!(net.in_flight(), [file]);
@@ -302,7 +302,7 @@ fn a_result_on_its_way_holds_its_thread_and_a_launch_waits_for_it() {
 
     display.open();
     returns.next();
-    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    let launched = net.fire_with(other, limited(1)).unwrap().expect("named");
     assert!(failed(&filed), "the fire recorded File's end first");
     assert_eq!(told(&mut net), [("failed", file), ("launched", other)]);
     net.wait(&[launched]).unwrap();
@@ -356,7 +356,7 @@ fn a_failed_try_holds_its_thread_until_its_failure_is_recorded() {
     net.record_events(true);
     let returns = Returns::of(&mut net);
 
-    let charging = net.fire_with(charge, capped(1)).unwrap().expect("named");
+    let charging = net.fire_with(charge, limited(1)).unwrap().expect("named");
     gate.open();
     returns.next();
     assert_eq!(
@@ -375,7 +375,7 @@ fn a_failed_try_holds_its_thread_until_its_failure_is_recorded() {
         "between tries, the firing holds no thread"
     );
     assert!(!net.is_waiting_for_thread(other));
-    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    let launched = net.fire_with(other, limited(1)).unwrap().expect("named");
     net.wait(&[launched]).unwrap();
 }
 
@@ -394,13 +394,13 @@ fn an_abandoned_function_holds_its_thread_until_its_return_is_told() {
         ..
     } = desk();
     let returns = Returns::of(&mut net);
-    net.fire_with(work, capped(1)).unwrap().expect("named");
+    net.fire_with(work, limited(1)).unwrap().expect("named");
     gate.arrivals(1);
     net.cancel_in_flight();
     assert_eq!(net.abandoned().len(), 1, "its function still runs");
     assert_eq!(net.threads_in_use(), one_at(1));
     assert!(matches!(
-        net.fire_with(other, capped(1)),
+        net.fire_with(other, limited(1)),
         Err(NetError::FunctionStillRunning(_))
     ));
     assert_eq!(told(&mut net), [("launched", work), ("failed", work)]);
@@ -415,7 +415,7 @@ fn an_abandoned_function_holds_its_thread_until_its_return_is_told() {
     assert!(net.is_waiting_for_thread(other));
     assert_eq!(net.abandoned().len(), 1);
 
-    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    let launched = net.fire_with(other, limited(1)).unwrap().expect("named");
     assert_eq!(told(&mut net), [("returned", work), ("launched", other)]);
     assert!(net.abandoned().is_empty());
     assert_eq!(net.threads_in_use(), one_at(1), "Other's call alone");
@@ -483,7 +483,7 @@ fn a_call_in_a_net_inside_holds_the_tree_s_thread_until_a_call_lands_it() {
         gate,
     } = office();
     let working = inside(&mut net, desk, |inner| {
-        inner.fire_with(work, capped(1)).unwrap().expect("named")
+        inner.fire_with(work, limited(1)).unwrap().expect("named")
     });
     // Heard from here on, by every function in the tree.
     let returns = Returns::of(&mut net);
@@ -501,7 +501,7 @@ fn a_call_in_a_net_inside_holds_the_tree_s_thread_until_a_call_lands_it() {
     assert_eq!(net.count(other_in.id()), 1);
     assert!(working.outcome().is_none(), "nobody landed it");
 
-    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    let launched = net.fire_with(other, limited(1)).unwrap().expect("named");
     assert!(landed(&working), "the fire landed Work first");
     assert_eq!(net.threads_in_use(), one_at(1), "Other's call alone");
     net.wait(&[launched]).unwrap();
@@ -523,14 +523,14 @@ fn a_function_abandoned_inside_holds_the_tree_s_thread_until_a_call_tells_its_re
         ..
     } = office();
     inside(&mut net, desk, |inner| {
-        inner.fire_with(work, capped(1)).unwrap().expect("named");
+        inner.fire_with(work, limited(1)).unwrap().expect("named");
     });
     let returns = Returns::of(&mut net);
     gate.arrivals(1);
     inside(&mut net, desk, Net::cancel_in_flight);
     assert_eq!(net.threads_in_use(), one_at(1));
     assert!(matches!(
-        net.fire_with(other, capped(1)),
+        net.fire_with(other, limited(1)),
         Err(NetError::FunctionStillRunning(_))
     ));
 
@@ -543,7 +543,7 @@ fn a_function_abandoned_inside_holds_the_tree_s_thread_until_a_call_tells_its_re
     );
     assert!(net.is_waiting_for_thread(other));
 
-    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    let launched = net.fire_with(other, limited(1)).unwrap().expect("named");
     let left = inside(&mut net, desk, |inner| inner.abandoned().len());
     assert_eq!(left, 0, "the fire told the return inside first");
     assert_eq!(net.threads_in_use(), one_at(1), "Other's call alone");
@@ -579,8 +579,8 @@ fn a_share_of_a_thread_is_held_until_its_call_s_end_is_recorded() {
     let whole = quick(&mut b, "Whole", whole_in, out);
     let mut net = b.build().unwrap();
     let returns = Returns::of(&mut net);
-    let first = net.fire_with(half, capped(1)).unwrap().expect("named");
-    let second = net.fire_with(half, capped(1)).unwrap().expect("named");
+    let first = net.fire_with(half, limited(1)).unwrap().expect("named");
+    let second = net.fire_with(half, limited(1)).unwrap().expect("named");
     assert_eq!(net.threads_in_use(), BTreeMap::from([(per_thread(2), 2)]));
 
     gate.open();
@@ -593,7 +593,7 @@ fn a_share_of_a_thread_is_held_until_its_call_s_end_is_recorded() {
     assert!(net.is_waiting_for_thread(half), "the third half waits");
     assert!(net.is_waiting_for_thread(whole));
 
-    let third = net.fire_with(half, capped(1)).unwrap().expect("named");
+    let third = net.fire_with(half, limited(1)).unwrap().expect("named");
     assert!(landed(&first) && landed(&second));
     assert_eq!(net.threads_in_use(), BTreeMap::from([(per_thread(2), 1)]));
     assert!(!net.is_waiting_for_thread(half), "no token left for it");
@@ -731,13 +731,13 @@ fn threads_used(net: &Net) -> f64 {
 }
 
 /// A deep catch-up launches a try due in a net inside only where it fits
-/// the capacity of the whole tree, the cap of the net asked. With one
+/// the thread limit of the whole tree, the limit of the net asked. With one
 /// thread, `Work` holds it, and `Charge`'s second try comes due in the net
 /// at `Desk`: the catch-up leaves it waiting, between tries, and the count
 /// stays at one call. Once `Work` has returned, the next deep catch-up lands
 /// it and then launches the try on the thread it frees.
 #[test]
-fn a_deep_catch_up_launches_a_try_inside_only_within_the_tree_s_capacity() {
+fn a_deep_catch_up_launches_a_try_inside_only_within_the_tree_s_thread_limit() {
     let Counter {
         mut net,
         desk,
@@ -746,14 +746,14 @@ fn a_deep_catch_up_launches_a_try_inside_only_within_the_tree_s_capacity() {
         gate,
     } = counter();
     let charging = inside(&mut net, desk, |inner| {
-        let charging = inner.fire_with(charge, capped(1)).unwrap().expect("named");
+        let charging = inner.fire_with(charge, limited(1)).unwrap().expect("named");
         inner.wait(std::slice::from_ref(&charging)).unwrap();
         charging
     });
     assert!(charging.is_between_tries(), "its first call declined");
     // Heard from here on, by every function in the tree.
     let returns = Returns::of(&mut net);
-    let working = net.fire_with(work, capped(1)).unwrap().expect("named");
+    let working = net.fire_with(work, limited(1)).unwrap().expect("named");
     assert_eq!(net.threads(), NonZeroUsize::MIN);
     assert_eq!(net.threads_in_use(), one_at(1), "Work's call");
     net.advance().unwrap();
@@ -855,14 +855,14 @@ fn retrying(clock: Clock, inside: bool) -> Retrying {
 fn a_try_due_behind_work(retrying: &mut Retrying) -> (Firing, Firing, Returns) {
     let (again, work) = (retrying.again, retrying.work);
     let net = &mut retrying.net;
-    let again = net.fire_with(again, capped(1)).unwrap().expect("named");
+    let again = net.fire_with(again, limited(1)).unwrap().expect("named");
     net.wait(std::slice::from_ref(&again)).unwrap();
     assert!(again.is_between_tries(), "its first call declined");
     let working = match retrying.desk {
         Some(desk) => inside(net, desk, |inner| {
-            inner.fire_with(work, capped(1)).unwrap().expect("named")
+            inner.fire_with(work, limited(1)).unwrap().expect("named")
         }),
-        None => net.fire_with(work, capped(1)).unwrap().expect("named"),
+        None => net.fire_with(work, limited(1)).unwrap().expect("named"),
     };
     // Heard from here on, by every function in the tree.
     let returns = Returns::of(net);
@@ -1034,12 +1034,12 @@ fn a_round_launches_no_try_after_its_landings_while_an_abandoned_function_runs()
         .id();
     let mut net = b.build().unwrap();
     let charging = inside(&mut net, desk, |inner| {
-        let charging = inner.fire_with(charge, capped(2)).unwrap().expect("named");
+        let charging = inner.fire_with(charge, limited(2)).unwrap().expect("named");
         inner.wait(std::slice::from_ref(&charging)).unwrap();
         charging
     });
     assert!(charging.is_between_tries(), "its first call declined");
-    net.fire_with(work, capped(2)).unwrap().expect("named");
+    net.fire_with(work, limited(2)).unwrap().expect("named");
     gate.arrivals(1);
     net.advance().unwrap();
     hand.move_on(LIMIT);
@@ -1088,14 +1088,14 @@ fn a_run_s_last_round_launches_a_try_its_landing_gave_a_thread_back() {
     let returns = Returns::of(&mut retrying.net);
     let net = &mut retrying.net;
     let again = net
-        .fire_with(retrying.again, capped(1))
+        .fire_with(retrying.again, limited(1))
         .unwrap()
         .expect("named");
     returns.next();
     net.catch_up();
     assert!(again.is_between_tries(), "its first call declined");
     let working = net
-        .fire_with(retrying.work, capped(1))
+        .fire_with(retrying.work, limited(1))
         .unwrap()
         .expect("named");
     hand.move_on(Duration::from_secs(1));
@@ -1142,7 +1142,7 @@ fn an_unnamed_fire_that_tells_a_return_inside_launches_on_the_thread_it_frees() 
         ..
     } = office();
     inside(&mut net, desk, |inner| {
-        inner.fire_with(work, capped(1)).unwrap().expect("named");
+        inner.fire_with(work, limited(1)).unwrap().expect("named");
     });
     let returns = Returns::of(&mut net);
     gate.arrivals(1);
@@ -1151,7 +1151,10 @@ fn an_unnamed_fire_that_tells_a_return_inside_launches_on_the_thread_it_frees() 
     returns.next();
     assert_eq!(net.threads_in_use(), one_at(1), "its return not yet told");
 
-    let fired = net.fire_with(None, capped(1)).unwrap().expect("Work again");
+    let fired = net
+        .fire_with(None, limited(1))
+        .unwrap()
+        .expect("Work again");
     assert_eq!(fired.transition(), work);
     assert!(landed(&fired), "a firing inside lands within the fire");
     assert!(net.threads_in_use().is_empty());
@@ -1188,7 +1191,7 @@ fn a_deep_catch_up_tells_the_return_of_a_function_abandoned_inside() {
     } = office();
     net.record_events(true);
     inside(&mut net, desk, |inner| {
-        inner.fire_with(work, capped(1)).unwrap().expect("named");
+        inner.fire_with(work, limited(1)).unwrap().expect("named");
     });
     let returns = Returns::of(&mut net);
     gate.arrivals(1);
@@ -1206,7 +1209,7 @@ fn a_deep_catch_up_tells_the_return_of_a_function_abandoned_inside() {
     assert_eq!(net.in_flight_summary().abandoned, 0);
     let abandoned = inside(&mut net, desk, |inner| inner.abandoned().len());
     assert_eq!(abandoned, 0);
-    let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    let launched = net.fire_with(other, limited(1)).unwrap().expect("named");
     net.wait(&[launched]).unwrap();
 }
 
@@ -1251,11 +1254,11 @@ fn a_wait_for_a_try_tells_the_return_of_a_function_abandoned_inside_that_holds_i
         .tries(2)
         .id();
     let mut net = b.build().unwrap();
-    let charging = net.fire_with(charge, capped(1)).unwrap().expect("named");
+    let charging = net.fire_with(charge, limited(1)).unwrap().expect("named");
     net.wait(std::slice::from_ref(&charging)).unwrap();
     assert!(charging.is_between_tries(), "its first call declined");
     inside(&mut net, desk, |inner| {
-        inner.fire_with(work, capped(1)).unwrap().expect("named");
+        inner.fire_with(work, limited(1)).unwrap().expect("named");
     });
     let returns = Returns::of(&mut net);
     gate.arrivals(1);
@@ -1285,7 +1288,7 @@ fn office_with_a_return_untold_in_a_passive_net() -> Office {
     net.set_stepping(desk.id(), petritype::Stepping::Passive)
         .unwrap();
     inside(net, desk, |inner| {
-        inner.fire_with(work, capped(1)).unwrap().expect("named");
+        inner.fire_with(work, limited(1)).unwrap().expect("named");
     });
     let returns = Returns::of(net);
     gate.arrivals(1);
@@ -1309,7 +1312,7 @@ fn an_unnamed_fire_tells_a_return_in_a_passive_place_s_net_before_it_chooses() {
         other,
         ..
     } = office_with_a_return_untold_in_a_passive_net();
-    let fired = net.fire_with(None, capped(1)).unwrap();
+    let fired = net.fire_with(None, limited(1)).unwrap();
     assert_eq!(fired.map(|firing| firing.transition()), Some(other));
     let abandoned = inside(&mut net, desk, |inner| inner.abandoned().len());
     assert_eq!(abandoned, 0, "the fire told the return inside");
@@ -1371,7 +1374,7 @@ fn a_scope_s_call_counts_every_call_on_a_thread_in_the_tree() {
             ..
         } = counter_at(levels);
         let charging = down(&mut net, levels, |till| {
-            let charging = till.fire_with(charge, capped(4)).unwrap().expect("named");
+            let charging = till.fire_with(charge, limited(4)).unwrap().expect("named");
             till.wait(std::slice::from_ref(&charging)).unwrap();
             charging
         });
@@ -1384,7 +1387,7 @@ fn a_scope_s_call_counts_every_call_on_a_thread_in_the_tree() {
             4,
             "{levels}: the number the till's call stated is the tree's"
         );
-        let working = net.fire_with(work, capped(1)).unwrap().expect("named");
+        let working = net.fire_with(work, limited(1)).unwrap().expect("named");
         net.advance().unwrap();
 
         assert_eq!(down(&mut net, levels, Net::catch_up), [], "{levels}");
@@ -1392,7 +1395,7 @@ fn a_scope_s_call_counts_every_call_on_a_thread_in_the_tree() {
             charging.is_between_tries(),
             "{levels}: the catch-up leaves the try waiting for the tree's one thread"
         );
-        let stepped = down(&mut net, levels, |till| till.step_with(capped(1)));
+        let stepped = down(&mut net, levels, |till| till.step_with(limited(1)));
         assert_eq!(stepped.unwrap(), [], "{levels}");
         assert!(
             charging.is_between_tries(),
@@ -1454,10 +1457,10 @@ fn a_launch_inside_is_refused_for_its_switch_before_a_thread() {
     let reserved = inside(&mut net, desk, |inner| {
         inner.fire(rest).unwrap().expect("named")
     });
-    let working = net.fire_with(work, capped(1)).unwrap().expect("named");
+    let working = net.fire_with(work, limited(1)).unwrap().expect("named");
     let launch = |net: &mut Net| {
         inside(net, desk, |inner| {
-            inner.launch_with(reserved.id(), petritype::control::Value::None, capped(1))
+            inner.launch_with(reserved.id(), petritype::control::Value::None, limited(1))
         })
     };
 
@@ -1549,7 +1552,7 @@ fn a_thread_limit_stated_inside_is_the_tree_s() {
         sofa,
         gate,
     } = home();
-    let working = net.fire_with(work, capped(1)).unwrap().expect("named");
+    let working = net.fire_with(work, limited(1)).unwrap().expect("named");
     assert!(net.is_waiting_for_thread(other));
 
     let read = inside(&mut net, desk, |inner| {
@@ -1560,7 +1563,7 @@ fn a_thread_limit_stated_inside_is_the_tree_s() {
         )
     });
     assert_eq!(read, (NonZeroUsize::MIN, one_at(1), true));
-    let refused = inside(&mut net, desk, |inner| inner.fire_with(rest, capped(1)));
+    let refused = inside(&mut net, desk, |inner| inner.fire_with(rest, limited(1)));
     assert_eq!(waiting(refused), (rest, vec![1]), "Work's call, around");
     let ran = inside(&mut net, desk, |inner| {
         let one = Mode::ConcurrentWith {
@@ -1573,7 +1576,7 @@ fn a_thread_limit_stated_inside_is_the_tree_s() {
     assert_eq!(left, 1, "the run launched nothing on the thread Work holds");
 
     let resting = inside(&mut net, desk, |inner| {
-        let resting = inner.fire_with(rest, capped(2)).unwrap().expect("named");
+        let resting = inner.fire_with(rest, limited(2)).unwrap().expect("named");
         inner.wait(std::slice::from_ref(&resting)).unwrap();
         resting
     });
@@ -1606,7 +1609,7 @@ fn a_net_carries_no_thread_limit_into_or_out_of_its_tree() {
         rest,
         ..
     } = home();
-    let fired = net.fire_with(other, capped(3)).unwrap().expect("named");
+    let fired = net.fire_with(other, limited(3)).unwrap().expect("named");
     net.wait(&[fired]).unwrap();
     let mut taken = net.take(desk, 1).pop().expect("the net at the desk");
     assert_eq!(
@@ -1614,7 +1617,7 @@ fn a_net_carries_no_thread_limit_into_or_out_of_its_tree() {
         16,
         "no call in its own tree stated one"
     );
-    let resting = taken.fire_with(rest, capped(5)).unwrap().expect("named");
+    let resting = taken.fire_with(rest, limited(5)).unwrap().expect("named");
     taken.wait(&[resting]).unwrap();
     assert_eq!(taken.threads().get(), 5);
     assert_eq!(net.threads().get(), 3, "the tree it left keeps its own");
@@ -1647,11 +1650,11 @@ fn a_call_that_states_no_thread_limit_judges_by_the_one_in_force() {
     } = home();
     let forms = net.place_ref::<u32>("Forms").expect("Forms");
     let book = net.transition_named("Book").expect("Book");
-    let booked = net.fire_with(book, capped(1)).unwrap().expect("named");
+    let booked = net.fire_with(book, limited(1)).unwrap().expect("named");
     assert!(booked.is_reserved());
-    let working = net.fire_with(work, capped(1)).unwrap().expect("named");
+    let working = net.fire_with(work, limited(1)).unwrap().expect("named");
     let one = |refused: Result<Firing, NetError>| match refused {
-        Err(NetError::WaitingForThread(waiting)) => (waiting.cap.get(), waiting.in_use),
+        Err(NetError::WaitingForThread(waiting)) => (waiting.limit.get(), waiting.in_use),
         other => panic!("refused for want of a thread, not {other:?}"),
     };
 
@@ -1793,22 +1796,22 @@ fn a_thread_the_system_refused_holds_the_tree_back_until_a_share_is_given_back()
     } = refusing();
     own_gate.open();
     let working = inside(&mut net, desk, |inner| {
-        inner.fire_with(work, capped(8)).unwrap().expect("named")
+        inner.fire_with(work, limited(8)).unwrap().expect("named")
     });
     work_gate.arrivals(1);
     net.set_thread_starter(no_thread);
-    assert!(refused_a_thread(net.fire_with(own, capped(8))));
+    assert!(refused_a_thread(net.fire_with(own, limited(8))));
     net.set_thread_starter(a_thread);
     assert!(
-        refused_a_thread(net.fire_with(own, capped(8))),
+        refused_a_thread(net.fire_with(own, limited(8))),
         "the system would start a thread now, and the refusal stands"
     );
     assert!(net.is_waiting_for_thread(own));
-    assert_eq!(net.step_with(capped(8)).unwrap(), []);
+    assert_eq!(net.step_with(limited(8)).unwrap(), []);
     let inner_waits = inside(&mut net, desk, |inner| {
         (
             inner.is_waiting_for_thread(work),
-            refused_a_thread(inner.fire_with(work, capped(8))),
+            refused_a_thread(inner.fire_with(work, limited(8))),
         )
     });
     assert_eq!(inner_waits, (true, true), "the net inside waits too");
@@ -1832,15 +1835,15 @@ fn a_thread_the_system_refused_holds_the_tree_back_until_a_share_is_given_back()
         ..
     } = refusing();
     work_gate.open();
-    let owning = net.fire_with(own, capped(8)).unwrap().expect("named");
+    let owning = net.fire_with(own, limited(8)).unwrap().expect("named");
     own_gate.arrivals(1);
     let inner_waits = inside(&mut net, desk, |inner| {
         inner.set_thread_starter(no_thread);
-        let first = refused_a_thread(inner.fire_with(work, capped(8)));
+        let first = refused_a_thread(inner.fire_with(work, limited(8)));
         inner.set_thread_starter(a_thread);
         (
             first,
-            refused_a_thread(inner.fire_with(work, capped(8))),
+            refused_a_thread(inner.fire_with(work, limited(8))),
             inner.is_waiting_for_thread(work),
         )
     });
@@ -1850,7 +1853,7 @@ fn a_thread_the_system_refused_holds_the_tree_back_until_a_share_is_given_back()
         "refused inside, while Own counts around it, and the refusal stands"
     );
     assert!(net.is_waiting_for_thread(own), "the net around waits too");
-    assert!(refused_a_thread(net.fire_with(own, capped(8))));
+    assert!(refused_a_thread(net.fire_with(own, limited(8))));
 
     own_gate.open();
     net.wait(&[owning]).unwrap();
@@ -1881,11 +1884,11 @@ fn a_run_waits_for_a_thread_the_system_refused_until_a_share_is_given_back() {
     } = refusing();
     own_gate.open();
     inside(&mut net, desk, |inner| {
-        inner.fire_with(work, capped(8)).unwrap().expect("named")
+        inner.fire_with(work, limited(8)).unwrap().expect("named")
     });
     work_gate.arrivals(1);
     net.set_thread_starter(no_thread);
-    assert!(refused_a_thread(net.fire_with(own, capped(8))));
+    assert!(refused_a_thread(net.fire_with(own, limited(8))));
     net.set_thread_starter(a_thread);
 
     let signal = RunSignal::new();
@@ -1936,7 +1939,7 @@ fn a_return_told_lifts_a_thread_the_system_refused() {
         gate,
         ..
     } = home();
-    net.fire_with(work, capped(8)).unwrap().expect("named");
+    net.fire_with(work, limited(8)).unwrap().expect("named");
     let returns = Returns::of(&mut net);
     gate.arrivals(1);
     net.cancel_in_flight();
@@ -1946,9 +1949,9 @@ fn a_return_told_lifts_a_thread_the_system_refused() {
 
     let refused = inside(&mut net, desk, |inner| {
         inner.set_thread_starter(no_thread);
-        let first = refused_a_thread(inner.fire_with(rest, capped(8)));
+        let first = refused_a_thread(inner.fire_with(rest, limited(8)));
         inner.set_thread_starter(a_thread);
-        (first, refused_a_thread(inner.fire_with(rest, capped(8))))
+        (first, refused_a_thread(inner.fire_with(rest, limited(8))))
     });
     assert_eq!(refused, (true, true));
     assert!(net.thread_refused());

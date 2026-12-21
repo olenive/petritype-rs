@@ -171,8 +171,8 @@ pub(crate) struct TransitionSlot {
     /// Its batch firing, as declared ([`TransitionBuilder::batch`]), or
     /// `None` for a transition that fires one time a firing.
     pub(crate) batch: Option<Batch>,
-    /// How many calls of its transition function are counted for each
-    /// thread of a run's capacity, at least 1 once the net is built
+    /// How many calls of its transition function count as one thread
+    /// against the thread limit, at least 1 once the net is built
     /// ([`TransitionBuilder::per_thread`]).
     pub(crate) per_thread: u32,
     /// Its firings reserved, launched, landed and failed
@@ -321,7 +321,7 @@ impl TransitionSlot {
     }
 
     /// Whether a firing's function needs a thread, and so a share of the
-    /// capacity in threads: neither inline nor async.
+    /// thread limit: neither inline nor async.
     pub(crate) fn needs_thread(&self) -> bool {
         self.runs() == Runs::Thread
     }
@@ -338,8 +338,8 @@ impl TransitionSlot {
     }
 
     /// Its `per_thread`, which the build checked is not 0: each transition
-    /// function of it on a thread uses `1 / per_thread` of a run's
-    /// capacity.
+    /// function of it on a thread uses `1 / per_thread` of a thread of the
+    /// thread limit.
     pub(crate) fn share(&self) -> std::num::NonZeroU32 {
         std::num::NonZeroU32::new(self.per_thread).unwrap_or(std::num::NonZeroU32::MIN)
     }
@@ -468,7 +468,7 @@ pub(crate) struct Flight {
     /// Its try's call on a thread, counted in its tree's thread limit while
     /// it is launched: `None` while it is reserved or between tries, and
     /// for an inline or async transition function.
-    pub(crate) counted: Option<crate::capacity::Counted>,
+    pub(crate) counted: Option<crate::thread_limit::Counted>,
     /// The priority worked out from its binding when it was reserved, which
     /// holds lower transitions back from its launch to its end.
     pub(crate) priority: f64,
@@ -645,7 +645,7 @@ pub(crate) struct AbandonedFunction {
     /// Its call on a thread, counted in its tree's thread limit until its
     /// return is told: `None` for an async function, which takes no
     /// thread.
-    pub(crate) counted: Option<crate::capacity::Counted>,
+    pub(crate) counted: Option<crate::thread_limit::Counted>,
     /// The tokens of this net its firing held, read, or taken and put
     /// back, and the net's own share of each: what keeps them in use until
     /// the net finds the function returned.
@@ -690,7 +690,7 @@ pub(crate) struct Loaned {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum Runs {
-    /// On a thread of its own, counted against the capacity in threads.
+    /// On a thread of its own, counted against the thread limit.
     Thread,
     /// On the thread of the call that launches it
     /// ([`TransitionBuilder::inline`]).
@@ -968,8 +968,8 @@ pub struct TransitionInfo<'a> {
     /// ([`TransitionBuilder::batch`]), the fewest and the most times each
     /// of its firings does it; `None` for any other.
     pub batch: Option<Batch>,
-    /// How many calls of its transition function are counted for each
-    /// thread of the capacity, each running on a thread of its own, 1
+    /// How many calls of its transition function count as one thread
+    /// against the thread limit, each running on a thread of its own, 1
     /// unless [`TransitionBuilder::per_thread`] said more.
     pub per_thread: u32,
     /// Its firings launched, landed and failed:
@@ -1799,16 +1799,16 @@ impl TransitionBuilder<'_> {
         self
     }
 
-    /// Counts `calls` of this transition's function for each thread of the
-    /// capacity in threads, 1 unless this says more: each transition
-    /// function in flight on a thread uses `1 / calls` of the capacity
+    /// Counts `calls` of this transition's function as one thread against
+    /// the thread limit, 1 unless this says more: each transition function
+    /// in flight on a thread uses `1 / calls` of a thread of the limit
     /// every launch is judged against ([`Launch`](crate::Launch),
     /// [`Mode`](crate::drivers::Mode)). For transition functions that
     /// mostly wait on the world outside: with 10 to a thread and 2 threads,
     /// 20 may run at once, within the transition's
     /// [auto-concurrency](TransitionBuilder::auto_concurrency). Each still
-    /// runs on a thread of its own; the number says how much of the cap it
-    /// counts for. A second call replaces the first.
+    /// runs on a thread of its own; the number says how much of the limit
+    /// it counts for. A second call replaces the first.
     ///
     /// ```
     /// use std::num::NonZeroUsize;

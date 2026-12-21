@@ -93,8 +93,8 @@ impl Net {
     /// Launches a firing and hands back the firing with its transition
     /// function in hand, for this crate's unit tests, which run the
     /// function and land it themselves. It refuses as a named
-    /// [`fire`](Net::fire) does, but for the capacity in threads, which it
-    /// does not count.
+    /// [`fire`](Net::fire) does, but for the thread limit, which it does
+    /// not count.
     #[cfg(test)]
     #[must_use = "a Launched that is dropped instead of landed fails: the net puts its tokens \
                   back at its next call that launches, lands, waits or cancels"]
@@ -205,7 +205,7 @@ impl Net {
     /// be tested, in this crate's unit tests and in any build inside this
     /// repository's workspace, whose `.cargo/config.toml` sets
     /// `--cfg petritype_workspace`. A program that uses the crate shapes its
-    /// threads with the capacity it states,
+    /// threads with the thread limit it states,
     /// [`Launch::threads`](crate::Launch::threads) or
     /// [`Mode::ConcurrentWith`](crate::drivers::Mode::ConcurrentWith)'s
     /// `threads`, and [`per_thread`](crate::TransitionBuilder::per_thread)

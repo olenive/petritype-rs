@@ -1338,7 +1338,7 @@ impl Net {
     }
 
     /// The net's own choice now, without taking it: what an unnamed
-    /// [`fire`](Net::fire) would launch here, with the capacity left out.
+    /// [`fire`](Net::fire) would launch here, with the thread limit left out.
     /// Nothing moves, not even the round robin's cursor.
     #[cfg_attr(
         not(test),

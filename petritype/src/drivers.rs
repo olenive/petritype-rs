@@ -113,7 +113,7 @@
 //!   free, so a call that never has more than two functions airborne spawns
 //!   two at most; a transition function of a `per_thread` above 1 still has
 //!   a thread of its own. A transition function that waits for another
-//!   transition function to start needs a capacity that lets both start.
+//!   transition function to start needs a thread limit that lets both start.
 //!   The workers are not joined: an idle one goes home when the call
 //!   returns, and one running a transition function abandoned at its
 //!   real-time limit when that function returns.
@@ -173,7 +173,7 @@
 //! the whole tree, in which every net takes its round as its places'
 //! [`Stepping`](crate::Stepping) rules order it, and each net's own turn in it
 //! is a launch sweep of its own transitions, every launch its own choice, every
-//! transition function within the call's one capacity, and none landing
+//! transition function within the call's one thread limit, and none landing
 //! before the land phase. The rules keep their meaning; what is new is that
 //! the nets a rule lets go go together:
 //!
@@ -362,7 +362,6 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::Duration;
 
-use crate::capacity::Capacity;
 use crate::clock::{RealTime, SharedClock, SystemTime};
 use crate::deep::{Level, Turn, Way};
 use crate::error::{
@@ -376,6 +375,7 @@ use crate::ids::{FiringId, NetId, TransitionId};
 use crate::nested::Member;
 use crate::net::Net;
 use crate::observe::FailureListener;
+use crate::thread_limit::ThreadLimit;
 use crate::transition::{Counts, FlightMark};
 
 /// How a driver fires: one at a time through the selector, or every enabled
@@ -2291,7 +2291,7 @@ impl Pass<'_> {
 }
 
 /// A run's seats for one net's maximal step: the crew's workers within the
-/// run's capacity, the firing limit and the fuse asked before each launch,
+/// run's thread limit, the firing limit and the fuse asked before each launch,
 /// and each firing handed to the crew with the way down to its net.
 struct CrewSeats<'c> {
     crew: &'c mut Crew,
@@ -2486,22 +2486,22 @@ struct Airborne {
 /// that it waits on for its next transition function.
 type Idle = Mutex<Vec<Sender<Job>>>;
 
-/// The worker threads of one run, the run's capacity, and the channel the
-/// run hears on.
+/// The worker threads of one run, the run's thread limit, and the channel
+/// the run hears on.
 ///
 /// A firing whose transition function needs a thread is launched only when
-/// its function can start now: its share of the run's [`Capacity`] fits,
+/// its function can start now: its share fits the run's [`ThreadLimit`],
 /// and a worker is had for it, an idle one or one spawned for it. So no
-/// function ever waits for a worker. The capacity is the cap of
-/// [`Mode::ConcurrentWith`], else the tree's thread limit in force, judged
-/// against the tree's count ([`Net::threads_in_use`]) of every call on a
-/// thread, whoever launched it: a function's
+/// function ever waits for a worker. The limit is the one
+/// [`Mode::ConcurrentWith`] states, else the tree's thread limit in force,
+/// judged against the tree's threads in use ([`Net::threads_in_use`]), every
+/// call on a thread, whoever launched it: a function's
 /// share is free once its firing lands, or its try's failure is recorded,
 /// and an abandoned function's once its return is told, never as the
 /// function comes home. A worker is reused for a later function
 /// once its function has returned; a function of a transition with a
 /// `per_thread` above 1 still has a worker of its own, and counts for its
-/// share of the cap. An inline transition function runs on the driver's
+/// share of the limit. An inline transition function runs on the driver's
 /// thread as it launches, needs no worker and uses no share.
 ///
 /// Each function's result waits with the net that launched it, and the
@@ -2512,7 +2512,7 @@ type Idle = Mutex<Vec<Sender<Job>>>;
 /// function the engine abandons at its real-time limit may run on after
 /// the call: an idle one goes home once the crew is dropped, and one running
 /// a function once that function returns. A worker the system refuses while
-/// a function is in flight is a wait, as if the cap were reached, tried
+/// a function is in flight is a wait, as if the limit were reached, tried
 /// again once a call's share is given back; with none in flight, the launch
 /// is refused ([`ThreadUnavailable`]) before it takes anything.
 struct Crew {
@@ -2532,8 +2532,8 @@ struct Crew {
     /// How many firings the run has launched or taken over: the order of
     /// the next.
     launches: u64,
-    /// The run's thread limit, judged against the tree's count.
-    capacity: Capacity,
+    /// The run's thread limit, judged against the tree's threads in use.
+    thread_limit: ThreadLimit,
     /// Firings in flight the run lands, by the id of the net each is in
     /// and its id there.
     airborne: HashMap<(NetId, FiringId), Airborne>,
@@ -2583,12 +2583,12 @@ impl Crew {
         if let Some(threads) = threads {
             net.state_threads(threads);
         }
-        let cap = net.threads();
+        let limit = net.threads();
         let clock = net.clock.shared();
         let mut crew = Crew {
             idle: Arc::default(),
             ears: Ears::new(signal, clock.real_time()),
-            capacity: Capacity::of(cap, Arc::clone(&clock)),
+            thread_limit: ThreadLimit::of(limit, Arc::clone(&clock)),
             clock,
             home: Vec::new(),
             launches: 0,
@@ -2607,7 +2607,7 @@ impl Crew {
     /// that the run does not have yet, whose transition function the net
     /// started: in flight as the run starts, or launched by its
     /// `each_round`. The run lands them in its rounds, and their functions
-    /// count against its capacity. Each counts as landed or failed in its
+    /// count against its thread limit. Each counts as landed or failed in its
     /// summary, not as launched by the run: one `each_round` launched was
     /// counted as it was made ([`each_round_counted`]).
     fn take_over(&mut self, net: &Net) {
@@ -2640,11 +2640,11 @@ impl Crew {
     }
 
     /// Whether a transition function of `transition` of `net` can start now
-    /// as far as the capacity goes: an inline one always, one on a thread
-    /// when its share fits.
+    /// as far as the thread limit goes: an inline one always, one on a
+    /// thread when its share fits.
     fn can_start(&self, net: &Net, transition: TransitionId) -> bool {
         let slot = &net.transitions[transition.0 as usize];
-        !slot.needs_thread() || self.capacity.fits(slot.share())
+        !slot.needs_thread() || self.thread_limit.fits(slot.share())
     }
 
     /// Where the transition function of a firing of `transition` of `net`
@@ -2686,8 +2686,8 @@ impl Crew {
         let pool = Arc::downgrade(&self.idle);
         match (self.hire)(Box::new(move || work(first, &pool))) {
             Ok(()) => Ok(Some(Seat::Thread(jobs))),
-            Err(_) if self.capacity.is_busy() => {
-                self.capacity.refuse();
+            Err(_) if self.thread_limit.is_busy() => {
+                self.thread_limit.refuse();
                 self.clock.set_thread_refused(true);
                 Ok(None)
             }
@@ -2703,8 +2703,9 @@ impl Crew {
 
     /// Keeps a firing in flight in `net`, with the way down to that net,
     /// its transition function started: launched by the run, or taken over.
-    /// Its share of the capacity is counted in until the run takes it back
-    /// to land or end it, and the run is told when its function comes home.
+    /// Its share of the thread limit is counted in until the run takes it
+    /// back to land or end it, and the run is told when its function comes
+    /// home.
     fn launched(&mut self, net: &Net, way: Way, firing: Firing) {
         for level in &way {
             *self.inside.entry(level.id).or_default() += 1;
@@ -2825,7 +2826,7 @@ impl Crew {
 
     /// Takes every ping waiting, without waiting, and notes each transition
     /// function come home, or firing ended, since: its result kept to be
-    /// landed in the order of launch. Its share of the capacity stays
+    /// landed in the order of launch. Its share of the thread limit stays
     /// counted until then.
     fn collect(&mut self) {
         self.ears.try_hear();
@@ -3497,7 +3498,7 @@ mod tests {
     }
 
     /// A thread the system refuses while a transition function of the run
-    /// is in flight is a wait, as if the cap were reached: each launches
+    /// is in flight is a wait, as if the limit were reached: each launches
     /// once a firing has landed, on the worker its function's return freed,
     /// so none is launched to wait and none runs out of time.
     #[test]
@@ -3512,9 +3513,9 @@ mod tests {
             hire(work)
         });
         let mut tally = Tally::default();
-        let cap = NonZeroUsize::new(4);
+        let limit = NonZeroUsize::new(4);
 
-        let crew = Crew::new(&mut net, cap, one_worker, None);
+        let crew = Crew::new(&mut net, limit, one_worker, None);
         let summary = run_concurrent_with(&mut net, Limits::default(), &mut tally, crew)
             .expect("a refusal with a function in flight is a wait");
 
@@ -3630,7 +3631,7 @@ mod tests {
         assert_eq!(landed, [first, second]);
     }
 
-    /// A transition function's share of the capacity is held until its
+    /// A transition function's share of the thread limit is held until its
     /// firing lands, not freed as the function comes home: with one thread,
     /// `Second` cannot start while `First`, come home, is still in flight,
     /// and can once the land phase has landed `First`.
@@ -3656,11 +3657,14 @@ mod tests {
         let mut ending = Ending::default();
         crew.land_phase(&mut net, &mut tally, &mut ending);
         assert!(net.in_flight().is_empty());
-        assert!(crew.capacity.in_use().is_empty(), "freed once, not twice");
+        assert!(
+            crew.thread_limit.in_use().is_empty(),
+            "freed once, not twice"
+        );
         assert!(crew.can_start(&net, second), "free once First has landed");
     }
 
-    /// A function the engine abandoned counts against the run's capacity
+    /// A function the engine abandoned counts against the run's thread limit
     /// until its return is told, not as its thread comes free: the sweep
     /// that tells its return counts it out.
     #[test]
@@ -3878,12 +3882,12 @@ mod tests {
         }
     }
 
-    /// What the capacity tells: the cap, what is in use by `per_thread`, and
-    /// whether a transition waits for a thread, firable and able to launch
-    /// but for the cap. An inline transition never waits for one, and a
-    /// firing landed frees its share.
+    /// What the thread limit tells: the limit, the threads in use by
+    /// `per_thread`, and whether a transition waits for a thread, firable
+    /// and able to launch but for the limit. An inline transition never
+    /// waits for one, and a firing landed frees its share.
     #[test]
-    fn the_crew_tells_the_cap_what_is_in_use_and_who_waits_for_a_thread() {
+    fn the_crew_tells_the_thread_limit_the_threads_in_use_and_who_waits_for_a_thread() {
         use std::collections::BTreeMap;
         use std::num::NonZeroU32;
 
@@ -3919,20 +3923,20 @@ mod tests {
         let mut crew = Crew::new(&mut net, NonZeroUsize::new(1), Box::new(hire), None);
         let two = NonZeroU32::new(2).unwrap();
         let waiting = |net: &Net, crew: &Crew| {
-            [a, b_, c, d].map(|transition| net.waits_for_thread(transition, &crew.capacity))
+            [a, b_, c, d].map(|transition| net.waits_for_thread(transition, &crew.thread_limit))
         };
 
-        assert_eq!(crew.capacity.cap().get(), 1);
+        assert_eq!(crew.thread_limit.limit().get(), 1);
         assert_eq!(waiting(&net, &crew), [false; 4], "nothing in use");
         launch(&mut net, &mut crew, a);
-        assert_eq!(crew.capacity.in_use(), BTreeMap::from([(two, 1)]));
+        assert_eq!(crew.thread_limit.in_use(), BTreeMap::from([(two, 1)]));
         assert_eq!(
             waiting(&net, &crew),
             [false, false, false, true],
             "a half is in use: another half fits, a whole thread does not"
         );
         launch(&mut net, &mut crew, b_);
-        assert_eq!(crew.capacity.in_use(), BTreeMap::from([(two, 2)]));
+        assert_eq!(crew.thread_limit.in_use(), BTreeMap::from([(two, 2)]));
         assert_eq!(
             waiting(&net, &crew),
             [false, true, false, true],
@@ -3944,7 +3948,11 @@ mod tests {
         let mut ending = Ending::default();
         assert!(crew.land_all(&mut net, &mut tally, &mut ending).is_none());
         assert!(ending.first_failure.is_none());
-        assert_eq!(crew.capacity.in_use(), BTreeMap::new(), "every share freed");
+        assert_eq!(
+            crew.thread_limit.in_use(),
+            BTreeMap::new(),
+            "every share freed"
+        );
         assert_eq!(waiting(&net, &crew), [false; 4], "the thread is free");
     }
 

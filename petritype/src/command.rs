@@ -522,7 +522,7 @@ impl Net {
     }
 
     /// [`apply`](Net::apply), a [`Fire`](Command::Fire) or a
-    /// [`Launch`](Command::Launch) judged against the capacity in threads
+    /// [`Launch`](Command::Launch) judged against the thread limit
     /// `launch` states and, with `launch.wait`, waited for, as
     /// [`fire_with`](Net::fire_with) and [`launch_with`](Net::launch_with)
     /// do. Any other command minds no launch.

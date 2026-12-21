@@ -1,16 +1,16 @@
 //! The thread limit, and the calls on threads counted against it.
 //!
 //! A tree of nets, the outermost net and every net inside it at any depth,
-//! has one thread limit and one count, both kept on the clock the tree
-//! shares, so that every net of the tree reads and judges by the same: the
-//! outermost net, a net a scope lends, beside the other nets of its token
-//! too, and a net inside reached only to read. A launching call, a `fire`,
-//! a `step`, a press or a run, on any net of the tree, may state the limit,
-//! a whole number of threads, which is then in force in the whole tree
-//! until another call states one; a call that states none is judged by the
-//! one in force, 16 where none was ever stated. Each call of a transition
-//! function on a thread anywhere in the tree uses `1 / per_thread` of it,
-//! `per_thread` being its transition's
+//! has one thread limit and one count, its threads in use, both kept on the
+//! clock the tree shares, so that every net of the tree reads and judges by
+//! the same: the outermost net, a net a scope lends, beside the other nets
+//! of its token too, and a net inside reached only to read. A launching
+//! call, a `fire`, a `step`, a press or a run, on any net of the tree, may
+//! state the limit, a whole number of threads, which is then in force in
+//! the whole tree until another call states one; a call that states none is
+//! judged by the one in force, 16 where none was ever stated. Each call of
+//! a transition function on a thread anywhere in the tree uses
+//! `1 / per_thread` of it, `per_thread` being its transition's
 //! ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)),
 //! from the launch of its try until the net records how the try ended, and
 //! for a function the engine abandoned until the net tells its return; an
@@ -18,10 +18,10 @@
 //! kept with its firing, then with its abandoned function, so the count
 //! changes only at those moments, never as a function returns. A net that
 //! leaves the tree with its token takes the calls it counts into a tree of
-//! its own, one that enters a tree brings its own in, and one dropped
-//! takes its own out. A firing whose function needs a thread launches only
-//! when its share, added to what is in use, is no more than the limit. The
-//! sum is a sum of fractions, compared exactly in whole numbers, never in
+//! its own, one that enters a tree brings its own in, and one dropped takes
+//! its own out. A firing whose function needs a thread launches only when
+//! its share, added to what is in use, is no more than the limit. The sum
+//! is a sum of fractions, compared exactly in whole numbers, never in
 //! floating point. Where the system refuses a thread to a launch anywhere
 //! in the tree while a call counts, the limit is reached for the whole tree
 //! until a call's share is given back anywhere in it
@@ -95,34 +95,34 @@ impl Drop for Counted {
 }
 
 /// What a launching call judges its launches by: the thread limit it was
-/// begun with, and its tree's count and refusal, read afresh at every
-/// question, so that a launch anywhere in the tree, a landing and a told
-/// return count as they are made.
+/// begun with, and its tree's threads in use and refusal, read afresh at
+/// every question, so that a launch anywhere in the tree, a landing and a
+/// told return count as they are made.
 #[derive(Clone)]
-pub(crate) struct Capacity {
+pub(crate) struct ThreadLimit {
     /// The thread limit.
-    cap: NonZeroUsize,
+    limit: NonZeroUsize,
     /// The clock of the tree, which keeps its count.
     tree: Arc<SharedClock>,
 }
 
-impl Capacity {
-    /// What a call judges by in `tree` with a thread limit of `cap`.
-    pub(crate) fn of(cap: NonZeroUsize, tree: Arc<SharedClock>) -> Capacity {
-        Capacity { cap, tree }
+impl ThreadLimit {
+    /// What a call judges by in `tree` with a thread limit of `limit`.
+    pub(crate) fn of(limit: NonZeroUsize, tree: Arc<SharedClock>) -> ThreadLimit {
+        ThreadLimit { limit, tree }
     }
 
     /// The thread limit of a tree in which no call has stated one: 16
     /// threads on every machine, so that a net launches the same wherever
     /// it runs.
-    pub(crate) const DEFAULT_CAP: NonZeroUsize = NonZeroUsize::new(16).expect("16 is not 0");
+    pub(crate) const DEFAULT: NonZeroUsize = NonZeroUsize::new(16).expect("16 is not 0");
 
     /// The thread limit.
-    pub(crate) fn cap(&self) -> NonZeroUsize {
-        self.cap
+    pub(crate) fn limit(&self) -> NonZeroUsize {
+        self.limit
     }
 
-    /// What is in use in the tree, exactly: how many functions are on a
+    /// The threads in use in the tree, exactly: how many functions are on a
     /// thread at each `per_thread`, in increasing order of it.
     pub(crate) fn in_use(&self) -> InUse {
         self.tree.in_use()
@@ -144,7 +144,7 @@ impl Capacity {
     /// limit, and no thread has been refused since a call's share was last
     /// given back.
     pub(crate) fn fits(&self, per_thread: NonZeroU32) -> bool {
-        !self.is_refused() && fits(self.cap, self.in_use(), per_thread)
+        !self.is_refused() && fits(self.limit, self.in_use(), per_thread)
     }
 
     /// The system refused a thread while a transition function was on one:
@@ -155,26 +155,26 @@ impl Capacity {
     }
 }
 
-impl std::fmt::Debug for Capacity {
+impl std::fmt::Debug for ThreadLimit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Capacity")
-            .field("cap", &self.cap)
+        f.debug_struct("ThreadLimit")
+            .field("limit", &self.limit)
             .field("in_use", &self.in_use())
             .field("refused", &self.is_refused())
             .finish()
     }
 }
 
-/// Whether one more call at `per_thread` fits `cap` beside `in_use`.
-fn fits(cap: NonZeroUsize, mut in_use: InUse, per_thread: NonZeroU32) -> bool {
+/// Whether one more call at `per_thread` fits `limit` beside `in_use`.
+fn fits(limit: NonZeroUsize, mut in_use: InUse, per_thread: NonZeroU32) -> bool {
     *in_use.entry(per_thread).or_default() += 1;
-    within(cap, &in_use)
+    within(limit, &in_use)
 }
 
-/// Whether `Σ n / p ≤ cap` over `counts`, `n` functions at each
-/// `per_thread` `p`: in whole numbers, as `Σ n · Π(other p) ≤ cap · Π p`,
+/// Whether `Σ n / p ≤ limit` over `counts`, `n` functions at each
+/// `per_thread` `p`: in whole numbers, as `Σ n · Π(other p) ≤ limit · Π p`,
 /// of any size.
-fn within(cap: NonZeroUsize, counts: &BTreeMap<NonZeroU32, u64>) -> bool {
+fn within(limit: NonZeroUsize, counts: &BTreeMap<NonZeroU32, u64>) -> bool {
     let mut used = Whole::from(0);
     for (&each, &count) in counts {
         let mut term = Whole::from(count);
@@ -183,7 +183,7 @@ fn within(cap: NonZeroUsize, counts: &BTreeMap<NonZeroU32, u64>) -> bool {
         }
         used.add(&term);
     }
-    let mut room = Whole::from(cap.get() as u64);
+    let mut room = Whole::from(limit.get() as u64);
     for &each in counts.keys() {
         room.times(u64::from(each.get()));
     }
@@ -266,15 +266,15 @@ mod tests {
         NonZeroU32::new(value).expect("not zero")
     }
 
-    fn cap(value: usize) -> NonZeroUsize {
+    fn limit(value: usize) -> NonZeroUsize {
         NonZeroUsize::new(value).expect("not zero")
     }
 
     /// How many calls at `per_thread` start, one after another, beside
     /// `in_use`, each counted in as it starts.
-    fn how_many(cap: NonZeroUsize, in_use: &mut InUse, per_thread: NonZeroU32) -> u64 {
+    fn how_many(limit: NonZeroUsize, in_use: &mut InUse, per_thread: NonZeroU32) -> u64 {
         let mut started = 0;
-        while fits(cap, in_use.clone(), per_thread) {
+        while fits(limit, in_use.clone(), per_thread) {
             *in_use.entry(per_thread).or_default() += 1;
             started += 1;
         }
@@ -286,16 +286,16 @@ mod tests {
     #[test]
     fn a_limit_lets_as_many_calls_start_as_their_shares_allow() {
         let mut two = InUse::new();
-        assert_eq!(how_many(cap(2), &mut two, n(10)), 20);
+        assert_eq!(how_many(limit(2), &mut two, n(10)), 20);
         assert_eq!(two, BTreeMap::from([(n(10), 20)]));
-        assert!(!fits(cap(2), two.clone(), n(10)));
+        assert!(!fits(limit(2), two.clone(), n(10)));
         assert!(
-            !fits(cap(2), two, n(1)),
+            !fits(limit(2), two, n(1)),
             "a whole thread does not fit either"
         );
 
-        assert_eq!(how_many(cap(3), &mut InUse::new(), n(1)), 3);
-        assert_eq!(how_many(cap(1), &mut InUse::new(), n(3)), 3);
+        assert_eq!(how_many(limit(3), &mut InUse::new(), n(1)), 3);
+        assert_eq!(how_many(limit(1), &mut InUse::new(), n(3)), 3);
     }
 
     /// Thirds and halves: 1/3 + 1/3 + 1/2 is 7/6, more than one thread,
@@ -303,19 +303,22 @@ mod tests {
     #[test]
     fn the_shares_are_summed_exactly() {
         let mut one = BTreeMap::from([(n(3), 2)]);
-        assert!(!fits(cap(1), one.clone(), n(2)), "2/3 + 1/2 is more than 1");
-        assert!(fits(cap(1), one.clone(), n(3)), "3/3 is exactly 1");
+        assert!(
+            !fits(limit(1), one.clone(), n(2)),
+            "2/3 + 1/2 is more than 1"
+        );
+        assert!(fits(limit(1), one.clone(), n(3)), "3/3 is exactly 1");
         one.insert(n(3), 3);
         assert!(
-            !fits(cap(1), one, n(1_000_000)),
+            !fits(limit(1), one, n(1_000_000)),
             "nothing more fits a full thread"
         );
 
         // Sums floating point gets wrong: added one share at a time, a
         // hundredth would seem to leave no room for the hundredth call, and
         // a tenth for the twentieth in two threads.
-        assert_eq!(how_many(cap(1), &mut InUse::new(), n(100)), 100);
-        assert_eq!(how_many(cap(2), &mut InUse::new(), n(10)), 20);
+        assert_eq!(how_many(limit(1), &mut InUse::new(), n(100)), 100);
+        assert_eq!(how_many(limit(2), &mut InUse::new(), n(10)), 20);
 
         // Shares whose denominators multiply far past 2^128 still compare
         // exactly: at each of seven large primes `p`, `p` calls fill one
@@ -334,17 +337,17 @@ mod tests {
             .map(|&prime| (n(prime), u64::from(prime)))
             .collect();
         assert!(
-            fits(cap(8), eight.clone(), n(1)),
+            fits(limit(8), eight.clone(), n(1)),
             "7 threads in use and 1 more fits 8"
         );
         eight.insert(n(1), 1);
         assert!(
-            !fits(cap(8), eight.clone(), n(4_294_967_291)),
+            !fits(limit(8), eight.clone(), n(4_294_967_291)),
             "8 in use, nothing more"
         );
         *eight.get_mut(&n(4_294_967_291)).unwrap() -= 1;
         assert!(
-            fits(cap(8), eight, n(4_294_967_291)),
+            fits(limit(8), eight, n(4_294_967_291)),
             "one share freed, one fits"
         );
     }
@@ -356,7 +359,7 @@ mod tests {
     fn a_counted_call_is_in_its_tree_s_count_while_it_is_kept() {
         let tree = Arc::new(SharedClock::for_test());
         let other = Arc::new(SharedClock::for_test());
-        let two = Capacity::of(cap(2), Arc::clone(&tree));
+        let two = ThreadLimit::of(limit(2), Arc::clone(&tree));
         let first = Counted::new(&tree, n(1));
         assert!(two.is_busy());
         assert!(two.fits(n(1)));
@@ -376,7 +379,7 @@ mod tests {
         drop(second);
         assert!(!two.is_busy());
         assert!(other.in_use().is_empty());
-        assert_eq!(two.cap(), cap(2));
+        assert_eq!(two.limit(), limit(2));
     }
 
     #[test]

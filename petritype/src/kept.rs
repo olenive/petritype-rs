@@ -23,9 +23,9 @@
 //! - a marking loaded, a net rebuilt, restored or duplicated starts with
 //!   everything marked.
 //!
-//! Whether a firing holds the net, beyond that room, the capacity in
-//! threads, the refusal while an abandoned function runs and the selector's
-//! turn are not part of an answer: each is read at every choice.
+//! Whether a firing holds the net, beyond that room, the thread limit, the
+//! refusal while an abandoned function runs and the selector's turn are
+//! not part of an answer: each is read at every choice.
 //!
 //! A reading takes `&self`, so the answers sit behind a lock: a reading that
 //! works an answer out stores it there, and no designer's function is ever

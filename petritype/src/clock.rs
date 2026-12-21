@@ -28,10 +28,10 @@ pub(crate) use web_time::Instant;
 #[cfg(target_arch = "wasm32")]
 pub use web_time::SystemTime;
 
-use crate::capacity::InUse;
 use crate::error::{DueFirst, NetError, PathStep};
 use crate::ids::{NetId, TransitionId};
 use crate::net::Net;
+use crate::thread_limit::InUse;
 
 // ----- the source of real time ----------------------------------------------
 
@@ -414,9 +414,9 @@ pub(crate) struct SharedClock {
     /// The number of threads the last call in the tree that stated one
     /// stated, 16 before any.
     threads: AtomicUsize,
-    /// The calls on threads counted in the tree, by their `per_thread`,
-    /// none at 0: one for each [`Counted`](crate::capacity::Counted) of a
-    /// net of the tree.
+    /// The calls on threads counted in the tree, its threads in use, by
+    /// their `per_thread`, none at 0: one for each
+    /// [`Counted`](crate::thread_limit::Counted) of a net of the tree.
     in_use: Mutex<InUse>,
     /// Whether the system refused a thread to a launch in the tree while a
     /// call on a thread counted there, and no call's share has been given
@@ -546,7 +546,7 @@ impl SharedClock {
         SharedClock {
             reading: Mutex::new(reading),
             spawner: Mutex::new(None),
-            threads: AtomicUsize::new(crate::capacity::Capacity::DEFAULT_CAP.get()),
+            threads: AtomicUsize::new(crate::thread_limit::ThreadLimit::DEFAULT.get()),
             in_use: Mutex::new(InUse::new()),
             thread_refused: AtomicBool::new(false),
         }

@@ -190,7 +190,7 @@ fn failure(error: NetError) -> FiringFailed {
     }
 }
 
-/// A capacity of two threads, so that a transition function held at a gate
+/// A thread limit of two, so that a transition function held at a gate
 /// leaves a thread for another.
 const TWO: Launch = Launch {
     threads: NonZeroUsize::new(2),

@@ -713,10 +713,6 @@ impl NetBuilder {
     /// carries. An output arc into it must declare a most: a range with
     /// none is refused when the net is built.
     ///
-    /// Not to be confused with the capacity in threads a run gives its
-    /// transition functions: this is a place's, and fixed in the net's
-    /// definition.
-    ///
     /// ```
     /// use petritype::{Launch, Lent, NetBuilder, TakeArc};
     ///
@@ -1455,7 +1451,7 @@ impl NetBuilder {
     /// drops its future, at once if it is waiting, else as soon as the step
     /// it is in returns, and it is abandoned only until then. Its firings
     /// count against nothing but its auto-concurrency, and use none of the
-    /// capacity in threads.
+    /// thread limit.
     ///
     /// ```
     /// use petritype::{Loan, NetBuilder, TakeArc};

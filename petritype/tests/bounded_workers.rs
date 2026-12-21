@@ -1,4 +1,4 @@
-//! A concurrent run has a capacity in threads: 16 for `Mode::Concurrent`, on
+//! A concurrent run has a thread limit: 16 for `Mode::Concurrent`, on
 //! every machine, `threads` for `Mode::ConcurrentWith`, each transition
 //! function using `1 / per_thread` of it. A firing is launched only when
 //! its function can start: one that cannot waits unlaunched, firable, with
@@ -82,9 +82,9 @@ impl Watch {
 
     /// Has `net`'s observer count each launch of the net's own, against the
     /// functions ended by then. A transition function ends before the net
-    /// can know it has returned, so a run that keeps to its cap never has
-    /// more launched and not ended than the cap holds, however fast the
-    /// calls run.
+    /// can know it has returned, so a run that keeps to its thread limit
+    /// never has more launched and not ended than the limit holds, however
+    /// fast the calls run.
     fn count_launches(self: &Arc<Watch>, net: &mut Net) {
         let watch = Arc::clone(self);
         net.observe(move |event, way, _| {
@@ -191,20 +191,32 @@ fn run(net: &mut Net, mode: Mode) -> RunSummary {
     drivers::run(net, mode, Limits::default()).expect("nothing fails")
 }
 
-/// The calls wait until as many run at once as the cap allows, which they
-/// reach; and no launch ever has more launched and not ended than that.
+/// The calls wait until as many run at once as the thread limit allows,
+/// which they reach; and no launch ever has more launched and not ended
+/// than that.
 #[test]
-fn a_run_never_has_more_functions_running_than_its_cap() {
-    for cap in [1, 2, 3, 5] {
-        let (mut net, watch) = independent(16, cap);
-        let summary = run(&mut net, threads(cap));
+fn a_run_never_has_more_functions_running_than_its_thread_limit() {
+    for limit in [1, 2, 3, 5] {
+        let (mut net, watch) = independent(16, limit);
+        let summary = run(&mut net, threads(limit));
         assert!(summary.quiesced);
-        assert_eq!(summary.counts.landed, 16, "cap {cap}: every function ran");
-        assert_eq!(watch.peak(), cap, "cap {cap}: as many at once as it has");
-        assert_eq!(watch.unended(), cap, "cap {cap}: never launched past it");
+        assert_eq!(
+            summary.counts.landed, 16,
+            "limit {limit}: every function ran"
+        );
+        assert_eq!(
+            watch.peak(),
+            limit,
+            "limit {limit}: as many at once as it has"
+        );
+        assert_eq!(
+            watch.unended(),
+            limit,
+            "limit {limit}: never launched past it"
+        );
         assert!(
-            watch.threads().len() <= cap,
-            "cap {cap}: {} threads",
+            watch.threads().len() <= limit,
+            "limit {limit}: {} threads",
             watch.threads().len()
         );
         assert!(net.in_flight().is_empty());
@@ -212,14 +224,19 @@ fn a_run_never_has_more_functions_running_than_its_cap() {
 }
 
 #[test]
-fn the_default_cap_is_16_on_every_machine() {
-    let cap = 16;
-    let (mut net, watch) = independent(2 * cap + 1, cap);
+fn the_default_thread_limit_is_16_on_every_machine() {
+    let limit = 16;
+    let (mut net, watch) = independent(2 * limit + 1, limit);
     let summary = run(&mut net, Mode::Concurrent);
-    assert_eq!(summary.counts.landed, 2 * cap as u64 + 1);
-    assert_eq!(watch.peak(), cap, "{} at once, cap {cap}", watch.peak());
-    assert_eq!(watch.unended(), cap, "never launched past the cap");
-    assert!(watch.threads().len() <= cap);
+    assert_eq!(summary.counts.landed, 2 * limit as u64 + 1);
+    assert_eq!(
+        watch.peak(),
+        limit,
+        "{} at once, limit {limit}",
+        watch.peak()
+    );
+    assert_eq!(watch.unended(), limit, "never launched past the limit");
+    assert!(watch.threads().len() <= limit);
 }
 
 #[test]
@@ -421,7 +438,7 @@ fn per_thread_lets_that_many_calls_share_a_thread_exactly() {
         watch.threads().len()
     );
 
-    // At one to a thread, the cap is the count.
+    // At one to a thread, the thread limit is the count.
     let (mut net, watch) = fetches(5, 1, 2);
     run(&mut net, threads(2));
     assert_eq!(watch.peak(), 2);

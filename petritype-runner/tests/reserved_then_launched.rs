@@ -1050,10 +1050,10 @@ fn a_launch_inside_waits_for_a_thread_of_the_loaded_tree() {
     assert_eq!(
         refused,
         json!({"code": "waiting_for_thread",
-               "message": "launching firing 1 is refused: transition \"Rest\" waits for a thread: \
-                           its transition function does not fit, with a capacity of 1 threads and \
-                           functions running on threads: 1 on a thread of its own; it may launch \
-                           once a call's share is given back"})
+               "message": "launching firing 1 is refused: transition \"Rest\" waits for a thread, \
+                           since 1 of the thread limit of 1 is in use, by functions running on \
+                           threads: 1 on a thread of its own; it may launch once a call's share \
+                           is given back"})
     );
     let after = |error: &Value, transition: &str| -> String {
         let message = error["message"].as_str().expect("words");

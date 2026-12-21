@@ -412,10 +412,10 @@
 //!   [`Command`] it gives, whole or not at all, every effect an ordinary
 //!   [`Event`]; a press of a fire control is a fire.
 //! - Every transition function runs on another thread unless its transition
-//!   is [`inline`](TransitionBuilder::inline) or async, within a capacity
-//!   in threads that every launch is judged against, 16 unless the call
-//!   states another ([`Launch`]): a function that would exceed it
-//!   waits for a thread ([`WaitingForThread`]). Every firing keeps to
+//!   is [`inline`](TransitionBuilder::inline) or async, within a thread
+//!   limit that every launch is judged against, 16 unless the call states
+//!   another ([`Launch`]): a function that would exceed it waits for a
+//!   thread ([`WaitingForThread`]). Every firing keeps to
 //!   its transition's
 //!   [`real_time_limit`](TransitionBuilder::real_time_limit), five minutes
 //!   unless the net or the transition says otherwise. A firing past it
@@ -446,8 +446,8 @@
 //!   or concurrent, where everything enabled is launched at once, each
 //!   launch the selector's choice, in the net and in the nets inside it as
 //!   their stepping rules let them go, each only when its transition
-//!   function can start within the run's capacity in threads, a transition
-//!   function using `1 / per_thread` of it
+//!   function can start within the run's thread limit, a transition
+//!   function using `1 / per_thread` of a thread
 //!   ([`TransitionBuilder::per_thread`]); [`Limits`](drivers::Limits) paces
 //!   a run or blows a fuse on one that will not stop; a failed firing ends
 //!   the run; and [`RunSummary`](drivers::RunSummary) reports what the call
@@ -523,7 +523,6 @@
 mod arc;
 mod arity;
 mod builder;
-mod capacity;
 mod carried;
 mod clock;
 mod command;
@@ -567,6 +566,7 @@ pub mod style;
 mod summary;
 #[cfg(feature = "serde")]
 mod template;
+mod thread_limit;
 pub mod timing;
 #[cfg(feature = "tokio")]
 pub mod tokio;

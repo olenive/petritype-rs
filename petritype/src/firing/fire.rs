@@ -1,14 +1,13 @@
 //! The calls a program launches with and waits on:
 //! [`fire`](Net::fire), [`step`](Net::step), [`wait`](Net::wait) and
 //! [`catch_up`](Net::catch_up), and what each launching call is judged
-//! against: the capacity in threads and the hold.
+//! against: the thread limit and the hold.
 
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use crate::capacity::{Capacity, Counted};
 use crate::control::Value;
 use crate::error::{
     NetError, NetHeld, NoSpawner, NotEnabledReason, NotReserved, PathStep, ThreadUnavailable,
@@ -17,13 +16,14 @@ use crate::error::{
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::net::Net;
 use crate::observe::resume;
+use crate::thread_limit::{Counted, ThreadLimit};
 
 use super::tries::along;
 use super::{Firing, Launch, Ping, Reservation, Seat, Unseated, Waited, Wake};
 
 /// Why a transition function has no seat for now.
 pub(crate) enum NoSeat {
-    /// The capacity is reached, or the system refused a thread while a
+    /// The thread limit is reached, or the system refused a thread while a
     /// transition function was in flight on one: a wait.
     Waiting(WaitingForThread),
     /// The system refused a thread with none in flight: an error.
@@ -47,7 +47,7 @@ impl NoSeat {
 /// threads of their own, or a run's crew.
 pub(crate) trait Seats {
     /// Whether a transition function of `transition` of `net` can start now
-    /// as far as the capacity goes: an inline one always.
+    /// as far as the thread limit goes: an inline one always.
     fn can_start(&self, net: &Net, transition: TransitionId) -> bool;
     /// Where the transition function of a firing of `transition` of `net`
     /// runs, a transition [`can_start`](Seats::can_start) says can:
@@ -123,9 +123,9 @@ enum TryWait {
 }
 
 /// A `step`'s seats: each transition function on a thread of its own,
-/// within the capacity, and every firing kept in launch order.
+/// within the thread limit, and every firing kept in launch order.
 struct OwnSeats {
-    capacity: Capacity,
+    thread_limit: ThreadLimit,
     launched: Vec<Firing>,
     /// The tries it launched of firings between tries.
     tried: Vec<Firing>,
@@ -154,11 +154,11 @@ impl Seats for OwnSeats {
 
     fn can_start(&self, net: &Net, transition: TransitionId) -> bool {
         let slot = &net.transitions[transition.0 as usize];
-        !slot.needs_thread() || self.capacity.fits(slot.share())
+        !slot.needs_thread() || self.thread_limit.fits(slot.share())
     }
 
     fn seat(&mut self, net: &Net, transition: TransitionId) -> Result<Option<Seat>, Unseated> {
-        match net.seat_within(transition, &self.capacity) {
+        match net.seat_within(transition, &self.thread_limit) {
             Ok(seat) => Ok(Some(seat)),
             Err(NoSeat::Waiting(_)) => Ok(None),
             Err(NoSeat::Unavailable(refused)) => Err(Unseated::Thread(refused)),
@@ -204,7 +204,7 @@ impl Net {
     /// [priority](crate::priority); [`NetError::TokensBeingRead`] or
     /// [`NetError::CarrierBusy`], while it waits for a free token; and
     /// [`NetError::WaitingForThread`], while its transition function would
-    /// take the net past its capacity in threads ([`Launch`]). The caller
+    /// take its tree past the thread limit ([`Launch`]). The caller
     /// may ask again.
     ///
     /// **Unnamed**, it fires one transition chosen as the stepping rules
@@ -212,7 +212,7 @@ impl Net {
     /// ([`Stepping`](crate::Stepping)): this net's own choice is its
     /// [selector](crate::NetBuilder::selector)'s, or its [`TieBreak`](crate::TieBreak)'s,
     /// among the firable transitions that can launch now and whose
-    /// transition function fits the capacity, and it moves the round
+    /// transition function fits the thread limit, and it moves the round
     /// robin's cursor. A transition whose function does not fit is firable
     /// all the same, holds lower ones back and is not offered. Where the
     /// turn falls to a net inside, that firing is launched, run and landed
@@ -242,7 +242,7 @@ impl Net {
     /// [`step`](Net::step) or [`launch`](Net::launch) on a net of its tree
     /// that reaches it, or a run, to land. Where the system refuses a
     /// thread while a transition function of the net is in flight on one,
-    /// the capacity is reached; with none in flight it is
+    /// the thread limit is reached; with none in flight it is
     /// [`NetError::ThreadUnavailable`].
     ///
     /// ```
@@ -296,7 +296,7 @@ impl Net {
         self.fire_with(transition, Launch::default())
     }
 
-    /// [`fire`](Net::fire), judged against the capacity in threads `launch`
+    /// [`fire`](Net::fire), judged against the thread limit `launch`
     /// states, and with `launch.wait`, returning only once the firing has
     /// landed or failed, its [`outcome`](Firing::outcome) set.
     ///
@@ -308,10 +308,10 @@ impl Net {
         transition: impl Into<Option<TransitionId>>,
         launch: Launch,
     ) -> Result<Option<Firing>, NetError> {
-        let capacity = self.begin_launching(launch.threads);
+        let thread_limit = self.begin_launching(launch.threads);
         let fired = match transition.into() {
-            Some(transition) => Some(self.fire_named(transition, &capacity, launch.wait)?),
-            None => self.fire_choice(capacity, launch.wait, None)?,
+            Some(transition) => Some(self.fire_named(transition, &thread_limit, launch.wait)?),
+            None => self.fire_choice(thread_limit, launch.wait, None)?,
         };
         if launch.wait
             && let Some(firing) = &fired
@@ -376,8 +376,8 @@ impl Net {
         launch: Launch,
         mut at_inner_launch: impl FnMut(&Firing, &Net),
     ) -> Result<Option<Firing>, NetError> {
-        let capacity = self.begin_launching(launch.threads);
-        let fired = self.fire_choice(capacity, launch.wait, Some(&mut at_inner_launch))?;
+        let thread_limit = self.begin_launching(launch.threads);
+        let fired = self.fire_choice(thread_limit, launch.wait, Some(&mut at_inner_launch))?;
         if launch.wait
             && let Some(firing) = &fired
         {
@@ -395,7 +395,7 @@ impl Net {
     /// starts, which share one priority, and a launch never lets another
     /// in. Each launch is the net's own choice among those of them that can
     /// launch now, within their auto-concurrency, whose transition function
-    /// fits the capacity in threads: its selector's, or its tie-break's,
+    /// fits the thread limit: its selector's, or its tie-break's,
     /// the round robin's cursor moving with each, asked afresh after each
     /// launch until none is offered. A timed transition launches once in a
     /// step, and in a run once a round. Nothing in the nets inside this one
@@ -464,7 +464,7 @@ impl Net {
         self.step_with(Launch::default())
     }
 
-    /// [`step`](Net::step), judged against the capacity in threads
+    /// [`step`](Net::step), judged against the thread limit
     /// `launch` states, and with `launch.wait`, returning only once every
     /// firing it launched has landed or failed.
     ///
@@ -472,11 +472,11 @@ impl Net {
     ///
     /// As [`step`](Net::step)'s.
     pub fn step_with(&mut self, launch: Launch) -> Result<Vec<Firing>, NetError> {
-        let capacity = self.begin_launching(launch.threads);
+        let thread_limit = self.begin_launching(launch.threads);
         self.refuse_while_abandoned()?;
         self.refuse_while_held()?;
         let mut seats = OwnSeats {
-            capacity,
+            thread_limit,
             launched: Vec::new(),
             tried: Vec::new(),
             ended: Vec::new(),
@@ -585,7 +585,7 @@ impl Net {
         self.launch_with(reserved, value, Launch::default())
     }
 
-    /// [`launch`](Net::launch), judged against the capacity in threads
+    /// [`launch`](Net::launch), judged against the thread limit
     /// `launch` states, and with `launch.wait`, returning only once the
     /// firing has landed or failed, its [`outcome`](Firing::outcome) set.
     ///
@@ -603,8 +603,8 @@ impl Net {
         {
             return Err(NetError::LaunchValueNotFinite { value: number });
         }
-        let capacity = self.begin_launching(launch.threads);
-        let firing = self.launch_named(reserved.into(), value, &capacity, launch.wait)?;
+        let thread_limit = self.begin_launching(launch.threads);
+        let firing = self.launch_named(reserved.into(), value, &thread_limit, launch.wait)?;
         if launch.wait {
             self.wait(std::slice::from_ref(&firing))?;
         }
@@ -620,7 +620,7 @@ impl Net {
         &mut self,
         reserved: Reservation,
         value: Value,
-        capacity: &Capacity,
+        thread_limit: &ThreadLimit,
         wait: bool,
     ) -> Result<Firing, NetError> {
         if let Reservation::Oldest(transition) = reserved
@@ -645,7 +645,7 @@ impl Net {
             ));
         }
         let seat = self
-            .seat_within(transition, capacity)
+            .seat_within(transition, thread_limit)
             .map_err(NoSeat::refusal)?;
         // An observer that panics at the launch does so once the firing is
         // in flight, and an inline one has landed.
@@ -1078,12 +1078,12 @@ impl Net {
     /// tries it launched, or failed as they were to launch, each with the
     /// way down to its net.
     pub(crate) fn launch_tries_due(&mut self) -> Vec<Firing> {
-        let capacity = self.account(self.cap_in_force());
+        let thread_limit = self.thread_limit(self.limit_in_force());
         let wake = self.wake_in_force();
-        self.launch_tries_down(capacity, wake.as_ref()).1
+        self.launch_tries_down(thread_limit, wake.as_ref()).1
     }
 
-    /// [`launch_tries_due`](Net::launch_tries_due) within `capacity`,
+    /// [`launch_tries_due`](Net::launch_tries_due) within `thread_limit`,
     /// handed back, each try whose net gives
     /// it nothing to call when its transition function returns calling
     /// `wake`. Again until a pass launches none, so that an inline try that
@@ -1092,11 +1092,11 @@ impl Net {
     /// it that lent it (`firing.md` 19).
     pub(super) fn launch_tries_down(
         &mut self,
-        capacity: Capacity,
+        thread_limit: ThreadLimit,
         wake: Option<&Wake>,
-    ) -> (Capacity, Vec<Firing>) {
+    ) -> (ThreadLimit, Vec<Firing>) {
         let mut seats = OwnSeats {
-            capacity,
+            thread_limit,
             launched: Vec::new(),
             tried: Vec::new(),
             ended: Vec::new(),
@@ -1105,7 +1105,7 @@ impl Net {
         };
         let mut tried = Vec::new();
         if self.summary().between_tries == 0 || !self.abandoned_everywhere().is_empty() {
-            return (seats.capacity, tried);
+            return (seats.thread_limit, tried);
         }
         let held = self.refuse_while_held().is_err();
         loop {
@@ -1132,7 +1132,7 @@ impl Net {
                 );
             }
             if now.is_empty() {
-                return (seats.capacity, tried);
+                return (seats.thread_limit, tried);
             }
             for (way, firing) in now {
                 // An observer that panics as an inline try lands does so once
@@ -1287,15 +1287,16 @@ impl Net {
             .then(|| Counted::new(&self.clock.shared(), slot.share()))
     }
 
-    /// What a launching call here that states `cap` is judged by: the
-    /// tree's count and refusal, read afresh at each question.
-    pub(crate) fn account(&self, cap: NonZeroUsize) -> Capacity {
-        Capacity::of(cap, self.clock.shared())
+    /// What a launching call here that states the thread limit `limit` is
+    /// judged by: the tree's threads in use and refusal, read afresh at
+    /// each question.
+    pub(crate) fn thread_limit(&self, limit: NonZeroUsize) -> ThreadLimit {
+        ThreadLimit::of(limit, self.clock.shared())
     }
 
-    /// The cap a call that states none is judged against: the tree's
-    /// thread limit in force ([`threads`](Net::threads)).
-    pub(crate) fn cap_in_force(&self) -> NonZeroUsize {
+    /// The thread limit a call that states none is judged against: the
+    /// tree's limit in force ([`threads`](Net::threads)).
+    pub(crate) fn limit_in_force(&self) -> NonZeroUsize {
         self.threads()
     }
 
@@ -1329,8 +1330,8 @@ impl Net {
     /// over it.
     pub fn is_waiting_for_thread(&self, transition: TransitionId) -> bool {
         self.begin_need();
-        let capacity = self.account(self.cap_in_force());
-        self.waits_for_thread(transition, &capacity)
+        let thread_limit = self.thread_limit(self.limit_in_force());
+        self.waits_for_thread(transition, &thread_limit)
     }
 
     /// Has the net call `wake`, on the transition function's thread, each
@@ -1436,16 +1437,16 @@ impl Net {
     /// and in every net inside ([`land_down`](Net::land_down)), makes
     /// `threads`, where it states a number, the tree's thread limit in
     /// force, and hands back what it is judged by, the limit in force and
-    /// the tree's count ([`account`](Net::account)).
-    pub(crate) fn begin_launching(&mut self, threads: Option<NonZeroUsize>) -> Capacity {
+    /// the tree's threads in use ([`thread_limit`](Net::thread_limit)).
+    pub(crate) fn begin_launching(&mut self, threads: Option<NonZeroUsize>) -> ThreadLimit {
         self.land_down();
         if let Some(threads) = threads {
             self.state_threads(threads);
         }
-        let capacity = self.account(self.threads());
+        let thread_limit = self.thread_limit(self.threads());
         // The tries due in the tree launch before anything new is chosen.
         let wake = self.wake_in_force();
-        self.launch_tries_down(capacity, wake.as_ref()).0
+        self.launch_tries_down(thread_limit, wake.as_ref()).0
     }
 
     /// A named fire, the net caught up: launched with its transition
@@ -1456,7 +1457,7 @@ impl Net {
     pub(crate) fn fire_named(
         &mut self,
         transition: TransitionId,
-        capacity: &Capacity,
+        thread_limit: &ThreadLimit,
         wait: bool,
     ) -> Result<Firing, NetError> {
         let priority = self.may_fire(transition)?;
@@ -1476,7 +1477,7 @@ impl Net {
             return Ok(firing);
         }
         let seat = self
-            .seat_within(transition, capacity)
+            .seat_within(transition, thread_limit)
             .map_err(NoSeat::refusal)?;
         // An observer that panics at the launch does so once the firing is
         // in flight, and an inline one has landed.
@@ -1545,14 +1546,14 @@ impl Net {
     }
 
     /// Where the transition function of a firing of `transition` runs,
-    /// judged against `capacity`: here for an inline transition; in a task
+    /// judged against `thread_limit`: here for an inline transition; in a task
     /// of the tree's executor for an async function, which takes no thread;
     /// else on a thread of its own, started now, when its share fits. The
     /// call is counted as its firing launches.
     pub(crate) fn seat_within(
         &self,
         transition: TransitionId,
-        capacity: &Capacity,
+        thread_limit: &ThreadLimit,
     ) -> Result<Seat, NoSeat> {
         let slot = &self.transitions[transition.0 as usize];
         if slot.inline {
@@ -1561,37 +1562,41 @@ impl Net {
         if slot.function.is_async() {
             return self.task_seat(transition).map_err(NoSeat::NoSpawner);
         }
-        let waiting = |capacity: &Capacity| WaitingForThread {
+        let waiting = |thread_limit: &ThreadLimit| WaitingForThread {
             transition,
             name: slot.name.clone(),
-            cap: capacity.cap(),
-            in_use: capacity.in_use(),
-            refused: capacity.is_refused(),
+            limit: thread_limit.limit(),
+            in_use: thread_limit.in_use(),
+            refused: thread_limit.is_refused(),
         };
-        if !capacity.fits(slot.share()) {
-            return Err(NoSeat::Waiting(waiting(capacity)));
+        if !thread_limit.fits(slot.share()) {
+            return Err(NoSeat::Waiting(waiting(thread_limit)));
         }
         match self.seat_for(transition) {
             Ok(seat) => Ok(seat),
-            Err(_) if capacity.is_busy() => {
-                capacity.refuse();
-                Err(NoSeat::Waiting(waiting(capacity)))
+            Err(_) if thread_limit.is_busy() => {
+                thread_limit.refuse();
+                Err(NoSeat::Waiting(waiting(thread_limit)))
             }
             Err(Unseated::Thread(refused)) => Err(NoSeat::Unavailable(refused)),
             Err(Unseated::Spawner(refused)) => Err(NoSeat::NoSpawner(refused)),
         }
     }
 
-    /// Whether `transition` waits for a thread against `capacity`: firable,
+    /// Whether `transition` waits for a thread against `thread_limit`: firable,
     /// able to launch as far as its tokens go, its transition function
     /// needs a thread and its share does not fit, or the system refused a
     /// thread.
-    pub(crate) fn waits_for_thread(&self, transition: TransitionId, capacity: &Capacity) -> bool {
+    pub(crate) fn waits_for_thread(
+        &self,
+        transition: TransitionId,
+        thread_limit: &ThreadLimit,
+    ) -> bool {
         let index = transition.0 as usize;
         let Some(slot) = self.transitions.get(index) else {
             return false;
         };
-        if !slot.needs_thread() || slot.waits_for_launch || capacity.fits(slot.share()) {
+        if !slot.needs_thread() || slot.waits_for_launch || thread_limit.fits(slot.share()) {
             return false;
         }
         if self.uniform_priority().is_some() {
@@ -1712,7 +1717,7 @@ impl Net {
             }
             // Where its transition function will run, before anything
             // moves. A thread the system refuses while a function is in
-            // flight is a wait, as if the cap were reached: what needs a
+            // flight is a wait, as if the limit were reached: what needs a
             // thread is no longer offered.
             let Some(seat) = seats.seat(self, chosen)? else {
                 continue;

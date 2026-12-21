@@ -20,7 +20,7 @@ mod support;
 use support::gate::{Gate, Returns};
 
 /// A launch that states a thread limit of `threads`, returning at launch.
-fn capped(threads: usize) -> Launch {
+fn limited(threads: usize) -> Launch {
     Launch {
         threads: NonZeroUsize::new(threads),
         wait: false,
@@ -60,7 +60,7 @@ fn waiting(refused: Result<Option<Firing>, NetError>) -> (TransitionId, usize, V
     match refused {
         Err(NetError::WaitingForThread(waiting)) => (
             waiting.transition,
-            waiting.cap.get(),
+            waiting.limit.get(),
             waiting.in_use.values().copied().collect(),
         ),
         other => panic!("refused for want of a thread, not {other:?}"),
@@ -102,12 +102,12 @@ fn two_nets_of_one_token_lent_together_count_each_other_s_calls() {
 
     let (launched, right_reads, refused, left_reads) = net
         .nested_scope(pairs.id(), token, |nets| {
-            let launched = nets[0].1.fire_with(left_work, capped(1));
+            let launched = nets[0].1.fire_with(left_work, limited(1));
             let right_reads = (
                 nets[1].1.threads_in_use(),
                 nets[1].1.is_waiting_for_thread(right_work),
             );
-            let refused = nets[1].1.fire_with(right_work, capped(1));
+            let refused = nets[1].1.fire_with(right_work, limited(1));
             let left_reads = nets[0].1.threads_in_use();
             (launched, right_reads, refused, left_reads)
         })
@@ -160,7 +160,7 @@ fn a_net_inside_read_alone_reads_the_tree_s_count() {
     let returns = Returns::of(&mut net);
     let (token, _) = net.tokens(desk.id()).next().unwrap();
 
-    net.fire_with(hold, capped(1)).unwrap().expect("named");
+    net.fire_with(hold, limited(1)).unwrap().expect("named");
     gate.arrivals(1);
     let in_lot = net.subnet(lot.id()).unwrap();
     let on_desk = net.nested(desk.id(), token).unwrap()[0].1;
@@ -223,9 +223,9 @@ fn abandoned_at_a_desk(
     net.nested_scope(desk.id(), token, |nets| match bench {
         Some(bench) => nets[0]
             .1
-            .subnet_scope(bench.id(), |bench| bench.fire_with(work, capped(1)))
+            .subnet_scope(bench.id(), |bench| bench.fire_with(work, limited(1)))
             .unwrap(),
-        None => nets[0].1.fire_with(work, capped(1)),
+        None => nets[0].1.fire_with(work, limited(1)),
     })
     .unwrap()
     .unwrap()

@@ -665,9 +665,9 @@ fn a_firing_and_its_outcome_can_cross_threads() {
 /// Each transition function waits for the other two. If the three ran one
 /// after another this would never return, so reaching the end is the proof
 /// that they overlapped; `peak` says so in an assertion as well. The
-/// capacity in threads applies to every launch, so the fires ask for three:
-/// at a capacity of two, the third is refused while the other two functions
-/// wait, and takes nothing.
+/// thread limit applies to every launch, so the fires ask for three: at a
+/// limit of two, the third is refused while the other two functions wait,
+/// and takes nothing.
 #[test]
 fn three_firings_run_at_the_same_time_on_three_threads() {
     let gate = Arc::new(Barrier::new(3));
@@ -706,25 +706,25 @@ fn three_firings_run_at_the_same_time_on_three_threads() {
 
     // Every token leaves its place at its launch, each transition function
     // on a thread of its own.
-    let capacity = |threads| Launch {
+    let limited = |threads| Launch {
         threads: NonZeroUsize::new(threads),
         wait: false,
     };
     let mut firings: Vec<Firing> = launched[..2]
         .iter()
-        .map(|&t| net.fire_with(t, capacity(3)).unwrap().expect("named"))
+        .map(|&t| net.fire_with(t, limited(3)).unwrap().expect("named"))
         .collect();
-    match net.fire_with(launched[2], capacity(2)) {
+    match net.fire_with(launched[2], limited(2)) {
         Err(NetError::WaitingForThread(waiting)) => {
             assert_eq!(waiting.transition, launched[2]);
-            assert_eq!(waiting.cap.get(), 2);
+            assert_eq!(waiting.limit.get(), 2);
             assert_eq!(
                 waiting.in_use.values().sum::<u64>(),
                 2,
                 "two functions wait"
             );
         }
-        other => panic!("a capacity of two is full: {other:?}"),
+        other => panic!("a thread limit of two is reached: {other:?}"),
     }
     assert_eq!(
         net.in_flight(),
@@ -732,7 +732,7 @@ fn three_firings_run_at_the_same_time_on_three_threads() {
         "the refused fire took nothing"
     );
     firings.push(
-        net.fire_with(launched[2], capacity(3))
+        net.fire_with(launched[2], limited(3))
             .unwrap()
             .expect("named"),
     );

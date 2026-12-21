@@ -23,7 +23,7 @@ use support::gate::{Deadline, Gate, Returns, patiently};
 
 /// A launch judged against a thread limit of `threads`, returning at
 /// launch.
-fn capped(threads: usize) -> Launch {
+fn limited(threads: usize) -> Launch {
     Launch {
         threads: NonZeroUsize::new(threads),
         wait: false,
@@ -143,7 +143,7 @@ impl Tills {
     fn charge_declined(&mut self) -> Firing {
         let charge = self.charge;
         let charging = inside(&mut self.net, |inner| {
-            inner.fire_with(charge, capped(1)).unwrap().expect("named")
+            inner.fire_with(charge, limited(1)).unwrap().expect("named")
         });
         self.returns.next();
         inside(&mut self.net, Net::catch_up);
@@ -156,7 +156,7 @@ impl Tills {
     fn again_declined(&mut self) -> Firing {
         let again = self
             .net
-            .fire_with(self.again, capped(1))
+            .fire_with(self.again, limited(1))
             .unwrap()
             .expect("named");
         self.returns.next();
@@ -197,13 +197,13 @@ fn a_call_launches_a_try_due_in_a_net_inside_before_anything_new() {
         match call {
             Call::Named => assert!(
                 matches!(
-                    net.fire_with(other, capped(1)),
+                    net.fire_with(other, limited(1)),
                     Err(NetError::WaitingForThread(_))
                 ),
                 "the try took the one thread"
             ),
-            Call::Unnamed => assert_eq!(net.fire_with(None, capped(1)).unwrap(), None),
-            Call::Step => assert_eq!(net.step_with(capped(1)).unwrap(), []),
+            Call::Unnamed => assert_eq!(net.fire_with(None, limited(1)).unwrap(), None),
+            Call::Step => assert_eq!(net.step_with(limited(1)).unwrap(), []),
             Call::CatchUp => assert_eq!(net.catch_up(), []),
             Call::Wait => assert!(net.wait(&[]).unwrap().is_empty()),
         }

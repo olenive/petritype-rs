@@ -1,7 +1,7 @@
 //! The calls a program launches with: `fire` and `step` return at launch, the
 //! result of a transition function that has returned waits with the net
-//! until a call lands it, `wait` and `catch_up` land, the capacity in
-//! threads and the hold apply to every launch, and a refusal says why.
+//! until a call lands it, `wait` and `catch_up` land, the thread limit and
+//! the hold apply to every launch, and a refusal says why.
 
 use std::num::NonZeroUsize;
 
@@ -20,8 +20,8 @@ fn threads(n: usize) -> Option<NonZeroUsize> {
     NonZeroUsize::new(n)
 }
 
-/// A capacity of `n` threads, the call returning at launch.
-fn capped(n: usize) -> Launch {
+/// A thread limit of `n`, the call returning at launch.
+fn limited(n: usize) -> Launch {
     Launch {
         threads: threads(n),
         wait: false,
@@ -142,8 +142,8 @@ fn a_fire_or_a_step_lands_what_has_returned_first() {
     net.record_events(true);
     let returns = Returns::of(&mut net);
 
-    net.fire_with(a, capped(2)).unwrap().unwrap();
-    net.fire_with(bee, capped(2)).unwrap().unwrap();
+    net.fire_with(a, limited(2)).unwrap().unwrap();
+    net.fire_with(bee, limited(2)).unwrap().unwrap();
     second.open();
     returns.next();
     first.open();
@@ -185,8 +185,8 @@ fn wait_lands_until_each_has_ended_and_refuses_another_nets_firing() {
     let slow = gated(&mut b, "Slow", slow_in, out, held);
     let mut net = b.build().unwrap();
 
-    let quick = net.fire_with(quick, capped(2)).unwrap().unwrap();
-    let slow = net.fire_with(slow, capped(2)).unwrap().unwrap();
+    let quick = net.fire_with(quick, limited(2)).unwrap().unwrap();
+    let slow = net.fire_with(slow, limited(2)).unwrap().unwrap();
     let outcomes = net.wait(std::slice::from_ref(&quick)).unwrap();
     assert!(outcomes[0].landed());
     assert!(slow.outcome().is_none(), "still in flight");
@@ -429,15 +429,16 @@ fn an_inline_fire_lands_before_it_returns() {
     assert_eq!(net.count(out.id()), 1);
 }
 
-// ----- the capacity in threads --------------------------------------------
+// ----- the thread limit ----------------------------------------------------
 
-/// What is in use is the net's, whoever launched it: a transition function
-/// a `fire` started fills a capacity of one for the next `fire`, which is
-/// refused waiting for a thread, for a `step`, which launches only what
-/// needs no thread, and for an unnamed `fire`, to which a transition that
-/// does not fit is firable, holds lower ones back, and is not offered.
+/// The threads in use are the net's, whoever launched them: a transition
+/// function a `fire` started fills a thread limit of one for the next
+/// `fire`, which is refused waiting for a thread, for a `step`, which
+/// launches only what needs no thread, and for an unnamed `fire`, to which
+/// a transition that does not fit is firable, holds lower ones back, and
+/// is not offered.
 #[test]
-fn the_capacity_counts_every_function_on_a_thread_whoever_launched_it() {
+fn the_thread_limit_counts_every_function_on_a_thread_whoever_launched_it() {
     let gate = Gate::new();
 
     let held = gate.clone();
@@ -461,31 +462,31 @@ fn the_capacity_counts_every_function_on_a_thread_whoever_launched_it() {
     .priority(-1.0);
     let mut net = b.build().unwrap();
 
-    net.fire_with(a, capped(1)).unwrap();
-    let refused = net.fire_with(bee, capped(1)).unwrap_err();
+    net.fire_with(a, limited(1)).unwrap();
+    let refused = net.fire_with(bee, limited(1)).unwrap_err();
     let NetError::WaitingForThread(waiting) = refused else {
         panic!("{refused}");
     };
     assert_eq!(
-        (waiting.transition, waiting.cap.get(), waiting.refused),
+        (waiting.transition, waiting.limit.get(), waiting.refused),
         (bee, 1, false)
     );
     assert_eq!(waiting.in_use.values().sum::<u64>(), 1, "A's function");
     assert_eq!(
-        net.fire_with(None, capped(1)).unwrap(),
+        net.fire_with(None, limited(1)).unwrap(),
         None,
         "B does not fit and holds C, of lower priority, back"
     );
-    assert!(net.step_with(capped(1)).unwrap().is_empty());
+    assert!(net.step_with(limited(1)).unwrap().is_empty());
     assert!(net.threads_in_use().values().sum::<u64>() == 1 && net.is_waiting_for_thread(bee));
     assert_eq!(
         net.threads().get(),
         1,
-        "the cap of the last call that launched"
+        "the thread limit of the last call that launched"
     );
 
     let two = net
-        .fire_with(bee, capped(2))
+        .fire_with(bee, limited(2))
         .unwrap()
         .expect("a second thread");
     gate.open();
@@ -493,9 +494,9 @@ fn the_capacity_counts_every_function_on_a_thread_whoever_launched_it() {
 }
 
 /// A net counts the functions of the nets inside it: one launched in a net
-/// inside fills the capacity of a `fire` of the net around.
+/// inside fills the thread limit of a `fire` of the net around.
 #[test]
-fn the_capacity_counts_the_functions_of_the_nets_inside() {
+fn the_thread_limit_counts_the_functions_of_the_nets_inside() {
     let gate = Gate::new();
 
     let held = gate.clone();
@@ -522,7 +523,7 @@ fn the_capacity_counts_the_functions_of_the_nets_inside() {
         .unwrap()
         .unwrap()
         .unwrap();
-    let refused = net.fire_with(forward, capped(1)).unwrap_err();
+    let refused = net.fire_with(forward, limited(1)).unwrap_err();
     assert!(
         matches!(refused, NetError::WaitingForThread(_)),
         "{refused}"
@@ -546,8 +547,8 @@ fn no_thread(_: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     Err(std::io::Error::other("no threads here"))
 }
 
-/// Where the system refuses a thread below the cap: with a transition
-/// function of the net in flight on one it is the cap reached, and with
+/// Where the system refuses a thread below the limit: with a transition
+/// function of the net in flight on one it is the limit reached, and with
 /// none it is `ThreadUnavailable`; a `step` that launched before the
 /// refusal keeps what it launched and hands it back.
 #[test]
@@ -577,13 +578,13 @@ fn a_thread_the_system_refuses_is_a_wait_or_an_error() {
     let mut net = b.build().unwrap();
 
     net.set_thread_starter(no_thread);
-    let stepped = net.step_with(capped(4)).unwrap();
+    let stepped = net.step_with(limited(4)).unwrap();
     assert_eq!(
         stepped.iter().map(Firing::transition).collect::<Vec<_>>(),
         [here],
         "Here launched, then A was refused a thread with nothing in flight on one"
     );
-    let refused = net.fire_with(a, capped(4)).unwrap_err();
+    let refused = net.fire_with(a, limited(4)).unwrap_err();
     assert!(
         matches!(refused, NetError::ThreadUnavailable(_)),
         "{refused}"
@@ -593,9 +594,9 @@ fn a_thread_the_system_refuses_is_a_wait_or_an_error() {
         std::thread::spawn(work);
         Ok(())
     });
-    net.fire_with(a, capped(4)).unwrap();
+    net.fire_with(a, limited(4)).unwrap();
     net.set_thread_starter(no_thread);
-    let refused = net.fire_with(bee, capped(4)).unwrap_err();
+    let refused = net.fire_with(bee, limited(4)).unwrap_err();
     assert!(
         matches!(&refused, NetError::WaitingForThread(waiting) if waiting.refused),
         "{refused}"
@@ -1018,9 +1019,9 @@ fn a_hold_goes_on_while_its_transition_waits_for_a_token_a_launched_firing_reads
         let working = inside(&mut net, &mut |inner| inner.fire(work))
             .unwrap()
             .unwrap();
-        let looking = net.fire_with(look, capped(2)).unwrap().expect("named");
+        let looking = net.fire_with(look, limited(2)).unwrap().expect("named");
         assert_eq!(looking.is_reserved(), reader == Reader::Reserved, "{case}");
-        net.step_with(capped(2)).unwrap();
+        net.step_with(limited(2)).unwrap();
         let refused = inside(&mut net, &mut |inner| inner.fire(rest));
         assert!(
             matches!(&refused, Err(NetError::NetHeld(held)) if held.transition == eat),
@@ -1053,7 +1054,7 @@ fn a_hold_goes_on_while_its_transition_waits_for_a_token_a_launched_firing_reads
         net.nested_scope(dock.id(), token, |nets| nets[0].1.wait(&[working]))
             .unwrap()
             .unwrap();
-        net.step_with(capped(2)).unwrap();
+        net.step_with(limited(2)).unwrap();
         let rested = inside(&mut net, &mut |inner| inner.fire(rest));
         match reader {
             Reader::Launched => assert!(
@@ -1067,7 +1068,7 @@ fn a_hold_goes_on_while_its_transition_waits_for_a_token_a_launched_firing_reads
         }
 
         net.switch_off(eat).unwrap();
-        net.step_with(capped(2)).unwrap();
+        net.step_with(limited(2)).unwrap();
         inside(&mut net, &mut |inner| inner.fire(rest))
             .unwrap_or_else(|refused| panic!("{case}: Eat is no longer firable: {refused}"));
         looked.open();
@@ -1108,7 +1109,7 @@ fn a_run_lands_what_was_in_flight_and_what_its_rounds_fire() {
     let summary = drivers::run_indefinitely(&mut net, two, None, &signal, |net| {
         if fired.is_none() {
             net.switch_on(bee).unwrap();
-            fired = net.fire_with(bee, capped(2)).unwrap();
+            fired = net.fire_with(bee, limited(2)).unwrap();
             gate.open();
             signal.stop();
         }

@@ -6,18 +6,18 @@
 //! These tests count the functions that run at once with deadlines, never
 //! sleeps: a transition function waits until the functions it should run
 //! beside have started, or until [`DEADLINE`], which only a run that cannot
-//! overlap them meets. They show the cap holding across levels; the
-//! busy-token rule for every kind of arc that can read a place of nets,
+//! overlap them meets. They show the thread limit holding across levels;
+//! the busy-token rule for every kind of arc that can read a place of nets,
 //! readers and their filters included; a reset arc holding its place until
 //! it has had its turn, on nets that never rest, and holding nothing else;
 //! each stepping rule, with no net starved, beside the sequential deep
 //! step; the same final marking and the same firings as the sequential deep
-//! step on confluent nets, under several caps; two nets of one name in one
-//! token, the failing one named by its id; a failure, a choice that cannot
-//! be made and a panic inside, each landing what is in flight; the limits
-//! counted at every level; subnets whose ports the net around them uses;
-//! three levels; encapsulated nets at every level; and a carried net run on
-//! the pool of the run around it.
+//! step on confluent nets, under several thread limits; two nets of one
+//! name in one token, the failing one named by its id; a failure, a choice
+//! that cannot be made and a panic inside, each landing what is in flight;
+//! the limits counted at every level; subnets whose ports the net around
+//! them uses; three levels; encapsulated nets at every level; and a carried
+//! net run on the pool of the run around it.
 
 use std::any::Any;
 use std::collections::HashSet;
@@ -321,7 +321,7 @@ fn run_indefinitely_runs_sibling_inner_nets_at_once() {
     assert_eq!(overlap.peak(), 3);
 }
 
-// ----- the cap --------------------------------------------------------------------
+// ----- the thread limit -----------------------------------------------------------
 
 /// A crew member: a worker with `jobs`, and an inner-first `Tools` place
 /// holding a tool with `tool_jobs`, every transition function waiting in
@@ -347,8 +347,8 @@ fn crew_member(jobs: u32, tool_jobs: u32, overlap: &Arc<Overlap>, together: usiz
 }
 
 #[test]
-fn the_cap_holds_across_levels() {
-    for cap in [1, 2, 3, 5] {
+fn the_thread_limit_holds_across_levels() {
+    for limit in [1, 2, 3, 5] {
         let overlap = Arc::new(Overlap::default());
         let mut b = NetBuilder::new();
         // Four functions of the net's own, three crew members with two jobs
@@ -364,24 +364,31 @@ fn the_cap_holds_across_levels() {
                 (TakeArc::new(inbox).named("inbox"),),
                 (out.named("out").passing_on("inbox"),),
                 move |n: Lent<u32>| {
-                    mine.call(cap);
+                    mine.call(limit);
                     (n.pass_on(),)
                 },
             );
         }
         let crew = b.place_nested::<Net>("Crew");
-        b.seed(crew, (0..3).map(|_| crew_member(2, 2, &overlap, cap)));
+        b.seed(crew, (0..3).map(|_| crew_member(2, 2, &overlap, limit)));
         b.stepping(crew, Stepping::TakeTurns);
         let mut net = b.build().expect("three levels of functions");
 
-        let summary = run(&mut net, threads(cap));
+        let summary = run(&mut net, threads(limit));
 
-        assert!(summary.quiesced, "cap {cap}");
-        assert_eq!(summary.counts.landed, 16, "cap {cap}: every function ran");
-        assert_eq!(overlap.peak(), cap, "cap {cap}: as many at once as the cap");
+        assert!(summary.quiesced, "limit {limit}");
+        assert_eq!(
+            summary.counts.landed, 16,
+            "limit {limit}: every function ran"
+        );
+        assert_eq!(
+            overlap.peak(),
+            limit,
+            "limit {limit}: as many at once as the limit"
+        );
         assert!(
-            overlap.threads() <= cap,
-            "cap {cap}: {} threads",
+            overlap.threads() <= limit,
+            "limit {limit}: {} threads",
             overlap.threads()
         );
         assert!(nothing_in_flight(&net));
@@ -2139,7 +2146,7 @@ fn factory_run(mode: Mode) -> (Vec<String>, Vec<String>, RunSummary) {
 }
 
 #[test]
-fn a_confluent_net_ends_as_the_sequential_deep_step_leaves_it_under_every_cap() {
+fn a_confluent_net_ends_as_the_sequential_deep_step_leaves_it_under_every_thread_limit() {
     let (marking, fired, summary) = factory_run(Mode::Sequential);
     assert!(summary.quiesced);
     assert!(
@@ -2729,7 +2736,7 @@ fn the_firings_inside_encapsulated_nets_are_their_own_moves() {
         // Encapsulated at every level, and no port anywhere but the bottom
         // workers' `Todo`: nothing from outside could put a token in, and
         // still every net inside fires, lands and is lifted.
-        let cap = match mode {
+        let at_once = match mode {
             Mode::ConcurrentWith { threads } => threads.get().min(3),
             // The default, 16, has room for all three.
             _ => 3,
@@ -2737,7 +2744,7 @@ fn the_firings_inside_encapsulated_nets_are_their_own_moves() {
         let overlap = Arc::new(Overlap::default());
         let mut m = NetBuilder::new();
         let bench = m.place_nested::<Net>("Bench");
-        m.seed(bench, (0..3).map(|_| overlapping(2, &overlap, cap)));
+        m.seed(bench, (0..3).map(|_| overlapping(2, &overlap, at_once)));
         let middle = m.build().expect("an encapsulated middle net");
         assert!(middle.is_encapsulated());
         let mut b = NetBuilder::new();
@@ -2751,7 +2758,7 @@ fn the_firings_inside_encapsulated_nets_are_their_own_moves() {
 
         assert!(summary.quiesced, "{mode:?}");
         assert_eq!(summary.counts.landed, 6, "{mode:?}");
-        assert_eq!(overlap.peak(), cap, "{mode:?}");
+        assert_eq!(overlap.peak(), at_once, "{mode:?}");
         let events: Vec<Event> = net.drain_events().collect();
         assert_eq!(
             unwrapped(&events)

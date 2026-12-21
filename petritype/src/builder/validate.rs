@@ -1840,8 +1840,8 @@ fn async_refused(slot: &crate::transition::TransitionSlot) -> Result<(), BuildEr
     if slot.per_thread != 1 {
         return Err(refused(
             None,
-            "an async function takes no thread and counts for none of the capacity in threads: \
-             leave per_thread at 1",
+            "an async function takes no thread and uses none of the thread limit: leave \
+             per_thread at 1",
         ));
     }
     let reaching = (0..slot.inputs.len())

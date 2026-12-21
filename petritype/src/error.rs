@@ -612,8 +612,8 @@ pub enum BuildError {
     /// ([`TransitionBuilder::per_thread`](crate::TransitionBuilder::per_thread)).
     /// Reported for the first such transition in declaration order.
     #[error(
-        "transition {transition:?} has a per_thread of 0: at least 1 call of its transition \
-         function is counted for each thread of the capacity"
+        "transition {transition:?} has a per_thread of 0: it is how many calls of its transition \
+         function count as one thread against the thread limit, at least 1"
     )]
     InvalidPerThread {
         /// The transition.
@@ -2399,8 +2399,8 @@ pub enum NetError {
     #[error(transparent)]
     NetHeld(#[from] NetHeld),
     /// A transition firable and able to launch, but for a thread: its
-    /// transition function would take the net past the capacity in threads
-    /// it was launched with. See [`WaitingForThread`]. Nothing changed.
+    /// transition function would take its tree past the thread limit it
+    /// was launched with. See [`WaitingForThread`]. Nothing changed.
     #[error(transparent)]
     WaitingForThread(#[from] WaitingForThread),
     /// A firing failed: its [`FiringFailed`], which `?` turns into a
@@ -3354,29 +3354,38 @@ fn not_reserved_words(refused: &NotReserved) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
-    "transition {name:?} waits for a thread: {}; it may launch once a call's share is given back",
-    thread_words(*.cap, .in_use, *.refused)
+    "transition {name:?} waits for a thread, since {}; it may launch once a call's share is given \
+     back",
+    thread_words(*.limit, .in_use, *.refused)
 )]
 pub struct WaitingForThread {
     /// The transition that waits.
     pub transition: TransitionId,
     /// Its name, for the message.
     pub name: String,
-    /// The capacity in threads the launch was judged against.
-    pub cap: std::num::NonZeroUsize,
-    /// What is in use: how many functions are in flight on a thread at each
-    /// `per_thread`, in increasing order of it.
+    /// The thread limit the launch was judged against.
+    pub limit: std::num::NonZeroUsize,
+    /// The threads in use: how many functions are in flight on a thread at
+    /// each `per_thread`, in increasing order of it.
     pub in_use: std::collections::BTreeMap<std::num::NonZeroU32, u64>,
-    /// Whether the system refused a thread below the cap.
+    /// Whether the system refused a thread below the limit.
     pub refused: bool,
 }
 
-/// The words of a [`WaitingForThread`]: the cap and what is in use.
+/// The words of a [`WaitingForThread`] after "since": the system's
+/// refusal where there is one, the threads in use against the limit, and
+/// the functions running on threads that use them.
 fn thread_words(
-    cap: std::num::NonZeroUsize,
+    limit: std::num::NonZeroUsize,
     in_use: &std::collections::BTreeMap<std::num::NonZeroU32, u64>,
     refused: bool,
 ) -> String {
+    let refusal = if refused {
+        "the system refused a thread while a transition function in the net's tree runs on one, \
+         and "
+    } else {
+        ""
+    };
     let used: Vec<String> = in_use
         .iter()
         .map(|(per_thread, count)| match per_thread.get() {
@@ -3384,17 +3393,51 @@ fn thread_words(
             share => format!("{count} at {share} to a thread"),
         })
         .collect();
-    let used = if used.is_empty() {
-        String::from("none")
+    let by = if used.is_empty() {
+        String::new()
     } else {
-        used.join(", ")
+        format!(", by functions running on threads: {}", used.join(", "))
     };
-    let why = if refused {
-        "the system refused a thread"
-    } else {
-        "its transition function does not fit"
-    };
-    format!("{why}, with a capacity of {cap} threads and functions running on threads: {used}")
+    format!(
+        "{refusal}{} of the thread limit of {limit} is in use{by}",
+        threads_in_use_said(in_use)
+    )
+}
+
+/// The threads in use, `Σ n / p` over `in_use`, `n` functions at each
+/// `per_thread` `p`: a whole number, `2`, or a fraction in lowest terms,
+/// `3/2`. A sum past what 128 bits hold is written share by share,
+/// `1 + 2/4`, as exact.
+fn threads_in_use_said(in_use: &std::collections::BTreeMap<std::num::NonZeroU32, u64>) -> String {
+    fn gcd(mut a: u128, mut b: u128) -> u128 {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    }
+    let sum = in_use
+        .iter()
+        .try_fold((0_u128, 1_u128), |(top, bottom), (per_thread, &count)| {
+            let per_thread = u128::from(per_thread.get());
+            let top = top
+                .checked_mul(per_thread)?
+                .checked_add(u128::from(count).checked_mul(bottom)?)?;
+            let bottom = bottom.checked_mul(per_thread)?;
+            let common = gcd(top, bottom);
+            Some((top / common, bottom / common))
+        });
+    match sum {
+        Some((top, 1)) => top.to_string(),
+        Some((top, bottom)) => format!("{top}/{bottom}"),
+        None => in_use
+            .iter()
+            .map(|(per_thread, count)| match per_thread.get() {
+                1 => count.to_string(),
+                share => format!("{count}/{share}"),
+            })
+            .collect::<Vec<_>>()
+            .join(" + "),
+    }
 }
 
 /// The end of the words of a [`TimedOut`] or a [`DeadlinePassed`], in the
@@ -5929,16 +5972,16 @@ mod tests {
         assert_eq!(refused.message_naming(None, None), refused.to_string());
     }
 
-    /// A transition waiting for a thread says the cap, what is in use, and
-    /// when it may launch: once a call's share is given back, which no
-    /// function's return does by itself. The system's refusal says so in
-    /// place of the fit.
+    /// A transition waiting for a thread says the threads in use against
+    /// the thread limit, the functions that use them, and when it may
+    /// launch: once a call's share is given back, which no function's
+    /// return does by itself. The system's refusal says so first.
     #[test]
     fn a_wait_for_a_thread_says_when_the_transition_may_launch() {
         let waiting = |refused| super::WaitingForThread {
             transition: TransitionId::new(0),
             name: "Plain".into(),
-            cap: std::num::NonZeroUsize::MIN,
+            limit: std::num::NonZeroUsize::MIN,
             in_use: std::collections::BTreeMap::from([
                 (std::num::NonZeroU32::MIN, 1),
                 (std::num::NonZeroU32::new(4).expect("not zero"), 2),
@@ -5947,15 +5990,56 @@ mod tests {
         };
         assert_eq!(
             waiting(false).to_string(),
-            "transition \"Plain\" waits for a thread: its transition function does not fit, \
-             with a capacity of 1 threads and functions running on threads: 1 on a thread of its \
-             own, 2 at 4 to a thread; it may launch once a call's share is given back"
+            "transition \"Plain\" waits for a thread, since 3/2 of the thread limit of 1 is in \
+             use, by functions running on threads: 1 on a thread of its own, 2 at 4 to a thread; \
+             it may launch once a call's share is given back"
         );
         assert_eq!(
             waiting(true).to_string(),
-            "transition \"Plain\" waits for a thread: the system refused a thread, with a \
-             capacity of 1 threads and functions running on threads: 1 on a thread of its own, 2 \
-             at 4 to a thread; it may launch once a call's share is given back"
+            "transition \"Plain\" waits for a thread, since the system refused a thread while a \
+             transition function in the net's tree runs on one, and 3/2 of the thread limit of 1 \
+             is in use, by functions running on threads: 1 on a thread of its own, 2 at 4 to a \
+             thread; it may launch once a call's share is given back"
+        );
+    }
+
+    /// The threads in use are summed exactly: a whole number, a fraction in
+    /// lowest terms, none, and past 128 bits share by share.
+    #[test]
+    fn the_threads_in_use_are_said_exactly() {
+        let said = |pairs: &[(u32, u64)]| {
+            super::threads_in_use_said(
+                &pairs
+                    .iter()
+                    .map(|&(per_thread, count)| {
+                        (
+                            std::num::NonZeroU32::new(per_thread).expect("not zero"),
+                            count,
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        assert_eq!(said(&[(1, 2)]), "2");
+        assert_eq!(said(&[(1, 1), (4, 2)]), "3/2");
+        assert_eq!(said(&[(3, 2), (6, 2)]), "1");
+        assert_eq!(said(&[(10, 5)]), "1/2");
+        assert_eq!(said(&[]), "0");
+        let primes = [
+            4_294_967_143,
+            4_294_967_161,
+            4_294_967_189,
+            4_294_967_197,
+            4_294_967_231,
+        ];
+        assert_eq!(
+            said(&primes.map(|prime| (prime, 1))),
+            "1/4294967143 + 1/4294967161 + 1/4294967189 + 1/4294967197 + 1/4294967231"
+        );
+        assert_eq!(
+            said(&[(1, 3), (4_294_967_143, 1), (4_294_967_161, 2)]),
+            "55340228523161874516/18446742836758991023",
+            "two large shares, past 64 bits and within 128"
         );
     }
 

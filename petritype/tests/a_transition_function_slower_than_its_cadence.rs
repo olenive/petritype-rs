@@ -12,8 +12,8 @@
 //! The clock runs at rate 1 over a `ManualTime` the test moves by hand, so
 //! that it moves without a sleep; each `step` is one look, and the firing
 //! whose gate opened is waited for, which lands it. With auto-concurrency 3
-//! each step states a capacity of three threads, so that three calls can
-//! be in flight at once.
+//! each step states a thread limit of three, so that three calls can be in
+//! flight at once.
 
 use std::num::NonZeroUsize;
 use std::time::{Duration, SystemTime};

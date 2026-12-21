@@ -297,8 +297,8 @@ struct SnapshotTransition {
     auto_concurrency: u32,
     /// Its batch firing, as on the net.
     batch: Option<crate::transition::Batch>,
-    /// How many calls of its transition function are counted for each
-    /// thread of the capacity, as on the net.
+    /// How many calls of its transition function count as one thread
+    /// against the thread limit, as on the net.
     per_thread: u32,
     counts: Counts,
     /// The group's position among [`Snapshot::groups`], as on the net.

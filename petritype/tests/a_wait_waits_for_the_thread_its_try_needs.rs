@@ -25,7 +25,7 @@ use support::gate::{Gate, Returns, patiently};
 
 /// A launch judged against a thread limit of `threads`, returning at
 /// launch.
-fn capped(threads: usize) -> Launch {
+fn limited(threads: usize) -> Launch {
     Launch {
         threads: NonZeroUsize::new(threads),
         wait: false,
@@ -191,13 +191,13 @@ fn a_wait_whose_due_try_waits_for_a_thread_held_inside_waits_until_it_is_given_b
         let gate = Gate::new();
         let (mut net, [again, small, work]) = retrying(clocked, &hand, &gate);
         let returns = Returns::of(&mut net);
-        let again = net.fire_with(again, capped(1)).unwrap().expect("named");
+        let again = net.fire_with(again, limited(1)).unwrap().expect("named");
         returns.next();
         net.catch_up();
-        let small = net.fire_with(small, capped(1)).unwrap().expect("named");
+        let small = net.fire_with(small, limited(1)).unwrap().expect("named");
         assert!(again.is_between_tries() && small.is_between_tries());
         let working = inside(&mut net, |inner| {
-            inner.fire_with(work, capped(1)).unwrap().expect("named")
+            inner.fire_with(work, limited(1)).unwrap().expect("named")
         });
         match clocked {
             Clocked::Still => {
@@ -263,10 +263,10 @@ fn a_wait_for_a_thread_ends_at_the_limit_of_the_function_that_holds_it() {
         b.seed(retry, [1]);
         let again = twice(&mut b, "Again", (retry, out), false);
         let mut net = b.build().unwrap();
-        let again = net.fire_with(again, capped(1)).unwrap().expect("named");
+        let again = net.fire_with(again, limited(1)).unwrap().expect("named");
         net.wait(std::slice::from_ref(&again)).unwrap();
         inside(&mut net, |inner| {
-            inner.fire_with(work, capped(1)).unwrap().expect("named")
+            inner.fire_with(work, limited(1)).unwrap().expect("named")
         });
         gate.arrivals(1);
         net.advance().unwrap();
@@ -311,11 +311,11 @@ fn a_wait_whose_due_try_waits_for_its_transition_to_be_switched_on_answers_at_on
     let hand = ManualTime::new(nine());
     let gate = Gate::new();
     let (mut net, [again, _, work]) = retrying(Clocked::Still, &hand, &gate);
-    let again = net.fire_with(again, capped(1)).unwrap().expect("named");
+    let again = net.fire_with(again, limited(1)).unwrap().expect("named");
     net.wait(std::slice::from_ref(&again)).unwrap();
     assert!(again.is_between_tries());
     inside(&mut net, |inner| {
-        inner.fire_with(work, capped(1)).unwrap().expect("named")
+        inner.fire_with(work, limited(1)).unwrap().expect("named")
     });
     net.advance().unwrap();
     net.switch_off(again.transition()).unwrap();
@@ -369,12 +369,12 @@ fn a_wait_on_a_lent_net_whose_try_waits_for_a_thread_held_around_answers_at_once
         let mut net = b.build().unwrap();
         let returns = Returns::of(&mut net);
         let charging = inside(&mut net, |inner| {
-            inner.fire_with(charge, capped(1)).unwrap().expect("named")
+            inner.fire_with(charge, limited(1)).unwrap().expect("named")
         });
         returns.next();
         inside(&mut net, Net::catch_up);
         assert!(charging.is_between_tries(), "{clocked:?}");
-        let working = net.fire_with(work, capped(1)).unwrap().expect("named");
+        let working = net.fire_with(work, limited(1)).unwrap().expect("named");
         match clocked {
             Clocked::Still => {
                 net.advance().unwrap();
@@ -445,15 +445,15 @@ fn a_wait_on_a_net_held_still_whose_try_is_due_answers_at_once() {
     let mut net = b.build().unwrap();
     let returns = Returns::of(&mut net);
     let charging = inside(&mut net, |inner| {
-        inner.fire_with(charge, capped(2)).unwrap().expect("named")
+        inner.fire_with(charge, limited(2)).unwrap().expect("named")
     });
     returns.next();
     inside(&mut net, Net::catch_up);
     assert!(charging.is_between_tries(), "its first call declined");
     let working = inside(&mut net, |inner| {
-        inner.fire_with(work, capped(2)).unwrap().expect("named")
+        inner.fire_with(work, limited(2)).unwrap().expect("named")
     });
-    assert_eq!(net.step_with(capped(2)).unwrap(), [], "Take waits");
+    assert_eq!(net.step_with(limited(2)).unwrap(), [], "Take waits");
     net.advance().unwrap();
 
     let waited = charging.clone();

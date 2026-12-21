@@ -60,7 +60,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use std::sync::Arc;
 
-use crate::capacity::Capacity;
 use crate::deep::Level;
 use crate::encapsulated::{self, REACH_INTO};
 use crate::error::{NetError, PathStep, StepError};
@@ -71,6 +70,7 @@ use crate::index::KeyIndex;
 use crate::net::{Net, slot_of};
 use crate::observe::{Above, Lifted, resume};
 use crate::place::{ErasedToken, PlaceSlot, exclusive, is_read};
+use crate::thread_limit::ThreadLimit;
 
 /// A token type that owns Petri nets of its own, each under a name.
 ///
@@ -511,16 +511,16 @@ enum Staged {
 
 /// What a deep step carries down the levels: the way down to the net whose
 /// turn it is, a level added as a member's turn goes in and taken off as it
-/// comes out; the capacity in threads every launch of it is judged
-/// against; whether the choice of the net stepped is seated here; and,
-/// once the step has launched a firing down there, that firing, which the
-/// step runs and lands back at the top.
+/// comes out; the thread limit every launch of it is judged against;
+/// whether the choice of the net stepped is seated here; and, once the
+/// step has launched a firing down there, that firing, which the step runs
+/// and lands back at the top.
 struct Watch {
     path: Vec<PathStep>,
     nested_ids: Vec<NetId>,
     /// The nets the nets on the way down hold still, at any depth.
     above: Vec<NetId>,
-    capacity: Capacity,
+    thread_limit: ThreadLimit,
     seat_own: bool,
     /// Whether the call waits for the firing of the net stepped, as one
     /// inside is always run within the call.
@@ -547,15 +547,15 @@ struct LaunchedInside {
 }
 
 impl Watch {
-    /// A watch at the top of a deep step judged against `capacity`, which
-    /// seats the choice of the net stepped when `seat_own` says so, and
-    /// waits for it when `wait` does.
-    fn new(net: &Net, capacity: Capacity, seat_own: bool, wait: bool) -> Watch {
+    /// A watch at the top of a deep step judged against `thread_limit`,
+    /// which seats the choice of the net stepped when `seat_own` says so,
+    /// and waits for it when `wait` does.
+    fn new(net: &Net, thread_limit: ThreadLimit, seat_own: bool, wait: bool) -> Watch {
         Watch {
             path: Vec::new(),
             nested_ids: Vec::new(),
             above: net.held_from_around(),
-            capacity,
+            thread_limit,
             seat_own,
             wait,
             launched: None,
@@ -628,11 +628,11 @@ impl Watch {
 }
 
 /// Whether a transition function of `transition` of `net` can start within
-/// `capacity`: an inline or an async one always, one on a thread when its
-/// share fits.
-fn fits(net: &Net, transition: TransitionId, capacity: &Capacity) -> bool {
+/// `thread_limit`: an inline or an async one always, one on a thread when
+/// its share fits.
+fn fits(net: &Net, transition: TransitionId, thread_limit: &ThreadLimit) -> bool {
     let slot = &net.transitions[transition.0 as usize];
-    !slot.needs_thread() || slot.waits_for_launch || capacity.fits(slot.share())
+    !slot.needs_thread() || slot.waits_for_launch || thread_limit.fits(slot.share())
 }
 
 /// One of the two parts of a net's round on either side of its own turn
@@ -1128,7 +1128,7 @@ impl Net {
 
     /// An unnamed [`fire`](Net::fire): one firing, here or in a net inside,
     /// in the order the [`Stepping`] rules of this net's nested places give,
-    /// judged against `capacity`, the net caught up already. The inner nets
+    /// judged against `thread_limit`, the net caught up already. The inner nets
     /// of inner-first places (the default), then this net and the inner nets
     /// of take-turns places in turn, then the inner nets of outer-first
     /// places; passive places are left alone, and so is a net held still. An
@@ -1149,13 +1149,13 @@ impl Net {
     /// as one inside always is.
     pub(crate) fn fire_choice(
         &mut self,
-        capacity: Capacity,
+        thread_limit: ThreadLimit,
         wait: bool,
         at_inner_launch: Option<AtInnerLaunch<'_>>,
     ) -> Result<Option<Firing>, NetError> {
         self.refuse_while_abandoned()?;
         self.refuse_while_held()?;
-        let mut watch = Watch::new(self, capacity, true, wait);
+        let mut watch = Watch::new(self, thread_limit, true, wait);
         let stepped = catch_unwind(AssertUnwindSafe(|| self.step_deep_or_choose(&mut watch)));
         if let Some(launched) = watch.launched.take() {
             return Ok(Some(self.run_inside(launched, stepped, at_inner_launch)?));
@@ -1359,15 +1359,16 @@ impl Net {
     }
 
     /// This net's own choice at its turn in a deep step, judged against the
-    /// watch's capacity, and the seat of its transition function, unless it
-    /// is the choice of the net the runner stepped, which it seats itself.
+    /// watch's thread limit, and the seat of its transition function,
+    /// unless it is the choice of the net the runner stepped, which it
+    /// seats itself.
     /// The choice moves the round robin's cursor and the ring's, and sets
     /// what this net holds still.
     ///
     /// A transition whose function does not fit is not offered. Where the
     /// system refuses a thread for the choice, both cursors are put back,
     /// so that the refused choice is the next one offered: while a function
-    /// is in flight on a thread, the capacity is reached, and the choice is
+    /// is in flight on a thread, the limit is reached, and the choice is
     /// made again among what needs no thread; with none, the step is
     /// refused.
     fn own_choice(
@@ -1378,9 +1379,9 @@ impl Net {
         let seated = !watch.path.is_empty() || watch.seat_own;
         let chosen = loop {
             let before = (self.last_pick, self.ring_cursor);
-            let capacity = &watch.capacity;
+            let thread_limit = &watch.thread_limit;
             let (chosen, offered) =
-                self.choose_within(&|net: &Net, transition| fits(net, transition, capacity))?;
+                self.choose_within(&|net: &Net, transition| fits(net, transition, thread_limit))?;
             for transition in offered {
                 offered_now[transition.0 as usize] = true;
             }
@@ -1404,7 +1405,7 @@ impl Net {
                     self.wait_would_block(chosen.transition, None),
                 ));
             }
-            match self.seat_within(chosen.transition, &watch.capacity) {
+            match self.seat_within(chosen.transition, &watch.thread_limit) {
                 Ok(seat) => break Some((chosen, Some(seat))),
                 Err(NoSeat::Waiting(_)) => (self.last_pick, self.ring_cursor) = before,
                 // Its path is filled in one level at a time on the way back
@@ -1419,9 +1420,9 @@ impl Net {
                 }
             }
         };
-        let capacity = &watch.capacity;
+        let thread_limit = &watch.thread_limit;
         self.set_holds(&offered_now, &|net: &Net, transition| {
-            fits(net, transition, capacity)
+            fits(net, transition, thread_limit)
         });
         Ok(chosen)
     }

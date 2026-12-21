@@ -163,7 +163,7 @@ fn an_async_function_runs_as_a_task_on_the_executor_given() {
     assert_eq!(*ran_on.lock().unwrap(), [here, here, here]);
 }
 
-/// An async function takes no thread: a step with a capacity of one thread
+/// An async function takes no thread: a step with a thread limit of one
 /// launches every firing its auto-concurrency lets in, none waits for a
 /// thread, and no thread is in use. A function on a thread beside it is
 /// held to the one thread.

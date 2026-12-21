@@ -731,8 +731,8 @@ fn press_with_fires_as_its_launch_says_and_no_other_press_minds_it() {
     assert_eq!((net.count(inbox), net.count(out)), (0, 2));
 }
 
-/// A fire control's press is judged against the capacity in threads its
-/// launch states: with one thread, and a transition function holding it,
+/// A fire control's press is judged against the thread limit its launch
+/// states: with one thread, and a transition function holding it,
 /// the press is refused as waiting for a thread and takes nothing; once
 /// that function has landed, the press fires, and with `wait` hands back
 /// its firing ended.
@@ -776,7 +776,7 @@ fn press_with_one_thread_is_refused_while_a_transition_function_holds_it() {
     match net.press_with("fire", Value::None, one(false)) {
         Err(PressError::Fire(NetError::WaitingForThread(waiting))) => {
             assert_eq!(waiting.transition, pass);
-            assert_eq!(waiting.cap.get(), 1);
+            assert_eq!(waiting.limit.get(), 1);
         }
         other => panic!("the one thread is in use: {other:?}"),
     }

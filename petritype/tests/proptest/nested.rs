@@ -52,7 +52,7 @@ use petritype::{
 use crate::common::{config, start_time};
 use crate::support::gate::PATIENCE;
 
-/// Launch capacity large enough for all concurrent gated calls in a test
+/// A thread limit large enough for all concurrent gated calls in a test
 /// case.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(16),

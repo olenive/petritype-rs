@@ -16,8 +16,8 @@ use petritype::{Launch, Lent, Net, NetBuilder, NetError, PlaceRef, TakeArc, Tran
 mod support;
 use support::gate::{Gate, Returns};
 
-/// A launch judged against a capacity of `threads`, returning at launch.
-fn capped(threads: usize) -> Launch {
+/// A launch judged against a thread limit of `threads`, returning at launch.
+fn limited(threads: usize) -> Launch {
     Launch {
         threads: NonZeroUsize::new(threads),
         wait: false,
@@ -71,7 +71,7 @@ fn threads_is_the_limit_the_last_call_that_stated_one_stated() {
     let mut net = b.build().unwrap();
     assert_eq!(net.threads(), DEFAULT, "16, before any call");
 
-    let firing = net.fire_with(work, capped(3)).unwrap().expect("named");
+    let firing = net.fire_with(work, limited(3)).unwrap().expect("named");
     assert_eq!(net.threads().get(), 3);
     net.put(inbox, 4);
     net.catch_up();
@@ -82,7 +82,7 @@ fn threads_is_the_limit_the_last_call_that_stated_one_stated() {
     );
     net.wait(&[firing]).unwrap();
 
-    let stepped = net.step_with(capped(2)).unwrap();
+    let stepped = net.step_with(limited(2)).unwrap();
     assert_eq!(net.threads().get(), 2, "a step states one too");
     net.wait(&stepped).unwrap();
     net.fire(work).unwrap();
@@ -113,7 +113,7 @@ fn every_call_that_states_no_thread_limit_keeps_the_one_in_force() {
         }),
         ("launch", |net, _, approve, waiting| {
             net.put(waiting, 4);
-            let reserved = net.fire_with(approve, capped(3)).unwrap();
+            let reserved = net.fire_with(approve, limited(3)).unwrap();
             assert!(reserved.expect("named").is_reserved());
             assert_eq!(net.threads().get(), 3, "a reservation states one too");
             net.launch_with(approve, Value::None, Launch::WAIT).unwrap();
@@ -155,7 +155,7 @@ fn every_call_that_states_no_thread_limit_keeps_the_one_in_force() {
         assert_eq!(net.threads(), DEFAULT, "{call}: before any call");
         let three = Launch {
             wait: true,
-            ..capped(3)
+            ..limited(3)
         };
         assert!(net.fire_with(work, three).unwrap().is_some());
         assert_eq!(net.threads().get(), 3, "{call}: as stated");
@@ -216,7 +216,7 @@ fn threads_in_use_counts_the_functions_on_threads_here_and_inside_by_their_share
     let mut net = b.build().unwrap();
     assert!(net.threads_in_use().is_empty(), "none at first");
 
-    let room = capped(8);
+    let room = limited(8);
     let mut firings = vec![
         net.fire_with(whole, room).unwrap().expect("named"),
         net.fire_with(half, room).unwrap().expect("named"),
@@ -258,12 +258,12 @@ fn threads_in_use_counts_the_functions_on_threads_here_and_inside_by_their_share
 }
 
 /// A transition is waiting for a thread while it is firable and able to
-/// launch and its transition function would take the net past the capacity
-/// of the last call that launched; an inline transition, and one that is
-/// not enabled, never are. A function that has returned holds its thread
+/// launch and its transition function would take the net past the thread
+/// limit of the last call that launched; an inline transition, and one
+/// that is not enabled, never are. A function that has returned holds its thread
 /// until a call lands it.
 #[test]
-fn a_transition_waits_for_a_thread_while_the_capacity_is_full() {
+fn a_transition_waits_for_a_thread_while_the_thread_limit_is_reached() {
     let gate = Gate::new();
     let mut b = NetBuilder::new();
     let first_in = b.place::<u32>("FirstIn");
@@ -293,7 +293,7 @@ fn a_transition_waits_for_a_thread_while_the_capacity_is_full() {
         "nothing on a thread yet"
     );
 
-    let held = net.fire_with(first, capped(1)).unwrap().expect("named");
+    let held = net.fire_with(first, limited(1)).unwrap().expect("named");
     assert!(net.is_waiting_for_thread(second), "the one thread is taken");
     assert!(
         !net.is_waiting_for_thread(inline),
@@ -301,7 +301,7 @@ fn a_transition_waits_for_a_thread_while_the_capacity_is_full() {
     );
     assert!(!net.is_waiting_for_thread(starved), "not enabled");
     assert!(!net.is_waiting_for_thread(first), "in flight, not enabled");
-    match net.fire_with(second, capped(1)) {
+    match net.fire_with(second, limited(1)) {
         Err(NetError::WaitingForThread(waiting)) => assert_eq!(waiting.transition, second),
         other => panic!("refused for want of a thread, not {other:?}"),
     }

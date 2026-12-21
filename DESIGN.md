@@ -365,7 +365,12 @@ transition function answers the outputs itself.
   `(value,)`. The build refuses a payload type that fits no arc or two,
   and an output arc no payload reaches: the diagram must not lie. The
   table from type to arc is resolved when the function is wrapped, so
-  `transition()` stays infallible and `build()` reports the problem.
+  `transition()` stays infallible and `build()` reports the problem. The
+  web-scrape shape:
+
+  ```rust
+  (successes.named("successes").at_most(1), uncertain.named("uncertain").at_most(1))  ⇐  |d: ScrapedData| -> Outcome   // enum Outcome { Ok(SuccessfulScrape), Unsure(UncertainScrapeResult) }
+  ```
 - **Placement function**: a named function composed onto the transition
   function, `function.placement_function("name", f)`, handed its result
   alone and answering a `Placement`, an ordered list of typed (output arc,
@@ -378,7 +383,18 @@ transition function answers the outputs itself.
   build-time reachability check: a placement may never name some arc. A
   transition function never returns a `Placement`: without a placement
   function it does not compile, and with one the net is refused at build
-  (no bound refuses one type alone, so the type is compared).
+  (no bound refuses one type alone, so the type is compared). The coloured
+  balls, three output places of one type:
+
+  ```rust
+  let balls = (red.named("red").at_most(1), blue.named("blue").at_most(1), other.named("other").at_most(1));
+  let (to_red, to_blue, to_other) = (balls.0.arc_ref(), balls.1.arc_ref(), balls.2.arc_ref());
+  b.transition("Make a Ball", (TakeArc::new(paint).named("paint"),), balls,
+      make_a_ball.placement_function("by_colour", move |ball: Ball| {
+          let arc = match ball.color.as_str() { "red" => &to_red, "blue" => &to_blue, _ => &to_other };
+          Placement::new().along(arc, ball)        // type-checked against the arc's place
+      }));
+  ```
 
 Rules common to all forms: `Result<Outputs, E>` always means failure
 (§7), never routing; zero output arcs means the function returns `()`, and
@@ -584,8 +600,8 @@ its threads in use, both kept with the clock the tree shares, so that
 every net of it, lent by a scope or read alone, judges by them. The number
 a run, `fire`, `step` or `launch` on any of its nets states is in force in
 the whole tree until another is stated; a call that states none is judged
-by it, 16 before any. 16 is the same on every machine (since 0.5.0, where
-it was `available_parallelism`): with the machine's number the same
+by it, 16 before any. 16 is the same on every machine (since 0.5.0; it
+was `available_parallelism` before): with the machine's number the same
 program launched two firings on a laptop and had the second refused in a
 container of one processor, and threads are not processors, since a
 function that waits on a file or the network needs none of its own. A
@@ -968,7 +984,8 @@ transition function built into it, which Python refuses.
   wait followed) is told after it (`FiringFailed::later`), never dropped.
 - **Landing is all or nothing.** Every output and every write into a net
   the transition function reaches is checked, keys included, before any
-  token lands.
+  token lands, so the net stays consistent after any failure: the
+  transition not in flight, nothing landed.
 - **Guards, filters, key functions and priorities are handed `&T`.**
   Changing a token through interior mutability there is bad practice and
   at the designer's own risk: nothing undoes it.
@@ -1338,7 +1355,10 @@ what is drawn. The examples live in `petritype/examples/` as cargo
 examples with `test = true`, so `cargo test` runs their assertions and
 `cargo run --example` shows them; they draw their nets with
 `petritype-dot`, a path-only dev-dependency of `petritype`, a cycle cargo
-permits and strips at publish. Several keep their net in a file of its own
+permits and strips at publish. Quickstart, parcel distribution, match-up
+tokens, web scrape and execution modes port the Python acceptance set;
+where the Python was perpetual or random the port is finite and
+deterministic. Several keep their net in a file of its own
 that the runner's example includes as a conformance net of the protocol
 (`parcel_distribution`, `transit`, `wildlife`, `shop`, `traffic_light`,
 `levels`); `dev-docs/EXAMPLE_COVERAGE.md` says which mechanics each shows.

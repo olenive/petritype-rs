@@ -60,6 +60,13 @@ wasm:
 rules:
     @if [ -d ../petritype/rules ]; then diff -r ../petritype/rules rules && echo "rules: the same as ../petritype/rules"; else echo "rules: ../petritype/rules is not there, so the copy is not compared"; fi
 
+# The firing benchmark of `dev-docs/BENCHMARK.md`, in release mode, which no gate
+# runs: nanoseconds per firing as a table, and with `--json PATH` as JSON too, a
+# relative path read from where `just` was started; `--case`, `--tokens` and
+# `--repeats` narrow it
+bench *FLAGS:
+    INVOCATION_DIRECTORY="{{invocation_directory()}}" cargo bench -p petritype --bench firing -- {{FLAGS}}
+
 # Report on free space, build output and dependencies; deletes nothing
 housekeeping *FLAGS:
     @python3 scripts/housekeeping.py check --free-limit-gb 50 --cargo-limit-gb 40 --stale-limit-gb 5 {{FLAGS}}

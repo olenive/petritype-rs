@@ -1,9 +1,10 @@
 //! The loaded net's capacity in threads as the wire tells it (PROTOCOL.md
-//! §5, §6.3): the cap `load` stated, and what the library has in use in the
-//! loaded net and every net inside it (`Net::threads_in_use`). The library
-//! counts a call from its launch to the moment it tells how the call ended,
-//! so what it has in use follows from the lines told before it, and the
-//! runner keeps no count of its own.
+//! §5, §6.3): the cap `load` stated, what the library has in use in the
+//! loaded net and every net inside it (`Net::threads_in_use`), and whether
+//! the system refused a thread there that no share given back has lifted
+//! (`Net::thread_refused`). The library counts a call from its launch to
+//! the moment it tells how the call ended, so what it has in use follows
+//! from the lines told before it, and the runner keeps no count of its own.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -13,20 +14,23 @@ use petritype::Net;
 use crate::protocol;
 
 /// The capacity in threads, and what the library had in use when it was
-/// read: of the loaded net and every net inside it.
+/// read, and whether a thread was refused: of the loaded net and every net
+/// inside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Room {
     threads: u64,
     in_use: BTreeMap<NonZeroU32, u64>,
+    refused: bool,
 }
 
 impl Room {
     /// A cap of `threads` threads beside what `net`, the loaded net, has in
-    /// use now.
+    /// use now and whether a thread is refused in its tree.
     pub(super) fn of(threads: u64, net: &Net) -> Room {
         Room {
             threads,
             in_use: net.threads_in_use(),
+            refused: net.thread_refused(),
         }
     }
 
@@ -51,7 +55,7 @@ impl Room {
     /// (`degree` above 0), and its transition function, which needs one
     /// unless `no_thread` says it runs inline, async or waits for its
     /// launch, does not fit what is left of the cap with `per_thread`
-    /// calls to a thread.
+    /// calls to a thread, or a thread is refused.
     pub(super) fn waits(
         &self,
         no_thread: bool,
@@ -63,7 +67,7 @@ impl Room {
             return false;
         }
         let per_thread = NonZeroU32::new(per_thread).unwrap_or(NonZeroU32::MIN);
-        !fits_beside(self.threads, &self.in_use, per_thread)
+        self.refused || !fits_beside(self.threads, &self.in_use, per_thread)
     }
 }
 

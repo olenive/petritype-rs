@@ -14,7 +14,7 @@
 //! can read, the page's through `web-time`.
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -398,17 +398,23 @@ struct Link {
 
 /// The clock of a tree of nets, shared by every net in it; the spawner
 /// its outermost net was given, which serves every net in the tree as its
-/// clock does ([`Net::set_spawner`](crate::Net::set_spawner)); and the
-/// thread limit in force in the tree ([`Net::threads`](crate::Net::threads)).
-/// A net that leaves the tree, or one built, restored or duplicated, has a
-/// clock of its own, and so no spawner until given one, and a thread limit
-/// of 16 until a call states another.
+/// clock does ([`Net::set_spawner`](crate::Net::set_spawner)); the thread
+/// limit in force in the tree ([`Net::threads`](crate::Net::threads)); and
+/// whether the system refused a thread in the tree
+/// ([`Net::thread_refused`](crate::Net::thread_refused)). A net that leaves
+/// the tree, or one built, restored or duplicated, has a clock of its own,
+/// and so no spawner until given one, a thread limit of 16 until a call
+/// states another, and no thread refused.
 pub(crate) struct SharedClock {
     reading: Mutex<Reading>,
     spawner: Mutex<Option<crate::firing::Spawner>>,
     /// The number of threads the last call in the tree that stated one
     /// stated, 16 before any.
     threads: AtomicUsize,
+    /// Whether the system refused a thread to a launch in the tree while a
+    /// call on a thread counted there, and no call's share has been given
+    /// back in the tree since.
+    thread_refused: AtomicBool,
 }
 
 /// A clock's state: its source, its kind, and the last reading it told,
@@ -528,6 +534,7 @@ impl SharedClock {
             reading: Mutex::new(reading),
             spawner: Mutex::new(None),
             threads: AtomicUsize::new(crate::capacity::Capacity::DEFAULT_CAP.get()),
+            thread_refused: AtomicBool::new(false),
         }
     }
 
@@ -557,6 +564,18 @@ impl SharedClock {
     /// Makes `threads` the thread limit in force in the tree.
     pub(crate) fn set_threads(&self, threads: NonZeroUsize) {
         self.threads.store(threads.get(), Ordering::Relaxed);
+    }
+
+    /// Whether the system refused a thread in the tree, and no call's
+    /// share has been given back there since.
+    pub(crate) fn thread_refused(&self) -> bool {
+        self.thread_refused.load(Ordering::Relaxed)
+    }
+
+    /// Keeps that the system refused a thread in the tree, `refused`, or
+    /// that a call's share was given back there, which lifts a refusal.
+    pub(crate) fn set_thread_refused(&self, refused: bool) {
+        self.thread_refused.store(refused, Ordering::Relaxed);
     }
 
     /// The reading the clock tells: a whole millisecond, the exact one

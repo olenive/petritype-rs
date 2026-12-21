@@ -103,9 +103,11 @@
 //!   holds lower transitions back and is not offered, as one that waits for
 //!   a free token; its tokens stay in their places and no limit counts.
 //!   Where the system refuses a thread while a transition function of the
-//!   run is in flight, that is a wait too, tried again once a call's share
-//!   is given back. With none in flight no landing can free one: the
-//!   launch is refused before it takes anything, and the run stops
+//!   tree is in flight, that is a wait too, in the whole tree, whether met
+//!   before the run or in it, tried again once a call's share is given
+//!   back ([`Net::thread_refused`]). With none in flight no landing can
+//!   free one: the launch is refused before it takes anything, and the run
+//!   stops
 //!   ([`DriverError::ThreadUnavailable`]). A worker thread is reused once
 //!   its transition function has returned and spawned only when none is
 //!   free, so a call that never has more than two functions airborne spawns
@@ -2695,6 +2697,7 @@ impl Crew {
             Ok(()) => Ok(Some(Seat::Thread(jobs))),
             Err(_) if self.capacity.is_busy() => {
                 self.capacity.refuse();
+                self.clock.set_thread_refused(true);
                 Ok(None)
             }
             Err(error) => Err(Unseated::Thread(ThreadUnavailable {
@@ -2741,17 +2744,12 @@ impl Crew {
     }
 
     /// Takes the run's account afresh from the tree's count
-    /// ([`Net::in_use_counted`]), the cap kept:
-    /// what each launch phase begins with, so that the run judges by the
-    /// one count, a function abandoned until its return is told among it. A
-    /// thread the system refused stays refused while nothing in use changed.
+    /// ([`Net::account`]), the cap kept: what each launch phase begins
+    /// with, so that the run judges by the one count, a function abandoned
+    /// until its return is told among it, and by a thread the system
+    /// refused in the tree, until a call's share is given back there.
     fn recount(&mut self, net: &Net) {
-        let in_use = net.in_use_counted();
-        let refused = self.capacity.is_refused() && &in_use == self.capacity.in_use();
-        self.capacity = Capacity::with(self.capacity.cap(), in_use);
-        if refused {
-            self.capacity.refuse();
-        }
+        self.capacity = net.account(self.capacity.cap());
     }
 
     /// Sweeps `net`, the net run or one inside it
@@ -3586,6 +3584,39 @@ mod tests {
         let launched = net.launch_on(transition, seat, 0.0).unwrap();
         let firing = net.start(launched);
         crew.launched(net, Way::new(), firing);
+    }
+
+    /// A worker the system refuses a run while a function of the run is in
+    /// flight is a thread refused in the net's tree: a call on the net then
+    /// waits for a thread too, though the net's own threads would start,
+    /// until a call's share is given back.
+    #[test]
+    fn a_worker_refused_to_a_run_holds_back_the_net_s_own_launches() {
+        let (mut net, [first, second], [go_first, go_second]) = gated();
+        let two = Launch {
+            threads: NonZeroUsize::new(2),
+            wait: false,
+        };
+        let mut crew = Crew::new(&mut net, two.threads, Box::new(hire), None);
+        let seat = crew.seat(&net, first).unwrap().expect("a thread");
+        let launched = net.launch_on(first, seat, 0.0).unwrap();
+        let firing = net.start(launched);
+        crew.launched(&net, Way::new(), firing.clone());
+        crew.hire = Box::new(no_worker);
+        assert!(crew.seat(&net, second).unwrap().is_none(), "a wait");
+
+        assert!(net.is_waiting_for_thread(second));
+        let refused = net.fire_with(second, two).unwrap_err();
+        assert!(
+            matches!(&refused, NetError::WaitingForThread(waiting) if waiting.refused),
+            "{refused}"
+        );
+        go_first.send(()).unwrap();
+        net.wait(&[firing]).unwrap();
+        assert!(!net.is_waiting_for_thread(second), "First's share is back");
+        go_second.send(()).unwrap();
+        let firing = net.fire_with(second, two).unwrap().expect("named");
+        net.wait(&[firing]).unwrap();
     }
 
     /// The land phase lands what has come home in the order the firings

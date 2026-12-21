@@ -17,7 +17,10 @@
 //! launches only when its share, added to what is in use, is no more than
 //! the limit. The sum is a sum of fractions, compared exactly in whole
 //! numbers, never in floating point. A net a scope lends counts the calls in
-//! the nets around it, which the scope lends it.
+//! the nets around it, which the scope lends it. Where the system refuses a
+//! thread to a launch anywhere in the tree while a call counts, the limit is
+//! reached for the whole tree until a call's share is given back anywhere
+//! in it ([`Net::thread_refused`](crate::Net::thread_refused)).
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -73,8 +76,9 @@ pub(crate) struct Capacity {
     /// no entry is 0.
     in_flight: BTreeMap<NonZeroU32, u64>,
     /// Whether the system has refused a thread below the cap while a
-    /// transition function was in flight: until one is counted out, no
-    /// function that needs a thread starts, as if the cap were reached.
+    /// transition function was in flight, in this call or before it in the
+    /// tree: until one is counted out, no function that needs a thread
+    /// starts, as if the cap were reached.
     refused: bool,
 }
 

@@ -3338,10 +3338,12 @@ fn not_reserved_words(refused: &NotReserved) -> String {
 /// ([`Net::threads`](crate::Net::threads)), and the calls of transition functions on threads anywhere in the net's
 /// tree, the nets around it included, each using `1 / per_thread` of one.
 /// Where the system refuses a thread below the limit while such a call is
-/// in use, that is the limit reached too, `refused` true. Nothing changed:
-/// it may launch once a call's share is given back, which happens only as
-/// the net records how a call ended, its firing landed or failed or its try
-/// failed, or tells an abandoned function's return.
+/// in use, that is the limit reached too, `refused` true, for every launch
+/// in the tree ([`Net::thread_refused`](crate::Net::thread_refused)).
+/// Nothing changed: it may launch once a call's share is given back
+/// anywhere in the tree, which happens only as a net records how a call
+/// ended, its firing landed or failed or its try failed, or tells an
+/// abandoned function's return.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(

@@ -275,8 +275,8 @@ impl Net {
         transition: TransitionId,
         next_try: super::tries::NextTry,
     ) {
-        let flight = self.transitions[transition.0 as usize]
-            .take_flight(id)
+        let flight = self
+            .take_flight(transition, id)
             .expect("a firing that tries again is in flight until it does");
         self.release_room(&flight.room);
         let hold = flight.hold.upgrade();
@@ -335,8 +335,8 @@ impl Net {
             room,
             hold,
             ..
-        } = self.transitions[transition.0 as usize]
-            .take_flight(id)
+        } = self
+            .take_flight(transition, id)
             .expect("a firing that is ended is in flight until it is ended");
         // Its tokens go back below, into the room they kept; the room it
         // reserved in the nets it took is given back now, whoever still
@@ -882,9 +882,13 @@ impl Net {
             held,
             shares,
             watch,
+            share,
             ..
         } in returned
         {
+            if share.is_some() {
+                self.share_given_back();
+            }
             // The tokens it held are free from here, and no sooner.
             drop(shares);
             for (place, _) in held {

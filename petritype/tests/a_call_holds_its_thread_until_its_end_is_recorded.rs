@@ -1691,3 +1691,277 @@ fn a_call_that_states_no_thread_limit_judges_by_the_one_in_force() {
     assert_eq!(net.threads(), NonZeroUsize::MIN);
     net.wait(&[launched]).unwrap();
 }
+
+/// What starts no thread: the system refusing every one.
+fn no_thread(_: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    Err(std::io::Error::other("no threads here"))
+}
+
+/// What starts a thread for each transition function, as the system would.
+fn a_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::spawn(work);
+    Ok(())
+}
+
+/// Whether `launched` was refused for a thread the system refused.
+fn refused_a_thread(launched: Result<Option<Firing>, NetError>) -> bool {
+    matches!(launched, Err(NetError::WaitingForThread(waiting)) if waiting.refused)
+}
+
+/// The net around, whose `Own` takes from `OwnIn`, and the net in its
+/// place `Desk`, which takes turns with it, whose `Work` takes from `Todo`:
+/// each on a thread, of an auto-concurrency of 2, with two tokens, held at
+/// a gate of its own.
+struct Refusing {
+    net: Net,
+    desk: PlaceRef<Net>,
+    own: TransitionId,
+    work: TransitionId,
+    out: PlaceRef<u32>,
+    own_gate: Gate,
+    work_gate: Gate,
+}
+
+fn refusing() -> Refusing {
+    let (own_gate, work_gate) = (Gate::new(), Gate::new());
+    let mut inner = NetBuilder::new();
+    let todo = inner.place::<u32>("Todo");
+    let done = inner.place::<u32>("Done");
+    inner.seed(todo, [1, 2]);
+    let held = work_gate.clone();
+    let work = inner
+        .transition(
+            "Work",
+            (TakeArc::new(todo).named("from"),),
+            (done.named("to").passing_on("from"),),
+            move |n: Lent<u32>| {
+                held.pass();
+                (n.pass_on(),)
+            },
+        )
+        .auto_concurrency(2)
+        .id();
+    let mut b = NetBuilder::new();
+    let desk = b.place_nested::<Net>("Desk");
+    let own_in = b.place::<u32>("OwnIn");
+    let out = b.place::<u32>("Out");
+    b.seed(desk, [inner.build().unwrap()]);
+    b.seed(own_in, [3, 4]);
+    b.stepping(desk, petritype::Stepping::TakeTurns);
+    let held = own_gate.clone();
+    let own = b
+        .transition(
+            "Own",
+            (TakeArc::new(own_in).named("from"),),
+            (out.named("to").passing_on("from"),),
+            move |n: Lent<u32>| {
+                held.pass();
+                (n.pass_on(),)
+            },
+        )
+        .auto_concurrency(2)
+        .id();
+    Refusing {
+        net: b.build().unwrap(),
+        desk,
+        own,
+        work,
+        out,
+        own_gate,
+        work_gate,
+    }
+}
+
+/// A launch judged against `threads` threads that waits for its firing's end.
+fn waited(threads: usize) -> Launch {
+    Launch {
+        threads: NonZeroUsize::new(threads),
+        wait: true,
+    }
+}
+
+/// A thread the system refused is the tree's (`firing.md` 15): once a
+/// launch anywhere in a tree is refused one while a call on a thread
+/// counts there, every launch in the tree waits for a thread, though the
+/// system would give one, until a call's share is given back anywhere in
+/// the tree. Refused in the net around while `Work` counts in the net at
+/// `Desk`, the refusal holds in both nets and is lifted as `Work` lands
+/// there; refused in that net while `Own` counts around it, it is lifted as
+/// `Own` lands.
+#[test]
+fn a_thread_the_system_refused_holds_the_tree_back_until_a_share_is_given_back() {
+    let Refusing {
+        mut net,
+        desk,
+        own,
+        work,
+        own_gate,
+        work_gate,
+        ..
+    } = refusing();
+    own_gate.open();
+    let working = inside(&mut net, desk, |inner| {
+        inner.fire_with(work, capped(8)).unwrap().expect("named")
+    });
+    work_gate.arrivals(1);
+    net.set_thread_starter(no_thread);
+    assert!(refused_a_thread(net.fire_with(own, capped(8))));
+    net.set_thread_starter(a_thread);
+    assert!(
+        refused_a_thread(net.fire_with(own, capped(8))),
+        "the system would start a thread now, and the refusal stands"
+    );
+    assert!(net.is_waiting_for_thread(own));
+    assert_eq!(net.step_with(capped(8)).unwrap(), []);
+    let inner_waits = inside(&mut net, desk, |inner| {
+        (
+            inner.is_waiting_for_thread(work),
+            refused_a_thread(inner.fire_with(work, capped(8))),
+        )
+    });
+    assert_eq!(inner_waits, (true, true), "the net inside waits too");
+
+    work_gate.open();
+    inside(&mut net, desk, |inner| inner.wait(&[working])).unwrap();
+    assert!(
+        !net.is_waiting_for_thread(own),
+        "Work's share was given back"
+    );
+    let owned = net.fire_with(own, waited(8)).unwrap().expect("named");
+    assert!(landed(&owned));
+
+    let Refusing {
+        mut net,
+        desk,
+        own,
+        work,
+        own_gate,
+        work_gate,
+        ..
+    } = refusing();
+    work_gate.open();
+    let owning = net.fire_with(own, capped(8)).unwrap().expect("named");
+    own_gate.arrivals(1);
+    let inner_waits = inside(&mut net, desk, |inner| {
+        inner.set_thread_starter(no_thread);
+        let first = refused_a_thread(inner.fire_with(work, capped(8)));
+        inner.set_thread_starter(a_thread);
+        (
+            first,
+            refused_a_thread(inner.fire_with(work, capped(8))),
+            inner.is_waiting_for_thread(work),
+        )
+    });
+    assert_eq!(
+        inner_waits,
+        (true, true, true),
+        "refused inside, while Own counts around it, and the refusal stands"
+    );
+    assert!(net.is_waiting_for_thread(own), "the net around waits too");
+    assert!(refused_a_thread(net.fire_with(own, capped(8))));
+
+    own_gate.open();
+    net.wait(&[owning]).unwrap();
+    let worked = inside(&mut net, desk, |inner| {
+        assert!(
+            !inner.is_waiting_for_thread(work),
+            "Own's share was given back"
+        );
+        inner.fire_with(work, waited(8)).unwrap().expect("named")
+    });
+    assert!(landed(&worked));
+}
+
+/// A run judges by the tree's refusal too: a thread the system refused a
+/// call before the run, while `Work` counts in the net at `Desk`, holds
+/// `Own` back in the run, though the run's own workers would start, until
+/// the run lands `Work`.
+#[test]
+fn a_run_waits_for_a_thread_the_system_refused_until_a_share_is_given_back() {
+    let Refusing {
+        mut net,
+        desk,
+        own,
+        work,
+        out,
+        own_gate,
+        work_gate,
+    } = refusing();
+    own_gate.open();
+    inside(&mut net, desk, |inner| {
+        inner.fire_with(work, capped(8)).unwrap().expect("named")
+    });
+    work_gate.arrivals(1);
+    net.set_thread_starter(no_thread);
+    assert!(refused_a_thread(net.fire_with(own, capped(8))));
+    net.set_thread_starter(a_thread);
+
+    let signal = RunSignal::new();
+    let _deadline = Deadline::on(&signal);
+    let stop = signal.clone();
+    let mut launched = Vec::new();
+    drivers::run_indefinitely(
+        &mut net,
+        Mode::ConcurrentWith {
+            threads: NonZeroUsize::new(8).unwrap(),
+        },
+        None,
+        &signal,
+        |net| {
+            // Called once before the first round, then at the end of each.
+            launched.push(net.transition_counts(own).launched);
+            if launched.len() == 2 {
+                work_gate.open();
+            }
+            if net.count(out.id()) == 2 {
+                stop.stop();
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        launched.get(1),
+        Some(&0),
+        "the first round launched no Own while the refusal stood: {launched:?}"
+    );
+    assert_eq!(net.count(out.id()), 2, "Own launched once Work landed");
+}
+
+/// The return of an abandoned function, told, gives its share back, and so
+/// lifts a thread the system refused while that share alone counted.
+/// `Work`'s function, abandoned in the net at `Desk`, has returned, its
+/// return not yet told: a fire of `Other` in the net around is refused a
+/// thread, and again once the system would give one; a catch-up inside
+/// tells the return, and `Other` launches.
+#[test]
+fn a_return_told_lifts_a_thread_the_system_refused() {
+    let Office {
+        mut net,
+        desk,
+        work,
+        other,
+        gate,
+        ..
+    } = office();
+    inside(&mut net, desk, |inner| {
+        inner.fire_with(work, capped(8)).unwrap().expect("named");
+    });
+    let returns = Returns::of(&mut net);
+    gate.arrivals(1);
+    inside(&mut net, desk, Net::cancel_in_flight);
+    gate.open();
+    returns.next();
+    assert_eq!(net.threads_in_use(), one_at(1), "its return not yet told");
+
+    net.set_thread_starter(no_thread);
+    assert!(refused_a_thread(net.fire_with(other, capped(8))));
+    net.set_thread_starter(a_thread);
+    assert!(refused_a_thread(net.fire_with(other, capped(8))));
+    assert!(net.thread_refused());
+
+    inside(&mut net, desk, Net::catch_up);
+    assert!(net.threads_in_use().is_empty(), "the return told");
+    assert!(!net.thread_refused());
+    let launched = net.fire_with(other, waited(8)).unwrap().expect("named");
+    assert!(landed(&launched));
+}

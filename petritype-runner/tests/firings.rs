@@ -470,6 +470,74 @@ fn a_transition_whose_function_does_not_fit_waits_for_a_thread_and_its_named_fir
     );
 }
 
+/// Whether the thread starter of [`refusing_yard`] refuses: set by the one
+/// test that loads it.
+static REFUSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Starts a thread for a transition function, unless [`REFUSING`] says the
+/// system refuses one.
+fn refusing_starter(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    if REFUSING.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(std::io::Error::other("no threads here"));
+    }
+    std::thread::spawn(work);
+    Ok(())
+}
+
+/// [`yard`], its threads started by [`refusing_starter`].
+fn refusing_yard(held: Held) -> impl Fn(&Params) -> Result<Net, LoadError> + Send + Sync + 'static {
+    let yard = yard(held);
+    move |params: &Params| {
+        let mut net = yard(params)?;
+        net.set_thread_starter(refusing_starter);
+        Ok(net)
+    }
+}
+
+/// A thread the system refused while a call counts holds every launch of
+/// the loaded tree back until a call's share is given back, though the
+/// system would start one meanwhile, and the state says `Slow` waits for a
+/// thread all that time.
+#[test]
+fn a_thread_the_system_refused_is_waited_for_until_a_share_is_given_back() {
+    let (gate, held) = gate();
+    let mut runner = Runner::over(NetEntry::new("yard", refusing_yard(held))).load("yard", 4);
+    runner.send("fire", json!({"transition": "Slow"}));
+    gate.reached();
+    REFUSING.store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = runner.send("fire", json!({"transition": "Slow"}));
+    REFUSING.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        refused[0]["error"]["code"], "waiting_for_thread",
+        "{refused:#?}"
+    );
+
+    assert_eq!(
+        runner.state()["transitions"]["Slow"]["waiting_for_thread"],
+        true,
+        "the refusal stands, with one of four threads in use"
+    );
+    let again = runner.send("fire", json!({"transition": "Slow"}));
+    assert_eq!(
+        again[0]["error"]["code"], "waiting_for_thread",
+        "{again:#?}"
+    );
+
+    gate.open();
+    let landed = runner.returned();
+    assert_eq!(landed[0]["method"], "landed", "{landed:#?}");
+    assert_eq!(
+        runner.state()["transitions"]["Slow"]["waiting_for_thread"],
+        false,
+        "the share Slow gave back lifts the refusal"
+    );
+    let launched = runner.send("fire", json!({"transition": "Slow"}));
+    assert_eq!(launched[0]["method"], "launched", "{launched:#?}");
+    gate.reached();
+    gate.open();
+    runner.returned();
+}
+
 /// What `Slow`'s function fails with: words the net first reads once the
 /// function is marked returned, before its result reaches the net, as it
 /// asks whether the failure passes the function's refused write on. The

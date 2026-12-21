@@ -305,8 +305,8 @@ impl Net {
         // flight left in its slot would strand the transition in flight.
         // Taken before the firing's mark lapses below, so that the net never
         // takes this firing for a dropped one.
-        let flight = self.transitions[transition.0 as usize]
-            .take_flight(id)
+        let flight = self
+            .take_flight(transition, id)
             .expect("a firing lands in the transition it is in flight in");
         drop(mark);
         self.mark_transition(transition);

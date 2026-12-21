@@ -1110,6 +1110,43 @@ impl Net {
         self.clock.shared().set_threads(threads);
     }
 
+    /// Whether the system refused a thread to a launch anywhere in this
+    /// net's tree, the outermost net and every net inside it, while a call
+    /// on a thread counted there, and no call's share has been given back
+    /// in the tree since. Until one is, every transition function that
+    /// needs a thread waits for one, as if the [thread limit](Net::threads)
+    /// were reached, though the system would start one meanwhile: a launch
+    /// of it is refused [`NetError::WaitingForThread`], its `refused` true,
+    /// and its transition [waits for a thread](Net::is_waiting_for_thread).
+    /// A share is given back as the net records how a call ended, its
+    /// firing landed or failed or its try failed, or tells an abandoned
+    /// function's return.
+    pub fn thread_refused(&self) -> bool {
+        self.clock.shared().thread_refused()
+    }
+
+    /// A call's share of a thread given back in this net's tree: a thread
+    /// the system refused is asked for again.
+    pub(crate) fn share_given_back(&self) {
+        self.clock.shared().set_thread_refused(false);
+    }
+
+    /// Takes the firing `id` of `transition` out of flight: a call's share
+    /// given back, where it is in flight on a thread.
+    pub(crate) fn take_flight(
+        &mut self,
+        transition: TransitionId,
+        id: FiringId,
+    ) -> Option<crate::transition::Flight> {
+        let slot = &mut self.transitions[transition.0 as usize];
+        let on_thread = slot.needs_thread();
+        let flight = slot.take_flight(id)?;
+        if on_thread && !flight.is_waiting() {
+            self.share_given_back();
+        }
+        Some(flight)
+    }
+
     /// The calls on threads in the nets around this one that a scope lends
     /// it, while the scope lasts.
     pub(crate) fn threads_lent(&self) -> Option<Arc<ThreadsLent>> {
@@ -1131,9 +1168,14 @@ impl Net {
     }
 
     /// The account a launching call here that states `cap` is judged
-    /// against, begun from [`in_use_counted`](Net::in_use_counted).
+    /// against, begun from [`in_use_counted`](Net::in_use_counted), and
+    /// refused where the tree's [`thread_refused`](Net::thread_refused) is.
     pub(crate) fn account(&self, cap: NonZeroUsize) -> Capacity {
-        Capacity::with(cap, self.in_use_counted())
+        let mut capacity = Capacity::with(cap, self.in_use_counted());
+        if self.thread_refused() {
+            capacity.refuse();
+        }
+        capacity
     }
 
     /// The cap a call that states none is judged against: the tree's
@@ -1420,6 +1462,7 @@ impl Net {
             }
             Err(_) if capacity.is_busy() => {
                 capacity.refuse();
+                self.clock.shared().set_thread_refused(true);
                 Err(NoSeat::Waiting(waiting(capacity)))
             }
             Err(Unseated::Thread(refused)) => Err(NoSeat::Unavailable(refused)),

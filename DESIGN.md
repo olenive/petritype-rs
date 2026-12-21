@@ -107,7 +107,7 @@ A transition function runs on a thread, inline, or, declared with
   its name and what it carries (§4.4).
 - **Marking**: the set of all tokens in all places.
 - **Switched on**: the author's on/off switch on a transition.
-- **Enabled**: switched on, fewer firings reserved or in flight than its
+- **Enabled**: switched on, fewer firings reserved, in flight or between tries than its
   **auto-concurrency**, its firing fits its places' limits, and a
   binding exists: tokens its arcs accept that its guard passes. Its
   **enabling degree** is how many more firings it could start now.
@@ -493,7 +493,7 @@ firing goes; this section keeps the overview and the reasons.
 ### 6.1 Enabled transitions and selection
 
 A transition is **enabled** when it is switched on, has fewer firings
-reserved or in flight than its auto-concurrency, its firing fits its
+reserved, in flight or between tries than its auto-concurrency, its firing fits its
 places' limits, and a binding exists that the arcs' filters and its guard
 accept. Its **enabling degree** is how many firings a `step` would start.
 Only free tokens count, so a transition whose arcs are met only by tokens

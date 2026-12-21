@@ -45,7 +45,7 @@ The words the two libraries share. Each rename and its reason is in
 | Its own conditions hold | enabled | Switched on, arcs and guard satisfied, its firing within its places' limits and its auto-concurrency |
 | May fire now | firable | The literature on time Petri nets: enabled, any delay passed, and not outranked |
 | Held back by a transition of higher priority | outranked | Plain words: the literature has none |
-| How many firings of one transition may be reserved or in flight at once | auto-concurrency | The literature's term; 1 unless declared |
+| How many firings of one transition may be reserved, in flight or between tries at once | auto-concurrency | The literature's term; 1 unless declared |
 | How many more firings a transition could start now | enabling degree | The literature's term; 0 for one enabled only by tokens in use |
 | Every firing that can start now, launched together | step | The literature's maximal step; one firing is `fire` |
 | The real time one firing may take, from its launch | real-time limit | Plain words; the net's clock is for timed transitions |

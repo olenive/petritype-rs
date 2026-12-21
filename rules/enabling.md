@@ -7,7 +7,7 @@
    its guard accept, while each inhibitor arc finds fewer than its count.
 2. A transition is enabled when it is switched on, a binding exists, its
    firing fits its places' limits (`places.md`), and fewer of its firings
-   are reserved or in flight than its auto-concurrency.
+   are reserved, in flight or between tries than its auto-concurrency.
 3. The engine searches for a binding with the arcs in declaration order
    and each arc's tokens oldest first, going back to an earlier arc's next
    token where a later arc or the guard finds nothing, or a limit that
@@ -25,8 +25,8 @@
    one such arc with a read arc of one token. The two arcs may share a
    place.
 6. Auto-concurrency is the most firings of a transition that may be
-   reserved or in flight at once: a whole number of 1 or more, 1 unless
-   declared. Above 1 no order is promised between them.
+   reserved, in flight or between tries at once: a whole number of 1 or
+   more, 1 unless declared. Above 1 no order is promised between them.
 7. The enabling degree is how many more firings its tokens, its places'
    limits and its auto-concurrency allow now, whatever its priority,
    delay or threads: the search made again with what each firing found

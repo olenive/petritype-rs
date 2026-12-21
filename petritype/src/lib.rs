@@ -350,7 +350,8 @@
 //!   while a transition is *enabled* when it is switched on, a binding
 //!   exists, its firing fits its places' limits
 //!   ([`NetBuilder::capacity`], [`NetBuilder::minimum`]), and fewer of its
-//!   firings are reserved or in flight than its auto-concurrency. A binding
+//!   firings are reserved, in flight or between tries than its
+//!   auto-concurrency. A binding
 //!   is a choice of tokens for every input arc that the arcs' filters and
 //!   the guard accept, found by one search, arcs in declaration order and
 //!   tokens oldest first.
@@ -374,7 +375,7 @@
 //! - [`Net::in_flight`] and [`Net::is_in_flight`] name the transitions with
 //!   a firing in flight, and [`Net::firings_in_flight`] the firings. Up to a
 //!   transition's [auto-concurrency](TransitionBuilder::auto_concurrency) of
-//!   its firings may be reserved or in flight at once, and
+//!   its firings may be reserved, in flight or between tries at once, and
 //!   [`Net::enabling_degree`] says how many more could start now.
 //! - [`Nested`] is a token type that carries Petri nets of its own, and
 //!   [`NetBuilder::place_nested`] the place that holds such tokens.

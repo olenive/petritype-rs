@@ -88,8 +88,8 @@ Python acceptance set.
 A Petri net has two kinds of nodes connected by directed arcs: **places** hold tokens of one declared type, and
 **transitions** take tokens from input places, run a function and land the results in output places. A transition
 is enabled when it is switched on, a binding exists (a choice of tokens for its input arcs that their filters and
-its guard accept), its firing fits its places' limits, and fewer of its firings are reserved or in flight than its
-auto-concurrency; it is firable once any delay has passed and nothing of higher priority in its net is firable or in
+its guard accept), its firing fits its places' limits, and fewer of its firings are reserved, in flight or between tries
+than its auto-concurrency; it is firable once any delay has passed and nothing of higher priority in its net is firable or in
 flight. The tokens across all places are the live state of the system.
 
 In the literature a net whose tokens carry data is a *coloured Petri net*: a token's value is its colour, and the
@@ -224,7 +224,7 @@ one firing at a time and deterministic, or concurrently. `rules/firing.md` has t
 - **Threads.** A transition function runs on a thread of its own unless its transition is `inline` or it is async.
   A tree of nets has one thread limit, 16 until a call states another (`Launch`, `Mode::ConcurrentWith`), and a
   call on a thread counts against it, `1 / per_thread` of a thread, until the net records how its firing ended.
-  Up to a transition's auto-concurrency of its firings, 1 unless declared, may be reserved or in flight at once.
+  Up to a transition's auto-concurrency of its firings, 1 unless declared, may be reserved, in flight or between tries at once.
 - **The real-time limit**, five minutes unless the transition or the net declares one. A firing out of time fails;
   a function on a thread cannot be stopped, so it runs on, abandoned, its result refused, and nothing launches in
   its tree until it returns (`net.abandoned()`).

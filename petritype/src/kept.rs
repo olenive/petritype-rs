@@ -25,9 +25,9 @@
 //!
 //! An answer is one working-out, in stages that share its notes of what
 //! each filter, filter over all and guard answered ([`Notes`]): the search
-//! for a launch among the free tokens; only where it finds none and a token
-//! the transition could use is in use, the search that counts tokens in
-//! use; and, each when first needed, the priority, the enabling degree,
+//! for a launch among the free tokens; only where it finds none, the
+//! search that counts tokens in use, which asks only about tokens in use
+//! and the choices that hold one; and, each when first needed, the priority, the enabling degree,
 //! which carries on from the launch binding, and what a place's limit holds
 //! it back by. No stage asks what an earlier one asked, so a designer's
 //! function is asked once of the same tokens, and its one answer stands.
@@ -62,8 +62,8 @@ use crate::transition::TransitionSlot;
 /// One transition's answer, as far as it has been worked out: one
 /// working-out, made in stages that each carry on from what the stages
 /// before asked ([`Notes`]). The search for a launch among the free tokens
-/// comes first; only where it finds none and a token the transition could
-/// use is in use, the search that counts those tokens; the priority, the
+/// comes first; only where it finds none, the search that counts the
+/// tokens in use, which asks only about them; the priority, the
 /// enabling degree and what a place's limit holds it back by, each when
 /// first needed.
 #[derive(Debug, Clone)]
@@ -610,7 +610,7 @@ impl Net {
         // at here.
         self.forget_held();
         let kept = {
-            let answers = self.kept.lock();
+            let mut answers = self.kept.lock();
             match answers[index].as_ref() {
                 Some(answer) if self.holds(answer) => {
                     if has(answer, part) {
@@ -622,7 +622,10 @@ impl Net {
                         }
                         return Ok(f(answer));
                     }
-                    Some(answer.clone())
+                    // Taken out while it is worked further, its notes with it,
+                    // and put back after: a reading meanwhile works its own
+                    // out.
+                    answers[index].take()
                 }
                 _ => None,
             }
@@ -782,12 +785,12 @@ impl Net {
             },
             &notes,
         );
-        // Where it cannot launch and no token it could use is in use, the
-        // search counting the tokens in use would make the same search.
+        // Where it cannot launch, the search counting the tokens in use:
+        // where none is in use, it walks the same choices, and reads every
+        // answer from the notes.
         answer.enabling = match answer.launch {
             Some(_) => None,
-            None if self.may_be_in_use(slot) => Some(self.enabling_now(index, &notes)),
-            None => Some(None),
+            None => Some(self.enabling_now(index, &notes)),
         };
         answer.notes = notes.into_inner();
         // An answer read from outside the net holds as long as it says, on
@@ -798,18 +801,6 @@ impl Net {
             .map(crate::clock::whole_milliseconds_up)
             .filter(|until| *until <= crate::clock::last_instant());
         answer
-    }
-
-    /// Whether a token at a place the transition `slot` takes or reads from
-    /// is in use to that arc, so that a launch passes it over
-    /// ([`Busy::launching`]).
-    fn may_be_in_use(&self, slot: &TransitionSlot) -> bool {
-        slot.inputs.iter().enumerate().any(|(arc, &(place, _))| {
-            let holder = crate::net::slot_of(&self.places, place);
-            holder.is_some_and(|holder| {
-                Busy::any_in(Busy::launching().for_arc(slot, arc, Some(holder)), holder)
-            })
-        })
     }
 
     /// The binding that makes the transition at `index` enabled, every token
@@ -956,7 +947,7 @@ impl Net {
     /// checks what it keeps, the check, of this net and every net inside
     /// it.
     pub(crate) fn begin_need(&self) -> crate::clock::Work {
-        let (work, began) = crate::clock::Work::begin(self.clock.shared());
+        let (work, began) = crate::clock::Work::begin(&self.clock);
         if began {
             self.pend_external();
         }

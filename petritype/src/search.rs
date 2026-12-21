@@ -159,8 +159,9 @@ pub(crate) struct Notes {
     /// the tokens it was handed: the positions chosen.
     chose: HashMap<(usize, Vec<usize>), Vec<usize>>,
     /// What each guard said, by its index among the transition's guards
-    /// and the positions each arc it names chose.
-    said: HashMap<(usize, Vec<Vec<usize>>), bool>,
+    /// and the positions each arc it names chose, each arc's after their
+    /// count.
+    said: HashMap<(usize, Vec<usize>), bool>,
 }
 
 /// [`search_setting_aside`] with nothing set aside and no place's limits
@@ -464,8 +465,8 @@ struct Search<'s> {
     /// search reads and adds to.
     notes: &'s RefCell<Notes>,
     /// Per input arc, its filter with the parameters read, never pinned:
-    /// what a token is asked of.
-    plain: Vec<Resolved<'s>>,
+    /// what a token is asked of, read once a filter is first asked.
+    plain: std::cell::OnceCell<Vec<Resolved<'s>>>,
 }
 
 impl<'s> Search<'s> {
@@ -498,11 +499,7 @@ impl<'s> Search<'s> {
             follows: Vec::new(),
             first: None,
             notes,
-            plain: transition
-                .filters
-                .iter()
-                .map(|filter| resolve(filter.as_ref(), params))
-                .collect(),
+            plain: std::cell::OnceCell::new(),
         };
         if search.limited {
             search.take_all = transition
@@ -595,6 +592,17 @@ impl<'s> Search<'s> {
         self.take_all.get(arc).copied().flatten()
     }
 
+    /// The filter of the arc at `arc`, its parameters read, never pinned.
+    fn plain(&self, arc: usize) -> &Resolved<'s> {
+        &self.plain.get_or_init(|| {
+            self.transition
+                .filters
+                .iter()
+                .map(|filter| resolve(filter.as_ref(), self.params))
+                .collect()
+        })[arc]
+    }
+
     /// Whether the filter of the arc at `arc` keeps the token at `at` of
     /// `slot`, its place (its port, for a window): asked once in the
     /// working-out, and read from its notes after.
@@ -610,7 +618,7 @@ impl<'s> Search<'s> {
             return kept;
         }
         let value = &*slot.tokens[at].1;
-        let kept = self.plain[arc].accepts(&keys_or_none(slot, value), value);
+        let kept = self.plain(arc).accepts(&keys_or_none(slot, value), value);
         let mut notes = self.notes.borrow_mut();
         if notes.filtered.len() <= arc {
             notes
@@ -666,7 +674,7 @@ impl<'s> Search<'s> {
         let Some(slot) = slot_of(self.places, place) else {
             return Vec::new();
         };
-        self.tokens(arc, place, &self.plain[arc])
+        self.tokens(arc, place, self.plain(arc))
             .filter(|&(at, _)| !aside.contains(&at))
             .filter(|&(at, _)| busy.is_none_or(|busy| !busy.holds(slot, at)))
             .take(most)
@@ -733,7 +741,7 @@ impl<'s> Search<'s> {
         };
         match self.transition.filters[arc].as_ref() {
             Some(filter) if filter.over_all().is_none() => self
-                .tokens(arc, place, &self.plain[arc])
+                .tokens(arc, place, self.plain(arc))
                 .any(|(at, _)| busy.holds(slot, at)),
             _ => Busy::any_in(Some(busy), slot),
         }
@@ -1043,7 +1051,7 @@ impl<'s> Search<'s> {
                 if kind.consumes() && (self.shared(arc) || self.follows(arc)) {
                     let waits = match filter {
                         Some(filter) if filter.over_all().is_none() => self
-                            .tokens(arc, place, &self.plain[arc])
+                            .tokens(arc, place, self.plain(arc))
                             .any(|(at, _)| !aside.contains(&at) && in_use(at)),
                         _ => (0..slot.tokens.len()).any(|at| !aside.contains(&at) && in_use(at)),
                     };
@@ -1146,18 +1154,18 @@ impl<'s> Search<'s> {
     /// read from its notes after.
     fn passes(&self, guard: usize, chosen: &[Option<Chosen>]) -> bool {
         let asked = &self.transition.asked[guard];
-        let key = (
-            guard,
-            asked
-                .arcs()
-                .map(|arc| {
-                    chosen[arc]
-                        .as_ref()
-                        .map(Chosen::positions)
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>(),
-        );
+        let mut positions = Vec::new();
+        for arc in asked.arcs() {
+            match &chosen[arc] {
+                Some(Chosen::One(at, _)) => positions.extend([1, *at]),
+                Some(Chosen::Many(list)) => {
+                    positions.push(list.len());
+                    positions.extend(list.iter().map(|&(at, _)| at));
+                }
+                _ => positions.push(0),
+            }
+        }
+        let key = (guard, positions);
         if let Some(&said) = self.notes.borrow().said.get(&key) {
             return said;
         }

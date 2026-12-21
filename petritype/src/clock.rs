@@ -437,18 +437,23 @@ pub(crate) struct SharedClock {
 /// answered holds for the piece of work it was asked in alone. A move of
 /// the tree's clock is a change that reaches what reads external state: it
 /// is asked again after it, within the call that moved the clock too.
+/// Only the call that began a piece of work holds it: one that joins it
+/// ends within it, so holds nothing.
 #[must_use = "a piece of work lasts while it is held"]
-pub(crate) struct Work(Arc<SharedClock>);
+pub(crate) struct Work(Option<Arc<SharedClock>>);
 
 impl Work {
-    /// Begins a piece of work in the tree of `shared`, or joins the one
-    /// under way; with whether it began one.
-    pub(crate) fn begin(shared: Arc<SharedClock>) -> (Work, bool) {
-        let began = shared.open.fetch_add(1, Ordering::SeqCst) == 0;
-        if began {
-            shared.work.fetch_add(1, Ordering::SeqCst);
+    /// Begins a piece of work in the tree this net's clock is in, or joins
+    /// the one under way; with whether it began one.
+    pub(crate) fn begin(clock: &NetClock) -> (Work, bool) {
+        let link = clock.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let shared = &link.shared;
+        if shared.open.load(Ordering::SeqCst) > 0 {
+            return (Work(None), false);
         }
-        (Work(shared), began)
+        shared.open.fetch_add(1, Ordering::SeqCst);
+        shared.work.fetch_add(1, Ordering::SeqCst);
+        (Work(Some(Arc::clone(shared))), true)
     }
 }
 
@@ -463,14 +468,21 @@ impl SharedClock {
 impl std::fmt::Debug for Work {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Work")
-            .field(&self.0.work.load(Ordering::SeqCst))
+            .field(
+                &self
+                    .0
+                    .as_ref()
+                    .map(|shared| shared.work.load(Ordering::SeqCst)),
+            )
             .finish()
     }
 }
 
 impl Drop for Work {
     fn drop(&mut self) {
-        self.0.open.fetch_sub(1, Ordering::SeqCst);
+        if let Some(shared) = &self.0 {
+            shared.open.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 

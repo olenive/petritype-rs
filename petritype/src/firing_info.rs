@@ -106,7 +106,7 @@ impl FiringInfo {
 
     /// Whether the engine has abandoned the firing: it has run out of its
     /// real-time limit or its net's clock reads its deadline, whether or
-    /// not the net has noticed yet, or it was cancelled. An abandoned
+    /// not the net has noticed yet, or a cancel of it was asked. An abandoned
     /// transition function runs on, but its result and every write it tries
     /// into a net are refused, so it may as well end.
     pub fn abandoned(&self) -> bool {

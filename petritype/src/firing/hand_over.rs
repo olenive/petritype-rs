@@ -254,8 +254,8 @@ struct Phase {
     /// The executor of an async function let go of its task unfinished:
     /// the firing fails as cancelled, whatever tries remain.
     let_go: bool,
-    /// The engine abandoned the firing first as it was cancelled or
-    /// dropped, not at a limit: what a write it refuses says.
+    /// A cancel of the firing was asked, or the engine abandoned it first
+    /// as it was dropped, not at a limit: what a write it refuses says.
     cancelled: bool,
     /// When the engine first abandoned the firing, its function had begun
     /// and not returned: it is abandoned, listed until it returns and told
@@ -620,20 +620,29 @@ impl FunctionWatch {
         }
     }
 
-    /// Whether the engine has abandoned the firing, or it has run out of a
-    /// limit, which the clocks say before the engine notices: what a
-    /// transition function that asked for its firing reads. Asking finds no
+    /// Whether the engine has abandoned the firing, a cancel of it is
+    /// asked, or it has run out of a limit, which the clocks say before the
+    /// engine notices: what a transition function that asked for its firing
+    /// reads. Asking finds no
     /// limit for the engine: the net's own look decides which ended the
     /// firing.
     pub(crate) fn abandoned(&self) -> bool {
         // The lock let go of before `passed` is worked out.
         let phase = *self.phase();
-        phase.abandoned || phase.ran_out.is_some() || self.passed().is_some()
+        phase.abandoned || phase.cancelled || phase.ran_out.is_some() || self.passed().is_some()
+    }
+
+    /// A cancel of the firing is asked: from now every write of its
+    /// function is refused as cancelled, and the firing reads abandoned.
+    /// Asked only of a firing in flight that no limit has ended, which the
+    /// cancel then ends.
+    pub(crate) fn ask_cancel(&self) {
+        self.phase().cancelled = true;
     }
 
     /// Why the firing is [`abandoned`](FunctionWatch::abandoned), as its
-    /// function's refused write says it: cancelled, where a cancel or a
-    /// drop abandoned it first, else by the limit it ran out of, found and
+    /// function's refused write says it: cancelled, where a cancel was asked
+    /// or a drop abandoned it first, else by the limit it ran out of, found and
     /// kept here if the engine has not noticed it yet, so that the firing
     /// ends by the same one. `None` while it is not.
     pub(crate) fn abandoned_as(&self) -> Option<FailureKind> {

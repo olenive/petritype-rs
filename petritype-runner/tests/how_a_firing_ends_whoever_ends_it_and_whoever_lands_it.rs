@@ -5,8 +5,9 @@
 //! - the kind told is that of what ended the firing first, and a failure of
 //!   its function afterwards is told after it and never in its place;
 //! - a firing ended from outside places no output, and its tokens go back;
-//! - a write its function asks once the end has come is refused at once
-//!   (`NetError::FiringAbandoned`) and is not told as a failure of its own;
+//! - a write its function asks once the end has come, or once a cancel of
+//!   its net has begun, is refused at once (`NetError::FiringAbandoned`)
+//!   and is not told as a failure of its own;
 //! - an abandoned function's return, `FunctionReturned`, is told after the
 //!   end;
 //! - the threads in use change only at moments the net tells, never exceed
@@ -1242,7 +1243,8 @@ fn expect_the_rules(case: Case, seen: &Seen, hooks: &Hooks) {
 }
 
 /// What each act the function asked came to: a write asked once the end
-/// has come is refused at once, for that end; any other is taken.
+/// has come, or in a cancel's turn, is refused at once, for that end; any
+/// other is taken.
 fn expect_answers(case: Case, answers: &[Answer]) {
     let (writes, reads) = match case.does {
         Does::Writes => (1, 0),
@@ -1414,17 +1416,6 @@ fn one(case: Case) {
     );
 }
 
-/// Why no decided rule settles what `case` should do, where it is one
-/// the main tests leave to [`the_cases_no_rule_decides_yet`]; `None` for
-/// every other.
-fn undecided(case: Case) -> Option<&'static str> {
-    (case.end == End::Cancel && case.does == Does::Writes).then_some(
-        "a write asked in a cancel's turn, once the cancel of the whole net has begun and before \
-         it comes to the firing, is taken and dropped with the firing; the Python library refuses \
-         it at once; whether a cancel is asked of every firing before it ends any is not decided",
-    )
-}
-
 /// Runs each of `cases`, and fails with every case that broke a rule.
 fn each_of(cases: impl Iterator<Item = Case>) -> usize {
     let mut broken = Vec::new();
@@ -1449,12 +1440,10 @@ fn each_of(cases: impl Iterator<Item = Case>) -> usize {
     ran
 }
 
-/// Runs every case of `who` that can occur and that a rule decides,
-/// `cases` of them.
+/// Runs every case of `who` that can occur, `cases` of them.
 fn every_case_of(who: Who, cases: usize) {
-    let ran = each_of(combinations().filter(|case| {
-        case.who == who && cannot_occur(*case).is_none() && undecided(*case).is_none()
-    }));
+    let ran =
+        each_of(combinations().filter(|case| case.who == who && cannot_occur(*case).is_none()));
     assert_eq!(ran, cases);
 }
 
@@ -1472,24 +1461,12 @@ macro_rules! landed_by {
 }
 
 landed_by! {
-    a_firing_the_call_lands_or_ends_ends_once_as_what_ended_it_first: Who::TheCall, 58;
+    a_firing_the_call_lands_or_ends_ends_once_as_what_ended_it_first: Who::TheCall, 59;
     a_firing_a_catch_up_of_its_net_lands_ends_once_as_what_ended_it_first: Who::CatchUp, 40;
-    a_firing_a_call_on_the_net_around_it_lands_ends_once_as_what_ended_it_first: Who::Around, 48;
-    a_firing_a_sequential_run_lands_ends_once_as_what_ended_it_first: Who::Sequential, 48;
-    a_firing_a_concurrent_run_lands_ends_once_as_what_ended_it_first: Who::Concurrent, 48;
+    a_firing_a_call_on_the_net_around_it_lands_ends_once_as_what_ended_it_first: Who::Around, 49;
+    a_firing_a_sequential_run_lands_ends_once_as_what_ended_it_first: Who::Sequential, 49;
+    a_firing_a_concurrent_run_lands_ends_once_as_what_ended_it_first: Who::Concurrent, 49;
     a_firing_the_runner_s_wake_lands_ends_once_as_what_ended_it_first: Who::RunnersWake, 40;
-}
-
-/// The cases no decided rule settles, each held to what the Python library
-/// does: a write `Park`'s function asks in a cancel's turn is refused at once
-/// there, and taken in Rust.
-#[test]
-#[ignore = "whether a write asked once a net's cancel has begun is refused at once is not decided"]
-fn the_cases_no_rule_decides_yet() {
-    let ran = each_of(
-        combinations().filter(|case| cannot_occur(*case).is_none() && undecided(*case).is_some()),
-    );
-    assert_eq!(ran, 4);
 }
 
 /// How many combinations run, and how many each rule leaves out: a change

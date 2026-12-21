@@ -172,8 +172,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -214,8 +214,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -714,8 +714,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -872,8 +872,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -918,8 +918,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -1423,8 +1423,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -1494,8 +1494,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "path": [
@@ -1639,8 +1639,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1681,8 +1681,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -1788,8 +1788,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          10,
@@ -2357,8 +2357,8 @@
         "launched_at": "<time>"
        }
       ],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          10,
@@ -2405,8 +2405,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -3631,8 +3631,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "waiting": {
@@ -4458,8 +4458,8 @@
        "last_progress_at": "2026-12-14T08:00:01.000Z"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "waiting": {
@@ -4569,8 +4569,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          10,
@@ -4653,8 +4653,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",

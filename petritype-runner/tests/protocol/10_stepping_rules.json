@@ -308,8 +308,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -475,8 +475,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "path": [
@@ -537,8 +537,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -617,8 +617,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -707,8 +707,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -797,8 +797,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -927,8 +927,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1017,8 +1017,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -1099,8 +1099,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1141,8 +1141,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -1218,8 +1218,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1298,8 +1298,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -1405,8 +1405,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1447,8 +1447,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -1524,8 +1524,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1604,8 +1604,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -1681,8 +1681,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1716,8 +1716,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -1793,8 +1793,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1873,8 +1873,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -2176,8 +2176,8 @@
        "last_progress_at": "<time>"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -2258,8 +2258,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -2338,8 +2338,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -2388,8 +2388,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -2478,8 +2478,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -2563,8 +2563,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -2653,8 +2653,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -2690,8 +2690,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -2732,8 +2732,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -2777,8 +2777,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -2857,8 +2857,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -2924,8 +2924,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -2966,8 +2966,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -3011,8 +3011,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -3091,8 +3091,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -3128,8 +3128,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -3163,8 +3163,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",
@@ -3208,8 +3208,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -3288,8 +3288,8 @@
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "marking_version": "<version>",

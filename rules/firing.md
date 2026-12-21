@@ -92,21 +92,21 @@ Drawn: `waits for launch` in the transition's box.
     saying why: a named fire is refused, and an unnamed fire, a step and
     a run end with that error. A reservation needs none until its launch.
 15. Every call of a transition function on a thread counts against the
-    thread limit of its tree, one count over the outermost net and every
-    net inside it: from the launch of its try until the net records how
-    the try ended, its firing landed or failed or the try failed, and an
-    abandoned function's until its return is told (rule 19). So the
-    count changes only at a moment the net tells, and every reading of
-    it, a runner's included, says the same. The limit a call states is
-    in force in the whole tree until another is stated; a call that
-    states none judges by it, and by 16 on every machine where none ever
-    was. A net taken out of its tree with its token forms a tree of its
-    own, in which none has been stated. A firing launches only when its
-    function fits within the limit; otherwise a fire that names its
-    transition is refused, and in a step or a run the transition waits,
-    firable, its tokens in their places. An async firing takes no thread
-    of the library's and counts against nothing but its transition's
-    auto-concurrency.
+    thread limit of its tree, in one count, its threads in use, over the
+    outermost net and every net inside it: from the launch of its try
+    until the net records how the try ended, its firing landed or failed
+    or the try failed, and an abandoned function's until its return is
+    told (rule 19). So the count changes only at a moment the net tells,
+    and every reading of it, a runner's included, says the same. The
+    limit a call states is in force in the whole tree until another is
+    stated; a call that states none judges by it, and by 16 on every
+    machine where none ever was. A net taken out of its tree with its
+    token forms a tree of its own, in which none has been stated. A
+    firing launches only when its function fits within the limit;
+    otherwise a fire that names its transition is refused, and in a step
+    or a run the transition waits, firable, its tokens in their places.
+    An async firing takes no thread of the library's and counts against
+    nothing but its transition's auto-concurrency.
 16. A transition may count each call of its transition function as a
     share of a thread, so that several run for each thread counted; each
     still runs on a thread of its own. A share declared for an async
@@ -186,12 +186,13 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     what has returned and fails what is out of time, then fails every
     other firing reserved, between tries or in flight as cancelled; a
     function still running on a thread is abandoned, and an async one
-    stopped (rule 18). Cancelling a run lands nothing first: a firing
-    whose function had failed fails with that failure, and one out of
-    time by its limit. Once a firing's cancel is asked, whichever call
-    lands it ends it as the cancel would and launches no try of it: its
-    result refused, its tokens back, and its function's own failure told
-    after the cancel.
+    stopped (rule 18). It asks every such firing's cancel before it ends
+    any. Cancelling a run lands nothing first: a firing whose function
+    had failed fails with that failure, and one out of time by its
+    limit. Once a firing's cancel is asked, whichever call lands it ends
+    it as the cancel would and launches no try of it: its result
+    refused, its tokens back, and its function's own failure told after
+    the cancel.
 
 ## Tries
 

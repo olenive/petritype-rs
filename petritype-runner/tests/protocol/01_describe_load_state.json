@@ -434,8 +434,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -496,8 +496,8 @@
       },
       "progress": "<any>",
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }

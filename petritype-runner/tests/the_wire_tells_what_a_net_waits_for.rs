@@ -335,7 +335,7 @@ fn ring(said_where: &str) -> Value {
         "words": format!("waits for the clock: transition \"Ring\" is due to fire at {}{said_where}", at(10)),
         "transition": "Ring",
         "at": at(10),
-        "due": "fire",
+        "what": "fire",
         "switched_off": false,
     })
 }
@@ -477,7 +477,7 @@ fn a_run_given_until_stops_as_the_library_s_run_ends() {
                 "path": [{"place": "Shelf", "token": token, "net": ""}],
                 "nested_id": nested_id,
                 "at": at(20),
-                "due": "fire",
+                "what": "fire",
                 "switched_off": false,
             }),
             "{reserved}: the run's stop"
@@ -548,7 +548,7 @@ fn a_state_tells_what_the_net_waits_for() {
             "firing": 1,
             "transition": "Charge",
             "at": at(20),
-            "due": "try",
+            "what": "try",
             "switched_off": false,
         }),
         "a try due later"

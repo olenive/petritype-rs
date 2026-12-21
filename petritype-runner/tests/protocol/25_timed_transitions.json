@@ -550,7 +550,7 @@
        "words": "<label>",
        "transition": "Stir",
        "at": "2026-12-12T06:10:00.000Z",
-       "due": "fire",
+       "what": "fire",
        "switched_off": false
       }
      }

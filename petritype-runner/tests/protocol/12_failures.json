@@ -3641,7 +3641,7 @@
        "firing": 1,
        "transition": "Polish",
        "at": "2026-12-14T08:00:01.000Z",
-       "due": "try",
+       "what": "try",
        "switched_off": false
       }
      }
@@ -3889,7 +3889,7 @@
         "firing": 3,
         "transition": "Polish",
         "at": "2026-12-14T08:00:02.000Z",
-        "due": "try",
+        "what": "try",
         "switched_off": false
        }
       },

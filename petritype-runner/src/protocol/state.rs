@@ -90,7 +90,7 @@ pub struct Waiting {
     pub at: Option<String>,
     /// For the clock, what is due then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub due: Option<WaitingDue>,
+    pub what: Option<WaitingDue>,
     /// For the clock, whether it is the deadline of a firing between tries
     /// whose transition is switched off; always sent on a clock wait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,7 +127,8 @@ pub enum WaitingKind {
     Held,
 }
 
-/// What is due on the clock a [`Waiting`] waits for.
+/// What is due on the clock a [`Waiting`] waits for, its
+/// [`what`](Waiting::what).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitingDue {

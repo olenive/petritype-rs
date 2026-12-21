@@ -861,8 +861,8 @@ pub(crate) struct Due {
     pub(crate) kind: DueKind,
 }
 
-/// What is due at an instant on a net's clock, as a
-/// [`ClockWaiting`](crate::ClockWaiting) names it: a timed transition's
+/// What is due at an instant on a net's clock, as a clock wait's
+/// [`what`](crate::ClockWaiting::what) names it: a timed transition's
 /// firing, a recheck, a firing's net-time deadline or its next try, the
 /// last two with the firing's id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

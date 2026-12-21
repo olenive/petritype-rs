@@ -879,7 +879,7 @@
         "words": "<label>",
         "transition": "Rise",
         "at": "2026-12-12T07:00:00.000Z",
-        "due": "fire",
+        "what": "fire",
         "switched_off": false
        }
       }
@@ -914,7 +914,7 @@
         "words": "<label>",
         "transition": "Rise",
         "at": "2026-12-12T07:00:00.000Z",
-        "due": "fire",
+        "what": "fire",
         "switched_off": false
        }
       },
@@ -1025,7 +1025,7 @@
        "words": "<label>",
        "transition": "Rise",
        "at": "2026-12-12T07:00:00.000Z",
-       "due": "fire",
+       "what": "fire",
        "switched_off": false
       },
       "marking_version": "<version>",
@@ -1505,7 +1505,7 @@
        "words": "<label>",
        "transition": "Rise",
        "at": "2026-12-12T07:00:00.000Z",
-       "due": "fire",
+       "what": "fire",
        "switched_off": false
       }
      }

@@ -965,7 +965,7 @@ fn a_run_on_a_still_clock_stops_or_idles_waiting_for_the_clock() {
         "words": format!("waits for the clock: transition \"Bake\" is due to fire at {}", at(300)),
         "transition": "Bake",
         "at": at(300),
-        "due": "fire",
+        "what": "fire",
         "switched_off": false,
     });
     assert_eq!(

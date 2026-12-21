@@ -42,7 +42,7 @@ pub(super) fn wire(
         path,
         nested_id,
         at: None,
-        due: None,
+        what: None,
         switched_off: None,
         clock: None,
         token: None,
@@ -65,10 +65,10 @@ pub(super) fn wire(
         }
         petritype::Waiting::Clock(clock) => {
             said.kind = WaitingKind::Clock;
-            said.firing = clock.due.firing().map(|firing| firing.get());
+            said.firing = clock.what.firing().map(|firing| firing.get());
             said.transition = Some(clock.name.clone());
             said.at = Some(iso8601(clock.at));
-            said.due = Some(match clock.due {
+            said.what = Some(match clock.what {
                 petritype::DueKind::Recheck => WaitingDue::Recheck,
                 petritype::DueKind::Deadline(_) => WaitingDue::Deadline,
                 petritype::DueKind::Try(_) => WaitingDue::Try,
@@ -843,7 +843,7 @@ mod tests {
         }];
         let waiting =
             serde_json::to_value(wire(subnet, &prefix, None, (net.id(), LOADED), &found)).unwrap();
-        assert_eq!(waiting["due"], "recheck");
+        assert_eq!(waiting["what"], "recheck");
         assert_eq!(
             waiting["path"],
             json!([{"place": "Desk"}, {"place": "Tills", "token": till.to_string(), "net": ""}])

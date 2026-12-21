@@ -275,7 +275,7 @@ fn a_launch_carries_the_clock_beside_it() {
         assert_eq!(launch.transition, hold, "{shape:?}");
         let clock = launch.clock.expect("Ring is due later");
         assert_eq!(
-            (clock.at, clock.due, clock.transition, clock.name.as_str()),
+            (clock.at, clock.what, clock.transition, clock.name.as_str()),
             (nine() + secs(10), DueKind::Fire, ring, "Ring"),
             "{shape:?}"
         );
@@ -424,8 +424,8 @@ fn the_clock_is_told_with_its_instant_what_is_due_and_where() {
                 ),
             };
             assert_eq!(clock.at, nine() + secs(seconds), "{case}");
-            assert_eq!(clock.due, kind, "{case}");
-            assert_eq!(clock.due.firing(), firing, "{case}");
+            assert_eq!(clock.what, kind, "{case}");
+            assert_eq!(clock.what.firing(), firing, "{case}");
             assert_eq!(
                 (clock.transition, clock.name.as_str()),
                 (named, name),
@@ -1826,7 +1826,7 @@ fn a_run_given_until_that_cannot_bring_about_what_is_due_waits_for_it() {
                 other => panic!("{case}: {other:?}"),
             };
             assert_eq!(
-                (stuck.at, stuck.due, stuck.transition, stuck.name.as_str()),
+                (stuck.at, stuck.what, stuck.transition, stuck.name.as_str()),
                 (nine() + secs(20), DueKind::Fire, carried_ring, "Carried"),
                 "{case}: at the reading"
             );

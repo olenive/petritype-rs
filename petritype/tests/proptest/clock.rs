@@ -515,7 +515,7 @@ fn assert_still_invariants(
         if firable.is_empty() && any_waiting_later {
             prop_assert!(
                 matches!(&waiting, Some(Waiting::Clock(clock))
-                    if clock.due == DueKind::Fire && fix.timed.contains(&clock.transition)),
+                    if clock.what == DueKind::Fire && fix.timed.contains(&clock.transition)),
                 "{}: expected the clock and the timed transition first due when only \
                  future timed transitions enabled, got {:?}",
                 label,

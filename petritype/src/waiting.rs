@@ -83,7 +83,7 @@ pub struct ClockWaiting {
     /// ([`waiting_at_rest`](Net::waiting_at_rest)).
     pub at: SystemTime,
     /// What is due then, with the firing for a deadline or a try.
-    pub due: DueKind,
+    pub what: DueKind,
     /// The transition it is due of, in its net.
     pub transition: TransitionId,
     /// That transition's name.
@@ -278,7 +278,7 @@ const ABANDONED_TOKEN_WHY: &str = "a firing that ran out of time, passed its dea
 /// [`ClockWaiting`] tells it, its words not yet said where.
 struct DueHere {
     at: SystemTime,
-    due: DueKind,
+    what: DueKind,
     transition: TransitionId,
     name: String,
     switched_off: bool,
@@ -537,18 +537,18 @@ impl Net {
         Some(self.clock_said(due.path, here))
     }
 
-    /// What is due at `at` of this net's transition at `index`.
-    fn due_here(&self, index: usize, at: SystemTime, due: DueKind) -> DueHere {
+    /// `what`, due at `at`, of this net's transition at `index`.
+    fn due_here(&self, index: usize, at: SystemTime, what: DueKind) -> DueHere {
         let slot = &self.transitions[index];
-        let switched_off = matches!(due, DueKind::Deadline(id) if !slot.switched_on
+        let switched_off = matches!(what, DueKind::Deadline(id) if !slot.switched_on
             && slot.flight(id).is_some_and(|flight| flight.is_between_tries()));
         DueHere {
             at,
-            due,
+            what,
             transition: TransitionId::of(self.id, index),
             name: slot.name.clone(),
             switched_off,
-            words: self.own_due_words(index, at, due),
+            words: self.own_due_words(index, at, what),
         }
     }
 
@@ -561,7 +561,7 @@ impl Net {
                 self.where_said(&path)
             ),
             at: here.at,
-            due: here.due,
+            what: here.what,
             transition: here.transition,
             name: here.name,
             path,

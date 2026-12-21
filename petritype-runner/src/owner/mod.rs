@@ -38,7 +38,7 @@ use std::time::Duration;
 
 use petritype::{FiringId, InputToken, Net, NetId, PlaceId, SystemTime, Topology};
 
-use crate::errors::{CoreError, Reached, code_of, encapsulated_message};
+use crate::errors::{CoreError, Reached, code_of, encapsulated_message, outside_words};
 use crate::projection::Projection;
 use crate::protocol::{
     self, Describe, ErrorCode, LogEntry, Notification, PathStep, Request, Response,
@@ -897,18 +897,12 @@ impl RpcError {
     }
 
     /// The answer to an error of the core's or a factory's: the code
-    /// [`code_of`] gives it, and the error's `Display` as the message, but
-    /// for an error of the JSON route, which names a place by its name
-    /// alone ([`petritype::CommandError::message_naming`]).
+    /// [`code_of`] gives it, and the error's words for a reader outside the
+    /// process, each place and transition by its name alone and a token by
+    /// its number ([`petritype::NetError::message_naming`],
+    /// [`petritype::CommandError::message_naming`], [`outside_words`]).
     fn core(error: CoreError<'_>) -> RpcError {
-        let message = match error {
-            CoreError::Command(error) => error.message_naming(None, None),
-            CoreError::Net(error) => error.to_string(),
-            CoreError::Load(error) => error.to_string(),
-            CoreError::Filter(error) => error.to_string(),
-            CoreError::Press(error) => error.to_string(),
-        };
-        RpcError::new(code_of(error), message)
+        RpcError::new(code_of(error), outside_words(error))
     }
 
     /// [`core`](RpcError::core) for an error that a write at a net a

@@ -31,7 +31,7 @@ impl Loaded {
     /// named as the wire names it (PROTOCOL.md §3), the loaded net by the
     /// name `load` gave it ([`said_nets`]).
     pub(super) fn said(&self, levels: &[Level], error: &NetError) -> String {
-        let words = error.to_string();
+        let words = error.message_naming(None, None);
         let Some(asked) = descend(&self.net, levels) else {
             return words;
         };
@@ -271,7 +271,7 @@ impl Loaded {
             .to_string(),
             // The loaded net's own choice names no net.
             None if failed.path.is_empty() => String::new(),
-            None => return failed.to_string(),
+            None => return NetError::SelectionFailed(failed.clone()).message_naming(None, None),
         };
         failed.message_naming(&net)
     }

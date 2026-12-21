@@ -325,8 +325,8 @@ fn a_library_error_a_transition_function_returns_names_each_place_and_transition
                 let gone = "99".parse().expect("an id");
                 net.net().remove(ledger, gone).map(drop)
             },
-            // A token has no name, and keeps its id.
-            "place \"Ledger\" holds no token TokenId(99)",
+            // A token has no name, and goes by its number.
+            "place \"Ledger\" holds no token 99",
         ),
         (
             ledger(),
@@ -651,8 +651,9 @@ fn the_net_s_own_choice_names_each_transition_alone_and_keeps_its_display() {
              the firable transitions [\"Turn\" (TransitionId(0))], and answers with one of \
              them"
                 .to_owned(),
-            // A transition the net does not have has no name to go by.
-            format!("the selector chose TransitionId(9), which this net does not have; {offered}"),
+            // A transition the net does not have has no name to go by,
+            // and its id is not told.
+            format!("the selector chose a transition this net does not have; {offered}"),
         ),
         (
             failure(declining),

@@ -227,7 +227,9 @@ impl Owner {
                 // names it.
                 error => {
                     let message = match &error {
-                        PressError::Write(refused) => self.loaded_ref().said(&[], refused),
+                        PressError::Write(refused)
+                        | PressError::Switch(refused)
+                        | PressError::SetParam(refused) => self.loaded_ref().said(&[], refused),
                         error => error.to_string(),
                     };
                     return Err(RpcError::new(code_of(CoreError::Press(&error)), message));
@@ -441,7 +443,7 @@ impl Owner {
                         .into_iter()
                         .map(|(lead, inner)| (lead, Named::not_loaded(inner)))
                         .collect();
-                    let said = renamed(&error.to_string(), &nets);
+                    let said = renamed(&error.message_naming(None, None), &nets);
                     respond_error(
                         out,
                         id,

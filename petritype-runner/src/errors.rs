@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use petritype::{CommandError, EncapsulatedRefusal, Net, NetError, NetId, PressError};
+use petritype::{BuildError, CommandError, EncapsulatedRefusal, Net, NetError, NetId, PressError};
 
 use crate::protocol::ErrorCode;
 use crate::registry::LoadError;
@@ -195,6 +195,59 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
     }
 }
 
+/// The words of `error` for a reader outside the process (PROTOCOL.md §3):
+/// each place and transition by its name alone, a token by its number, and
+/// each net in the library's name for it, which a caller that knows the net
+/// renames ([`renamed`]); a factory's net that did not build, whose nets
+/// are not loaded, as the wire names such a net ([`load_words`]); and a
+/// control's own refusal and a request's filter in their own words.
+pub(crate) fn outside_words(error: CoreError<'_>) -> String {
+    match error {
+        CoreError::Command(error) => error.message_naming(None, None),
+        CoreError::Net(error) => error.message_naming(None, None),
+        CoreError::Load(error) => load_words(error),
+        CoreError::Filter(error) => error.to_string(),
+        CoreError::Press(error) => match error {
+            PressError::Fire(refused)
+            | PressError::Launch(refused)
+            | PressError::Cancel(refused)
+            | PressError::Write(refused)
+            | PressError::Switch(refused)
+            | PressError::SetParam(refused) => refused.message_naming(None, None),
+            other => other.to_string(),
+        },
+    }
+}
+
+/// The words of a factory's error: a net given to a place with a firing
+/// reserved or in flight, the transition by its name alone and each net of
+/// the way to it as a net that is not loaded; any other in its own words.
+pub(crate) fn load_words(error: &LoadError) -> String {
+    let LoadError::Build(BuildError::InFlight {
+        transition,
+        name,
+        names,
+        ..
+    }) = error
+    else {
+        return error.to_string();
+    };
+    let words = error.to_string().replacen(
+        &format!("transition {name:?} ({transition:?})"),
+        &format!("transition {name:?}"),
+        1,
+    );
+    let nets: Vec<(&str, Named)> = names
+        .iter()
+        .flat_map(|names| {
+            std::iter::once(("in ", names.net.as_str()))
+                .chain(names.carrier.as_deref().map(|carrier| ("inside ", carrier)))
+        })
+        .map(|(lead, core)| (lead, Named::not_loaded_named(core)))
+        .collect();
+    renamed(&words, &nets)
+}
+
 /// How the runner's text names a net: the loaded net by the name `load`
 /// gave it, `net "controls"`; an inner net by its template and nested id,
 /// `net "Cabin" (nested_id 17)`, or by its nested id alone when no template
@@ -296,6 +349,15 @@ impl Named {
     /// net inside.
     pub(crate) fn in_tree(net: &Net, (id, name): (NetId, &'static str)) -> Named {
         Named::new(net, (net.id() == id).then_some(name))
+    }
+
+    /// A net that is not loaded, which the core names `core`, its template
+    /// or its id's `Debug` form, and which is gone.
+    pub(crate) fn not_loaded_named(core: &str) -> Named {
+        Named {
+            core: core.to_owned(),
+            wire: WireNet::not_loaded(core, None),
+        }
     }
 
     /// `net`, which is not loaded: one a factory handed back, or a net

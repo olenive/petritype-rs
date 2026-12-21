@@ -17,12 +17,14 @@ use std::error::Error;
 use crate::drivers::DriverError;
 use crate::encapsulated::RefusedNets;
 use crate::error::{
-    CommandError, FiringFailed, LandError, LaterFailure, NetError, Piece, PressError,
-    SelectionFailed, StepError, THEN, TRIED, abandoned_pieces, being_read_pieces,
-    beyond_reach_pieces, carrier_busy_pieces, encapsulated_pieces, in_flight_pieces, inside_net,
-    leading, not_outermost_pieces, not_reserved_pieces, selection_pieces, tokens_being_read_pieces,
+    BuildError, CommandError, DueFirst, FiringFailed, FunctionStillRunning, LandError,
+    LaterFailure, NetError, NetHeld, NoSpawner, NotDue, NotReserved, PassOnRefused, Piece,
+    PressError, SelectionFailed, StepError, THEN, TRIED, ThreadUnavailable, WaitWouldBlock,
+    abandoned_pieces, being_read_pieces, beyond_reach_pieces, build_in_flight_pieces,
+    carrier_busy_pieces, encapsulated_pieces, in_flight_pieces, inside_net, leading,
+    not_outermost_pieces, not_reserved_pieces, selection_pieces, tokens_being_read_pieces,
 };
-use crate::ids::NetId;
+use crate::ids::{NetId, TokenId};
 use crate::placement::PlacementError;
 
 /// One mention of a net in the text of a failed firing, for a caller of
@@ -104,6 +106,7 @@ impl Said {
                         name: Some(name),
                         again: false,
                     },
+                    Piece::Ids { outside, .. } => Part::Text(outside),
                 })
                 .collect(),
         )
@@ -190,6 +193,13 @@ impl Said {
         if let Some(error) = error.downcast_ref::<NetError>() {
             return Some(net_error(error, nets));
         }
+        // As a copy that could not be made quotes it, boxed.
+        if let Some(error) = error.downcast_ref::<Box<NetError>>() {
+            return Some(net_error(error, nets));
+        }
+        if let Some(said) = refusal(error) {
+            return Some(said);
+        }
         if let Some(error) = error.downcast_ref::<CommandError>() {
             return Some(match error {
                 CommandError::Net(error) => net_error(error, nets),
@@ -198,13 +208,17 @@ impl Said {
                 | CommandError::InvalidToken { place, name, .. }
                 | CommandError::CannotLoadSubnet { place, name, .. }
                 | CommandError::CannotEncodeToken { place, name, .. } => {
-                    plain(error, &[pair(name, place)])
+                    plain(error, &[beside(name, place)])
                 }
                 #[allow(unreachable_patterns)]
                 _ => plain(error, &[]),
             });
         }
         if let Some(failed) = error.downcast_ref::<FiringFailed>() {
+            return Some(firing(failed));
+        }
+        // As a driver's error quotes it, boxed.
+        if let Some(failed) = error.downcast_ref::<Box<FiringFailed>>() {
             return Some(firing(failed));
         }
         if let Some(failed) = error.downcast_ref::<SelectionFailed>() {
@@ -241,7 +255,7 @@ impl Said {
                     transition,
                     transition_name,
                     ..
-                } => plain(error, &[pair(transition_name, transition)]),
+                } => plain(error, &[beside(transition_name, transition)]),
                 PlacementError::NotAnOutputArc {
                     transition,
                     transition_name,
@@ -257,7 +271,7 @@ impl Said {
                     ..
                 } => plain(
                     error,
-                    &[pair(transition_name, transition), pair(name, place)],
+                    &[beside(transition_name, transition), beside(name, place)],
                 ),
             });
         }
@@ -265,7 +279,7 @@ impl Said {
             return Some(match error {
                 DriverError::TooManyFirings {
                     transition, name, ..
-                } => plain(error, &[pair(name, transition)]),
+                } => plain(error, &[beside(name, transition)]),
                 _ => plain(error, &[]),
             });
         }
@@ -273,9 +287,90 @@ impl Said {
     }
 }
 
-/// A name and the id `Display` writes beside it, as it writes them.
-fn pair(name: &str, id: &impl std::fmt::Debug) -> (String, String) {
-    (format!("{name:?}"), format!("{id:?}"))
+/// What a refusal of the library's that is not a [`NetError`] says: one a
+/// [`NetError`] or a [`StepError`] carries, one of the drivers, a build's,
+/// a template's or a token passed on wrongly, as a transition function may
+/// meet each, alone or quoted; `None` for any other error.
+fn refusal(error: &(dyn Error + 'static)) -> Option<Said> {
+    if let Some(refused) = error.downcast_ref::<FunctionStillRunning>() {
+        return Some(Said::named(refused.pieces()));
+    }
+    if let Some(refused) = error.downcast_ref::<ThreadUnavailable>() {
+        return Some(Said::named(refused.pieces()));
+    }
+    if let Some(refused) = error.downcast_ref::<NoSpawner>() {
+        return Some(Said::named(refused.pieces()));
+    }
+    if let Some(refused) = error.downcast_ref::<WaitWouldBlock>() {
+        return Some(Said::named(refused.pieces()));
+    }
+    if let Some(refused) = error.downcast_ref::<NetHeld>() {
+        return Some(Said::named(refused.pieces()));
+    }
+    if let Some(refused) = error.downcast_ref::<DueFirst>() {
+        return Some(Said::named(refused.pieces()));
+    }
+    if let Some(refused) = error.downcast_ref::<NotReserved>() {
+        return Some(Said::named(not_reserved_pieces(refused)));
+    }
+    if let Some(refused) = error.downcast_ref::<NotDue>() {
+        return Some(plain(error, &[beside(&refused.name, &refused.transition)]));
+    }
+    if let Some(refused) = error.downcast_ref::<PassOnRefused>() {
+        return Some(plain(error, &[beside(&refused.name, &refused.transition)]));
+    }
+    if let Some(refused) = error.downcast_ref::<BuildError>() {
+        return Some(match refused {
+            BuildError::InFlight { .. } => Said::named(build_in_flight_pieces(refused)),
+            _ => plain(error, &[]),
+        });
+    }
+    #[cfg(feature = "serde")]
+    if error.is::<crate::TemplateError>() {
+        return Some(plain(error, &[]));
+    }
+    None
+}
+
+/// What `error` says for a reader outside the process, each place and
+/// transition by its name alone, a token by its number, and each net in the
+/// error's own name for it, `net "Cabin"` or `net "NetId(7)"`, but those
+/// `name` writes; `None` for an error that is not the library's.
+pub(crate) fn outside_words(
+    error: &(dyn Error + 'static),
+    name: &mut dyn FnMut(NetMention<'_>) -> Option<String>,
+) -> Option<String> {
+    let said = Said::of(error, None)?;
+    Some(said.render(&mut |net| {
+        name(net).unwrap_or_else(|| match (net.name, net.id) {
+            (Some(own), _) if net.again => format!("{own:?}"),
+            (Some(own), _) => format!("net {own:?}"),
+            (None, Some(id)) => format!("net \"{id:?}\""),
+            (None, None) => "a net".to_owned(),
+        })
+    }))
+}
+
+/// What `Display` writes for a name and the id beside it, and what a
+/// reader outside the process is told: the name alone.
+fn beside(name: &str, id: &impl std::fmt::Debug) -> (String, String) {
+    (format!("{name:?} ({id:?})"), format!("{name:?}"))
+}
+
+/// What `Display` writes for a token, and what a reader outside the
+/// process is told: its number, as the wire carries it.
+fn token(token: TokenId) -> (String, String) {
+    (format!("token {token:?}"), format!("token {token}"))
+}
+
+/// The words of a place or a transition that does not exist, which goes by
+/// its id alone: the id left out for a reader outside the process.
+fn unknown(error: &NetError, what: &str) -> Said {
+    let text = error.to_string();
+    match text.split_once(": ") {
+        Some((lead, _)) => Said::text(format!("{lead}: no {what} of this net has the id given")),
+        None => Said::text(text),
+    }
 }
 
 /// What a [`NetError`] says.
@@ -317,7 +412,7 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         NetError::SelectionFailed(failed) => selection(failed),
         NetError::CarrierBusy { .. } => Said::named(carrier_busy_pieces(error)),
         NetError::TokensBeingRead { .. } => Said::named(tokens_being_read_pieces(error)),
-        NetError::BeingRead { .. } => Said::named(being_read_pieces(error, false)),
+        NetError::BeingRead { .. } => Said::named(being_read_pieces(error)),
         NetError::NotOutermost { net } => Said::named(not_outermost_pieces(*net)),
         NetError::NetHeld(refused) => Said::named(refused.pieces()),
         NetError::DueFirst(refused) => Said::named(refused.pieces()),
@@ -347,8 +442,9 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
                 None => Said::text(text),
             }
         }
-        NetError::ForeignFiring { transition, from } => Said::parts(vec![
-            Part::Text(format!("transition {transition:?} was launched by ")),
+        // A firing of another net, whose transition this net cannot name.
+        NetError::ForeignFiring { from, .. } => Said::parts(vec![
+            Part::Text("the firing was launched by ".to_owned()),
             Part::Net {
                 id: Some(*from),
                 name: Some(format!("{from:?}")),
@@ -359,19 +455,47 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         // A firing reserved or in flight in a net inside one an import was
         // refused into, or in the net of a token a removal would send away,
         // at any depth: the way down to it, each net by its id.
-        NetError::InFlight { .. } => Said::named(in_flight_pieces(error, false)),
-        NetError::NotInFlight { transition, name } => plain(error, &[pair(name, transition)]),
-        NetError::NoSuchToken { place, name, .. }
-        | NetError::RemovedAlready { place, name, .. }
-        | NetError::TypeMismatch { place, name, .. }
+        NetError::InFlight { .. } => Said::named(in_flight_pieces(error)),
+        NetError::NoSuchPlace { .. } => unknown(error, "place"),
+        NetError::UnknownTransition { .. } => unknown(error, "transition"),
+        NetError::NotInFlight { transition, name }
+        | NetError::SubnetHeld {
+            transition, name, ..
+        } => plain(error, &[beside(name, transition)]),
+        NetError::NotDue(refused) => plain(error, &[beside(&refused.name, &refused.transition)]),
+        NetError::NoSuchToken {
+            place,
+            name,
+            token: id,
+        }
+        | NetError::RemovedAlready {
+            place,
+            name,
+            token: id,
+        } => plain(error, &[beside(name, place), token(*id)]),
+        NetError::TypeMismatch { place, name, .. }
         | NetError::NoClonePlace { place, name }
         | NetError::NotNested { place, name }
-        | NetError::NotSubnet { place, name } => plain(error, &[pair(name, place)]),
+        | NetError::NotSubnet { place, name }
+        | NetError::PlaceFull { place, name, .. }
+        | NetError::TooFewTokens { place, name, .. }
+        | NetError::BelowMinimum { place, name, .. } => plain(error, &[beside(name, place)]),
         #[cfg(feature = "serde")]
         NetError::CannotSaveSubnet { place, name, .. }
-        | NetError::NotSerializable { place, name }
-        | NetError::CannotSerialize { place, name, .. }
-        | NetError::CannotDuplicate { place, name, .. } => plain(error, &[pair(name, place)]),
+        | NetError::NotSerializable { place, name } => plain(error, &[beside(name, place)]),
+        #[cfg(feature = "serde")]
+        NetError::CannotSerialize {
+            place,
+            name,
+            token: id,
+            ..
+        }
+        | NetError::CannotDuplicate {
+            place,
+            name,
+            token: id,
+            ..
+        } => plain(error, &[beside(name, place), token(*id)]),
         _ => plain(error, &[]),
     }
 }
@@ -407,9 +531,10 @@ fn firing(failed: &FiringFailed) -> Said {
 }
 
 /// What an error says whose message names places or transitions by name
-/// and id, `pairs` in the order it names them: its message with each id
-/// beside a name left out, and a library error it ends by quoting, its
-/// [`source`](Error::source), said in turn.
+/// and id, or tokens by id, `pairs` in the order it names them: its message
+/// with each id beside a name left out and each token by its number, and a
+/// library error it ends by quoting, its [`source`](Error::source), said in
+/// turn.
 fn plain(error: &(dyn Error + 'static), pairs: &[(String, String)]) -> Said {
     let text = error.to_string();
     if let Some(source) = error.source() {
@@ -425,17 +550,17 @@ fn plain(error: &(dyn Error + 'static), pairs: &[(String, String)]) -> Said {
     Said::text(alone(&text, pairs))
 }
 
-/// `text` with the first `"Name" (PlaceId(3))` of each of `pairs`, in
-/// order, written `"Name"`.
+/// `text` with the first of each of `pairs`, in order, as `Display` writes
+/// it, `"Name" (PlaceId(3))` or `token TokenId(5)`, written as a reader
+/// outside the process is told it, `"Name"` or `token 5`.
 fn alone(text: &str, pairs: &[(String, String)]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    for (name, id) in pairs {
-        let both = format!("{name} ({id})");
-        if let Some(at) = rest.find(&both) {
+    for (written, told) in pairs {
+        if let Some(at) = rest.find(written.as_str()) {
             out.push_str(&rest[..at]);
-            out.push_str(name);
-            rest = &rest[at + both.len()..];
+            out.push_str(told);
+            rest = &rest[at + written.len()..];
         }
     }
     out.push_str(rest);
@@ -520,7 +645,8 @@ mod tests {
             .expect("the refusal is the library's");
         assert_eq!(
             said.render(&mut |_| String::new()),
-            format!("A: it was refused; then {refusal}")
+            "A: it was refused; then its transition function failed: no such place: no place of \
+             this net has the id given"
         );
     }
 
@@ -695,7 +821,11 @@ mod tests {
                     path: path.clone(),
                     names: names.clone(),
                 }),
-                vec![own, ("\"Inbox\" (PlaceId(1))", "\"Inbox\"")],
+                vec![
+                    own,
+                    ("\"Inbox\" (PlaceId(1))", "\"Inbox\""),
+                    ("token TokenId(0)", "token 0"),
+                ],
             ),
             (
                 Box::new(NetError::InFlight {
@@ -808,5 +938,443 @@ mod tests {
             words.replacen("net \"Garage\"", "<3 Garage>", 1)
         );
         assert!(words.starts_with("landing the transition function's writes into net \"Garage\""));
+    }
+
+    /// Every error of the library a failed firing's text can say, alone or
+    /// quoted, says no id of the library's for a reader outside the
+    /// process: each place and transition by its name alone, a token by its
+    /// number, a place or a transition that does not exist with no id at
+    /// all, a way whose names are gone without its places' ids, and each
+    /// net by the caller's name for it. So says `NetError::message_naming`,
+    /// with each net in the error's own name for it.
+    #[test]
+    fn no_text_for_a_reader_outside_spells_an_id_of_the_library() {
+        use crate::PressError;
+        use crate::drivers::{DriverError, RunSummary};
+        use crate::error::{
+            BuildError, DueFirst, FiringFailed, FunctionStillRunning, NetHeld, NoSpawner, NotDue,
+            NotReserved, PassOnFault, PassOnRefused, SelectionFailed, SelectionFault,
+            ThreadUnavailable, WaitWouldBlock,
+        };
+
+        let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10);
+        let place = PlaceId::new(1);
+        let shelf = || "Shelf".to_owned();
+        let one = TokenId::new(7);
+        let transition = TransitionId::new(2);
+        let (path, names) = way();
+        let gone = |reserved| NetError::InFlight {
+            transition,
+            name: "Turn".to_owned(),
+            path: path.clone(),
+            reserved,
+            names: None,
+        };
+        let stopped = FunctionStillRunning {
+            firing: FiringId::new(1),
+            transition,
+            name: "Watch".to_owned(),
+            path: path.clone(),
+            around: false,
+            names: names.clone(),
+            also: Vec::new(),
+            kind: FailureKind::TimedOut,
+        };
+        let cases: Vec<(BoxedError, &str)> = vec![
+            (
+                Box::new(NetError::NoSuchPlace { place }),
+                "no such place: no place of this net has the id given",
+            ),
+            (
+                Box::new(NetError::UnknownTransition { transition }),
+                "no such transition: no transition of this net has the id given",
+            ),
+            (
+                Box::new(NetError::NoSuchToken {
+                    place,
+                    name: shelf(),
+                    token: one,
+                }),
+                "place \"Shelf\" holds no token 7",
+            ),
+            (
+                Box::new(NetError::RemovedAlready {
+                    place,
+                    name: shelf(),
+                    token: one,
+                }),
+                "place \"Shelf\" loses token 7 once: this transition function removed it already, \
+                 and the removal lands with the firing",
+            ),
+            (
+                Box::new(NetError::TypeMismatch {
+                    place,
+                    name: shelf(),
+                    expected: "u32",
+                    found: "i64",
+                }),
+                "place \"Shelf\" holds u32, not i64",
+            ),
+            (
+                Box::new(NetError::PlaceFull {
+                    place,
+                    name: shelf(),
+                    capacity: 1,
+                    held: 1,
+                    adding: 1,
+                }),
+                "place \"Shelf\" has no room for 1 more token: it holds 1 of its capacity of 1",
+            ),
+            (
+                Box::new(NetError::TooFewTokens {
+                    place,
+                    name: shelf(),
+                    holds: 1,
+                    count: 2,
+                }),
+                "place \"Shelf\" holds 1 token, not 2",
+            ),
+            (
+                Box::new(NetError::BelowMinimum {
+                    place,
+                    name: shelf(),
+                    minimum: 2,
+                    present: 2,
+                    left: 1,
+                    landing: None,
+                }),
+                "place \"Shelf\" keeps 2: 2 are present and the write would leave 1",
+            ),
+            (
+                Box::new(NetError::NoClonePlace {
+                    place,
+                    name: shelf(),
+                }),
+                "place \"Shelf\" cannot clone its tokens",
+            ),
+            (
+                Box::new(NetError::NotNested {
+                    place,
+                    name: shelf(),
+                }),
+                "place \"Shelf\" holds no nets, so it has no stepping rule",
+            ),
+            (
+                Box::new(NetError::NotSubnet {
+                    place,
+                    name: shelf(),
+                }),
+                "place \"Shelf\" holds no subnet",
+            ),
+            (
+                Box::new(NetError::NotInFlight {
+                    transition,
+                    name: "Turn".to_owned(),
+                }),
+                "transition \"Turn\" is not in flight",
+            ),
+            (
+                Box::new(NetError::SubnetHeld {
+                    place: "Level".to_owned(),
+                    transition,
+                    name: "Enter".to_owned(),
+                    reserved: true,
+                }),
+                "the subnet of place \"Level\" is held still while transition \"Enter\", which has \
+                 an arc on one of its ports, has a firing reserved",
+            ),
+            (
+                Box::new(NotDue {
+                    net: NetId(3),
+                    transition,
+                    due: at,
+                    name: "Ring".to_owned(),
+                    now: std::time::SystemTime::UNIX_EPOCH,
+                }),
+                "transition \"Ring\" is not due until 1970-01-01T00:00:10.000Z, and the clock reads \
+                 1970-01-01T00:00:00.000Z",
+            ),
+            (
+                Box::new(NetError::ForeignFiring {
+                    transition,
+                    from: NetId(4),
+                }),
+                "the firing was launched by <4 NetId(4)>, not this one",
+            ),
+            (
+                Box::new(NetError::FiringAbandoned {
+                    firing: FiringId::new(3),
+                    transition,
+                    name: "Park".into(),
+                    kind: FailureKind::Cancelled,
+                    act: "put a token into",
+                    place,
+                    place_name: format!("{place:?}").into(),
+                    net: NetId(5),
+                    net_name: "Garage".into(),
+                }),
+                "cannot put a token into a place of <5 Garage> from a transition function: firing 3 \
+                 of transition \"Park\" was cancelled and abandoned, and a write by its transition \
+                 function is refused, since what it writes was to land with its firing, which will \
+                 not land",
+            ),
+            (
+                Box::new(gone(true)),
+                "transition \"Turn\" is reserved in a net inside this one",
+            ),
+            (
+                Box::new(NetError::SelectionFailed(SelectionFailed::new(
+                    SelectionFault::NotOffered {
+                        chosen: TransitionId::new(9),
+                        name: None,
+                        offered: vec![(transition, "Turn".to_owned())],
+                    },
+                ))),
+                "the selector chose a transition this net does not have; it was offered the \
+                 firable transitions [\"Turn\"], and answers with one of them",
+            ),
+            (
+                Box::new(PassOnRefused {
+                    transition,
+                    name: "Pack".to_owned(),
+                    why: PassOnFault::Twice,
+                }),
+                "transition \"Pack\" passed on one token twice: a transition function passes on the \
+                 tokens its own firing lent it, each once",
+            ),
+            (
+                Box::new(PressError::Switch(NetError::UnknownTransition {
+                    transition,
+                })),
+                "no such transition: no transition of this net has the id given",
+            ),
+            (
+                Box::new(DriverError::FunctionStillRunning {
+                    summary: Box::new(RunSummary::default()),
+                    error: stopped,
+                }),
+                "the run stopped: the net launches nothing while the function of firing 1 of \
+                 transition \"Watch\" in <9 Worker>, a net inside <5 NetId(5)>, which token 1 at place \
+                 \"Dock\" carries, has not returned: it was abandoned when its firing ran out of time",
+            ),
+            (
+                Box::new(DriverError::ThreadUnavailable {
+                    summary: Box::new(RunSummary::default()),
+                    error: ThreadUnavailable {
+                        transition,
+                        name: "Turn".to_owned(),
+                        reason: "no threads here".to_owned(),
+                        path: path.clone(),
+                        names: None,
+                    },
+                }),
+                "the run stopped: transition \"Turn\" in a net inside this one, cannot launch: no \
+                 thread can be had for its transition function, which is not inline: no threads \
+                 here",
+            ),
+            (
+                Box::new(DriverError::NoSpawner {
+                    summary: Box::new(RunSummary::default()),
+                    error: NoSpawner {
+                        transition,
+                        name: "Fetch".to_owned(),
+                        refused: None,
+                        path: path.clone(),
+                        names: names.clone(),
+                    },
+                }),
+                "the run stopped: transition \"Fetch\" in <9 Worker>, a net inside <5 NetId(5)>, \
+                 which token 1 at place \"Dock\" carries, cannot launch: its function is async, and \
+                 its tree has no spawner to hand its task to: give the outermost net one with \
+                 Net::set_spawner",
+            ),
+            (
+                Box::new(DriverError::WaitWouldBlock {
+                    summary: Box::new(RunSummary::default()),
+                    error: WaitWouldBlock {
+                        firing: None,
+                        transition,
+                        name: "Fetch".to_owned(),
+                        path: path.clone(),
+                        names: None,
+                    },
+                }),
+                "the run stopped: a wait for a firing of transition \"Fetch\" in a net inside this \
+                 one, would block: its function is async, and its executor runs tasks only on the \
+                 calling thread; land it with catch_up once the executor has run it",
+            ),
+            (
+                Box::new(DriverError::NetHeld {
+                    summary: Box::new(RunSummary::default()),
+                    error: NetHeld {
+                        transition,
+                        name: "Unload".to_owned(),
+                        net: NetId(4),
+                        path: Vec::new(),
+                        around: "NetId(4)".to_owned(),
+                    },
+                }),
+                "the run was refused: the net is held still, since transition \"Unload\" of <4 \
+                 NetId(4)> is firable and waits; it launches nothing until that transition has its \
+                 turn in its net, is no longer firable or waits only for firings reserved",
+            ),
+            (
+                Box::new(DueFirst {
+                    net: NetId(9),
+                    transition,
+                    due: at,
+                    name: "Ring".to_owned(),
+                    path: path.clone(),
+                    reached: true,
+                    kind: crate::clock::DueKind::Fire,
+                    names: None,
+                }),
+                "the clock stands still, and transition \"Ring\" in a net inside this one, is due to \
+                 fire at 1970-01-01T00:00:10.000Z, the clock's reading, and has not been chosen: \
+                 that happens when its net next chooses, once nothing holds it up",
+            ),
+            (
+                Box::new(NotReserved {
+                    net: NetId(6),
+                    transition: None,
+                    firing: Some(FiringId::new(4)),
+                    waits_for_launch: false,
+                    cancel: true,
+                    next_try_at: None,
+                    net_name: "NetId(6)".to_owned(),
+                }),
+                "firing 4 of <6 NetId(6)> is not reserved; a cancel cancels a firing that waits for \
+                 its launch",
+            ),
+            (
+                Box::new(DriverError::FiringFailed {
+                    summary: Box::new(RunSummary::default()),
+                    error: Box::new(FiringFailed {
+                        firing: FiringId::new(1),
+                        transition,
+                        name: "Break".into(),
+                        kind: FailureKind::TransitionFunction,
+                        error: std::sync::Arc::new(std::io::Error::other("broke")),
+                        later: None,
+                        path: Vec::new(),
+                        nested_ids: Vec::new(),
+                        names: None,
+                        switched_off: false,
+                    }),
+                }),
+                "the run stopped on a failed firing: transition \"Break\" failed: broke",
+            ),
+            (
+                Box::new(BuildError::InFlight {
+                    place: "Yard".to_owned(),
+                    transition,
+                    name: "Work".to_owned(),
+                    path: path.clone(),
+                    reserved: true,
+                    names: names.clone(),
+                }),
+                "place \"Yard\" is given a net that cannot come under this net's clock: transition \
+                 \"Work\" is reserved in <9 Worker>, a net inside <5 NetId(5)>, which token 1 at \
+                 place \"Dock\" carries",
+            ),
+        ];
+        #[cfg(feature = "serde")]
+        let cases = {
+            let mut cases = cases;
+            let source = serde_json::from_str::<u8>("x").expect_err("not a number");
+            cases.extend::<[(BoxedError, &str); 3]>([
+                (
+                    Box::new(NetError::CannotSerialize {
+                        place,
+                        name: shelf(),
+                        token: one,
+                        source,
+                    }),
+                    "place \"Shelf\": token 7 cannot be serialised: expected value at line 1 \
+                     column 1",
+                ),
+                (
+                    Box::new(NetError::CannotDuplicate {
+                        place,
+                        name: shelf(),
+                        token: one,
+                        source: Box::new(NetError::NoSuchPlace { place }),
+                    }),
+                    "place \"Shelf\": token 7 cannot be duplicated: no such place: no place of \
+                     this net has the id given",
+                ),
+                (
+                    Box::new(crate::TemplateError::Factory {
+                        name: "Shed".to_owned(),
+                        source: Box::new(NetError::NotSubnet {
+                            place,
+                            name: shelf(),
+                        }),
+                    }),
+                    "template \"Shed\" failed to build its net: place \"Shelf\" holds no subnet",
+                ),
+            ]);
+            cases
+        };
+        for (error, words) in cases {
+            let said = Said::of(&*error, None).expect("the library's own error");
+            let text = said.render(&mut mention);
+            assert_eq!(text, words, "{error}");
+            let outside = super::outside_words(&*error, &mut |_| None).expect("the library's");
+            for id in ["PlaceId(", "TransitionId(", "TokenId(", "FiringId("] {
+                assert!(!outside.contains(id), "{outside}");
+            }
+        }
+    }
+
+    /// `NetError::message_naming` says what a failed firing's text says,
+    /// each net it does not name in the error's own name for it.
+    #[test]
+    fn a_refusal_for_a_reader_outside_names_its_nets_in_its_own_words() {
+        let error = NetError::BeingRead {
+            place: PlaceId::new(1),
+            name: "Inbox".to_owned(),
+            token: TokenId::new(0),
+            act: "remove a token from",
+            reader: Some((TransitionId::new(0), "Peek".into())),
+            path: way().0,
+            names: way().1,
+        };
+        assert_eq!(
+            error.message_naming(None, None),
+            "cannot remove a token from place \"Inbox\": token 0 is being read by the firing of \
+             transition \"Peek\" in net \"Worker\", a net inside net \"NetId(5)\", which token 1 at \
+             place \"Dock\" carries, until its firing lands"
+        );
+        let abandoned = NetError::FiringAbandoned {
+            firing: FiringId::new(3),
+            transition: TransitionId::new(0),
+            name: "Park".into(),
+            kind: FailureKind::TimedOut,
+            act: "remove a token from",
+            place: PlaceId::new(2),
+            place_name: "PlaceId(2)".into(),
+            net: NetId(5),
+            net_name: "NetId(5)".into(),
+        };
+        assert_eq!(
+            abandoned.message_naming(Some(("the garage", "the garage")), None),
+            "cannot remove a token from a place of the garage from a transition function: firing \
+             3 of transition \"Park\" ran out of time and was abandoned, and a write by its \
+             transition function is refused, since what it writes was to land with its firing, \
+             which will not land"
+        );
+        assert!(
+            abandoned
+                .to_string()
+                .contains("\"PlaceId(2)\" of net \"NetId(5)\"")
+        );
+        assert_eq!(
+            error.to_string(),
+            "cannot remove a token from place \"Inbox\" (PlaceId(1)): token TokenId(0) is being read \
+             by the firing of transition \"Peek\" in net \"Worker\", a net inside net \"NetId(5)\", \
+             which token 1 at place \"Dock\" carries, until its firing lands",
+            "its own words keep the ids"
+        );
     }
 }

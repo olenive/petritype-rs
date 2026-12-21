@@ -180,7 +180,13 @@ pub fn settle(owner: &mut Owner, wakes: &Wakes, input: Input, follow: bool) -> V
     let mut done = Vec::new();
     let mut next = Some(input);
     while let Some(input) = next.take() {
-        done.extend(owner.handle(input));
+        let lines = owner.handle(input);
+        for line in &lines {
+            if let Outgoing::Line(line) = line {
+                no_core_id(line);
+            }
+        }
+        done.extend(lines);
         if owner.wants_tick() {
             next = Some(Input::Tick);
         } else if let Some(left) = owner.wake_in().filter(|_| follow) {
@@ -192,4 +198,98 @@ pub fn settle(owner: &mut Owner, wakes: &Wakes, input: Input, follow: bool) -> V
         }
     }
     done
+}
+
+/// The `Debug` forms of the library's ids, which no text for people the
+/// runner writes spells: the wire names a net, a place and a transition by
+/// its name, and a token and a firing by the number its fields carry
+/// (PROTOCOL.md §3).
+pub const CORE_IDS: [&str; 5] = [
+    "NetId(",
+    "PlaceId(",
+    "TransitionId(",
+    "TokenId(",
+    "FiringId(",
+];
+
+/// The fields that hold text for people (PROTOCOL.md §3): an error's
+/// `message`, a `waiting`'s `words`, the `error` of a failure, in a line,
+/// an answer or a log entry, and a press's `reason`.
+const TEXTS: [&str; 4] = ["message", "words", "error", "reason"];
+
+/// Fails where `line`, a line the runner wrote, has a text for people
+/// ([`TEXTS`]) that spells an id of the library's as its `Debug` form does.
+/// A net named by its template as a request addresses it, `net "Ship"
+/// (nested_id 9)` or `net "Ship" (not loaded)`, is the designer's name,
+/// whatever it spells.
+///
+/// # Panics
+///
+/// Where it does.
+pub fn no_core_id(line: &str) {
+    fn texts<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+        match value {
+            serde_json::Value::Array(items) => items.iter().for_each(|item| texts(item, out)),
+            serde_json::Value::Object(fields) => {
+                for (key, field) in fields {
+                    match field {
+                        serde_json::Value::String(text) if TEXTS.contains(&key.as_str()) => {
+                            out.push(text);
+                        }
+                        _ => texts(field, out),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        return;
+    };
+    let mut said = Vec::new();
+    texts(&value, &mut said);
+    let spelled: Vec<&str> = said
+        .into_iter()
+        .filter(|text| {
+            let text = without_templates(text);
+            CORE_IDS.iter().any(|id| text.contains(id))
+        })
+        .collect();
+    assert!(
+        spelled.is_empty(),
+        "a text spells the library's ids: {spelled:?}"
+    );
+}
+
+/// `text` without each net it names by its template as a request addresses
+/// it: `net "Ship" (nested_id 9)` and `net "Ship" (not loaded)`.
+fn without_templates(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("net \"") {
+        kept.push_str(&rest[..at]);
+        let after = &rest[at + 5..];
+        let named = after.find("\" (").and_then(|close| {
+            let tail = &after[close + 3..];
+            let end = if tail.starts_with("not loaded)") {
+                Some("not loaded)".len())
+            } else {
+                tail.strip_prefix("nested_id ").and_then(|digits| {
+                    let count = digits.chars().take_while(char::is_ascii_digit).count();
+                    (count > 0 && digits[count..].starts_with(')'))
+                        .then_some("nested_id ".len() + count + 1)
+                })
+            };
+            end.map(|end| close + 3 + end)
+        });
+        match named {
+            Some(skip) => rest = &after[skip..],
+            None => {
+                kept.push_str("net \"");
+                rest = after;
+            }
+        }
+    }
+    kept.push_str(rest);
+    kept
 }

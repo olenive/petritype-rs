@@ -41,14 +41,19 @@ struct H {
 }
 
 impl H {
-    fn loaded(net: &str) -> H {
+    /// An owner over [`entries`], nothing loaded.
+    fn new() -> H {
         let mut owner = Owner::new(entries(), Default::default(), Duration::from_secs(30));
         let wakes = Wakes::of(&mut owner);
-        let mut h = H {
+        H {
             owner,
             wakes,
             next: 0,
-        };
+        }
+    }
+
+    fn loaded(net: &str) -> H {
+        let mut h = H::new();
         let lines = h.send("load", json!({"net": net, "threads": 4}));
         assert_eq!(
             lines.last().unwrap()["result"]["status"],
@@ -704,6 +709,22 @@ fn entries() -> Vec<NetEntry> {
         NetEntry::new("in-flight-deeper", |_| removes_a_busy_crate(None, true)),
         NetEntry::new("below-minimum", |_| removes_below_minimum(None)),
         NetEntry::new("below-minimum-bay", |_| removes_below_minimum(Some("Bay"))),
+        NetEntry::new("removes-twice", |_| removes_twice()),
+        NetEntry::new("foreign-place", |_| refusing(foreign_place)),
+        NetEntry::new("foreign-transition", |_| refusing(foreign_transition)),
+        NetEntry::new("not-due", |_| refusing(fire_before_due)),
+        NetEntry::new("foreign-firing", |_| refusing(wait_for_a_foreign_firing)),
+        NetEntry::new("run-stopped", |_| {
+            holding(ledger()?, |_, _| run_that_fails())
+        }),
+        NetEntry::new("builds-busy", |_| {
+            holding(ledger()?, |_, _| given_a_busy_net(None).map(drop))
+        }),
+        NetEntry::new("controls", |_| controls()),
+        NetEntry::new("busy-factory", |_| Ok(given_a_busy_net(None)?)),
+        NetEntry::new("busy-factory-crate", |_| {
+            Ok(given_a_busy_net(Some("Crate"))?)
+        }),
     ]
 }
 
@@ -929,6 +950,173 @@ fn removes_below_minimum(template: Option<&'static str>) -> Result<Net, LoadErro
     )
 }
 
+/// An encapsulated till: `Drawer`, its port, holds one number.
+fn till_drawer() -> Result<Net, petritype::BuildError> {
+    let mut b = NetBuilder::new();
+    let drawer = b.place::<u32>("Drawer");
+    b.port(drawer);
+    b.seed(drawer, [1]);
+    b.build()
+}
+
+/// A `Use` that takes on a till and removes its drawer's token twice.
+fn removes_twice() -> Result<Net, LoadError> {
+    holding_reaching(
+        till_drawer()?,
+        vec![Reach::new("Drawer").removes_at_most_any()],
+        |_, lent| -> Result<(), NetError> {
+            let held = lent.net();
+            let drawer = held.place_ref::<u32>("Drawer").expect("Drawer");
+            let (token, _) = held.tokens(drawer.id()).next().expect("a token");
+            held.remove(drawer, token)?;
+            held.remove(drawer, token).map(drop)
+        },
+    )
+}
+
+/// A put into a transition function's own net at a place of another net.
+fn foreign_place() -> Result<(), NetError> {
+    let mut other = NetBuilder::new();
+    let shelf = other.place::<u32>("Shelf");
+    let mut net = NetBuilder::new().build().expect("a net");
+    net.try_put(shelf, 1).map(drop)
+}
+
+/// A fire of a transition function's own net naming a transition of
+/// another net.
+fn foreign_transition() -> Result<(), NetError> {
+    let other = till().expect("a till");
+    let ring = other.transition_named("Ring").expect("Ring");
+    let mut net = NetBuilder::new().build().expect("a net");
+    net.fire(ring).map(drop)
+}
+
+/// A fire of a transition function's own net, on a clock that stands
+/// still, of its `Ring`, due ten seconds on.
+fn fire_before_due() -> Result<(), NetError> {
+    let mut b = NetBuilder::new();
+    let bell = b.place::<u32>("Bell");
+    b.seed(bell, [1]);
+    let ring = b
+        .transition(
+            "Ring",
+            (TakeArc::new(bell).named("bell"),),
+            (),
+            |_: Lent<u32>| (),
+        )
+        .inline()
+        .timing(petritype::Timing::after(Duration::from_secs(10)))
+        .id();
+    b.clock(petritype::Clock::simulated(
+        std::time::SystemTime::UNIX_EPOCH,
+    ));
+    let mut net = b.build().expect("a net");
+    net.fire(ring).map(drop)
+}
+
+/// A wait of a transition function's own net for a firing another of its
+/// nets has in flight, its function on a thread.
+fn wait_for_a_foreign_firing() -> Result<(), NetError> {
+    let mut other = NetBuilder::new();
+    let bin = other.place::<u32>("Bin");
+    other.seed(bin, [1]);
+    let spin = other
+        .transition(
+            "Spin",
+            (TakeArc::new(bin).named("bin"),),
+            (),
+            |_: Lent<u32>| (),
+        )
+        .id();
+    let mut other = other.build().expect("a net");
+    let in_flight = other.fire(spin)?.expect("named");
+    let mut net = NetBuilder::new().build().expect("a net");
+    net.wait(&[in_flight]).map(drop)
+}
+
+/// What `Break` fails with.
+#[derive(Debug)]
+struct Broke;
+
+impl std::fmt::Display for Broke {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("broke")
+    }
+}
+
+impl std::error::Error for Broke {}
+
+/// A run of a transition function's own net, which stops on its `Break`,
+/// which fails.
+fn run_that_fails() -> Result<(), petritype::drivers::DriverError> {
+    let mut b = NetBuilder::new();
+    let bin = b.place::<u32>("Bin");
+    b.seed(bin, [1]);
+    b.transition(
+        "Break",
+        (TakeArc::new(bin).named("bin"),),
+        (),
+        |_: Lent<u32>| -> Result<(), Broke> { Err(Broke) },
+    )
+    .inline();
+    let mut net = b.build().expect("a net");
+    petritype::drivers::run(
+        &mut net,
+        petritype::drivers::Mode::Sequential,
+        petritype::drivers::Limits::default(),
+    )
+    .map(drop)
+}
+
+/// A net whose `Yard` is given a net carrying at `Crates` a worker, by the
+/// template given or bare, whose `Work` is reserved: refused as it is
+/// built.
+fn given_a_busy_net(template: Option<&'static str>) -> Result<Net, petritype::BuildError> {
+    let mut given = carrying("Crates", templated(template, worker))?;
+    first(&mut given, "Crates", |busy| {
+        let work = busy.transition_named("Work").expect("Work");
+        busy.fire(work).expect("reserved").expect("named");
+    });
+    let mut b = NetBuilder::new();
+    let yard = b.place_nested::<Net>("Yard");
+    b.seed(yard, [given]);
+    b.build()
+}
+
+/// An exposed net with `Shelf`, serializable, holding as many as its
+/// capacity of 1, and `Float`, which keeps its one token; and controls
+/// whose commands the net refuses: one that switches a transition of
+/// another net, one that removes a token that is not there, one that
+/// overfills the shelf and one that takes the float below its minimum.
+fn controls() -> Result<Net, LoadError> {
+    let other = till()?;
+    let ring = other.transition_named("Ring").expect("Ring");
+    let mut b = NetBuilder::new();
+    let shelf = b.place::<u32>("Shelf");
+    let float = b.place::<u32>("Float");
+    b.serializable(shelf);
+    b.capacity(shelf, 1);
+    b.minimum(float, 1);
+    b.seed(shelf, [1]);
+    b.seed(float, [1]);
+    b.exposed();
+    b.control(Control::button("switch-foreign", "", move |_, _| {
+        Ok(Some(Command::switch_off(ring)))
+    }));
+    b.control(Control::button("remove-gone", "", move |_, _| {
+        let gone: petritype::TokenId = serde_json::from_value(json!(99)).expect("an id");
+        Ok(Some(Command::remove(shelf, gone)))
+    }));
+    b.control(Control::button("overfill", "", move |_, _| {
+        Ok(Some(Command::put(shelf, 2)))
+    }));
+    b.control(Control::button("below", "", move |_, net: &Net| {
+        let (token, _) = net.tokens(float.id()).next().expect("a token");
+        Ok(Some(Command::remove(float, token)))
+    }));
+    Ok(b.build()?)
+}
+
 /// The held net of a `field` net, as `get_state` lists it.
 fn held(h: &mut H) -> Value {
     inner(&h.result("get_state", json!({})), "Field")
@@ -1124,11 +1312,8 @@ fn a_library_error_a_transition_function_returns_names_each_place_and_transition
             "function-notes",
             "place \"Notes\" is not marked serializable",
         ),
-        // A token has no name, and keeps its id.
-        (
-            "function-no-token",
-            "place \"Ledger\" holds no token TokenId(99)",
-        ),
+        // A token has no name, and goes by its number.
+        ("function-no-token", "place \"Ledger\" holds no token 99"),
         ("function-not-subnet", "place \"Ledger\" holds no subnet"),
         (
             "function-not-enabled",
@@ -1289,6 +1474,125 @@ fn a_minimum_met_as_a_function_s_firing_lands_names_the_net_by_nested_id() {
     }
 }
 
+// ----- no id of the library ------------------------------------------------------
+
+/// A library error a transition function met, alone or quoted by another,
+/// names each place and transition by its name alone, a token by its
+/// number, and a place, a transition or a firing it cannot name with no
+/// id of the library's.
+#[test]
+fn a_function_s_failure_names_no_id_of_the_library() {
+    for (name, text) in [
+        (
+            "removes-twice",
+            "place \"Drawer\" loses token 0 once: this transition function removed it already, \
+             and the removal lands with the firing"
+                .to_owned(),
+        ),
+        (
+            "foreign-place",
+            "no such place: no place of this net has the id given".to_owned(),
+        ),
+        (
+            "foreign-transition",
+            "no such transition: no transition of this net has the id given".to_owned(),
+        ),
+        (
+            "not-due",
+            "transition \"Ring\" is not due until 1970-01-01T00:00:10.000Z, and the clock reads \
+             1970-01-01T00:00:00.000Z"
+                .to_owned(),
+        ),
+        (
+            "foreign-firing",
+            "the firing was launched by a net that is not loaded, not this one".to_owned(),
+        ),
+        (
+            "run-stopped",
+            "the run stopped on a failed firing: transition \"Break\" failed: broke".to_owned(),
+        ),
+        (
+            "builds-busy",
+            format!(
+                "place \"Yard\" is given a net that cannot come under this net's clock: transition \
+                 \"Work\" is reserved in {}, which token 0 at place \"Crates\" carries",
+                not_loaded(None)
+            ),
+        ),
+    ] {
+        let mut h = H::loaded(name);
+        assert_eq!(h.failure_texts(), six(&text), "{name}");
+    }
+}
+
+/// A command a control gives that the net refuses, and an inject it
+/// refuses, name each place and transition by its name alone and a token
+/// by its number, a transition of another net with no id.
+#[test]
+fn a_refused_command_names_no_id_of_the_library() {
+    let mut h = H::loaded("controls");
+    for (control, code, text) in [
+        (
+            "switch-foreign",
+            "unknown_transition",
+            "no such transition: no transition of this net has the id given",
+        ),
+        (
+            "remove-gone",
+            "unknown_token",
+            "place \"Shelf\" holds no token 99",
+        ),
+        (
+            "overfill",
+            "place_full",
+            "place \"Shelf\" has no room for 1 more token: it holds 1 of its capacity of 1",
+        ),
+        (
+            "below",
+            "below_minimum",
+            "place \"Float\" keeps 1: 1 is present and the write would leave 0",
+        ),
+    ] {
+        let lines = h.send("press", json!({"control": control}));
+        let error = &lines.last().expect("an answer")["error"];
+        assert_eq!(
+            (&error["code"], &error["message"]),
+            (&json!(code), &json!(text)),
+            "{control}"
+        );
+    }
+    let lines = h.send("inject", json!({"place": "Shelf", "token": 3}));
+    assert_eq!(
+        lines.last().expect("an answer")["error"],
+        json!({"code": "place_full", "message": "place \"Shelf\" has no room for 1 more token: it \
+                holds 1 of its capacity of 1"})
+    );
+}
+
+/// A factory whose net did not build, given a net with a firing reserved
+/// inside, is refused naming the transition by its name alone and the nets
+/// of the way to it as nets that are not loaded.
+#[test]
+fn a_net_that_did_not_build_names_no_id_of_the_library() {
+    for (name, template) in [
+        ("busy-factory", None),
+        ("busy-factory-crate", Some("Crate")),
+    ] {
+        let mut h = H::new();
+        let lines = h.send("load", json!({"net": name, "threads": 4}));
+        assert_eq!(
+            lines.last().expect("an answer")["error"],
+            json!({"code": "load_failed", "message": format!(
+                "the net did not build: place \"Yard\" is given a net that cannot come under this \
+                 net's clock: transition \"Work\" is reserved in {}, which token 0 at place \
+                 \"Crates\" carries",
+                not_loaded(template)
+            )}),
+            "{name}"
+        );
+    }
+}
+
 // ----- names alone ----------------------------------------------------------------
 
 #[test]
@@ -1332,7 +1636,7 @@ fn a_choice_the_loaded_net_could_not_make_names_its_transitions_alone() {
         // A transition the net does not have has no name to go by.
         (
             "chooser-nowhere",
-            format!("the selector chose TransitionId(9), which this net does not have; {offered}"),
+            format!("the selector chose a transition this net does not have; {offered}"),
         ),
     ] {
         let mut h = H::loaded(name);
@@ -1342,19 +1646,34 @@ fn a_choice_the_loaded_net_could_not_make_names_its_transitions_alone() {
 
 // ----- no core id ----------------------------------------------------------------
 
-/// Every net above, each failing as it does, two `inject`s refused by an
-/// encapsulated net and two refused a place: no text the runner writes for them
-/// says `NetId(`, nor an id in brackets after a name in quotes,
-/// `"Turn" (TransitionId(0))`. An id with no name before it is what a
-/// transition the net does not have goes by, and stays.
+/// Every net above, each failing as it does, each control of `controls`
+/// refused, three `inject`s refused by an encapsulated net, two refused a
+/// place and one a full place, and each factory whose net did not build: no
+/// text the runner writes for them spells an id of the library's, `NetId(7)`,
+/// `PlaceId(3)`, `TransitionId(0)`, `TokenId(5)` or `FiringId(1)`, whether
+/// beside a name or alone. `common/gate.rs` holds every text of every line
+/// any test here or in the other wire tests reads to the same.
 #[test]
 fn no_text_names_a_net_by_the_core_s_id_nor_a_named_place_or_transition_by_its_id() {
     let mut said = Vec::new();
     for entry in entries() {
         let name = entry.name();
+        if name.starts_with("busy-factory") {
+            let mut h = H::new();
+            said.extend(texts(&h.send("load", json!({"net": name, "threads": 4}))));
+            continue;
+        }
         let mut h = H::loaded(name);
         said.extend(h.failure_texts());
-        said.extend(texts(&h.send("press", json!({"control": "forge"}))));
+        for control in [
+            "forge",
+            "switch-foreign",
+            "remove-gone",
+            "overfill",
+            "below",
+        ] {
+            said.extend(texts(&h.send("press", json!({"control": control}))));
+        }
         if name == "office" {
             let post = inner(&h.result("get_state", json!({})), "Sacks");
             for (place, address) in [
@@ -1377,33 +1696,47 @@ fn no_text_names_a_net_by_the_core_s_id_nor_a_named_place_or_transition_by_its_i
                 ));
             }
         }
+        if name == "controls" {
+            said.extend(texts(
+                &h.send("inject", json!({"place": "Shelf", "token": 3})),
+            ));
+        }
     }
     let refusals = said.iter().filter(|text| text.contains("cannot")).count();
     assert!(refusals >= 48, "the cases were met: {said:#?}");
-    let named_by_id: Vec<&String> = said.iter().filter(|text| text.contains("NetId(")).collect();
-    assert!(named_by_id.is_empty(), "{named_by_id:#?}");
-    let beside_a_name: Vec<&String> = said
-        .iter()
-        .filter(|text| text.contains("\" (PlaceId(") || text.contains("\" (TransitionId("))
-        .collect();
-    assert!(beside_a_name.is_empty(), "{beside_a_name:#?}");
-    // Nor a place id at all, so no net named by a path of them.
-    let by_place_id: Vec<&String> = said
-        .iter()
-        .filter(|text| text.contains("PlaceId("))
-        .collect();
-    assert!(by_place_id.is_empty(), "{by_place_id:#?}");
+    for id in [
+        "NetId(",
+        "PlaceId(",
+        "TransitionId(",
+        "TokenId(",
+        "FiringId(",
+    ] {
+        let spelled: Vec<&String> = said.iter().filter(|text| text.contains(id)).collect();
+        assert!(spelled.is_empty(), "{id}: {spelled:#?}");
+    }
     for met in [
         "not marked serializable",
         "token does not parse",
         "is NaN",
         "chose transition \"Brake\"; it was offered",
-        "chose TransitionId(9), which this net does not have",
-        "holds no token TokenId(99)",
+        "chose a transition this net does not have",
+        "holds no token 99",
         "holds no subnet",
         "is not enabled",
         "which is not one of its output arcs",
         "is in flight in a net that is not loaded, the subnet of place",
+        "loses token 0 once",
+        "no such place: no place of this net has the id given",
+        "no such transition: no transition of this net has the id given",
+        "transition \"Ring\" is not due until",
+        "the firing was launched by a net that is not loaded",
+        "the run stopped on a failed firing: transition \"Break\" failed",
+        "is given a net that cannot come under this net's clock: transition \"Work\" is reserved \
+         in a net that is not loaded",
+        "place \"Shelf\" holds no token 99",
+        "place \"Shelf\" has no room for 1 more token",
+        "place \"Float\" keeps 1",
+        "the net did not build: place \"Yard\"",
     ] {
         assert!(
             said.iter().any(|text| text.contains(met)),

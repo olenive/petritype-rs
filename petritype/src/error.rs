@@ -734,12 +734,7 @@ pub enum BuildError {
     /// are of the clock it went by, so it is refused, as
     /// [`Net::set_clock`](crate::Net::set_clock) is
     /// ([`NetError::InFlight`]).
-    #[error(
-        "place {place:?} is given a net that cannot come under this net's clock: transition \
-         {name:?} ({transition:?}) is {}{}",
-        if *.reserved { "reserved" } else { "in flight" },
-        way_words(.path, .names.as_deref())
-    )]
+    #[error("{}", own_words(&build_in_flight_pieces(self)))]
     InFlight {
         /// The place.
         place: String,
@@ -2001,7 +1996,7 @@ pub enum NetError {
     /// reservation needs; a driver never returns with one airborne. The
     /// words say "is reserved" where the transition's firings are all
     /// reserved, and "is in flight" otherwise.
-    #[error("{}", own_words(&in_flight_pieces(self, true)))]
+    #[error("{}", own_words(&in_flight_pieces(self)))]
     InFlight {
         /// The first transition with a firing in flight or reserved, in
         /// declaration order.
@@ -2260,7 +2255,7 @@ pub enum NetError {
     /// number of firings may read a token, and it stays in its place, but
     /// nothing changes it, takes it away or runs its nets until every
     /// reader has landed. The net is unchanged.
-    #[error("{}", own_words(&being_read_pieces(self, true)))]
+    #[error("{}", own_words(&being_read_pieces(self)))]
     BeingRead {
         /// The place, as the caller named it.
         place: PlaceId,
@@ -2581,6 +2576,7 @@ pub(crate) fn abandoned_pieces(error: &NetError) -> Option<Vec<Piece>> {
         name,
         kind,
         act,
+        place,
         place_name,
         ..
     } = error
@@ -2592,8 +2588,17 @@ pub(crate) fn abandoned_pieces(error: &NetError) -> Option<Vec<Piece>> {
         FailureKind::DeadlinePassed => "passed its deadline and was abandoned",
         _ => "was cancelled and abandoned",
     };
+    // A place of a net the function was not lent goes by its id, which a
+    // reader outside the process is not told.
+    let place = if **place_name == *format!("{place:?}") {
+        Piece::ids(format!("{place_name:?}"), "a place")
+    } else {
+        Piece::text(format!("{place_name:?}"))
+    };
     Some(vec![
-        Piece::text(format!("cannot {act} {place_name:?} of ")),
+        Piece::text(format!("cannot {act} ")),
+        place,
+        Piece::text(" of "),
         Piece::Net {
             which: 0,
             again: false,
@@ -3873,9 +3878,13 @@ fn seconds_g(limit: std::time::Duration) -> String {
 }
 
 impl NetError {
-    /// This error's message with the nets it names written as the caller
-    /// names them: a runner by the names on its wire, say, where the
-    /// message says `NetId(7)` of a net no template built.
+    /// This error's message for a reader outside the process, with the
+    /// nets it names written as the caller names them: a runner by the
+    /// names on its wire, say, where the message says `NetId(7)` of a net
+    /// no template built. Every place and transition it names is named by
+    /// its name alone, without the id `Display` writes beside it, a token by
+    /// its number, and a place or a transition that does not exist without
+    /// its id.
     ///
     /// `net` is for the net a [`EncapsulatedNet`](NetError::EncapsulatedNet)
     /// names first, and the net written to of a
@@ -3887,8 +3896,10 @@ impl NetError {
     /// phrases, how the message first names the net and how it names it
     /// again: `("net \"Cabin\" (nested_id 17)", "net \"Cabin\" (nested_id
     /// 17)")`, or `("a net that is not loaded", "that net")`. `None` keeps
-    /// the error's own wording for that net. Every other word is the
-    /// error's own, and any other error's message is its `Display`.
+    /// the error's own name for that net, and every other net is named so,
+    /// `net "Cabin"` or `net "NetId(7)"`. Every other word is the error's
+    /// own, but where it says a firing's failure, which it says as a failed
+    /// firing's text does ([`Net::drain_events_naming`](crate::Net::drain_events_naming)).
     ///
     /// ```
     /// use petritype::{EncapsulatedRefusal, NetError};
@@ -3939,11 +3950,13 @@ impl NetError {
                 &beyond_reach_pieces(self).expect("a refusal of a transition function's reach"),
                 &[wording(net, own.as_str())],
             ),
-            NetError::FiringAbandoned { net_name: own, .. } => worded(
+            NetError::FiringAbandoned { net_name: own, .. } => written(
                 &abandoned_pieces(self).expect("a write refused to an abandoned function"),
                 &[wording(net, own)],
+                true,
             ),
-            other => other.to_string(),
+            other => crate::said::outside_words(other, &mut |_| None)
+                .unwrap_or_else(|| other.to_string()),
         }
     }
 }
@@ -5032,7 +5045,8 @@ pub(crate) fn selection_pieces(why: &SelectionFault, inside: Vec<Piece>, ids: bo
                 Some(name) => {
                     format!("transition {}", named(name, *chosen))
                 }
-                None => format!("{chosen:?}, which this net does not have"),
+                None if ids => format!("{chosen:?}, which this net does not have"),
+                None => "a transition this net does not have".to_owned(),
             };
             (
                 "the selector".to_owned(),
@@ -5475,11 +5489,27 @@ pub(crate) enum Piece {
         name: String,
         own: String,
     },
+    /// Words the message writes with the library's ids, `own`, and a
+    /// reader outside the process without them, `outside`: an id beside a
+    /// name, a token by its id's `Debug` form, a way down by its ids.
+    Ids {
+        own: String,
+        outside: String,
+    },
 }
 
 impl Piece {
     fn text(text: impl Into<String>) -> Piece {
         Piece::Text(text.into())
+    }
+
+    /// `own` in the message's own words, and `outside` for a reader
+    /// outside the process.
+    fn ids(own: impl Into<String>, outside: impl Into<String>) -> Piece {
+        Piece::Ids {
+            own: own.into(),
+            outside: outside.into(),
+        }
     }
 
     /// The net `id`, named `name` in a message, which writes it `net
@@ -5522,8 +5552,16 @@ impl Wording<'_> {
     }
 }
 
-/// `pieces` written out, each net in place `which` as `words[which]` says.
+/// `pieces` written out in the message's own words, each net in place
+/// `which` as `words[which]` says.
 fn worded(pieces: &[Piece], words: &[Wording<'_>]) -> String {
+    written(pieces, words, false)
+}
+
+/// `pieces` written out, each net in place `which` as `words[which]` says,
+/// and the library's ids as the message's own words write them or, where
+/// `outside`, as a reader outside the process is told them.
+fn written(pieces: &[Piece], words: &[Wording<'_>], outside: bool) -> String {
     pieces
         .iter()
         .map(|piece| match piece {
@@ -5534,6 +5572,8 @@ fn worded(pieces: &[Piece], words: &[Wording<'_>]) -> String {
             } => words[*which].net(),
             Piece::Net { which, again: true } => words[*which].again(),
             Piece::Named { own, .. } => own.clone(),
+            Piece::Ids { own, .. } if !outside => own.clone(),
+            Piece::Ids { outside, .. } => outside.clone(),
         })
         .collect()
 }
@@ -5937,9 +5977,36 @@ pub(crate) fn token_use_words(token_use: TokenUse) -> &'static str {
 pub(crate) const HANDED_WHY: &str =
     "its filter is handed every token the other arcs leave, none in use, so it waits while one is";
 
-/// [`NetError::InFlight`]'s message: the transition, by its name and, where
-/// `ids`, its id, whether it is reserved or in flight, and where it is.
-pub(crate) fn in_flight_pieces(error: &NetError, ids: bool) -> Vec<Piece> {
+/// [`BuildError::InFlight`]'s message: the place, and the transition, by
+/// its name and its id, reserved or in flight, and where it is.
+pub(crate) fn build_in_flight_pieces(error: &BuildError) -> Vec<Piece> {
+    let BuildError::InFlight {
+        place,
+        transition,
+        name,
+        path,
+        reserved,
+        names,
+    } = error
+    else {
+        unreachable!("the words of an InFlight");
+    };
+    let stage = if *reserved { "reserved" } else { "in flight" };
+    let mut pieces = vec![
+        Piece::text(format!(
+            "place {place:?} is given a net that cannot come under this net's clock: transition \
+             {name:?}"
+        )),
+        Piece::ids(format!(" ({transition:?})"), ""),
+        Piece::text(format!(" is {stage}")),
+    ];
+    pieces.extend(way_pieces(path, names.as_deref()));
+    pieces
+}
+
+/// [`NetError::InFlight`]'s message: the transition, by its name and its
+/// id, whether it is reserved or in flight, and where it is.
+pub(crate) fn in_flight_pieces(error: &NetError) -> Vec<Piece> {
     let NetError::InFlight {
         transition,
         name,
@@ -5950,20 +6017,19 @@ pub(crate) fn in_flight_pieces(error: &NetError, ids: bool) -> Vec<Piece> {
     else {
         unreachable!("the words of an InFlight");
     };
-    let id = if ids {
-        format!(" ({transition:?})")
-    } else {
-        String::new()
-    };
     let stage = if *reserved { "reserved" } else { "in flight" };
-    let mut pieces = vec![Piece::text(format!("transition {name:?}{id} is {stage}"))];
+    let mut pieces = vec![
+        Piece::text(format!("transition {name:?}")),
+        Piece::ids(format!(" ({transition:?})"), ""),
+        Piece::text(format!(" is {stage}")),
+    ];
     pieces.extend(way_pieces(path, names.as_deref()));
     pieces
 }
 
-/// [`NetError::BeingRead`]'s message: the act, the place, by its name and,
-/// where `ids`, its id, the token, and the firing that reads it.
-pub(crate) fn being_read_pieces(error: &NetError, ids: bool) -> Vec<Piece> {
+/// [`NetError::BeingRead`]'s message: the act, the place, by its name and
+/// its id, the token, and the firing that reads it.
+pub(crate) fn being_read_pieces(error: &NetError) -> Vec<Piece> {
     let NetError::BeingRead {
         place,
         name,
@@ -5976,14 +6042,13 @@ pub(crate) fn being_read_pieces(error: &NetError, ids: bool) -> Vec<Piece> {
     else {
         unreachable!("the words of a BeingRead");
     };
-    let id = if ids {
-        format!(" ({place:?})")
-    } else {
-        String::new()
-    };
-    let mut pieces = vec![Piece::text(format!(
-        "cannot {act} place {name:?}{id}: token {token:?} is being read by "
-    ))];
+    let mut pieces = vec![
+        Piece::text(format!("cannot {act} place {name:?}")),
+        Piece::ids(format!(" ({place:?})"), ""),
+        Piece::text(": token "),
+        Piece::ids(format!("{token:?}"), token.to_string()),
+        Piece::text(" is being read by "),
+    ];
     pieces.extend(reader_pieces(
         reader.as_ref().map(|(_, name)| &**name),
         path,
@@ -6062,7 +6127,7 @@ pub(crate) fn way_pieces(path: &[PathStep], names: Option<&CarrierNames>) -> Vec
         return Vec::new();
     };
     let Some(names) = names else {
-        return vec![Piece::text(inside(path))];
+        return vec![Piece::ids(inside(path), " in a net inside this one")];
     };
     let mut pieces = vec![Piece::text(" in "), names.net_piece()];
     if let Some(carrier) = names.carrier_piece() {

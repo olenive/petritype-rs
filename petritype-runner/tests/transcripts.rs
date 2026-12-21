@@ -87,6 +87,10 @@ mod nets;
 
 mod common;
 
+#[path = "common/gate.rs"]
+#[allow(dead_code)]
+mod gate;
+
 /// An owner replayed against with no process, and the channel the returns
 /// of its functions are told on.
 struct Replayer {
@@ -122,6 +126,7 @@ impl Replayer {
         while let Some(input) = next.take() {
             for outgoing in self.owner.handle(input) {
                 if let Outgoing::Line(line) = outgoing {
+                    gate::no_core_id(&line);
                     lines.push(serde_json::from_str(&line).expect("every line is JSON"));
                 }
             }

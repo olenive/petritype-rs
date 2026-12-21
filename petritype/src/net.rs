@@ -932,10 +932,11 @@ impl Net {
 
     /// [`drain_events`](Net::drain_events), the text of each
     /// [`Event::Failed`] and [`Event::TryFailed`], lifted or not, written for a reader outside
-    /// the process: when the firing failed with an error of this library, every place and
-    /// transition it names is named by its name alone, without the id its message writes beside
-    /// it, and every net it names is written by `name`, given what the failure knew of the net
-    /// ([`NetMention`]). So is the error of an [`Event::FunctionReturned`] where it quotes a
+    /// the process: when the firing failed with an error of this library, alone or quoted by
+    /// another, every place and transition it names is named by its name alone, without the id
+    /// its message writes beside it, a token by its number, a place or a transition that does
+    /// not exist without its id, and every net it names is written by `name`, given what the
+    /// failure knew of the net ([`NetMention`]). So is the error of an [`Event::FunctionReturned`] where it quotes a
     /// write refused to the function before the engine abandoned it, as one passed on does.
     /// Every other event, and a failure with an error of its transition
     /// function's own, is as `drain_events` gives it.

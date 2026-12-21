@@ -688,17 +688,15 @@ fn a_reader_across_a_port_is_named_with_its_net() {
             ),
             "{net}"
         );
-        // The library's words name the place and the token by their ids
-        // too, which are not nets.
-        let (code, message) = h.refused("press", json!({"control": "clear"}));
-        assert_eq!(code, "tokens_being_read", "{net}: {message}");
-        let ids = message
-            .strip_prefix("cannot remove a token from place \"Inbox\" (")
-            .and_then(|rest| rest.strip_suffix(&format!(" {reader}")));
+        // The place by its name alone and the token by its number, as the
+        // wire carries it.
         assert_eq!(
-            ids,
-            Some("PlaceId(1)): token TokenId(0)"),
-            "{net}: {message}"
+            h.refused("press", json!({"control": "clear"})),
+            (
+                "tokens_being_read".to_owned(),
+                format!("cannot remove a token from place \"Inbox\": token 0 {reader}")
+            ),
+            "{net}"
         );
         h.let_go(&gate);
     }
@@ -891,9 +889,9 @@ fn a_factory_s_net_with_a_firing_reserved_inside_is_named_as_not_loaded() {
             (
                 "invalid_params".to_owned(),
                 format!(
-                    "a firing of the net is reserved or in flight (transition \"Inspect\" \
-                     (TransitionId(0)) is reserved in {ship}, which token 0 at place \"Yard\" \
-                     carries), and a clock is given only to a net at rest"
+                    "a firing of the net is reserved or in flight (transition \"Inspect\" is \
+                     reserved in {ship}, which token 0 at place \"Yard\" carries), and a clock is \
+                     given only to a net at rest"
                 )
             ),
             "{net}"

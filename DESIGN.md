@@ -245,7 +245,7 @@ an arc that takes, names the places of its tokens' nets the transition
 function changes (§8.5). An output arc is a place with its name,
 `invoices.named("invoice")`, carrying one new token each firing unless it
 declares a count, a range, `as_many_as` an input arc, or `passing_on` the
-tokens an input arc took (`dev-docs/placerules.md`).
+tokens an input arc took (`rules/arcs.md`).
 
 Decisions, with their reasons:
 
@@ -603,8 +603,9 @@ A net goes by a clock so that a cadence, a delay or a deadline is part of
 the net, drawn and enforced, where a transition function or a guard
 reading the time kept it out of sight; and so that a simulation or a test
 goes through a day of it in no real time, the same every time.
-`rules/time.md` states the rules, `dev-docs/clockrules.md` holds their
-reasons, and the modules `clock` and `timing` say how.
+`rules/time.md` states the rules, `dev-docs/API_MODEL.md` ("Timed
+transitions") holds their reasons, and the modules `clock` and `timing`
+say how.
 
 - **One clock for a tree of nets**, chosen when the outermost net is
   built: real, or simulated from a start, standing still until advanced or
@@ -680,7 +681,7 @@ or transition functions that often change a carrier's own data, if
 building it round a stand-in net (`carry_on`, §7) proves awkward.
 
 **The stepping rule** (2026-11-21; `rules/nets-inside-nets.md`, and
-`dev-docs/subnet-place-spec.md` for the one definition of both runtimes).
+`dev-docs/subnet-place-concept.md` for the reasons).
 Each place that holds nets has one rule, `Stepping`, set at build or with
 `Net::set_stepping`. One deep step of a net `N`, an unnamed `fire`, tries
 in this order and stops at the first firing:
@@ -712,7 +713,8 @@ at every level, where the policy of the outermost net governed the whole
 tree. With outer first on every place the transit city fires exactly what
 the old default walk fired, which a test beside the example compares
 under each tie-break. The ring's cursor lives in memory only, like the
-tie-break's.
+tie-break's. Planned (stage 6 of `dev-docs/API_BUILD_PLAN.md`): autonomous
+and driven nets and one rotation in place of the four rules.
 
 - **Watching a deep step.** An inner firing runs its function within the
   unnamed `fire`, so a program that tells what runs cannot see its launch
@@ -776,10 +778,10 @@ should see it. Invocation transitions, a declared form of this, are in
 
 ### 6.7 Subnet places and port places
 
-**Built 2026-11-21** (`dev-docs/subnet-place-spec.md`, the one definition
-for both runtimes; `dev-docs/subnet-place-concept.md` has the reasons). A
-*subnet place* holds one net, its *subnet*, for the outer net's whole
-life, and holds no tokens. The subnet is separate and isolated: the outer
+**Built 2026-11-21** with the Python library (`rules/nets-inside-nets.md`;
+`dev-docs/subnet-place-concept.md` has the reasons). A *subnet place* holds
+one net, its *subnet*, for the outer net's whole life, and holds no
+tokens. The subnet is separate and isolated: the outer
 net reaches it only through its *port places*, ordinary places of the
 subnet that its definition marks as ports, and an arc of the outer net on
 a port is an ordinary arc. `petritype/examples/levels.rs` is a world whose
@@ -817,11 +819,12 @@ by its `Lobby` and leaving by its `Exit Hall`.
 
 ### 6.8 Groups
 
-**Built 2026-11-21** (`dev-docs/group-spec.md`, the one definition for both
-runtimes). A *group* is a named set of places and transitions of one net,
-stated in the net's definition, that only drawings read. The engine never
-does: firing, stepping, ids, saving and the events are those of the same
-net with no groups. A net whose rules all read and change one shared place
+**Built 2026-11-21** with the Python library
+(`dev-docs/subnet-place-concept.md` has the reasons). A *group* is a named
+set of places and transitions of one net, stated in the net's definition,
+that only drawings read. The engine never does: firing, stepping, ids,
+saving and the events are those of the same net with no groups. A net
+whose rules all read and change one shared place
 cannot be split into subnets without moving those rules to the outer net,
 which leaves the first view no simpler, so such a net stays flat and is
 read by gathering its parts under names. `petritype/examples/hike.rs`,
@@ -1071,12 +1074,12 @@ habitats, also the conformance net `wildlife`.
   function reads changes the token's keys. A key function should be pure
   and should not panic: it runs inside the net's bookkeeping.
 - **A filter is a function of one token** (2026-12-02; the reasons are in
-  `dev-docs/API_MODEL.md`, "Firing"): the standard ones are data a caller
-  with no registered code can send, a designer's is a named closure. What
-  a filter cannot ask of a place is refused, never answered with a quiet
-  no, at build on an arc and in a query when asked: a transition that can
-  never fire is cheaper refused at build than found by watching a net that
-  does not move.
+  `dev-docs/API_MODEL.md`, "What a net's own code may read"): the standard
+  ones are data a caller with no registered code can send, a designer's is
+  a named closure. What a filter cannot ask of a place is refused, never
+  answered with a quiet no, at build on an arc and in a query when asked: a
+  transition that can never fire is cheaper refused at build than found by
+  watching a net that does not move.
 - **The index** is what lets a query cost what it finds: per key name, per
   value, the ordered set of tokens holding it. A query or an arc whose
   filter asks keys for equality starts from the value the fewest tokens
@@ -1391,9 +1394,9 @@ is an ordinary event.
 
 ## 17. Open questions
 
-Planned work is in `dev-docs/API_BUILD_PLAN.md` (stages 5 to 9:
-quantitative places, nets inside nets, definitions, operations, release)
-and later wishes in `dev-docs/FUTURE.md`. Open here:
+Planned work is in `dev-docs/API_BUILD_PLAN.md` (the binding function,
+quantitative places, nets inside nets, definitions, operations and the
+release) and later wishes in `dev-docs/FUTURE.md`. Open here:
 
 - **`Broadcast(value)`**, cloning a value into every output place of its
   type: deferred until asked for.
@@ -1414,10 +1417,11 @@ and later wishes in `dev-docs/FUTURE.md`. Open here:
 ## 18. Implementation plan
 
 Built: slices 1 to 23 (2026-09 to 2026-10, each with its tests), then the
-stages of `dev-docs/API_BUILD_PLAN.md` to stage 4 with timed transitions,
-and async functions. The tests in `petritype/tests/` are named by the
-mechanic they test. Three changes that no plan numbered keep their reasons
-here:
+first stages of the API model shared with the Python library (names,
+arcs, firing, timed transitions, a place's limits), and async functions;
+`dev-docs/API_BUILD_PLAN.md` holds what is left. The tests in
+`petritype/tests/` are named by the mechanic they test. Three changes that
+no plan numbered keep their reasons here:
 
 - **2026-10-10: the `transit` example runs its own journey.** Stepped in
   the viewer with nothing switched off, the city boarded its passengers
@@ -1694,8 +1698,8 @@ that shield them. A topology says `exposed` only for a net declared so.
 
 #### 19.3.24 Protocol version 3: the literature's names, 2026-12-01
 
-The wire renamed with the library and nothing else (stage 1 of
-`dev-docs/API_BUILD_PLAN.md`).
+The wire renamed with the library and nothing else, the first stage of
+the API model shared with the Python library.
 
 #### 19.3.25 Arcs and keys as declared, on the wire, 2026-12-02
 

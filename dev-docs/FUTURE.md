@@ -30,8 +30,8 @@ freely; an entry moves out when it is designed.
     read an amount; these are built with the places.
   - Not asked for: the same digits from the two libraries, or from two
     runs (Oleg); agreement is within a tolerance.
-- **Fusion places.** One place shared by several modules. The subnet
-  design lists a place shared by sibling subnets as out of scope.
+- **Fusion places.** One place shared by several modules, such as sibling
+  subnets.
 - **Hosting across machines.** A transition function, or a whole subnet,
   run on another machine, with hosting kept apart from the net's
   definition (as a pipeline tool would, without tying the logical net to
@@ -58,14 +58,13 @@ freely; an entry moves out when it is designed.
   Once a transition function, a transition or a whole net can run on
   another machine (above), it uses none of the thread limit of its net or
   its runner, and the designer must be able to say so for a transition or
-  a net (Oleg, 2026-12-07). Today an inline or async
-  transition function already uses none, and `per_thread` counts many
-  calls of a transition function for each thread; work sent elsewhere will
-  want a limit of its own in their place.
+  a net (Oleg, 2026-12-07). Today an inline or async transition function
+  uses none, and `per_thread` counts many calls for each thread; work sent
+  elsewhere will want a limit of its own.
 - **Killing an abandoned function.** A function on a thread that runs
-  past its real-time limit runs on (an async one is stopped), and its net
-  launches nothing until it returns; one that never returns blocks its
-  net until the program ends. Neither language can safely stop a function
+  past its real-time limit runs on (an async one is stopped), and its tree
+  launches nothing until it returns; one that never returns blocks it
+  until the program ends. Neither language can safely stop a function
   on a thread, so killing one means running transition functions in a
   process of their own: tokens and results copied across, no memory shared
   with the program, a dearer firing (Oleg, 2026-12-07). A transition

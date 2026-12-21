@@ -1400,14 +1400,8 @@ impl Net {
     pub(crate) fn run_blocked(
         &self,
     ) -> Option<Result<Vec<Arc<FunctionWatch>>, FunctionStillRunning>> {
-        let around = self.around.as_ref().and_then(std::sync::Weak::upgrade);
-        let others: Vec<&Elsewhere> = self
-            .elsewhere
-            .iter()
-            .chain(around.iter().flat_map(|around| around.iter()))
-            .filter(|other| !other.watch.released())
-            .collect();
         let summary = self.summary();
+        let others = self.abandoned_elsewhere(&summary);
         let within: Vec<&crate::summary::StillRunning> = summary
             .abandoned
             .iter()
@@ -1470,13 +1464,8 @@ impl Net {
     /// this one that lent it or of a net it replaced, or one of this net's
     /// own or of a net inside it. The first one found is named.
     pub(crate) fn refuse_while_abandoned(&self) -> Result<(), FunctionStillRunning> {
-        let around = self.around.as_ref().and_then(std::sync::Weak::upgrade);
-        let elsewhere = self
-            .elsewhere
-            .iter()
-            .chain(around.iter().flat_map(|around| around.iter()))
-            .find(|other| !other.watch.released());
-        if let Some(other) = elsewhere {
+        let summary = self.summary();
+        if let Some(other) = self.abandoned_elsewhere(&summary).first() {
             return Err(FunctionStillRunning {
                 firing: other.firing,
                 transition: other.transition,
@@ -1495,6 +1484,27 @@ impl Net {
             }
             None => Ok(()),
         }
+    }
+
+    /// Every function abandoned in a net this one replaced
+    /// ([`continue_abandoned`](Net::continue_abandoned)), or in a net around
+    /// it that lent it by a scope, that has not let go of its thread: those
+    /// of the scope's list that are not of this net or a net inside it,
+    /// which `within`, this net's summary, holds and names from here.
+    pub(crate) fn abandoned_elsewhere(&self, within: &crate::summary::Summary) -> Vec<Elsewhere> {
+        let around = self.around.as_ref().and_then(std::sync::Weak::upgrade);
+        self.elsewhere
+            .iter()
+            .chain(around.iter().flat_map(|around| around.iter()))
+            .filter(|other| !other.watch.released())
+            .filter(|other| {
+                !within
+                    .abandoned
+                    .iter()
+                    .any(|each| Arc::ptr_eq(&each.watch, &other.watch))
+            })
+            .cloned()
+            .collect()
     }
 
     /// The first function abandoned in this net's own firings, or in a net
@@ -1544,14 +1554,7 @@ impl Net {
             })
             .collect();
         self.abandoned_within(&mut out);
-        let around = self.around.as_ref().and_then(std::sync::Weak::upgrade);
-        out.extend(
-            self.elsewhere
-                .iter()
-                .chain(around.iter().flat_map(|around| around.iter()))
-                .filter(|other| !other.watch.released())
-                .cloned(),
-        );
+        out.extend(self.abandoned_elsewhere(&self.summary()));
         out
     }
 

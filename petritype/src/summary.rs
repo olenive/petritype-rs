@@ -328,14 +328,7 @@ impl Net {
     pub fn in_flight_summary(&self) -> InFlightSummary {
         self.begin_need();
         let summary = self.summary();
-        let running = |watch: &FunctionWatch| !watch.released();
-        let around = self.around.as_ref().and_then(std::sync::Weak::upgrade);
-        let elsewhere = self
-            .elsewhere
-            .iter()
-            .chain(around.iter().flat_map(|around| around.iter()))
-            .filter(|other| running(&other.watch))
-            .count();
+        let elsewhere = self.abandoned_elsewhere(&summary).len();
         InFlightSummary {
             in_flight: summary.flights,
             reserved: summary.reserved,

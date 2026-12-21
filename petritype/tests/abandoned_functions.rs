@@ -301,6 +301,125 @@ fn the_refusal_covers_the_net_and_every_net_inside_it() {
         .expect("launches again");
 }
 
+/// A tower whose `Tower` holds a keeper's net, whose `Rooms` holds a room
+/// whose `Watch` takes the lamp, its function waiting at the gate handed
+/// back: launched in the room and cancelled there, so that it runs on,
+/// abandoned. With the tower, the tokens of `Tower` and of `Rooms`.
+fn tower_with_a_function_abandoned_in_a_room() -> (Net, Gate, PlaceRef<Net>, PlaceRef<Net>) {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut room = NetBuilder::new();
+    let lamp = room.place::<u32>("Lamp");
+    room.seed(lamp, [1]);
+    room.transition(
+        "Watch",
+        (TakeArc::new(lamp).named("lamp"),),
+        (),
+        move |_: Lent<u32>| held.pass(),
+    );
+    let mut keeper = NetBuilder::new();
+    let rooms = keeper.place_nested::<Net>("Rooms");
+    keeper.seed(rooms, [room.build().unwrap()]);
+    let mut b = NetBuilder::new();
+    let tower = b.place_nested::<Net>("Tower");
+    b.seed(tower, [keeper.build().unwrap()]);
+    let mut net = b.build().unwrap();
+    in_room(&mut net, tower, rooms, |room| {
+        let watch = room.transition_named("Watch").expect("Watch");
+        room.fire(watch).unwrap().expect("named");
+        room.cancel_in_flight();
+        assert_eq!(room.abandoned().len(), 1, "its function runs on");
+    });
+    (net, gate, tower, rooms)
+}
+
+/// `f` with the keeper's net of `tower`, lent by a scope.
+fn in_keeper<R>(net: &mut Net, tower: PlaceRef<Net>, f: impl FnOnce(&mut Net) -> R) -> R {
+    let (token, _) = net.tokens(tower.id()).next().expect("a keeper");
+    net.nested_scope(tower.id(), token, |nets| f(&mut *nets[0].1))
+        .expect("the keeper's net")
+}
+
+/// `f` with the room's net, lent by a scope of the keeper's.
+fn in_room<R>(
+    net: &mut Net,
+    tower: PlaceRef<Net>,
+    rooms: PlaceRef<Net>,
+    f: impl FnOnce(&mut Net) -> R,
+) -> R {
+    in_keeper(net, tower, |keeper| {
+        let (token, _) = keeper.tokens(rooms.id()).next().expect("a room");
+        keeper
+            .nested_scope(rooms.id(), token, |nets| f(&mut *nets[0].1))
+            .expect("the room's net")
+    })
+}
+
+/// A net lent by a scope is refused a launch, and counts a function in
+/// flight, for a function abandoned inside it as for one of its own:
+/// named from it with the way down to it, or as its own, and counted once,
+/// where the scope's list of the functions around it had it too.
+#[test]
+fn a_function_abandoned_inside_a_lent_net_is_named_from_it_as_inside() {
+    let (mut net, gate, tower, rooms) = tower_with_a_function_abandoned_in_a_room();
+    let returns = Returns::of(&mut net);
+    let (room, room_token) = in_keeper(&mut net, tower, |keeper| {
+        let (token, _) = keeper.tokens(rooms.id()).next().expect("a room");
+        let room = keeper
+            .nested_scope(rooms.id(), token, |nets| nets[0].1.id())
+            .expect("the room's net");
+        (room, token)
+    });
+
+    // From the keeper's net, the function is in the room, a net inside it.
+    let refused =
+        in_keeper(&mut net, tower, |keeper| keeper.function_still_running()).expect("refused");
+    assert!(!refused.around, "{refused}");
+    assert_eq!(
+        refused.path,
+        [PathStep::Token {
+            place: rooms.id(),
+            token: room_token,
+            net: String::new()
+        }]
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the net launches nothing while the function of firing 1 of transition \"Watch\" in \
+             net \"{room:?}\", which token {room_token} at place \"Rooms\" carries, has not \
+             returned: it was abandoned when its firing was cancelled"
+        )
+    );
+    let ended =
+        in_keeper(&mut net, tower, |keeper| keeper.function_ending_runs()).expect("a run ends");
+    assert!(
+        ended.also.is_empty() && !ended.around && ended.path == refused.path,
+        "{ended}"
+    );
+    let counted = in_keeper(&mut net, tower, |keeper| {
+        keeper.in_flight_summary().abandoned
+    });
+    assert_eq!(counted, 1, "counted once");
+
+    // From the room's net, lent by the keeper's scope, it is the room's own.
+    let refused =
+        in_room(&mut net, tower, rooms, |room| room.function_still_running()).expect("refused");
+    assert!(!refused.around && refused.path.is_empty(), "{refused}");
+    assert_eq!(
+        in_room(&mut net, tower, rooms, |room| room
+            .in_flight_summary()
+            .abandoned),
+        1,
+        "counted once"
+    );
+
+    gate.open();
+    in_room(&mut net, tower, rooms, |room| {
+        until_returned(room, &returns)
+    });
+}
+
 /// A net that replaces another, as a runner's reset does, keeps the
 /// refusal until the function returns, lists it as its own, and logs its
 /// return.

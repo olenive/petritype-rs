@@ -280,6 +280,45 @@ fn reserved_yard(template: Option<&'static str>) -> Result<Net, LoadError> {
     Ok(net)
 }
 
+/// A keeper's net: `Rooms`, whose token carries a room, built by `template`
+/// where one is given, whose `Watch` takes the lamp in two tries twenty
+/// seconds apart, declining the first and waiting at `gate` in the second,
+/// thirty seconds by the net's clock its deadline; and `Rest`, inline,
+/// which waits for its launch.
+fn keeper(gate: &Gate, template: Option<&'static str>) -> Result<Net, LoadError> {
+    let held = gate.clone();
+    let room = from(template, move || {
+        let call = second_waits(&held);
+        let mut b = NetBuilder::new();
+        let lamp = b.place::<u32>("Lamp");
+        b.seed(lamp, [1]);
+        b.transition(
+            "Watch",
+            (TakeArc::new(lamp).named("lamp"),),
+            (),
+            move |_: Lent<u32>| call(),
+        )
+        .tries(2)
+        .wait_between_tries(Timing::after(Duration::from_secs(20)))
+        .net_time_deadline(Timing::after(Duration::from_secs(30)));
+        b.build()
+    })?;
+    let mut b = NetBuilder::new();
+    let rooms = b.place_nested::<Net>("Rooms");
+    b.seed(rooms, [room]);
+    let bunk = b.place::<u32>("Bunk");
+    b.seed(bunk, [1]);
+    b.transition(
+        "Rest",
+        (TakeArc::new(bunk).named("bunk"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline()
+    .waits_for_launch();
+    Ok(b.build()?)
+}
+
 /// Where the yard of a net held still is, and so the net around its ship:
 /// the loaded net, or a net inside, carried at `Berths`, built by the
 /// template given or bare.
@@ -375,6 +414,12 @@ fn entries(gate: &Gate) -> Vec<NetEntry> {
                 }
             };
             Ok(carrying("Tills", till)?)
+        }));
+    }
+    for (name, template) in [("lighthouse", None), ("lighthouse-room", Some("Room"))] {
+        let held = gate.clone();
+        entries.push(NetEntry::new(name, move |_: &Params| {
+            Ok(carrying("Tower", keeper(&held, template)?)?)
         }));
     }
     for (name, template) in [("reserved", None), ("reserved-ship", Some("Ship"))] {
@@ -783,6 +828,47 @@ fn an_advance_refused_names_the_net_a_transition_due_is_in() {
             ),
             "{net}"
         );
+    }
+}
+
+/// A launch addressed to a net inside, refused while a function abandoned
+/// in a net inside that one has not returned, names that function's net,
+/// with the way to it, as a request addresses it: the function is inside
+/// the net asked, not around it.
+#[test]
+fn a_launch_inside_refused_for_a_function_abandoned_deeper_names_its_net() {
+    for (net, template) in [("lighthouse", None), ("lighthouse-room", Some("Room"))] {
+        let gate = Gate::new();
+        let mut h = H::loaded(&gate, net);
+        let keeper = nested_id(&h.result("get_state", json!({})), "Tower", None);
+        let rooms = h.result("get_state", json!({"nested_id": keeper}));
+        let room = named(template, &nested_id(&rooms, "Rooms", template));
+        // `Watch`'s second try in the room, its function held at the gate;
+        // the clock moved on to its deadline fails it there, and its
+        // function runs on, abandoned.
+        h.second_try_in_flight();
+        h.result("advance", json!({}));
+        let woken = h.raw(Input::Tick);
+        assert!(
+            woken.iter().any(|line| line["method"] == "nested"
+                && line["params"]["event"]["method"] == "failed"
+                && line["params"]["event"]["params"]["abandoned"] == true),
+            "{net}: {woken:#?}"
+        );
+        assert_eq!(
+            h.refused("launch", json!({"nested_id": keeper, "transition": "Rest"})),
+            (
+                "function_still_running".to_owned(),
+                format!(
+                    "launching \"Rest\" is refused: the net launches nothing while the function \
+                     of firing 1 of transition \"Watch\" in {room}, which token 0 at place \
+                     \"Rooms\" carries, has not returned: it was abandoned when its firing passed \
+                     its deadline"
+                )
+            ),
+            "{net}"
+        );
+        h.let_go(&gate);
     }
 }
 

@@ -1295,9 +1295,9 @@ fn expect_answers(case: Case, answers: &[Answer]) {
                     "{words}"
                 );
             }
-            // The rule for a read of a lent net once its firing has ended
-            // is with the owner: Rust answers it today, with the net as it
-            // was at the launch.
+            // A function reads a net it was lent as it was handed it, also
+            // once it is abandoned: what it borrows cannot change until it
+            // returns.
             (Answer::Read(cars), _) => assert_eq!(cars, &["Old car".to_owned()]),
             (other, end) => panic!("{other:?} where the end is {end:?}"),
         }

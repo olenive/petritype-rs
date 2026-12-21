@@ -3,7 +3,9 @@
 //! returns, the net it ran in, every net around it and every net inside
 //! them launch nothing; reads and puts work. A reset, which builds a new
 //! net, does not lift that. Its return is logged as `FunctionReturned` at
-//! the net's next call that changes it.
+//! the net's next call that changes it. It reads a net it was handed as it
+//! was handed it, since nothing reaches into that net or takes it away
+//! until the function returns, and a net it built is its own.
 //!
 //! A function that runs out of its limit here waits at a gate until the test
 //! opens it, so that it runs on for as long as the test needs.
@@ -761,4 +763,155 @@ fn an_abandoned_function_gives_back_the_room_it_reserved_in_a_net_as_its_firing_
     assert!(net.net_held_by(bus_id).is_empty());
     assert_eq!(own(&net), (0, 1), "nothing more changes as it returns");
     assert_eq!(bus(&net), bus_id);
+}
+
+/// The cars in the bay of `garage`.
+fn cars(garage: &Net) -> Vec<String> {
+    let bay = garage.place_named("Bay").expect("a garage has a bay");
+    garage
+        .tokens(bay)
+        .map(|(_, car)| car.downcast_ref::<String>().expect("a car").clone())
+        .collect()
+}
+
+/// A net a transition function builds for itself, `Parts -(Fit)-> Fitted`:
+/// it puts a part in, fires `Fit` and answers how many parts are fitted.
+fn fit_a_part_in_a_workshop_of_its_own() -> Result<usize, NetError> {
+    let mut b = NetBuilder::new();
+    let parts = b.place::<u32>("Parts");
+    let fitted = b.place::<u32>("Fitted");
+    b.port(parts);
+    let fit = b
+        .transition(
+            "Fit",
+            (TakeArc::new(parts).named("part"),),
+            (fitted.named("fitted").passing_on("part"),),
+            |part: Lent<u32>| (part.pass_on(),),
+        )
+        .id();
+    let mut workshop = b.build().expect("a workshop");
+    workshop.try_put(parts, 1)?;
+    workshop.fire_and_wait(fit)?;
+    Ok(workshop.count(fitted.id()))
+}
+
+/// What an abandoned function did once the test let it go on.
+struct Went {
+    /// The garage it was handed, as it read it when it was called.
+    handed: Vec<String>,
+    /// As it read it once abandoned, the tree having gone on.
+    read: Vec<String>,
+    /// What its put into that garage came to.
+    wrote: Result<(), NetError>,
+    /// What a net it built came to.
+    fitted: Result<usize, NetError>,
+}
+
+/// An abandoned function reads the net it was handed as it was handed it:
+/// the token that carries the net is back in its place, and the program
+/// goes on, putting tokens into the net around, but nothing reaches into
+/// that net or takes it away until the function returns. Its own write
+/// into the net is refused, and a net it built is its own, to change, fire
+/// and read. Abandoned by a cancel and by its real-time limit.
+#[test]
+fn an_abandoned_function_reads_the_net_as_it_was_handed_and_changes_one_it_built() {
+    for (how, kind) in [
+        ("cancel", FailureKind::Cancelled),
+        ("limit", FailureKind::TimedOut),
+    ] {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let hand = ManualTime::new(start);
+        let (told, heard) = mpsc::channel();
+        let gate = Gate::new();
+        let held = gate.clone();
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(start).source(hand.clone()));
+        let garages = b.place_nested::<Net>("Garages");
+        let notes = b.place::<u32>("Notes");
+        b.exposed();
+        let mut parked = garage();
+        let bay = parked.place_ref::<String>("Bay").unwrap();
+        parked.put(bay, "Old car".to_owned());
+        b.seed(garages, [parked]);
+        let park = b
+            .transition(
+                "Park",
+                (TakeArc::new(garages).reaching(["Bay"]).named("garage"),),
+                (garages.named("back").passing_on("garage"),),
+                move |garage: Lent<Net>| -> (PassOn<Net>,) {
+                    let handed = cars(&garage);
+                    held.pass();
+                    let went = Went {
+                        handed,
+                        read: cars(&garage),
+                        wrote: garage.net().put(bay, "Its car".to_owned()),
+                        fitted: fit_a_part_in_a_workshop_of_its_own(),
+                    };
+                    told.send(went).unwrap();
+                    (garage.pass_on(),)
+                },
+            )
+            .real_time_limit(Duration::from_secs(5))
+            .id();
+        let mut net = b.build().unwrap();
+        let returns = Returns::of(&mut net);
+        let firing = net.fire(park).unwrap().expect("named");
+        // Abandoned once its function has come to the gate, so that it
+        // runs on.
+        gate.arrivals(1);
+        let ended = if how == "cancel" {
+            net.cancel_in_flight()
+        } else {
+            hand.move_on(Duration::from_secs(5));
+            net.catch_up()
+        };
+        assert_eq!(ended, std::slice::from_ref(&firing), "{how}");
+        assert_eq!(net.abandoned().len(), 1, "{how}: its function runs on");
+
+        // From outside the tree goes on, as far as the garage.
+        let (token, _) = net.tokens(garages.id()).next().expect("the garage, back");
+        net.put(notes, 7);
+        assert_eq!(net.count(notes.id()), 1, "{how}");
+        let park_a_new_car = |net: &mut Net| {
+            net.nested_scope(garages.id(), token, |nets| {
+                nets[0].1.put(bay, "New car".to_owned());
+            })
+        };
+        let reached = park_a_new_car(&mut net).expect_err("held by the function");
+        assert!(
+            matches!(&reached, NetError::BeingRead { token: read, .. } if *read == token),
+            "{how}: {reached}"
+        );
+        let taken = net.try_take(garages, 1).expect_err("held by the function");
+        assert!(
+            matches!(&taken, NetError::BeingRead { token: read, .. } if *read == token),
+            "{how}: {taken}"
+        );
+
+        gate.open();
+        let went = heard.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(went.handed, ["Old car"], "{how}");
+        assert_eq!(went.read, went.handed, "{how}: as it was handed it");
+        assert!(
+            matches!(
+                &went.wrote,
+                Err(NetError::FiringAbandoned { firing: refused, kind: told, .. })
+                    if *refused == firing.id() && *told == kind
+            ),
+            "{how}: {:?}",
+            went.wrote
+        );
+        assert!(
+            matches!(went.fitted, Ok(1)),
+            "{how}: a net it built is its own: {:?}",
+            went.fitted
+        );
+
+        // Once it has returned, the garage is the program's to change, and
+        // holds nothing of the function's.
+        until_returned(&mut net, &returns);
+        park_a_new_car(&mut net).expect("free again");
+        let garage = net.nested(garages.id(), token).unwrap()[0].1;
+        assert_eq!(cars(garage), ["Old car", "New car"], "{how}");
+    }
 }

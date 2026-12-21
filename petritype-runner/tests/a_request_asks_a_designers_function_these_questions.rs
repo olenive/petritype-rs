@@ -195,7 +195,7 @@ fn no_act_repeats_a_call_with_the_same_arguments() {
                 acts.push(LOAD);
             }
             for act in acts {
-                let repeated = repeats(&asked(situation, external, act));
+                let repeated = repeats(&asked(situation, external, act), external);
                 let justified = JUSTIFIED.contains(&(situation, external, act));
                 assert!(
                     repeated.is_empty() != justified,

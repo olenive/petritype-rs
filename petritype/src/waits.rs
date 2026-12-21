@@ -44,6 +44,21 @@ pub(crate) enum Gate {
     NotEnabled,
 }
 
+/// Where a timed transition with `wait` stands against the clock reading
+/// `now`.
+fn gate_of(wait: Option<Wait>, now: SystemTime) -> Gate {
+    match wait {
+        None => Gate::NotEnabled,
+        Some(Wait {
+            due: Some(Ok(due)), ..
+        }) if due <= now => Gate::Due(due),
+        Some(Wait {
+            due: Some(Ok(due)), ..
+        }) => Gate::Later(due),
+        Some(_) => Gate::Failed,
+    }
+}
+
 impl Net {
     /// Begins a change of this net of several events: nothing is noted
     /// until it [ends](Net::end_change), and a reading meanwhile tells what
@@ -92,6 +107,15 @@ impl Net {
     /// filter or key function that panics leaves the transition not enabled
     /// here, as in a transition's status; a timing that panics fails.
     pub(crate) fn note_waits(&self) {
+        self.note_waits_leaving(None);
+    }
+
+    /// [`note_waits`](Net::note_waits), but where `alone` names a timed
+    /// transition, each other that reads external state is left to be noted
+    /// when next read: what the status of that one transition notes
+    /// ([`transition_status`](Net::transition_status)), which asks nothing
+    /// of those.
+    fn note_waits_leaving(&self, alone: Option<usize>) {
         if self.changing() {
             return;
         }
@@ -108,7 +132,21 @@ impl Net {
         if !self.kept.any_timed() {
             return;
         }
-        let pending = std::mem::take(&mut self.kept.waits().pending);
+        let pending = {
+            let mut waits = self.kept.waits();
+            let pending = std::mem::take(&mut waits.pending);
+            match alone {
+                None => pending,
+                Some(alone) => {
+                    let (left, noted): (Vec<usize>, Vec<usize>) =
+                        pending.into_iter().partition(|&index| {
+                            index != alone && self.transitions[index].external.is_some()
+                        });
+                    waits.pending = left;
+                    noted
+                }
+            }
+        };
         if pending.is_empty() {
             return;
         }
@@ -155,6 +193,17 @@ impl Net {
         self.kept.waits().each[index]
     }
 
+    /// The wait of the transition at `index`, as [`wait_of`](Net::wait_of)
+    /// reads it, but leaving each other timed transition that reads
+    /// external state to be noted when next read.
+    pub(crate) fn wait_alone(&self, index: usize) -> Option<Wait> {
+        if !self.kept.is_timed(index) {
+            return None;
+        }
+        self.note_waits_leaving(Some(index));
+        self.kept.waits().each[index]
+    }
+
     /// The clock's reading, for a net with a timed transition, which its
     /// choice compares due instants with; `None` for one with none.
     pub(crate) fn timed_now(&self) -> Option<SystemTime> {
@@ -167,16 +216,16 @@ impl Net {
         if !self.kept.is_timed(index) {
             return Gate::Untimed;
         }
-        match self.wait_of(index) {
-            None => Gate::NotEnabled,
-            Some(Wait {
-                due: Some(Ok(due)), ..
-            }) if due <= now => Gate::Due(due),
-            Some(Wait {
-                due: Some(Ok(due)), ..
-            }) => Gate::Later(due),
-            Some(_) => Gate::Failed,
+        gate_of(self.wait_of(index), now)
+    }
+
+    /// [`gate`](Net::gate), the wait read as
+    /// [`wait_alone`](Net::wait_alone) reads it.
+    pub(crate) fn gate_alone(&self, index: usize, now: SystemTime) -> Gate {
+        if !self.kept.is_timed(index) {
+            return Gate::Untimed;
         }
+        gate_of(self.wait_alone(index), now)
     }
 
     /// The due instant the transition at `index` would be chosen for now:

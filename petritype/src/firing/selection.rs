@@ -82,8 +82,8 @@ pub enum TieBreak {
 }
 
 /// Where one transition stands with respect to firing, as
-/// [`Net::transition_statuses`] tells it to a reader: everything about it,
-/// worked out once.
+/// [`Net::transition_statuses`] and [`Net::transition_status`] tell it to a
+/// reader: everything about it, worked out once.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct TransitionStatus {
@@ -611,7 +611,7 @@ impl Net {
         let _work = self.begin_need();
         let now = self.timed_now();
         let stood: Vec<(Ranked, Option<f64>, bool, bool)> = (0..self.transitions.len())
-            .map(|index| self.stands(index, now))
+            .map(|index| self.stands(index, now, false))
             .collect();
         let ranking = self.ranked_all(stood.iter().map(|each| each.0).collect());
         let outranker = self.outranker(&ranking);
@@ -641,6 +641,128 @@ impl Net {
                 }
             })
             .collect()
+    }
+
+    /// The status of one transition now: its entry in
+    /// [`transition_statuses`](Net::transition_statuses), worked out in a
+    /// piece of work of its own, in which its own designer's functions are
+    /// asked once and a panic among them is caught as there. `None` for an
+    /// unknown id.
+    ///
+    /// Whether it is firable, and what outranks it, turn on the rest of the
+    /// net, so of the other transitions it asks only those whose priority
+    /// could be above its own: none where it has no priority, being not
+    /// enabled or its priority or timing having failed; else each whose
+    /// priority is a function, then of those that declare a higher number,
+    /// highest first, each until the highest firable one is known. Of those
+    /// it asks only for a binding and its priority, and of the
+    /// [timed](crate::timing) ones that read external state it notes only
+    /// those it asks.
+    ///
+    /// ```
+    /// use petritype::{Lent, NetBuilder, TakeArc};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let jobs = b.place::<u32>("Jobs");
+    /// b.seed(jobs, [1]);
+    /// let low = b.transition("Low", (TakeArc::new(jobs).named("job"),), (), |_: Lent<u32>| ()).id();
+    /// let high = b
+    ///     .transition("High", (TakeArc::new(jobs).named("job"),), (), |_: Lent<u32>| ())
+    ///     .priority(1.0)
+    ///     .id();
+    /// let net = b.build()?;
+    ///
+    /// let status = net.transition_status(low).expect("a transition of the net");
+    /// assert!(status.enabled && !status.firable);
+    /// assert_eq!(status.outranked_by.map(|by| by.transition), Some(high));
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
+    pub fn transition_status(&self, transition: TransitionId) -> Option<TransitionStatus> {
+        let index = transition.0 as usize;
+        if index >= self.transitions.len() {
+            return None;
+        }
+        let _work = self.begin_need();
+        let now = self.timed_now();
+        let (ranked, priority, priority_failed, timing_failed) = self.stands(index, now, true);
+        let (enabled, enabling_degree, held_back) = self.described(index);
+        let (firable, outranked_by) = match priority {
+            None => (false, None),
+            Some(own) => {
+                let mut each = self.ranked_above(index, own, now);
+                each[index] = ranked;
+                let ranking = self.ranked_all(each);
+                // As in the listing, by the priority it is told.
+                let outranked =
+                    !ranking.is_firable(index) && ranking.top.is_some_and(|top| own < top);
+                (
+                    ranking.is_firable(index),
+                    self.outranker(&ranking).filter(|_| outranked),
+                )
+            }
+        };
+        let wait = self.wait_alone(index);
+        Some(TransitionStatus {
+            enabled,
+            enabling_degree,
+            waiting_for_free_token: enabled && enabling_degree == 0,
+            held_back,
+            priority,
+            firable,
+            outranked_by,
+            priority_failed,
+            enabled_since: wait.map(|wait| wait.start),
+            due: wait.and_then(|wait| wait.due?.ok()),
+            timing_failed,
+        })
+    }
+
+    /// Every transition as the choice sees it ([`stands`](Net::stands)),
+    /// but for the transitions that cannot hold the one at `index`, of
+    /// priority `own`, back, nor change what outranks it, which are left
+    /// unasked with no binding, that one among them. Asked: each whose
+    /// priority is a function; then, of those that declare a number above
+    /// `own`, highest first and in declaration order among equals, each
+    /// until one at or above it is known, but one with a transition asked
+    /// before it in declaration order at that height. Each timed one that
+    /// reads external state is noted alone ([`wait_alone`](Net::wait_alone)).
+    fn ranked_above(&self, index: usize, own: f64, now: Option<crate::SystemTime>) -> Vec<Ranked> {
+        let mut each = vec![Ranked::NONE; self.transitions.len()];
+        let mut declared: Vec<(f64, usize)> = Vec::new();
+        for (other, slot) in self.transitions.iter().enumerate() {
+            if other == index {
+                continue;
+            }
+            match slot.priority.number() {
+                None => each[other] = self.stands(other, now, true).0,
+                Some(number) if number > own => declared.push((number, other)),
+                Some(_) => {}
+            }
+        }
+        // Highest first: the sort is stable, so equals keep declaration order.
+        declared.sort_by(|one, other| other.0.total_cmp(&one.0));
+        let flights = self.flights_top();
+        for (number, other) in declared {
+            let level = each
+                .iter()
+                .filter_map(|ranked| ranked.priority)
+                .chain(flights)
+                .reduce(f64::max);
+            if let Some(level) = level {
+                if number < level {
+                    break;
+                }
+                if number == level
+                    && each[..other]
+                        .iter()
+                        .any(|ranked| ranked.priority == Some(level))
+                {
+                    continue;
+                }
+            }
+            each[other] = self.stands(other, now, true).0;
+        }
+        each
     }
 
     /// Whether the transition at `index` is enabled, its enabling degree,
@@ -673,11 +795,14 @@ impl Net {
     ///
     /// With it, the priority a reader is told, which a timed transition not
     /// yet due has though it holds nothing back, and whether its timing
-    /// failed, which leaves it with no priority in the choice too.
+    /// failed, which leaves it with no priority in the choice too. Where
+    /// `alone`, its wait is read as [`wait_alone`](Net::wait_alone) reads
+    /// it.
     fn stands(
         &self,
         index: usize,
         now: Option<crate::SystemTime>,
+        alone: bool,
     ) -> (Ranked, Option<f64>, bool, bool) {
         let enabled = catch_unwind(AssertUnwindSafe(|| {
             self.answer(index, Part::Bindings, crate::kept::Answer::enabled)
@@ -689,7 +814,14 @@ impl Net {
             Ok(Ok(ranked)) => ranked,
             _ => return (Ranked::NONE, None, true, false),
         };
-        match now.map(|now| self.gate(index, now)) {
+        let gate = |now| {
+            if alone {
+                self.gate_alone(index, now)
+            } else {
+                self.gate(index, now)
+            }
+        };
+        match now.map(gate) {
             None | Some(Gate::Untimed) => (ranked, ranked.priority, false, false),
             Some(Gate::Due(due)) => (
                 Ranked {
@@ -771,18 +903,27 @@ impl Net {
     /// flight. A reserved firing holds nothing back until its launch, nor
     /// one between tries until its next.
     fn ranked_all(&self, each: Vec<Ranked>) -> Ranking {
-        let flights = self.transitions.iter().flat_map(|slot| {
-            slot.flights
-                .iter()
-                .filter(|flight| !flight.is_waiting())
-                .map(|flight| flight.priority)
-        });
         let top = each
             .iter()
             .filter_map(|ranked| ranked.priority)
-            .chain(flights)
+            .chain(self.flights_top())
             .reduce(f64::max);
         Ranking { each, top }
+    }
+
+    /// The highest priority of a firing in flight, `None` with none. A
+    /// reserved firing holds nothing back until its launch, nor one between
+    /// tries until its next.
+    fn flights_top(&self) -> Option<f64> {
+        self.transitions
+            .iter()
+            .flat_map(|slot| {
+                slot.flights
+                    .iter()
+                    .filter(|flight| !flight.is_waiting())
+                    .map(|flight| flight.priority)
+            })
+            .reduce(f64::max)
     }
 
     /// The transition at `index` as the choice sees it, from what the net

@@ -1,7 +1,8 @@
 //! Records every call the library makes of a designer's function, with the
 //! arguments handed, in a few small nets: what a program's questions, a
 //! fire, a step and a run each ask, about which tokens, in which order. A
-//! call marked `=` asks a question again, and its note says why.
+//! call marked `=` asks a question again, and its note says why; `|` marks
+//! where the program's next call begins.
 
 mod support;
 
@@ -82,9 +83,9 @@ impl Setup {
     }
 }
 
-/// What a program asks to describe the transitions: where each stands,
-/// whether it is enabled, its enabling degree, its priority and what holds
-/// it back among them.
+/// What a program asks to describe the transitions: the listing of their
+/// statuses, then the status of `Work` alone, then what the net waits for,
+/// each a call of its own.
 const LISTING: &str = "listing";
 /// An unnamed fire: the net's choice, here or in a net inside.
 const FIRE: &str = "fire";
@@ -106,7 +107,12 @@ fn asked(situation: &'static str, external: bool, act: &str) -> Vec<Call> {
     match act {
         BUILD => {}
         LISTING => {
-            let _ = setup.bench().0.transition_statuses();
+            let (bench, work) = setup.bench();
+            let _ = bench.transition_statuses();
+            setup.calls.next_call();
+            let _ = bench.transition_status(work);
+            setup.calls.next_call();
+            let _ = setup.net.waiting();
         }
         FIRE => {
             setup
@@ -166,7 +172,7 @@ fn no_act_repeats_a_call_with_the_same_arguments() {
                 acts.push(BUILD);
             }
             for act in acts {
-                let repeated = repeats(&asked(situation, external, act));
+                let repeated = repeats(&asked(situation, external, act), external);
                 assert!(
                     repeated.is_empty(),
                     "{situation}, external {external}, {act}: {repeated:?}"
@@ -196,8 +202,9 @@ fn every_situation_is_what_its_name_says() {
     for (situation, enabled, degree, launches) in says {
         let mut setup = Setup::new(situation, false);
         let (bench, work) = setup.bench();
-        assert_eq!(bench.is_enabled(work), enabled, "{situation}");
-        assert_eq!(bench.enabling_degree(work), degree, "{situation}");
+        let status = bench.transition_status(work).expect("Work");
+        assert_eq!(status.enabled, enabled, "{situation}");
+        assert_eq!(status.enabling_degree, degree, "{situation}");
         let fired = setup.net.fire(None).expect("not refused");
         assert_eq!(fired.is_some(), launches, "{situation}");
         setup.finish();
@@ -205,9 +212,10 @@ fn every_situation_is_what_its_name_says() {
 }
 
 // How to read an act. Each line is a part of it: its calls in the order
-// made, written `function(arguments)`, then who asks. `=` marks a call that
-// repeats an earlier call of the act, the same function handed the same
-// arguments: a known shortfall, its reason after `again:`. A function asked
+// made, written `function(arguments)`, then who asks; `|` marks where the
+// program's next call begins. `=` marks a call that repeats an earlier call
+// of the act, the same function handed the same arguments: a known
+// shortfall, its reason after `again:`. A function asked
 // about other arguments than before has no mark, and its line says after
 // `other:` why that is justified. One list given for several acts is what
 // each of them asks. A job is written by its number, a key by its place
@@ -218,10 +226,16 @@ fn every_situation_is_what_its_name_says() {
 #[test]
 #[rustfmt::skip]
 fn can_launch() {
+    act(CAN_LAUNCH, false, &[LISTING], "
+        filter(1) guard(1) priority(1) -- the listing: the first job passes
+        | |                            -- the status of Work, then what the net waits for: kept
+    ");
+    act(CAN_LAUNCH, true, &[LISTING], "
+        filter(1) guard(1) priority(1)      -- the listing: the first job passes
+        | =filter(1) =guard(1) =priority(1) -- the status of Work; again: by design, external state in a new piece of work
+        | =filter(1) =guard(1) =priority(1) -- what the net waits for; again: by design, as above
+    ");
     for external in [false, true] {
-        act(CAN_LAUNCH, external, &[LISTING], "
-            filter(1) guard(1) priority(1) -- the first job passes
-        ");
         act(CAN_LAUNCH, external, &[FIRE, STEP], "
             filter(1) guard(1) priority(1) -- choice
             function(1) placement(10)      -- function
@@ -241,7 +255,8 @@ fn can_launch() {
 #[rustfmt::skip]
 fn second_token_accepted() {
     act(SECOND_TOKEN_ACCEPTED, false, &[LISTING], "
-        filter(1) guard(1) filter(2) guard(2) priority(2) -- other: each job until one passes
+        filter(1) guard(1) filter(2) guard(2) priority(2) -- the listing; other: each job until one passes
+        | |                                               -- the status of Work, then what the net waits for: kept
     ");
     act(SECOND_TOKEN_ACCEPTED, false, &[FIRE, STEP], "
         filter(1) guard(1) filter(2) guard(2) priority(2) -- choice; other: each job until one passes
@@ -259,8 +274,17 @@ fn second_token_accepted() {
 #[test]
 #[rustfmt::skip]
 fn guard_says_no() {
+    act(GUARD_SAYS_NO, false, &[LISTING], "
+        filter(1) guard(1) -- the listing: the guard says no, and its answer stands
+        | |                -- the status of Work, then what the net waits for: kept
+    ");
+    act(GUARD_SAYS_NO, true, &[LISTING], "
+        filter(1) guard(1)    -- the listing: the guard says no
+        | =filter(1) =guard(1) -- the status of Work; again: by design, external state in a new piece of work
+        | =filter(1) =guard(1) -- what the net waits for; again: by design, as above
+    ");
     for external in [false, true] {
-        act(GUARD_SAYS_NO, external, &[LISTING, FIRE, STEP, RUN], "
+        act(GUARD_SAYS_NO, external, &[FIRE, STEP, RUN], "
             filter(1) guard(1) -- the guard says no, and its answer stands
         ");
     }
@@ -271,8 +295,17 @@ fn guard_says_no() {
 #[test]
 #[rustfmt::skip]
 fn token_in_use() {
+    act(TOKEN_IN_USE, false, &[LISTING], "
+        filter(1) guard(1) priority(1) -- the listing: the job is in use, counted, the guard is asked
+        | |                            -- the status of Work, then what the net waits for: kept
+    ");
+    act(TOKEN_IN_USE, true, &[LISTING], "
+        filter(1) guard(1) priority(1)      -- the listing: the job is in use, counted, the guard is asked
+        | =filter(1) =guard(1) =priority(1) -- the status of Work; again: by design, external state in a new piece of work
+        | =filter(1) =guard(1) =priority(1) -- what the net waits for; again: by design, as above
+    ");
     for external in [false, true] {
-        act(TOKEN_IN_USE, external, &[LISTING, FIRE, STEP], "
+        act(TOKEN_IN_USE, external, &[FIRE, STEP], "
             filter(1) guard(1) priority(1) -- the job is in use: counted, the guard is asked
         ");
     }
@@ -284,7 +317,11 @@ fn token_in_use() {
 #[test]
 #[rustfmt::skip]
 fn output_place_full() {
-    act(OUTPUT_PLACE_FULL, false, &[LISTING, FIRE, STEP, RUN], "
+    act(OUTPUT_PLACE_FULL, false, &[LISTING], "
+        filter(1) guard(1) -- the listing: Done has no room
+        | |                -- the status of Work, then what the net waits for: kept
+    ");
+    act(OUTPUT_PLACE_FULL, false, &[FIRE, STEP, RUN], "
         filter(1) guard(1) -- Done has no room
     ");
 }
@@ -295,7 +332,8 @@ fn output_place_full() {
 #[rustfmt::skip]
 fn two_arcs() {
     act(TWO_ARCS, false, &[LISTING], "
-        filter(1) guard(1,20) guard(1,10) priority(1) -- other: each pair until one passes
+        filter(1) guard(1,20) guard(1,10) priority(1) -- the listing; other: each pair until one passes
+        | |                                           -- the status of Work, then what the net waits for: kept
     ");
     act(TWO_ARCS, false, &[FIRE, STEP, RUN], "
         filter(1) guard(1,20) guard(1,10) priority(1) -- choice; other: each pair until one passes
@@ -309,8 +347,9 @@ fn two_arcs() {
 #[rustfmt::skip]
 fn auto_concurrency_two() {
     act(AUTO_CONCURRENCY_TWO, false, &[LISTING], "
-        filter(1) guard(1) priority(1) -- the first binding
+        filter(1) guard(1) priority(1) -- the listing: the first binding
         filter(2) guard(2)             -- enabling degree; other: a second firing would take it
+        | |                            -- the status of Work, then what the net waits for: kept
     ");
     act(AUTO_CONCURRENCY_TWO, false, &[FIRE], "
         filter(1) guard(1) priority(1) selector(Work) -- choice
@@ -341,7 +380,11 @@ fn timed() {
         key(Jobs:1)                    -- a token enters
         filter(1) guard(1) timing(+0s) -- noting the timed transition
     ");
-    act(TIMED, false, &[LISTING, FIRE, STEP], "
+    act(TIMED, false, &[LISTING], "
+        priority(1) -- the listing: the answer noting it worked out is kept
+        | |         -- the status of Work, then what the net waits for: kept
+    ");
+    act(TIMED, false, &[FIRE, STEP], "
         priority(1) -- the answer noting it worked out is kept
     ");
     act(TIMED, false, &[RUN], "
@@ -358,7 +401,8 @@ fn timed() {
 #[rustfmt::skip]
 fn inhibitor_and_survey() {
     act(INHIBITOR_AND_SURVEY, false, &[LISTING], "
-        inhibitor_filter(7) filter(1) guard(1) filter_over_all(4,5) priority(1) -- the inhibitor arc first
+        inhibitor_filter(7) filter(1) guard(1) filter_over_all(4,5) priority(1) -- the listing: the inhibitor arc first
+        | |                                                                     -- the status of Work, then what the net waits for: kept
     ");
     act(INHIBITOR_AND_SURVEY, false, &[FIRE, STEP], "
         inhibitor_filter(7) filter(1) guard(1) filter_over_all(4,5) priority(1) -- choice
@@ -371,13 +415,14 @@ fn inhibitor_and_survey() {
     ");
 }
 
-/// A yard holding a net, the bench with job 1: the listing is asked of
-/// the net inside, the acts made on the yard.
+/// A yard holding a net, the bench with job 1: the listing and the status
+/// are asked of the net inside, the other acts made on the yard.
 #[test]
 #[rustfmt::skip]
 fn net_inside() {
     act(NET_INSIDE, false, &[LISTING], "
-        filter(1) guard(1) priority(1) -- the net inside
+        filter(1) guard(1) priority(1) -- the listing of the net inside
+        | |                            -- the status of Work, then what the yard waits for: kept
     ");
     act(NET_INSIDE, false, &[FIRE, RUN], "
         filter(1) guard(1) priority(1) -- whether the net inside can go

@@ -1,7 +1,8 @@
 //! What the tests that record the calls of a designer's functions share:
 //! the record ([`Calls`]), the nets whose functions write to it
 //! ([`net_of`], one for each name in [`SITUATIONS`]), and the comparison
-//! of a record with the calls a test expects ([`check`]).
+//! of a record with the calls a test expects ([`check`]). An act of
+//! several calls of the program marks where each begins ([`NEXT_CALL`]).
 //!
 //! Every counted function of these nets does one thing beside answering:
 //! it records its call with the arguments it was handed. So a record says
@@ -30,11 +31,25 @@ pub struct Call {
     pub arguments: String,
 }
 
+impl Call {
+    /// Whether this is no call but the mark where the program's next call
+    /// begins ([`Calls::next_call`]).
+    pub fn is_next_call(&self) -> bool {
+        self.function == NEXT_CALL
+    }
+}
+
 impl fmt::Display for Call {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_next_call() {
+            return f.write_str(NEXT_CALL);
+        }
         write!(f, "{}({})", self.function, self.arguments)
     }
 }
+
+/// How a record and a test write where the program's next call begins.
+pub const NEXT_CALL: &str = "|";
 
 /// The calls of the designer's functions, in the order made. Its clones
 /// are the same record.
@@ -56,6 +71,12 @@ impl Calls {
                 function,
                 arguments: arguments.to_string(),
             });
+    }
+
+    /// Marks where the program's next call begins: a new piece of work, in
+    /// which what reads external state is asked again.
+    pub fn next_call(&self) {
+        self.record(NEXT_CALL, "");
     }
 
     /// The calls recorded since the last take, in order, and the record
@@ -480,7 +501,8 @@ fn built(b: NetBuilder) -> Net {
 /// the note says it is by design. A call
 /// of a function the act has already asked about other arguments has no
 /// mark, and its part's note says after `other:` why asking about another
-/// token is justified.
+/// token is justified. A `|` marks where the program's next call begins,
+/// and is neither a repeat nor another token.
 ///
 /// # Panics
 ///
@@ -499,6 +521,13 @@ pub fn check(act: &str, made: &[Call], expected: &str) {
         let (calls, note) = part.split_once(" -- ").unwrap_or((part, ""));
         let (mut again, mut other) = (false, false);
         for word in calls.split_whitespace() {
+            if word == NEXT_CALL {
+                asked.push(Call {
+                    function: NEXT_CALL,
+                    arguments: String::new(),
+                });
+                continue;
+            }
             let written = word.trim_start_matches('=');
             let call = written
                 .strip_suffix(')')
@@ -559,12 +588,20 @@ pub fn check(act: &str, made: &[Call], expected: &str) {
 /// are told apart: the selector is asked once for each launch of a step,
 /// so each of its calls counts as the launch it chooses for, its number in
 /// the piece; and a transition function's next try begins a piece of its
-/// own.
-pub fn repeats(calls: &[Call]) -> Vec<Call> {
+/// own. Where `Work` reads external state (`external`), the program's next
+/// call begins a piece of its own too ([`Calls::next_call`]).
+pub fn repeats(calls: &[Call], external: bool) -> Vec<Call> {
     let mut seen: Vec<Call> = Vec::new();
     let mut repeated = Vec::new();
     let mut launches = 0;
     for call in calls {
+        if call.is_next_call() {
+            if external {
+                seen.clear();
+                launches = 0;
+            }
+            continue;
+        }
         let lands = call.function == "key" && call.arguments.starts_with("Done:");
         if call.function == "function" || (lands && !seen.contains(call)) {
             seen.clear();
@@ -609,7 +646,8 @@ pub const FUNCTIONS: [&str; 12] = [
 pub fn written(calls: &[Call]) -> String {
     let mut text = String::new();
     for (at, call) in calls.iter().enumerate() {
-        let mark = if calls[..at].contains(call) { "=" } else { "" };
+        let repeats = !call.is_next_call() && calls[..at].contains(call);
+        let mark = if repeats { "=" } else { "" };
         let _ = write!(text, "{mark}{call} ");
     }
     text.trim_end().to_owned()

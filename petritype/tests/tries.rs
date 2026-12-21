@@ -1352,6 +1352,125 @@ fn a_wait_on_a_clock_that_moves_sleeps_to_the_next_try() {
     );
 }
 
+/// A wait reads the clock once at each look, before its call launches the
+/// tries due (`firing.md` 27): a try that comes due after that reading, as
+/// the wait looks, is launched at its next look and waited for, never
+/// handed back between tries. `Charge` fails its first try, its next due at
+/// 1000; `Check`, whose parameter will not copy for its next try, fails its
+/// first, its next due at 500. At 500 the wait's call finds `Check`'s try
+/// due, which fails as it launches; told of that failure, an observer moves
+/// the source by hand to 1000, so that `Charge`'s try comes due once the
+/// call has launched what was due.
+#[test]
+fn a_try_that_comes_due_as_the_wait_looks_is_launched_and_waited_for() {
+    for inline in [true, false] {
+        let hand = ManualTime::new(nine());
+        let breaks = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let arm = Arc::clone(&breaks);
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+        let orders = b.place::<u32>("Orders");
+        let paid = b.place::<u32>("Paid");
+        let checks = b.place::<u32>("Checks");
+        b.seed(orders, [1]);
+        b.seed(checks, [1]);
+        b.param("recipe", Recipe { breaks });
+        let check = b
+            .transition(
+                "Check",
+                (
+                    TakeArc::new(checks).named("check"),
+                    petritype::Param::<Recipe>::named("recipe"),
+                ),
+                (),
+                move |_: Lent<u32>, _: Recipe| {
+                    arm.store(true, Ordering::SeqCst);
+                    Err::<(), _>(Declined(1))
+                },
+            )
+            .inline()
+            .tries(2)
+            .wait_between_tries(Timing::after(millis(500)))
+            .id();
+        let calls = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&calls);
+        let mut charge = b.transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            move |order: Lent<u32>| {
+                let call = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                if call == 1 {
+                    return Err(Declined(call));
+                }
+                Ok((*order,))
+            },
+        );
+        charge.tries(2);
+        if inline {
+            charge.inline();
+        }
+        let charge = charge.id();
+        let mut net = b.build().unwrap();
+        net.record_events(true);
+        let returns = Returns::of(&mut net);
+        net.fire(check).unwrap().unwrap();
+        let firing = net.fire(charge).unwrap().unwrap();
+        if !inline {
+            returns.next();
+            net.catch_up();
+        }
+        let next: Vec<(TransitionId, SystemTime)> = net
+            .firings_between_tries()
+            .iter()
+            .map(|between| (between.transition, between.next_try_at))
+            .collect();
+        assert_eq!(
+            next,
+            [(check, nine() + millis(500)), (charge, nine() + secs(1))],
+            "inline {inline}"
+        );
+        hand.move_on(millis(500));
+        net.drain_events().for_each(drop);
+        let moved = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (mover, once) = (hand.clone(), Arc::clone(&moved));
+        net.observe(move |event, _, _| {
+            if matches!(
+                event,
+                Event::Failed {
+                    kind: FailureKind::ParameterCopy,
+                    ..
+                }
+            ) && !once.swap(true, Ordering::SeqCst)
+            {
+                // `Charge`'s try comes due once the call has launched what
+                // was due.
+                mover.move_on(millis(500));
+            }
+        });
+        let waited = patiently("the wait", &mut net, move |net| wait(net, &firing));
+        assert!(
+            moved.load(Ordering::SeqCst),
+            "inline {inline}: the wait's call failed `Check`'s try before `Charge`'s came due"
+        );
+        assert!(
+            waited.landed(),
+            "inline {inline}: the wait launched the try and waited for it, not {waited:?}"
+        );
+        assert_eq!(
+            told(&mut net),
+            [
+                format!("failed ParameterCopy ({COPY_FAILED})").as_str(),
+                "try_launched 2 at 1000",
+                "landed"
+            ],
+            "inline {inline}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "inline {inline}");
+        assert_eq!(net.count(paid.id()), 1, "inline {inline}");
+    }
+}
+
 #[test]
 fn a_try_waits_while_its_transition_is_switched_off() {
     let mut till = still(&[false, true], nothing, |charge| {

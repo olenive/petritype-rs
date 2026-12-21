@@ -8,6 +8,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use crate::clock::SystemTime;
 use crate::control::Value;
 use crate::error::{
     NetError, NetHeld, NoSpawner, NotEnabledReason, NotReserved, PathStep, ThreadUnavailable,
@@ -728,7 +729,9 @@ impl Net {
     /// whose function never waits.
     ///
     /// A firing between tries is waited for through its tries on a clock
-    /// that moves; on one that stands still it is handed back between tries
+    /// that moves, which each look reads once, before the tries due launch,
+    /// so that a try that comes due as it looks is waited for; on one that
+    /// stands still it is handed back between tries
     /// ([`Waited::BetweenTries`]) while its next try is not due. A try due
     /// that waits for a thread is waited for on either clock, until a call
     /// on a thread in this net or a net inside it gives its share back: the
@@ -780,6 +783,9 @@ impl Net {
             // function abandoned inside, frees the share a try here may
             // need, which no return of this net's would tell the wait.
             self.land_down();
+            // Read once, before the tries due launch: a try that comes due
+            // after it is ahead, and waited for.
+            let now = clock.now();
             self.launch_tries_due();
             // A reserved firing is not waited for: nothing in the wait could
             // launch it; nor one between tries on a clock that stands still,
@@ -795,7 +801,7 @@ impl Net {
                 if firing.outcome().is_some() || firing.is_reserved() {
                     continue;
                 }
-                match self.waits_for_try(firing) {
+                match self.waits_for_try(firing, now) {
                     TryWait::No => {}
                     TryWait::Yes => {
                         waits = true;
@@ -831,14 +837,14 @@ impl Net {
             let mut sooner = |time_left: Duration| {
                 left = Some(left.map_or(time_left, |left: Duration| left.min(time_left)));
             };
-            let now = clock.now();
             for slot in &self.transitions {
                 for flight in slot.flights.iter().filter(|flight| !flight.is_reserved()) {
                     if flight.end.arm(&tell) || flight.let_go() {
                         returned = true;
                     } else if let Some(next_try_at) = flight.next_try_at() {
-                        // A try due and not launched waits for a thread or
-                        // a function's return, which tell the wait.
+                        // A try due by the look's reading and not launched
+                        // waits for a thread or a function's return, which
+                        // tell the wait; one due since wakes it at once.
                         if slot.switched_on
                             && next_try_at > now
                             && let Some(until) = clock.real_time_until(next_try_at)
@@ -1022,17 +1028,18 @@ impl Net {
             })
     }
 
-    /// Whether a wait waits for `firing`, not reserved and not ended: one
-    /// in flight, yes; one between tries, while its transition is switched
-    /// on, on a clock that moves, or once its try is due: for the returns
-    /// of the functions the engine abandoned that keep a try due from
-    /// launching where each belongs to a transition switched off when its
-    /// firing fails, and their refusal where one does not; else for a
-    /// thread, while a call on a thread in its tree could give one back.
-    /// Where none could, or the net is held still, nothing the wait does
-    /// launches the try: it waits only for a net-time deadline ahead on a
-    /// clock that moves, which ends the firing.
-    fn waits_for_try(&self, firing: &Firing) -> TryWait {
+    /// Whether a wait waits for `firing`, not reserved and not ended, by
+    /// the clock's reading `now`, taken before the look's tries due
+    /// launched: one in flight, yes; one between tries, while its
+    /// transition is switched on, on a clock that moves, or once its try is
+    /// due: for the returns of the functions the engine abandoned that keep
+    /// a try due from launching where each belongs to a transition switched
+    /// off when its firing fails, and their refusal where one does not;
+    /// else for a thread, while a call on a thread in its tree could give
+    /// one back. Where none could, or the net is held still, nothing the
+    /// wait does launches the try: it waits only for a net-time deadline
+    /// ahead on a clock that moves, which ends the firing.
+    fn waits_for_try(&self, firing: &Firing, now: SystemTime) -> TryWait {
         if !firing.is_between_tries() {
             return TryWait::Yes;
         }
@@ -1051,7 +1058,6 @@ impl Net {
         if !slot.switched_on {
             return TryWait::No;
         }
-        let now = self.now();
         let still = self.clock_rate() == Some(0.0);
         if flight.next_try_at().is_some_and(|at| at <= now) {
             return match self.run_blocked() {

@@ -86,7 +86,7 @@ use crate::filter::{Filter, FilterOverAll, Resolved, resolve};
 use crate::guard::AskedInput;
 use crate::ids::{PlaceId, TokenId};
 use crate::index::{KeyIndex, matching};
-use crate::keys::keys_or_none;
+use crate::keys::{key_at, keys_at};
 use crate::net::slot_of;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
@@ -625,8 +625,9 @@ impl<'s> Search<'s> {
         if let Some(kept) = noted {
             return kept;
         }
-        let value = &*slot.tokens[at].1;
-        let kept = self.plain(arc).accepts(&keys_or_none(slot, value), value);
+        let kept = self
+            .plain(arc)
+            .accepts(&keys_at(slot, at), &*slot.tokens[at].1);
         let mut notes = self.notes.borrow_mut();
         if notes.filtered.len() <= arc {
             notes
@@ -1088,10 +1089,7 @@ impl<'s> Search<'s> {
             let Some(from) = slot_of(self.places, transition.inputs[pin.from].0) else {
                 return Candidates::none();
             };
-            let value = keys_or_none(from, &*from.tokens[*at].1)
-                .get(&pin.from_key)
-                .cloned();
-            resolved.pin(&pin.key, value);
+            resolved.pin(&pin.key, key_at(from, *at, &pin.from_key));
         }
         if first
             && n == 1

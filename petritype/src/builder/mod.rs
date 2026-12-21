@@ -873,18 +873,25 @@ impl NetBuilder {
     /// [`KeyRefused`](crate::KeyRefused), and a seed with
     /// [`BuildError::SeedKeyRefused`].
     ///
-    /// Keys are derived, never stored on the token, and the token type needs
-    /// no trait for them. A [`Net::replace`] that changes what `f` reads
-    /// changes the token's keys, and the net's index follows. `f` should be a pure function of
-    /// the token: it is called whenever the net needs a token's keys,
-    /// including to find a token's old entries in the index before a
-    /// change, and a key that changed behind the net's back (by interior
-    /// mutability, say) is one the index does not see; changing a token
-    /// that way here is bad practice and at the designer's own risk. A panic
-    /// in it as a token is put in fails the firing that lands the token, or
-    /// refuses the put ([`NetError::KeyRefused`](crate::NetError::KeyRefused));
-    /// elsewhere it runs inside the net's own bookkeeping, where a panic is
-    /// not caught as a transition function's is.
+    /// The token type needs no trait for keys. A token's keys are worked out
+    /// once, as it lands, and kept beside it while it rests in its place or
+    /// a firing holds it, and every read of them, a filter, a query, a
+    /// listing, the token leaving, asks `f` nothing. They are worked out
+    /// again when a [`Net::replace`] gives the token a new value, and when a
+    /// net the token carries changes, at any depth
+    /// (`rules/nets-and-tokens.md` 9), and the net's index follows. So `f`
+    /// should be a pure function of the token: a key that changed behind
+    /// the net's back (by interior mutability, or by reading anything but
+    /// the token, say) is one neither the kept keys nor the index see;
+    /// changing a token that way here is bad practice and at the designer's
+    /// own risk. A panic in it as a token is put in fails the firing that
+    /// lands the token, or refuses the put
+    /// ([`NetError::KeyRefused`](crate::NetError::KeyRefused)); as a net
+    /// the token carries changes, it runs inside the net's own bookkeeping,
+    /// where a panic is not caught as a transition function's is: the
+    /// change stands, the token keeps no keys, and each use then works them
+    /// out as it is made, until a later change lets them be worked out
+    /// again.
     ///
     /// # Errors
     ///

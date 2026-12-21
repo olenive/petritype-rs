@@ -68,34 +68,65 @@ fn panics<R>(act: impl FnOnce() -> R) -> String {
 
 // ----- a launch that panics ------------------------------------------------
 
-/// A place of names keyed by the name, whose key function panics while
-/// `fragile` is set, and a transition that takes a name out of it.
-fn keyed_names() -> (Net, PlaceRef<String>, TransitionId, Arc<AtomicBool>) {
+/// A job in `Jobs`, and a box in `Boxes`, a net with things in `Things`,
+/// keyed by how many it holds, whose key function panics while `fragile` is
+/// set; `Leave` takes the job and then the box. A take asks the key
+/// function of a token whose keys are not kept alone, and the box keeps
+/// none: a thing was put in it while the key function panicked, so they
+/// could not be worked out again, and are worked out at each use. The net
+/// does not check what it keeps, which would ask the key function too.
+fn a_job_and_a_box_with_no_keys_kept() -> (Net, [PlaceRef<u32>; 2], TransitionId, Arc<AtomicBool>) {
     let fragile = Arc::new(AtomicBool::new(false));
+    let mut inner = NetBuilder::new();
+    let things = inner.place::<u32>("Things");
+    inner.port(things);
+    let one = inner.build().expect("a box");
     let mut b = NetBuilder::new();
-    let names = b.place::<String>("Names");
-    let gone = b.place::<String>("Gone");
+    b.exposed();
+    let jobs = b.place::<u32>("Jobs");
+    let boxes = b.place_nested::<Net>("Boxes");
+    let done = b.place::<u32>("Done");
+    let gone = b.place_nested::<Net>("Gone");
     let breaks = Arc::clone(&fragile);
-    b.key(names, "name", move |name: &String| {
+    b.key(boxes, "things", move |held: &Net| {
         assert!(!breaks.load(Ordering::SeqCst), "the key function broke");
-        name.clone()
+        let things = held.place_named("Things").expect("a box has things");
+        i64::try_from(held.count(things)).expect("a count")
     });
-    b.seed(names, ["Ada".to_owned()]);
+    b.seed(jobs, [7]);
+    b.seed(boxes, [one]);
     let leave = b
         .transition(
             "Leave",
-            (TakeArc::new(names).named("names"),),
-            (gone.named("gone").passing_on("names"),),
-            |name: Lent<String>| (name.pass_on(),),
+            (
+                TakeArc::new(jobs).named("jobs"),
+                TakeArc::new(boxes).named("boxes"),
+            ),
+            (
+                done.named("done").passing_on("jobs"),
+                gone.named("gone").passing_on("boxes"),
+            ),
+            |job: Lent<u32>, held: Lent<Net>| (job.pass_on(), held.pass_on()),
         )
         .id();
-    (b.build().expect("a keyed place"), names, leave, fragile)
+    let mut net = b.build().expect("a keyed place of nets");
+    net.check_kept_answers(false);
+    let (token, _) = net.tokens(boxes.id()).next().expect("a box");
+    fragile.store(true, Ordering::SeqCst);
+    let said = panics(|| net.nested_scope(boxes.id(), token, |nets| nets[0].1.put(things, 1)));
+    assert!(said.contains("the key function broke"), "{said}");
+    fragile.store(false, Ordering::SeqCst);
+    (net, [jobs, done], leave, fragile)
 }
 
+/// A take whose key function panics, asked of a token whose keys are not
+/// kept, leaves that token where it was, and the token an arc took before
+/// it too. Through `fire`, named or not, `step` and both drivers.
 #[test]
 fn a_key_function_that_panics_in_a_take_leaves_the_token_where_it_was() {
     for how in ["fire", "unnamed fire", "step", "sequential", "concurrent"] {
-        let (mut net, names, leave, fragile) = keyed_names();
+        let (mut net, [jobs, done], leave, fragile) = a_job_and_a_box_with_no_keys_kept();
+        let boxes = net.place_named("Boxes").expect("a place of boxes");
         fragile.store(true, Ordering::SeqCst);
         let said = panics(|| match how {
             "fire" => drop(net.fire(leave)),
@@ -106,10 +137,12 @@ fn a_key_function_that_panics_in_a_take_leaves_the_token_where_it_was() {
         });
         assert!(said.contains("the key function broke"), "{how}: {said}");
         assert!(net.in_flight().is_empty(), "{how}: Leave is not in flight");
-        assert_eq!(net.count(names.id()), 1, "{how}: Ada is where she was");
+        assert_eq!(net.count(jobs.id()), 1, "{how}: the job is where it was");
+        assert_eq!(net.count(boxes), 1, "{how}: the box is where it was");
 
         fragile.store(false, Ordering::SeqCst);
         assert_eq!(net.step_one().expect("Leave fires"), Some(leave), "{how}");
+        assert_eq!(net.count(done.id()), 1, "{how}");
     }
 }
 
@@ -174,16 +207,16 @@ impl Nested for Crate {
 }
 
 /// Each way the launch runs the net's own code after a consuming arc has
-/// chosen its token: a parameter's `Clone`, a later take's key function
-/// and a nested token's `nets_mut`. Each panics, and
-/// the job is still in `Jobs`, with its id, and indexed, since the launch
-/// moves no token until all of that code has run. Through `fire`, named or not,
-/// `step` and both drivers.
+/// chosen its token: a parameter's `Clone` and a nested token's
+/// `nets_mut`; a later take's key function, asked of a token whose keys
+/// are not kept alone, is the test above. Each panics, and the job is still
+/// in `Jobs`, with its id, since the launch moves no token until all of
+/// that code has run. Through `fire`, named or not, `step` and both drivers.
 #[test]
 fn a_launch_that_panics_takes_none_of_its_tokens() {
     type Declare =
         fn(&mut NetBuilder, PlaceRef<u32>, PlaceRef<u32>, Arc<AtomicBool>) -> TransitionId;
-    let cases: [(&str, &str, Declare); 3] = [
+    let cases: [(&str, &str, Declare); 2] = [
         (
             "a parameter's clone",
             "the clone broke",
@@ -197,28 +230,6 @@ fn a_launch_that_panics_takes_none_of_its_tokens() {
                     ),
                     (out.named("out"),),
                     |n: Lent<u32>, c: Brittle| (*n * c.n,),
-                )
-                .id()
-            },
-        ),
-        (
-            "a later take's keys",
-            "the key function broke",
-            |b, jobs, out, breaks| {
-                let names = b.place::<String>("Names");
-                b.key(names, "name", move |name: &String| {
-                    assert!(!breaks.load(Ordering::SeqCst), "the key function broke");
-                    name.clone()
-                });
-                b.seed(names, ["Ada".to_owned()]);
-                b.transition(
-                    "Use",
-                    (
-                        TakeArc::new(jobs).named("jobs"),
-                        TakeArc::new(names).named("names"),
-                    ),
-                    (out.named("out").passing_on("jobs"),),
-                    |n: Lent<u32>, _: Lent<String>| (n.pass_on(),),
                 )
                 .id()
             },

@@ -1093,9 +1093,12 @@ habitats, also the conformance net `wildlife`.
   `absent` and `present` select by it. Not taken: a stand-in value, which
   shows as if it were real, and every comparison rejecting a missing key,
   under which "is 3" and "is not 3" would leave a token to neither.
-- **Keys are derived, never stored**, so a replace that changes what a key
-  function reads changes the token's keys. A key function should be pure
-  and should not panic: it runs inside the net's bookkeeping.
+- **Keys are worked out as a token lands and kept beside it** in its
+  place's queue (2026-12-21, `rules/nets-and-tokens.md` 9), so a key
+  function is asked once of a token: every filter, query, listing and
+  move reads the kept values. A replace, or a change of a net the token
+  carries, works them out again. A key function should be pure and should
+  not panic: it runs inside the net's bookkeeping.
 - **A filter is a function of one token** (2026-12-02; the reasons are in
   `dev-docs/API_MODEL.md`, "What a net's own code may read"): the standard
   ones are data a caller with no registered code can send, a designer's is
@@ -1296,7 +1299,8 @@ whoever launched the firing, a cancel excepted.
   panic paths included: it stops launching, then lands every completion it
   is owed, and a panic of the net's own code goes on with `resume_unwind`
   only after. The launch takes all its tokens or none: it reads the net and
-  runs every key function and `Clone` it needs before anything moves.
+  runs every `Clone`, and any key function, it needs before anything
+  moves.
 
 **Deep concurrent firing** (0.4.0). Asked for by programs whose inner nets
 are many and alike, a game's characters or a room's machines, whose

@@ -17,7 +17,7 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::index::KeyValues;
 use crate::lent::Ticket;
 use crate::nested::{NestedVtable, wrap_token};
-use crate::net::{Net, slot_of};
+use crate::net::{Net, refused_key, slot_of};
 use crate::observe::Panic;
 use crate::place::{ErasedToken, PlaceSlot, Taken};
 use crate::placement::PlacementError;
@@ -693,8 +693,13 @@ impl Net {
         // `Landed`.
         let (cancelled, cancelling) =
             self.cancel_reserved_taken(transition, (&consumed, &arcs), &mut kept, &mut resolved);
-        let (mut written, panicked) =
-            self.apply_writes(id, &consumed, &mut kept, &mut resolved, writes, write_keys);
+        let (mut written, panicked) = self.apply_writes(
+            id,
+            (&consumed, &cancelled),
+            &mut kept,
+            &mut resolved,
+            (writes, write_keys),
+        );
         for (written, cancelled) in written.iter_mut().zip(cancelled) {
             *written |= cancelled;
         }
@@ -726,12 +731,13 @@ impl Net {
                     self.push_produced(place, value, values)
                 }
                 Checked::PassedOn(at) => {
-                    let taken = kept[at]
+                    let mut taken = kept[at]
                         .take()
                         .expect("a token is passed on once, as checked");
                     let (from, token) = consumed[at];
                     if from == place {
-                        self.settle(place, taken, values);
+                        taken.keys = values;
+                        self.settle(place, taken);
                         token
                     } else if self.same_holder(from, place) {
                         self.arrive(place, token, taken.value, values);
@@ -1509,18 +1515,30 @@ impl Net {
         let boxed = |refused: KeyRefused| Box::new(refused) as BoxedError;
         let mut out = Vec::with_capacity(resolved.len());
         for (place, checked) in resolved {
-            let value = match checked {
-                Checked::New(value) | Checked::CarriedOn(_, value) => value,
+            let (value, kept) = match checked {
+                Checked::New(value) | Checked::CarriedOn(_, value) => (value, None),
                 Checked::PassedOn(at) => {
                     let (from, token) = firing.consumed[*at];
-                    &self.kept(from, token).value
+                    let taken = self.kept(from, token);
+                    // Passed on back to its place, it keeps the keys it was
+                    // taken with: nothing changed it since.
+                    (&taken.value, (from == *place).then_some(&taken.keys))
                 }
             };
             // A net from another clock with a firing reserved or in flight
             // comes under none (`admit_nets`).
             self.admit_nets(*place, value)
                 .map_err(|refused| Box::new(refused) as BoxedError)?;
-            out.push(self.read_keys(*place, value).map_err(boxed)?);
+            out.push(match kept {
+                Some(keys) => {
+                    let meta = &self.places[place.0 as usize].meta;
+                    if let Some(refused) = refused_key(*place, meta, keys.as_deref()) {
+                        return Err(boxed(refused));
+                    }
+                    keys.clone()
+                }
+                None => self.read_keys(*place, value).map_err(boxed)?,
+            });
         }
         let mut written = Vec::with_capacity(writes.len());
         for write in writes {
@@ -1552,11 +1570,12 @@ impl Net {
     }
 
     /// Applies what the transition function wrote into the nets it reaches,
-    /// each net's writes in the order it made them,
-    /// those into a token moved into a port before it moves. Gives, per
-    /// token taken, whether its nets were written, and the first panic of
-    /// an observer told of a write, kept to go on once the firing has
-    /// landed.
+    /// each net's writes in the order it made them, those into a token
+    /// moved into a port before it moves, with the keys worked out for each
+    /// token a write puts or moves, worked out again for a token moved whose
+    /// own nets were written, or `cancelled` says changed. Gives, per token
+    /// taken, whether its nets were written, and the first panic of an
+    /// observer told of a write, kept to go on once the firing has landed.
     ///
     /// A net written here is lent, if this one is observed, a deferral:
     /// its events wait to be told until the token that carries it has its
@@ -1565,11 +1584,10 @@ impl Net {
     fn apply_writes(
         &mut self,
         firing: FiringId,
-        consumed: &[(PlaceId, TokenId)],
+        (consumed, cancelled): (&[(PlaceId, TokenId)], &[bool]),
         kept: &mut [Option<Taken>],
         resolved: &mut [(PlaceId, Checked)],
-        writes: Vec<Write>,
-        keys: Vec<Option<KeyValues>>,
+        (writes, keys): (Vec<Write>, Vec<Option<KeyValues>>),
     ) -> (Vec<bool>, Option<Panic>) {
         let mut written = vec![false; consumed.len()];
         let mut panicked = None;
@@ -1590,6 +1608,13 @@ impl Net {
         for carrier in 0..consumed.len() {
             visit(carrier, &by_carrier, &mut seen, &mut order);
         }
+        // Whose nets this landing changes, each moved token's own writes
+        // applied before it moves.
+        let changed: Vec<bool> = written
+            .iter()
+            .zip(cancelled)
+            .map(|(written, cancelled)| *written || *cancelled)
+            .collect();
         for carrier in order {
             let nested = self.nested_at(consumed[carrier].0);
             // The writes into each net are one change of it, noted once
@@ -1597,12 +1622,13 @@ impl Net {
             let mut written_nets: Vec<usize> = Vec::new();
             for (write, keys) in std::mem::take(&mut by_carrier[carrier]) {
                 let moved = match write.act {
-                    Act::Move(ticket) => Some(
+                    Act::Move(ticket) => Some((
                         kept[ticket.token]
                             .take()
                             .expect("a token is moved once, as checked")
                             .value,
-                    ),
+                        changed[ticket.token],
+                    )),
                     _ => None,
                 };
                 let holder = carrier_value(resolved, kept, carrier);
@@ -1623,9 +1649,14 @@ impl Net {
                             "a token a function removes is in its net, held still, and no firing \
                              reads it, as checked when the function removed it",
                         ),
-                    (Act::Move(_), Some(value)) => {
-                        // Read again: its own nets were written just now.
-                        let keys = net.read_keys(write.place, &value).unwrap_or(keys);
+                    (Act::Move(_), Some((value, changed))) => {
+                        // Worked out again where its own nets changed just
+                        // now.
+                        let keys = if changed {
+                            net.read_keys(write.place, &value).unwrap_or(keys)
+                        } else {
+                            keys
+                        };
                         net.push_read(write.place, value, keys, firing);
                     }
                     (Act::Move(_), None) => unreachable!("a move has its token"),
@@ -1659,15 +1690,16 @@ impl Net {
         taken
     }
 
-    /// A token passed on back to the place it was taken from, where it
-    /// stood among the tokens there, by when it arrived, with its id.
-    fn settle(&mut self, place: PlaceId, taken: Taken, values: Option<KeyValues>) {
+    /// A token back in the place it was taken from, where it stood among
+    /// the tokens there, by when it arrived, with its id and its keys: a
+    /// failed firing's, or one passed on back.
+    fn settle(&mut self, place: PlaceId, taken: Taken) {
         let (holder, at) = self.holder_mut(place);
         let slot = &mut holder.places[at.0 as usize];
         holder
             .index
-            .enter_values(&slot.meta, at, taken.arrival, values);
-        slot.put_back(taken.token, taken.value, taken.arrival);
+            .enter_values(&slot.meta, at, taken.arrival, taken.keys.as_ref());
+        slot.put_back(taken);
         self.touch(place);
     }
 
@@ -1762,8 +1794,7 @@ impl Net {
         // the `Failed`.
         for &(place, token) in &consumed {
             let taken = self.release_taken(place, token);
-            let keys = taken.keys.clone();
-            self.settle(place, taken, keys);
+            self.settle(place, taken);
         }
         self.keep_put_back(id, held_by, &consumed);
         let abandoned = held_by == HeldBy::Function;

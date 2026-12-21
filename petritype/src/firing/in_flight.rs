@@ -130,9 +130,9 @@ impl<'a> TakenToken<'a> {
         Some(style(self.erased()))
     }
 
-    /// Its keys, as [`Net::keys`] gives a token in its place, as they were
-    /// read when it was taken, which asks no key function; `None` for a
-    /// place that declares none.
+    /// Its keys, as [`Net::keys`] gives a token in its place: those its
+    /// place kept beside it, taken with it, which asks no key function;
+    /// `None` for a place that declares none.
     pub fn keys(&self) -> Option<Keys> {
         let keys = self.meta.keys.as_ref()?;
         Some(match &self.taken.keys {

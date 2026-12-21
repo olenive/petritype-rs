@@ -10,27 +10,30 @@
 //!
 //! # Keeping it right
 //!
-//! The index holds no copy of any token's keys. Keys are derived from the
-//! value by the place's key functions, which are pure, so a token's entries are
-//! found again by extracting its keys once more, from the value about to
-//! leave, or from the value as it stood before a transition function
-//! changed it. Every point where the net moves a token is a point where the
-//! value is in hand:
+//! A token's key values are worked out once, as it lands, and kept beside
+//! it in its place's queue ([`Queue::keys_at`](crate::place::Queue::keys_at))
+//! and, while a firing holds it, in the place's keeping of it
+//! ([`Taken`](crate::place::Taken)) (`rules/nets-and-tokens.md` 9). The
+//! index is kept by those values, and every reader reads them there, so a
+//! key function is asked once of a token as it stands:
 //!
 //! - a token **enters** a place through `insert_erased` (seeds, `put`,
-//!   `extend`, `set_tokens`, the outputs of a firing, an import) and through
-//!   a failed firing that puts back what it took, under the keys it was
-//!   taken with;
+//!   `extend`, `set_tokens`, the outputs of a firing, an import), its keys
+//!   worked out first, and through a failed firing that puts back what it
+//!   took, with the keys it was taken with;
 //! - it **leaves** through a consuming arc at launch, `remove`, and the
-//!   clearing `set_tokens` does;
-//! - it **changes in place** through `replace`, which has the old value
-//!   and the new;
+//!   clearing `set_tokens` does, unindexed by the keys kept beside it;
+//! - it **changes in place** through `replace`, whose new value's keys are
+//!   worked out, the old ones read beside it;
 //! - its inner nets change it, for a nested place whose key functions read
-//!   them: `nested_scope`, which reads the token's keys before it lends
-//!   the nets and tells the index of the change afterwards, and a firing
-//!   in one of them. There the old value
-//!   is gone by the time the change is known, and a key the firing changed
-//!   is found by looking through its values ([`KeyIndex::forget`]).
+//!   them: `nested_scope`, and a firing or a reach into one of them. Where a
+//!   net it carries changed, its keys are worked out again
+//!   ([`rework_keys`]).
+//!
+//! A token whose keys could not be worked out again after such a change,
+//! a key function panicking, keeps none, and is indexed by the values it
+//! had: each use then works its keys out as it is made, as every use did
+//! before keys were kept, and a later change works them out again.
 //!
 //! An import replaces every place and rebuilds the index from nothing. The
 //! index is never saved: a marking carries values, and keys follow from
@@ -66,7 +69,7 @@ use std::fmt;
 use crate::deep::Busy;
 use crate::filter::{Filter, FilterOverAll, Query, Resolved, resolve};
 use crate::ids::{PlaceId, TokenId};
-use crate::keys::{KeyValue, Match, keys_or_none, match_of};
+use crate::keys::{KeyValue, Match, keys_at, match_of};
 use crate::net::{Net, slot_of};
 use crate::param::ParamSlot;
 use crate::place::{Arrival, PlaceMeta, PlaceSlot, Window};
@@ -99,15 +102,15 @@ impl KeyIndex {
         KeyIndex::default()
     }
 
-    /// Indexes a token that has just entered `place`, by its key values
-    /// read already ([`before`](KeyIndex::before)). Nothing for a place
-    /// without keys.
+    /// Indexes a token that has just entered `place`, by its key values,
+    /// worked out already or kept beside it. Nothing for a place without
+    /// keys.
     pub(crate) fn enter_values(
         &mut self,
         meta: &PlaceMeta,
         place: PlaceId,
         arrival: Arrival,
-        values: Option<KeyValues>,
+        values: Option<&KeyValues>,
     ) {
         let (Some(keys), Some(values)) = (&meta.keys, values) else {
             return;
@@ -115,10 +118,9 @@ impl KeyIndex {
         self.enter_values_of(keys.names.iter().copied(), values, place, arrival);
     }
 
-    /// Unindexes a token that has left `place`, by its key values as they
-    /// were read before it left ([`before`](KeyIndex::before)).
-    ///
-    /// Read first and handed over, so that a key function that panics does
+    /// Unindexes a token that has left `place`, by the key values kept
+    /// beside it, or, for a token with none kept, worked out before it left
+    /// ([`PlaceSlot::unkept_keys`]), so that a key function that panics does
     /// so before anything moves: the token stays in its place and the index
     /// as it was. The place and the index change together or not at all.
     pub(crate) fn left(
@@ -126,7 +128,7 @@ impl KeyIndex {
         meta: &PlaceMeta,
         place: PlaceId,
         arrival: Arrival,
-        before: Option<KeyValues>,
+        before: Option<&KeyValues>,
     ) {
         let (Some(keys), Some(before)) = (&meta.keys, before) else {
             return;
@@ -134,52 +136,27 @@ impl KeyIndex {
         self.leave_values(keys.names.iter().copied(), before, place, arrival);
     }
 
-    /// The values of a token's keys as they are now, to be handed back to
-    /// [`changed`](KeyIndex::changed) once something has written to it, or
-    /// to [`left`](KeyIndex::left) once it has left its place: `None` for a
-    /// place without keys.
-    pub(crate) fn before(meta: &PlaceMeta, value: &dyn Any) -> Option<KeyValues> {
+    /// The values of a token's keys worked out now, asking its place's key
+    /// functions: what a token is indexed by as it lands, and what a token
+    /// whose place keeps none for it is read by. `None` for a place without
+    /// keys.
+    pub(crate) fn worked_out(meta: &PlaceMeta, value: &dyn Any) -> Option<KeyValues> {
         meta.keys.as_ref().map(|keys| keys.values(value))
     }
 
-    /// Reindexes a token that has changed in place, given its key values
-    /// from before the change ([`before`](KeyIndex::before)). Its new values
-    /// are read once, before its old entries go.
+    /// Reindexes a token whose key values were `before` and are now
+    /// `after`: nothing where they are the same.
     pub(crate) fn changed(
         &mut self,
         meta: &PlaceMeta,
         place: PlaceId,
         arrival: Arrival,
-        before: Option<KeyValues>,
-        value: &dyn Any,
-    ) {
-        let (Some(keys), Some(before)) = (&meta.keys, before) else {
-            return;
-        };
-        let after = keys.values(value);
-        if after == before {
-            return;
-        }
-        self.leave_values(keys.names.iter().copied(), before, place, arrival);
-        self.enter_values_of(keys.names.iter().copied(), after, place, arrival);
-    }
-
-    /// Reindexes a token about to be replaced in its place by `new`: both
-    /// values' keys are read first, so a key function that panics on either
-    /// leaves the index as it was, and the caller then puts `new` in.
-    pub(crate) fn replacing(
-        &mut self,
-        meta: &PlaceMeta,
-        place: PlaceId,
-        arrival: Arrival,
-        old: &dyn Any,
-        new: &dyn Any,
+        before: &KeyValues,
+        after: &KeyValues,
     ) {
         let Some(keys) = &meta.keys else {
             return;
         };
-        let after = keys.values(new);
-        let before = keys.values(old);
         if after == before {
             return;
         }
@@ -187,27 +164,19 @@ impl KeyIndex {
         self.enter_values_of(keys.names.iter().copied(), after, place, arrival);
     }
 
-    /// Reindexes a token whose old value is gone, by its value now: for a
-    /// change the net learns of only afterwards, an inner net of a nested
-    /// token firing. Its new values are read first, so a
-    /// key function that panics leaves its old entries where they were.
+    /// Reindexes a token by `after`, its key values now, its old entries
+    /// found by looking through the values of each key that changed: for a
+    /// token with no key values kept to find them by.
     ///
     /// A token holds one value of each of its place's keys, so a key whose
     /// new value already lists the token did not change, and is left as it
     /// is; a key that changed is looked for through each of its values.
-    /// A key that reads a part of the token the firing left alone, an id,
+    /// A key that reads a part of the token that did not change, an id,
     /// costs a lookup, not a pass over every value of the key.
-    pub(crate) fn forget(
-        &mut self,
-        meta: &PlaceMeta,
-        place: PlaceId,
-        arrival: Arrival,
-        value: &dyn Any,
-    ) {
+    fn reindexed(&mut self, meta: &PlaceMeta, place: PlaceId, arrival: Arrival, after: &KeyValues) {
         let Some(keys) = &meta.keys else {
             return;
         };
-        let after = keys.values(value);
         for (name, value) in keys.names.iter().zip(after) {
             let values = self.postings.entry(name).or_default();
             if value.as_ref().is_some_and(|value| {
@@ -223,7 +192,10 @@ impl KeyIndex {
             });
             // A key the token now lacks is in no posting.
             if let Some(value) = value {
-                values.entry(value).or_default().insert((place, arrival));
+                values
+                    .entry(value.clone())
+                    .or_default()
+                    .insert((place, arrival));
             }
             if values.is_empty() {
                 self.postings.remove(name);
@@ -237,11 +209,12 @@ impl KeyIndex {
         self.postings.clear();
     }
 
-    /// Adds one token to the postings of each of these values.
+    /// Adds one token to the postings of each of these values. A value no
+    /// token held before is copied into the index.
     fn enter_values_of(
         &mut self,
         names: impl Iterator<Item = &'static str>,
-        values: KeyValues,
+        values: &[Option<KeyValue>],
         place: PlaceId,
         arrival: Arrival,
     ) {
@@ -250,12 +223,15 @@ impl KeyIndex {
             let Some(value) = value else {
                 continue;
             };
-            self.postings
-                .entry(name)
-                .or_default()
-                .entry(value)
-                .or_default()
-                .insert((place, arrival));
+            let values = self.postings.entry(name).or_default();
+            match values.get_mut(value) {
+                Some(postings) => {
+                    postings.insert((place, arrival));
+                }
+                None => {
+                    values.insert(value.clone(), Postings::from([(place, arrival)]));
+                }
+            }
         }
     }
 
@@ -263,7 +239,7 @@ impl KeyIndex {
     fn leave_values(
         &mut self,
         names: impl Iterator<Item = &'static str>,
-        values: KeyValues,
+        values: &[Option<KeyValue>],
         place: PlaceId,
         arrival: Arrival,
     ) {
@@ -274,10 +250,10 @@ impl KeyIndex {
             let Entry::Occupied(mut values) = self.postings.entry(name) else {
                 continue;
             };
-            if let Entry::Occupied(mut entry) = values.get_mut().entry(value) {
-                entry.get_mut().remove(&(place, arrival));
-                if entry.get().is_empty() {
-                    entry.remove();
+            if let Some(postings) = values.get_mut().get_mut(value) {
+                postings.remove(&(place, arrival));
+                if postings.is_empty() {
+                    values.get_mut().remove(value);
                 }
             }
             if values.get().is_empty() {
@@ -388,24 +364,43 @@ impl KeyIndex {
     }
 
     /// The index a net with these places would have if it were built from
-    /// nothing: what the incremental one is checked against.
+    /// nothing, every token's keys worked out afresh: what the incremental
+    /// one is checked against.
     #[cfg(test)]
     pub(crate) fn rebuild(places: &[PlaceSlot]) -> KeyIndex {
         let mut index = KeyIndex::new();
         for (position, slot) in places.iter().enumerate() {
             let place = PlaceId(position as u32);
             for (at, (_, value)) in slot.tokens.iter().enumerate() {
-                let values = KeyIndex::before(&slot.meta, &**value);
-                index.enter_values(&slot.meta, place, slot.tokens.arrival_at(at), values);
+                let values = KeyIndex::worked_out(&slot.meta, &**value);
+                index.enter_values(
+                    &slot.meta,
+                    place,
+                    slot.tokens.arrival_at(at),
+                    values.as_ref(),
+                );
             }
         }
         index
     }
 
     /// Whether this index says what a fresh one would, the same postings,
-    /// and every place is in order of arrival.
+    /// every place is in order of arrival, and every token's kept key
+    /// values are its keys worked out afresh.
     #[cfg(test)]
     pub(crate) fn agrees_with(&self, places: &[PlaceSlot]) -> Result<(), String> {
+        for (position, slot) in places.iter().enumerate() {
+            for (at, (token, value)) in slot.tokens.iter().enumerate() {
+                let fresh = KeyIndex::worked_out(&slot.meta, &**value);
+                let kept = slot.tokens.keys_at(at);
+                if kept.is_some() && kept != fresh.as_ref() {
+                    return Err(format!(
+                        "{token:?} in {:?} kept keys {kept:?}, worked out afresh {fresh:?}",
+                        PlaceId(position as u32)
+                    ));
+                }
+            }
+        }
         let fresh = KeyIndex::rebuild(places);
         if self.postings != fresh.postings {
             return Err(format!(
@@ -602,10 +597,7 @@ pub(crate) fn all_resolved<'a>(
     if resolved.is_everything() {
         return Box::new(every);
     }
-    let accepts = move |at: usize| {
-        let value = &*slot.tokens[at].1;
-        resolved.accepts(&keys_or_none(slot, value), value)
-    };
+    let accepts = move |at: usize| resolved.accepts(&keys_at(slot, at), &*slot.tokens[at].1);
     let equalities = resolved.equalities();
     if equalities.is_empty() || slot.meta.keys.is_none() {
         return Box::new(every.filter(move |&(at, _)| accepts(at)));
@@ -678,7 +670,8 @@ fn passes(held: &[Vec<&Postings>], place: PlaceId, arrival: Arrival) -> bool {
 }
 
 /// [`first_match`] by reading the place front to back and asking the
-/// filter of each token: what the indexed answer is checked against.
+/// filter of each token, its keys worked out afresh: what the indexed
+/// answer is checked against.
 #[cfg(test)]
 pub(crate) fn first_match_scan(
     places: &[PlaceSlot],
@@ -688,10 +681,54 @@ pub(crate) fn first_match_scan(
 ) -> Option<(usize, TokenId)> {
     let slot = slot_of(places, place)?;
     let resolved = filter.resolve_in(params);
+    let fresh = |value: &dyn Any| {
+        slot.meta
+            .keys
+            .as_ref()
+            .map_or_else(crate::keys::Keys::default, |keys| keys.keys(value))
+    };
     slot.tokens
         .iter()
-        .position(|(_, value)| resolved.accepts(&keys_or_none(slot, &**value), &**value))
+        .position(|(_, value)| resolved.accepts(&fresh(&**value), &**value))
         .map(|at| (at, slot.tokens[at].0))
+}
+
+/// Works the keys of the token at `at` of `slot` out again, a net it
+/// carries having changed (`rules/nets-and-tokens.md` 9), keeps them beside
+/// it and indexes it by them in `index`, under `place`, the place's id in
+/// the net that holds it. Nothing for a place that declares no keys.
+///
+/// A key function that panics leaves the token with no keys kept, and its
+/// entries in the index as they were, and its panic is handed back, for
+/// the caller to go on with once what it has to tell is told. Each use
+/// then works the token's keys out as it is made, as every use did before
+/// keys were kept, until a later change lets them be worked out again.
+pub(crate) fn rework_keys(
+    slot: &mut PlaceSlot,
+    index: &mut KeyIndex,
+    place: PlaceId,
+    at: usize,
+) -> std::thread::Result<()> {
+    let Some(keys) = &slot.meta.keys else {
+        return Ok(());
+    };
+    let worked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        keys.values(&*slot.tokens[at].1)
+    }));
+    let after = match worked {
+        Ok(after) => after,
+        Err(panic) => {
+            slot.tokens.set_keys(at, None);
+            return Err(panic);
+        }
+    };
+    let arrival = slot.tokens.arrival_at(at);
+    match slot.tokens.keys_at(at) {
+        Some(before) => index.changed(&slot.meta, place, arrival, before, &after),
+        None => index.reindexed(&slot.meta, place, arrival, &after),
+    }
+    slot.tokens.set_keys(at, Some(after));
+    Ok(())
 }
 
 /// How many values each key has, never the values or the tokens: a net's
@@ -713,9 +750,17 @@ impl Net {
     /// places otherwise.
     pub(crate) fn query_indexed(&self, query: &Query) -> Vec<Match> {
         let mut found = Vec::new();
-        self.visit_matches(query, |slot, place, token, value| {
-            let keys = keys_or_none(slot, value);
-            found.push(match_of(slot, place, token, value, keys, self.label_limit));
+        self.visit_matches(query, |slot, place, at| {
+            let (token, value) = &slot.tokens[at];
+            let keys = keys_at(slot, at);
+            found.push(match_of(
+                slot,
+                place,
+                *token,
+                &**value,
+                keys,
+                self.label_limit,
+            ));
         });
         found
     }
@@ -725,19 +770,17 @@ impl Net {
     /// rendered.
     pub(crate) fn query_ids_indexed(&self, query: &Query) -> Vec<(PlaceId, TokenId)> {
         let mut found = Vec::new();
-        self.visit_matches(query, |_, place, token, _| found.push((place, token)));
+        self.visit_matches(query, |slot, place, at| {
+            found.push((place, slot.tokens[at].0));
+        });
         found
     }
 
     /// Calls `found` with each token `query` keeps, in place order then
     /// token order: its place's slot (its port's, for a window), the place,
-    /// the token and its value. A place the filter does not take part in
-    /// ([`Filter::takes_part`]) contributes nothing.
-    fn visit_matches(
-        &self,
-        query: &Query,
-        mut found: impl FnMut(&PlaceSlot, PlaceId, TokenId, &dyn Any),
-    ) {
+    /// and where the token stands in the slot. A place the filter does not
+    /// take part in ([`Filter::takes_part`]) contributes nothing.
+    fn visit_matches(&self, query: &Query, mut found: impl FnMut(&PlaceSlot, PlaceId, usize)) {
         let resolved = resolve(query.filter.as_ref(), &self.params);
         for (position, own) in self.places.iter().enumerate() {
             let place = PlaceId(position as u32);
@@ -753,8 +796,8 @@ impl Net {
             let Some(slot) = slot_of(&self.places, place) else {
                 continue;
             };
-            for (at, token) in all_resolved(&self.places, &self.index, place, &resolved) {
-                found(slot, place, token, &*slot.tokens[at].1);
+            for (at, _) in all_resolved(&self.places, &self.index, place, &resolved) {
+                found(slot, place, at);
             }
         }
     }

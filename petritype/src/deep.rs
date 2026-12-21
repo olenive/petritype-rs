@@ -614,8 +614,8 @@ impl Net {
 
     /// What one of a token's nets had to tell, lifted into this net, each
     /// event as an [`Event::Nested`] under the place and the id the token
-    /// has, and then, if the net changed, the token indexed again: a key
-    /// may read the nets it carries (`rules/nets-and-tokens.md` 9). The
+    /// has, and then, if the net changed, the token's keys worked out again:
+    /// a key may read the nets it carries (`rules/nets-and-tokens.md` 9). The
     /// events go first, so that a key function that panics loses none of
     /// them.
     pub(crate) fn lift_token(
@@ -643,14 +643,13 @@ impl Net {
                 event: Box::new(event),
             });
         });
-        let slot = &self.places[place.0 as usize];
-        if slot.meta.keys.is_some() {
-            self.index.forget(
-                &slot.meta,
-                place,
-                slot.tokens.arrival_at(at),
-                &*slot.tokens[at].1,
-            );
+        if let Err(panic) = crate::index::rework_keys(
+            &mut self.places[place.0 as usize],
+            &mut self.index,
+            place,
+            at,
+        ) {
+            resume_unwind(panic);
         }
         if let Some(panic) = panicked {
             resume_unwind(panic);

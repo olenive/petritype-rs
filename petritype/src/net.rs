@@ -1406,15 +1406,18 @@ impl Net {
                 name: slot.meta.name.clone(),
                 token,
             })?;
-            // Its keys before it moves, so that a key function that panics
-            // leaves it in its place, and the index as it was.
-            let keys = KeyIndex::before(&slot.meta, &*slot.tokens[index].1);
-            let (_, value, arrival) = slot
+            // Unindexed by the keys kept beside it, or, where none are
+            // kept, by its keys worked out before it moves.
+            let unkept = slot.unkept_keys(index);
+            let removed = slot
                 .tokens
                 .remove(index)
                 .expect("the position was just found");
-            holder.index.left(&slot.meta, at, arrival, keys);
-            value
+            let keys = removed.keys.or(unkept);
+            holder
+                .index
+                .left(&slot.meta, at, removed.arrival, keys.as_ref());
+            removed.value
         };
         self.touch(place);
         self.emit(|| Event::Removed {
@@ -1738,9 +1741,10 @@ impl Net {
     }
 
     /// The insertion proper, the token's type and keys checked and its key
-    /// values read already ([`KeyIndex::before`]): mint an id, index the
-    /// token, push it. Written once for [`insert_erased`](Net::insert_erased)
-    /// and a firing's outputs, which read each token's keys once.
+    /// values worked out already ([`checked_keys`]): mint an id, index the
+    /// token, push it with its key values beside it. Written once for
+    /// [`insert_erased`](Net::insert_erased) and a firing's outputs, which
+    /// work each token's keys out once.
     pub(crate) fn insert_read(
         &mut self,
         place: PlaceId,
@@ -1759,9 +1763,10 @@ impl Net {
     }
 
     /// A token in at the back of `place`, under `token`, as the newest
-    /// there, and into the index, its key values read already: for a token
-    /// new to the net that holds the place, once that net minted its id,
-    /// and for one passed on within that net, which keeps its id.
+    /// there, and into the index, its key values worked out already and
+    /// kept beside it: for a token new to the net that holds the place, once
+    /// that net minted its id, and for one passed on within that net, which
+    /// keeps its id.
     pub(crate) fn arrive(
         &mut self,
         place: PlaceId,
@@ -1771,8 +1776,9 @@ impl Net {
     ) {
         let (holder, at) = self.holder_mut(place);
         let slot = &mut holder.places[at.0 as usize];
-        let arrival = slot.tokens.push_back(token, value);
-        holder.index.enter_values(&slot.meta, at, arrival, values);
+        let arrival = slot.tokens.push_back(token, value, values);
+        let kept = slot.tokens.keys_at(slot.tokens.len() - 1);
+        holder.index.enter_values(&slot.meta, at, arrival, kept);
         self.touch(place);
     }
 
@@ -2106,19 +2112,21 @@ impl Net {
         {
             let (holder, at) = self.holder_mut(place);
             let slot = &mut holder.places[at.0 as usize];
-            checked_keys(place, &slot.meta, &*value).map_err(NetError::KeyRefused)?;
+            let values = checked_keys(place, &slot.meta, &*value).map_err(NetError::KeyRefused)?;
             // Same token, same id, same place in the queue: only its keys
-            // may have changed. Both values' keys are read before either
-            // changes, so a key function that panics on the new value
-            // leaves the old one in place and indexed.
-            holder.index.replacing(
-                &slot.meta,
-                at,
-                slot.tokens.arrival_at(index),
-                &*slot.tokens[index].1,
-                &*value,
-            );
+            // may have changed. The new value's are worked out, and the old
+            // are those kept beside it, or, where none are kept, worked out
+            // now, before either changes, so that a key function that
+            // panics leaves the old value in place and indexed.
+            let unkept = slot.unkept_keys(index);
+            if let (Some(before), Some(after)) =
+                (slot.tokens.keys_at(index).or(unkept.as_ref()), &values)
+            {
+                let arrival = slot.tokens.arrival_at(index);
+                holder.index.changed(&slot.meta, at, arrival, before, after);
+            }
             *slot.tokens.value_mut(index) = value;
+            slot.tokens.set_keys(index, values);
         }
         self.touch(place);
         self.emit(|| Event::Mutated {
@@ -2217,22 +2225,24 @@ impl Net {
             return;
         }
         let (holder, at) = self.holder_mut(place);
-        let meta = &holder.places[at.0 as usize].meta;
         let slot = &holder.places[at.0 as usize];
-        // Every token's keys before any moves, so that a key function that
-        // panics leaves the place and the index as they were.
-        let keys: Vec<_> = slot
-            .tokens
-            .iter()
-            .map(|(_, value)| KeyIndex::before(meta, &**value))
+        // The keys of every token that keeps none worked out before any
+        // moves, so that a key function that panics leaves the place and
+        // the index as they were; the rest are kept beside each token.
+        let unkept: Vec<_> = (0..slot.tokens.len())
+            .map(|at| slot.unkept_keys(at))
             .collect();
         // One at a time, oldest first, each told as it leaves.
-        for keys in keys {
+        for unkept in unkept {
             let (holder, at) = self.holder_mut(place);
             let slot = &mut holder.places[at.0 as usize];
-            let (token, _, arrival) = slot.tokens.remove(0).expect("a token for each key read");
-            holder.index.left(&slot.meta, at, arrival, keys);
+            let removed = slot.tokens.remove(0).expect("a token for each read");
+            let keys = removed.keys.or(unkept);
+            holder
+                .index
+                .left(&slot.meta, at, removed.arrival, keys.as_ref());
             self.touch(place);
+            let token = removed.token;
             self.emit(|| Event::Removed {
                 place,
                 token,

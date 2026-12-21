@@ -1057,8 +1057,9 @@ impl Net {
 
     /// Asks the net to check what it keeps, or stops it: while on, every
     /// choice and every reading works each answer it uses out afresh as
-    /// well, compares the two, and panics naming the net, the transition and
-    /// what differed. For tests: it finds a guard, filter or priority
+    /// well, and the keys kept beside every token, compares the two, and
+    /// panics naming the net, the transition or the place and token, and
+    /// what differed. For tests: it finds a guard, filter, key or priority
     /// function that reads something the net does not hold. Off unless
     /// asked, and then it costs nothing.
     pub fn check_kept_answers(&mut self, on: bool) {
@@ -1085,7 +1086,36 @@ impl Net {
             }
         }
         self.check_summary();
+        self.check_keys();
         self.each_net_at_rest(&mut |inner| inner.check_deep());
+    }
+
+    /// Compares the keys kept beside each token of this net's own places
+    /// with its keys worked out afresh, and panics where they differ. A
+    /// window's tokens are its port's, checked in its subnet.
+    fn check_keys(&self) {
+        for (position, slot) in self.places.iter().enumerate() {
+            let Some(keys) = &slot.meta.keys else {
+                continue;
+            };
+            if slot.meta.window.is_some() {
+                continue;
+            }
+            for (at, (token, value)) in slot.tokens.iter().enumerate() {
+                let Some(kept) = slot.tokens.keys_at(at) else {
+                    continue;
+                };
+                let fresh = keys.values(&**value);
+                assert!(
+                    *kept == fresh,
+                    "the net {:?} kept keys for its token {token:?} in place {:?} ({:?}) that no \
+                     longer hold: kept {kept:?}, worked out afresh {fresh:?}",
+                    self.id,
+                    slot.meta.name,
+                    crate::ids::PlaceId(position as u32),
+                );
+            }
+        }
     }
 
     /// Calls `visit` with each net directly inside this one: a subnet, or a

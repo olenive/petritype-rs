@@ -295,8 +295,9 @@ pub(crate) struct Taken {
     pub(crate) arrival: Arrival,
     /// The place's share of it.
     pub(crate) value: ErasedToken,
-    /// Its key values when it was taken, which it is indexed by again if
-    /// it comes back; `None` for a place without keys.
+    /// Its key values, kept beside it in its place and taken with it, which
+    /// it is indexed by again if it comes back; `None` for a place without
+    /// keys.
     pub(crate) keys: Option<KeyValues>,
 }
 
@@ -361,10 +362,29 @@ impl PlaceSlot {
         self.taken.remove(at)
     }
 
-    /// Puts a token a failed firing took back where it stood among the
-    /// tokens here.
-    pub(crate) fn put_back(&mut self, token: TokenId, value: ErasedToken, arrival: Arrival) {
-        self.tokens.put_back(token, value, arrival);
+    /// Puts a token a firing took back where it stood among the tokens
+    /// here, with its key values: a failed firing's, or one passed on back.
+    pub(crate) fn put_back(&mut self, taken: Taken) {
+        self.tokens
+            .put_back(taken.token, taken.value, taken.arrival, taken.keys);
+    }
+
+    /// The key values of the token at `at`, worked out now, where its place
+    /// declares keys and keeps none for it, since they could not be worked
+    /// out again after a net it carries changed
+    /// ([`rework_keys`](crate::index::rework_keys)): what such a token is
+    /// unindexed by as it leaves or changes, read before it does, so that a
+    /// key function that panics leaves it where it was. `None` where its
+    /// keys are kept, or the place declares none.
+    ///
+    /// # Panics
+    ///
+    /// If `at` is past the end, as indexing is, or a key function panics.
+    pub(crate) fn unkept_keys(&self, at: usize) -> Option<KeyValues> {
+        if self.tokens.keys_at(at).is_some() {
+            return None;
+        }
+        crate::index::KeyIndex::worked_out(&self.meta, &*self.tokens[at].1)
     }
 
     /// A deep copy of this place (the same tokens under the same ids), or
@@ -409,16 +429,24 @@ pub(crate) fn count_u32(count: usize) -> u32 {
 pub(crate) struct Arrival(pub(crate) u64);
 
 /// A place's free tokens as `(id, token)`, in order of arrival, oldest
-/// first, each with when it arrived.
+/// first, each with when it arrived and its key values.
 ///
 /// It reads as the queue it keeps (`Deref`), and is changed only through
-/// its own methods, which keep each token's arrival beside it: a token joins
-/// at the back as the newest, and one a failed firing took goes back where
-/// its arrival puts it. A token is found by id through its arrival, by
-/// binary search.
+/// its own methods, which keep each token's arrival and key values beside
+/// it: a token joins at the back as the newest, and one a failed firing
+/// took goes back where its arrival puts it. A token is found by id through
+/// its arrival, by binary search.
 #[derive(Default)]
 pub(crate) struct Queue {
     tokens: VecDeque<(TokenId, ErasedToken)>,
+    /// Beside each token in `tokens`, at the same position, the values of
+    /// its place's keys: worked out as it landed, and again when a net it
+    /// carries changed (`rules/nets-and-tokens.md` 9), so that every reader
+    /// reads them here and asks no key function. `None` for a place that
+    /// declares no keys, and for a token whose keys could not be worked out
+    /// again after such a change, whose keys are then worked out at each
+    /// use, as they were before keys were kept.
+    keys: VecDeque<Option<KeyValues>>,
     /// When each token in `tokens` arrived, by id.
     arrivals: HashMap<TokenId, Arrival>,
     /// The arrival the next token to join is given. Never wound back, so a
@@ -430,31 +458,66 @@ pub(crate) struct Queue {
 /// Why a token in a queue always has an arrival.
 const ARRIVED: &str = "every token in a queue has its arrival";
 
+/// A token taken out of its queue.
+pub(crate) struct Removed {
+    /// Its id.
+    pub(crate) token: TokenId,
+    /// Its value.
+    pub(crate) value: ErasedToken,
+    /// When it arrived in the place.
+    pub(crate) arrival: Arrival,
+    /// The key values kept beside it ([`Queue::keys_at`]).
+    pub(crate) keys: Option<KeyValues>,
+}
+
 impl Queue {
-    /// Adds a token at the back, as the newest, and gives when it arrived.
-    pub(crate) fn push_back(&mut self, token: TokenId, value: ErasedToken) -> Arrival {
+    /// Adds a token at the back, as the newest, with its key values, and
+    /// gives when it arrived.
+    pub(crate) fn push_back(
+        &mut self,
+        token: TokenId,
+        value: ErasedToken,
+        keys: Option<KeyValues>,
+    ) -> Arrival {
         let arrival = Arrival(self.next);
         self.next += 1;
         self.arrivals.insert(token, arrival);
         self.tokens.push_back((token, value));
+        self.keys.push_back(keys);
         arrival
     }
 
-    /// Puts a token back where `arrival` puts it, before every token that
-    /// arrived after it.
-    pub(crate) fn put_back(&mut self, token: TokenId, value: ErasedToken, arrival: Arrival) {
+    /// Puts a token back, with its key values, where `arrival` puts it,
+    /// before every token that arrived after it.
+    pub(crate) fn put_back(
+        &mut self,
+        token: TokenId,
+        value: ErasedToken,
+        arrival: Arrival,
+        keys: Option<KeyValues>,
+    ) {
         let at = self
             .tokens
             .partition_point(|(id, _)| self.arrivals[id] < arrival);
         self.arrivals.insert(token, arrival);
         self.tokens.insert(at, (token, value));
+        self.keys.insert(at, keys);
     }
 
-    /// Takes the token at `at` out, with when it arrived.
-    pub(crate) fn remove(&mut self, at: usize) -> Option<(TokenId, ErasedToken, Arrival)> {
+    /// Takes the token at `at` out, with when it arrived and its key values.
+    pub(crate) fn remove(&mut self, at: usize) -> Option<Removed> {
         let (token, value) = self.tokens.remove(at)?;
+        let keys = self
+            .keys
+            .remove(at)
+            .expect("a token has its keys beside it");
         let arrival = self.arrivals.remove(&token).expect(ARRIVED);
-        Some((token, value, arrival))
+        Some(Removed {
+            token,
+            value,
+            arrival,
+            keys,
+        })
     }
 
     /// Empties the queue: the start of an import. Arrivals go on from where
@@ -462,7 +525,24 @@ impl Queue {
     #[cfg(feature = "serde")]
     pub(crate) fn clear(&mut self) {
         self.tokens.clear();
+        self.keys.clear();
         self.arrivals.clear();
+    }
+
+    /// The key values kept beside the token at `at`: `None` for a place
+    /// that declares no keys, for a token whose keys could not be worked
+    /// out again after a net it carries changed, and for no such position.
+    pub(crate) fn keys_at(&self, at: usize) -> Option<&KeyValues> {
+        self.keys.get(at)?.as_ref()
+    }
+
+    /// Keeps `keys` beside the token at `at`, in place of those it had.
+    ///
+    /// # Panics
+    ///
+    /// If `at` is past the end, as indexing is.
+    pub(crate) fn set_keys(&mut self, at: usize, keys: Option<KeyValues>) {
+        self.keys[at] = keys;
     }
 
     /// The token at `at`, its value open to change where it lies.
@@ -504,7 +584,7 @@ impl Queue {
     }
 
     /// A copy: the same tokens, each copied with `clone`, under the same ids
-    /// and arrivals.
+    /// and arrivals, with the same key values.
     pub(crate) fn copied(&self, clone: CloneFn) -> Queue {
         Queue {
             tokens: self
@@ -512,16 +592,19 @@ impl Queue {
                 .iter()
                 .map(|(id, value)| (*id, clone(&**value)))
                 .collect(),
+            keys: self.keys.clone(),
             arrivals: self.arrivals.clone(),
             next: self.next,
         }
     }
 
-    /// Whether every token's arrival is kept and the tokens are in order of
-    /// arrival: what the key index's check asks of each place.
+    /// Whether every token's arrival and key values are kept and the
+    /// tokens are in order of arrival: what the key index's check asks of
+    /// each place.
     #[cfg(test)]
     pub(crate) fn in_order(&self) -> bool {
         self.arrivals.len() == self.tokens.len()
+            && self.keys.len() == self.tokens.len()
             && self
                 .tokens
                 .iter()
@@ -550,13 +633,15 @@ impl<'a> IntoIterator for &'a Queue {
     }
 }
 
-/// A queue of these tokens, oldest first, as they arrive: what a load and a
-/// restored save build a place from.
-impl FromIterator<(TokenId, ErasedToken)> for Queue {
-    fn from_iter<I: IntoIterator<Item = (TokenId, ErasedToken)>>(tokens: I) -> Queue {
+/// A queue of these tokens, oldest first, as they arrive, each with its
+/// key values: what a snapshot copies a place into.
+impl FromIterator<(TokenId, ErasedToken, Option<KeyValues>)> for Queue {
+    fn from_iter<I: IntoIterator<Item = (TokenId, ErasedToken, Option<KeyValues>)>>(
+        tokens: I,
+    ) -> Queue {
         let mut queue = Queue::default();
-        for (token, value) in tokens {
-            queue.push_back(token, value);
+        for (token, value, keys) in tokens {
+            queue.push_back(token, value, keys);
         }
         queue
     }

@@ -16,7 +16,6 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -1515,11 +1514,14 @@ fn a_failed_keyed_firing_puts_the_couple_back_and_the_index_follows() {
     assert!(found(&net, role("gentleman")).is_empty());
 }
 
-/// A firing takes all its tokens or none: a key function that panics on
-/// the second token, before anything moves, leaves both where they were,
-/// with their ids and their index entries, and nothing in flight.
+/// A firing that takes two tokens of one keyed place asks no key function
+/// as it takes them: each leaves the index by the keys kept beside it, and
+/// both are taken though the key function would panic on the second, were
+/// it asked. (A take that asks a key function, of a token whose keys are
+/// not kept, and panics leaves every token where it was:
+/// `unwind_safety.rs`.)
 #[test]
-fn a_panic_before_the_second_token_is_taken_leaves_both_in_place() {
+fn a_firing_takes_two_tokens_of_one_place_by_their_kept_keys() {
     let armed = Arc::new(AtomicBool::new(false));
     let breaks = Arc::clone(&armed);
     let mut b = NetBuilder::new();
@@ -1532,7 +1534,7 @@ fn a_panic_before_the_second_token_is_taken_leaves_both_in_place() {
         );
         i64::from(*n)
     });
-    b.seed(p, [1, 2]);
+    b.seed(p, [1, 2, 3]);
     let pair = b
         .transition(
             "Pair",
@@ -1542,23 +1544,18 @@ fn a_panic_before_the_second_token_is_taken_leaves_both_in_place() {
         )
         .id();
     let mut net = b.build().unwrap();
-    net.record_events(true);
-    let before = ids(&net, p);
-    net.drain_events().for_each(drop);
+    // The key function reads the flag, which the net does not hold: the
+    // check of what it keeps would ask it too.
+    net.check_kept_answers(false);
 
     armed.store(true, Ordering::SeqCst);
-    let caught = catch_unwind(AssertUnwindSafe(|| net.fire_and_wait(pair)));
-    assert!(caught.is_err(), "the key function's panic comes out");
-    armed.store(false, Ordering::SeqCst);
-    assert_eq!(ids(&net, p), before, "neither token moved");
-    assert!(!net.is_in_flight(pair));
-    assert_eq!(net.drain_events().count(), 0, "no firing was told");
-    for n in [1_i64, 2] {
-        assert_eq!(found(&net, Filter::equal("n", n)).len(), 1);
-    }
-
     net.fire_and_wait(pair).unwrap();
+    armed.store(false, Ordering::SeqCst);
     assert_eq!(values(&net, out), [vec![1, 2]]);
+    for n in [1_i64, 2] {
+        assert!(found(&net, Filter::equal("n", n)).is_empty(), "{n} left");
+    }
+    assert_eq!(found(&net, Filter::equal("n", 3_i64)).len(), 1);
 }
 
 // ----- the concurrent driver ----------------------------------------------------------

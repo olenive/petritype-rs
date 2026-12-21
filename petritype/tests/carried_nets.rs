@@ -376,6 +376,65 @@ fn a_loan_and_a_net_moved_into_ports_take_ids_there_and_the_net_keeps_its_own() 
     assert_eq!(garage.count(lot), 1);
 }
 
+/// A token a firing took and moved into a net another token carries has
+/// its keys there worked out once, as it lands: its own nets did not
+/// change, so nothing asks them again (`rules/nets-and-tokens.md` 9).
+#[test]
+fn a_token_moved_into_a_carried_net_has_its_keys_worked_out_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut inside = NetBuilder::new();
+    let seats = inside.place::<String>("Seats");
+    inside.port(seats);
+    let counting = Arc::clone(&asked);
+    inside.key(seats, "name", move |name: &String| {
+        counting.fetch_add(1, Ordering::SeqCst);
+        name.clone()
+    });
+    let mut bus = inside.build().expect("a bus");
+    // The check of what a net keeps asks the key function too.
+    bus.check_kept_answers(false);
+    let mut b = NetBuilder::new();
+    let queue = b.place::<String>("Queue");
+    let stop = b.place_nested::<Net>("Stop");
+    let gone = b.place_nested::<Net>("Gone");
+    b.seed(queue, ["Ada".to_owned()]);
+    b.seed(stop, [bus]);
+    let board = b
+        .transition(
+            "Board",
+            (
+                TakeArc::new(queue).named("rider"),
+                TakeArc::new(stop)
+                    .reaching([Reach::new("Seats").passing_on("rider")])
+                    .named("bus"),
+            ),
+            (gone.named("bus").passing_on("bus"),),
+            |rider: Lent<String>, bus: Lent<Net>| -> Result<(PassOn<Net>,), NetError> {
+                let seats = bus.place_ref::<String>("Seats").expect("seats");
+                bus.net().put_lent(seats, rider)?;
+                Ok((bus.pass_on(),))
+            },
+        )
+        .id();
+    let mut net = b.build().expect("a stop");
+    net.check_kept_answers(false);
+
+    net.fire_and_wait(board).unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "worked out once");
+    let (token, _) = net.tokens(gone.id()).next().expect("the bus left");
+    let bus = &net.nested(gone.id(), token).expect("its net")[0].1;
+    let (ada, _) = bus.tokens(seats.id()).next().expect("Ada seated");
+    let name = bus.keys(seats.id(), ada).expect("Seats has keys");
+    assert_eq!(
+        name.get("name").map(ToString::to_string).as_deref(),
+        Some("Ada")
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "and kept");
+}
+
 /// A transition function that fails, by an `Err` or a panic, after a put, a
 /// removal, a loan moved in or a net moved in, leaves every net as it was
 /// and every token where it was, with its id.

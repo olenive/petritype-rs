@@ -219,21 +219,15 @@ fn no_act_repeats_a_call_with_the_same_arguments() {
 #[test]
 #[rustfmt::skip]
 fn can_launch() {
-    act(CAN_LAUNCH, false, &[GET_STATE], "
-        key(Jobs:1) key(Jobs:2) -- the tokens; other: each token is listed
-    ");
+    act(CAN_LAUNCH, false, &[GET_STATE], "");
     act(CAN_LAUNCH, false, &[STEP], "
-        key(Jobs:1) function(1) placement(10) key(Done:10) -- launch, function, landing; other: the token made
-        =key(Done:10)                                      -- telling the token made; again: no key is kept beside its token
-        key(Jobs:2) filter(2) guard(2) priority(2)         -- telling enabled; other: the job that stayed
+        function(1) placement(10) key(Done:10) -- launch, function, landing
+        filter(2) guard(2) priority(2)         -- telling enabled: the job that stayed
     ");
     act(CAN_LAUNCH, false, &[START], "
-        key(Jobs:1) function(1) placement(10) key(Done:10) -- launch, function, landing; other: the token made
-        =key(Done:10)                                      -- telling the token made; again: no key is kept beside its token
-        key(Jobs:2) filter(2) guard(2) priority(2)         -- telling enabled; other: the job that stayed
-        =key(Jobs:2)                                       -- launch; again: no key is kept beside its token
-        function(2) placement(20) key(Done:20)             -- function, landing; other: the next firing
-        =key(Done:20)                                      -- telling the token made; again: no key is kept beside its token
+        function(1) placement(10) key(Done:10) -- launch, function, landing
+        filter(2) guard(2) priority(2)         -- telling enabled: the job that stayed
+        function(2) placement(20) key(Done:20) -- launch, function, landing; other: the next firing
     ");
 }
 
@@ -243,27 +237,19 @@ fn can_launch() {
 #[rustfmt::skip]
 fn can_launch_declaring_external_state() {
     act(CAN_LAUNCH, true, &[GET_STATE], "
-        key(Jobs:1) filter(1) guard(1) priority(1) -- the state, one piece of work
-        =key(Jobs:1)                               -- the tokens; again: no key is kept beside its token
-        key(Jobs:2)                                -- other: each token is listed
+        filter(1) guard(1) priority(1) -- the state, one piece of work
     ");
     act(CAN_LAUNCH, true, &[STEP], "
-        key(Jobs:1) filter(1) guard(1) priority(1) -- choice
-        =key(Jobs:1)                               -- launch; again: no key is kept beside its token
-        function(1) placement(10) key(Done:10)     -- function, landing; other: the token made
-        =key(Done:10)                              -- telling the token made; again: no key is kept beside its token
-        key(Jobs:2) filter(2) guard(2) priority(2) -- telling enabled; other: the job that stayed
+        filter(1) guard(1) priority(1)         -- choice
+        function(1) placement(10) key(Done:10) -- function, landing
+        filter(2) guard(2) priority(2)         -- telling enabled; other: the job that stayed
     ");
     act(CAN_LAUNCH, true, &[START], "
-        key(Jobs:1) filter(1) guard(1) priority(1)     -- choice
-        =key(Jobs:1)                                   -- launch; again: no key is kept beside its token
-        function(1) placement(10) key(Done:10)         -- function, landing; other: the token made
-        =key(Done:10)                                  -- telling the token made; again: no key is kept beside its token
-        key(Jobs:2) filter(2) guard(2) priority(2)     -- telling enabled; other: the job that stayed
-        =key(Jobs:2) =filter(2) =guard(2) =priority(2) -- the next turn's choice; again: a new piece of work
-        =key(Jobs:2)                                   -- launch; again: no key is kept beside its token
-        function(2) placement(20) key(Done:20)         -- function, landing; other: the next firing
-        =key(Done:20)                                  -- telling the token made; again: no key is kept beside its token
+        filter(1) guard(1) priority(1)         -- choice
+        function(1) placement(10) key(Done:10) -- function, landing
+        filter(2) guard(2) priority(2)         -- telling enabled; other: the job that stayed
+        =filter(2) =guard(2) =priority(2)      -- the next turn's choice; again: a new piece of work
+        function(2) placement(20) key(Done:20) -- function, landing; other: the next firing
     ");
 }
 
@@ -271,13 +257,10 @@ fn can_launch_declaring_external_state() {
 #[test]
 #[rustfmt::skip]
 fn second_token_accepted() {
-    act(SECOND_TOKEN_ACCEPTED, false, &[GET_STATE], "
-        key(Jobs:1) key(Jobs:2) -- the tokens; other: each token is listed
-    ");
+    act(SECOND_TOKEN_ACCEPTED, false, &[GET_STATE], "");
     act(SECOND_TOKEN_ACCEPTED, false, &[STEP, START], "
-        key(Jobs:2) key(Done:20)       -- launch, landing; other: the token made
-        =key(Done:20)                  -- telling the token made; again: no key is kept beside its token
-        key(Jobs:1) filter(1) guard(1) -- telling enabled; other: the job that stayed
+        key(Done:20)       -- launch, landing: the token made
+        filter(1) guard(1) -- telling enabled: the job that stayed
     ");
 }
 
@@ -286,16 +269,12 @@ fn second_token_accepted() {
 #[test]
 #[rustfmt::skip]
 fn guard_says_no() {
-    act(GUARD_SAYS_NO, false, &[GET_STATE], "
-        key(Jobs:1) -- the tokens
-    ");
-    act(GUARD_SAYS_NO, false, &[STEP, START], "");
+    act(GUARD_SAYS_NO, false, &[GET_STATE, STEP, START], "");
     act(GUARD_SAYS_NO, true, &[GET_STATE], "
-        key(Jobs:1) filter(1) guard(1) -- the state, one piece of work
-        =key(Jobs:1)                   -- the tokens; again: no key is kept beside its token
+        filter(1) guard(1) -- the state, one piece of work
     ");
     act(GUARD_SAYS_NO, true, &[STEP, START], "
-        key(Jobs:1) filter(1) guard(1) -- the choice, and what a run at rest waits for
+        filter(1) guard(1) -- the choice, and what a run at rest waits for
     ");
 }
 
@@ -304,17 +283,12 @@ fn guard_says_no() {
 #[test]
 #[rustfmt::skip]
 fn token_in_use() {
-    act(TOKEN_IN_USE, false, &[GET_STATE], "
-        key(Jobs:1)  -- the token of the firing in flight
-        =key(Jobs:1) -- the tokens; again: no key is kept beside its token
-    ");
-    act(TOKEN_IN_USE, false, &[STEP], "");
+    act(TOKEN_IN_USE, false, &[GET_STATE, STEP], "");
     act(TOKEN_IN_USE, true, &[GET_STATE], "
-        key(Jobs:1) filter(1) guard(1) priority(1) -- the state, one piece of work
-        =key(Jobs:1) =key(Jobs:1)                  -- the token in flight, the tokens; again: no key is kept beside its token
+        filter(1) guard(1) priority(1) -- the state, one piece of work
     ");
     act(TOKEN_IN_USE, true, &[STEP], "
-        key(Jobs:1) filter(1) guard(1) priority(1) -- choice
+        filter(1) guard(1) priority(1) -- choice
     ");
 }
 
@@ -322,10 +296,7 @@ fn token_in_use() {
 #[test]
 #[rustfmt::skip]
 fn output_place_full() {
-    act(OUTPUT_PLACE_FULL, false, &[GET_STATE], "
-        key(Jobs:1) key(Done:0) -- the tokens; other: each token is listed
-    ");
-    act(OUTPUT_PLACE_FULL, false, &[STEP, START], "");
+    act(OUTPUT_PLACE_FULL, false, &[GET_STATE, STEP, START], "");
 }
 
 /// Job 1 and tools 20 and 10: the guard is asked of pairs, and passes the
@@ -333,12 +304,9 @@ fn output_place_full() {
 #[test]
 #[rustfmt::skip]
 fn two_arcs() {
-    act(TWO_ARCS, false, &[GET_STATE], "
-        key(Jobs:1) -- the tokens
-    ");
+    act(TWO_ARCS, false, &[GET_STATE], "");
     act(TWO_ARCS, false, &[STEP, START], "
-        key(Jobs:1) key(Done:10) -- launch, landing; other: the token made
-        =key(Done:10)            -- telling the token made; again: no key is kept beside its token
+        key(Done:10) -- launch, landing: the token made
     ");
 }
 
@@ -347,28 +315,19 @@ fn two_arcs() {
 #[test]
 #[rustfmt::skip]
 fn auto_concurrency_two() {
-    act(AUTO_CONCURRENCY_TWO, false, &[GET_STATE], "
-        key(Jobs:1) key(Jobs:2) -- the tokens; other: each token is listed
-    ");
+    act(AUTO_CONCURRENCY_TWO, false, &[GET_STATE], "");
     act(AUTO_CONCURRENCY_TWO, false, &[STEP], "
-        selector(Work) key(Jobs:1)                 -- choice, launch
-        key(Jobs:2) filter(2) guard(2) priority(2) -- choice after the launch; other: the job that stayed
-        =selector(Work)                            -- again: by design, a choice for each launch
-        =key(Jobs:2)                               -- launch; again: no key is kept beside its token
-        key(Done:10)                               -- landing; other: the token made
-        =key(Done:10)                              -- telling the token made; again: no key is kept beside its token
-        key(Done:20)                               -- landing; other: the token made
-        =key(Done:20)                              -- telling the token made; again: no key is kept beside its token
+        selector(Work)                 -- choice, launch
+        filter(2) guard(2) priority(2) -- choice after the launch: the job that stayed
+        =selector(Work)                -- again: by design, a choice for each launch
+        key(Done:10) key(Done:20)      -- landing; other: the tokens made
     ");
     act(AUTO_CONCURRENCY_TWO, false, &[START], "
-        selector(Work) key(Jobs:1)                 -- choice, launch
-        key(Done:10)                               -- landing; other: the token made
-        =key(Done:10)                              -- telling the token made; again: no key is kept beside its token
-        key(Jobs:2) filter(2) guard(2) priority(2) -- telling enabled; other: the job that stayed
-        =selector(Work)                            -- again: by design, a choice for each launch
-        =key(Jobs:2)                               -- launch; again: no key is kept beside its token
-        key(Done:20)                               -- landing; other: the token made
-        =key(Done:20)                              -- telling the token made; again: no key is kept beside its token
+        selector(Work)                 -- choice, launch
+        key(Done:10)                   -- landing: the token made
+        filter(2) guard(2) priority(2) -- telling enabled: the job that stayed
+        =selector(Work)                -- again: by design, a choice for each launch
+        key(Done:20)                   -- landing; other: the token made
     ");
 }
 
@@ -379,22 +338,17 @@ fn auto_concurrency_two() {
 #[rustfmt::skip]
 fn timed() {
     act(TIMED, false, &[LOAD], "
-        key(Jobs:1)                     -- a token enters
-        =key(Jobs:1) filter(1) guard(1) -- noting the timed transition; again: no key is kept beside its token
-        timing(+0s)                     -- noting the timed transition
-        =timing(+0s)                    -- the clock is set; again: the clock load gives starts every wait over
-        priority(1)                     -- the first enabled set
+        key(Jobs:1)                    -- a token enters
+        filter(1) guard(1) timing(+0s) -- noting the timed transition
+        =timing(+0s)                   -- the clock is set; again: the clock load gives starts every wait over
+        priority(1)                    -- the first enabled set
     ");
-    act(TIMED, false, &[GET_STATE], "
-        key(Jobs:1) -- the tokens
-    ");
-    act(TIMED, false, &[STEP], "");
+    act(TIMED, false, &[GET_STATE, STEP], "");
     act(TIMED, false, &[START], "
-        deadline(+30s) key(Jobs:1) function(1) -- launch, function
-        wait(+30s,try1)                        -- the try failed
-        =function(1)                           -- again: by design, the second try of the same firing
-        key(Done:10)                           -- landing; other: the token made
-        =key(Done:10)                          -- telling the token made; again: no key is kept beside its token
+        deadline(+30s) function(1) -- launch, function
+        wait(+30s,try1)            -- the try failed
+        =function(1)               -- again: by design, the second try of the same firing
+        key(Done:10)               -- landing: the token made
     ");
 }
 
@@ -403,13 +357,10 @@ fn timed() {
 #[test]
 #[rustfmt::skip]
 fn inhibitor_and_survey() {
-    act(INHIBITOR_AND_SURVEY, false, &[GET_STATE], "
-        key(Jobs:1) -- the tokens
-    ");
+    act(INHIBITOR_AND_SURVEY, false, &[GET_STATE], "");
     act(INHIBITOR_AND_SURVEY, false, &[STEP, START], "
-        key(Jobs:1) key(Done:10) -- launch, landing; other: the token made
-        =key(Done:10)            -- telling the token made; again: no key is kept beside its token
-        inhibitor_filter(7)      -- telling enabled
+        key(Done:10)        -- launch, landing: the token made
+        inhibitor_filter(7) -- telling enabled
     ");
 }
 
@@ -420,7 +371,6 @@ fn inhibitor_and_survey() {
 fn net_inside() {
     act(NET_INSIDE, false, &[GET_STATE, STEP], "");
     act(NET_INSIDE, false, &[START], "
-        key(Jobs:1) key(Done:10) -- launch, landing; other: the token made
-        =key(Done:10)            -- telling the token made; again: no key is kept beside its token
+        key(Done:10) -- launch, landing: the token made
     ");
 }

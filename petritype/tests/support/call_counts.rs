@@ -553,21 +553,20 @@ pub fn check(act: &str, made: &[Call], expected: &str) {
 /// The calls of one act that repeat an earlier call of their piece of
 /// work with the same arguments: what no act may make. A piece of work
 /// ends where a firing's transition function starts or a token made lands,
-/// each a change of the net (`function(..)`, `key(Done:..)`), so a function
-/// asked again after it is asked a new question. The two repeats by design
+/// each a change of the net (`function(..)`, and `key(Done:..)` where its
+/// piece has not asked it already), so a function asked again after it is
+/// asked a new question. The two repeats by design
 /// are told apart: the selector is asked once for each launch of a step,
 /// so each of its calls counts as the launch it chooses for, its number in
 /// the piece; and a transition function's next try begins a piece of its
-/// own. A key function is left out: no key is kept beside its token, a
-/// known shortfall.
+/// own.
 pub fn repeats(calls: &[Call]) -> Vec<Call> {
     let mut seen: Vec<Call> = Vec::new();
     let mut repeated = Vec::new();
     let mut launches = 0;
     for call in calls {
-        if call.function == "function"
-            || (call.function == "key" && call.arguments.starts_with("Done:"))
-        {
+        let lands = call.function == "key" && call.arguments.starts_with("Done:");
+        if call.function == "function" || (lands && !seen.contains(call)) {
             seen.clear();
             launches = 0;
         }
@@ -576,7 +575,7 @@ pub fn repeats(calls: &[Call]) -> Vec<Call> {
             launches += 1;
             call.arguments = format!("{}, launch {launches}", call.arguments);
         }
-        if call.function != "key" && seen.contains(&call) {
+        if seen.contains(&call) {
             repeated.push(call.clone());
         }
         seen.push(call);

@@ -235,9 +235,9 @@ fn copy_tokens(slot: &PlaceSlot, _place: PlaceId, _name: &str) -> Result<Queue, 
         .tokens)
 }
 
-/// The tokens of one place copied, keeping their ids: cloned, or, for a
-/// nested place, each duplicated, under the templates in scope. `place` and
-/// `name` are what a failed duplicate is reported under.
+/// The tokens of one place copied, keeping their ids and their keys:
+/// cloned, or, for a nested place, each duplicated, under the templates in
+/// scope. `place` and `name` are what a failed duplicate is reported under.
 ///
 /// The place has already been checked for a way to copy it.
 #[cfg(feature = "serde")]
@@ -252,9 +252,10 @@ fn copy_tokens(slot: &PlaceSlot, place: PlaceId, name: &str) -> Result<Queue, Ne
         .duplicate;
     slot.tokens
         .iter()
-        .map(|(token, value)| {
+        .enumerate()
+        .map(|(at, (token, value))| {
             duplicate(&**value)
-                .map(|copy| (*token, copy))
+                .map(|copy| (*token, copy, slot.tokens.keys_at(at).cloned()))
                 .map_err(|source| NetError::CannotDuplicate {
                     place,
                     name: name.to_owned(),

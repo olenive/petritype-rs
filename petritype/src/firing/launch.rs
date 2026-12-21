@@ -15,7 +15,7 @@ use crate::index::{KeyIndex, KeyValues};
 use crate::limits::RoomReserved;
 use crate::net::{Net, slot_of};
 use crate::param::{ParamSlot, param_slot};
-use crate::place::{Arrival, ErasedToken, PlaceSlot, Taken, Window};
+use crate::place::{ErasedToken, PlaceSlot, Removed, Taken, Window};
 use crate::search::{Chosen, Found};
 use crate::transition::{ArgSource, Flight, FlightMark, Stage, TransitionSlot};
 
@@ -895,9 +895,9 @@ fn left_behind(
 }
 
 /// One argument of a firing, as [`binding`] decided it before anything moved:
-/// the token each consuming arc takes, where it stands, and its keys as
-/// they are; a share of each token a read arc reads; or an argument that is
-/// ready already.
+/// the token each consuming arc takes, where it stands, and its keys where
+/// its place keeps none for it; a share of each token a read arc reads; or
+/// an argument that is ready already.
 enum Bound {
     /// An argument in hand: a parameter's clone.
     Ready(ErasedInput<'static>),
@@ -906,22 +906,24 @@ enum Bound {
     /// The transition function's own firing, made when the function is
     /// called.
     Firing,
-    /// A take: the token `token`, at `at` in `place`, with its keys.
+    /// A take: the token `token`, at `at` in `place`, with its keys where
+    /// its place keeps none for it ([`PlaceSlot::unkept_keys`]).
     Take {
         arc: usize,
         place: PlaceId,
         at: usize,
         token: TokenId,
-        keys: Option<KeyValues>,
+        unkept: Option<KeyValues>,
     },
     /// A reset arc or a take that declares a list: the tokens of `place` at
-    /// `at`, in queue order, each with its keys: every token a reset arc's
-    /// filter accepts, or the number of the list.
+    /// `at`, in queue order, each with its keys where its place keeps none
+    /// for it: every token a reset arc's filter accepts, or the number of
+    /// the list.
     TakeMany {
         arc: usize,
         place: PlaceId,
         at: Vec<usize>,
-        keys: Vec<Option<KeyValues>>,
+        unkept: Vec<Option<KeyValues>>,
     },
     /// A read or a survey arc: a share of each token it chose, oldest
     /// first, with its id, which stays in `place`. `one` for an arc of one
@@ -937,9 +939,10 @@ enum Bound {
 
 /// The launch's first pass: one argument per input, in declaration order,
 /// decided while nothing moves. It reads the net and changes nothing, and
-/// runs every key function and `Clone` the launch needs (the keys of every
-/// token a consuming arc will take, a parameter's), so that a panic of any of them leaves every token where it
-/// was. [`take`] then moves them.
+/// runs every `Clone` the launch needs (a parameter's) and every key
+/// function (only for a token a consuming arc will take whose place keeps
+/// no keys for it), so that a panic of any of them leaves every token where
+/// it was. [`take`] then moves them.
 ///
 /// No argument it produces borrows the net, which is what lets a
 /// [`Firing`] be `Send` and outlive the call that made it. A
@@ -1018,15 +1021,14 @@ fn binding(
             (Does::Take, Count::One) => {
                 let slot = slot();
                 let (at, chosen) = one();
-                let (token, value) = slot.tokens.get(at).expect(NON_EMPTY);
+                let (token, _) = slot.tokens.get(at).expect(NON_EMPTY);
                 debug_assert_eq!(chosen, *token, "a chosen token is where it was chosen");
-                let keys = KeyIndex::before(&slot.meta, &**value);
                 bound.push(Bound::Take {
                     arc,
                     place,
                     at,
                     token: *token,
-                    keys,
+                    unkept: slot.unkept_keys(at),
                 });
             }
             // A reset arc with no least is one its place cannot hold back,
@@ -1040,16 +1042,12 @@ fn binding(
                     !matches!(count, Count::Number(n) if at.len() != (n * times) as usize),
                     "{MATCHING}"
                 );
-                let mut keys = Vec::with_capacity(at.len());
-                for &at in &at {
-                    let (_, value) = &slot.tokens[at];
-                    keys.push(KeyIndex::before(&slot.meta, &**value));
-                }
+                let unkept = at.iter().map(|&at| slot.unkept_keys(at)).collect();
                 bound.push(Bound::TakeMany {
                     arc,
                     place,
                     at,
-                    keys,
+                    unkept,
                 });
             }
             // A read arc moves nothing and is told of in no event: the
@@ -1238,7 +1236,7 @@ fn take(
                 place,
                 at,
                 token,
-                keys,
+                unkept,
             } => {
                 let ahead = removed
                     .iter()
@@ -1246,9 +1244,9 @@ fn take(
                     .count();
                 removed.push((place, at));
                 let (slot, index, here) = resolve_mut(places, index, place);
-                let (chosen, value, arrival) = slot.tokens.remove(at - ahead).expect(NON_EMPTY);
-                debug_assert_eq!(chosen, token, "a token is where it was bound");
-                let holding = keep(slot, index, here, (token, arrival), value, keys);
+                let out = slot.tokens.remove(at - ahead).expect(NON_EMPTY);
+                debug_assert_eq!(out.token, token, "a token is where it was bound");
+                let holding = keep(slot, index, here, out, unkept);
                 took.took(arc, place, token, holding);
                 Arg::Take
             }
@@ -1256,18 +1254,19 @@ fn take(
                 arc,
                 place,
                 at,
-                keys,
+                unkept,
             } => {
                 let (slot, index, here) = resolve_mut(places, index, place);
                 let count = at.len();
-                for (at, keys) in at.into_iter().zip(keys) {
+                for (at, unkept) in at.into_iter().zip(unkept) {
                     let ahead = removed
                         .iter()
                         .filter(|&&(from, there)| from == place && there < at)
                         .count();
                     removed.push((place, at));
-                    let (token, value, arrival) = slot.tokens.remove(at - ahead).expect(NON_EMPTY);
-                    let holding = keep(slot, index, here, (token, arrival), value, keys);
+                    let out = slot.tokens.remove(at - ahead).expect(NON_EMPTY);
+                    let token = out.token;
+                    let holding = keep(slot, index, here, out, unkept);
                     took.took(arc, place, token, holding);
                 }
                 Arg::TakeMany(count)
@@ -1316,24 +1315,26 @@ impl Took {
     }
 }
 
-/// One token out of its place's queue and into the place's keeping, out of
-/// the key index: the firing's hold on it, a share of what the place keeps.
-/// A token that carries nets is kept so too: its transition function reads
-/// the nets and its writes into them land with the firing, so nothing moves
-/// before.
+/// One token out of its place's queue and into the place's keeping, with
+/// its keys, out of the key index: the firing's hold on it, a share of what
+/// the place keeps. Its keys are those kept beside it, or, where its place
+/// kept none, `unkept`, worked out before anything moved. A token that
+/// carries nets is kept so too: its transition function reads the nets and
+/// its writes into them land with the firing, so nothing moves before.
 fn keep(
     slot: &mut PlaceSlot,
     index: &mut KeyIndex,
     here: PlaceId,
-    (token, arrival): (TokenId, Arrival),
-    value: ErasedToken,
-    keys: Option<KeyValues>,
+    out: Removed,
+    unkept: Option<KeyValues>,
 ) -> Holding {
-    index.left(&slot.meta, here, arrival, keys.clone());
+    let keys = out.keys.or(unkept);
+    index.left(&slot.meta, here, out.arrival, keys.as_ref());
     let carried = slot.meta.nested.is_some();
+    let value = out.value;
     slot.keep_taken(Taken {
-        token,
-        arrival,
+        token: out.token,
+        arrival: out.arrival,
         value: Arc::clone(&value),
         keys,
     });

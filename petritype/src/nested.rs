@@ -66,7 +66,7 @@ use crate::error::{NetError, PathStep, StepError};
 use crate::event::Event;
 use crate::firing::{Choice, End, Firing, Launched, NoSeat, Outcome, Seat};
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
-use crate::index::KeyIndex;
+use crate::index::rework_keys;
 use crate::net::{Net, slot_of};
 use crate::observe::{Above, Lifted, resume};
 use crate::place::{ErasedToken, PlaceSlot, exclusive, is_read};
@@ -852,10 +852,6 @@ impl Net {
             let slot = &mut holder.places[at.0 as usize];
             let nested = slot.meta.nested.expect("a nested place, as just found");
             let index = slot.position(token).expect("its token, as just found");
-            // A key may read the inner nets: the token's keys as they are
-            // before `f`, for the index to follow what it changed (DESIGN
-            // §8.3).
-            let before = KeyIndex::before(&slot.meta, &*slot.tokens[index].1);
             let value = slot.tokens.value_mut(index);
             let found = lending.lend_all(nested, value);
             let value = exclusive(value).expect("a token no firing reads, as just found");
@@ -892,21 +888,19 @@ impl Net {
                 swapped.unwrap_or_default(),
             );
             // What `f` did before a panic is done all the same, so its nets'
-            // events are lifted and the token indexed again on that path
-            // too, and the panic goes on after them. The events are lifted
-            // first and told even when a key function panics as the token
-            // is indexed, so that no inner net holds anything once this
-            // returns.
+            // events are lifted and the token's keys worked out again on
+            // that path too, and the panic goes on after them. The events
+            // are lifted first and told even when a key function panics as
+            // the keys are worked out, so that no inner net holds anything
+            // once this returns.
             let lifted = lift_from(nested, slot.tokens.value_mut(index));
-            let indexed = catch_unwind(AssertUnwindSafe(|| {
-                holder.index.changed(
-                    &slot.meta,
-                    at,
-                    slot.tokens.arrival_at(index),
-                    before,
-                    &*slot.tokens[index].1,
-                );
-            }));
+            // A key may read the inner nets: where they changed, the
+            // token's keys are worked out again (DESIGN §8.3).
+            let indexed = if lifted.iter().any(|(_, _, lifted)| lifted.changed()) {
+                rework_keys(slot, &mut holder.index, at, index)
+            } else {
+                Ok(())
+            };
             (result, lifted, indexed)
         };
         drop(lending);
@@ -1897,28 +1891,28 @@ impl Net {
             (name.to_owned(), inner.id(), inner.take_lifted(), result)
         };
         // Rule 1: lifted right after the inner firing, under the place and
-        // token the token sits in; before the token is indexed again, so
-        // that a key function that panics there loses none of it. An observer
-        // that panics as they are told does so once the token is indexed.
-        if lifted.changed() {
+        // token the token sits in; before the token's keys are worked out
+        // again, so that a key function that panics there loses none of it.
+        // An observer that panics as they are told does so once the token
+        // is indexed.
+        let changed = lifted.changed();
+        if changed {
             self.touch(place);
         }
         let ((), told) = self.keeping_panics(|net| {
             net.lift_in(lifted, wrap_token(place, token, &name, nested_id));
         });
-        // An inner net fired, and a key may read it: the token is indexed
-        // again as it is now (DESIGN §8.3). Its keys are not read before
-        // the turn: most turns tried fire nothing, and reading each tried
-        // member's keys costs more than finding the old entries of the one
-        // that fired in the index (`KeyIndex::forget`).
-        let slot = &self.places[member.place];
-        if slot.meta.keys.is_some() {
-            self.index.forget(
-                &slot.meta,
+        // An inner net changed, and a key may read it: the token's keys are
+        // worked out again as it is now (DESIGN §8.3).
+        if changed
+            && let Err(panic) = rework_keys(
+                &mut self.places[member.place],
+                &mut self.index,
                 place,
-                slot.tokens.arrival_at(position),
-                &*slot.tokens[position].1,
-            );
+                position,
+            )
+        {
+            resume_unwind(panic);
         }
         let result = result.unwrap_or_else(|panic| resume_unwind(panic));
         if let Some(panic) = told {

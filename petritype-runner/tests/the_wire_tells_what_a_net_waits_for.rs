@@ -617,12 +617,13 @@ fn a_token_in_use_is_told_with_its_holder() {
 
 /// A token at a subnet's port that a firing of the net around reads is
 /// told, asked of the subnet, with that firing as its holder, as the
-/// Python runner tells it: the library, asked of a subnet, cannot see the
-/// net around it, so the runner names the holder through the place the
-/// net around has for the port. It reads the token in flight, reserved and
-/// between tries alike. The net around is the loaded net here, so the
-/// holder has no path; one deeper, and a function abandoned that keeps the
-/// token, are in the runner's unit tests.
+/// Python runner tells it, and its words name that firing and its net: the
+/// library, asked of a subnet, cannot see the net around it, so the runner
+/// names the holder through the place the net around has for the port. It
+/// reads the token in flight, reserved and between tries alike. The net
+/// around is the loaded net here, so the holder has no path; one deeper,
+/// and a function abandoned that keeps the token, are in the runner's unit
+/// tests.
 #[test]
 fn a_token_at_a_port_read_by_the_net_around_is_told_with_its_holder() {
     for net in ["office", "office-reserved", "office-tries"] {
@@ -657,6 +658,25 @@ fn a_token_at_a_port_read_by_the_net_around_is_told_with_its_holder() {
             waiting["holder"],
             json!({"firing": 1, "transition": "Glance", "state": "reads"}),
             "{net}: {waiting:#}"
+        );
+        // Named by its firing, its transition and its net, the loaded net,
+        // whose id the wire does not carry.
+        let words = waiting["words"].as_str().unwrap();
+        let named = words
+            .strip_prefix(
+                "transition \"File\" waits for a free token: firing 1 of transition \"Glance\" of \
+                 net \"NetId(",
+            )
+            .and_then(|rest| {
+                rest.strip_suffix(
+                    ")\" reads a token it would take, until it lands, and a firing that takes a \
+                     token needs it alone, and one being read is held, shared, until its firing \
+                     lands. Fire it again once that firing has landed",
+                )
+            });
+        assert!(
+            named.is_some_and(|id| id.parse::<u64>().is_ok()),
+            "{net}: {words}"
         );
         if net == "office" {
             gate.open();

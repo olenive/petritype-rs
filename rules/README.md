@@ -23,5 +23,6 @@ truth.
   loading.
 - `in-python.md` and `in-rust.md`: how each library reads its language's
   types: what a transition function is handed, what a list or an absent
-  value it returns means, and when each is checked; and how an async one
-  runs. Each is true of its own library alone.
+  value it returns means, and when each is checked; how an async one
+  runs; and, in Rust, what a call on a net a scope lends reaches. Each is
+  true of its own library alone.

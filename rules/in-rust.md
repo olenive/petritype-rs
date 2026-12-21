@@ -130,3 +130,11 @@ what; `in-python.md` is its twin.
     refused still lands what has returned and launches the tries that are
     due, as every call does (`firing.md` 2). A run that comes to such a
     wait ends with that error, its firings in flight left for `catch_up`.
+
+## A net a scope lends
+
+19. A call on a net a scope lends (`nested_scope`, `subnet_scope`)
+    reaches that net and the nets inside it; the nets around it are the
+    scope's until it ends. There a result that has come back around
+    keeps its thread until the scope ends, and a try due around is not
+    launched (`firing.md` 2).

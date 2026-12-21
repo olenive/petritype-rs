@@ -15,9 +15,9 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    call on a net of its tree, or a run. A fire, a step, a launch, a
    wait, a catch-up and a cancel first land what has returned and fail
    what is out of time in every net of their tree, from the outermost
-   down, then launch the tries due in their own net (rule 27); a run's
-   round lands and fails so before anything else. A write, a load and a
-   setting land, fail and launch nothing.
+   down, then launch the tries due there (rule 27); a run's round lands
+   and fails so before anything else. A write, a load and a setting
+   land, fail and launch nothing.
 3. A firing by name that cannot launch is refused with the reason, and
    nothing is launched or reserved.
 4. A net is at rest when nothing more will happen in it without an input
@@ -95,16 +95,18 @@ Drawn: `waits for launch` in the transition's box.
     thread limit of its tree, one count over the outermost net and every
     net inside it: from the launch of its try until the net records how
     the try ended, its firing landed or failed or the try failed, and an
-    abandoned function's until its return is told (rule 19). So the count
-    changes only at a moment the net tells, and every reading of it, a
-    runner's included, says the same. The limit a call states is in force
-    in the whole tree until another is stated; a call that states none
-    judges by it, and by 16 on every machine where none ever was. A firing
-    launches only when its function fits within the limit; otherwise a
-    fire that names its transition is refused, and in a step or a run the
-    transition waits, firable, its tokens in their places. An async
-    firing takes no thread of the library's and counts against nothing
-    but its transition's auto-concurrency.
+    abandoned function's until its return is told (rule 19). So the
+    count changes only at a moment the net tells, and every reading of
+    it, a runner's included, says the same. The limit a call states is
+    in force in the whole tree until another is stated; a call that
+    states none judges by it, and by 16 on every machine where none ever
+    was. A net taken out of its tree with its token forms a tree of its
+    own, in which none has been stated. A firing launches only when its
+    function fits within the limit; otherwise a fire that names its
+    transition is refused, and in a step or a run the transition waits,
+    firable, its tokens in their places. An async firing takes no thread
+    of the library's and counts against nothing but its transition's
+    auto-concurrency.
 16. A transition may count each call of its transition function as a
     share of a thread, so that several run for each thread counted; each
     still runs on a thread of its own. A share declared for an async
@@ -185,10 +187,11 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     other firing reserved, between tries or in flight as cancelled; a
     function still running on a thread is abandoned, and an async one
     stopped (rule 18). Cancelling a run lands nothing first: a firing
-    whose function had failed fails with that failure. Once a firing's
-    cancel is asked, whichever call lands it ends it as the cancel would
-    and launches no try of it: its result refused, its tokens back, and
-    its function's own failure told after the cancel.
+    whose function had failed fails with that failure, and one out of
+    time by its limit. Once a firing's cancel is asked, whichever call
+    lands it ends it as the cancel would and launches no try of it: its
+    result refused, its tokens back, and its function's own failure told
+    after the cancel.
 
 ## Tries
 
@@ -220,15 +223,16 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     launched on request: a launch that names it is refused, and a launch
     or a cancel of a transition's oldest reservation passes it by.
 27. Its next try launches in a call that lands (rule 2) and finds it
-    due, before anything new is chosen: the earliest due first, then the
-    lower firing id. It launches as a reservation does (rule 8), the
-    parameters its function names read then, and waits, due, while its
-    transition is switched off, while its function does not fit (rule
-    15), and while nothing may launch in its net (rule 19,
-    `nets-inside-nets.md` 5 and 21). A wait for the firing's end, and a
-    fire that waits for it, wait through its tries on a clock that moves;
-    on one that stands still they answer with it between tries, unless its
-    try is due and waits for a thread or an abandoned function (rule 19).
+    due, before anything new is chosen: the earliest due first, then
+    from the outermost net down, then the lower firing id. It launches
+    as a reservation does (rule 8), the parameters its function names
+    read then, and waits, due, while its transition is switched off,
+    while its function does not fit (rule 15), and while nothing may
+    launch in its net (rule 19, `nets-inside-nets.md` 5 and 21). A wait
+    for the firing's end, and a fire that waits for it, wait through its
+    tries on a clock that moves; on one that stands still they answer
+    with it between tries, unless its try is due and waits for a thread
+    or an abandoned function (rule 19).
 28. A transition may declare that a failure switches it off. A firing of
     it that fails, a cancel excepted, then switches it off in the same
     change, once the failure is told; that failure counts as failed but

@@ -86,3 +86,25 @@ freely; an entry moves out when it is designed.
   step asked to wait is refused wherever a firable transition is async,
   even one that waits for its launch, which a step only reserves. Left
   strict for now (2026-12-18); leaving those out is a possible loosening.
+- **Specialising a net.** For a net that makes frequent decisions with
+  short functions, where the engine's choosing costs more than the
+  functions it calls. One net is kept: it runs through the library
+  while it is developed and drawn, and runs of forced firings, where no
+  input and no competing transition can change what comes next, are
+  replaced by direct calls of the same transition functions. The engine
+  stays in charge everywhere else. What a specialised section did can
+  still be told: firing by firing while something observes the net, and
+  as counts otherwise, since recording every firing could cost more
+  than the firings themselves. The name is the compiler literature's,
+  for an interpreter specialised to one program. The fusing step alone
+  is the Petri net literature's agglomeration (Berthelot's reductions),
+  whose published conditions it would take. Not designed. What it would
+  have to respect:
+  - It is a second executor, so it belongs in the library beside the
+    engine, with one test suite holding both to the same behaviour
+    after every input, not only at the end.
+  - It accepts a section of a net only when every feature the section
+    uses is one it is known to reproduce, and says why it left each
+    other section to the engine.
+  - Making the engine's own choosing faster comes first; if that is
+    enough, nothing is specialised.

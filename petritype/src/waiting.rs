@@ -80,7 +80,7 @@ pub struct ClockWaiting {
     /// The instant, on the tree's clock. At or before the clock's reading
     /// where a run given an instant on a clock that stands still ended at
     /// something due it could not bring about
-    /// ([`waiting_at_rest`](Net::waiting_at_rest)).
+    /// ([`RunSummary::waiting`](crate::drivers::RunSummary::waiting)).
     pub at: SystemTime,
     /// What is due then, with the firing for a deadline or a try.
     pub what: DueKind,
@@ -386,8 +386,10 @@ impl Net {
     /// reading that the run cannot bring about ([`next_due`](Net::next_due)):
     /// a timed transition in a net no step enters, or a try that waits. The
     /// clock then names that, at or before the reading, beside a
-    /// reservation where one is. What a program that runs the net itself
-    /// says once at rest, as the protocol runner does.
+    /// reservation where one is.
+    ///
+    /// Hidden: for the runner crate, whose started net says it once at rest.
+    #[doc(hidden)]
     pub fn waiting_at_rest(&self, until: Option<SystemTime>) -> Option<Waiting> {
         self.begin_need();
         let now = self.now();

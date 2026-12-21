@@ -541,8 +541,8 @@ pub struct RunSummary {
     pub counts: Counts,
     /// What the call ended waiting for, short of quiescence with nothing of
     /// its own in flight and nothing left it could launch
-    /// ([`Net::waiting_at_rest`], [`Waiting`](crate::Waiting)): a firing
-    /// reserved waits for its launch, which a run does not make; the net
+    /// ([`Waiting`](crate::Waiting)): a firing reserved
+    /// waits for its launch, which a run does not make; the net
     /// waits for the clock; a firing between tries waits for its transition
     /// to be switched on; a transition is enabled, and every token it fits
     /// is in use by a firing the call did not launch; one enabled as last

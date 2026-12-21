@@ -1858,3 +1858,28 @@ fn a_run_given_until_that_cannot_bring_about_what_is_due_waits_for_it() {
         }
     }
 }
+
+/// `waiting_at_rest` is for the runner crate: it is hidden from the
+/// documentation, and no document of the repository names it. A program
+/// reads a run's `RunSummary::waiting`, or asks `Net::waiting`.
+#[test]
+fn what_a_run_at_rest_waits_for_is_asked_by_the_runner_and_hidden_from_the_documentation() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |path: &str| {
+        std::fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+    };
+    let source = read("src/waiting.rs");
+    let declared = source
+        .find("pub fn waiting_at_rest(")
+        .expect("the runner's call is declared");
+    assert!(
+        source[..declared].trim_end().ends_with("#[doc(hidden)]"),
+        "it is hidden from the documentation"
+    );
+    for document in ["../README.md", "../DESIGN.md", "../CHANGELOG.md"] {
+        assert!(
+            !read(document).contains("waiting_at_rest"),
+            "{document} names it"
+        );
+    }
+}

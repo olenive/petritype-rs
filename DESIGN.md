@@ -1142,2171 +1142,582 @@ mark ports as any net may, and shows them on the wire.
 
 ## 9. External input
 
-In-process input is plain methods; `&mut Net` guarantees a single writer:
+In-process input is plain methods (`put`, `extend`, `set_tokens`,
+`remove`, `take`, `replace`, `switch_on`, `switch_off`, `set_param`), and
+`&mut Net` guarantees a single writer. Input may arrive whenever the caller
+holds `&mut Net`, including while firings are in flight.
 
-```rust
-net.extend(place: PlaceRef<T>, tokens: impl IntoIterator<Item = T>) -> Vec<TokenId>
-net.put(place: PlaceRef<T>, token: T) -> TokenId                       // sugar: extend of one
-net.set_tokens(place: PlaceRef<T>, tokens: impl IntoIterator<Item = T>) // replace all; empty = clear
-net.remove(place: PlaceId, token: TokenId) -> Result<(), NetError>
-net.take(place: PlaceRef<T>, count: usize) -> Vec<T>                  // the oldest; a net carried leaves the tree; try_take
-net.replace(place: PlaceRef<T>, token: TokenId, value: T) -> Result<(), NetError>   // emits Mutated
-net.set_switched_on(t: TransitionId, switched_on: bool);  net.switch_on(t);  net.switch_off(t);  net.is_switched_on(t)
-```
+For input crossing a thread or coming from an untyped UI, a `Command` is
+built typed and travels erased, and `net.apply(cmd)` is the one runtime
+`TypeId` check in the engine.
 
-Parameters: `net.set_param(name, value)`, see §10.
-
-For input crossing a thread or coming from an untyped UI:
-
-```rust
-pub enum Command {
-    Extend    { place: PlaceId, tokens: Vec<Box<dyn Any + Send + Sync>> },
-    SetTokens { place: PlaceId, tokens: Vec<Box<dyn Any + Send + Sync>> },
-    Remove    { place: PlaceId, token: TokenId },
-    Replace   { place: PlaceId, token: TokenId, value: Box<dyn Any + Send + Sync> },
-    SwitchOn    { transition: TransitionId },
-    SwitchOff   { transition: TransitionId },
-    SetParam  { name: String, value: Box<dyn Any + Send + Sync> },   // slice 11 (§10)
-}
-Command::{extend, put, set_tokens, replace}(place: PlaceRef<T>, ..)   // typed constructors, erased result
-Command::{remove, switch_on, switch_off}(..)
-net.apply(cmd) -> Result<(), CommandError>   // the one runtime TypeId check in the engine
-```
-
-**Done, slice 10.**
-
-- A `Command` is built typed and travels erased. It carries a bare `PlaceId`,
-  no `NetId` stamp: it is meant to cross a boundary where the stamp means
-  nothing, and the `TypeId` check in `apply` is the guard. A command built
-  for one net and applied to another therefore succeeds if the place at that
-  index has the same type, and is `TypeMismatch` otherwise.
-- `apply` is **atomic**: every token of an `Extend` or `SetTokens` is checked
-  against the place's type before anything is written or cleared (Python's
-  `_apply_command` checks all tokens first too), so a rejected command
-  changes nothing and emits nothing. `TypeMismatch.found` is `"<erased>"`: a
-  `dyn Any` knows its `TypeId` but not its name.
-- The typed methods and `apply` share one erased path (`extend_erased`,
-  `set_erased`, `replace_erased` over `push_erased`), so the two cannot
-  drift; as a consequence the typed `extend`/`set_tokens` are atomic too.
+- A command carries a bare `PlaceId`, no `NetId` stamp: it is meant to
+  cross a boundary where the stamp means nothing, and the `TypeId` check
+  is the guard.
+- `apply` is **atomic**: every token is checked against the place's type
+  before anything is written or cleared, so a rejected command changes
+  nothing and emits nothing. The typed methods and `apply` share one
+  erased path, so the two cannot drift.
 - Channels between a UI thread and the driver are the caller's concern; a
-  driver drains one in `run_indefinitely`'s `each_round` hook (§13), and
-  the sender wakes it with the run's `RunSignal` (`wake`).
-- With the `serde` feature, `JsonCommand` is the wire form: internally
-  tagged (`{"command": "extend", "place": "Inbox", "tokens": [1, 2]}`),
-  places and transitions **by name** (what a UI author or a saved file knows,
-  stable across declaration-order changes), tokens as `serde_json::Value`
-  and `TokenId`s as bare numbers. `Command::from_json(&net, json)` resolves
-  names and decodes tokens with the place's `from_json` (places marked
-  `serializable` only; `NotSerializable` otherwise), `Command::to_json(&net)`
-  is the inverse, `net.apply_json(json)` is decode-then-apply. `PlaceId`,
-  `TransitionId` and `TokenId` derive `Serialize`/`Deserialize` transparently;
-  `NetId` only `Serialize`, since slice 15 (§4.1).
-
-Input may arrive whenever the caller holds `&mut Net`, including while
-firings are in flight.
-
-**Done, slice 16** (`serde`): a whole marking, out and back in.
-
-```rust
-pub struct Marking;   // place name -> tokens as serde_json::Value, oldest first; BTreeMap, #[serde(transparent)]
-Marking::new(); marking.get(place) -> Option<&[Value]>; marking.insert(place, tokens); marking.iter(); len(); is_empty()
-net.export_marking() -> Result<Marking, NetError>
-net.import_marking(&Marking) -> Result<(), CommandError>
-```
-
-- `export_marking` writes every place, empty ones as `[]`, in name order,
-  so the same marking always prints the same text:
-  `{"Door": ["Ada"], "Seats": ["Bram", "Cato"]}`. Every place must be
-  marked `serializable` (`NetError::NotSerializable`, the first offender,
-  checked before anything is encoded), nested places included, whose tokens
-  then carry their inner nets in `Net`'s saved form (§6.6). Reading is not a
-  change; tokens airborne with a firing in flight are in no place and in no
-  marking.
-- `import_marking` is a wholesale replacement: every check first
-  (`NoSuchPlaceName`, then `NotSerializable` for any place of the net, then
-  `InvalidToken`), then every place emptied and filled; a place the marking
-  does not mention loads empty. **Token ids are not preserved**: each token
-  gets a fresh id from this net (an id-preserving variant can follow). The
-  event rule: one `Event::Resynced` and nothing per token (§8.1), the
-  incoming nested tokens' inner logs forgotten as setup. Switches,
-  parameters and the in-flight set are untouched. Atomic, like `apply`.
+  driver drains one in `run_indefinitely`'s `each_round`, and the sender
+  wakes the run with its `RunSignal`.
+- With `serde`, `JsonCommand` is the wire form, naming places and
+  transitions **by name**, what a UI author or a saved file knows, stable
+  across declaration-order changes.
+- **A whole marking** goes out with `export_marking`, every place in name
+  order so the same marking always prints the same text, and comes back
+  with `import_marking`, a wholesale replacement checked whole first, one
+  `Resynced` and nothing per token. Token ids are not preserved: each
+  token gets a fresh id (an id-preserving import is open, §17).
 
 ## 10. Parameters
 
 Python's `kwargs` injected run-varying values (secrets, API tokens, tuning
-constants) into a transition at construction, and `SetParam` changed them at
-run time, without adding places to the diagram. Rust equivalent: a named
-parameter, asked for by `Param::<T>::named(name)`, a non-arc input declared
-alongside the input arcs. Transitions state what they need; `build()`
-refuses to build until every parameter asked for has a value.
+constants) into a transition, changeable at run time, without adding
+places to the diagram. Here a transition asks for a named parameter with
+`Param::<T>::named(name)`, a non-arc input beside its arcs, and `build()`
+refuses to build until every parameter asked for has a value of its type.
+A parameter no transition asks for is allowed: a value for a guard, a
+filter or a reader.
 
-```rust
-b.param("token", ApiToken("..."));     // serializable_param for one that may also cross a wire
-b.transition("Fetch", (TakeArc::new(urls).named("urls"), Param::<ApiToken>::named("token")), (pages.named("pages"),), |url: Url, token: ApiToken| ..);
-net.set_param("token", ApiToken("..."))?;  // between steps; emits ParamChanged { name }
-net.param::<ApiToken>("token")             // Option<&T>, for guards and inspectors; net.params() lists them
-```
+- **Found by name** since 2026-12-02 (by type until then), so that a
+  standard filter can name one and both libraries find it alike; one value
+  per name, so two of one type need no newtypes.
+- **The transition function receives a clone**, taken at launch: the
+  function may run off-thread and cannot borrow the net, and a firing in
+  flight keeps the value it was given.
+- **No `Debug` bound**, deliberately: `label()` and inspectors can never
+  print a secret; a visualiser is told the name and the type name only.
+- **Not an arc and not a node**: excluded from `arcs()` and the opt-in
+  checks; `TransitionInfo` lists each transition's parameters so a
+  renderer can badge it. A parameter crosses the wire only when given with
+  `serializable_param`.
 
-**Done, slice 11; found by name since 2026-12-02**, until then by type, so
-that a standard filter can name one and both libraries find it alike.
-`Param<T>` implements `InputArc`, the one implementor that reads no place;
-the sealed description of an input tuple yields `Arc { name, place, kind,
-.. }` or `Param { name, type_id, type_name }` per position, and the
-transition keeps the transition function's argument order as a list of
-sources over its (arcs-only) input list, so the enabling check, `arcs()`,
-the shared-place check, the cycle and source walks and the launch see
-exactly the place arcs they always did. Build checks are in §12. A
-parameter no transition asks for is allowed: a value for a guard, a filter
-or a reader.
-
-- **Storage**: one value per name on the `Net`, so two of one type need no
-  newtypes.
-- **What the transition function receives**: a clone. The function may run
-  off-thread and cannot borrow the net. Heavy parameters put their big
-  fields in `Arc`, as tokens do.
-- **Bounds**: `Clone + Send + Sync + 'static`. Deliberately no `Debug`:
-  `label()` and inspectors can never print a secret; a visualiser is told
-  the name and the type name only.
-- **Whether a transition is enabled**: changed only through a guard or a
-  filter that reads one. Parameters always exist after `build()`;
-  `set_param` replaces atomically between steps.
-- **Diagram**: not a node. `TransitionInfo::params` and `param_names` list
-  each transition's parameter types and names so a renderer can badge it.
-- **Snapshot**: parameters are cloned into the `Snapshot`, readable there
-  through `param::<T>(name)`.
-- **Command**: `Command::set_param(name, value)`, checked by name and
-  `TypeId` in `apply` (`NoSuchParam`, `ParamTypeMismatch`). On the wire,
-  `JsonCommand::SetParam { param: "api_token", value }` sets a parameter
-  given with `serializable_param`; `NoSuchParamName`, `InvalidParam`,
-  `ParamNotSerializable` are the JSON route's failures.
-- **Timing**: the clone is taken at launch, so a firing already in flight
-  keeps the value it was given and the next launch sees the new one.
-- **Not an arc**: excluded from `arcs()`, `assert_acyclic`, and
-  `assert_no_source_transitions`.
-
-Closures may also simply capture values (`move |url| fetch(&token, url)`).
-That is plain Rust, not a feature: the net knows nothing about captured
-values, they cannot be changed or observed, and the dependency is invisible.
-Fine for a fixed database handle; prefer `Param` for anything that varies per
-run or that a reader of the net should know about.
+Closures may also simply capture values. That is plain Rust, not a
+feature: the net knows nothing about captured values, they cannot be
+changed or observed, and the dependency is invisible. Fine for a fixed
+database handle; prefer `Param` for anything that varies per run or that a
+reader of the net should know about.
 
 ## 11. Runtime changes
 
-- **The switch** is in the net (`set_switched_on`), not the driver: it
-  affects whether a transition is enabled, visualisers read it from the net, every driver honours it.
-- **Topology editing** is not built in v1 but is not precluded: ids are never
-  reused, `topology_counter` exists, `Firing` does not borrow the net,
-  `land` validates its targets. Adding `add_place::<T>()` later returns
-  a fresh `PlaceRef<T>` and keeps compile-time arc checking.
+- **The switch** is in the net, not the driver: it decides whether a
+  transition is enabled, visualisers read it from the net, and every
+  driver honours it.
+- **Topology editing** is not built but is not precluded: ids are never
+  reused, `topology_counter` exists, `Firing` does not borrow the net, and
+  landing validates its targets. An `add_place::<T>()` later returns a
+  fresh `PlaceRef<T>` and keeps compile-time arc checking.
 
 ## 12. Build-time checks
 
-`NetBuilder::build() -> Result<Net, BuildError>`.
+`NetBuilder::build() -> Result<Net, BuildError>`. The builder's per-node
+options stay infallible and record what is wrong; `build` reports the
+first offender, and `BuildError`'s variants say what each check refuses: a
+declaration no firing could keep is refused here rather than found by
+watching a net that never moves. What the types carry needs no check:
+arcs against parameter types, positional return types and counts, a
+non-unit return with no output arcs, seeded token types, a placement's arc
+types.
 
-Always:
-- Duplicate place or transition names.
-- `stepping` on a place that holds no nets, one not declared with
-  `place_nested` (`NotNested`, the first one given a rule; slice 15 for the
-  `passive` mark, which the rule replaced on 2026-11-21). `stepping` itself
-  stays infallible, as the other per-place options are.
-- A key declared twice on one place (`DuplicateKeyName { place, name }`),
-  the first offender, after `NotNested` (slice 18, §8.3). `key` itself is
-  infallible.
-- Arc names (§4.4): an empty one (`EmptyName`), one repeated among a
-  transition's inputs or among its outputs (`DuplicateArcName`), and an
-  input arc named as a parameter is (`InputNamedAsParam`).
-- A count of 0, or of 1 written on a take or a read arc (`InvalidCount`).
-- A transition's firing numbers, the first offender in declaration order:
-  a real-time limit or a `recheck_every` of zero or one the clock cannot
-  count to (`InvalidRealTimeLimit`, `InvalidRecheckInterval`), an
-  auto-concurrency or `per_thread` of 0 (`InvalidAutoConcurrency`,
-  `InvalidPerThread`), a `per_thread` other than 1 on an inline transition
-  (`PerThreadInline`), a priority number that is not finite
-  (`InvalidPriority`); a priority function or the selector asking what it
-  cannot be handed (`PriorityRefused`, `SelectorRefused`); a launch or a
-  cancel control whose node does not wait for its launch
-  (`LaunchControlNode`, `CancelControlNode`); a
-  timing or a net-time deadline with an argument it cannot have or a
-  parameter it cannot read (`TimingRefused`, `DeadlineRefused`, §6.5).
-- The net's clock given a rate it cannot run at, or the real clock given
-  one (`InvalidClockRate`), or a simulated one to start before 1970 or
-  after 9999 (`InvalidClockStart`, §6.5).
-- Two reset arcs, or two survey arcs, of one transition on one place
-  (`ArcCannotSharePlace { transition, place, kind }`, §4.4), checked for
-  each transition before its arcs one by one; two output arcs of one
-  transition into one place that both carry new tokens, or both pass on
-  one input arc (`DuplicateOutputPlace`), after its guard.
-- A filter that asks what its arc's place cannot answer
-  (`FilterRefused { transition, arc, refusal }`, §8.3). Checked arc by arc
-  with the counts and shared places above, the first offender in
-  transition order.
-- A guard that cannot be asked of its arcs (`GuardRefused { transition,
-  refusal }`, §8.3), after the transition's other input checks.
-- Groups (§6.8): two of one name (`DuplicateGroupName`), then the first
-  node put in a second group (`PlaceInTwoGroups`, `TransitionInTwoGroups`)
-  or a port's handle put in one (`PortInGroup`). `in_group` and
-  `TransitionBuilder::group` stay infallible.
-- Two parameters of one name (`DuplicateParamName`), then a
-  `Param::<T>::named(name)` the net has no parameter for (`MissingParam`)
-  or has at another type (`ParamTypeMismatch`). All before routing.
-- Routed-output resolution (§4.5): `UnroutableOutput`, `AmbiguousOutput`,
-  `UnreachableOutput`, each naming the transition and the type or arcs.
-- (Return position count vs output arc count is carried by the types; a
-  `debug_assert!` in `land` guards the erased index.)
-- Last, after the opt-in checks below: a seed whose keys its place refuses
-  (`SeedKeyRefused`, §8.3).
+Opt-in, a static termination proof together, each alone proving less:
 
-Opt-in:
-- `b.assert_acyclic()`: iterative three-colour DFS over the input arcs that
-  always take a token (take arcs, and reset arcs with a least) and output
-  arcs; arcs that take nothing are excluded (they move no tokens), and so
-  is a reset arc with no least, which may take nothing, so the proof does
-  not lean on it (§4.4).
-  Since 2026-11-28 a subnet place is followed through: a port leads to
-  every port of the same subnet place that the subnet's own flow reaches,
-  at any depth, itself included when a way leads back to it, so a cycle
-  through a subnet's ports is found; one wholly inside a subnet is the
-  subnet's own. Roots are transitions in declaration order, then places;
-  the first cycle found is reported as
-  `BuildError::Cycle { path }`, node names from the repeated node round to
-  itself (first == last, so it normally starts at a transition), a port as
-  `S/In` with `(inside subnet place "S")` between two ports, joined with
-  `" -> "` in the message.
-- `b.assert_no_source_transitions()`: every transition has at least one
-  input arc that always takes a token, a take arc or a reset arc with a
-  least; a transition whose arcs all take nothing (read, survey and
-  inhibitor arcs) fails, and so does one whose only take is a reset arc
-  with no least, which fires for ever on an empty place.
-  First offender in declaration order → `BuildError::SourceTransition`.
-- Both run after the always-on checks, source transitions before cycles.
-- The pair is a static termination proof; each alone proves less, and the
-  docs say so.
-
-Compile-time (no check needed): arcs vs parameter types, positional
-return position types and count, non-unit return with zero output places, seeded token
-types, `Placement::along` argument types, a placement function's parameter
-and return types.
+- `b.assert_acyclic()`: no cycle through the input arcs that always take
+  a token (a take arc, a reset arc with a least) and the output arcs; arcs
+  that take nothing, and a reset arc with no least, which may take
+  nothing, are left out so the proof does not lean on them. A subnet place
+  is followed through its ports, so a cycle through a subnet is found.
+- `b.assert_no_source_transitions()`: every transition has an input arc
+  that always takes a token, so a transition whose only take is a reset
+  arc with no least, which fires for ever on an empty place, is refused.
 
 ## 13. Drivers
 
-Thin loops over the net's own firing, in `petritype::drivers`: the
-sequential one an unnamed `fire` waited for, the concurrent one each
-net's maximal `step`. A run takes over the firings already in flight on
-its net when it starts, and those its `each_round` leaves in flight, and
-lands them. A failure in the net's tree while the run goes ends it,
-whoever launched or landed the firing, a cancel excepted: each net tells
-the run's listener (`observe::FailureListener`), lent down as observers
-are. The summary counts what the run and `each_round` reserve, launch
-and land, and, from the listener, every failure in the tree while the run
-goes, a cancel included.
+Thin loops over the net's own firing, in `petritype::drivers`:
+`Mode::Sequential` an unnamed `fire` waited for, in a loop; the concurrent
+modes each net's maximal `step`. The module docs of `drivers` state the
+rounds. A run takes over the firings already in flight on its net and
+lands them, and a failure anywhere in the tree while it goes ends it,
+whoever launched the firing, a cancel excepted.
 
-```rust
-pub enum Mode { Sequential, Concurrent, ConcurrentWith { threads: NonZeroUsize } } // Default: Sequential
-pub struct Limits { pub stop_after_n_firings: Option<u64>, pub error_after_n_firings: Option<u64> }
-pub struct RunSummary { pub quiesced: bool, pub counts: Counts, pub waiting: Option<Waiting> }
-pub enum DriverError {
-    TooManyFirings { limit: u64, transition: TransitionId, summary: RunSummary },
-    FiringFailed   { summary: RunSummary, error: FiringFailed },
-    NetHeld { .. },   // a net around holds this one still (§6.3)
-}
+- `run` goes until quiescent or a limit; `quiesced == false` means work
+  may remain or the run went as far as it could, which `waiting` says.
+  It subsumes Python's `execute_graph`, `Runner.run` and
+  `run_to_completion`, which differed only in limits and return type.
+- **Limits are per call and count launches**, failures included. Python's
+  fuse lives on a `RunContext` shared between calls; `Limits` is a plain
+  `Copy` argument, so no half-spent fuse is carried from one call to the
+  next. The fuse raises `TooManyFirings` before the offending firing
+  consumes anything.
+- **A failure stops the run** with the first one. There is no policy to
+  switch off or go on, since a failed firing's tokens are back and it
+  would fire again; a transition that declares `switched_off_when_failed`
+  is the designer's way to go on.
+- `run_indefinitely` is the real-time regime: it never stops because
+  nothing is enabled, and ends at the first round after its `RunSignal` is
+  stopped. `each_round` gets `&mut Net`, where the caller drains its own
+  input channel or applies commands: the driver stays channel-agnostic,
+  which is why there is no `inbox` parameter. A round that changed nothing
+  waits for a function's return, a wake, a time-out or the stop, never for
+  a fixed time.
+- **Workers.** The concurrent modes run transition functions on worker
+  threads, `std` only, reused, each idle one waiting on a channel of its
+  own, so none waits for a worker. They are threads of their own, not of a
+  scope, so that a run ends while a function abandoned at its limit runs
+  on. The thread limit is a variant of `Mode` rather than a field of
+  `Limits` because `run_indefinitely` takes no `Limits`.
+- **A driver never returns with anything in flight**, on the error and
+  panic paths included: it stops launching, then lands every completion it
+  is owed, and a panic of the net's own code goes on with `resume_unwind`
+  only after. The launch takes all its tokens or none: it reads the net and
+  runs every key function and `Clone` it needs before anything moves.
 
-drivers::run(&mut net, mode, limits) -> Result<RunSummary, DriverError>
-drivers::run_indefinitely(&mut net, mode, pace: Option<Duration>, signal: &RunSignal,
-                          each_round: impl FnMut(&mut Net)) -> Result<RunSummary, DriverError>
-```
+**Deep concurrent firing** (0.4.0). Asked for by programs whose inner nets
+are many and alike, a game's characters or a room's machines, whose
+transition functions queued behind one another on the driver's thread
+while the outer net's ran in parallel. Each pass of the concurrent driver
+goes over the whole tree, every net launching its own sweep within the
+tree's one thread limit, a firing landed in its net by its way down.
 
-- `run`: until quiescent or `stop_after_n_firings`. `quiesced == false` means
-  a limit stopped the run and work may remain; call again to continue, or
-  that it went as far as it could, which `waiting` says, reservations
-  waiting for their launch included. The
-  fuse (`error_after_n_firings`) raises `TooManyFirings` before the offending
-  firing consumes anything. Subsumes Python's `execute_graph`, `Runner.run`
-  and `run_to_completion`, which differed only in limits and return type.
-- Both limits are **per call** and count **launches** (attempts, failures
-  included), never a reservation, which neither stops; `counts` are the
-  call's four, in the net and inside it, a firing the call did not begin
-  left out. Python's fuse lives on a `RunContext` shared between calls;
-  `Limits` is a plain `Copy` argument, so no half-spent fuse is carried
-  from one call to the next.
-- A failure stops the run: `DriverError::FiringFailed` carries the
-  *first* one. There is no policy to switch off or go on, since a failed
-  firing's tokens are back and it would fire again.
-- `run_indefinitely`: the real-time regime. Never stops because nothing is
-  enabled; ends at the first round after its `RunSignal` is stopped. Both
-  drivers go by rounds (the module docs of `drivers` hold the rule):
-  launch phase, land phase in launch
-  order, then `each_round` with `&mut Net`, where the caller drains its own
-  input channel or applies `Command`s: the driver stays channel-agnostic
-  (§9), which is why there is no `inbox` parameter. A `fire` made there
-  lands with the run's next round. The program calls the signal's `wake`
-  once it has sent input, which wakes a run that waits; a round that
-  changed nothing waits for a transition function's return, a wake, a
-  time-out or the stop, never for a fixed time. `pace`, none by default,
-  is a least time between the starts of two rounds. In sequential mode a
-  round is one unnamed `fire`, waited for. No `Limits`: an indefinite run
-  has no firing budget.
-- `Mode::Concurrent` hears its transition functions return on an `mpsc`
-  channel, which the signal wakes it on too. It launches each net's
-  maximal step, each launch the net's own choice (§6.4). A firing that
-  reads runs on a worker as any other.
-- **Threads** (the thread limit, §6.4). The transition functions
-  run on worker threads, `std` only, each idle worker waiting on a channel
-  of its own: a call is handed only to an idle worker or to one spawned
-  for it, so none waits for a worker, and a worker puts itself back among
-  the idle before it hands on what came back. The limit is a variant of
-  `Mode` rather than a field of `Limits` because `run_indefinitely` takes
-  no `Limits`. The workers are threads of their own, not of a scope, so
-  that a run ends while a transition function abandoned at its limit runs
-  on: the driver waits on its channel until the earliest limit of a firing
-  airborne, and ends that firing in its net.
-- **A panic on the driver's thread.** A guard, priority,
-  selector, key function, `Clone` or `each_round` that panics stops the
-  launching as an error does: the loop runs under `catch_unwind`, every
-  firing airborne is then waited for and landed (a landing that
-  panics is kept and the others still land), and the first panic goes on
-  with `resume_unwind`. So a driver never leaves a transition in flight,
-  panic or not. A launch clears the in-flight mark when it panics, and
-  `nested_scope` and `subnet_scope` index, lift and check on a panic as on
-  a return (§17).
-- **Added 0.4.0: the launch takes all its tokens or none.** It runs in
-  three passes: `binding` reads the net and runs every key function and
-  `Clone` the launch needs (the keys of each token to be taken, a
-  parameter's clone), changing nothing; `mark_taken` runs `Nested::nets_mut` on the tokens
-  where they lie; `take` moves the tokens and runs none of the net's own
-  code. So a panic of any of it leaves every token where it was, with its
-  id and its index entries, and the marks lapse with the firing's dropped
-  hold. No token is cloned for it. Past that point only a transition
-  function runs, under `catch_unwind` (§7).
-- A driver never returns with anything in flight, on the error path
-  included: it stops launching, then lands every completion it is
-  still owed. So `in_flight()` is empty whenever a driver returns, and a
-  driver never drops a firing (§7).
-- `fire` (one firing) and `step` (a maximal step) are on `Net` itself;
-  the selector is the net's own, given at build.
-
-**Done, slice 15** (nets as tokens, §6.6):
-
-- `Mode::Sequential`, in `run` and `run_indefinitely`, is a deep step in a
-  loop (an unnamed `fire`) rather than the
-  net's own choice alone, so running a net runs its inner nets, in §6.6's
-  order and deterministically. `quiesced` is deep quiescence; the end of
-  `run_indefinitely` asks `is_quiescent_deep`.
-- `Mode::Concurrent` keeps its launch sweep for the outer net. When a sweep
-  launches nothing and nothing is airborne, it makes one inner firing
-  inline, as `step_deep` would choose it, and sweeps again (an outer guard
-  may read an inner marking). Inner nets never get threads of their own in
-  this version, and the ordering guarantee is the sequential driver's.
-  (Superseded in 0.4.0: inner nets launch beside the outer net, below.)
-- Both limits count every launch, inner ones included, and the fuse blames
-  the first enabled transition at any depth. `RunSummary.counts` count
-  inner firings as well as the outer net's, which the outer net's own
-  counts leave out, so the driver counts each as it lands.
-
-**Done, slice 21** (the deep policy, §6.6; 2026-10-12), **and the stepping
-rule since 2026-11-21**:
-
-- `Mode::Sequential` is a deep step in a loop, in `run` and
-  `run_indefinitely`, so it follows the stepping rules as they stand; the
-  loop did not change.
-- (Superseded in 0.4.0 by deep concurrent firing, below; the rules kept
-  their meaning.) `Mode::Concurrent` takes a deep step's three parts as
-  `step_deep` does, a launch sweep being the outer net's own turn. Each
-  time round the loop is one turn: an inline firing among the turns ahead of the outer net's (its
-  inner-first places, then the ring's members before it), else the sweep
-  (which, when it launches anything, makes the outer net the ring's cursor,
-  through `Net::took_own_turn` inside the crate), else an inline firing
-  among the turns behind it (the rest of the ring, then the outer-first
-  places, which the net offers only while nothing of its own is airborne).
-  After an inner turn the loop takes whatever has landed without waiting
-  and goes round again. `run_indefinitely` takes one such turn a tick. So
-  an inner-first net comes to rest before the outer net launches, a
-  take-turns net has its turns whether or not outer firings are in flight,
-  and an outer-first net waits for the sweeps to find nothing and for
-  every firing to land, which is how every inner net ran here before slice
-  21. The loop has no rule of its own: the parts are
-  `Net::take_turn(Part::Ahead)` and `Net::take_turn(Part::Behind)`, inside
-  the crate, where slice 21 had the round's two ranges (`Net::round`,
-  `Net::inner_turn`) and a flag for the interleaved policy.
-- The fuse blames what the round would try next: `first_enabled_deep`
-  takes the parts in the same order, each member's own first one level
-  down. In the concurrent driver (since 2026-11-28) each turn blames its
-  own: an inner turn the first enabled of its part (`first_enabled_in`),
-  a sweep the transition it chose, so a selector that declines attempts
-  nothing and trips nothing, as in Python's concurrent loops. Since 0.4.0
-  every net's sweep blames the transition it chose, at whatever depth.
-
-**Added 0.4.0: deep concurrent firing** (proposal 3.2, built to the
-owner's answers to the questions it left). Asked for by programs whose
-inner nets are many and alike, a game's characters or a room's machines,
-whose transition functions queued behind one another on the driver's
-thread while the outer net's ran in parallel.
-
-- **A pass.** Each time round its loop `Mode::Concurrent` makes one pass
-  over the whole tree (`Pass::round` in `drivers.rs`): every net takes its
-  round, and a net's own turn in it is a launch sweep of its own
-  transitions (`Pass::own`), each launch its own choice by its selector,
-  priorities and tie-break, its round robin's cursor moving, each function
-  on a thread within the call's one thread limit, for every level. A pass that
-  launched is followed at once by the next.
 - **The rules keep their meaning** (§6.6); what changes is that the nets a
-  band lets go go together. A net is *at rest* in a pass when its round
-  launched nothing at any depth and nothing the driver launched inside it
-  is in flight. Band 1: every inner-first member's round; the rest waits
-  until every one is at rest, so the net around them fires only with the
-  inside at rest, as in a deep step. Band 2, the ring, from where its
-  cursor says: the net's own sweep and every take-turns member's round,
-  each in every pass, none waiting for another to come to rest; the cursor
-  moves to each that launched, so a member that could not go this pass
-  goes first in the next. Band 3: every outer-first member's round, once
-  the ring is at rest and nothing of the net's own is in flight, which is
-  the rule's condition on what is in flight, unchanged. Passive members,
-  and nets a firing holds, are never entered. A subnet held still by the
-  in-flight rule of §6.7 takes no turn and keeps its place in the ring.
-- **Addressing.** A firing goes to the crew with its *way*, one
-  `deep::Level` per net on the way down: the `PathStep` a path names it by
-  and the net's nested id. It lands by it (`Net::within_way`): each level
-  found by its place, its token's id and its net's id, the completion
-  landed in the net at the end, and on the way back up what each net
-  logged lifted into the net around it (`Event::Nested`, `Event::Subnet`)
-  and each token indexed again, as a deep step lifts a member's firing.
-  The ids tell apart two nets of one name in one token. `PathStep` itself
-  is unchanged; `FiringFailed` carries the ids beside its path
-  (`nested_ids`).
+  band lets go go together. Band 1 waits until every inner-first member is
+  at rest; in band 2 the net's own sweep and every take-turns member's
+  round go in every pass, none waiting for another; band 3 goes once the
+  ring is at rest and nothing of the net's own is in flight.
 - **Busy tokens.** A token one of whose nets has a firing in flight, at
-  any depth, whoever launched it, is busy (`deep::Busy`) until every one
-  has landed (since round 7a of stage 2; until then a token was busy only
-  for the firings the concurrent driver had airborne, which the crew
-  counts per net id, and only in that driver). Every arc but an inhibitor
-  arc minds it when the question is whether a transition can launch: a
-  take arc passes it over as if it were not in its place, through the
-  pairing of bound arcs, shared places and the launch alike; a read arc
-  passes it over, and a survey arc leaves it out of its list, so that a
-  net a reader holds never has a landing to take; a reset arc
-  (`takes_every`) takes every token of its place, as it is drawn, so it
-  waits until none is busy, holding the place meanwhile in the concurrent
-  driver (below). For whether a transition is enabled a busy token is in
-  its place, as a token being read is, and an inhibitor arc counts it: a
-  transition that fits only busy tokens is enabled, cannot launch, and
-  a named `fire` refuses it with `CarrierBusy`, naming the net and the firing in
-  it. The cost is a walk of the carried nets for a firing in flight
-  (`Net::has_in_flight_deep`) per candidate token, on a place that holds
-  nets and nowhere else (`Busy::for_arc`), and only for a launch's
-  question. The rule keeps a way good and keeps a net with a firing in
-  flight out of a transition function's hands and a reader's.
-- **A waiting transition holds the nets of its tokens still**, for every
-  input arc that needs its token free, a take, a reset, a read or a
-  survey. A firable transition
-  that waits for tokens whose nets have a firing in flight holds the nets
-  of every token its oldest binding would take or read (`Net::holding`):
-  the driver launches nothing new inside them, at any depth, until the
-  transition has had its turn. What is in flight lands, the tokens come
-  free, and the transition is offered to the net's ordinary choice, its
-  selector, priorities and tie-break. A net sets what it holds at the end of each of its own sweeps
-  (`deep::Holds`, kept on the call's crew from pass to pass): a transition
-  that was offered in that sweep, chosen or not, holds nothing, and
-  neither does one that is no longer enabled otherwise (its guard false,
-  another input taken, switched off), so its hold lapses there and the
-  nets go on. A subnet's port, reached through its window, is held in the
-  subnet, whose round steps the nets there. Only those nets are held: the
-  net's other transitions, readers, guards and takes of that very place
-  among them, its other places and the nets inside them go on as before,
-  and a pass in which a hold kept nets from their round is never the one
-  that calls the net quiescent.
-- **Why the hold.** The firings that make a token busy run on the crew,
-  which land without the waiting transition, so the wait ends once they
-  have landed, unless a token is made busy again before the net's own
-  sweep looks. Without the hold that was what happened to a reset arc on a
-  take-turns or an outer-first place whose nets never come to rest by
-  themselves, two or more of them or one with two firings in flight at
-  once: one net landed and launched again while another was in flight, a
-  token of the place was busy at every sweep, and the transition waited
-  for as long as they ran, where the sequential driver fires it between
-  their steps. With the hold no token of its place becomes busy again
-  before its turn. An inner-first place needs none: the net's own sweep
-  comes only once every net there is at rest.
-- **What the hold leaves to the program.** A wait can still last for good
-  if a transition function in flight waits, by some means of the program's
-  own, for the waiting transition or for a launch the hold keeps back. A
-  selector that declines the transition when it is offered ends the hold
-  as surely as one that chooses it: the nets go on, and the next time the
-  transition waits they are held again. Under a selector that never
-  chooses it, those nets come to rest at each of its waits and go on after
-  each offer, slower but never stopped for good, and the pause is the
-  selector's doing. A net that leaves the tree while it holds a place sets
-  nothing again; what it held is dropped once such entries pile up
-  (`Holds::prune`).
-- **Encapsulated nets.** The firings of an inner net are its own moves (§6.9):
-  the pass and the landing reach the nets inside directly, as a deep step
-  does, not through `nested_scope` or `subnet_scope`, so no shield and no
-  transition function's mark stands in their way.
-- **Failures and limits.** `stop_after_n_firings` and
-  `error_after_n_firings` count every launch at every level, checked before
-  each; the fuse blames the transition the net chose. A failure inside
-  carries its way as its path and ids, and the first stops the run. A
-  choice an inner net cannot make stops it too, its path naming the net. Whatever ends the loop,
-  an error or a panic of the net's own code at any depth, everything in
-  flight lands first (`Crew::land_all`). A panic inside a member's round,
-  or inside a deep step's member turn, goes on only once what that net had
-  logged is lifted into the net around it, at every level; a member's
-  events are lifted before its token is indexed again, so a key function
-  that panics loses none of them. Until then such events stayed in the
-  inner net's log.
-- **Waiting.** A round's passes launch until one launches nothing, and
-  its land phase lands what has come home (the module docs of `drivers`
-  hold the rounds).
-- **A token moved under a firing in flight.** Only `each_round` of
-  `run_indefinitely` could move one, since no arc chooses a busy token. A
-  completion whose way no longer leads to its net is landed in the net
-  found by its id anywhere in the tree (`Net::find_way`); a net no longer
-  in the tree has gone with its token, and the completion with it.
-- **Evidence.** `tests/deep_concurrent.rs`: sibling nets, subnets and nets
-  three levels down whose transition functions wait for each other to
-  start, under each rule, on a deadline rather than a sleep; the thread
-  limit holding across levels; the busy rule for each arc, readers and guards
-  included, reset arcs with and without a least waiting for every token of
-  their place, one with no least on busy tokens alone among them; the
-  hold, on take-turns and outer-first places of two nets that never rest
-  or of one with two firings in flight, under each mode, on a clock and
-  through a subnet's port, each ending with the reset arc taking the whole
-  place, where before the hold each concurrent run went on to its firing
-  limit; a reset arc whose guard is false holding nothing, a hold lapsing
-  when the guard turns false or another transition takes the reset arc's
-  other input, two reset arcs holding their own places while a third
-  place's net goes on, the held place read and taken from meanwhile, a
-  selector that declines the reset arc three times and one that never
-  chooses it, and the limits and failures while a place is held; each
-  rule's order beside the sequential driver's and no member starved, a
-  take-turns subnet and the net around it sharing a port included; a
-  confluent net three levels deep with ports, ending with the sequential
-  driver's marking and firings under thread limits 1, 2, 3, 8 and the
-  default, and sixty times more; a failure, a choice and a panic inside, each landing
-  what is in flight; the limits; and a carried net, taken and passed on,
-  run on the pool of the run around it. The protocol runner does its own
-  stepping, and its shared transcripts replay unchanged.
+  any depth, is busy until every one has landed: an arc that takes or reads
+  passes it over, and a reset arc waits until none is busy. This keeps a
+  net with a firing in flight out of a transition function's hands and a
+  reader's.
+- **A waiting transition holds the nets of its tokens still**: one firable
+  but for busy tokens holds the nets of every token its oldest binding
+  would use, so nothing new launches inside them until it has had its
+  turn. Why: without the hold, a reset arc on a take-turns or outer-first
+  place whose nets never come to rest by themselves found a token busy at
+  every sweep and waited for as long as they ran, where the sequential
+  driver fires it between their steps. The hold lapses once the
+  transition has been offered, chosen or not, so a selector that never
+  chooses it slows those nets and never stops them for good.
 - **Considered and not done.** Letting the net around inner-first nets
-  launch once their launches were handed over (the proposal's second
-  reading): the outer net would fire with the inside not at rest, which is
-  what inner first rules out. Letting a reset arc take the
-  tokens that are not busy and leave the others, as first built: it took
-  part of its place, which is not what it draws, and one with no least on
-  busy tokens alone fired and took nothing. Holding, of a transition with
-  two such places, only the one whose tokens are busy: the nets of the
-  other could launch meanwhile and keep it waiting in turn. Keeping a hold
-  past an offer the selector declined, until the transition fires: a
-  selector that never chooses it would stop those nets for good. Limiting
-  a ring member's turn
-  to one launch, as a deep step's turn is one firing: every net would then
-  wait for every other's landings, which is what the change is for
-  avoiding; where two members take from one port the cursor makes them
-  alternate. A lock per inner net or per token: a launch takes its tokens
-  at once on the driver's thread, which is the whole of the conflict
-  resolution, as at the top. A switch back to the old inline stepping: not
-  built; `ConcurrentWith { threads: MIN }` keeps the transition functions
-  from overlapping but not the old order, and `Sequential` keeps a fixed
-  one. The reusable `WorkerPool` (proposal 3.1, second piece) is still not
-  built.
+  launch once their launches were handed over: it would fire with the
+  inside not at rest. Letting a reset arc take the tokens that are not busy:
+  it took part of its place, which is not what it draws. Holding, of a
+  transition with two such places, only the one whose tokens are busy: the
+  other's nets could keep it waiting in turn. Keeping a hold past an offer
+  the selector declined: a selector that never chooses the transition
+  would stop those nets for good. Limiting a ring member's turn to one
+  launch: every net would then wait for every other's landings. A lock per
+  inner net or per token: a launch takes its tokens at once on the
+  driver's thread, which is the whole of the conflict resolution. A switch
+  back to the old inline stepping: `ConcurrentWith { threads: MIN }` keeps
+  the functions from overlapping and `Sequential` keeps a fixed order.
 
 ## 14. Crate layout
 
-Cargo workspace, edition 2024, MSRV = current stable minus two (must be
-≥ 1.78 for `#[diagnostic::on_unimplemented]`).
+Cargo workspace, edition 2024; the minimum supported Rust is the
+`rust-version` in `Cargo.toml`, which CI checks.
 
 | crate | contents | deps |
 |---|---|---|
-| `petritype` | builder, `Net`, events, checks, `drivers` | `thiserror`; feature `serde` adds `serde`, `serde_json` |
-| `petritype-derive` | `#[derive(Routed)]` on enums (variants) and structs (leaf); `#[derive(Inputs)]` and `#[derive(Outputs)]` on structs (slice 23, §4.4) | `syn` 2, `quote`, `proc-macro2`; re-exported by `petritype` unconditionally as `petritype::Routed`, `petritype::Inputs` and `petritype::Outputs` |
-| `petritype-dot` | Graphviz DOT text of a net and its marking (**done, slice 12**) | `petritype` only |
-| `petritype-layout` | the layered layout: ranks, orders, groups open in frames or closed as one box each (§6.8), ghosted hubs, and subnet places as one box each holding its ports' circles (§6.7), in its own `Point` and `Bounds` (moved out of `petritype-bevy` 2026-10-19, so a renderer that is not Bevy can share it) | `petritype` only |
-| `petritype-activity` | the activity model behind the viewer's thumbnail: a pulse and an ember per place and transition, decaying on wall time or on firings, with flow, failure and a base glow from the token count; `ActivitySettings`; the `Grid` of cells from a whole-net layout; the `Thumbnail`'s colour per cell and its SVG (2026-10-19; since then a record of activity over time and an event log, each with a player) | `petritype`, `petritype-layout`; feature `serde` adds `serde`, `serde_json` |
-| `petritype-bevy` | `NetRes`, mirror systems, token entities, in-flight highlighting, task-pool driver | pins one Bevy version |
-| `petritype-tokio` | only if a need appears | |
-| `petritype-runner` | turns a user's binary into a net process speaking the shared protocol (**done, slice 14**, §19.3) | `petritype` with `serde`, `serde_json`, `rustix` on Unix |
+| `petritype` | builder, `Net`, events, checks, drivers, commands, snapshots | `petritype-derive`, `thiserror`, `log`; feature `serde` adds `serde`, `serde_json`; feature `tokio` a spawner for a Tokio runtime; `web-time` on `wasm32` |
+| `petritype-derive` | `#[derive(Routed)]`, `#[derive(Inputs)]` and `#[derive(Outputs)]`, re-exported by `petritype` | `syn` 2, `quote`, `proc-macro2` |
+| `petritype-dot` | Graphviz DOT text of a `Net` or a `Snapshot` | `petritype` |
+| `petritype-layout` | the layered layout: ranks, orders, groups, ghosted hubs, subnet places as boxes holding their ports, in its own `Point` and `Bounds`, so that a renderer that is not Bevy can share it | `petritype` |
+| `petritype-activity` | the activity model behind a viewer's thumbnail, its record over time and an event log, each with a player | `petritype`, `petritype-layout`; feature `serde` |
+| `petritype-runner` | turns a user's binary into a net process speaking the shared protocol (§19.3) | `petritype` with `serde`, `serde_json`, `rustix` on Unix |
 
-Examples (each also an integration test), mirroring the Python acceptance set:
-quickstart, parcel distribution,
-match-up tokens (two reset arcs + guard + positional), web scrape (routed
-enums), execution modes (sequential vs concurrent).
-Parcel distribution keeps its net in `examples/parcel_distribution/net.rs`,
-the conformance net `parcel-distribution`, which the runner's example
-includes too, and so needs `serde`. Beyond the ports, each needing `serde`; the first three items keep their
-nets in files of their own, which the runner's example includes as
-conformance nets of the protocol:
+The Bevy visualiser is a repository of its own (§15).
 
-- **transit** (slice 15, §6.6), the nets-as-tokens proposal's example,
-  which runs its journey on its own (`examples/transit.rs`,
-  `examples/transit/net.rs`); its vehicles save their cabins as JSON.
-- **wildlife** (slice 18, §8.3), the token-keys proposal's example
-  (`examples/wildlife.rs` for the proposal's questions and their answers
-  as tests, `examples/wildlife/net.rs`); its species are JSON and its
-  `season` is a wire parameter. Every transition but `Settle` has a
-  filter, and a plain run ends after nineteen firings.
-- **shop** and **traffic light** (slice 22, §4.4), the arcs-on-empty-places
-  proposal's examples (`examples/shop.rs`, `examples/shop/net.rs`,
-  `examples/traffic_light.rs`, `examples/traffic_light/net.rs`): orders
-  priced with every promotion running, read by a survey and wired by name
-  (§4.4), and cars waiting at a light that cycles red, green and amber, all
-  going through a reset arc when it turns green. Their places are
-  serializable for the wire's `inject`; the nets depend on `petritype` and
-  `serde` alone.
-- **levels** (2026-11-21, §6.7), the subnet places example: a world whose
-  `Level 1` and `Level 2` are subnet places built from one template, heroes
-  entering each by its `Lobby` port and leaving by its `Exit Hall` port,
-  saved part of the way and loaded again. Since stage 2 its net,
-  `examples/levels/net.rs`, is the conformance net `levels` too.
-
-**Done, slice 12.**
-
-- `petritype-dot` renders through a `DotSource` trait implemented for `Net`
-  and `Snapshot` (a render thread can own a snapshot), takes `&` only, and
-  is a pure function of source and `Style { rankdir, show_tokens,
-  max_tokens, highlight, graph_name }`. Node ids are `p<i>` / `t<i>`; names
-  live in labels, escaped. The styling mirrors the Python renderer (ovals
-  deepskyblue, boxes lightgreen, gold for in flight, magenta outline for the
-  last firing via `Highlight::from_event(&Event)`) with three additions: switched-off
-  transitions grey and dashed, `*` on a reset arc, red for a `Failed`
-  event. Since
-  0.4.0 the places of a net declared exposed are dashed, a port and a group's
-  frame dotted, in both renderers (§6.9). A
-  highlighted arc that takes nothing keeps its shape and only changes colour. A subnet
-  place is one `Mrecord` box, its ports cells of it (§6.7).
-- The examples live in `petritype/examples/` as cargo examples with
-  `test = true`, so `cargo test` runs their assertions and `cargo run
-  --example` shows them; they draw their nets with `petritype-dot`, which
-  makes it a path-only dev-dependency of `petritype`, a cycle cargo
-  permits and strips at publish. Where the Python was perpetual or random
-  (parcel distribution) the port is finite and deterministic. Order assertions rely on the default selector's
-  declaration-order tie-break.
+`petritype-dot` renders through a `DotSource` trait implemented for `Net`
+and `Snapshot` (a render thread can own a snapshot) and is a pure function
+of source and style; it mirrors the Python renderer, where a rule says
+what is drawn. The examples live in `petritype/examples/` as cargo
+examples with `test = true`, so `cargo test` runs their assertions and
+`cargo run --example` shows them; they draw their nets with
+`petritype-dot`, a path-only dev-dependency of `petritype`, a cycle cargo
+permits and strips at publish. Several keep their net in a file of its own
+that the runner's example includes as a conformance net of the protocol
+(`parcel_distribution`, `transit`, `wildlife`, `shop`, `traffic_light`,
+`levels`); `dev-docs/EXAMPLE_COVERAGE.md` says which mechanics each shows.
 
 Names: the crate is `petritype`, the repository `petritype-rs` (decided
 2026-09-20). Same-name packages across PyPI and crates.io are the norm, an
-`-rs` suffix is discouraged on crates.io and would land in every import path,
-and the repository name already tells the two projects apart. `petritype`,
-`petritype-derive` and `petritype-dot` were all free on crates.io on
-2026-09-20.
+`-rs` suffix is discouraged on crates.io and would land in every import
+path, and the repository name already tells the two projects apart.
 
-## 15. Bevy adapter sketch
+## 15. Bevy adapter
 
-**Decided 2026-09-20.** `petritype-bevy` is a separate repository
-(`../petritype-bevy`, github.com/olenive/petritype-bevy), not a workspace
-member: Bevy compiles in minutes and releases every few months, and the
-core must not pay for either. It pins the released Bevy (0.19.1; 0.20 when
-final) and depends on `petritype` by path until `petritype` is published,
-then by version. First cut is layers (a) and (b) below (the resource, a
-per-frame stepping system, and the event mirror) with a plain grid
-layout, split as a headless `MirrorPlugin` (testable under
-`MinimalPlugins`) and a `RenderPlugin`. Layout, hover and the inspector
-follow once the demo moves. **2026-10-02:** the demo moved: the layered
-layout, hover tooltips, the Step / Repeat Step / Activate run modes, the
-theme and Reset landed in the same repository. **2026-10-02:** mouse pan
-and zoom and a read-only inspector panel landed too; a menu of options
-registered by the net's author is deferred. **2026-10-03:** the remote
-net source (a net process watched over the protocol, §19.4) was designed
-in the viewer's repository and its first slice landed: every system
-reads the net through a `NetReader` over whichever source is present,
-`NetRes` being the in-process one. **2026-10-04:** slices 2 to 4 landed:
-`RemoteNet` mirrors a net process over the protocol, is driven from the
-same controls, and `RemoteNet::spawn` starts either runner; the `remote`
-example shows the conformance net under Python or under this
-workspace's `parcel_runner`, and its process tests run against both.
-The
-first run on screen, the same day, found one glitch, fixed as slice 4a: a
-token is hidden while its tween waits, so a one-piece firing's output no
-longer shows at the transition before its input has arrived.
-**2026-10-05:** slice 5 landed, the last transport: `HttpTransport`
-behind the `http` feature reaches a net already loaded on a
-petritype-server worker, requests as the server's routes and
-notifications as server-sent events, with no `describe` or `load`. The
-relay does not keep the pipe's order between an answer and the
-notifications its request caused, so the transport holds a state-changing
-answer until the stream reaches its version, and the mirror ignores a
-version it already holds instead of calling it a gap (protocol §9).
-
-**2026-10-09:** nested nets (phase 4 of nets as tokens, R9): a token that holds nets is
-badged with the tokens inside (from `nets[].count`, kept from `nested`; locally from
-`Net::nested` and `Event::Nested`), and `RemoteNet::descend` shows its first inner net in the
-same window, read by `nested_id` so the view stays attached as the token moves, with
-`Enter`/`Backspace`, a breadcrumb, and a return up when the inner net is gone; one level,
-remote only, not over HTTP (the server relays no `nested_id`); 190 tests with `http`. **2026-10-09:** token keys (phase 4, R4): keys and arc
-filters on the wire and in the mirror, a `TokenFilter` that composes with
-`ViewFilter` (hidden tokens keep their entities, marked `FilteredOut`;
-counts read `matching / count`; a banner clears), a filter bar with
-toggles and tabs (`K`), `distinct` asked only when the mirror knows fewer
-tokens than the net holds, arcs with a filter dashed; the `set_filter` projection
-deferred (bevy DESIGN §3.6); 213 tests with `http`. **2026-10-10:** inner views (bevy DESIGN §3.5): one
-`RemoteNet` follows the outer net and any number of inner nets by `nested_id`,
-shown in place (`Enter`, double-click), in a side panel (`P`), in windows of
-their own and as a peek (`get_state {nested_id, token_limit: 0}`), with outer
-firings that touch an inner net named and flashed inside; none over HTTP; the
-viewer attributes a firing's inner effects to it (the example runner then
-told a step's firing as one `fired`, after them); 232 tests with `http`.
-
-- `NetRes(Net)` newtype `Resource` (orphan rule; the newtype lives in the
-  adapter).
-- Startup: `net.places()`, `net.transitions()`, `net.arcs()` → spawn view
-  entities, lay out; `net.record_events(true)`. Re-run when
-  `topology_counter` changes.
-- Each frame: `net.step()` or `net.catch_up()`, which land what has
-  returned and never wait for a transition function, then
-  `drain_events()`:
-  - `Launched` → restyle the transition entity, despawn or animate the
-    tokens it took; `Landed` → spawn token entities for `produced`;
-    `HashMap<TokenId, Entity>`.
-  - `Mutated` → refresh the cached label via `net.label()`.
-  - `Switched` → restyle the transition entity.
-- Hover/click → `net.token::<T>()` or `net.json()` for a detail panel.
-- Edits from an inspector → `net.apply(Command)` → `Mutated` → view refresh.
-  The view never writes to the net except through commands.
-- Controls and token styles are on the net (2026-10-16, §18): a legend lists
-  `net.controls()` and sends `net.press(name, value)`; a token's fill is
-  `net.style(place, token)`, a place's fill rule `PlaceInfo::style`.
+**Decided 2026-09-20.** The Bevy visualiser is a separate repository, not a
+workspace member: Bevy compiles in minutes and releases every few months,
+and the core must not pay for either. It reads a net in process through
+the read API, `record_events` and `drain_events`, re-reading the topology
+when `topology_counter` moves, or a net process over the protocol (§19),
+and its own design document has the rest. The view never writes to the
+net except through commands and control presses, so every change it makes
+is an ordinary event.
 
 ## 16. Rust features used, and why
 
 | problem | feature |
 |---|---|
 | heterogeneous typed places in one net | `Arc<dyn Any + Send + Sync>` storage + `TypeId`; typed handle `PlaceRef<T>` with `PhantomData<fn() -> T>` |
-| per-type helpers without trait objects on tokens | monomorphised generic fns coerced to `fn` pointers, stored in `PlaceMeta` |
-| transition functions of any arity in one list | trait over tuples, `macro_rules!` impls for arity 0..=16 (as Bevy `IntoSystem`, axum handlers, which stop there too) |
+| per-type helpers without trait objects on tokens | monomorphised generic fns coerced to `fn` pointers, stored in the place's vtable |
+| transition functions of any arity in one list | trait over tuples, `macro_rules!` impls for arity 0..=16 (as Bevy's `IntoSystem` and axum's handlers, which stop there too) |
 | `Lent<T>`, `&T` and `Vec<&T>` parameters lent by take, read and survey arcs | generic associated type `type Arg<'a>` on `ArcSealed` |
 | readable mismatch errors | `#[diagnostic::on_unimplemented]` |
-| a transition function may return plain or `Result` | trait `IntoOutcome<Outputs, Marker>` over the return type; marker tags (`Positional`, `Failing<M>`, later `Routed` and `Named`) keep the impls from overlapping, as Bevy's `IntoSystem<Marker>` |
-| a return position, or a named output field, may hold one / maybe one / many | trait `IntoTokens<T>` for `T`, `Option<T>`, `Vec<T>`; `Accepts<V>` for `PlaceRef<T>` over it, for a field (slice 23) |
-| routing by payload type without runtime reflection | trait `RoutedOutput` (`describe` lists `TypeId`s, `emit` pushes into a `RouteSink`); `#[derive(Routed)]` proc macro names `petritype::routing`, so that module is public; table resolved from types at `transition()`, problems reported at `build()`. Cost of marker-based form selection: a return type that fits neither form is blamed on `IntoOutcome`, whose notes therefore describe both forms |
-| one input position wiring several arcs | `ArcSealed::describe` appends to a `Vec<InputSpec>` and `extract` takes from `ErasedCursor`, an `IterMut` over the erased inputs whose items borrow the inputs rather than the cursor; everything after the builder sees the flat list (slice 23) |
-| a function's inputs and outputs wired by field name, its structs free of places and arcs | `#[derive(Inputs)]` / `#[derive(Outputs)]` generate a struct of arcs with one type parameter per field, bounded by `Reads<V>` / `Accepts<V>`, the bound spanned at the field so that a wrong arc is reported against it (slice 23) |
-| a borrowed field (`&'a T`, `Lent<'a, T>`) filled for one call | `Reads<&T>` and `Reads<Lent<'_, T>>` for any lifetime, and the hidden `Extract<'a, V>` asked for `for<'a>`, which ties the field's lifetime to the cursor's; stable, no `unsafe` (slice 23) |
-| derived impls of sealed engine traits from another crate | a hidden public module, `petritype::wiring`, re-exporting `ArcSealed` and `PlaceTupleSealed`: the seal's one opening, as `petritype::routing` is public for `Routed`. Concrete impls rather than blankets over a hidden trait, which would have rustc blame that trait for every non-arc in an input tuple (slice 23) |
-| a named return beside the positional and routed ones | marker `Named`; the routed impl asks `Outputs: TupleOfPlaces` (sealed, tuples only), so a type deriving both `Routed` and `Outputs` is never ambiguous (slice 23) |
-| a transition function in flight without borrowing the net | `Arc<dyn Fn>` in the slot, a share with the firing, an `in_flight` mark beside it |
-| transition functions on other threads | `Send + 'static` bounds; a firing's shares always `Send` (a share of each token taken or read); a thread started at launch, or a driver's worker |
+| a transition function may return plain or `Result` | trait `IntoOutcome<Outputs, Marker>` over the return type; marker tags keep the impls from overlapping, as Bevy's `IntoSystem<Marker>` |
+| a return position, or a named output field, may hold one / maybe one / many | trait `IntoTokens<T>` for `T`, `Option<T>`, `Vec<T>`; `Accepts<V>` over it for a field |
+| routing by payload type without runtime reflection | trait `RoutedOutput` (`describe` lists `TypeId`s, `emit` pushes into a sink); the table resolved from types at `transition()`, problems reported at `build()`. Cost of marker-based form selection: a return type that fits neither form is blamed on `IntoOutcome`, whose notes therefore describe both forms |
+| one input position wiring several arcs | `ArcSealed::describe` appends to a list and `extract` takes from a cursor over the erased inputs; everything after the builder sees the flat list |
+| a function's inputs and outputs wired by field name, its structs free of places and arcs | `#[derive(Inputs)]` / `#[derive(Outputs)]` generate a struct of arcs with one type parameter per field, bounded by `Reads<V>` / `Accepts<V>`, the bound spanned at the field so that a wrong arc is reported against it |
+| a borrowed field filled for one call | `Reads<&T>` and `Reads<Lent<'_, T>>` for any lifetime, and the hidden `Extract<'a, V>` asked for `for<'a>`, which ties the field's lifetime to the cursor's; stable, no `unsafe` |
+| derived impls of sealed engine traits from another crate | a hidden public module, `petritype::wiring`, the seal's one opening, as `petritype::routing` is public for `Routed` |
+| a named return beside the positional and routed ones | marker `Named`; the routed impl asks for a tuple of outputs, so a type deriving both `Routed` and `Outputs` is never ambiguous |
+| an arc declared in one expression, named once | `new(place)`, chainable methods by value, and `named(name)` last, which wraps the arc in a `NamedArc`: only a `NamedArc` is an input of a tuple, and only an arc without a name fills a field of a wiring |
+| transition functions on other threads | `Send + 'static` bounds; a firing's shares always `Send`; a thread started at launch, or a driver's reused worker |
+| async transition functions on any executor | a `Send` future handed to the program's `Spawner`, holding owned loans; no executor in the core |
 | no aliasing between tokens | ownership and moves; `Clone` explicit; `Arc` for sharing; `Arc::make_mut` for copy-on-write |
 | forbid unsafe sharing | `Send + Sync` bounds reject `Rc`, `RefCell`, `Cell` |
 | single writer | `&mut Net` |
 | forward-compatible enums | `#[non_exhaustive]` on `Event` and errors |
-| errors | `thiserror` |
 | surviving user panics | `std::panic::catch_unwind` + `AssertUnwindSafe` |
-| finding the nets inside a token whose type the net has forgotten | trait `Nested`; `T::nets` / `T::nets_mut` monomorphised into `PlaceMeta` as `fn` pointers, as `debug` and `clone` are (slice 15) |
+| finding the nets inside a token whose type the net has forgotten | trait `Nested`; `T::nets` / `T::nets_mut` monomorphised into the vtable as `fn` pointers |
 | an event inside an event inside an event | `Box<Event>` in `Event::Nested`: one level per box, depth unbounded |
-| a key's kind that cannot be written wrong | one typed function per key, `Fn(&T) -> K` with `K` a sealed `KeyType` whose kind is a constant, an `Option` of one a key that may be absent; any other type refused with its own note (2026-12-02) |
-| a key with a fraction in a hashed, ordered index | `Eq`, `Hash` and `Ord` on `KeyValue` written by hand, `-0.0` as `0.0`, through `f64::total_cmp` (2026-12-02) |
-| an arc declared in one expression, named once | `new(place)`, chainable methods by value (`filter`, `at_least`, `count`, `reaching`), and `named(name)` last, which wraps the arc in a `NamedArc`: only a `NamedArc` is an input of a tuple (`InputArc`), and only an arc without a name fills a field of a wiring (`Reads`), so both mistakes are compile errors (2026-12-02) |
-| a per-place closure in a vtable that must stay `Clone` | `Arc<dyn Fn(&dyn Any) -> Option<KeyValue> + Send + Sync>` per key beside the `fn` pointers (slice 18) |
-| a query that costs what it finds, in place then token order | an index of `HashMap<KeyValue, BTreeSet<(PlaceId, TokenId)>>` per key name, kept by the net (slice 18) |
-| an arc that chooses its token by keys, without extracting any | the same index: a `range` over one place of the rarest equality's sets, membership in the others' (slice 19) |
-| a filter on an arc without losing `Copy` on `ArcKind` | the filter beside the kind (`TransitionInfo::filters`, a parallel slice), and on `ArcInfo`, which is not `Copy` (slice 19) |
+| a key's kind that cannot be written wrong | one typed function per key, `Fn(&T) -> K` with `K` a sealed `KeyType` whose kind is a constant |
+| a key with a fraction in a hashed, ordered index | `Eq`, `Hash` and `Ord` on `KeyValue` written by hand, `-0.0` as `0.0`, through `f64::total_cmp` |
+| a query that costs what it finds, in place then token order | an index of `HashMap<KeyValue, BTreeSet<(PlaceId, TokenId)>>` per key name, kept by the net |
+| a filter on an arc without losing `Copy` on the arc's kind | the filter beside the kind, in a parallel list |
 | FIFO places | `VecDeque` |
 
 ## 17. Open questions
 
-- Borrowed transition function parameters: **resolved, slice 2.** The GAT
-  route works under the arity macro and the `for<'a> Fn` bound; no
-  fallback.
-- Identity preservation for pass-through transition functions: **answered
-  by `pass_on`** (round 5b, §7).
-- `Broadcast(value)` sugar: deferred.
-- Stamped net id in `PlaceRef`: **done, slice 2** (§4.1).
-- Observability of an inner net used as a transition (§6.6): how a visualiser
-  reaches inside. Deferred until the Bevy adapter needs it; **answered
-  2026-10-09, slice 15**, by moving the inner net from a transition
-  function into a token. The net lifts every inner event into its own log
-  as `Event::Nested`, with the place and token id of the moment and the
-  inner net's stable `NetId`; a visualiser reads an inner net with
-  `net.nested(place, token)` and follows one by `nested_id` across moves.
-  Paths on the runner protocol and a "descend" view in the Bevy adapter
-  are phases 3 and 4 of the proposal.
-- Stranded in-flight transitions: **done 2026-12-06**, a dropped firing is
-  a failed firing, ended at the net's next call that launches, lands,
-  waits or cancels (§7), and
-  a launch that panics takes none of its tokens. A program holds only a
-  `Firing`, whose firing lands whether it is kept or not, so none is
-  stranded (§6.2).
-- Interop follow-ups (§19), deferred until a user asks, except the first,
-  **done 2026-10-03**: explicit `PlaceId`/`TransitionId`/`TokenId`
-  constructors for a remote mirror (§4.1), instead of going through their
-  `serde` form; parameter lists for
+Planned work is in `dev-docs/API_BUILD_PLAN.md` (stages 5 to 9:
+quantitative places, nets inside nets, definitions, operations, release)
+and later wishes in `dev-docs/FUTURE.md`. Open here:
+
+- **`Broadcast(value)`**, cloning a value into every output place of its
+  type: deferred until asked for.
+- **An id-preserving import** of a marking.
+- **Returning a token to the front of a place** from a transition
+  function.
+- **Inner firings in flight like any other** (stage 6): an inner firing of
+  a deep step runs within its call, and the runner answers nothing else
+  while its function runs (§19.3.5).
+- **Interop follow-ups**, deferred until a user asks: parameter lists for
   `describe` derived from a schema crate rather than written by hand;
-  running a net process's firings with `Mode::Concurrent` (`start`
-  launches one firing at a time in v1); a non-Unix answer to the stdout
-  guard.
+  serving a net process's run concurrently, where a running net takes one
+  turn at a time; a stdout guard where there are no file descriptors, where
+  the runner shares stdout with transition functions today.
+- **A reusable worker pool** shared between runs.
+- **Topology editing at run time** (§11).
 
 ## 18. Implementation plan
 
-The plan was a list of slices, each with its tests, and every slice is
-built. Each line names the sections that describe what it built and, where
-it has them, the files in `petritype/tests/` that hold its tests, which are
-named by the mechanic they test; the numbers stay because this document
-cites them.
+Built: slices 1 to 23 (2026-09 to 2026-10, each with its tests), then the
+stages of `dev-docs/API_BUILD_PLAN.md` to stage 4 with timed transitions,
+and async functions. The tests in `petritype/tests/` are named by the
+mechanic they test. Three changes that no plan numbered keep their reasons
+here:
 
-1. Places and tokens: ids, `NetBuilder`, the read API, the token writes and
-   their events (§4.1, §4.2, §8). Tests: `places_and_tokens.rs`.
-2. Arcs, transition functions over tuples and `transition()` (§4.4, §16).
-   Tests: `declaring_transitions.rs`, with compile-fail cases in
-   `petritype/tests/ui/`.
-3. Enabled transitions, the selector, `step()`, guards, priority, switch on and
-   switch off (§6.1). Tests: `firing.rs`.
-4. Outputs routed by type, `#[derive(Routed)]` (§4.5). Tests:
-   `routed_outputs.rs`.
-5. The placement function (§4.5). Tests: `placement_functions.rs`.
-6. One firing launched, run and landed in separate calls, and `MutateArc`,
-   gone since 2026-12-05 (§6.2, §7). Tests: `launch_and_land.rs`.
-7. Failure (§7). Tests: `failed_firings.rs`.
-8. Build-time checks (§12). Tests: `arcs_and_opt_in_checks.rs`.
-9. Drivers (§13). Tests: `drivers.rs`.
-10. `Command` and `apply`, and the `serde` feature (§9). Tests:
-    `commands.rs`.
-11. `snapshot()` and parameters (§8.2, §10). Tests:
-    `parameters_and_snapshots.rs`.
-12. `petritype-dot` (§14), and the Python examples ported as integration
-    tests.
-13. petritype-bevy, in its own repository (§15): a first cut on 2026-09-20,
-    and its remote source, HTTP behind the `http` feature included, by
-    2026-10-05.
-14. Interop (§19), 2026-10-03: the owned `Topology`, `Serialize` on events
-    and arcs, and the `petritype-runner` crate, held to the shared
-    transcripts (§19.3.10). Tests: `topology.rs`.
-15. Nets as tokens, phase 1 (§6.6), 2026-10-09. Tests: `nets_as_tokens.rs`.
-16. Nets as tokens, phase 2, saving and duplicating (§6.6, §9), 2026-10-09.
-    Tests: `saving_and_duplicating.rs`.
-17. Nets as tokens, phase 3, inner nets on the wire (§19.3.11, PROTOCOL.md
-    §12), 2026-10-09. Tests: `nets_as_tokens.rs`,
-    `parameters_and_snapshots.rs` and `topology.rs`.
-18. Token keys, phase 1, keys and queries (§8.3), 2026-10-09. Tests:
-    `keys_and_queries.rs`.
-19. Token keys, phase 2, arcs with a filter (§8.3), 2026-10-09. Tests:
-    `filters_on_arcs.rs`.
-20. Token keys, phase 3, keys on the wire (§19.3.12, PROTOCOL.md §13),
-    2026-10-09. Tests: `keys_and_queries.rs`.
-21. Engine policies and the protocol's wording gaps (§6.1, §6.6, §13,
-    §19.3.13), 2026-10-12: decisions A and B, shared with the Python track.
-    Tests: `taking_turns.rs`. Its deep policy, and slice 15's passive mark,
-    gave way on 2026-11-21 to the stepping rule per place (§6.6,
-    `tests/stepping.rs`).
-22. Arcs on empty places (§4.4, §6.1, §12, §19.3.14), 2026-10-14; the
-    viewer drew them in petritype-bevy. Tests: `reset_and_survey_arcs.rs`.
-23. Wiring by name (§4.4, §4.5, §5, §16), 2026-10-15. Tests: `wiring.rs`.
-
-Three changes have no slice number, and their reasons are recorded here.
-
-**2026-10-10: the `transit` example runs its own journey.** Stepped in the
-Bevy viewer with nothing switched off, the city of slices 15 to 17 boarded
-its three passengers at `Depot` and alighted them again, for ever, and no
-cabin fired once. `step_deep` fired the outer net first and an inner net
-only when the outer had nothing; the default tie-break took the first
-declared of `Board Depot` and `Alight Depot`, and the two kept each other
-enabled. The acceptance script had hidden it by holding `Alight`, `Depart`
-and `Arrive` back and firing them by hand. An example shows a net that runs
-its process correctly on its own, not a net and a script that makes it
-work, so a vehicle's state became what the Petri net idiom makes it, where
-tokens are in its cabin: one token per door in `Doors Open` or
-`Doors Closed` (§6.6). A first cut the same day kept the phase as a word in
-one token of one place, which the viewer drew as one token with
-`Close Doors` a loop on it, showing nothing of the phase; as two places the
-phase is where the tokens are, each change of phase is an arrow, and more
-doors are more tokens. `Arrive` opens the doors in its own transition
-function, because a cabin that opened its own doors would leave `Depart`
-enabled until the cabin's turn came. Alighted passengers go to `Arrived`
-rather than back to a platform, where they would board again. §19.3.11 has
-what the transcript and the runner gained.
-
-**2026-10-16: the shop surveys, the traffic light resets** (§4.4). Decided
-by Oleg: the shop of slice 22 mixed two mechanics, and emptying the
-promotions read badly, so the shop keeps its survey alone and a new
-example, the traffic light, shows the reset arc. Its light is one place, `Light`, whose one
-token is the colour, since three places (`Red`, `Green`, `Amber`, a token
-standing in one) and four transitions would make a junction of several
-lights unreadable; and it has two transitions, as Oleg expected: `Change`
-for the light and `Go` for the cars.
-
-**2026-10-16: net-declared controls and token styles.** Decided with Oleg:
-a net declares, as data, the buttons it wants and how its tokens look; a
-viewer renders that with widgets it already has and never names a net; and
-a press runs code written beside the net, in the net's language, so its
-every effect is an ordinary event. Since 2026-12-13 that code is a
-function that reads the net and gives one `Command` or none, which the
-net applies whole or refuses whole by the refusal's own code, as Python
-does: a press can no longer leave half its writes behind. The core's
-half is the `control` and `style` modules, the wire's PROTOCOL.md §5.1 and
-§6.6.
-
-- The net carries its controls, the one point where Rust differs from
-  Python's control map kept off the net: the `Net` is what both a runner's
-  factory and the viewer's `NetRes` hand over.
-- `Net::press` checks the value against the control's kind, an option not
-  listed and a number outside a slider's bounds included, so a runner only
-  decodes JSON.
-- A token's fill comes from its place's style (`Net::style`, written
-  `#rrggbb`), and the runner sends it as the token's `fill`: in token
-  entries, in `added` and in a `produced` entry.
-- A style is a fill for now. A glyph and an image join it later, which is
-  why `Style` is `#[non_exhaustive]`.
+- **2026-10-10: the `transit` example runs its own journey.** Stepped in
+  the viewer with nothing switched off, the city boarded its passengers
+  and alighted them again for ever, and no cabin fired once; an acceptance
+  script had hidden it by firing transitions by hand. An example shows a
+  net that runs its process correctly on its own, not a net and a script
+  that makes it work, so a vehicle's state became what the Petri net idiom
+  makes it: one token per door in `Doors Open` or `Doors Closed`. As two
+  places the phase is where the tokens are, each change of phase is an
+  arrow, and more doors are more tokens, where a phase as a word in one
+  token drew as one token with a loop on it.
+- **2026-10-16: the shop surveys, the traffic light resets.** Decided by
+  the owner: the shop mixed two mechanics and emptying the promotions read
+  badly, so the shop keeps its survey and a new example, the traffic
+  light, shows the reset arc. Its light is one place whose one token is
+  the colour, since three places and four transitions would make a junction
+  of several lights unreadable.
+- **2026-10-16: net-declared controls and token styles.** A net declares,
+  as data, the buttons it wants and how its tokens look; a viewer renders
+  that with widgets it already has and never names a net; and a press runs
+  code written beside the net, in the net's language, so its every effect
+  is an ordinary event. Since 2026-12-13 that code is a function that reads
+  the net and gives one `Command` or none, which the net applies whole or
+  refuses whole, as Python does: a press cannot leave half its writes
+  behind. The net carries its controls, where Python keeps its control map
+  off the net, because the `Net` is what a runner's factory and a viewer
+  both hand over. A style is a fill for now; a glyph and an image join it
+  later, which is why `Style` is `#[non_exhaustive]`.
 
 ## 19. Interop: one protocol, two runtimes, two viewers
 
 **Decided 2026-10-03.** A net can run on the Python library or on this
-crate, behind the same server, and be watched in the Svelte frontend
-(petrivelte) or in the Bevy visualiser. A net is written in one language,
-its transition functions are code, so "mix and match" means choosing the
-runtime per net and the viewer per session; a net never moves between
-languages. What makes it work is one protocol, specified once in the
-Python repository: [`../petritype/PROTOCOL.md`](../petritype/PROTOCOL.md)
+crate, behind the same host, and be watched in either viewer. A net is
+written in one language, its transition functions are code, so "mix and
+match" means choosing the runtime per net and the viewer per session; a
+net never moves between languages. What makes it work is one protocol,
+specified once in the Python repository:
+[`../petritype/PROTOCOL.md`](../petritype/PROTOCOL.md)
 (<https://github.com/olenive/petritype/blob/main/PROTOCOL.md>). A net
-process speaks it as newline-delimited JSON on stdin and stdout; the
-server relays the same shapes over HTTP and server-sent events. This
+process speaks it as newline-delimited JSON on stdin and stdout. This
 section is the Rust side only and does not restate the shapes.
-
-The decisions that shape it, all of 2026-10-03:
 
 - **The protocol lives in the Python library**, as its optional
   `petritype.runner` module, because any viewer can then host a Python net
   by spawning it, with no server. This crate conforms to that spec; the
-  shared transcripts (`PROTOCOL.md` §11) are its acceptance tests.
+  shared transcripts are its acceptance tests.
 - **Layout belongs to the viewer.** The protocol carries topology and
-  optional position hints. No runner computes coordinates, so nothing here
-  grows a layout; `petritype-dot` is unaffected and stays a rendering of
-  its own.
-- **Rust nets reach petritype-server as a built Linux binary**: the server's
-  build pipeline gains a cargo step and the worker spawns the artifact. No
-  Rust toolchain on the worker. Details in
-  the server's own docs, which are not yet public.
-- **Python adopts this crate's model of identity**: monotonic token ids that
-  are never reused, and the tokens taken and produced per firing. The
-  protocol's `launched`, `landed`, `failed`, `added`, `removed`, `mutated`
-  and `switched` are `Event`'s variants with names in place of ids.
+  optional position hints. No runner computes coordinates.
+- **A Rust net is shipped as a built binary** that a host spawns, so no
+  Rust toolchain is needed where nets run.
+- **Python adopts this crate's model of identity**: monotonic token ids
+  that are never reused, and the tokens taken and produced per firing.
 
 ### 19.1 Mapping onto §8 and §9
 
-| protocol | Rust |
-|---|---|
-| `topology.places` | `net.places()`: `name`, `type_name`, and `serializable` (new field, §19.2) |
-| `topology.transitions[].detail` | `TransitionInfo::params`, as type names |
-| `topology.arcs` | `net.arcs()`, each with its `name`; an output arc by its name and ends alone |
-| an input arc's `does`, `count`, `at_least` (§5.1) | `ArcKind`'s `does` and `count` by `translate::input_arc`: `"take"`, `"read"` or `"inhibit"`, `Count::All { at_least }` as `"all"` with `at_least`, 0 included (2026-12-02); a reader keeps a word it does not know as `protocol::Does::Other` |
-| an arc's `filter` (§5.1, §13.5) | `ArcInfo::Input::filter` (slice 19), written by `translate::filter_to_wire` |
-| a transition's `guard` (§5.1, §13.5) | `TransitionInfo::guard`, written by `protocol::Guard::of` (2026-12-03) |
-| `topology.places[].nested`, `stepping` (§5.1, §12.2, §12.3) | `TopologyPlace::nested`, written only when true; `TopologyPlace::stepping` as `protocol::Stepping`, written for every place that holds nets, the default included (protocol version 2, §19.3.16; version 1 had `passive`, written when the rule was `Stepping::Passive`) |
-| `path`, `nested_id` (§12.1) | a path is a list of steps (`protocol::PathStep`, since protocol version 2), read by `protocol::parse_path` and resolved one step at a time through `net.nested(place, token)`; a nested id is the inner net's `NetId` printed with its `Display`, read back as a `u64` in that spelling alone (since 0.4.0; compared as text until then) and found by walking every nested place at every depth; mutable reach (`inject`) through `nested_scope` at each level (§19.3.15) |
-| a token's `nets` (§12.2) | `net.nested(place, token)`: each net's name, `id()`, its path (the path of the net the token is in and one step more), `template()`, and the sum of its own places' counts, ports included and the places it has for its subnets' ports not (`translate::own_count`, §19.3.17) |
-| a subnet place, its `ports`, `subnet` and `port` (§5.1, §12.7) | `TopologyPlace::subnet`; its `type_name` is `net.subnet(place)?.template()`, or `""`; its `ports` are the subnet's own places with `TopologyPlace::port`; the places the net has for them (`TopologyPlace::port_of`, its windows) are not listed, and an arc on one names `place` and `port`; `port: true` only in a subnet's own topology (§19.3.17) |
-| `topology.groups`, a place's, subnet place's and transition's `group` (§5.1) | `Topology::groups`, `TopologyPlace::group` and `TopologyTransition::group` of the net read, each written only when set; a port in a subnet place's `ports` carries none (§6.8, §19.3.18) |
-| a port named by the pair (§7.1, §8, §12.7, §13.2) | `protocol::PlaceName`, from a window's `port_of` |
-| a subnet place's entry `{subnet, ports}` (§12.7) | `net.subnet(place)`: its id, path, template and own count, and each port read in the subnet, under the subnet's projection |
-| `subnet_marking_versions`, `outer_marking_version` (§12.7) | the runner's, from the places a core event took, put or put back, or a token event's place (§19.3.17) |
-| `nested` notification (§12.4) | `Event::Nested` and `Event::Subnet`, unwrapped to the event the innermost net logged: one wrapper with the full path, the inner notification built with that net's names and version |
-| inner `marking_version` (§12.3) | the runner's counter per inner net, one per state notification of that net; the outer one does not move |
-| an unnamed `fire` or a running net, inside (§12.3) | `Net::fire_choice_with`, the inner firing within the call: two `nested` lines, around `launched` and around `landed` or `failed`, the entries its launch left told after its `launched` |
-| `topology.places[].keys`, a token's `keys` (§13.1) | `TopologyPlace::keys` as `{name, kind}`, the kinds by the words `string`, `whole`, `boolean`, `real` (2026-12-02), written only when non-empty; `Net::keys`, read when the line is written (slice 20, §19.3.12) |
-| a firing's tokens (§7.1) | each an object: `launched.tokens` `protocol::FiringToken` `{arc, place, port?, id, does}`, `landed.produced` `protocol::Produced` `{arc, place, port?, id, label, fill?, keys?}` (`fill` from `Net::style`, `keys` where the place declares them), `failed.put_back` `protocol::PutBack` `{arc, place, port?, id}`; the arc by its name; `reserved.tokens` as `launched.tokens`; a log entry's `consumed` and `produced` `protocol::LogToken`, shaped as `put_back`, its `outcome` `protocol::LogOutcome`, `landed` or `failed` |
-| `firing` on `reserved`, `launched`, `landed`, `failed`, `function_returned`, an answer and a log entry | the event's `FiringId`, a number |
-| a request's `filter`, `places`, `prefix` (§13.2) | `translate::query`: the filter read by `protocol::Filter::parse`, the standard functions only, the place names resolved to the named net's ids, and the `Query` asked `Net::check_query` |
-| `query`, `distinct` (§13.3) | `Net::query_ids` (slice 20), rendering only the matches written; `Net::distinct_values` |
-| `set_filter`, `matching`, `hidden` (§13.4) | a `Projection` per net, the runner's (§19.3.12): `Net::query_ids` for reads, `Net::matches` for each token an event names, a set of what was shown for the tokens that are gone |
-| `transitions[name]` | `is_switched_on`, `Net::standing` (the priority, the enabling degree, waiting for a free token, firable, what outranks it), `firings_in_flight`, `firings_reserved`, `transition_counts`; `waiting_for_thread` from the library's count of the threads in use, `Net::threads_in_use` |
-| `marking` | `tokens(place)` ids; the wire `label` is `debug(place, token)` cut by the runner at the protocol's 1000 characters, whatever the net's own `label_limit` |
-| token id `"17"` | `TokenId` printed with its `Display` (the bare number) |
-| `progress.counts`, a transition's `counts` (§5.2, §5.4) | `Net::counts()` and `Net::transition_counts(t)` of the net read, per net |
-| `progress.last_landed`, `last_progress_at` | kept by the runner from the net's own `Landed` events, under its own transition names; a failure moves neither, a reset clears both |
-| `marking_version` | the runner's own counter, one per state notification. Not `state_counter`, which starts at 0 again when `reset` rebuilds the net |
-| `generation` | the runner's counter of loads and resets; a rebuilt `Net` numbers its tokens from the start again, which is why the protocol has generations at all |
-| state notifications | `Event` variants, ids resolved to names through the read API, produced tokens labelled with `label()`; `ParamChanged { name }` under that name |
-| `enabled` notification | the runner compares each transition's entry, and the threads in use, after each batch of events |
-| `fire`, `step`, `launch`, `start`, a press that fires or launches | `Net::fire_with`, `fire_choice_with`, `step_with`, `launch_with`, `press_with`, judged against `load`'s `threads`; a run takes one unnamed `fire` per turn; a transition function's return lands by `catch_up`, woken by `Net::wake_on_return` |
-| `inject {place, token}` | `apply_json` of `JsonCommand::Extend` with one token; the new id is read off the `Added` event. Needs a `serializable` place, else `not_serializable`. Into an inner net through `nested_scope` at each level, answered with that net's version, `path` and `nested_id` (slice 21) |
-| `switch_on`, `switch_off` | `net.switch_on(t)`, `net.switch_off(t)` (`Switched`) |
-| `set_param {param, value}` | `JsonCommand::SetParam`; a `transition` is `invalid_params`, as a name the net has no parameter under is; `unsupported` for one not given with `serializable_param` |
-| `get_token {id}` | `net.json()` gives `kind: "json"`; otherwise, or for a token with no JSON form (a NaN or an infinity in it), `debug()` gives `kind: "text"`, untruncated |
-| `reset` | rebuild from the same factory, parameters and threads, the firing count carried on with `Net::continue_firing_ids`; a `load` starts at 1. Both first cancel what is in flight (`Net::cancel_in_flight`) and hand the old net to `Net::continue_abandoned` |
-
-The runner owns the `Net` on one thread and is its only writer, which is
-§9's single-writer rule unchanged. A transition function holds no borrow
-of the net (§6.2), so every request is answered from the live net while
-transition functions run, without `snapshot()`. The runner uses the
-library's public interface alone.
+The runner reads the net through the library's public interface alone,
+and `translate` turns its ids into the wire's names: a place, transition
+or arc by name, a port by the pair of its subnet place and its name, a
+token's id as a string, an inner net by its path or nested id. The
+runner owns the `Net` on one thread and is its only writer, §9's
+single-writer rule unchanged; a transition function holds no borrow of the
+net, so every request is answered from the live net while functions run,
+without `snapshot()`.
 
 ### 19.2 Additive work in the core
 
-All landed 2026-10-03, the core part of slice 14. All behind the existing
-`serde` feature except the first two:
-
-- `PlaceInfo::serializable: bool`. `PlaceInfo` is `#[non_exhaustive]`, so
-  adding a field breaks nothing. Always present, `false` without `serde`.
-- `Net::debug` and `Snapshot::debug`, the `Debug` rendering before
-  `label_limit` is applied. Done 2026-10-03. Without it a non-serializable
-  token's "full value" on the wire would have been the net's 100-character
-  label.
-- An owned `Topology` (`net.topology()`, and the same on `Snapshot`): places,
-  transitions and arcs as owned values, `Serialize` with `serde`. A render
-  thread or a runner can then hold the shape of the net without a borrow.
-  As built: `Topology { places: Vec<TopologyPlace>, transitions:
-  Vec<TopologyTransition>, arcs: Vec<ArcInfo>, topology_counter }`, shape
-  only (no counts, no switches), each entry carrying its id although index
-  and id agree, and no `NetId` because that is process-local. One
-  crate-private constructor builds it from the read API, and `Snapshot`
-  gained `arcs()` so both sides derive arcs through the same helper.
-- `Serialize` (not `Deserialize`) on `Event`, `ArcInfo` and `ArcKind`, in
-  their id form, for logs and tests. Shapes: `ArcKind` writes its fields,
-  `"does":"take","count":1` (§4.4); `ArcInfo` is tagged under `"arc"`,
-  with the kind's fields beside its own; `Event` is tagged under `"event"`
-  with variant names in snake_case (`"param_changed"`).
-- Slice 19: `Serialize` on `Filter`, in the protocol's shape (§13.2). An
-  arc's filter is written on its
-  `ArcInfo` and in `TopologyTransition::filters`, each only where there is
-  one.
-
+The core gained what a reader of a remote net needs and nothing of the
+wire: an owned `Topology` (shape only, `Serialize` with `serde`), the
+untruncated `Debug` text of a token, `Serialize` on events and arcs in
+their id form for logs and tests, and the public id constructors (§4.1).
 The protocol's own shapes, keyed by names with string token ids, live in
-`petritype-runner`, not in the core: the core's types must not be frozen by
-a wire format they do not own. `Snapshot` stays unserialisable; tokens are
-`dyn Any` and have JSON only on `serializable` places.
+`petritype-runner`: the core's types must not be frozen by a wire format
+they do not own.
 
 ### 19.3 The `petritype-runner` crate
 
-**Designed and built 2026-10-03**; as-built notes in §19.3.10, nested nets in §19.3.11, keys in §19.3.12, the protocol's wording gaps and the engine policies in §19.3.13, protocol version 2 in §19.3.15 and §19.3.16, subnet places in §19.3.17, groups in §19.3.18, four more shared transcripts and `--net` in §19.3.19. A library crate in this
-workspace plus an example binary. A net's transition functions are the
-user's code, so the binary is always the user's own: it lists its nets and
-hands over to the crate. Dependencies: `petritype` with `serde`, `serde`,
-`serde_json`, and `rustix` (Unix only, for the stdout guard). No async
-runtime: the protocol is one line in, some lines out, and a transition
-function runs on a thread of its own.
-
-The example binary (`examples/parcel_runner.rs`, its nets in
-`parcel_runner/nets.rs`) carries the conformance nets of PROTOCOL.md §11,
-and only those. A conformance net that is one of the core's examples is
-not copied: `nets.rs` includes the core's file with `#[path]` and registers
-its build function as the entry's factory, as for `parcel-distribution`
-(`petritype/examples/parcel_distribution/net.rs`,
-`build_parcel_distribution`), `transit` (`petritype/examples/transit/net.rs`,
-`build_city`) and `wildlife` (`petritype/examples/wildlife/net.rs`,
-`build_wildlife`).
+**Designed and built 2026-10-03.** A library crate in this workspace plus
+an example binary. A net's transition functions are the user's code, so the
+binary is always the user's own: it lists its nets and hands over to the
+crate. No async runtime: the protocol is one line in, some lines out, and
+a transition function runs on a thread of its own or as a task of the
+spawner its host gives (`main_with_spawner`). The example binary
+(`examples/parcel_runner.rs`) carries the conformance nets of PROTOCOL.md
+§11, and only those, including the core's example nets by path rather
+than copying them. `HostServer` serves a net that a program builds and
+fires from its own code to a viewer on the same machine.
 
 #### 19.3.1 What the user writes
 
-```rust
-use petritype_runner::{Hosting, LoadError, NetEntry, ParamSpec, Params};
+`petritype_runner::main([NetEntry::new("name", build), ..])`, each entry a
+factory from the load parameters to a built net; `NetEntry::typed`
+decodes the parameters first. A factory that panics is `load_failed`.
 
-fn main() -> std::process::ExitCode {
-    petritype_runner::main([
-        NetEntry::new("parcel-distribution", parcel::build)
-            .description("Sort and dispatch parcels")
-            .param(ParamSpec::new("trucks", "u32").default(2)),
-        NetEntry::new("feed-watcher", feeds::build).hosting(Hosting::Continuous),
-    ])
-}
-
-// A factory takes the load parameters as JSON and returns a built net.
-// `Params` is `serde_json::Map<String, serde_json::Value>`.
-fn build(params: &Params) -> Result<petritype::Net, LoadError>;
-```
-
-- `main` takes any `IntoIterator<Item = NetEntry>`. Factories are stored
-  boxed (`Box<dyn Fn(&Params) -> Result<Net, LoadError> + Send + Sync>`),
-  so `NetEntry::new` and `NetEntry::typed` take `impl Fn` and a plain `fn`
-  works.
-- `LoadError::{InvalidParams(String), Build(BuildError), Other(String)}`
-  maps to `invalid_params`, `load_failed`, `load_failed`. A factory that
-  panics is `load_failed` with the panic message (`catch_unwind`, as
-  transition functions already get in slice 7).
-- `NetEntry::typed::<P: DeserializeOwned>(name, fn(P) -> Result<Net, LoadError>)`
-  decodes the parameters first and reports a bad one as `invalid_params`.
-- **For phase 3 of nets as tokens** (2026-10-09): the core's `Templates`
-  (§6.6, slice 16) stores factories of this shape, `Fn(&Params) ->
-  Result<Net, E>` with the error boxed, and `petritype::Params` is the same
-  `serde_json::Map<String, serde_json::Value>` as the runner's, so a
-  `NetEntry` factory can be registered as a template as it is (`LoadError`
-  being an error that converts into a boxed one) and a template's net loaded
-  as an entry.
 - **Registry: a plain function table**, passed to `main`. Chosen over a
-  `register!` macro collecting entries at link time (`inventory`-style):
-  no extra dependency, no linker behaviour to explain, and the list of nets
-  is visible where the binary starts.
-- `Hosting::{Manual, Continuous, Batch, Cron(&'static str)}` becomes
-  `describe`'s `mode` (`"manual"`, `"24/7"`, `"batch"`, `"cron"`) and
-  `schedule`, the same hints Python's `@petri_net` declares. `Manual` is the
-  default.
-- `main` handles `--describe` (print the `describe` answer as one line, exit
-  0), no arguments (serve stdin), and anything else (usage on stderr, exit
-  2). `runtime` is `"rust"`, `runtime_version` the `petritype` crate
-  version.
+  `register!` macro collecting entries at link time: no extra dependency,
+  no linker behaviour to explain, and the list of nets is visible where
+  the binary starts.
+- **A factory has the shape of a template** (§6.6): the core's `Templates`
+  store factories of the same shape over the same `Params`, so an entry
+  can be registered as a template as it is and a template's net loaded as
+  an entry.
+- `Hosting` gives `describe`'s `mode` and `schedule`, the hints Python's
+  `@petri_net` declares. `runtime_version` is the runner crate's version,
+  which this workspace keeps the same as the library's.
 
 #### 19.3.2 Three layers, and only the outer one does I/O
 
-1. **`protocol`**: the wire shapes as serde types, keyed by names with
-   string token ids, and the closed set of error codes. Nothing here knows
-   about a `Net`. This is where PROTOCOL.md's JSON lives in Rust, and it is
-   deliberately not in the core (§19.2).
-2. **`Owner`**: the state machine. It owns the registry and `Option<Loaded>`
-   and exposes one method, `handle(&mut self, Input) -> Vec<Outgoing>`:
-
-   ```rust
-   enum Input    { Request(Request), Returned, Tick }
-   enum Outgoing { Line(String), Exit }
-   ```
-
-   `Line` is a notification or a response, already serialised, in the order
-   it must be written. The net starts a thread for each transition
-   function that is not inline; the function given to
-   `Owner::wake_on_return` is called when one returns, and the caller
-   feeds `Returned`; `Owner::wake_in` says when the earliest real-time
-   limit or net-time deadline of a firing in flight anywhere in the tree
-   comes, for a `Tick`, and while a run goes the next thing due on the
-   clock and its `until` too. A run that comes to rest on a clock that
-   stands still advances it up to its `until`, telling each advance by
-   `clock` and `enabled`, or stops waiting for the clock; on a
-   clock that moves it waits for that `Tick`. `Owner` creates no threads,
-   reads every instant from the loaded net's clock as it tells it and
-   every real time from its source, so it is handed no time, and writes
-   nothing, which is what makes every behaviour below testable by feeding
-   inputs and reading lines, and what the transcript tests (§19.3.8)
-   drive.
-3. **`main`**: the stdout guard, a reader thread that parses stdin into
-   `Input::Request` (a malformed line becomes an `invalid_params` error
-   response carrying the line's `id` if one could be read, else `""`); a
-   writer thread that owns the duplicated stdout and takes whole batches of
-   lines, so nothing ever splits a request's notifications from its
-   response; a heartbeat thread (§19.3.5); one `mpsc` channel that the
-   reader and the transition functions' returns feed; and the loop, which
-   waits for a message or `wake_in` and for nothing else, `handle`s it,
-   hands the batch to the writer, and stops on `Exit` or end of file. It
-   waits in the machine's time: a `ManualTime` moved by hand does not wake
-   it, and nothing over the wire can make one.
+1. **`protocol`**: the wire shapes as serde types and the closed set of
+   error codes. Nothing here knows about a `Net` (§19.2).
+2. **`Owner`**: the state machine, `handle(Input) -> Vec<Outgoing>`, each
+   outgoing line already serialised, in the order it must be written. It
+   creates no threads, reads every instant from the net's clock and every
+   real time from its source, and writes nothing, which is what makes every
+   behaviour testable by feeding inputs and reading lines.
+3. **`main`**: the stdout guard (a transition function's `println!` goes to
+   stderr, not into the protocol stream), a reader thread, a writer thread
+   that takes whole batches so nothing splits a request's notifications
+   from its response, a heartbeat thread, and a loop that waits for a
+   message or the owner's next wake and for nothing else.
 
 #### 19.3.3 What `Loaded` holds besides the net
 
-The core dropped these on purpose (§2); the runner keeps them:
-
-| field | why |
-|---|---|
-| `topology: Topology` | the name tables, taken once per generation (§19.2); every id in an event is resolved through it |
-| `generation`, `marking_version`, `running` | §4 of the protocol; `marking_version` continues across `load` and `reset` and never decreases, which is our reading of a spec that says both "sets a new value" and "does not move it" (flagged upstream) |
-| `flights` | the loaded net's firings told launched and not yet ended, for the log, `duration_ms`, the heartbeat and the earliest limit |
-| `threads` | the thread limit `load` stated; the threads in use are the library's count (§19.3.5) |
-| `waits`, `ends`, `turn` | the `fire` and `step` requests whose answers wait, how each firing they name ended as its line told it, and the run's own firing |
-| `deferred: VecDeque<Request>` | reads addressed into a net a firing in flight holds, served after that landing |
-| `carried` | the abandoned functions taken on from the nets replaced, with their generation |
-| `last_enabled`, `last_in_use` | the last entries and threads in use sent, compared after every batch |
-| `log: VecDeque<LogEntry>` (1000) | `get_log`; each entry keeps, off the wire, the chain of nested ids it happened in (slice 17) |
-| `inner: HashMap<NetId, Inner>` | slice 17: per inner net, its own `marking_version`, `Topology` and `Names`, progress, last enabled set, template and last path (§19.3.11) |
-| `touched: Vec<NetId>` | slice 17: inner nets with events since their enabled set was last compared |
-| `projection: Option<Projection>` | slice 20: the connection's filter for the outer net and what it has been shown (§19.3.12); an inner net's is in its `Inner` |
-| `progress: {last_landed, last_progress_at}` | `progress`, the outer net's own; an inner net's is in its `Inner` (per net since protocol version 2, §19.3.15); the counts are the core's |
-| `idle: bool` | one `idle` per idle spell |
-| `factory`, `params` | `reset` rebuilds from them |
+What the core dropped on purpose (§2) and the wire needs: the topology's
+name tables, the generation and `marking_version`, the firings told and
+not ended, the answers that wait, the abandoned functions carried over
+from the nets replaced, the last enabled sets sent, the log, a record per
+inner net, the connection's projection, progress, and the factory and
+parameters a `reset` rebuilds from. `marking_version` continues across
+`load` and `reset` and never decreases, the runner's reading of a spec
+that says both "sets a new value" and "does not move it".
 
 #### 19.3.4 Translating events
 
-The owner asks the net it loads to keep its record: every connection hears
-every event until stage 8's `subscribe`. After every core
-call that can change the net, it drains the record and writes one
-notification per event, in order, each stamped with the
-`marking_version` it raised to, and then compares `net.enabled()` to the
-last set sent. Only then does it write the response, which is the protocol's
-"notifications before the response" rule.
-
-| `Event` | notification |
-|---|---|
-| `Launched` | `launched {firing, transition, launched_at, tokens}`, the event's own time |
-| `Landed` | `landed {firing, transition, produced, duration_ms}`, the time since its `launched` was told, or, for an inner firing an unnamed `fire` made, since its launch |
-| `Failed` | `failed {firing, transition, kind, error, put_back}`, `kind` the `FailureKind` as serde writes it (`"transition_function"`, `"result"`, ...); the log gets a `"failed"` entry |
-| `Added` / `Removed` / `Mutated` | `added` / `removed` / `mutated` (a caller's replace), or under the connection's filter `hidden`, or an `added` or a `removed` for a replace across it (§19.3.12) |
-| `Switched` | `switched` |
-| `ParamChanged` | `param_changed {param}`, the name the event carries |
-| `Resynced` | `reloaded {reason: "resync"}` (slice 16's `import_marking`), which moves no version |
-| `Nested` | `nested {path, nested_id, event}` around the inner net's own notification (slice 17, §19.3.11) |
-
-A token entry on the wire is `{id, label}` (a firing's tokens have shapes
-of their own, §19.1): the id is `TokenId`'s `Display`, the
-label `debug()` cut at 1000 characters on a character boundary with `"..."`
-(§19.1). Rust places are monomorphic, so `type_name` is never sent, and
-`fill` was not either until 2026-10-16, when a place's style came to give
-one (`Net::style`, written `#rrggbb`, §18). What a token has besides, since
-slice 18, is keys (§8.3): named values its place derives from it, which the
-protocol's §13 puts on a token entry as `keys: {name: value}` (from
-`Net::keys`) and on a place as `keys` with their kinds (from
-`TopologyPlace::keys`), and the runner writes them
-since slice 20 (§19.3.12). A transition's `detail` is
-`{params}`; `priority` is `priority_of` behind `catch_unwind`
-and omitted if the closure panicked, returned NaN or an infinity.
+The owner keeps its net's record, and after every core call that can
+change the net it writes one notification per event, in order, each
+stamped with the `marking_version` it raised to, then compares the enabled
+sets, and only then writes the response: the protocol's "notifications
+before the response". A token's label is its `debug` text cut at the
+protocol's 1000 characters, whatever the net's own `label_limit`; an
+event the runner does not know becomes `reloaded {reason: "resync"}`.
 
 #### 19.3.5 The firing cycle
 
-PROTOCOL.md §6.3 is the contract; this is how the runner keeps it.
-
-- `fire`, `step`, `launch` and a press that fires or launches call the
-  library (`fire_with`, `fire_choice_with`, `step_with`, `launch_with`,
-  `press_with`) with `Launch { threads, wait: false }`: the owner never
-  waits for a transition function. A firing reserved is told `reserved`
-  and answered apart; no answer waits for it. Each call's events are told,
-  its landings first, then the answer, at once or, with `wait`, once each
-  firing it launched has told its end. Any number of firings are in
-  flight; every request is handled when it arrives, but for a read
-  addressed into a net a firing holds.
-- A transition function's return calls the net's wake, which feeds
-  `Returned`; the owner then calls `catch_up` and tells what landed, the
-  `enabled` after it, and the answers that waited. Whatever input comes
-  next also lands what has returned first, so a wake the loop's full
-  channel drops loses nothing. `wake_in` asks for a `Tick` at the earliest
-  limit in the tree, when `catch_up` fails the firing out of time. Nothing
-  polls.
-- The threads in use on the wire, in `threads`, are the library's count,
-  `Net::threads_in_use`, which changes only at a line: a call counts from
-  its `launched` to its `landed`, `failed` or `try_failed`, an abandoned one
-  to its `function_returned`. `waiting_for_thread` is judged against them.
-- A running net takes one turn at a time, an unnamed `fire`, the next once
-  its own firing has ended; a turn that ended within its call asks for a
-  tick (`wants_tick`), which the loop holds back until no request waits,
-  so a `stop` is heard first. It stops on the first failure told in its
-  tree while it runs, a cancel excepted, whoever launched the firing, a
-  request's included; on a refusal or a failed choice it meets; and when
-  nothing could launch with nothing in flight (`idle` once per spell for
-  `Continuous`). A request's refusal never stops it.
-- A firing inside an inner net runs within the unnamed `fire` that made
-  it, until stage 6: the owner answers nothing else while its transition
-  function runs. `fire_choice_with`'s function takes, at that launch, the
-  entries to tell after its `launched` and names the firing in the status
-  cell.
-- The heartbeat thread writes `heartbeat` every period from a status cell
-  the owner sets after each input: of the loaded net's firings in flight,
-  the one launched earliest, or an inner one while it runs and none of the
-  loaded net's does; beside it, the firings reserved and in flight across
-  the tree. Its `marking_version` is stamped by the writer, which alone
-  knows which lines went out before it.
+PROTOCOL.md §6.3 is the contract. The owner never waits for a transition
+function: it launches with `wait: false`, and a function's return wakes the
+loop, which lands it with `catch_up`. Nothing polls. The threads in use on
+the wire are the library's count, so they change only at a line. A
+running net takes one turn at a time, an unnamed `fire`, and a turn that
+ended within its call asks the loop for a tick, which the loop holds back
+until no request waits, so a `stop` is heard first. An inner firing runs
+within its turn's call (§17), so the owner answers nothing else while its
+function runs.
 
 #### 19.3.6 Load, reset, shutdown
 
-- `load {net, params, threads}`: the factory runs on the owner thread under
-  `catch_unwind`, after `load_progress`; on success the old net is done
-  with: what returned lands, what is in flight is cancelled
-  (`cancel_in_flight`) and told, the answers that waited for it are
-  written, and the new net takes on its abandoned functions
-  (`continue_abandoned`) before `reloaded` and the answer. `reset` is the
-  same with the same factory, parameters and threads, carrying the firing
-  count on. A run in progress stops with no `execution_stopped`.
-- `shutdown`: answer `{status: "ok"}`, then `Exit`; transition functions
-  still running are abandoned with the process. End of file on stdin is
-  `Exit` without a response.
+`load` runs the factory on the owner's thread; on success the old net is
+done with (what returned lands, what is in flight is cancelled and told)
+and the new net takes on its abandoned functions before `reloaded` and the
+answer. `reset` is the same with the same factory, parameters and threads,
+carrying the firing count on. `shutdown` answers, then exits; transition
+functions still running are abandoned with the process.
 
 #### 19.3.7 Error mapping
 
-`CommandError` and `NetError` variants map onto the protocol's closed set:
-unknown place or transition names and ids to `unknown_place`,
-`unknown_transition`, `unknown_token`; a place without a JSON form to
-`not_serializable`; a decode failure to `invalid_token`, a nested token
-whose saved net the core refuses included (§12.5); a parameter name the net
-does not know to `invalid_params` (`unsupported` until slice 17) and a
-parameter not given with `serializable_param` to `unsupported`; an address that names no
-live inner net to `unknown_net`; a request before `load` to `not_loaded`;
-malformed params to `invalid_params`; anything else to `internal` with the
-error's `Display` as the message. The mapping is one function with a test
-per arm.
+`CommandError` and `NetError` map onto the protocol's closed set of codes
+in one function with a test per arm (`errors.rs`); anything else is
+`internal` with the error's message.
 
 #### 19.3.8 Tests
 
-- **Unit**: `Owner` driven directly. Each method has a test feeding a
-  request and asserting the exact lines out, including the order of
-  notifications before responses, the deferred `step`, the out-of-order
-  reads, quiescence and `idle`, failure stopping a run, generation and
-  version arithmetic, and the error mapping.
-- **Transcripts**: `tests/protocol/*.json`, the format this crate defines
-  and the Python repository will adopt (§11 of the protocol): `{net, params,
-  exchanges: [{send: request, expect: [line, ...]}]}` where an expected line
-  may use the masks `"<label>"`, `"<time>"`, `"<ms>"` and `"<id>"` in any
-  string position. A harness runs the conformance nets through `Owner`
-  (no process), feeding each `Launch` back synchronously, and compares
-  every line as it is told, folding nothing. Both
-  runtimes tell every firing as `launched` then `landed` or `failed`, so
-  that a viewer watching a slow transition function sees its inputs taken
-  while it runs; reads meanwhile show the taken inputs gone.
-- **Process**: one test spawns the example binary, sends `describe`, `load`,
-  `fire`, `shutdown` over real pipes, and checks that a `println!` in a
-  transition function arrived on stderr, not stdout.
+`Owner` is driven directly, a request fed and the exact lines out
+asserted. The shared transcripts in `tests/protocol/`, verbatim copies of
+the Python repository's recordings, replay through `Owner` with no
+process, every line compared as it is told; they replay again against the
+example binary over real pipes with `--net`, and against the Python
+repository's originals when it is checked out beside this one. A process
+test checks that a `println!` in a transition function arrives on stderr.
 
 #### 19.3.9 Not in this slice
 
-HTTP and server-sent events (the host relays); protocol version 0; token
-fills (until 2026-10-16, when a place's style came to give them, §18) and
-position hints (nothing in the core produces them); `get_state
-{token_limit}` beyond the default 200 and `get_place_tokens` paging are in,
-but no complete-snapshot cache, because reads are answered from the live net.
+HTTP and server-sent events are a host's to relay: the runner speaks lines
+on stdin and stdout, or over a local TCP connection from `HostServer`.
+Position hints: nothing in the core produces them. No complete-snapshot
+cache, because reads are answered from the live net.
 
 #### 19.3.10 As built, 2026-10-03
 
-Where the implementation settled something the design left open, or chose
-differently, with the reason:
-
-- **A firing made within one call**, an inner one of a deep step, is told
-  as `launched` then `landed` or `failed` like any other, its
-  `duration_ms` the time the call took, measured by the owner round it.
-- **`enabled` is compared after every batch**, a launch's included, so an
-  `enabled` follows a `launched` that changed the set. For a firing made
-  within one call, the sets are taken from the net as the inner launch
-  left it (`Net::fire_choice_with`); what comes into
-  a filter's view waits for the landing. One a control's command or the
-  host program makes is not watched, and is compared once, after it. At
-  `load` and `reset` the set is recorded silently; the `reloaded` already
-  means "refetch".
-- **Inline runs stay interruptible.** A running net whose next firing is
-  inline fires one per `handle` and `Owner::wants_tick()` asks the loop for
-  a `Tick`, which it hands over once nothing else waits, so a `stop` between
-  firings is heard before the next one (§19.3.5).
-- **Answered while a transition function runs**: the five reads and
-  `stop`, plus `describe` and `shutdown`.
-- **Heartbeat** carries `marking_version` and `running` like every
-  notification, read from atomics the owner mirrors (`running` also before
-  an inline transition function, §19.3.5); sent only while a net is
-  loaded. Period from `PETRITYPE_RUNNER_HEARTBEAT_MS` when set, for tests.
-- **Load parameters**: `ParamSpec` defaults are filled in before the
-  factory runs; a missing required parameter is `invalid_params`.
-- **`set_param`**: a value that does not decode is `invalid_params`; a
-  parameter the net knows but did not register for the wire is
-  `unsupported`.
-- **`describe`** omits `schedule` and `description` when absent; the
-  protocol's example was corrected to match the same day.
-  `runtime_version` is the runner crate's own version; the core exports no
-  version constant.
-- **Future `Event` variants** the runner does not know become `reloaded
-  {reason: "resync"}`. `load_progress` is sent for `load` only.
-- **Token ids start at 0** in Rust and at 1 in Python. PROTOCOL.md §2 and
-  §4 now say ids and version steps are the runtime's business and
-  §11 has shared transcripts mask `<id>` and `<version>`. The wire label cap
-  of 1000 characters includes the `...` marker (§5.3), which the runner
-  honours.
-- **Four transcripts** in `petritype-runner/tests/protocol/`: describe and
-  load and state; steps with inject and `get_token`; switching on and off,
-  a failing transition function, `set_param` and reset; a continuous net
-  going idle and waking. (Gone in round 6c of stage 2: the folder now
-  holds copies of all 24 shared transcripts and none of its own.)
-- **Shared transcripts** (2026-10-03): the harness gained `<any>`,
-  `{"<unordered>": [...]}` (with backtracking) and `<id:NAME>`, reads the
-  shared set from `../petritype/tests/protocol/` or
-  `PETRITYPE_PROTOCOL_TRANSCRIPTS` and skips with a message when neither is
-  there, and replays it against the conformance net alone, the §11 rule
-  settled when the first meeting of the two runtimes showed `describe` as
-  the only difference. Everything else matched first time: `enabled`
-  timing, `load_progress`, progress, log entries, `execution_stopped`,
-  slots, `reloaded`, `get_token`. (`{"<unordered>": [...]}` went on
-  2026-12-05, in stage 2: the transcripts record a topology's arcs in the
-  order PROTOCOL.md §5.1 states.)
-- The crate is `#![forbid(unsafe_code)]`; the fd swap is `rustix`'s
-  `fcntl_dupfd_cloexec` and `dup2_stdout`. The non-Unix path compiles and
-  is untested.
+Token ids start at 0 here and at 1 in Python; the protocol leaves ids and
+version steps to the runtime, and shared transcripts mask them. The crate
+is `#![forbid(unsafe_code)]`.
 
 #### 19.3.11 Nested nets on the wire, 2026-10-09
 
-Phase 3 of nets as tokens, slice 17: the proposal's R8, on PROTOCOL.md §12,
-which the Python track wrote first and this runner conforms to. The shared
-transcript `05_nested_nets.json`, over the conformance net `transit`,
-replays here unchanged, both from the Python repository and from a verbatim
-copy in `tests/protocol/`. It was recorded again on 2026-10-10 for the net
-that runs its own journey (§6.6, §18), with nothing held back, and replays
-unchanged too, after one runner fix: an injected token's inner nets get
-their records at the inject (below). Recorded again the same day for the
-doors as two places, `Doors Open` and `Doors Closed`, it replays with no
-runner change.
-
-- **Addressing** (§12.1). Every read and `inject` takes `path` or
-  `nested_id`; both is `invalid_params`, neither the outer net. A path is
-  walked level by level through `Net::nested`. Until protocol version 2
-  (2026-11-21, §19.3.15) it was text: the entry's name, then per level the
-  place, `#` and the token id, and the net's name in the token, joined with
-  `/`; since then it is a list of steps, `[]` the outer net. A
-  nested id is the inner net's `NetId` as its `Display` prints it, read
-  back as a `u64` in that spelling alone (since 0.4.0), so `"07"` names no
-  net, and found by walking every nested place, passive ones included, at
-  every depth. No
-  match is `unknown_net`, and the message names the step that failed (by
-  its index from 0) or the id. `step`,
-  `start`, `stop`, `reset`, `switch_on`, `switch_off` and `set_param` act on the
-  outer net alone, and a `path` or `nested_id` on one is `invalid_params`
-  (`step` too, as in the Python runner). An `inject` into an inner net goes
-  through `nested_scope` at every level, so its `added` is lifted level by
-  level as each scope closes.
-- **A record per inner net** (`Loaded::inner`, by `NetId`; §12.3): its own
-  `marking_version` (0 when first seen, one more per state notification of
-  that net), its `Topology` and `Names` (taken once: an inner net's
-  topology never changes), its progress, its last enabled set, its
-  template and the path it was last seen at. Made at `load` and `reset` by
-  walking the marking, at an `inject` for the nets inside the token it
-  brings (since 2026-10-10, as the Python owner does: the transcript's
-  injected shuttle announces the empty set its first firing leaves), or
-  when a request names the net (in each case the enabled set is taken
-  silently, as `load` takes the outer one), or when one of its events
-  arrives first (its enabled set empty, so a non-empty one is announced).
-  Dropped eagerly, at the first landing or inner firing after which its id
-  no longer resolves: one walk of the nested places per landing, never
-  while a firing holds a token, so a vehicle in transit keeps its record
-  and its version. Since 2026-11-28 the walk that makes records for new
-  nets and drops those of nets gone is one walk, and a step, a landing or
-  an inject takes it only when its events, at some depth, put, took,
-  added, removed or changed a token of a place that holds nets; a firing
-  that moves plain tokens inside an inner net walks nothing. A press and
-  the host program's changes walk every time, since their code can put a
-  net in place of another through `nested_scope` and log nothing of it. An
-  inner net whose enabled set is compared is looked for by the path its
-  record last saw it at, and by a walk only when that path no longer leads
-  to it. `load` and `reset` drop them all.
-- **Versions are per net.** A `nested` line carries the outer
-  `marking_version`, unchanged; the inner net's is inside its `event`.
-  `nets[].count` is a hint read with the outer state.
-- **The `nested` wrapper** (§12.4). `flush_events` unwraps an
-  `Event::Nested` to the event the innermost net logged and writes one
-  `nested {path, nested_id, event}` whatever the depth: the inner
-  notification built as the outer net's would be, with that net's names,
-  version and labels. The path is the places and tokens the event was
-  lifted under, place names taken from the records of the nets above.
-  Labels come from the inner net when it can be reached. When it cannot,
-  its token being in a firing's hands or gone by the time the events are
-  written, an inner `added`'s label is `""` (a `mutated`'s is left out).
-  An inner `ParamChanged` carries its name. `Resynced` inside is `nested`
-  around `reloaded {generation: 1, reason: "resync"}`; outside it is
-  `reloaded {reason: "resync"}`, mapped explicitly now, as an unknown
-  variant still is.
-- **The wire tells a firing's inner effects before the firing's
-  landing**, in the order the core logs them (rule 2 of §6.6): `Board`
-  reads `launched`, `nested` `added`, `landed`, the path on the `nested`
-  line being the station the vehicle is passed on to.
-- **Inner firings are inline.** An unnamed `fire` takes the turns of
-  §6.6 (`Net::fire_choice_with`); an inner firing is launched, run and
-  landed within the call, the inner net logging `Launched` and `Landed`
-  or `Failed`, and the wire says two `nested` lines, around `launched` and
-  around `landed` or `failed`. The answer's entry for it carries `path`,
-  `nested_id`, the firing's id in the inner net and its end; no entry
-  means nothing could launch anywhere outside passive places. A running
-  net does the same, one inner firing per `handle` with `wants_tick`
-  asking for the next, so a stop or an `idle` comes only with nothing in
-  flight in the tree, a passive place's net included, and says what the
-  net waits for (`waiting`), `execution_stopped {reason:
-  "no_enabled_transitions"}` meaning nothing does; an inner failure stops
-  a run as an outer one does. Progress is per net
-  (PROTOCOL.md §5.4): an inner net's counts its own firings.
-- **Inner `enabled`** (§7.2, §12.4). After a batch, after the outer
-  `enabled`, each inner net that had events since the last compare is
-  compared with the last set sent for it,
-  and `nested` around `enabled` goes out when it differs. It moves no
-  version. As `05_nested_nets.json` has it: the cabin's `["Sit"]` after the
-  first board, nothing at load.
-- **Reads** (§12.2, §12.3). `topology.places[]` carry `nested` and
-  `passive` when true (since protocol version 2 a place that holds nets
-  carries `stepping` in place of `passive`, §19.3.16). Every token entry (`get_state`, `get_place_tokens`,
-  `get_token`) carries `nets: [{name, nested_id, path, template?, count}]`
-  when its token holds nets; `produced`, `added` and `mutated` carry none.
-  An inner `get_state` is that net's state: `net` its name in its token,
-  `generation` 1, its own version, topology, transitions, marking and
-  progress, plus `path`, `nested_id` and `template`; `get_place_tokens` and
-  `get_token` echo `path` and `nested_id`. `inject` into an inner net
-  answers with that net's version and no address, as the shared transcript
-  has it (until 2026-10-12: now with `path` and `nested_id` too,
-  §19.3.13). While a firing is in flight, a read whose address does not
-  resolve waits for the landing (the net may be inside the token it took)
-  and is answered then, or `unknown_net`; every other inner net is read at
-  once. Inner firings run inline on the owner thread, so nothing is read
-  during one.
-- **The log** (§8) is one ring. Every entry starts at its firing's
-  `launched_at`, as its `Launched` gave it. An inner firing's entry, written
-  when its `Landed` or `Failed` is flushed (`duration_ms` the time its
-  transition function took when the runner ran it and 0 when the host
-  program made the firing), carries `path` and `nested_id` and the inner
-  net's place names and ids; `seq` is shared. Each entry keeps, off the
-  wire, the chain of nested ids from the outer net down, and `get_log`
-  with an address keeps the entries whose chain holds that net: its own
-  and those of the nets inside it.
-- **Errors.** `set_param` naming a parameter the net does not have is
-  `invalid_params`, as `05_nested_nets.json` pins (it was `unsupported`):
-  the runtime does set parameters, the request named one that is not there.
-  `unsupported` stays for one not given with `serializable_param`. A nested
-  token the core refuses on `inject` (an unknown template, a parameter the
-  template does not declare, an unknown inner place or transition, an inner
-  token that does not decode) comes back from the core as `InvalidToken`,
-  so `invalid_token` (§12.5) with no new arm.
-- **The harness** (`tests/transcripts.rs`) replays a transcript over a
-  conformance net against that net alone, wherever the file is. It gained
-  the `<path>` mask and captures substituted inside a longer string when
-  sending (a text path's token, both gone with protocol version 2,
-  §19.3.15), and folds of a firing's two pieces into one `fired`, gone on
-  2026-12-06. Our transcript 01's `describe` lists `transit` too, since the
-  example binary carries it, and 03 has `invalid_params` for the unknown
-  parameter.
-- **Deferred.** Inner firings on threads of their own; an id-preserving
-  import. (Keys, queries and filters, deferred here, landed as slice 20,
-  §19.3.12.)
+An inner net is addressed by its path, a list of steps from the loaded
+net, or by its nested id (PROTOCOL.md §12). The runner keeps a record per
+inner net, its own version, topology, progress, enabled set and
+projection, made when the net is first seen and dropped once its id no
+longer resolves; versions are per net. An inner net's events go out in one
+`nested` wrapper whatever the depth, the inner notification built as the
+outer net's would be.
 
 #### 19.3.12 Keys, queries and the projection on the wire, 2026-10-09
 
-Phase 3 of token keys, slice 20: the proposal's R3, on PROTOCOL.md §13,
-which the Python track wrote first and this runner conforms to. The shared
-transcript `06_keys_query_filter.json`, over the conformance net `wildlife`
-(the core's example, included by path as `transit` is), replays here
-unchanged, both from the Python repository and from a verbatim copy in
-`tests/protocol/`; 01 to 05 still do.
-
-- **Keys on the wire** (§13.1). `topology.places[].keys` comes from
-  `TopologyPlace::keys`, written only when there are some. A token
-  entry (in `get_state`, `get_place_tokens` and `query`) carries `keys`
-  (`protocol::Keys`, an object in declaration order) from `Net::keys` when
-  its place declares keys, and so do `added` and `mutated`, read when the
-  line is written, as labels are, so a `mutated` has the keys after the
-  change. `get_token`'s answer is not a token entry and has none, as the
-  transcript has it. A `produced` entry, `protocol::Produced`, carries
-  `keys` when its place declares them and `fill` when its place's style
-  gives one (§18, §19.1).
-- **Arcs with a filter** (§13.5) go out with their `filter` as declared,
-  places mapped from ids to names, a parameter by its name, unevaluated.
-- **A filter off the wire** (§13.2) is read by `protocol::Filter::parse`,
-  as strictly as Python's: one object, `"function"` first, with the
-  members its function has and no other. `translate::query` takes the
-  standard functions only and resolves `places` and `prefix`, beside the
-  filter, against the net the request names. A bad shape, or a filter a
-  request cannot carry, is `invalid_params`, an unknown place
-  `unknown_place` (`CoreError::Filter`, a test per arm).
-- **Served from the index.** Every question of many tokens asks
-  `Net::query_ids`, the core's one addition: `query`'s tokens as ids alone,
-  from the key index, so a reader renders (label, keys, nets, JSON) only
-  the tokens it writes. `query` counts all its matches and renders the first
-  `token_limit` (200 by default, 1 to 1000); `get_state` under a filter
-  groups the kept ids by place, for `matching` and the first `token_limit`
-  of each; `get_place_tokens` pages its place's (asked of that place
-  alone). `distinct` is `Net::distinct_values`, the index alone. Not from
-  the index: one token's question as its event is read, which
-  `Net::matches` answers by extracting that token's keys, and `get_token`'s.
-- **`query` and `distinct` are reads.** Answered at once while a firing is
-  in flight, from the live net (a taken token is absent, as from
-  `get_state`), and held for the landing only when they name an inner net
-  a firing may hold, like the other reads. `query` without `filter` uses
-  the connection's filter for that net, or else keeps every token; with
-  one, that one alone. `distinct` is over the net's tokens, not the
-  projection: §13.3 says so, and Python does the same.
-- **One projection per net.** `set_filter {filter?, path?, nested_id?}`
-  gives the net it names a `Projection` (`projection.rs`): the core's
-  `Query`, places by id, and the set of `(place, token)` the connection has
-  been shown. The outer net's is in `Loaded`, an inner net's in its `Inner`
-  record, so it goes with the record, and `load` and `reset` clear the
-  outer one (in Python too: a new generation is a new net record). An inner
-  net's events go through its own projection, never the outer net's.
-  `set_filter` answers with the named net's version and announces nothing:
-  the client changed its view and reads it afresh. It is not a read, so it
-  waits for a firing in flight to land: a firing is told through one
-  filter from its `launched` to its landing.
-- **The `hidden` rule.** As the owner flushes the log, each token event
-  goes through the net's projection (`token_line`, shared by the outer flush
-  and the inner lift). An `added` is told when the filter keeps the token
-  where it stands; a `removed` when the connection had been shown the
-  token; a `mutated` by where it crosses: kept before and after,
-  `mutated`; after only, `added`; before only, `removed`; neither,
-  `hidden`. In place of every line it hides the connection gets `hidden
-  {kind, place}`, a state notification, so the version moves exactly as it
-  would unfiltered and a filtered client never sees a gap. A firing's lists
-  name only what the connection is told: `launched.tokens` the tokens it
-  had been shown, the taken ones kept aside by the projection;
-  `failed.put_back` the taken ones of those, shown again;
-  `landed.produced` the produced tokens the filter keeps. The line
-  goes out with empty lists too, since it moves the version. The set of
-  what was shown is the one thing a filter cannot answer by itself: a
-  consumed or removed token is gone by the time its event is read.
-- **Into or out of view without a token event.** After a batch's events and
-  before its `enabled`s: when a parameter of a net changed and that net's
-  filter names a parameter, every token the filter keeps now
-  (from the index) is compared with what was shown, and the difference is
-  told as `removed`s and then `added`s, each in id order, the Python
-  runner's `_sync_visible`; after inner events, only the tokens they were
-  lifted through are compared, since a key may read the nets a token holds
-  (§8.3). Python compares after every batch; here only where something can
-  have moved without an event, so a filtered firing costs the tokens it
-  names. These lines are state notifications of their net and move its
-  version, as in Python: the one place a filtered connection's version runs
-  ahead of the version an unfiltered one would have read.
-- **The outer progress** counted the runner's inner firings (§19.3.11),
-  for parity with the Python runner, until protocol version 2 made
-  progress per net in both (§19.3.15).
-- **`set_param` keeps the parameter's JSON type**, as it always has: the
-  value goes through the parameter's strict decoder (§6.4), so a string for
-  a number, a float for an integer or a number for a string is
-  `invalid_params` and moves nothing. Now tested as such.
-- **What the harness needed.** The `wildlife` registry.
-- **Read in PROTOCOL.md, where it is silent or loose** (for its next
-  revision): a `failed`'s list is projected like its `launched`'s here,
-  so a hidden token's id is never told, where §13.4 then named only
-  `launched`, `landed` and `fired` and the Python runner listed every
-  token taken; the `added`s and `removed`s a parameter change brings move the
-  version, which §13.4's "the versions a filtered connection sees are the
-  net's" does not quite say; an empty `one_of` is `invalid_params`,
-  as in Python, where §13.2 says nothing; and `query {filter: null}` reads
-  as no filter here (Python answers `invalid_params`). (2026-10-12: the phase's
-  decisions for PROTOCOL.md's next revision settle the first and the
-  fourth as this runner had them, A6 and A5; §19.3.13.)
+Every question of many tokens is served from the key index
+(`Net::query_ids`), so a reader renders only the tokens it writes. A
+connection's filter gives each net a projection: a token event the filter
+hides is told as `hidden`, so the version moves exactly as it would
+unfiltered and a filtered client never sees a gap; the set of what was
+shown is kept, since a consumed token is gone by the time its event is
+read. Where something can come into view without a token event (a
+parameter a filter names), the runner compares what the filter keeps now
+with what was shown.
 
 #### 19.3.13 The protocol's wording gaps and the engine policies, 2026-10-12
 
-Slice 21: the runner's half of the phase's decisions, A (eight wording gaps
-in PROTOCOL.md, which the Python track writes into its next revision, cited
-here by the sections they amend) and B (the engine policies, §6.1 and
-§6.6), in the same words as the Python runner.
-
-- **A2, `inject` into an inner net answers with its address** (§12.3,
-  §12.5): `{status, id, marking_version, path, nested_id}`, the version the
-  inner net's, as every result about an inner net carries `path` and
-  `nested_id`. The path is the one the address resolved to, whichever of
-  the two the request gave.
-- **A3, `step` is outer-only** (§12.3): it was already refused with
-  `invalid_params`, as `switch_on`, `switch_off`, `set_param`, `start`, `stop`
-  and `reset` are (§19.3.11); a test now sends it a `path` as well as a
-  `nested_id`.
-- **A4, an undeclared `set_param` name is `invalid_params`** (§6.4): so
-  since slice 17, and tested.
-- **A5, `null` for an optional request field counts as absence** (§2,
-  §13.3), except `inject.token` and `set_param.value`, which are values
-  and may be `null`: one helper, `optional`, reads every optional field (`path`,
-  `nested_id`, `filter`, `token_limit`, `offset`, `limit`, `after`,
-  `places`, and `load`'s `net` and `params`), so `query {filter: null}` is
-  `query {}`, the connection's filter if it set one, and `step {path:
-  null}` is a `step`, where the outer-only check used to see the key and
-  refuse it. A required field is read directly: `inject`'s `token: null`
-  is a token for a place whose type takes it, and `set_param`'s `value:
-  null` a value, which `transit`'s `destination` takes. A request's
-  `params: null` is `{}` in `Owner` as it already was off the wire. Tests
-  for `query`, `get_state` and the rest.
-- **A6, a `failed`'s list is projected like its `launched`'s** (§13.4: a
-  firing's lists hold only matching tokens, and a `failed` puts back the
-  taken ones its `launched` listed): so since slice 20, and tested
-  (§19.3.12).
-- **A7, when an inner net's baseline enabled set is taken** (§7.2,
-  §12.3: at `load` for seeded inner nets, at the `inject` that carried the
-  token, at the landing of the outer firing that produced the token, and
-  `reset` and `load` retake them): at `load`, `reset` and an `inject` it
-  already was; at the landing of the outer firing that produced its token
-  it was not. A net a transition function built arrived through its lifted
-  events, its record made with an empty set, and its first `enabled`
-  announced the baseline. `land`, and the report of an inner firing, now
-  call `Loaded::know_new` before the flush (since 2026-11-28 only when the
-  flush's events touch a place that holds nets), so the set is taken
-  there, silently; the test's `hatchery` has a transition function build a
-  truck and its bin. No transcript has such a firing.
-- **A8, a parameter value decodes by its declared type** (§6.4):
-  `set_param` goes through the parameter's own decoder, from
-  `serializable_param` (§19.3.12), so `transit`'s `Destination(Option<Location>)` takes a
-  station or `null` in either order and refuses a number; a test sends
-  both orders.
-- **The policies are honoured** (B1, B2). An unnamed `fire` and a running
-  net take the library's deep step (`Net::fire_choice_with`): the outer
-  net's turn is launched there and lands later, a turn inside is an inner
-  firing made inline. The choice is the net's own, so a round-robin net
-  alternates over the wire too. A reset rebuilds the net, so its cursors
-  start afresh, as a load does. PROTOCOL.md §12.3's words are quoted in
-  §6.6: the policy is the runtime's own, and nothing on the wire changes.
-  Tests: `rivals` (round
-  robin) and `carousel` (an always-live `Spin` and a worker, the policy a
-  load parameter) stepped and run under each policy, and a reset.
-- **`transit` takes `destination` as a load parameter.** A8's consequence
-  on the Python side, pinned by the shared transcript: the Python factory took
-  `destination: str | None = None` as a keyword for A8, so its `describe`
-  lists it, and `05_nested_nets.json`, recorded again for A2 (its inject of
-  `Hal` into the bus's cabin answers with the address now), pins
-  `describe` in full (§11). The example binary's `transit` entry declares
-  `destination` (`Option<Location>`, default `null`), a typed entry whose
-  factory builds the city with it as the net parameter's value
-  (`build_city_with`), so a number is `invalid_params` at `load` as at
-  `set_param`.
-- **Transcripts.** The re-recorded `05_nested_nets.json` replays here
-  unchanged, and replaces the verbatim copy in `tests/protocol/`; our own 01
-  lists `transit`'s new parameter; 02 to 04 and 06 are untouched, and every
-  one replays. Against the sibling checkout's shared set the old 05 fails
-  on exactly those two lines (`describe` and the inner inject) until the
-  Python track's re-recorded file lands there; the set with the new 05
-  (`PETRITYPE_PROTOCOL_TRANSCRIPTS`) replays in full.
+The runner's half of eight wording decisions in PROTOCOL.md, made with the
+Python library, and of the engine policies. Among them: a result about an
+inner net carries its address; `null` for an optional request field counts
+as absence; a parameter decodes by its declared type.
 
 #### 19.3.14 Arcs on empty places on the wire, 2026-10-14
 
-Slice 22, the runner's half of the arcs-on-empty-places proposal (its R6;
-§4.4 has the engine's half): a reset arc with no least, which takes every
-token of its place, zero or more, and a copied survey, which reads every
-token, zero or more (both `"count": "all"` with `"at_least": 0` on the wire
-since 2026-12-02, §19.3.25). Neither holds its transition back on an empty
-place. `launched.tokens` lists what a reset arc took, none from an empty
-place, in the order taken, and each token a survey read, as `read`.
-- **`enabled`** (PROTOCOL.md §5.2, amended the same day: "every input
-  place non-empty (but one read through a `drain` or `survey` arc, §5.1)")
-  is `Net::enabled` as it always was, so the runner's `enabled`
-  notifications and `transitions[].enabled` follow the new rule with no
-  change of their own: an inject into `Promotions` alone announces nothing,
-  and one into `Orders` makes `Price Order` enabled whatever `Promotions`
-  holds.
-- **The conformance net `shop`** (PROTOCOL.md §11): the example binary
-  includes `petritype/examples/shop/net.rs` as it includes transit's and
-  wildlife's, under the description the Python factory gives it ("Price
-  orders with whatever promotions are running, and end them at the
-  close"), manual hosting, no load parameters and no net parameters.
-  `nets::shop_registry` carries it alone, for the transcripts over it.
-- **Transcripts.** The Python track recorded `07_shop.json`
-  (the proposal's §2 script over the wire: `describe`, `load`, `get_state`
-  with the two kinds in the topology, the script's injects and steps, a
-  step with nothing enabled, a final `get_state`, and a `get_token` of
-  each of the six output tokens, which is what pins the §6 values, labels
-  being masked); its copy in `tests/protocol/` is byte for byte the shared
-  file and replays with no runner change beyond the two kinds and the
-  entry. Our own `01` lists `shop` in
-  `describe`, which lists everything the example carries; 02 to 06 are
-  untouched. A test drives a net of a take, a survey and a reset arc through
-  `Owner` (`reset_and_survey_arcs_go_out_as_they_are_declared`).
-- **2026-10-16.** The shop was split in two (§18): `shop` keeps the survey,
-  under the description "Price orders with whatever promotions are
-  running", and the reset arc went to a new conformance net, `traffic-light`
-  ("Cars wait at a light that cycles red, green and amber, and all go when
-  it turns green"), which the example binary includes from
-  `petritype/examples/traffic_light/net.rs` and `nets::traffic_light_registry`
-  carries alone. `07_shop.json` was recorded again over the
-  reduced shop and `08_traffic_light.json` is new; their copies here are
-  byte for byte the shared files, and our own `01` lists both nets.
-  `08_traffic_light.json` was recorded again the same day, for the light
-  as one place and then for its two transitions (§18); its copy here is
-  again the shared file each time, and it replays with no runner change.
-- **2026-12-05** (round 6c of stage 2). `shop` became the priced shop,
-  the same in both runtimes and hosted 24/7 (§4.4), and `07` was recorded
-  anew for it.
+A reset arc with no least and a survey arc go out as declared, and the
+runner's `enabled` follows the library's: nothing of its own changed.
 
 #### 19.3.15 Protocol version 2: structured addresses, 2026-11-21
 
-The runner's half of step 2 of the subnet places change
-(`dev-docs/subnet-place-spec.md` §2.1, §4), on PROTOCOL.md version 2, which
-the Python track wrote, built and recorded first.
-
-- **The version.** `protocol::PROTOCOL_VERSION` is 2, in `describe` and in
-  every `get_state`. A reader of version 2 does not read version 1 (§10).
-- **A path is a list of steps** (§12.1): `protocol::PathStep::Token {
-  place, token, net }` for a net carried by a token, written `{"place",
-  "token", "net"}`, and `PathStep::Subnet { place }` for a subnet, written
-  `{"place"}`; `[]` is the loaded net. It is the type of every `path` the
-  runner writes: a token's `nets[]`, the results about an inner net
-  (`get_state`, `get_place_tokens`, `get_token`, `inject`, `step`), the
-  `nested` notification and the log entries.
-- **Reading a request's path** is two questions, in this order.
-  `protocol::parse_path` reads the shape: a list, each step an object with
-  a string `place` and both or neither of `token` and `net`, each a
-  string, a `null` being a value of the wrong type and any other key
-  ignored. A wrong shape is `invalid_params`, its message naming the step
-  by its index from 0, before anything is resolved. Then `resolve_path`
-  takes one step at a time (`descend_step`): the place by its name
-  (`Net::place_named`, so never the place a net has for a port), whose
-  tokens must carry nets; the token by its id in its one canonical form
-  (`translate::token_id`, so `"01"` names no token); the net by its name
-  in the token. A step that names nothing is `unknown_net`, its message
-  starting `step N of the path:` as the Python runner's does. A step of the
-  subnet form takes a level into the subnet of a subnet place (§19.3.17);
-  until then it was read and answered `unknown_net`.
-- **Nothing is spelt as text.** `translate::level`, which joined a level
-  with `/` and `#`, and the `resolve_path` that split one, are gone;
-  `translate::step` builds a step from the names taken whole, so a place
-  named `#Bay/1` or a net named `#a/b` is addressed as any other. The walk
-  keeps its path as a stack of steps. Nothing in the runner checked names
-  for `/` or `#`: the rule that such names cannot be spelt was the text
-  form's, and went with it. A message that shows a path writes it as JSON.
-- **Progress is per net** (§5.4). `ProgressKept::inside` and its
-  `fired_inside` are gone: the outer net's counts are its own, under its
-  own transitions' names, and an
-  inner firing is counted in its own net's progress alone, whether a
-  `step`, a run or the program behind a hosted net made it.
-- **Subnet places came to the wire later the same day** (§19.3.17). Until
-  then `load` and `reset` refused a net that held a subnet place, or whose
-  tokens held a net that did, as `unsupported`, and the walk skipped the
-  places a net has for ports, as it still does.
-- **The harness** follows §11: the `<path>` mask is gone, and a capture is
-  substituted whole, a token id in a step of a path included, never inside
-  a longer string.
-- **Transcripts.** The shared `05` to `08` are copied verbatim from the
-  Python track's recording for version 2 (each pins `protocol_version` 2,
-  and `05` spells its paths as lists of steps) and replay with nothing
-  more than the above. Of our own, `01` and `04` pin `protocol_version` 2
-  in place of 1, and `02` and `03`, which carry no version, are unchanged.
+A path is a list of steps, never text, so a name holding `/` or `#` is
+addressed as any other; progress is per net.
 
 #### 19.3.16 The stepping rule on the wire, 2026-11-21
 
-The runner's half of step 3 of the subnet places change
-(`dev-docs/subnet-place-spec.md` §2.3), on PROTOCOL.md §5.1 and §12.3 as the
-Python track rewrote them. The rule per place is the core's (§6.6), and
-the runner already stepped by it through the core's deep step; only the
-wire changes.
-
-- **`stepping` in the topology** (§5.1). `protocol::Place` has `stepping:
-  Option<protocol::Stepping>`, the four protocol names, `inner_first`,
-  `take_turns`, `outer_first` and `passive`, in place of `passive: bool`.
-  `translate::topology` writes `TopologyPlace::stepping`, which the core
-  gives exactly for a place that holds nets, so every nested place carries
-  its rule, the default included, and a plain place carries none. A rule
-  the runner does not know would go out as none. Nothing on the wire sets a
-  rule.
-- **While a firing of a net is in flight** the nets of its outer-first
-  places wait (§12.3). The core's deep step does that already, and the
-  runner never takes a deep step while a firing of its own is airborne.
-- **`transit`** states outer first on its places of vehicles (§6.6), so its
-  topology now shows `stepping: "outer_first"` on them, and the shared
-  `05_nested_nets.json`, recorded again with those fields, replays.
-- **The conformance net `stepping-rules`** (§11): the outer places `Late`
-  (outer first), `Ring` (take turns), `Early` (inner first) and `Shelf`
-  (passive), each holding one net, then `Inbox` and `Outbox` with `Forward`
-  between them; the team at `Early` is the second level, its `Helpers`
-  taking turns with it. Each token of a place of nets is a bare `Net`, so a
-  step of a path to one names its net `""`. The nets are built from two
-  templates, `Worker` (its `jobs` read from its parameters) and `Team`, and
-  every place of nets is serializable, so a token's `nets[]` names its
-  template. The net is written in the example's `nets.rs`, since the core
-  has no example of it, and
-  `nets::stepping_rules_registry` carries it alone for the transcript over
-  it. It is hosted `manual`, with no parameters.
-- **Transcripts.** `10_stepping_rules.json` is new and `05_nested_nets.json`
-  is replaced, both verbatim from the Python track; `06` to `08` did not
-  change. Both replay with no runner change beyond the field and the net.
-  Our own `01` lists `stepping-rules` in `describe`, which lists everything
-  the example carries; none of our own showed `passive`.
+Every place that holds nets carries its `stepping`; nothing on the wire
+sets one.
 
 #### 19.3.17 Subnet places on the wire, 2026-11-21
 
-The runner's half of step 7 of the subnet places change
-(`dev-docs/subnet-place-spec.md` §2.2, §4), on PROTOCOL.md §12.7 and its
-mentions elsewhere, which the Python track wrote, built and recorded first.
-The core's subnet places are §6.7; the runner serves them with no addition
-to the core.
-
-- **A subnet is one more inner net.** A level of a path is
-  `Level::Token { place, token, index }` or `Level::Subnet { place }`: the
-  walk visits a subnet place's subnet at its place's position (and never
-  the places a net has for ports, its windows, whose tokens are reached in
-  the subnet), `descend` reads it with `Net::subnet`, `descend_mut` reaches
-  it through `Net::subnet_scope`, and `Lifted` unwraps `Event::Subnet` as it
-  unwraps `Event::Nested`. So a subnet has an `Inner` record like a token's
-  net: made by the walk at `load` and `reset`, its enabled baseline taken
-  silently, and never pruned while its net lives, with its own version,
-  topology, progress, projection and log entries (their chain holds its
-  nested id). Its name, what its `get_state` calls it, is its subnet
-  place's. Each record also keeps `around`, the net that holds its subnet
-  place (`Around::Loaded`, or `Around::Inner` by nested id), which never
-  changes, and each net, the loaded one in `Loaded`, keeps its subnet places
-  as `Seat`s: the place, the subnet's nested id, and each window with the
-  port's own id in the subnet. A subnet built without a template is served
-  as any other.
-- **Addresses** (§12.1). `descend_step` takes `{place}` to the subnet of a
-  subnet place; `place X is not a subnet place` and `place X is a subnet
-  place, whose step names the place alone` are its refusals, as the Python
-  runner's, under `unknown_net`.
-- **Topology** (§5.1, §12.7). `translate::topology` is given the net and
-  whether it is a subnet. Windows are not listed. A subnet place is
-  `{name, type_name, subnet: true, ports, stepping}`: its `type_name` the
-  subnet's template or `""`, its `ports` the subnet's own places marked
-  `port`, as the subnet's own topology has them (a nested port with its
-  `stepping`), and no `serializable`, so `protocol::Place::serializable` is
-  an `Option`. An arc on a window names the subnet place and the port
-  (`protocol::TopologyArc::port`). `port: true` is written in a subnet's own
-  topology alone: a net loaded alone, or carried by a token, has no net
-  around it, whatever its definition marks.
-- **References** (§7.1, §8, §12.7, §13.2). `translate::Names` knows each
-  window's subnet place, so a window is named by the pair: `port` beside
-  `place` in `added`, `removed`, `mutated`, `hidden`, each token of a
-  firing's lists, a page of tokens and a query's match, and
-  `protocol::PlaceName` (`"Door"` or `{"place", "port"}`) in the log's
-  pairs and a filter's and a `distinct`'s `places`, read strictly by
-  `PlaceName::parse`.
-- **State** (§12.7). A subnet place's entry is `PlaceEntry::Subnet`,
-  `{subnet: {nested_id, path, template?, count}, ports}`, each port read in
-  the subnet, so that the paths of its tokens' nets go through it, under the
-  subnet's projection. `count` is `translate::own_count`: the net's own
-  places, its ports included, its windows and subnet places not. A token's
-  `nets[].count` is that count too, which before it counted a window's
-  tokens a second time.
-- **Requests.** `resolve_place` reads `place` and `port` with §12.7's
-  errors: a subnet place without `port` is `invalid_params`, a `port` its
-  subnet place lacks or beside a place that is no subnet place
-  `unknown_place`, and a `port` that is not a string `invalid_params`.
-  `inject` by the pair decodes the token as the subnet's port does
-  (`Command::from_json` on the subnet) and puts it into the window, so the
-  net around tells it, under the subnet's id; addressed to the subnet it is
-  an inject like any other. `get_token` searches the net's own places only,
-  a port's tokens carrying the subnet's ids, and reads an id in its one
-  canonical form (it took `"01"` and `"+1"`, where the Python runner and a
-  path step do not). `query` and `distinct` cover the windows at their
-  subnet place's position (the core's queries read through a window), and
-  `query` without a `filter` takes each window's tokens by its subnet's
-  projection and the net's own places by the net's.
-- **One place, two views: the projections** (§12.7, §13.4). A net's own
-  projection is kept to its own places (`projection::own_places`), and a
-  `projection::Lens`, taken out of the records for one event and put back,
-  routes each token an event names to the projection that covers its place:
-  the net's own, or for a window its subnet's, under the port's own id. A
-  lens's `landed` clears every projection it holds, since one firing happens
-  at a time across the tree.
-- **Versions** (§4, §12.7). `changed_places` reads what a core event took,
-  put, or put back after a failure, or a token event's place; a token
-  read changes nothing. `Loaded::cross`
-  then raises, once each, the version of each subnet one of whose windows
-  changed, and, when the net is a subnet and one of its own ports changed,
-  the version of the net around it, the loaded net's being the owner's own
-  counter; `Notification::across` writes them as `subnet_marking_versions`
-  and `outer_marking_version`. A `nested` wrapper carries the loaded net's
-  version after the event. The quiet path of a hosted net crosses alike, so
-  quiet and listening agree, and so do a filter's coming-into-view lines.
-- **Enabled sets** (§12.4, §12.7). A crossing touches each net it moved, so
-  both nets' sets are compared after a change of a port, and the inner sets
-  are compared shallower nets first, so that a net's line precedes those of
-  the nets inside it.
-- **Reads during a firing** (§12.3). A read addressed to a subnet one of
-  whose windows the firing in flight has an arc on waited until it landed,
-  until stage 3 answered every read at once; a read of any other subnet,
-  and of the loaded net, is answered at once, the window showing what the
-  launch took. A subnet's own firings are inline, as every inner firing
-  here, so the net around one is never read while a subnet's transition
-  function runs.
-- **Inside as outside.** A subnet's firing is told as `launched` then
-  `landed` or `failed`, each with its own version fields, as the Python
-  runner tells it.
-- **The host server** has nothing of its own: a hosted net's subnets are
-  walked, told and kept quiet as its other inner nets are, a change the
-  program makes through `subnet_scope` told by the subnet.
-- **The conformance net `levels`** (§11) is the core's levels example's
-  net, `petritype/examples/levels/net.rs`, included as it is (since stage
-  2; until then written in the example's `nets.rs`), and
-  `nets::levels_registry` carries it alone for the transcript over it. `nets::registry()`, what the example binary carries,
-  lists it too, and a process test loads it over real pipes.
-- **Transcripts.** `09_subnet_places.json` is copied verbatim from the
-  Python track's recording and replays; `05` to `08` and `10` did not change, and our
-  own are untouched. `tests/subnets.rs` has the rest: the versions in each
-  case, at two depths, with a subnet inside a token's net and a token's net
-  inside a port, keys and filters on a port, a failed firing that restores
-  into one, arcs that take nothing and a reset arc on an empty place that change nothing there, the
-  read that waits, and a hosted world quiet and told.
-- **What a reader of the protocol types meets** (the viewer, §6.1 of the
-  spec): `Notification`'s firing and token variants gained the two version
-  fields, and a token on the wire `port` beside `place`; `LogEntry` and
-  `Filter::places` name a place by `PlaceName`; `Marking::places` holds `PlaceEntry`s;
-  `Place` gained `subnet`, `ports` and `port`, and its `serializable` is an
-  `Option`.
+A subnet is one more inner net, with a record of its own. A port is named
+by the pair of its subnet place and its name, a change of a port moves the
+versions of both nets that see it, and each token an event names goes
+through the projection of the net whose place it is in.
 
 #### 19.3.18 Groups on the wire, 2026-11-22
 
-The runner's half of step 3 of the groups change (`dev-docs/group-spec.md`
-§3), on PROTOCOL.md §5.1 and the conformance net `groups` of §11, which the
-Python track wrote, built and recorded first. The core's groups are §6.8;
-the runner serves them with no addition to the core, and the protocol stays
-version 2.
-
-- **Topology** (§5.1). `translate::topology` writes the core topology's
-  `groups` as `protocol::Topology::groups`, and each place's, subnet
-  place's and transition's group as `protocol::Place::group` and
-  `protocol::Transition::group`, each written only when set. Every net's
-  topology, the loaded net's and each inner net's, a subnet's and a token's
-  net's, is written from that net's own core topology, so each shows its
-  own groups and none of the net around it. A port listed in a subnet
-  place's `ports` is given no `group`: its group is the subnet's, shown in
-  the subnet's own topology. A window is not listed, and the core puts it
-  in no group.
-- **The rest of the wire is unchanged.** Requests, notifications, marking
-  entries and log entries carry no group, and the engine reads none, so
-  firing, stepping, ids and versions are those of the same net with no
-  groups.
-- **The conformance net `groups`** (§11) is written in the example's
-  `nets.rs`, its subnet built through a `Templates` that registers `Box`,
-  so that the subnet is stamped with that name.
-  `nets::groups_registry` carries it alone for the transcript over it, and
-  `nets::registry()`, what the example binary carries, lists it after
-  `levels`; a process test loads it over real pipes.
-- **Transcripts.** `11_groups.json` is copied verbatim from the Python
-  track's recording and replays with no change to the harness; `05` to
-  `10` did not change, and our own `01_describe_load_state.json` lists
-  `groups` in `describe`. `tests/groups.rs` has the rest: the fields of the
-  loaded net and of its subnet by path and by nested id, a token's net with
-  groups of its own in a net with none, nets with none at any depth
-  (`levels`, `transit`), and firings, a page of tokens and the log, which
-  name no group.
+Each net's topology lists its own groups and its members' `group`; nothing
+else on the wire carries one.
 
 #### 19.3.19 Four more shared transcripts, 2026-11-22
 
-The Python track recorded four shared transcripts over four new
-conformance nets, each then described in words in the protocol, so that it
-could be built from the text alone. The runner replays them with nothing on the wire
-changed and no new rule in the harness.
-
-- **The conformance nets** are written in the example's `nets.rs`, as
-  `stepping-rules` and `groups` are, each carried alone by its own registry for the
-  transcript over it. `workshop` (`12_failures.json`): each transition
-  function fails for a pot whose text begins with `"Cracked"`, and the pot
-  is back. `cellar` (`13_ports_from_outside.json`): its key `years`, an
-  integer, is declared on the outer `Table` and on the port `Rack` inside
-  the subnet, and the template seeds the port's bottle. `harbour`
-  (`14_subnet_in_a_token.json`): `Quay` and `Sea` hold ships, nets the
-  template `Ship` builds, each holding a subnet the template `Hold`
-  builds, and both places are serializable through those templates.
-  `odd-names` (`15_odd_names.json`): every name, the template's included,
-  holds a slash, a hash, a space and a double quote, and the core takes
-  them as they are. Each subnet is built through a `Templates` that
-  registers its template's name, so that it is stamped with that name.
-  `nets::registry()`, what the example binary carries, lists the four
-  after `groups`, and process tests run `workshop`'s failures, without and
-  with `restore`, and `odd-names` over real pipes.
-- **A failure's text.** A shared transcript masks a failure's `error`, in
-  a `failed` and in a log entry, as `"<label>"`, since the Python runner
-  writes `"Type: message"` and this one the error's `Display` (§6.3, since
-  2026-11-22). The harness's string masks match it already, as the Python
-  harness's do, and `the_masks` pins that.
-- **Transcripts.** The four are copied verbatim from the Python track's
-  recording and replay with no runner change; `05` to `11` did not change,
-  and our own `01_describe_load_state.json` lists the four nets in
-  `describe`. Every failure in `12_failures.json` is a firing of the loaded
-  net, which both runners report as `launched` then `failed`. `cellar`'s
-  `Age` takes its bottle and puts an older one back (a mutate arc until
-  2026-12-05).
-- **One net alone over pipes.** Twelve of the fifteen shared transcripts
-  pin `describe` in full, and the example binary carries every net, so a
-  host replaying a shared transcript against it over pipes could not match
-  `describe`. `main` takes `--net <name>`, with `--describe` or without,
-  in either order: it keeps the entry registered as `<name>`, the first if
-  several are, as `load` finds one, and drops the rest before anything
-  else, so that `describe` is that of the net's own registry, the one the
-  replay without a process uses. A name the binary does not carry exits 2
-  with `unknown net "<name>" for --net` and the names it carries, on
-  stderr; `--net` with no name, or an option given twice, is the usage
-  error. Every binary built on `main` takes it, the example's included.
-  `the_shared_transcripts_hold_over_real_pipes` replays every shared
-  transcript in `tests/protocol/` against the binary started with `--net`,
-  with the harness's own rules, reading each exchange's lines up to its
-  response and then, while fewer lines have come than it expects or a
-  `launched` waits for its landing, what follows, as a running net's
-  firings follow the answer to `start`.
+`--net <name>` keeps one net of the binary alone, so that a host can
+replay a shared transcript, which pins `describe`, against the binary over
+pipes. A failure's text differs by runtime and is masked.
 
 #### 19.3.20 Choosing by another input on the wire
 
-Since 2026-12-03 it is the transition's `guard`, `same_key` (§8.3), read
-and written by `protocol::Guard`, which takes a function it does not know
-for a designer's guard and refuses members that do not fit. The
-conformance nets `couriers` and `roll-call` carry it; `16_same_key_guard.json`
-and `17_read_arcs.json` are copied from the Python track's recording.
+The `same_key` guard (§8.3) is the transition's `guard`; a function the
+reader does not know reads as a designer's.
 
 #### 19.3.21 Read arcs on the wire, and readers that do not know a word, 2026-11-23
 
-- **Writing them.** A read or survey arc goes out with `"does": "read"`
-  (§19.1, §19.3.25). Its firing is told as `launched`, which lists each
-  token read, then `landed`, as every firing is.
-- **Reading tolerantly.** `protocol::Does` has an untagged
-  `Other(String)`, last, so that a word this version does not know is kept
-  as written, written back unchanged, and the rest is read; a filter
-  function it does not know reads as a designer's, by its name, which
-  `filter_from_wire` refuses in a request as `invalid_params`.
-  `TransitionDetail` is the Rust runner's own `detail` and stays strict, so
-  these types still cannot read a topology the Python runner wrote, whose
-  `detail` has other keys (PROTOCOL.md §5.1 lets a reader ignore it).
-- **The conformance net** `roll-call` is written in the example's `nets.rs`
-  from the protocol's words of the time: `Barracks` holds squads, each a net the
-  template `Squad` builds and then given its members, keyed by `leader`,
-  and read by `Call the Roll` (a survey arc), `Check the Front` (a read
-  arc) and `Inspect` (a read arc with a filter, bound to `Inspections` by
-  `leader`).
-  `17_read_arcs.json` is copied verbatim from the Python track's
-  recording.
+The protocol types keep a word they do not know as written
+(`Does::Other`) and pass over a field of an arc they do not know, so an
+older reader reads a topology that carries a newer word or field.
 
 #### 19.3.22 Ports on every net, and an arc's reach on the wire, 2026-11-23
 
-- **Ports.** `topology` writes `port: true` on a marked place of whatever
-  net it writes, where it wrote it only on a subnet's (`View::subnet` and
-  `Inner::is_subnet` are gone with the rule). No shared transcript before
-  `18` read a loaded net or a token's net that marks a port, so none
-  changed.
-- **Reaches.** `protocol::TopologyArc::reaches`, written only when not empty, from
-  `ArcInfo::Input::reaches`. The `protocol` types read an arc field they
-  do not know by passing over it, as serde does by default, so a reader
-  built on 0.2.x reads a topology carrying `reaches` and drops the names;
-  Python's wire models refused unknown fields until this step.
-- **The conformance net** `trays`, from PROTOCOL.md §11: `Hand Over` takes
-  an order and the front unit
-  (`TakeArc::new(field).reaching(["Orders In"]).named("unit")`), puts the
-  order into the unit's `Orders In` and passes the unit on, the unit's `Fire` shoots inside it, and `Collect`
-  takes the unit, moves the shots out of `Shots Out` into `Reports` and
-  passes it on, guarded on there being one. `18_ports_on_a_token.json` is copied verbatim from the
-  Python track's recording.
+Every net's topology marks its ports, and an arc carries its `reaches`.
 
 #### 19.3.23 Encapsulated nets on the wire, 2026-11-23
 
-- **`inject`.** Refused outside the ports of an encapsulated net (§6.9), at the
-  top level and by path, it answers the new error code `encapsulated_net`
-  (`ErrorCode::EncapsulatedNet`, mapped from `NetError::EncapsulatedNet` in
-  `errors.rs`), the net unchanged and nothing told. A window of an encapsulated
-  net is never one of its ports, so an `inject` with `port` beside `place`
-  into an encapsulated net's subnet place is `encapsulated_net` too. An older client
-  sees a code it does not know, which PROTOCOL.md §3 tells it to treat as a
-  failed request. Since 2026-11-28 an `inject` by `path` or `nested_id`
-  into a net inside an encapsulated net is `encapsulated_net` at any place, a port
-  included: `descend_mut` reaches it through `nested_scope` and
-  `subnet_scope`, which shield it, so the runner needs no check of its
-  own. `unknown_place` and `invalid_token` are answered first. The other
-  requests that change a net (`switch_on`, `switch_off`, `set_param`, `press`)
-  are knobs, which the rule leaves to the program and the runner.
-- **`exposed`.** `protocol::Topology::exposed`, written as `exposed: true` only for
-  a net whose definition declares it exposed, from `Net::is_exposed`. A reader
-  knows a net is encapsulated when its topology shows no `exposed` (since
-  2026-11-28; from 2026-11-23, a `port` and no `exposed`).
-  `protocol::Topology` gained a field, so code that builds one by struct
-  literal adds `exposed: false`. The `enabled`, `launched` and `failed`
-  reporting is unchanged: a transition function's refusal is an ordinary
-  `failed` firing whose `error` the fixtures mask.
-- **The conformance net** `post-office`, from PROTOCOL.md §11: `Posts`
-  holds a `Post`, encapsulated since it marks `Inbox` a port, and an `Open
-  Post`, the same declared exposed. `Deliver` takes a letter and the front
-  post (`TakeArc::new(posts).reaching(["Inbox"]).named("post")`), puts the
-  letter into its `Inbox` and passes the post on; `Forge` takes a forgery
-  and the front post and writes the forgery into the post's `Ledger`,
-  which the encapsulated post refuses, failing the firing, which puts both
-  tokens back (§7). `19_encapsulated_nets.json` is copied
-  verbatim from the Python track's recording. The protocol stays version
-  2: `exposed` is an optional new field and `encapsulated_net` a new code, both of
-  which an older reader passes over or treats as a failed request.
+An `inject` refused by the rule answers `encapsulated_net`; the runner
+needs no check of its own, since it reaches inner nets through the scopes
+that shield them. A topology says `exposed` only for a net declared so.
 
 #### 19.3.24 Protocol version 3: the literature's names, 2026-12-01
 
-Stage 1 of `dev-docs/API_BUILD_PLAN.md` (its "Names") renames the wire with the
-library, nothing else, so `protocol::PROTOCOL_VERSION` is 3 and a reader of
-version 3 does not read version 2. `edges` and `edge` are `arcs` and `arc`;
-a topology's `open: true` is `exposed: true`, and the code `closed_net` is
-`encapsulated_net`; the methods `enable` and `disable` are `switch_on` and
-`switch_off`, the notification `toggled {transition, enabled}` is
-`switched {transition, switched_on}`, `enabled` is `switched_on` wherever it
-tells the switch (a topology's transition, a saved net), and a control's
-action `"enable"` is `"switch"`; the notification `fireable`, and every key
-of that name, is `enabled`, and `no_fireable_transitions` is
-`no_enabled_transitions`; `distributed` is `landed`; and a token's `color`
-is `fill`. The copies here of the shared transcripts carry the same
-renames, applied by a script, and the six whose names held an old word are
-renamed with them (`03_switch_fail_reset.json`, `07_empty_place_arcs.json`,
-`17_read_arcs.json`, `19_encapsulated_nets.json`, `20_arc_order.json`,
-`21_arc_order_running.json`).
+The wire renamed with the library and nothing else (stage 1 of
+`dev-docs/API_BUILD_PLAN.md`).
 
 #### 19.3.25 Arcs and keys as declared, on the wire, 2026-12-02
 
-Step 2b of stage 2, protocol version still 3. Every arc carries its `name`; an input arc its `does`
-(`take`, `read`, `inhibit` since round 3a; the temporary `snapshot` until
-round 6c and `mutate` until round 6b, which a reader now keeps as words it
-does not know, `Does::Other`) and `count` (a
-number, or `"all"` with `at_least`, 0 included), its `filter` and
-`reaches` only when it has them; an output its `slot`, which round 5c
-removed. `kind`
-and `translate::arc_kind` are gone, with no fallback. A place lists
-`keys: [{name, kind, optional?}]` in declared order, the kinds `string`, `whole`,
-`boolean` and `real`, in place of `key_names`. The core's `Does::Copy`
-became `Does::Snapshot` (gone in round 6c), and its serde writes `KeyKind`
-by the same four words.
-The Rust copies of the conformance nets take the Python names of their
-arcs, so the shared transcripts, recorded again, pin them.
-
-Step 3b, still version 3: a filter is one object with `"function"` first
-(`protocol/filter.rs`), in an arc and in a request, and `query` and
-`set_filter` carry `places` and `prefix` beside it. A function this
-runner does not know reads as a designer's, by its name alone, and is
-refused with any member but `over`, so a new standard filter changes the
-version. The conformance net `depot` steps through every form, in the
-shared transcript `23_filters_and_optional_keys.json` and in
-`tests/depot.rs`.
+Every arc carries its name and what it declares, a place its keys with
+their kinds, and a filter is one object with `"function"` first. Version 4,
+which the next release speaks, carries a transition's `runs` and placement
+function, a failure's kind by the function that failed, an abandoned
+function's error, what a net waits for, and the thread limit as `threads`;
+PROTOCOL.md §10 lists the differences.
 
 ### 19.4 Who spawns it
 
-- **petritype-server**: the user's repository is a cargo package whose
-  binary calls `petritype_runner::main`; the build stage compiles it to a
-  static Linux binary, runs `--describe`, and stores both; the worker
-  downloads the binary and spawns it like `python -m petritype.runner`.
-- **petritype-bevy**: spawns the binary (or `python -m petritype.runner`)
-  itself and mirrors it as a remote source, beside today's in-process
-  `NetRes` (building on §15).
+A host builds the user's cargo package, whose binary calls
+`petritype_runner::main`, runs `--describe`, and spawns the binary as it
+would `python -m petritype.runner`. A viewer may spawn it too and mirror
+it as a remote source, beside an in-process net (§15).
 
 ### 19.5 Out of scope
 
 Moving a net between languages; composing across languages (a transition
 function in one language running a net in the other) beyond the fact that
-such a function could speak the same protocol; WASM.
+such a function could speak the same protocol. The runner does build
+for `wasm32-unknown-unknown`, as a viewer in a browser builds it; there a
+transition function launches only inline, or async on an executor of the
+calling thread.

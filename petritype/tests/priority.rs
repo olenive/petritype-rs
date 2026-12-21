@@ -10,7 +10,7 @@ use petritype::drivers::{Limits, Mode, run};
 use petritype::{
     BuildError, Event, FunctionRefusal, Guard, InhibitorArc, Launch, Lent, Net, NetBuilder,
     NetError, Offered, Outranked, PressError, Priority, PriorityInfo, ReadArc, SelectionFault,
-    Selector, Standing, Stepping, TakeArc, TransitionId,
+    Selector, Stepping, TakeArc, TransitionId, TransitionStatus,
 };
 
 mod support;
@@ -414,11 +414,11 @@ fn a_priority_that_is_not_a_finite_number_is_an_error_before_launch_and_left_out
 
     // A reader is told on: the wild one has no priority, is not firable
     // and holds nothing back.
-    let standing: Vec<Standing> = net.standing();
-    assert_eq!(standing[wild.index() as usize].priority, None);
-    assert!(!standing[wild.index() as usize].firable);
-    assert_eq!(standing[calm.index() as usize].priority, Some(0.0));
-    assert!(standing[calm.index() as usize].firable);
+    let statuses: Vec<TransitionStatus> = net.transition_statuses();
+    assert_eq!(statuses[wild.index() as usize].priority, None);
+    assert!(!statuses[wild.index() as usize].firable);
+    assert_eq!(statuses[calm.index() as usize].priority, Some(0.0));
+    assert!(statuses[calm.index() as usize].firable);
 }
 
 #[test]
@@ -436,9 +436,9 @@ fn a_priority_function_that_panics_is_left_out_of_a_reading_and_goes_on_from_a_s
         panic!("no priority today")
     }));
     let mut net = b.build().unwrap();
-    let standing = net.standing();
-    assert_eq!(standing[0].priority, None);
-    assert!(!standing[0].firable);
+    let statuses = net.transition_statuses();
+    assert_eq!(statuses[0].priority, None);
+    assert!(!statuses[0].firable);
     let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.step_one()));
     assert!(stepped.is_err(), "the panic goes on, as a guard's does");
     assert_eq!(net.count(a.id()), 1, "nothing moved");

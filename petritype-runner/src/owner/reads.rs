@@ -534,7 +534,7 @@ impl Owner {
         // none and where it cannot be told (§5.2): a function that panics or
         // answers what is not a finite number, whose transition is then
         // told not firable and holds nothing back, as the Python runner does.
-        let standing = net.standing();
+        let statuses = net.transition_statuses();
         let in_flight = net.firings_in_flight();
         let reserved = net.firings_reserved();
         let between = net.firings_between_tries();
@@ -549,8 +549,8 @@ impl Owner {
             .transitions
             .iter()
             .map(|t| {
-                let standing = &standing[t.id.index() as usize];
-                let enabling = enabling(view.names, t.id, standing);
+                let status = &statuses[t.id.index() as usize];
+                let enabling = enabling(view.names, t.id, status);
                 // A firing that waits for its launch is reserved, which
                 // takes no thread (PROTOCOL.md §6.3).
                 let waiting_for_thread = room.waits(
@@ -563,7 +563,7 @@ impl Owner {
                     t.name.clone(),
                     protocol::TransitionState {
                         switched_on: net.is_switched_on(t.id),
-                        enabled: standing.enabled,
+                        enabled: status.enabled,
                         enabling_degree: enabling.enabling_degree,
                         waiting_for_free_token: enabling.waiting_for_free_token,
                         firable: enabling.firable,
@@ -578,7 +578,7 @@ impl Owner {
                             .names
                             .between_tries(t.id, &between, |token| view.in_flight_entry(token)),
                         counts: net.transition_counts(t.id).into(),
-                        priority: standing.priority,
+                        priority: status.priority,
                         outranked_by: enabling.outranked_by,
                         priority_failed: enabling.priority_failed,
                         enabled_since: enabling.enabled_since,

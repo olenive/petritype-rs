@@ -816,7 +816,7 @@ impl Audit {
         // 1. Trigger kept-answer checks on read queries.
         let _ = net.enabled();
         let _ = net.firable();
-        let _ = net.standing();
+        let _ = net.transition_statuses();
         let _ = net.next_due();
         let _ = net.threads_in_use();
         for &tid in &self.all_transitions {

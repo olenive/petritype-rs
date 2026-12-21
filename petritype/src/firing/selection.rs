@@ -81,12 +81,12 @@ pub enum TieBreak {
     RoundRobin,
 }
 
-/// Where one transition stands for its net's choice, as
-/// [`Net::standing`] tells it to a reader: everything about it, worked out
-/// once.
+/// Where one transition stands with respect to firing, as
+/// [`Net::transition_statuses`] tells it to a reader: everything about it,
+/// worked out once.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct Standing {
+pub struct TransitionStatus {
     /// Whether it is enabled ([`Net::is_enabled`]); false in this reading
     /// for one whose guard, filters or key functions panicked.
     pub enabled: bool,
@@ -607,7 +607,7 @@ impl Net {
     /// function failed ([`Net::priority_failed`]), from the same answers:
     /// one piece of work, in which each designer's function is asked once
     /// of the same tokens.
-    pub fn standing(&self) -> Vec<Standing> {
+    pub fn transition_statuses(&self) -> Vec<TransitionStatus> {
         let _work = self.begin_need();
         let now = self.timed_now();
         let stood: Vec<(Ranked, Option<f64>, bool, bool)> = (0..self.transitions.len())
@@ -626,7 +626,7 @@ impl Net {
                         .zip(ranking.top)
                         .is_some_and(|(own, top)| own < top);
                 let wait = self.wait_of(index);
-                Standing {
+                TransitionStatus {
                     enabled,
                     enabling_degree,
                     waiting_for_free_token: enabled && enabling_degree == 0,

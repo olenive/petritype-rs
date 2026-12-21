@@ -99,7 +99,7 @@ fn a_reading_asked_twice_asks_the_guard_once() {
     let first = net.enabled();
     assert!(asked(&count) > 0);
     assert_eq!(net.enabled(), first);
-    assert_eq!(net.standing(), net.standing());
+    assert_eq!(net.transition_statuses(), net.transition_statuses());
     assert_eq!(asked(&count), 0, "nothing changed, nothing is asked");
 }
 
@@ -226,7 +226,7 @@ fn choices_and_readings_with_no_change_ask_nothing() {
         assert!(net.step().unwrap().is_empty());
         assert!(net.enabled().is_empty());
         assert!(net.firable().unwrap().is_empty());
-        assert_eq!(net.standing()[0].priority, None);
+        assert_eq!(net.transition_statuses()[0].priority, None);
         assert_eq!(net.enabling_degree(shut), 0);
         assert!(!net.is_waiting_for_free_token(shut));
         assert_eq!(net.waiting(), None);
@@ -742,11 +742,11 @@ fn a_token_through_a_port_asks_only_the_transitions_on_that_port() {
     let readings = |net: &Net| {
         assert_eq!(net.enabled().len(), 2);
         assert_eq!(net.firable().unwrap().len(), 2);
-        assert_eq!(net.standing().len(), 2);
+        assert_eq!(net.transition_statuses().len(), 2);
         assert!(!net.is_quiescent_deep());
         let level = net.subnet(sub.id()).expect("a subnet");
         assert_eq!(level.enabled().len(), 2);
-        assert_eq!(level.standing().len(), 2);
+        assert_eq!(level.transition_statuses().len(), 2);
     };
     net.put(window_a, 1);
     net.put(window_b, 1);
@@ -818,13 +818,13 @@ fn a_change_two_levels_down_asks_only_the_transitions_on_the_carrying_places() {
     let (carrier, _) = net.tokens(ms.id()).next().expect("the middle net");
     let readings = |net: &mut Net| {
         assert_eq!(net.enabled().len(), 2);
-        assert_eq!(net.standing().len(), 2);
+        assert_eq!(net.transition_statuses().len(), 2);
         assert!(!net.is_quiescent_deep());
         assert_eq!(net.waiting(), None);
         net.nested_scope(ms.id(), carrier, |nets| {
             let middle = &*nets[0].1;
             assert_eq!(middle.enabled().len(), 2);
-            assert_eq!(middle.standing().len(), 2);
+            assert_eq!(middle.transition_statuses().len(), 2);
         })
         .unwrap();
     };

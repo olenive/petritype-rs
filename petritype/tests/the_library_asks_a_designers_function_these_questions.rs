@@ -85,7 +85,7 @@ impl Setup {
 /// What a program asks to describe the transitions: where each stands,
 /// whether it is enabled, its enabling degree, its priority and what holds
 /// it back among them.
-const STANDING: &str = "standing";
+const LISTING: &str = "listing";
 /// An unnamed fire: the net's choice, here or in a net inside.
 const FIRE: &str = "fire";
 /// A step of the net's own transitions.
@@ -105,8 +105,8 @@ fn asked(situation: &'static str, external: bool, act: &str) -> Vec<Call> {
     }
     match act {
         BUILD => {}
-        STANDING => {
-            let _ = setup.bench().0.standing();
+        LISTING => {
+            let _ = setup.bench().0.transition_statuses();
         }
         FIRE => {
             setup
@@ -158,7 +158,7 @@ fn no_act_repeats_a_call_with_the_same_arguments() {
             if external && !DECLARED.contains(&situation) {
                 continue;
             }
-            let mut acts = vec![STANDING, FIRE, STEP];
+            let mut acts = vec![LISTING, FIRE, STEP];
             if situation != TOKEN_IN_USE {
                 acts.push(RUN);
             }
@@ -219,7 +219,7 @@ fn every_situation_is_what_its_name_says() {
 #[rustfmt::skip]
 fn can_launch() {
     for external in [false, true] {
-        act(CAN_LAUNCH, external, &[STANDING], "
+        act(CAN_LAUNCH, external, &[LISTING], "
             filter(1) guard(1) priority(1) -- the first job passes
         ");
         act(CAN_LAUNCH, external, &[FIRE, STEP], "
@@ -240,7 +240,7 @@ fn can_launch() {
 #[test]
 #[rustfmt::skip]
 fn second_token_accepted() {
-    act(SECOND_TOKEN_ACCEPTED, false, &[STANDING], "
+    act(SECOND_TOKEN_ACCEPTED, false, &[LISTING], "
         filter(1) guard(1) filter(2) guard(2) priority(2) -- other: each job until one passes
     ");
     act(SECOND_TOKEN_ACCEPTED, false, &[FIRE, STEP], "
@@ -260,7 +260,7 @@ fn second_token_accepted() {
 #[rustfmt::skip]
 fn guard_says_no() {
     for external in [false, true] {
-        act(GUARD_SAYS_NO, external, &[STANDING, FIRE, STEP, RUN], "
+        act(GUARD_SAYS_NO, external, &[LISTING, FIRE, STEP, RUN], "
             filter(1) guard(1) -- the guard says no, and its answer stands
         ");
     }
@@ -272,19 +272,19 @@ fn guard_says_no() {
 #[rustfmt::skip]
 fn token_in_use() {
     for external in [false, true] {
-        act(TOKEN_IN_USE, external, &[STANDING, FIRE, STEP], "
+        act(TOKEN_IN_USE, external, &[LISTING, FIRE, STEP], "
             filter(1) guard(1) priority(1) -- the job is in use: counted, the guard is asked
         ");
     }
 }
 
 /// Job 1, and `Done`, of capacity 1, is full: `Work` is not enabled. What
-/// holds it back, which the standing tells, reads the answers the search
+/// holds it back, which the listing tells, reads the answers the search
 /// for a launch gave.
 #[test]
 #[rustfmt::skip]
 fn output_place_full() {
-    act(OUTPUT_PLACE_FULL, false, &[STANDING, FIRE, STEP, RUN], "
+    act(OUTPUT_PLACE_FULL, false, &[LISTING, FIRE, STEP, RUN], "
         filter(1) guard(1) -- Done has no room
     ");
 }
@@ -294,7 +294,7 @@ fn output_place_full() {
 #[test]
 #[rustfmt::skip]
 fn two_arcs() {
-    act(TWO_ARCS, false, &[STANDING], "
+    act(TWO_ARCS, false, &[LISTING], "
         filter(1) guard(1,20) guard(1,10) priority(1) -- other: each pair until one passes
     ");
     act(TWO_ARCS, false, &[FIRE, STEP, RUN], "
@@ -308,7 +308,7 @@ fn two_arcs() {
 #[test]
 #[rustfmt::skip]
 fn auto_concurrency_two() {
-    act(AUTO_CONCURRENCY_TWO, false, &[STANDING], "
+    act(AUTO_CONCURRENCY_TWO, false, &[LISTING], "
         filter(1) guard(1) priority(1) -- the first binding
         filter(2) guard(2)             -- enabling degree; other: a second firing would take it
     ");
@@ -341,7 +341,7 @@ fn timed() {
         key(Jobs:1)                    -- a token enters
         filter(1) guard(1) timing(+0s) -- noting the timed transition
     ");
-    act(TIMED, false, &[STANDING, FIRE, STEP], "
+    act(TIMED, false, &[LISTING, FIRE, STEP], "
         priority(1) -- the answer noting it worked out is kept
     ");
     act(TIMED, false, &[RUN], "
@@ -357,7 +357,7 @@ fn timed() {
 #[test]
 #[rustfmt::skip]
 fn inhibitor_and_survey() {
-    act(INHIBITOR_AND_SURVEY, false, &[STANDING], "
+    act(INHIBITOR_AND_SURVEY, false, &[LISTING], "
         inhibitor_filter(7) filter(1) guard(1) filter_over_all(4,5) priority(1) -- the inhibitor arc first
     ");
     act(INHIBITOR_AND_SURVEY, false, &[FIRE, STEP], "
@@ -371,12 +371,12 @@ fn inhibitor_and_survey() {
     ");
 }
 
-/// A yard holding a net, the bench with job 1: the standing is asked of
+/// A yard holding a net, the bench with job 1: the listing is asked of
 /// the net inside, the acts made on the yard.
 #[test]
 #[rustfmt::skip]
 fn net_inside() {
-    act(NET_INSIDE, false, &[STANDING], "
+    act(NET_INSIDE, false, &[LISTING], "
         filter(1) guard(1) priority(1) -- the net inside
     ");
     act(NET_INSIDE, false, &[FIRE, RUN], "

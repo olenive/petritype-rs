@@ -571,25 +571,25 @@ impl Net {
     /// function failed ([`priority_failed`](Net::priority_failed)), and for
     /// an unknown id. A [timed](crate::timing) transition not yet due is
     /// held back as it will be once due. Read from what the net keeps, as
-    /// [`standing`](Net::standing) reads it, which gives it for every
-    /// transition at once.
+    /// [`transition_statuses`](Net::transition_statuses) reads it, which
+    /// gives it for every transition at once.
     pub fn outranked_by(&self, transition: TransitionId) -> Option<Outranker> {
         let index = transition.0 as usize;
         if index >= self.transitions.len() {
             return None;
         }
-        self.standing()[index].outranked_by
+        self.transition_statuses()[index].outranked_by
     }
 
     /// Whether the priority function of `transition` failed when the net
     /// asked it of the binding a launch would take: it answered what is not
     /// a finite number, or panicked. Such a transition is not firable,
     /// holds nothing back and is outranked by nothing. False for an unknown
-    /// id. Read from what the net keeps, as [`standing`](Net::standing)
-    /// reads it.
+    /// id. Read from what the net keeps, as
+    /// [`transition_statuses`](Net::transition_statuses) reads it.
     pub fn priority_failed(&self, transition: TransitionId) -> bool {
         let index = transition.0 as usize;
-        index < self.transitions.len() && self.standing()[index].priority_failed
+        index < self.transitions.len() && self.transition_statuses()[index].priority_failed
     }
 }
 

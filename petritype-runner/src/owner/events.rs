@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use petritype::{
-    Does, Event, FailureKind, FiringId, InputToken, Net, NetId, PlaceId, PlacedToken, Standing,
-    TokenId, TransitionId,
+    Does, Event, FailureKind, FiringId, InputToken, Net, NetId, PlaceId, PlacedToken, TokenId,
+    TransitionId, TransitionStatus,
 };
 
 use crate::projection::{Lens, Seen, SubnetLens};
@@ -209,11 +209,11 @@ pub(super) fn is_state_event(event: &Event) -> bool {
 /// `room`, the loaded net's thread limit and threads in use as the library
 /// counts them.
 pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, Enabling)> {
-    let standing = net.standing();
+    let statuses = net.transition_statuses();
     net.transitions()
-        .zip(standing)
-        .map(|((transition, info), standing)| {
-            let mut entry = enabling(names, transition, &standing);
+        .zip(statuses)
+        .map(|((transition, info), status)| {
+            let mut entry = enabling(names, transition, &status);
             // A firing that waits for its launch is reserved, which takes
             // no thread (PROTOCOL.md §6.3).
             entry.waiting_for_thread = room.waits(
@@ -227,7 +227,7 @@ pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, E
         .collect()
 }
 
-/// One transition's entry as [`Net::standing`] read it: its enabling
+/// One transition's entry as its [`TransitionStatus`] tells it: its enabling
 /// degree, whether it waits for a free token, whether it is firable, what
 /// outranks it, whether its priority function failed, a timed one's wait,
 /// and what a place's limit alone holds it back by, told only of a
@@ -236,25 +236,27 @@ pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, E
 /// not enabled, as a guard that says no would, and the runner goes on, so
 /// that a guard which panics is met as a refused step, never as a lost
 /// runner.
-pub(super) fn enabling(names: &Names, transition: TransitionId, standing: &Standing) -> Enabling {
+pub(super) fn enabling(
+    names: &Names,
+    transition: TransitionId,
+    status: &TransitionStatus,
+) -> Enabling {
     Enabling {
-        enabling_degree: standing.enabling_degree,
-        waiting_for_free_token: standing.waiting_for_free_token,
-        firable: standing.firable,
+        enabling_degree: status.enabling_degree,
+        waiting_for_free_token: status.waiting_for_free_token,
+        firable: status.firable,
         waiting_for_thread: false,
-        outranked_by: standing
-            .outranked_by
-            .map(|outranker| protocol::OutrankedBy {
-                transition: names.transition(outranker.transition),
-                priority: outranker.priority,
-                firing: outranker.firing.map(FiringId::get),
-            }),
-        priority_failed: standing.priority_failed,
+        outranked_by: status.outranked_by.map(|outranker| protocol::OutrankedBy {
+            transition: names.transition(outranker.transition),
+            priority: outranker.priority,
+            firing: outranker.firing.map(FiringId::get),
+        }),
+        priority_failed: status.priority_failed,
         // A timed transition's wait, as the library notes it (§5.2).
-        enabled_since: standing.enabled_since.map(iso8601),
-        due: standing.due.map(iso8601),
-        timing_failed: standing.timing_failed,
-        held_back: standing
+        enabled_since: status.enabled_since.map(iso8601),
+        due: status.due.map(iso8601),
+        timing_failed: status.timing_failed,
+        held_back: status
             .held_back
             .as_ref()
             .filter(|_| names.is_limited(transition))

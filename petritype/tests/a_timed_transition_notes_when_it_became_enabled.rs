@@ -697,7 +697,7 @@ fn the_due_instant_is_kept_until_the_start_or_a_parameter_changes() {
     for _ in 0..3 {
         assert_eq!(net.due(send), Some(nine() + secs(10)));
         assert_eq!(net.next_due(), Some(nine() + secs(10)));
-        net.standing();
+        net.transition_statuses();
         net.firable().unwrap();
     }
     net.put(mail, 3);
@@ -715,7 +715,7 @@ fn the_due_instant_is_kept_until_the_start_or_a_parameter_changes() {
 
 // ----- the readings ---------------------------------------------------------------
 
-/// `enabled_since` and `due`, by transition and in the standing, are none
+/// `enabled_since` and `due`, by transition and in the listing, are none
 /// for an untimed transition, for a timed one not enabled and for an
 /// unknown id; a net with no timed transition reads none of them, nor
 /// anything due.
@@ -737,7 +737,7 @@ fn the_readings_are_none_where_nothing_is_timed_or_enabled() {
     assert_eq!(untimed.due(post), None);
     assert!(!untimed.timing_failed(post));
     assert_eq!(untimed.next_due(), None);
-    let stood = untimed.standing()[0].clone();
+    let stood = untimed.transition_statuses()[0].clone();
     assert!(stood.firable);
     assert_eq!((stood.enabled_since, stood.due), (None, None));
     assert!(!stood.timing_failed);
@@ -762,7 +762,7 @@ fn the_readings_are_none_where_nothing_is_timed_or_enabled() {
     );
     assert!(!timed.timing_failed(unknown));
     timed.put(mail, 1);
-    let stood = timed.standing()[0].clone();
+    let stood = timed.transition_statuses()[0].clone();
     assert_eq!(stood.enabled_since, Some(nine()));
     assert_eq!(stood.due, Some(nine() + secs(30)));
     assert!(!stood.firable && !stood.timing_failed);

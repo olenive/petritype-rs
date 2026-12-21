@@ -140,7 +140,7 @@ pub use in_flight::{FiringInFlight, FiringReserved, Holder, Outranker, TakenToke
 pub(crate) use outcome::{End, Ping};
 pub use outcome::{Firing, Launch, Outcome, Reservation, Waited};
 pub(crate) use selection::{Choice, Held};
-pub use selection::{Standing, TieBreak};
+pub use selection::{TieBreak, TransitionStatus};
 pub(crate) use task::Unseated;
 pub use task::{FiringTask, SpawnRefused, Spawner};
 pub use tries::FiringBetweenTries;

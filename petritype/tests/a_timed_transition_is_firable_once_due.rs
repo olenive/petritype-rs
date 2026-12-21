@@ -73,12 +73,12 @@ fn a_timed_transition_is_firable_from_its_due_instant() {
     assert!(net.is_enabled(send));
     assert!(!net.is_firable(send).unwrap());
     assert!(net.firable().unwrap().is_empty());
-    assert!(!net.standing()[0].firable);
+    assert!(!net.transition_statuses()[0].firable);
     net.advance_to(nine() + secs(29)).unwrap();
     assert!(!net.is_firable(send).unwrap(), "a second early");
     assert_eq!(net.advance().unwrap(), nine() + secs(30));
     assert!(net.is_firable(send).unwrap());
-    assert!(net.standing()[0].firable);
+    assert!(net.transition_statuses()[0].firable);
     let firing = net.fire(None).unwrap().expect("due");
     assert_eq!(firing.transition(), send);
 }
@@ -97,11 +97,14 @@ fn not_yet_due_it_holds_nothing_back_and_outranked_it_waits_all_the_same() {
     let low = with_token(&mut b, "Low").id();
     let mut net = b.build().unwrap();
     assert_eq!(net.firable().unwrap(), [low]);
-    let stood = net.standing()[high.index() as usize].clone();
+    let stood = net.transition_statuses()[high.index() as usize].clone();
     assert_eq!(stood.priority, Some(2.0), "its priority is told");
     assert!(!stood.firable);
     assert_eq!(stood.outranked_by, None, "nothing firable is above it");
-    assert_eq!(net.standing()[low.index() as usize].outranked_by, None);
+    assert_eq!(
+        net.transition_statuses()[low.index() as usize].outranked_by,
+        None
+    );
     assert_eq!(net.fire(None).unwrap().unwrap().transition(), low);
 
     let mut b = still();
@@ -121,7 +124,7 @@ fn not_yet_due_it_holds_nothing_back_and_outranked_it_waits_all_the_same() {
         "outranked before it is due, as it will be once due"
     );
     assert_eq!(net.advance().unwrap(), nine() + secs(10));
-    let stood = net.standing()[later.index() as usize].clone();
+    let stood = net.transition_statuses()[later.index() as usize].clone();
     assert!(!stood.firable);
     assert_eq!(stood.outranked_by.map(|by| by.transition), Some(urgent));
     assert_eq!(net.fire(None).unwrap().unwrap().transition(), urgent);

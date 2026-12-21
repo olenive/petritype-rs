@@ -608,7 +608,8 @@ pub use event::{Event, FailureKind, InputToken, PlacedToken};
 pub use filter::{Comparison, Filter, FilterFunction, FilterOverAll, Operand, Parameter, Query};
 pub use firing::{
     Firing, FiringBetweenTries, FiringInFlight, FiringReserved, FiringTask, Holder, Launch,
-    Outcome, Outranker, Reservation, SpawnRefused, Spawner, Standing, TakenToken, TieBreak, Waited,
+    Outcome, Outranker, Reservation, SpawnRefused, Spawner, TakenToken, TieBreak, TransitionStatus,
+    Waited,
 };
 pub use firing_info::{AskFiring, FiringInfo};
 pub use guard::{ArcKey, Guard, GuardFn, GuardFunction, GuardInfo};

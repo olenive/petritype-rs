@@ -835,7 +835,7 @@ fn ranked(
 /// What outranks an enabled transition is the transition the `Outranked`
 /// refusal names, with its priority: a firable one, and once it is in
 /// flight, its firing. A transition whose priority function fails says so,
-/// and nothing outranks it. Each reading is the same in `standing`.
+/// and nothing outranks it. Each reading is the same in `transition_statuses`.
 #[test]
 fn what_outranks_is_what_the_refusal_names() {
     let gate = Gate::new();
@@ -854,7 +854,7 @@ fn what_outranks_is_what_the_refusal_names() {
         (refused.by, refused.by_priority, refused.in_flight),
         (high, 2.0, false)
     );
-    assert_eq!(told(net.standing()[1].outranked_by), firable);
+    assert_eq!(told(net.transition_statuses()[1].outranked_by), firable);
 
     let flying = net.fire_with(high, ROOM).unwrap().expect("named");
     let by_firing = Some((high, 2.0, Some(flying.id())));
@@ -868,10 +868,10 @@ fn what_outranks_is_what_the_refusal_names() {
     assert!(net.priority_failed(odd));
     assert_eq!(net.outranked_by(odd), None, "its priority failed");
     assert!(!net.priority_failed(low) && !net.priority_failed(high));
-    let standing = net.standing();
-    assert!(standing[2].priority_failed && standing[2].outranked_by.is_none());
+    let statuses = net.transition_statuses();
+    assert!(statuses[2].priority_failed && statuses[2].outranked_by.is_none());
     assert_eq!(
-        told(standing[1].outranked_by),
+        told(statuses[1].outranked_by),
         by_firing,
         "a failed priority holds nothing back"
     );
@@ -922,7 +922,7 @@ fn the_readings_ask_no_function_of_their_own() {
     gate.arrivals(1);
     let rule = ids(&net, rules)[0];
     // Every answer worked out once.
-    let _ = net.standing();
+    let _ = net.transition_statuses();
     let before = (
         guarded.load(Ordering::SeqCst),
         ranked_calls.load(Ordering::SeqCst),
@@ -933,7 +933,7 @@ fn the_readings_ask_no_function_of_their_own() {
         let _ = net.net_held_by(net.id());
         let _ = net.outranked_by(work);
         let _ = net.priority_failed(work);
-        let _ = net.standing();
+        let _ = net.transition_statuses();
         let _ = net.in_flight_summary();
     }
     assert_eq!(

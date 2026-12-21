@@ -90,7 +90,7 @@ impl Net {
     /// loses its start, and each whose due instant is not worked out has
     /// it worked out. Nothing while a change is not yet whole. A guard,
     /// filter or key function that panics leaves the transition not enabled
-    /// here, as in the standing; a timing that panics fails.
+    /// here, as in a transition's status; a timing that panics fails.
     pub(crate) fn note_waits(&self) {
         if self.changing() {
             return;

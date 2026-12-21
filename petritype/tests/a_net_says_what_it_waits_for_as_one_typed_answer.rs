@@ -1485,9 +1485,9 @@ fn a_function_that_says_no_and_would_say_yes_leaves_nothing_waiting() {
                     !inner.is_waiting_for_free_token(grab),
                     "{shape:?}, {flip:?}"
                 );
-                let standing = inner.standing();
+                let statuses = inner.transition_statuses();
                 assert!(
-                    standing
+                    statuses
                         .iter()
                         .all(|each| each.priority.is_none() || each.firable),
                     "{shape:?}, {flip:?}: enabled only where it can launch"

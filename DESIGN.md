@@ -1058,15 +1058,16 @@ emits it once, and a view then reads the marking again.
 ### 8.2 Read API
 
 The read API (`places`, `transitions`, `arcs`, `topology`, `tokens`,
-`label`, `json`, `standing` and the rest; the crate docs list it) reads
-the live net. `Snapshot` is the marking, the switches, the in-flight set,
-the parameters and the counters cloned into an owned `Send + Sync + Clone`
-value with the same read API names. It is *not* a `Net`, and cannot be:
-guards and priorities are closures that cannot be cloned, and the tokens a
-firing in flight took are not in the net at all; a what-if copy is a
-rebuild from the builder or `duplicate`. What it is for: a renderer on
-another thread owns a consistent copy while the driver keeps `&mut Net`,
-and a test keeps the state at one moment to compare with another.
+`label`, `json`, `transition_statuses` and the rest; the crate docs list
+it) reads the live net. `Snapshot` is the marking, the switches, the
+in-flight set, the parameters and the counters cloned into an owned
+`Send + Sync + Clone` value with the same read API names. It is *not* a
+`Net`, and cannot be: guards and priorities are closures that cannot be
+cloned, and the tokens a firing in flight took are not in the net at all;
+a what-if copy is a rebuild from the builder or `duplicate`. What it is
+for: a renderer on another thread owns a consistent copy while the driver
+keeps `&mut Net`, and a test keeps the state at one moment to compare with
+another.
 
 ### 8.3 Keys, queries and the index
 

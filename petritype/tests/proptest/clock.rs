@@ -426,7 +426,7 @@ fn assert_still_invariants(
     // Trigger full kept-answer + readiness verification.
     let firable_res = fix.net.firable();
     let enabled: BTreeSet<TransitionId> = fix.net.enabled().into_iter().collect();
-    let _ = fix.net.standing();
+    let _ = fix.net.transition_statuses();
     let next_due = fix.net.next_due();
 
     // Check timed transitions: enabled_since, due, timing_failed, firable, and next_due agreement.
@@ -1994,7 +1994,7 @@ proptest! {
             // Trigger kept-answer & readiness checks.
             let firable = net.firable().unwrap();
             let _ = net.enabled();
-            let _ = net.standing();
+            let _ = net.transition_statuses();
             let next_due = net.next_due();
 
             let mut min_due: Option<SystemTime> = None;
@@ -2812,7 +2812,7 @@ impl ClockLifecycleAudit {
         // Trigger kept-answer & readiness checks.
         let _ = net.enabled();
         let _ = net.firable();
-        let _ = net.standing();
+        let _ = net.transition_statuses();
         let _ = net.next_due();
 
         // Active firing lists & Summary consistency.

@@ -1417,7 +1417,9 @@ impl Permits {
 /// spinner's token while `Spin` is in flight, and once `Spin` lands it
 /// waits for a whole thread, which `Busy` keeps half of. The spinner stays
 /// held still, so `Spin` does not take the freed half and busy the token
-/// again before `Take` is offered.
+/// again before `Take` is offered. `Spin` returns only once a round has
+/// offered `Take` while it was in flight: a round lands what has come home
+/// before it launches, and would land it first.
 #[test]
 fn a_hold_lasts_while_its_transition_waits_for_a_thread() {
     let spin = Arc::new(Permits::default());
@@ -1484,8 +1486,9 @@ fn a_hold_lasts_while_its_transition_waits_for_a_thread() {
     let mut spins_before_take = None;
     let summary = drivers::run_indefinitely(&mut net, threads(1), None, &signal, |net| {
         rounds += 1;
-        if rounds == 2 {
-            // The first round is over: `Spin` is in flight, `Take` firable.
+        if rounds == 3 {
+            // The second round is over: `Spin` is in flight, and `Take`,
+            // firable, has waited for its token.
             spin.give(1);
         }
         let launched = nets_in(net, spinners.id())

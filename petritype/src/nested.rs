@@ -739,8 +739,11 @@ impl Net {
     /// one above it as its call returns. The lend notices nothing of this
     /// net's firings: one out of time is in flight, its tokens taken and
     /// its reads held, until a call of this net that launches, lands, waits
-    /// or cancels; what `f` calls on an inner net notices that net's own as
-    /// that call does. A net this net holds still is lent all the same, and
+    /// or cancels; what `f` calls on an inner net notices that net's own,
+    /// and those of the nets inside it, as that call does, but nothing of
+    /// the nets around it, which the scope holds: a result that has come
+    /// back there holds its thread until the scope ends and a call around
+    /// lands it. A net this net holds still is lent all the same, and
     /// refuses a `fire` or a `step` inside `f` ([`NetError::NetHeld`]). A
     /// launch `f` makes on a net it lends, a try due included, is judged by
     /// the tree's thread limit ([`threads`](Net::threads)) against every call
@@ -1016,7 +1019,8 @@ impl Net {
     /// The lend notices nothing of this net's firings: one out of time on a
     /// port is in flight, and holds the subnet, until a call of this net that
     /// launches, lands, waits or cancels; what `f` calls on the subnet
-    /// notices the subnet's own as that call does. A launch there is judged
+    /// notices the subnet's own, and those of the nets inside it, as that
+    /// call does, and nothing of the nets around it. A launch there is judged
     /// by the tree's thread limit and count, and wakes the tree's
     /// [`wake_on_return`](Net::wake_on_return), as in a
     /// [`nested_scope`](Net::nested_scope).

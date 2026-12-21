@@ -24,7 +24,7 @@ use petritype::{
 
 mod support;
 use support::Waiting;
-use support::gate::{Gate, InTurn, PATIENCE};
+use support::gate::{Gate, InTurn, PATIENCE, Returns};
 
 /// Room for every transition function a test here holds in flight at once:
 /// no test here is about the capacity in threads.
@@ -679,6 +679,26 @@ fn worker(jobs: u32, started: Option<Arc<AtomicBool>>) -> Net {
     b.build().expect("a worker")
 }
 
+/// [`worker`], `Work`'s function passing `gate` first.
+fn held_worker(jobs: u32, gate: &Gate) -> Net {
+    let mut b = NetBuilder::new();
+    let todo = b.place::<u32>("Todo");
+    let done = b.place::<u32>("Done");
+    b.port(todo);
+    b.seed(todo, 0..jobs);
+    let gate = gate.clone();
+    b.transition(
+        "Work",
+        (TakeArc::new(todo).named("todo"),),
+        (done.named("done").passing_on("todo"),),
+        move |n: Lent<u32>| {
+            gate.pass();
+            (n.pass_on(),)
+        },
+    );
+    b.build().expect("a worker")
+}
+
 fn count(net: &Net, place: &str) -> usize {
     net.count(net.place_named(place).expect("the place"))
 }
@@ -891,7 +911,8 @@ struct Harbour {
     unload: TransitionId,
 }
 
-fn harbour() -> Harbour {
+/// [`Harbour`], `Inspect`'s function passing `gate` first.
+fn harbour(gate: &Gate) -> Harbour {
     let mut inner = NetBuilder::new();
     let cargo = inner.place::<u32>("Cargo");
     let checks = inner.place::<()>("Checks");
@@ -906,7 +927,10 @@ fn harbour() -> Harbour {
                 ReadArc::new(cargo).named("cargo"),
             ),
             (),
-            |_: Lent<()>, _: &u32| {},
+            {
+                let gate = gate.clone();
+                move |_: Lent<()>, _: &u32| gate.pass()
+            },
         )
         .id();
     let ship = inner.build().expect("a ship");
@@ -947,12 +971,13 @@ fn harbour() -> Harbour {
 /// program launched through a scope, as it does in the concurrent driver:
 /// `Unload` stays enabled, at degree 0, waiting for a free token, cannot
 /// launch, and `fire` says why, naming the net and the firing; the net's
-/// choice goes no further, and says so. Calls of the net around land
-/// nothing inside, so the inner firing stays in flight until the ship's net
-/// lands it; then `Unload` takes the ship and its removal lands. A run
-/// takes the inner firing over instead, lands it and goes on to `Unload`.
+/// choice goes no further, and says so, while the inner firing's function
+/// is held. Once it has returned, a fire of `Unload` around lands it first
+/// (`firing.md` 2), then takes the ship, and its removal lands. A run takes
+/// the inner firing over instead, lands it and goes on to `Unload`.
 #[test]
 fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
+    let gate = Gate::new();
     let Harbour {
         mut net,
         yard,
@@ -960,7 +985,7 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
         cargo,
         inspect,
         unload,
-    } = harbour();
+    } = harbour(&gate);
     let carrier = ids(&net, yard)[0];
     let ship = net.nested(yard.id(), carrier).unwrap()[0].1.id();
     let inspecting = net
@@ -996,14 +1021,16 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
     assert_eq!(ids(&net, yard), [carrier], "nothing moved");
     assert!(inspecting.outcome().is_none(), "Inspect is in flight still");
 
-    net.nested_scope(yard.id(), carrier, |nets| {
-        lands(nets[0].1, &inspecting);
-    })
-    .expect("the ship");
-    assert_eq!(net.waiting(), None);
-    assert_eq!(net.enabling_degree(unload), 1);
-    assert!(!net.is_waiting_for_free_token(unload));
-    net.fire_and_wait(unload).expect("the ship is free now");
+    let returns = Returns::of(&mut net);
+    gate.open();
+    returns.next();
+    assert!(
+        net.is_waiting_for_free_token(unload),
+        "Inspect returned, not landed"
+    );
+    net.fire_and_wait(unload)
+        .expect("the fire lands Inspect, and the ship is free");
+    assert!(inspecting.outcome().is_some_and(Outcome::landed));
     let docked_ship = ids(&net, docked)[0];
     let nets = net.nested(docked.id(), docked_ship).unwrap();
     assert_eq!(nets[0].1.count(cargo.id()), 0, "the cargo removed");
@@ -1017,7 +1044,7 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
         cargo,
         inspect,
         ..
-    } = harbour();
+    } = harbour(&Gate::opened());
     let carrier = ids(&net, yard)[0];
     let inspecting = net
         .nested_scope(yard.id(), carrier, |nets| nets[0].1.fire(inspect))
@@ -1038,11 +1065,13 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
 }
 
 /// Two worker nets in a passive yard, the older with its one job launched
-/// by the program: a read arc passes it over for the other, a survey
-/// leaves it out of its list, a reset arc waits for it, and an inhibitor
-/// arc counts it, as `enabled` does.
+/// by the program and held: a read arc passes it over for the other, a
+/// survey leaves it out of its list, a reset arc waits for it, and an
+/// inhibitor arc counts it, as `enabled` does. Once the job has returned,
+/// a fire of the reset arc's transition lands it first and takes both.
 #[test]
 fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_flight() {
+    let gate = Gate::new();
     let looked = Arc::new(Mutex::new(Vec::new()));
     let (seen, listed) = (Arc::clone(&looked), Arc::clone(&looked));
     let mut b = NetBuilder::new();
@@ -1050,7 +1079,7 @@ fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_fl
     let yard = b.place_nested::<Net>("Yard");
     let tickets = b.place::<()>("Tickets");
     let swept = b.place_nested::<Net>("Swept");
-    b.seed(yard, [worker(1, None), worker(2, None)]);
+    b.seed(yard, [held_worker(1, &gate), worker(2, None)]);
     b.seed(tickets, [(), (), ()]);
     b.stepping(yard, Stepping::Passive);
     b.stepping(swept, Stepping::Passive);
@@ -1106,8 +1135,7 @@ fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_fl
         .1
         .transition_named("Work")
         .unwrap();
-    // Calls of the net around land nothing inside, so Work stays in flight
-    // until the worker's net lands it.
+    // Held, so that Work stays in flight across the calls around.
     let working = net
         .nested_scope(yard.id(), older, |nets| nets[0].1.fire_with(work, ROOM))
         .expect("the older worker")
@@ -1135,9 +1163,12 @@ fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_fl
             if busy == work && path[0] == PathStep::Token { place: yard.id(), token: older, net: String::new() }
     ));
 
-    net.nested_scope(yard.id(), older, |nets| lands(nets[0].1, &working))
-        .expect("the older worker");
-    net.fire_and_wait(sweep).expect("both at rest");
+    let returns = Returns::of(&mut net);
+    gate.open();
+    returns.next();
+    net.fire_and_wait(sweep)
+        .expect("the fire lands Work, and both are at rest");
+    assert!(working.outcome().is_some_and(Outcome::landed));
     assert_eq!(net.count(swept.id()), 2);
 }
 
@@ -1148,16 +1179,24 @@ fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_fl
 /// say it would not take the first, and `Sweep` waits for it, refused for the
 /// firing in its net, a token its filter would be handed. Where the second,
 /// then with two to do, is busy too, the refusal names it first, a token it
-/// would take. Once the firings have landed, `Sweep` takes those with two to
-/// do.
+/// would take. The firings are held meanwhile. Once they have returned,
+/// a fire of `Sweep` lands them first and takes those with two to do.
 #[test]
 fn a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take() {
     for busy in [&[0][..], &[0, 1]] {
+        let gate = Gate::new();
         let mut b = NetBuilder::new();
         b.exposed();
         let yard = b.place_nested::<Net>("Yard");
         let swept = b.place_nested::<Net>("Swept");
-        b.seed(yard, [worker(1, None), worker(3, None), worker(2, None)]);
+        b.seed(
+            yard,
+            [
+                held_worker(1, &gate),
+                held_worker(3, &gate),
+                held_worker(2, &gate),
+            ],
+        );
         b.stepping(yard, Stepping::Passive);
         b.stepping(swept, Stepping::Passive);
         let sweep = b
@@ -1234,11 +1273,14 @@ fn a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take() 
             "{busy:?}: why it waits"
         );
 
-        for (worker, _, firing) in &working {
-            net.nested_scope(yard.id(), *worker, |nets| lands(nets[0].1, firing))
-                .expect("the worker");
+        let returns = Returns::of(&mut net);
+        gate.open();
+        returns.take(working.len());
+        net.fire_and_wait(sweep)
+            .expect("the fire lands each Work, and every worker is at rest");
+        for (_, _, firing) in &working {
+            assert!(firing.outcome().is_some_and(Outcome::landed), "{busy:?}");
         }
-        net.fire_and_wait(sweep).expect("at rest");
         let left = if busy.len() == 1 {
             &workers[..2]
         } else {

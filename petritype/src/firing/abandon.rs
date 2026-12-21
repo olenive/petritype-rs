@@ -152,7 +152,8 @@ impl Net {
     /// nothing: a write, a load, a setting, and lending a net inside for any
     /// of these. Until one of these is called such a firing is in flight,
     /// its tokens taken, and a write meets the net as it stands. A net
-    /// inside this one notices its own at its own calls.
+    /// inside this one notices its own at its own calls and at those of the
+    /// nets around it, but for `cancel_in_flight`.
     pub(crate) fn sweep_firings(&mut self) -> Vec<Firing> {
         self.sweep_firings_but(None)
     }
@@ -651,8 +652,9 @@ impl Net {
     /// failed, its [`Event::Failed`] told. Hands back the firing, its
     /// [`outcome`](Firing::outcome) set. It works whether the transition is
     /// switched on or off; a firing in flight is not cancelled this way.
-    /// Like a launch, it first lands every firing whose transition function
-    /// has returned and fails every one whose time is up.
+    /// Like a launch, it first lands what has returned and fails what is out
+    /// of time, in this net and every net inside it, and launches the tries
+    /// due here ([`catch_up`](Net::catch_up)).
     ///
     /// ```
     /// use petritype::{FailureKind, Lent, NetBuilder, NetError, TakeArc};
@@ -1140,11 +1142,9 @@ impl Net {
     /// runs, the net launches nothing
     /// ([`FunctionStillRunning`](crate::FunctionStillRunning)). Each is
     /// dropped from the list, and [`Event::FunctionReturned`] logged, at
-    /// the net's first call that launches, lands, waits or cancels after the
-    /// function returned ([`catch_up`](Net::catch_up) among them), or at
-    /// the first call of a net around it that records returns at any depth:
-    /// [`catch_up_deep`](Net::catch_up_deep), an unnamed
-    /// [`fire`](Net::fire), a [`wait`](Net::wait) and a run.
+    /// the first call that launches, lands, waits or cancels after the
+    /// function returned, of this net or of a net around it
+    /// ([`catch_up`](Net::catch_up) among them).
     pub fn abandoned(&self) -> Vec<Abandoned> {
         self.abandoned
             .iter()

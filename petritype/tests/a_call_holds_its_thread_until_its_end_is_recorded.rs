@@ -467,14 +467,13 @@ fn inside<R>(net: &mut Net, desk: PlaceRef<Net>, act: impl FnOnce(&mut Net) -> R
         .expect("the desk's net")
 }
 
-/// The capacity counts every call in the net and the nets inside it. With
-/// one thread, `Work` in the net inside has returned and nobody has landed
-/// it, which only a call of that net does: the net around says one call in
-/// use, refuses a fire of `Other` for want of a thread, and its step
-/// launches nothing, `Other` waiting, firable, its token in place. Once a
-/// call inside lands `Work`, `Other` launches.
+/// The thread limit counts every call in the net and the nets inside it.
+/// With one thread, `Work` in the net inside has returned and nobody has
+/// landed it: the net around says one call in use and `Other` waiting for
+/// a thread, firable, its token in place. The next call that lands, a fire
+/// of `Other` in the net around, lands `Work` first, and then launches.
 #[test]
-fn a_call_in_a_net_inside_holds_the_tree_s_thread_until_that_net_lands_it() {
+fn a_call_in_a_net_inside_holds_the_tree_s_thread_until_a_call_lands_it() {
     let Office {
         mut net,
         desk,
@@ -496,29 +495,25 @@ fn a_call_in_a_net_inside_holds_the_tree_s_thread_until_that_net_lands_it() {
         one_at(1),
         "Work, returned, not landed"
     );
-    assert_eq!(waiting(net.fire_with(other, capped(1))), (other, vec![1]));
     // Between calls the net around judges by the tree's one thread, which
-    // the call inside and its own stated.
-    assert!(net.is_waiting_for_thread(other));
-    assert_eq!(net.step_with(capped(1)).unwrap(), []);
+    // the call inside stated.
     assert!(net.is_waiting_for_thread(other));
     assert_eq!(net.count(other_in.id()), 1);
     assert!(working.outcome().is_none(), "nobody landed it");
 
-    inside(&mut net, desk, Net::catch_up);
-    assert!(landed(&working));
-    assert!(net.threads_in_use().is_empty());
-    assert!(!net.is_waiting_for_thread(other));
     let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    assert!(landed(&working), "the fire landed Work first");
+    assert_eq!(net.threads_in_use(), one_at(1), "Other's call alone");
     net.wait(&[launched]).unwrap();
+    assert!(net.threads_in_use().is_empty());
 }
 
-/// A function abandoned in a net inside holds the tree's thread until that
-/// net tells its return. Once its thread has let go, the net around
+/// A function abandoned in a net inside holds the tree's thread until a
+/// call tells its return. Once its thread has let go, the net around
 /// launches again as far as the abandonment goes, but `Other` waits for the
-/// thread, until a call inside tells the return.
+/// thread, until a fire of it tells the return inside, and launches.
 #[test]
-fn a_function_abandoned_inside_holds_the_tree_s_thread_until_that_net_tells_its_return() {
+fn a_function_abandoned_inside_holds_the_tree_s_thread_until_a_call_tells_its_return() {
     let Office {
         mut net,
         desk,
@@ -547,15 +542,11 @@ fn a_function_abandoned_inside_holds_the_tree_s_thread_until_that_net_tells_its_
         "its thread is free, its return not yet told inside"
     );
     assert!(net.is_waiting_for_thread(other));
-    assert_eq!(waiting(net.fire_with(other, capped(1))), (other, vec![1]));
 
-    let left = inside(&mut net, desk, |inner| {
-        inner.catch_up();
-        inner.abandoned().len()
-    });
-    assert_eq!(left, 0, "the net inside told the return");
-    assert!(net.threads_in_use().is_empty());
     let launched = net.fire_with(other, capped(1)).unwrap().expect("named");
+    let left = inside(&mut net, desk, |inner| inner.abandoned().len());
+    assert_eq!(left, 0, "the fire told the return inside first");
+    assert_eq!(net.threads_in_use(), one_at(1), "Other's call alone");
     net.wait(&[launched]).unwrap();
 }
 
@@ -946,7 +937,7 @@ fn a_deep_catch_up_lands_every_net_before_it_launches_a_try_due() {
 /// launches in the round whose landing gave that thread back. With one
 /// thread, `Work` holds it and has returned, its result not yet landed, and
 /// `Again`'s second try is due: the first round lands `Work` and launches
-/// the try, which `each_round` sees in flight at that round's end.
+/// the try, which `each_round` sees launched at that round's end.
 #[test]
 fn a_run_launches_a_try_due_in_the_round_whose_landing_gave_its_thread_back() {
     for mode in [
@@ -974,12 +965,14 @@ fn a_run_launches_a_try_due_in_the_round_whose_landing_gave_its_thread_back() {
         })
         .unwrap();
         assert!(landed(&working) && landed(&again), "{mode:?}");
-        assert_eq!(
-            seen.get(1),
-            Some(&(
-                false,
-                vec!["landed Work".to_owned(), "try Again".to_owned()]
-            )),
+        // The try's own landing may come in the same round, as its function
+        // comes home.
+        let first = seen.get(1).expect("a first round");
+        assert!(
+            !first.0
+                && first
+                    .1
+                    .starts_with(&["landed Work".to_owned(), "try Again".to_owned()]),
             "{mode:?}: the first round launched the try on the thread it freed: {seen:?}"
         );
     }
@@ -1181,9 +1174,8 @@ fn returns_told_inside(net: &mut Net) -> usize {
 /// abandoned, and tells its return there, as it enters one with a firing in
 /// flight or between tries. With one thread, `Work`'s function, abandoned in
 /// the net at `Desk`, has returned, its return not yet told: the net around
-/// holds the thread, and a fire that names `Other`, which records nothing
-/// inside, is refused for want of it. The deep catch-up tells the return,
-/// and the thread is free.
+/// holds the thread, and `Other` waits for it. The deep catch-up tells the
+/// return, and the thread is free.
 #[test]
 fn a_deep_catch_up_tells_the_return_of_a_function_abandoned_inside() {
     let Office {
@@ -1206,7 +1198,7 @@ fn a_deep_catch_up_tells_the_return_of_a_function_abandoned_inside() {
     returns_told_inside(&mut net);
     assert_eq!(net.threads_in_use(), one_at(1), "its return not yet told");
     assert_eq!(net.in_flight_summary().abandoned, 1);
-    assert_eq!(waiting(net.fire_with(other, capped(1))), (other, vec![1]));
+    assert!(net.is_waiting_for_thread(other));
 
     assert_eq!(net.catch_up_deep(), [], "no firing ended");
     assert_eq!(returns_told_inside(&mut net), 1, "the return, told inside");
@@ -1929,39 +1921,43 @@ fn a_run_waits_for_a_thread_the_system_refused_until_a_share_is_given_back() {
 
 /// The return of an abandoned function, told, gives its share back, and so
 /// lifts a thread the system refused while that share alone counted.
-/// `Work`'s function, abandoned in the net at `Desk`, has returned, its
-/// return not yet told: a fire of `Other` in the net around is refused a
-/// thread, and again once the system would give one; a catch-up inside
-/// tells the return, and `Other` launches.
+/// `Work`'s function, abandoned in the net around, has returned, its return
+/// not yet told: a fire of `Rest` in the net at `Desk`, lent by a scope,
+/// which reaches no net around it, is refused a thread, and again once the
+/// system would give one; a catch-up of the net around tells the return,
+/// and `Rest` launches.
 #[test]
 fn a_return_told_lifts_a_thread_the_system_refused() {
-    let Office {
+    let Home {
         mut net,
         desk,
         work,
-        other,
+        rest,
         gate,
         ..
-    } = office();
-    inside(&mut net, desk, |inner| {
-        inner.fire_with(work, capped(8)).unwrap().expect("named");
-    });
+    } = home();
+    net.fire_with(work, capped(8)).unwrap().expect("named");
     let returns = Returns::of(&mut net);
     gate.arrivals(1);
-    inside(&mut net, desk, Net::cancel_in_flight);
+    net.cancel_in_flight();
     gate.open();
     returns.next();
     assert_eq!(net.threads_in_use(), one_at(1), "its return not yet told");
 
-    net.set_thread_starter(no_thread);
-    assert!(refused_a_thread(net.fire_with(other, capped(8))));
-    net.set_thread_starter(a_thread);
-    assert!(refused_a_thread(net.fire_with(other, capped(8))));
+    let refused = inside(&mut net, desk, |inner| {
+        inner.set_thread_starter(no_thread);
+        let first = refused_a_thread(inner.fire_with(rest, capped(8)));
+        inner.set_thread_starter(a_thread);
+        (first, refused_a_thread(inner.fire_with(rest, capped(8))))
+    });
+    assert_eq!(refused, (true, true));
     assert!(net.thread_refused());
 
-    inside(&mut net, desk, Net::catch_up);
+    net.catch_up();
     assert!(net.threads_in_use().is_empty(), "the return told");
     assert!(!net.thread_refused());
-    let launched = net.fire_with(other, waited(8)).unwrap().expect("named");
+    let launched = inside(&mut net, desk, |inner| {
+        inner.fire_with(rest, waited(8)).unwrap().expect("named")
+    });
     assert!(landed(&launched));
 }

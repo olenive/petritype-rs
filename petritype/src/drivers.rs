@@ -122,19 +122,24 @@
 //!
 //! A concurrent run goes by rounds. A round is, in order:
 //!
-//! 1. the **launch phase**: pass after pass over the net and the nets inside
+//! 1. the **first landing**: what has come home lands, what is out of time
+//!    fails and every return of a function the engine abandoned is told,
+//!    in the net and every net inside it, a passive place's included, a net
+//!    before the nets inside it, so that the round judges what it launches
+//!    with the shares those give back;
+//! 2. the **launch phase**: pass after pass over the net and the nets inside
 //!    it, each judged on the marking the launches before it left, until a
 //!    pass launches nothing. A timed transition launches once in it, as in
 //!    a step. Nothing lands in it: an inline transition function runs as it
 //!    launches and lands with the others, so what it puts out is not seen
 //!    until the next round, and a net that can always fire makes one move a
 //!    round;
-//! 2. the **land phase**: every firing whose transition function has come
+//! 3. the **land phase**: every firing whose transition function has come
 //!    home lands, in the order the firings were launched, and every firing
 //!    whose real-time limit has passed fails; then the tries due in the
 //!    tree launch, so that a try waiting for a thread a landing gave back
 //!    launches in this round. It waits for no transition function;
-//! 3. for [`run_indefinitely`], the program's `each_round`. What it
+//! 4. for [`run_indefinitely`], the program's `each_round`. What it
 //!    reserves, launches, lands and fails counts in the summary, and a
 //!    firing it leaves in flight is the run's to land from the next round on.
 //!    A failure it meets, of its own firing or the run's, ends the run before
@@ -146,14 +151,12 @@
 //! else waits, blocked, for a transition function to come home or the first
 //! firing in flight to run out of time; [`run_indefinitely`] waits for
 //! those, or the signal's wake or stop. No wait is of a fixed time and none
-//! polls. In [`Mode::Sequential`] a round of either run launches the tries
-//! due in the tree, or else is one firing, launched and landed. So the
-//! order of events follows the net's logic, not the clock, but for which
-//! transition function comes home first, and a net runs as fast as the
-//! machine lets it unless a [`run_indefinitely`] is given a `pace`. A round
-//! of either mode first tells the return of each function the engine
-//! abandoned anywhere in the tree that has returned, a passive place's net
-//! included, so that what it launches is judged with the share that frees.
+//! polls. In [`Mode::Sequential`] a round of either run makes the first
+//! landing, then launches the tries due in the tree, or else is one firing,
+//! launched and landed. So the order of events follows the net's logic, not
+//! the clock, but for which transition function comes home first, and a net
+//! runs as fast as the machine lets it unless a [`run_indefinitely`] is
+//! given a `pace`. A run on a net a scope lends reaches no net around it.
 //!
 //! Readers overlap. Any number of firings in flight may read one token, and an
 //! arc that takes passes over a token being read for the oldest free one. A
@@ -1251,7 +1254,8 @@ enum Fired {
 }
 
 /// A round of a sequential run, whether it runs to its end or until
-/// stopped, up to and with its fire: what has come home landed; then,
+/// stopped, up to and with its fire: the first landing
+/// ([`Crew::land_tree`]); then,
 /// unless a failure, the fuse or a function the engine abandoned stops it,
 /// the tries due in every net of the tree not held still launched, kept by
 /// the run, or, with none, and none of the net run in flight
@@ -1270,7 +1274,7 @@ fn sequential_round(
     tally: &mut Tally,
     ending: &mut Ending,
 ) -> Result<(u64, Fired), StepError> {
-    let landed = crew.land_phase(net, tally, ending);
+    let landed = crew.land_tree(net, tally, ending);
     // A failure in the tree stops it, whoever launched or landed the
     // firing.
     if !ending.is_clear() {
@@ -1649,9 +1653,10 @@ fn stopped(net: &mut Net, tally: &Tally) -> RunSummary {
     tally.summary_at_end(net, quiescent)
 }
 
-/// The rounds of a concurrent [`run`]: each the launch phase
-/// ([`launch_phase`]), then the land phase ([`Crew::land_phase`]) and the
-/// tries it freed ([`launch_tries_landed`]). A round that launched or
+/// The rounds of a concurrent [`run`]: each the first landing
+/// ([`Crew::land_tree`]), the launch phase ([`launch_phase`]), then the
+/// land phase ([`Crew::land_phase`]) and the tries it freed
+/// ([`launch_tries_landed`]). A round that launched or
 /// landed anything is followed by the next at once; one that did neither
 /// ends the run with nothing in flight, and else waits
 /// for a transition function to come home or the first firing airborne to
@@ -1677,11 +1682,15 @@ fn run_rounds(
         // last.
         let last = until_reached(net, limits);
         let since = net.now();
+        let first = crew.land_tree(net, tally, ending);
+        if !ending.is_clear() {
+            return false;
+        }
         let launched = launch_phase(net, crew, limits, tally, ending);
         if !ending.is_clear() {
             return false;
         }
-        let landed = crew.land_phase(net, tally, ending);
+        let landed = first + crew.land_phase(net, tally, ending);
         if !ending.is_clear() {
             return false;
         }
@@ -1728,7 +1737,8 @@ fn run_rounds(
 /// Returns how many firings it launched.
 ///
 /// It is judged by the count the net keeps ([`Crew::recount`]): a function
-/// come home holds its share until the land phase lands its firing. The
+/// come home since the round's first landing holds its share until the
+/// land phase lands its firing. The
 /// phase launches nothing once a limit, the fuse, a failure or a choice
 /// that cannot be made has ended the launching, nor while a function the
 /// engine abandoned has not returned ([`may_launch`]).
@@ -2033,8 +2043,9 @@ where
 
 /// The rounds of a concurrent [`run_indefinitely`], until the signal is
 /// stopped, or a failure or a choice that cannot be made ends them, which
-/// `ending` records. Each is the launch phase, the land phase, the tries it
-/// freed ([`launch_tries_landed`]) and `each_round`; one that launched or
+/// `ending` records. Each is the first landing, the launch phase, the land
+/// phase, the tries it freed ([`launch_tries_landed`]) and `each_round`;
+/// one that launched or
 /// landed anything, or took input, is followed by the next at once, after
 /// the pace; one that did none of these
 /// waits first, blocked, until a transition function comes home, the signal
@@ -2059,11 +2070,15 @@ fn endless_rounds<F>(
     while ending.is_clear() && !program.signal.is_stopped() && crew.blocked.is_none() {
         let started = crew.ears.source.elapsed();
         let since = net.now();
+        let first = crew.land_tree(net, tally, ending);
+        if !ending.is_clear() {
+            return;
+        }
         let launched = launch_phase(net, crew, Limits::default(), tally, ending);
         if !ending.is_clear() {
             return;
         }
-        let landed = crew.land_phase(net, tally, ending);
+        let landed = first + crew.land_phase(net, tally, ending);
         if !ending.is_clear() {
             return;
         }
@@ -3031,10 +3046,12 @@ impl Crew {
 
     /// Accounts for every firing airborne that has ended already, in the
     /// order the firings were launched: what a call of the program's
-    /// `each_round` ended, by a wait, a catch-up or a cancel. Nothing of
-    /// such a firing is left to land, so it is accounted for as
-    /// `each_round` returns, before the run launches again.
-    fn account_ended(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) {
+    /// `each_round` ended, by a wait, a catch-up or a cancel, or a round's
+    /// first landing ([`land_tree`](Crew::land_tree)). Nothing of such a
+    /// firing is left to land, so it is accounted for before the run
+    /// launches again. Returns how many it accounted for, a try over among
+    /// them.
+    fn account_ended(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) -> u64 {
         // A try that ended, its firing between tries or on a later try, is
         // no longer airborne: a later try in flight is taken over again.
         let tried: Vec<(NetId, FiringId)> = self
@@ -3043,6 +3060,7 @@ impl Crew {
             .filter(|(_, each)| each.firing.outcome().is_none() && each.tried())
             .map(|(&key, _)| key)
             .collect();
+        let mut accounted = tried.len() as u64;
         for key in tried {
             self.home.retain(|&(_, home)| home != key);
             self.taken(key);
@@ -3059,8 +3077,22 @@ impl Crew {
             if let Some(each) = self.taken(key) {
                 land(net, &each.way, each.firing.id, each.watch.let_go());
                 account(&each, None, tally, ending);
+                accounted += 1;
             }
         }
+        accounted
+    }
+
+    /// What a round does before anything else (`firing.md` 2): what has
+    /// come home lands and what is out of time fails in the net run and in
+    /// every net inside it, a net before the nets inside it
+    /// ([`Net::land_down`]), each firing of the run's it ended accounted
+    /// for; then, as a land phase does, whatever the walk did not come to.
+    /// So the round judges its launches with no share held by a call that
+    /// has come back. Returns how many landed, failed or ended their try.
+    fn land_tree(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) -> u64 {
+        net.land_down();
+        self.account_ended(net, tally, ending) + self.land_phase(net, tally, ending)
     }
 
     /// The land phase of a round: every firing whose transition function

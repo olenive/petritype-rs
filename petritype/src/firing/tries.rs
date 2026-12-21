@@ -557,44 +557,19 @@ fn along(way: &[crate::deep::Level], mut firing: Firing) -> Firing {
     firing
 }
 
-/// What the walks down a tree from the net asked keep as they go
-/// ([`Net::catch_up_deep`]): the nets the nets around the one a walk is in
-/// hold, by id; the watch of every function abandoned in the tree, or in a
-/// net around it that lent it or one it replaced, as found so far; and the
-/// tree's thread limit and the count of every call on a thread in it, kept
-/// as each net lands, fails and launches, which every try is judged
+/// What the second walk of a deep catch-up keeps as it goes
+/// ([`Net::catch_up_deep`]): the nets the nets around the one it is in
+/// hold, by id; and the tree's thread limit and the count of every call on
+/// a thread in it, kept as each net launches, which every try is judged
 /// against.
 struct Walk {
     above: Vec<NetId>,
-    abandoned: Vec<Arc<FunctionWatch>>,
     capacity: Capacity,
 }
 
-/// What a deep catch-up ended, net by net in the order its first walk came
-/// to them, each net by the ids of the way down to it.
-type EndedByNet = Vec<(Vec<NetId>, Vec<Firing>)>;
-
-impl Walk {
-    /// Whether a function abandoned in the tree has not returned, which keeps
-    /// every try in it from launching (`firing.md` 19).
-    fn abandoned_runs(&self) -> bool {
-        self.abandoned.iter().any(|watch| !watch.released())
-    }
-
-    /// Keeps the watch of each function abandoned in `net`'s own firings,
-    /// for the nets the walk comes to after it.
-    fn note_abandoned(&mut self, net: &Net) {
-        for each in &net.abandoned {
-            if !self
-                .abandoned
-                .iter()
-                .any(|watch| Arc::ptr_eq(watch, &each.watch))
-            {
-                self.abandoned.push(Arc::clone(&each.watch));
-            }
-        }
-    }
-}
+/// What a walk down a tree ended, net by net in the order it came to them,
+/// each net by the ids of the way down to it.
+pub(crate) type EndedByNet = Vec<(Vec<NetId>, Vec<Firing>)>;
 
 impl Net {
     /// [`catch_up`](Net::catch_up) in this net and in every net inside it,
@@ -602,12 +577,12 @@ impl Net {
     /// a function the engine abandoned, in two walks down the tree. The
     /// first lands what has returned, tells the return of each abandoned
     /// function that has returned and fails what is out of time, in every
-    /// such net; only then does the second launch the tries due, so that a
-    /// try launches on a thread a landing anywhere in the tree gave back,
-    /// whichever net the walk came to first. No try launches in a net held
-    /// still or the nets inside it, which launch nothing new, nor anywhere
-    /// while a function the engine abandoned runs in the tree, or in a net
-    /// around it that lent it
+    /// such net ([`land_down`](Net::land_down)); only then does the second
+    /// launch the tries due, so that a try launches on a thread a landing
+    /// anywhere in the tree gave back, whichever net the walk came to first.
+    /// No try launches in a net held still or the nets inside it, which
+    /// launch nothing new, nor anywhere while a function the engine
+    /// abandoned runs in the tree, or in a net around it that lent it
     /// ([`function_still_running`](Net::function_still_running)), one the
     /// first walk found out of time included. A try anywhere launches only
     /// where its call fits the tree's thread limit,
@@ -620,18 +595,12 @@ impl Net {
     /// those of a net inside with the way down to it ([`Firing::path`]).
     pub fn catch_up_deep(&mut self) -> Vec<Firing> {
         let wake = self.wake_in_force();
-        let mut walk = Walk {
-            above: self.held_from_around(),
-            abandoned: self
-                .abandoned_everywhere()
-                .into_iter()
-                .map(|each| each.watch)
-                .collect(),
-            capacity: self.account(self.cap_in_force()),
-        };
-        let mut ended = EndedByNet::new();
-        self.land_down_from(&[], &mut ended, &mut walk);
-        if !walk.abandoned_runs() {
+        let mut ended = self.land_down();
+        if self.abandoned_everywhere().is_empty() {
+            let mut walk = Walk {
+                above: self.held_from_around(),
+                capacity: self.account(self.cap_in_force()),
+            };
             self.launch_tries_down_from(&[], &mut ended, wake.as_ref(), false, &mut walk);
         }
         ended
@@ -644,25 +613,29 @@ impl Net {
             .collect()
     }
 
-    /// The first walk of [`catch_up_deep`](Net::catch_up_deep), from this
-    /// net, `way` the way down to it from the net asked: here and in every
-    /// net inside it with a firing in flight or between tries or a function
-    /// the engine abandoned, what has returned landed, each return told and
-    /// what is out of time failed, into `ended`, and `walk`'s count and the
-    /// abandoned functions it knows kept as each net does.
-    fn land_down_from(
-        &mut self,
-        way: &[crate::deep::Level],
-        ended: &mut EndedByNet,
-        walk: &mut Walk,
-    ) {
-        let before = self.in_use_deep();
+    /// What every call that can launch does first (`firing.md` 2), before
+    /// it judges the thread limit: in this net and in every net inside it,
+    /// at any depth, that has a firing in flight or between tries or lists
+    /// a function the engine abandoned, a net before the nets inside it,
+    /// lands what has returned, tells the return of each abandoned function
+    /// that has returned and fails what is out of time
+    /// ([`land_and_fail`](Net::land_and_fail)), what each net logged lifted
+    /// into the net around it. So no call on a thread that has come back
+    /// anywhere in the tree holds a thread when the call judges. Of a net a
+    /// scope lends, that net is the top of what it reaches: the nets around
+    /// it are the scope's. Hands back what it ended, net by net in the order
+    /// it came to them, this net's first, each by the ids of the way down to
+    /// it.
+    pub(crate) fn land_down(&mut self) -> EndedByNet {
+        let mut ended = EndedByNet::new();
+        self.land_down_from(&[], &mut ended);
+        ended
+    }
+
+    /// [`land_down`](Net::land_down) from this net, `way` the way down to it
+    /// from the net asked, into `ended`.
+    fn land_down_from(&mut self, way: &[crate::deep::Level], ended: &mut EndedByNet) {
         let own = self.land_and_fail();
-        let after = self.in_use_deep();
-        if before != after {
-            walk.capacity.recount(&before, &after);
-        }
-        walk.note_abandoned(self);
         ended.push((
             way.iter().map(|level| level.id).collect(),
             own.into_iter().map(|firing| along(way, firing)).collect(),
@@ -679,7 +652,7 @@ impl Net {
             // A net no longer where it was listed, or one a firing reads, is
             // passed over.
             let _ = self.within_way(std::slice::from_ref(&level), |inner: &mut Net, _: &[_]| {
-                inner.land_down_from(&deeper, ended, walk);
+                inner.land_down_from(&deeper, ended);
             });
         }
     }

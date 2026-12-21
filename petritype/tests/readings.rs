@@ -251,15 +251,10 @@ fn threads_in_use_counts_the_functions_on_threads_here_and_inside_by_their_share
     );
     assert_eq!(net.in_flight(), [whole, half], "landed by no call yet");
     net.wait(&firings).unwrap();
-    assert_eq!(
-        net.threads_in_use(),
-        BTreeMap::from([(per_thread(1), 1)]),
-        "the net's own have landed; the Work inside waits for a call of its net"
+    assert!(
+        net.threads_in_use().is_empty(),
+        "every call has landed, the Work inside by the wait around it"
     );
-    let (token, _) = net.tokens(desk.id()).next().unwrap();
-    net.nested_scope(desk.id(), token, |nets| nets[0].1.catch_up())
-        .unwrap();
-    assert!(net.threads_in_use().is_empty(), "every call has landed");
 }
 
 /// A transition is waiting for a thread while it is firable and able to

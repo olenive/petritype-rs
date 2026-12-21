@@ -233,7 +233,10 @@ impl Owner {
     /// launches first, and those its wait launches as its firing lands,
     /// are judged against the calls on threads anywhere in the tree, and a
     /// launch that does not fit is refused as a named `fire` is, the
-    /// reservation standing.
+    /// reservation standing. Before it reaches that net, what has returned
+    /// lands, and the tries due launch, in every net of the loaded tree
+    /// ([`Net::catch_up_deep`]), as a call on the loaded net does first: a
+    /// net a scope lends reaches no net around it.
     fn launch_inside(
         &mut self,
         id: &str,
@@ -246,6 +249,7 @@ impl Owner {
         let began = self.loaded_ref().net.real_time().elapsed();
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
+            net.catch_up_deep();
             descend_mut(net, &found.levels, |inner| {
                 inner.launch_with(reservation, value, launch)
             })
@@ -332,8 +336,8 @@ impl Owner {
     /// library's scopes as a `launch` there is (PROTOCOL.md §12.3): the
     /// firing's `failed` told inside `nested` lines, and the answer about
     /// that net, as a `launch`'s there is, the firing listed with its end.
-    /// The tries due there that it launches first are judged against the
-    /// loaded tree's thread limit and count, as a launch's are.
+    /// It first lands what has returned, and launches the tries due, in
+    /// every net of the loaded tree, as a `launch` there does.
     fn cancel_inside(
         &mut self,
         id: &str,
@@ -344,6 +348,7 @@ impl Owner {
     ) -> Result<(), RpcError> {
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
+            net.catch_up_deep();
             descend_mut(net, &found.levels, |inner| inner.cancel(reservation))
         }));
         self.tell_now(None, None, out);

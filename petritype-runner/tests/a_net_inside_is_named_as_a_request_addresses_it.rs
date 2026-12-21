@@ -197,6 +197,22 @@ fn office(desk: Net) -> Result<Net, BuildError> {
     b.build()
 }
 
+/// A subnet's net: `Desk`, a subnet place holding `desk`, and `Grab`,
+/// which would take the letter at its port `Inbox`.
+fn floor_with(desk: Net) -> Result<Net, BuildError> {
+    let mut b = NetBuilder::new();
+    let seat = b.subnet_place("Desk", desk);
+    let window = b.port_of::<u32>(seat, "Inbox");
+    b.transition(
+        "Grab",
+        (TakeArc::new(window).named("letter"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline();
+    b.build()
+}
+
 /// A subnet's net: `Desk`, a passive subnet place whose net's port `Inbox`
 /// holds a letter its `File` would take, and `Glance`, which reads the
 /// letter through the port and waits for its launch.
@@ -389,6 +405,14 @@ fn entries(gate: &Gate) -> Vec<NetEntry> {
         entries.push(NetEntry::new(name, move |_: &Params| {
             let held = held.clone();
             Ok(office(from(template, move || desk(&held))?)?)
+        }));
+    }
+    for (name, template) in [("floors", None), ("floors-desk", Some("Desk"))] {
+        let held = gate.clone();
+        entries.push(NetEntry::new(name, move |_: &Params| {
+            let held = held.clone();
+            let floor = floor_with(from(template, move || desk(&held))?)?;
+            Ok(building(floor)?)
         }));
     }
     for (name, template) in [("building", None), ("building-floor", Some("Floor"))] {
@@ -732,6 +756,63 @@ fn a_holder_in_the_net_around_a_subnet_is_named_with_its_net() {
             ),
             "{net}"
         );
+    }
+}
+
+/// A token at a port two subnets down, at the window the floor has for its
+/// desk's port, which a firing of the desk reads, is told with that firing
+/// of the desk, named as a request addresses it, whether the state asked is
+/// the loaded net's or the floor's: one border from the floor's `Grab`,
+/// since a window is never a port.
+#[test]
+fn a_reader_across_a_port_two_subnets_down_is_named_with_its_own_subnet() {
+    for (net, template) in [("floors", None), ("floors-desk", Some("Desk"))] {
+        let gate = Gate::new();
+        let mut h = H::loaded(&gate, net);
+        let floor = nested_id(&h.result("get_state", json!({})), "Floor", None);
+        let desk_id = nested_id(
+            &h.result("get_state", json!({"nested_id": floor})),
+            "Desk",
+            template,
+        );
+        let desk = named(template, &desk_id);
+        h.second_try_in_flight();
+        let who = read_by(
+            "Grab",
+            &format!("firing 1 of transition \"Peek\" of {desk}"),
+        );
+        for (asked, words) in [
+            (
+                json!({}),
+                format!("{who} (in the net of the subnet place \"Floor\")"),
+            ),
+            (json!({"nested_id": floor}), who.clone()),
+        ] {
+            let waiting = &h.result("get_state", asked.clone())["waiting"];
+            assert_eq!(waiting["kind"], "free_token", "{net} {asked}: {waiting:#}");
+            assert_eq!(
+                (&waiting["path"], &waiting["nested_id"]),
+                (&json!([{"place": "Floor"}]), &json!(floor)),
+                "{net} {asked}"
+            );
+            assert_eq!(
+                (
+                    &waiting["holder"]["path"],
+                    &waiting["holder"]["nested_id"],
+                    &waiting["holder"]["transition"],
+                    &waiting["holder"]["state"]
+                ),
+                (
+                    &json!([{"place": "Floor"}, {"place": "Desk"}]),
+                    &json!(desk_id),
+                    &json!("Peek"),
+                    &json!("reads")
+                ),
+                "{net} {asked}"
+            );
+            assert_eq!(waiting["words"], words, "{net} {asked}");
+        }
+        h.let_go(&gate);
     }
 }
 

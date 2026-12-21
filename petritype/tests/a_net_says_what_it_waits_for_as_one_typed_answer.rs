@@ -1138,6 +1138,124 @@ fn a_carrier_at_a_port_is_told_with_the_way_through_the_subnet() {
     net.catch_up_deep();
 }
 
+/// A token at a port two subnets down, at the window a subnet has for a
+/// port of its own subnet, read by a firing of that inner subnet, is told
+/// with that firing and that subnet, whether asked of the outer net, whose
+/// deep step enters both, or of the subnet whose transition waits. A window
+/// is never a port, so a holder across a port is always one border away:
+/// the builder refuses a window marked as a port of the net it is in.
+#[test]
+fn a_holder_across_a_port_two_subnets_down_is_named_with_its_own_subnet() {
+    let desk = |held: Option<Gate>| {
+        let mut desk = NetBuilder::new();
+        let inbox = desk.place::<u32>("Inbox");
+        desk.port(inbox);
+        desk.seed(inbox, [1]);
+        let peek = desk
+            .transition(
+                "Peek",
+                (ReadArc::new(inbox).named("inbox"),),
+                (),
+                move |_: &u32| {
+                    if let Some(held) = &held {
+                        held.pass();
+                    }
+                },
+            )
+            .id();
+        (desk.build().unwrap(), peek)
+    };
+
+    // A window marked as a port is refused.
+    let mut floor = NetBuilder::new();
+    let desk_place = floor.subnet_place("Desk", desk(None).0);
+    let window = floor.port_of::<u32>(desk_place, "Inbox");
+    floor.port(window);
+    assert!(matches!(
+        floor.build(),
+        Err(petritype::BuildError::PortIsSubnetPlace { .. })
+    ));
+
+    let gate = Gate::new();
+    let (desk, peek) = desk(Some(gate.clone()));
+    let mut floor = NetBuilder::new();
+    let desk_place = floor.subnet_place("Desk", desk);
+    let window = floor.port_of::<u32>(desk_place, "Inbox");
+    let grab = floor
+        .transition(
+            "Grab",
+            (TakeArc::new(window).named("letter"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .id();
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let floor_place = b.subnet_place("Floor", floor.build().unwrap());
+    let mut net = b.build().unwrap();
+    let reading = net
+        .subnet_scope(floor_place.id(), |floor| {
+            floor.subnet_scope(desk_place.id(), |desk| desk.fire(peek))
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .expect("named");
+    let desk_net = net
+        .subnet_scope(floor_place.id(), |floor| {
+            floor.subnet(desk_place.id()).unwrap().id()
+        })
+        .unwrap();
+    let floor_step = PathStep::Subnet {
+        place: floor_place.id(),
+    };
+    let desk_step = PathStep::Subnet {
+        place: desk_place.id(),
+    };
+    let who = format!(
+        "transition \"Grab\" waits for a free token: firing 1 of transition \"Peek\" of net \
+         \"{desk_net:?}\" reads a token it would take, until it lands, and {TAKER_WHY}"
+    );
+
+    // Asked of the outer net, whose deep step enters the floor.
+    let Some(Waiting::FreeToken(free)) = net.waiting() else {
+        panic!("a free token")
+    };
+    assert_eq!(
+        (free.transition, free.path.as_slice()),
+        (grab, std::slice::from_ref(&floor_step))
+    );
+    let holder = free.holder.expect("Peek holds it");
+    assert_eq!(
+        (holder.firing, holder.transition, holder.state),
+        (reading.id(), peek, HolderState::Reads)
+    );
+    assert_eq!(holder.path, [floor_step.clone(), desk_step.clone()]);
+    assert_eq!(
+        free.words,
+        format!("{who} (in the net of the subnet place \"Floor\")")
+    );
+
+    // Asked of the floor, lent by a scope.
+    let Some(Waiting::FreeToken(free)) = net
+        .subnet_scope(floor_place.id(), |floor| floor.waiting())
+        .unwrap()
+    else {
+        panic!("a free token")
+    };
+    assert!(free.path.is_empty());
+    let holder = free.holder.expect("Peek holds it");
+    assert_eq!(holder.path, [desk_step]);
+    assert_eq!(free.words, who);
+
+    gate.open();
+    net.subnet_scope(floor_place.id(), |floor| {
+        floor.subnet_scope(desk_place.id(), |desk| desk.wait(&[reading]).unwrap())
+    })
+    .unwrap()
+    .unwrap();
+}
+
 /// A token at a port of a subnet place that a firing of the subnet reads
 /// is told, asked of the net around, with the port's pair, and with the
 /// way down to its holder; asked of the subnet, a firing of the net around

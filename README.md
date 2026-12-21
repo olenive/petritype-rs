@@ -239,8 +239,8 @@ one firing at a time and deterministic, or concurrently. `rules/firing.md` has t
   excepted, and that failure ends no run.
 - **Batch firing.** `.batch()`, with `.batch_at_least(n)` and `.batch_at_most(n)`, lets one firing do its transition
   as many times as fit, in one call of its function.
-- **A place's limits.** `b.capacity(place, n)` and `b.minimum(place, n)`: a firing reserves room at its launch, and
-  a transition whose firing would not fit is not enabled (`rules/places.md`).
+- **A place's limits.** `b.capacity(place, n)` and `b.minimum(place, n)`: a firing reserves room at its first moment,
+  its reservation or else its launch, and a transition whose firing would not fit is not enabled (`rules/places.md`).
 
 ```rust
 b.transition("Fetch", (TakeArc::new(urls).named("url"),), (pages.named("page"),), fetch)
@@ -297,7 +297,7 @@ the program on any net.
 
 A *group* is a named set of a net's places and transitions that only drawings read (`b.group`, `b.in_group`,
 `.group(..)` on a transition), for a flat net read by its parts: `petritype/examples/hike.rs`.
-`rules/nets-inside-nets.md` has the rules for all of these.
+`rules/nets-inside-nets.md` has the rules for these, and `rules/nets-and-tokens.md` 4 for groups.
 
 ## Controls and token styles
 

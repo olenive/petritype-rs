@@ -88,7 +88,8 @@ Dropped, and why:
 A transition function runs on a thread, inline, or, declared with
 `transition_async`, as a task of the executor the program gives its net
 (`Spawner`); how async functions differ by language is in
-`rules/in-rust.md` and `dev-docs/LIBRARY_DIFFERENCES.md`.
+`rules/in-python.md`, `rules/in-rust.md` and
+`dev-docs/LIBRARY_DIFFERENCES.md`.
 
 ## 3. Vocabulary
 

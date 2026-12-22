@@ -626,12 +626,11 @@ pub(crate) fn check(
         })
         .collect();
     decides.sort_unstable();
-    Ok(Some(Checked {
+    Ok(Some(Box::new(Checked {
         inputs,
         decides,
         gives,
-    }))
-    .map(|checked| checked.map(Box::new))
+    })))
 }
 
 /// The refusal of a binding function on `transition` where it fires in

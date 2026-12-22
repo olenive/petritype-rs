@@ -80,9 +80,12 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
     it, or in a new piece of work where it reads external state or where
     that call failed: never twice with the same inputs within one. A call
     that fails gives no answer and, in its piece of work, fails again
-    without being asked; the answers other calls gave stand. Its one
-    answer stands there: a transition whose guard says no is not enabled
-    in that piece of work, and holds no lower priority back.
+    without being asked, to whatever needs its answer; the answers other
+    calls gave stand. One that fails while why a place's limit holds a
+    transition back is worked out is told to whoever asks why, and ends
+    no choice, which does not. Its one answer stands there: a transition
+    whose guard says no is not enabled in that piece of work, and holds
+    no lower priority back.
 15. Within one net, one name stands for one function among its filters,
     guards, priorities, selector, timings, deadlines, placement functions
     and binding functions. No designer's function takes the name of a

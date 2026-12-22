@@ -11,15 +11,17 @@
    firing fits its places' limits (`places.md`), and fewer of its firings
    are reserved, in flight or between tries than its auto-concurrency.
 3. The engine searches for a binding with the arcs in declaration order
-   and each arc's tokens oldest first, going back to an earlier arc's next
-   token where a later arc or the guard finds nothing, or a limit that
-   depends on the tokens chosen refuses them (`places.md`). It takes the
-   first binding it finds. A token in use is passed over for as long as
-   it stays in use. Without a binding function, where what its arcs of a
-   number take would leave a place below its minimum, it asks nothing,
-   an inhibitor arc's filter included. With a binding function it
-   searches the arcs the function does not decide, and asks the function
-   at each choice (rule 20).
+   and each arc's tokens oldest first, going back to an earlier arc's
+   next token where a later arc or the guard finds nothing, or a limit
+   that depends on the tokens chosen refuses them (`places.md`). It
+   takes the first binding it finds. A token in use is passed over for
+   as long as it stays in use. Without a binding function, where what
+   its arcs of a number take would leave a place below its minimum, it
+   asks nothing, an inhibitor arc's filter included. With a binding
+   function it searches the arcs the function does not decide, and asks
+   the function at each choice (rule 20); it judges a minimum before it
+   asks anything only where arcs of a number the function does not
+   decide are all that take from the place.
 4. A guard is a function handed the tokens of the input arcs it names, as
    each hands the transition function (`arcs.md`), and the net parameters
    it names, never the net.

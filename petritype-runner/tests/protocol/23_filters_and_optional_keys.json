@@ -183,6 +183,53 @@
          "name": "Claimed",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Pallets",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Picked",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "North Bay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "South Bay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Bookings",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Trailer",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 4
+        },
+        {
+         "name": "Returns",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
@@ -261,6 +308,67 @@
         {
          "name": "claim",
          "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "pick",
+         "detail": "<any>",
+         "binding_function": {
+          "function": "heaviest_pair"
+         },
+         "guard": {
+          "function": "light_enough"
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "scan",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "consolidate",
+         "detail": "<any>",
+         "binding_function": {
+          "function": "even_shares",
+          "arcs": []
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "send_back",
+         "detail": "<any>",
+         "guard": {
+          "function": "labelled"
+         },
          "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
@@ -460,6 +568,103 @@
           "as_many_as": "parcel"
          },
          "passes_on": "parcel"
+        },
+        {
+         "name": "parcels",
+         "place": "Shelf",
+         "transition": "pick",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "pallet",
+         "place": "Pallets",
+         "transition": "pick",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "picked",
+         "place": "Picked",
+         "transition": "pick",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcels"
+         },
+         "passes_on": "parcels"
+        },
+        {
+         "name": "parcel",
+         "place": "Shelf",
+         "transition": "scan",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "booking",
+         "place": "Bookings",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "north",
+         "place": "North Bay",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "south",
+         "place": "South Bay",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "from_north",
+         "place": "Trailer",
+         "transition": "consolidate",
+         "direction": "out",
+         "count": {
+          "as_many_as": "north"
+         },
+         "passes_on": "north"
+        },
+        {
+         "name": "from_south",
+         "place": "Trailer",
+         "transition": "consolidate",
+         "direction": "out",
+         "count": {
+          "as_many_as": "south"
+         },
+         "passes_on": "south"
+        },
+        {
+         "name": "parcel",
+         "place": "Returns",
+         "transition": "send_back",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "back",
+         "place": "Dock",
+         "transition": "send_back",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
         }
        ],
        "tie_break": "last_declared"
@@ -583,6 +788,74 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "pick": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "scan": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "consolidate": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "send_back": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -618,6 +891,40 @@
          "tokens": []
         },
         "Claimed": {
+         "count": 0,
+         "tokens": []
+        },
+        "Shelf": {
+         "count": 0,
+         "tokens": []
+        },
+        "Pallets": {
+         "count": 0,
+         "tokens": []
+        },
+        "Picked": {
+         "count": 0,
+         "tokens": []
+        },
+        "North Bay": {
+         "count": 0,
+         "tokens": []
+        },
+        "South Bay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Bookings": {
+         "count": 0,
+         "tokens": []
+        },
+        "Trailer": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Returns": {
          "count": 0,
          "tokens": []
         }
@@ -1606,6 +1913,53 @@
          "name": "Claimed",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Pallets",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Picked",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "North Bay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "South Bay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Bookings",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Trailer",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 4
+        },
+        {
+         "name": "Returns",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
@@ -1684,6 +2038,67 @@
         {
          "name": "claim",
          "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "pick",
+         "detail": "<any>",
+         "binding_function": {
+          "function": "heaviest_pair"
+         },
+         "guard": {
+          "function": "light_enough"
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "scan",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "consolidate",
+         "detail": "<any>",
+         "binding_function": {
+          "function": "even_shares",
+          "arcs": []
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "send_back",
+         "detail": "<any>",
+         "guard": {
+          "function": "labelled"
+         },
          "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
@@ -1883,6 +2298,103 @@
           "as_many_as": "parcel"
          },
          "passes_on": "parcel"
+        },
+        {
+         "name": "parcels",
+         "place": "Shelf",
+         "transition": "pick",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "pallet",
+         "place": "Pallets",
+         "transition": "pick",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "picked",
+         "place": "Picked",
+         "transition": "pick",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcels"
+         },
+         "passes_on": "parcels"
+        },
+        {
+         "name": "parcel",
+         "place": "Shelf",
+         "transition": "scan",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "booking",
+         "place": "Bookings",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "north",
+         "place": "North Bay",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "south",
+         "place": "South Bay",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "from_north",
+         "place": "Trailer",
+         "transition": "consolidate",
+         "direction": "out",
+         "count": {
+          "as_many_as": "north"
+         },
+         "passes_on": "north"
+        },
+        {
+         "name": "from_south",
+         "place": "Trailer",
+         "transition": "consolidate",
+         "direction": "out",
+         "count": {
+          "as_many_as": "south"
+         },
+         "passes_on": "south"
+        },
+        {
+         "name": "parcel",
+         "place": "Returns",
+         "transition": "send_back",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "back",
+         "place": "Dock",
+         "transition": "send_back",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
         }
        ],
        "tie_break": "last_declared"
@@ -2009,6 +2521,74 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "pick": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "scan": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "consolidate": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "send_back": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -2079,6 +2659,48 @@
          "tokens": []
         },
         "Claimed": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "Shelf": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "Pallets": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "Picked": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "North Bay": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "South Bay": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "Bookings": {
+         "count": 0,
+         "matching": 0,
+         "tokens": []
+        },
+        "Trailer": {
+         "count": 0,
+         "matching": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Returns": {
          "count": 0,
          "matching": 0,
          "tokens": []
@@ -4522,6 +5144,53 @@
          "name": "Claimed",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Pallets",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Picked",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "North Bay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "South Bay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Bookings",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Trailer",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 4
+        },
+        {
+         "name": "Returns",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
@@ -4600,6 +5269,67 @@
         {
          "name": "claim",
          "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "pick",
+         "detail": "<any>",
+         "binding_function": {
+          "function": "heaviest_pair"
+         },
+         "guard": {
+          "function": "light_enough"
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "scan",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "consolidate",
+         "detail": "<any>",
+         "binding_function": {
+          "function": "even_shares",
+          "arcs": []
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "send_back",
+         "detail": "<any>",
+         "guard": {
+          "function": "labelled"
+         },
          "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
@@ -4799,6 +5529,103 @@
           "as_many_as": "parcel"
          },
          "passes_on": "parcel"
+        },
+        {
+         "name": "parcels",
+         "place": "Shelf",
+         "transition": "pick",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "pallet",
+         "place": "Pallets",
+         "transition": "pick",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "picked",
+         "place": "Picked",
+         "transition": "pick",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcels"
+         },
+         "passes_on": "parcels"
+        },
+        {
+         "name": "parcel",
+         "place": "Shelf",
+         "transition": "scan",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "booking",
+         "place": "Bookings",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "north",
+         "place": "North Bay",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "south",
+         "place": "South Bay",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "from_north",
+         "place": "Trailer",
+         "transition": "consolidate",
+         "direction": "out",
+         "count": {
+          "as_many_as": "north"
+         },
+         "passes_on": "north"
+        },
+        {
+         "name": "from_south",
+         "place": "Trailer",
+         "transition": "consolidate",
+         "direction": "out",
+         "count": {
+          "as_many_as": "south"
+         },
+         "passes_on": "south"
+        },
+        {
+         "name": "parcel",
+         "place": "Returns",
+         "transition": "send_back",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "back",
+         "place": "Dock",
+         "transition": "send_back",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
         }
        ],
        "tie_break": "last_declared"
@@ -4923,6 +5750,74 @@
          "landed": 1,
          "failed": 0
         }
+       },
+       "pick": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "scan": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "consolidate": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "send_back": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -5014,6 +5909,40 @@
            "label": "<label>"
           }
          ]
+        },
+        "Shelf": {
+         "count": 0,
+         "tokens": []
+        },
+        "Pallets": {
+         "count": 0,
+         "tokens": []
+        },
+        "Picked": {
+         "count": 0,
+         "tokens": []
+        },
+        "North Bay": {
+         "count": 0,
+         "tokens": []
+        },
+        "South Bay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Bookings": {
+         "count": 0,
+         "tokens": []
+        },
+        "Trailer": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Returns": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -5453,6 +6382,53 @@
          "name": "Claimed",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Pallets",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Picked",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "North Bay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "South Bay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Bookings",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Trailer",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 4
+        },
+        {
+         "name": "Returns",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
@@ -5531,6 +6507,67 @@
         {
          "name": "claim",
          "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "pick",
+         "detail": "<any>",
+         "binding_function": {
+          "function": "heaviest_pair"
+         },
+         "guard": {
+          "function": "light_enough"
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "scan",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "consolidate",
+         "detail": "<any>",
+         "binding_function": {
+          "function": "even_shares",
+          "arcs": []
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "send_back",
+         "detail": "<any>",
+         "guard": {
+          "function": "labelled"
+         },
          "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
@@ -5730,6 +6767,103 @@
           "as_many_as": "parcel"
          },
          "passes_on": "parcel"
+        },
+        {
+         "name": "parcels",
+         "place": "Shelf",
+         "transition": "pick",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "pallet",
+         "place": "Pallets",
+         "transition": "pick",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "picked",
+         "place": "Picked",
+         "transition": "pick",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcels"
+         },
+         "passes_on": "parcels"
+        },
+        {
+         "name": "parcel",
+         "place": "Shelf",
+         "transition": "scan",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "booking",
+         "place": "Bookings",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "north",
+         "place": "North Bay",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "south",
+         "place": "South Bay",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "from_north",
+         "place": "Trailer",
+         "transition": "consolidate",
+         "direction": "out",
+         "count": {
+          "as_many_as": "north"
+         },
+         "passes_on": "north"
+        },
+        {
+         "name": "from_south",
+         "place": "Trailer",
+         "transition": "consolidate",
+         "direction": "out",
+         "count": {
+          "as_many_as": "south"
+         },
+         "passes_on": "south"
+        },
+        {
+         "name": "parcel",
+         "place": "Returns",
+         "transition": "send_back",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "back",
+         "place": "Dock",
+         "transition": "send_back",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
         }
        ],
        "tie_break": "last_declared"
@@ -5858,6 +6992,74 @@
          "landed": 1,
          "failed": 0
         }
+       },
+       "pick": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "scan": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "consolidate": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "send_back": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -5953,6 +7155,40 @@
            "label": "<label>"
           }
          ]
+        },
+        "Shelf": {
+         "count": 0,
+         "tokens": []
+        },
+        "Pallets": {
+         "count": 0,
+         "tokens": []
+        },
+        "Picked": {
+         "count": 0,
+         "tokens": []
+        },
+        "North Bay": {
+         "count": 0,
+         "tokens": []
+        },
+        "South Bay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Bookings": {
+         "count": 0,
+         "tokens": []
+        },
+        "Trailer": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Returns": {
+         "count": 0,
+         "tokens": []
         }
        }
       },

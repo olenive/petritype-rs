@@ -1,0 +1,3434 @@
+{
+ "net": "depot",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "describe"
+   },
+   "expect": [
+    {
+     "id": "1",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "runtime_version": "<label>",
+      "nets": [
+       {
+        "name": "depot",
+        "description": "Parcels are weighed, held, lifted and loaded by their keys",
+        "mode": "manual",
+        "params": []
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "depot",
+     "threads": 4,
+     "clock": {
+      "kind": "simulated",
+      "start": "2026-12-22T08:00:00.000Z"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "net": "depot",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "simulated",
+       "now": "2026-12-22T08:00:00.000Z",
+       "rate": 0
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Dock",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Heavy",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Light",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Held",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Crane",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 5
+        },
+        {
+         "name": "Van",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Truck",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Claimed",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Pallets",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Picked",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "North Bay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "South Bay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Bookings",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Trailer",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 4
+        },
+        {
+         "name": "Returns",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "weigh_heavy",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "weigh_light",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "hold",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "lift",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "load_van",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "load_truck",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "claim",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "pick",
+         "detail": "<any>",
+         "binding_function": {
+          "function": "heaviest_pair"
+         },
+         "guard": {
+          "function": "light_enough"
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "scan",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "consolidate",
+         "detail": "<any>",
+         "binding_function": {
+          "function": "even_shares",
+          "arcs": []
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "send_back",
+         "detail": "<any>",
+         "guard": {
+          "function": "labelled"
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "weigh_heavy",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "greater_than",
+          "key": "weight",
+          "parameter": "limit"
+         }
+        },
+        {
+         "name": "heavy",
+         "place": "Heavy",
+         "transition": "weigh_heavy",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
+        },
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "weigh_light",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "all_of",
+          "filters": [
+           {
+            "function": "at_most",
+            "key": "weight",
+            "parameter": "limit"
+           },
+           {
+            "function": "present",
+            "key": "courier"
+           }
+          ]
+         }
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "weigh_light",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
+        },
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "hold",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "all_of",
+          "filters": [
+           {
+            "function": "at_most",
+            "key": "weight",
+            "parameter": "limit"
+           },
+           {
+            "function": "absent",
+            "key": "courier"
+           }
+          ]
+         }
+        },
+        {
+         "name": "held",
+         "place": "Held",
+         "transition": "hold",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
+        },
+        {
+         "name": "parcels",
+         "place": "Heavy",
+         "transition": "lift",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "two_heaviest",
+          "over": "all"
+         }
+        },
+        {
+         "name": "lifted",
+         "place": "Crane",
+         "transition": "lift",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcels"
+         },
+         "passes_on": "parcels"
+        },
+        {
+         "name": "parcels",
+         "place": "Light",
+         "transition": "load_van",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 2,
+         "filter": {
+          "function": "equal",
+          "key": "zone",
+          "parameter": "home"
+         }
+        },
+        {
+         "name": "loaded",
+         "place": "Van",
+         "transition": "load_van",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcels"
+         },
+         "passes_on": "parcels"
+        },
+        {
+         "name": "parcel",
+         "place": "Light",
+         "transition": "load_truck",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "not_equal",
+          "key": "zone",
+          "parameter": "home"
+         }
+        },
+        {
+         "name": "rush",
+         "place": "Dock",
+         "transition": "load_truck",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1,
+         "filter": {
+          "function": "one_of",
+          "key": "zone",
+          "values": [
+           7,
+           9
+          ]
+         }
+        },
+        {
+         "name": "loaded",
+         "place": "Truck",
+         "transition": "load_truck",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
+        },
+        {
+         "name": "parcel",
+         "place": "Held",
+         "transition": "claim",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "even_zone"
+         }
+        },
+        {
+         "name": "claimed",
+         "place": "Claimed",
+         "transition": "claim",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
+        },
+        {
+         "name": "parcels",
+         "place": "Shelf",
+         "transition": "pick",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "pallet",
+         "place": "Pallets",
+         "transition": "pick",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "picked",
+         "place": "Picked",
+         "transition": "pick",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcels"
+         },
+         "passes_on": "parcels"
+        },
+        {
+         "name": "parcel",
+         "place": "Shelf",
+         "transition": "scan",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "booking",
+         "place": "Bookings",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "north",
+         "place": "North Bay",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "south",
+         "place": "South Bay",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "from_north",
+         "place": "Trailer",
+         "transition": "consolidate",
+         "direction": "out",
+         "count": {
+          "as_many_as": "north"
+         },
+         "passes_on": "north"
+        },
+        {
+         "name": "from_south",
+         "place": "Trailer",
+         "transition": "consolidate",
+         "direction": "out",
+         "count": {
+          "as_many_as": "south"
+         },
+         "passes_on": "south"
+        },
+        {
+         "name": "parcel",
+         "place": "Returns",
+         "transition": "send_back",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "back",
+         "place": "Dock",
+         "transition": "send_back",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
+        }
+       ],
+       "tie_break": "last_declared"
+      },
+      "transitions": {
+       "weigh_heavy": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "weigh_light": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "hold": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "lift": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "load_van": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "load_truck": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "claim": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "pick": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "scan": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "consolidate": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "send_back": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Dock": {
+         "count": 0,
+         "tokens": []
+        },
+        "Heavy": {
+         "count": 0,
+         "tokens": []
+        },
+        "Light": {
+         "count": 0,
+         "tokens": []
+        },
+        "Held": {
+         "count": 0,
+         "tokens": []
+        },
+        "Crane": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Van": {
+         "count": 0,
+         "tokens": []
+        },
+        "Truck": {
+         "count": 0,
+         "tokens": []
+        },
+        "Claimed": {
+         "count": 0,
+         "tokens": []
+        },
+        "Shelf": {
+         "count": 0,
+         "tokens": []
+        },
+        "Pallets": {
+         "count": 0,
+         "tokens": []
+        },
+        "Picked": {
+         "count": 0,
+         "tokens": []
+        },
+        "North Bay": {
+         "count": 0,
+         "tokens": []
+        },
+        "South Bay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Bookings": {
+         "count": 0,
+         "tokens": []
+        },
+        "Trailer": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Returns": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Shelf",
+     "token": {
+      "id": "p1",
+      "weight": 3.0,
+      "zone": 1
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:p1>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "scan": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "4",
+     "result": {
+      "status": "injected",
+      "id": "<id:p1>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Shelf",
+     "token": {
+      "id": "p2",
+      "weight": 9.0,
+      "zone": 1
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:p2>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "status": "injected",
+      "id": "<id:p2>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Shelf",
+     "token": {
+      "id": "p3",
+      "weight": 4.0,
+      "zone": 1
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:p3>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "6",
+     "result": {
+      "status": "injected",
+      "id": "<id:p3>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Shelf",
+     "token": {
+      "id": "p4",
+      "weight": 8.0,
+      "zone": 1
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:p4>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "status": "injected",
+      "id": "<id:p4>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Pallets",
+     "token": {
+      "id": "A",
+      "zone": 1,
+      "carries": 30.0
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Pallets",
+      "id": "<id:a>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "pick": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "8",
+     "result": {
+      "status": "injected",
+      "id": "<id:a>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "pick",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "pick",
+      "launched_at": "2026-12-22T08:00:00.000Z",
+      "tokens": [
+       {
+        "arc": "parcels",
+        "place": "Shelf",
+        "id": "<id:p2>",
+        "does": "take"
+       },
+       {
+        "arc": "parcels",
+        "place": "Shelf",
+        "id": "<id:p4>",
+        "does": "take"
+       },
+       {
+        "arc": "pallet",
+        "place": "Pallets",
+        "id": "<id:a>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "pick": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "pick",
+      "produced": [
+       {
+        "arc": "picked",
+        "place": "Picked",
+        "id": "<id:p2>",
+        "label": "<label>"
+       },
+       {
+        "arc": "picked",
+        "place": "Picked",
+        "id": "<id:p4>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "pick",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "picked",
+          "place": "Picked",
+          "id": "<id:p2>",
+          "label": "<label>"
+         },
+         {
+          "arc": "picked",
+          "place": "Picked",
+          "id": "<id:p4>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Shelf",
+     "token": {
+      "id": "p5",
+      "weight": 2.0,
+      "zone": 1
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:p5>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "10",
+     "result": {
+      "status": "injected",
+      "id": "<id:p5>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Pallets",
+     "token": {
+      "id": "B",
+      "zone": 1,
+      "carries": 30.0
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Pallets",
+      "id": "<id:b>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "pick": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "11",
+     "result": {
+      "status": "injected",
+      "id": "<id:b>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "scan"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 2,
+      "transition": "scan",
+      "reserved_at": "2026-12-22T08:00:00.000Z",
+      "tokens": [
+       {
+        "arc": "parcel",
+        "place": "Shelf",
+        "id": "<id:p1>",
+        "does": "read"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "scan": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "12",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 2,
+        "transition": "scan"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "pick",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "pick",
+      "launched_at": "2026-12-22T08:00:00.000Z",
+      "tokens": [
+       {
+        "arc": "parcels",
+        "place": "Shelf",
+        "id": "<id:p3>",
+        "does": "take"
+       },
+       {
+        "arc": "parcels",
+        "place": "Shelf",
+        "id": "<id:p5>",
+        "does": "take"
+       },
+       {
+        "arc": "pallet",
+        "place": "Pallets",
+        "id": "<id:b>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "pick": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "pick",
+      "produced": [
+       {
+        "arc": "picked",
+        "place": "Picked",
+        "id": "<id:p3>",
+        "label": "<label>"
+       },
+       {
+        "arc": "picked",
+        "place": "Picked",
+        "id": "<id:p5>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "13",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "pick",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "picked",
+          "place": "Picked",
+          "id": "<id:p3>",
+          "label": "<label>"
+         },
+         {
+          "arc": "picked",
+          "place": "Picked",
+          "id": "<id:p5>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "scan",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "scan",
+      "launched_at": "2026-12-22T08:00:00.000Z",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "scan",
+      "produced": [],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "scan": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "14",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "scan",
+        "status": "landed",
+        "produced": []
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Shelf",
+     "token": {
+      "id": "p6",
+      "weight": 12.0,
+      "zone": 2
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:p6>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "15",
+     "result": {
+      "status": "injected",
+      "id": "<id:p6>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Shelf",
+     "token": {
+      "id": "p7",
+      "weight": 15.0,
+      "zone": 3
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:p7>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "16",
+     "result": {
+      "status": "injected",
+      "id": "<id:p7>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Shelf",
+     "token": {
+      "id": "p8",
+      "weight": 10.0,
+      "zone": 2
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:p8>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "17",
+     "result": {
+      "status": "injected",
+      "id": "<id:p8>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Shelf",
+     "token": {
+      "id": "p9",
+      "weight": 20.0,
+      "zone": 3
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:p9>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "18",
+     "result": {
+      "status": "injected",
+      "id": "<id:p9>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Pallets",
+     "token": {
+      "id": "C",
+      "zone": 2,
+      "carries": 20.0
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Pallets",
+      "id": "<id:c>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "19",
+     "result": {
+      "status": "injected",
+      "id": "<id:c>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Pallets",
+     "token": {
+      "id": "D",
+      "zone": 3,
+      "carries": 40.0
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Pallets",
+      "id": "<id:d>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "pick": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "20",
+     "result": {
+      "status": "injected",
+      "id": "<id:d>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "pick",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "pick",
+      "launched_at": "2026-12-22T08:00:00.000Z",
+      "tokens": [
+       {
+        "arc": "parcels",
+        "place": "Shelf",
+        "id": "<id:p7>",
+        "does": "take"
+       },
+       {
+        "arc": "parcels",
+        "place": "Shelf",
+        "id": "<id:p9>",
+        "does": "take"
+       },
+       {
+        "arc": "pallet",
+        "place": "Pallets",
+        "id": "<id:d>",
+        "does": "take"
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "pick": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "pick",
+      "produced": [
+       {
+        "arc": "picked",
+        "place": "Picked",
+        "id": "<id:p7>",
+        "label": "<label>"
+       },
+       {
+        "arc": "picked",
+        "place": "Picked",
+        "id": "<id:p9>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "21",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "pick",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "picked",
+          "place": "Picked",
+          "id": "<id:p7>",
+          "label": "<label>"
+         },
+         {
+          "arc": "picked",
+          "place": "Picked",
+          "id": "<id:p9>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "North Bay",
+     "token": {
+      "id": "n1",
+      "weight": 5.0,
+      "zone": 4
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "North Bay",
+      "id": "<id:n1>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "22",
+     "result": {
+      "status": "injected",
+      "id": "<id:n1>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "North Bay",
+     "token": {
+      "id": "n2",
+      "weight": 6.0,
+      "zone": 4
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "North Bay",
+      "id": "<id:n2>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "23",
+     "result": {
+      "status": "injected",
+      "id": "<id:n2>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "North Bay",
+     "token": {
+      "id": "n3",
+      "weight": 7.0,
+      "zone": 4
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "North Bay",
+      "id": "<id:n3>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "24",
+     "result": {
+      "status": "injected",
+      "id": "<id:n3>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "South Bay",
+     "token": {
+      "id": "s1",
+      "weight": 5.0,
+      "zone": 5
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "South Bay",
+      "id": "<id:s1>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "25",
+     "result": {
+      "status": "injected",
+      "id": "<id:s1>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "South Bay",
+     "token": {
+      "id": "s2",
+      "weight": 6.0,
+      "zone": 5
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "South Bay",
+      "id": "<id:s2>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "26",
+     "result": {
+      "status": "injected",
+      "id": "<id:s2>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Bookings",
+     "token": "evening"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Bookings",
+      "id": "<id:evening>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "consolidate": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "27",
+     "result": {
+      "status": "injected",
+      "id": "<id:evening>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "consolidate",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 5,
+      "transition": "consolidate",
+      "launched_at": "2026-12-22T08:00:00.000Z",
+      "tokens": [
+       {
+        "arc": "booking",
+        "place": "Bookings",
+        "id": "<id:evening>",
+        "does": "take"
+       },
+       {
+        "arc": "north",
+        "place": "North Bay",
+        "id": "<id:n1>",
+        "does": "take"
+       },
+       {
+        "arc": "north",
+        "place": "North Bay",
+        "id": "<id:n2>",
+        "does": "take"
+       },
+       {
+        "arc": "south",
+        "place": "South Bay",
+        "id": "<id:s1>",
+        "does": "take"
+       },
+       {
+        "arc": "south",
+        "place": "South Bay",
+        "id": "<id:s2>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Trailer",
+        "room": 4
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "consolidate": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "consolidate",
+      "produced": [
+       {
+        "arc": "from_north",
+        "place": "Trailer",
+        "id": "<id:n1>",
+        "label": "<label>"
+       },
+       {
+        "arc": "from_north",
+        "place": "Trailer",
+        "id": "<id:n2>",
+        "label": "<label>"
+       },
+       {
+        "arc": "from_south",
+        "place": "Trailer",
+        "id": "<id:s1>",
+        "label": "<label>"
+       },
+       {
+        "arc": "from_south",
+        "place": "Trailer",
+        "id": "<id:s2>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "28",
+     "result": {
+      "firings": [
+       {
+        "firing": 5,
+        "transition": "consolidate",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "from_north",
+          "place": "Trailer",
+          "id": "<id:n1>",
+          "label": "<label>"
+         },
+         {
+          "arc": "from_north",
+          "place": "Trailer",
+          "id": "<id:n2>",
+          "label": "<label>"
+         },
+         {
+          "arc": "from_south",
+          "place": "Trailer",
+          "id": "<id:s1>",
+          "label": "<label>"
+         },
+         {
+          "arc": "from_south",
+          "place": "Trailer",
+          "id": "<id:s2>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_version": "<version>",
+      "running": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Shelf",
+     "token": {
+      "id": "p10",
+      "weight": 6.0,
+      "zone": 0
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:p10>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "pick": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "binding_failed": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "29",
+     "result": {
+      "status": "injected",
+      "id": "<id:p10>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "pick"
+    }
+   },
+   "expect": [
+    {
+     "id": "30",
+     "error": {
+      "message": "<label>",
+      "code": "net_function_failed"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Returns",
+     "token": {
+      "id": "r1",
+      "weight": 7.0,
+      "zone": 0
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Returns",
+      "id": "<id:r1>",
+      "label": "<label>",
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "send_back": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "enabling_failed": true
+       }
+      },
+      "marking_version": "<version>",
+      "running": false
+     }
+    },
+    {
+     "id": "31",
+     "result": {
+      "status": "injected",
+      "id": "<id:r1>",
+      "marking_version": "<version>"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "32",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "net": "depot",
+      "generation": 1,
+      "marking_version": "<version>",
+      "running": false,
+      "clock": {
+       "kind": "simulated",
+       "now": "2026-12-22T08:00:00.000Z",
+       "rate": 0
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Dock",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Heavy",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Light",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Held",
+         "type_name": "<label>",
+         "serializable": true,
+         "keys": [
+          {
+           "name": "weight",
+           "kind": "real"
+          },
+          {
+           "name": "zone",
+           "kind": "whole"
+          },
+          {
+           "name": "courier",
+           "kind": "string",
+           "optional": true
+          }
+         ]
+        },
+        {
+         "name": "Crane",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 5
+        },
+        {
+         "name": "Van",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Truck",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Claimed",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Pallets",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Picked",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "North Bay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "South Bay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Bookings",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Trailer",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 4
+        },
+        {
+         "name": "Returns",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "weigh_heavy",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "weigh_light",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "hold",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "lift",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "load_van",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "load_truck",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "claim",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "pick",
+         "detail": "<any>",
+         "binding_function": {
+          "function": "heaviest_pair"
+         },
+         "guard": {
+          "function": "light_enough"
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "scan",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "consolidate",
+         "detail": "<any>",
+         "binding_function": {
+          "function": "even_shares",
+          "arcs": []
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "send_back",
+         "detail": "<any>",
+         "guard": {
+          "function": "labelled"
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "weigh_heavy",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "greater_than",
+          "key": "weight",
+          "parameter": "limit"
+         }
+        },
+        {
+         "name": "heavy",
+         "place": "Heavy",
+         "transition": "weigh_heavy",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
+        },
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "weigh_light",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "all_of",
+          "filters": [
+           {
+            "function": "at_most",
+            "key": "weight",
+            "parameter": "limit"
+           },
+           {
+            "function": "present",
+            "key": "courier"
+           }
+          ]
+         }
+        },
+        {
+         "name": "light",
+         "place": "Light",
+         "transition": "weigh_light",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
+        },
+        {
+         "name": "parcel",
+         "place": "Dock",
+         "transition": "hold",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "all_of",
+          "filters": [
+           {
+            "function": "at_most",
+            "key": "weight",
+            "parameter": "limit"
+           },
+           {
+            "function": "absent",
+            "key": "courier"
+           }
+          ]
+         }
+        },
+        {
+         "name": "held",
+         "place": "Held",
+         "transition": "hold",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
+        },
+        {
+         "name": "parcels",
+         "place": "Heavy",
+         "transition": "lift",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "two_heaviest",
+          "over": "all"
+         }
+        },
+        {
+         "name": "lifted",
+         "place": "Crane",
+         "transition": "lift",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcels"
+         },
+         "passes_on": "parcels"
+        },
+        {
+         "name": "parcels",
+         "place": "Light",
+         "transition": "load_van",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 2,
+         "filter": {
+          "function": "equal",
+          "key": "zone",
+          "parameter": "home"
+         }
+        },
+        {
+         "name": "loaded",
+         "place": "Van",
+         "transition": "load_van",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcels"
+         },
+         "passes_on": "parcels"
+        },
+        {
+         "name": "parcel",
+         "place": "Light",
+         "transition": "load_truck",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "not_equal",
+          "key": "zone",
+          "parameter": "home"
+         }
+        },
+        {
+         "name": "rush",
+         "place": "Dock",
+         "transition": "load_truck",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1,
+         "filter": {
+          "function": "one_of",
+          "key": "zone",
+          "values": [
+           7,
+           9
+          ]
+         }
+        },
+        {
+         "name": "loaded",
+         "place": "Truck",
+         "transition": "load_truck",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
+        },
+        {
+         "name": "parcel",
+         "place": "Held",
+         "transition": "claim",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "even_zone"
+         }
+        },
+        {
+         "name": "claimed",
+         "place": "Claimed",
+         "transition": "claim",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
+        },
+        {
+         "name": "parcels",
+         "place": "Shelf",
+         "transition": "pick",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "pallet",
+         "place": "Pallets",
+         "transition": "pick",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "picked",
+         "place": "Picked",
+         "transition": "pick",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcels"
+         },
+         "passes_on": "parcels"
+        },
+        {
+         "name": "parcel",
+         "place": "Shelf",
+         "transition": "scan",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "booking",
+         "place": "Bookings",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "north",
+         "place": "North Bay",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "south",
+         "place": "South Bay",
+         "transition": "consolidate",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "chosen_by": "binding_function"
+        },
+        {
+         "name": "from_north",
+         "place": "Trailer",
+         "transition": "consolidate",
+         "direction": "out",
+         "count": {
+          "as_many_as": "north"
+         },
+         "passes_on": "north"
+        },
+        {
+         "name": "from_south",
+         "place": "Trailer",
+         "transition": "consolidate",
+         "direction": "out",
+         "count": {
+          "as_many_as": "south"
+         },
+         "passes_on": "south"
+        },
+        {
+         "name": "parcel",
+         "place": "Returns",
+         "transition": "send_back",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "back",
+         "place": "Dock",
+         "transition": "send_back",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
+         },
+         "passes_on": "parcel"
+        }
+       ],
+       "tie_break": "last_declared"
+      },
+      "transitions": {
+       "weigh_heavy": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "weigh_light": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "hold": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "lift": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "load_van": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "load_truck": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "claim": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "pick": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 3,
+         "launched": 3,
+         "landed": 3,
+         "failed": 0
+        },
+        "binding_failed": true
+       },
+       "scan": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "consolidate": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        }
+       },
+       "send_back": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "enabling_failed": true
+       }
+      },
+      "marking": {
+       "places": {
+        "Dock": {
+         "count": 0,
+         "tokens": []
+        },
+        "Heavy": {
+         "count": 0,
+         "tokens": []
+        },
+        "Light": {
+         "count": 0,
+         "tokens": []
+        },
+        "Held": {
+         "count": 0,
+         "tokens": []
+        },
+        "Crane": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Van": {
+         "count": 0,
+         "tokens": []
+        },
+        "Truck": {
+         "count": 0,
+         "tokens": []
+        },
+        "Claimed": {
+         "count": 0,
+         "tokens": []
+        },
+        "Shelf": {
+         "count": 4,
+         "tokens": [
+          {
+           "id": "<id:p1>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:p6>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:p8>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:p10>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Pallets": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:c>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Picked": {
+         "count": 6,
+         "tokens": [
+          {
+           "id": "<id:p2>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:p4>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:p3>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:p5>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:p7>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:p9>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "North Bay": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:n3>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "South Bay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Bookings": {
+         "count": 0,
+         "tokens": []
+        },
+        "Trailer": {
+         "count": 4,
+         "out": 0,
+         "coming": 0,
+         "tokens": [
+          {
+           "id": "<id:n1>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:n2>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:s1>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:s2>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Returns": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:r1>",
+           "label": "<label>"
+          }
+         ]
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 5,
+        "launched": 5,
+        "landed": 5,
+        "failed": 0
+       },
+       "last_landed": "consolidate",
+       "last_progress_at": "2026-12-22T08:00:00.000Z"
+      },
+      "abandoned": [],
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

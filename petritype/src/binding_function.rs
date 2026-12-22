@@ -60,6 +60,9 @@
 //! [`binding_failed`](crate::TransitionStatus::binding_failed), and a
 //! fire, a step or a run panics with it, as with a guard's.
 //!
+//! A test asks a designer's of values made by hand, without a net:
+//! [`Candidates::new`] and [`Level::new`].
+//!
 //! Three standard binding functions decide arcs of all alone, and the
 //! engine works their answers out, which always fit: each chooses among
 //! the free tokens, oldest first, a token for one arc. What fits an arc is
@@ -150,7 +153,7 @@ use std::sync::Arc;
 
 use crate::arc::Count;
 use crate::arity::for_each_arity;
-use crate::error::BindingFunctionRefusal;
+use crate::error::{BindingFunctionRefusal, LevelRefusal};
 use crate::filter::Parameter;
 use crate::ids::PlaceId;
 use crate::param::{ParamSlot, param_slot};
@@ -200,6 +203,131 @@ pub struct Level<Q> {
     pub room: Option<Q>,
 }
 
+impl Level<i64> {
+    /// The level of a place of tokens with these figures, each as its field
+    /// of that name says: what a test hands a binding function without a net
+    /// ([`Candidates::new`]).
+    ///
+    /// ```
+    /// use petritype::{Level, LevelRefusal};
+    ///
+    /// // 3 present and 1 coming under a capacity of 5, of which 1 must stay.
+    /// let shelf = Level::new(3, 0, 1, 1, Some(5), 2, Some(1))?;
+    /// assert_eq!((shelf.available, shelf.room), (2, Some(1)));
+    /// // A place without a capacity.
+    /// let floor = Level::new(3, 0, 0, 0, None, 3, None)?;
+    /// assert_eq!(floor.room, None);
+    ///
+    /// let refused = Level::new(3, 0, 1, 1, Some(5), 3, Some(1)).unwrap_err();
+    /// assert!(matches!(refused, LevelRefusal::AvailableDiffers { expected: 2, .. }));
+    /// # Ok::<(), LevelRefusal>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`LevelRefusal`] for figures that contradict each other, naming the
+    /// first that does: a figure below 0; a capacity of 0 or below the
+    /// minimum; more present and out than the capacity; anything coming
+    /// without one; `available` other than what is present above the
+    /// minimum, 0 where that is less; and `room` other than the capacity
+    /// less what is present, out and coming, 0 where that is less, and
+    /// `None` without a capacity.
+    pub fn new(
+        amount: i64,
+        out: i64,
+        coming: i64,
+        minimum: i64,
+        capacity: Option<i64>,
+        available: i64,
+        room: Option<i64>,
+    ) -> Result<Level<i64>, LevelRefusal> {
+        let level = Level {
+            amount,
+            out,
+            coming,
+            minimum,
+            capacity,
+            available,
+            room,
+        };
+        match level.contradiction() {
+            Some(refusal) => Err(refusal),
+            None => Ok(level),
+        }
+    }
+
+    /// The first of its figures that contradicts the others: `None` for a
+    /// level a place could have.
+    pub(crate) fn contradiction(&self) -> Option<LevelRefusal> {
+        let &Level {
+            amount,
+            out,
+            coming,
+            minimum,
+            capacity,
+            available,
+            room,
+        } = self;
+        let below = [
+            ("amount", Some(amount)),
+            ("out", Some(out)),
+            ("coming", Some(coming)),
+            ("minimum", Some(minimum)),
+            ("capacity", capacity),
+            ("available", Some(available)),
+            ("room", room),
+        ]
+        .into_iter()
+        .find_map(|(figure, value)| Some((figure, value.filter(|&value| value < 0)?)));
+        if let Some((figure, value)) = below {
+            return Some(LevelRefusal::BelowZero { figure, value });
+        }
+        match capacity {
+            Some(capacity) if capacity == 0 || capacity < minimum => {
+                return Some(LevelRefusal::InvalidCapacity { capacity, minimum });
+            }
+            Some(capacity) if amount.saturating_add(out) > capacity => {
+                return Some(LevelRefusal::OverCapacity {
+                    amount,
+                    out,
+                    capacity,
+                });
+            }
+            None if coming > 0 => {
+                return Some(LevelRefusal::ComingWithoutCapacity { coming });
+            }
+            _ => {}
+        }
+        let expected = available_of(amount, minimum);
+        if available != expected {
+            return Some(LevelRefusal::AvailableDiffers {
+                available,
+                amount,
+                minimum,
+                expected,
+            });
+        }
+        let expected = room_of(amount, out, coming, capacity);
+        (room != expected).then_some(LevelRefusal::RoomDiffers { room, expected })
+    }
+}
+
+/// What is present above the minimum.
+pub(crate) fn available_of(amount: i64, minimum: i64) -> i64 {
+    amount.saturating_sub(minimum).max(0)
+}
+
+/// The capacity less what is present, out and coming; `None` without one.
+pub(crate) fn room_of(amount: i64, out: i64, coming: i64, capacity: Option<i64>) -> Option<i64> {
+    capacity.map(|capacity| {
+        capacity
+            .saturating_sub(amount)
+            .saturating_sub(out)
+            .saturating_sub(coming)
+            .max(0)
+    })
+}
+
 /// What a binding function is handed for an arc it decides: every free
 /// token the arc's filter accepts that no arc the engine picks chose,
 /// oldest first, as a slice it derefs to, and the [`Level`] of the arc's
@@ -217,6 +345,35 @@ pub struct Candidates<'a, T> {
 }
 
 impl<'a, T> Candidates<'a, T> {
+    /// The candidates `tokens`, oldest first, of an arc whose place has the
+    /// level `level`: what a test hands a binding function without a net.
+    ///
+    /// ```
+    /// use petritype::{Candidates, Level};
+    ///
+    /// /// As many boxes as the shelf has room for, the heaviest first.
+    /// fn fill<'a>(boxes: Candidates<'a, u32>, shelf: &Level<i64>) -> Option<(Vec<&'a u32>,)> {
+    ///     let mut heaviest = boxes.to_vec(); // oldest first
+    ///     heaviest.sort_by(|a, b| b.cmp(a));
+    ///     heaviest.truncate(usize::try_from(shelf.room?).ok()?);
+    ///     (!heaviest.is_empty()).then_some((heaviest,))
+    /// }
+    ///
+    /// // Four boxes in a place without a capacity, and a shelf for 5 that
+    /// // holds 3: amount, out, coming, minimum, capacity, available, room.
+    /// let floor = Level::new(4, 0, 0, 0, None, 4, None)?;
+    /// let shelf = Level::new(3, 0, 0, 0, Some(5), 3, Some(2))?;
+    /// let boxes = Candidates::new(&[&3, &9, &4, &9], &floor);
+    /// assert_eq!(fill(boxes, &shelf), Some((vec![&9, &9],)));
+    ///
+    /// let full = Level::new(5, 0, 0, 0, Some(5), 5, Some(0))?;
+    /// assert_eq!(fill(boxes, &full), None, "nothing can move");
+    /// # Ok::<(), petritype::LevelRefusal>(())
+    /// ```
+    pub fn new(tokens: &'a [&'a T], level: &'a Level<i64>) -> Candidates<'a, T> {
+        Candidates { tokens, level }
+    }
+
     /// The level of the arc's place, as the arcs the engine picks leave it.
     pub fn level(&self) -> &'a Level<i64> {
         self.level
@@ -1397,10 +1554,7 @@ impl<T: 'static> BindingArg for Candidates<'_, T> {
     }
 
     fn view<'v>(gathered: &'v (Vec<&T>, Level<i64>)) -> Candidates<'v, T> {
-        Candidates {
-            tokens: &gathered.0,
-            level: &gathered.1,
-        }
+        Candidates::new(&gathered.0, &gathered.1)
     }
 }
 

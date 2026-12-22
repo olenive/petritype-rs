@@ -1453,6 +1453,82 @@ pub enum GuardRefusal {
     },
 }
 
+/// Why [`Level::new`](crate::Level::new) refuses the figures of a level:
+/// the first that contradicts the others, no place's level holding both. A
+/// level the engine hands a binding function is never refused so.
+///
+/// `#[non_exhaustive]`: match with a `_` arm.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum LevelRefusal {
+    /// A figure is below 0.
+    #[error("a level whose {figure} is {value}: no figure of a level is below 0")]
+    BelowZero {
+        /// Which, by its field's name.
+        figure: &'static str,
+        /// What it was given.
+        value: i64,
+    },
+    /// The capacity is 0, or below the minimum, which no place declares.
+    #[error(
+        "a level of capacity {capacity} and minimum {minimum}: a capacity is 1 or more, and no \
+         minimum is above it"
+    )]
+    InvalidCapacity {
+        /// The capacity given.
+        capacity: i64,
+        /// The minimum given.
+        minimum: i64,
+    },
+    /// What is present and out is more than the capacity.
+    #[error(
+        "a level of {amount} present and {out} out is over its capacity of {capacity}: a place \
+         holds both within it"
+    )]
+    OverCapacity {
+        /// What is present.
+        amount: i64,
+        /// What is out.
+        out: i64,
+        /// The capacity.
+        capacity: i64,
+    },
+    /// Room is coming to a place without a capacity, where none is
+    /// reserved.
+    #[error(
+        "a level without a capacity has {coming} coming: room is reserved under a capacity alone"
+    )]
+    ComingWithoutCapacity {
+        /// What was given as coming.
+        coming: i64,
+    },
+    /// What is available is not what is present above the minimum.
+    #[error(
+        "a level of {amount} present and minimum {minimum} has {expected} available, what is \
+         present above its minimum, not {available}"
+    )]
+    AvailableDiffers {
+        /// What was given as available.
+        available: i64,
+        /// What is present.
+        amount: i64,
+        /// The minimum.
+        minimum: i64,
+        /// What the two leave available.
+        expected: i64,
+    },
+    /// The room is not the capacity less what is present, out and coming,
+    /// nor 0 where those are more: `None` with a capacity, or a number
+    /// without one, among them.
+    #[error("{}", room_sentence(.room, .expected))]
+    RoomDiffers {
+        /// The room given.
+        room: Option<i64>,
+        /// The room the other figures leave.
+        expected: Option<i64>,
+    },
+}
+
 /// What a transition's [binding function](crate::binding_function) is
 /// refused for when the net is built
 /// ([`BuildError::BindingFunctionRefused`]), each in the order the build
@@ -6593,6 +6669,27 @@ fn key_sentence(place: &str, key: &str, value: &KeyValue) -> String {
         "place {place:?} refuses a token whose key {key:?} is {value}: a number with a fraction \
          is finite"
     )
+}
+
+/// The message of a [`LevelRefusal::RoomDiffers`].
+fn room_sentence(room: &Option<i64>, expected: &Option<i64>) -> String {
+    match (room, expected) {
+        (Some(room), None) => {
+            format!(
+                "a level without a capacity has a room of {room}: room is under a capacity alone"
+            )
+        }
+        (room, expected) => {
+            let said = |room: &Option<i64>| {
+                room.map_or_else(|| "none".to_owned(), |room| room.to_string())
+            };
+            format!(
+                "a level has a room of {}, its capacity less what is present, out and coming, not {}",
+                said(expected),
+                said(room)
+            )
+        }
+    }
 }
 
 /// The message of a [`KeyRefused`], and of each beside it, joined by

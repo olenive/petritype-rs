@@ -34,6 +34,7 @@
 use std::any::Any;
 
 use crate::arc::Count;
+use crate::binding_function::{available_of, room_of};
 use crate::error::{NetError, PathStep};
 use crate::ids::{NetId, PlaceId, TokenId};
 use crate::nested::NestedVtable;
@@ -925,21 +926,18 @@ pub(crate) fn level(
     } else {
         0
     };
-    crate::Level {
+    let level = crate::Level {
         amount,
         out,
         coming,
         minimum,
         capacity,
-        available: amount.saturating_sub(minimum).max(0),
-        room: capacity.map(|capacity| {
-            capacity
-                .saturating_sub(amount)
-                .saturating_sub(out)
-                .saturating_sub(coming)
-                .max(0)
-        }),
-    }
+        available: available_of(amount, minimum),
+        room: room_of(amount, out, coming, capacity),
+    };
+    // What `Level::new` refuses is no level a place has.
+    debug_assert_eq!(level.contradiction(), None, "{level:?}");
+    level
 }
 
 /// The sum of the mosts of `transition`'s output arcs into `place` whose

@@ -658,6 +658,33 @@ fn the_drawing_of_dance_writes_the_name_of_each_arc_that_shares_its_place() {
     );
 }
 
+/// Graphviz reads the name written at each arc that shares its place, two
+/// take arcs on `P` and two output arcs into `Q`, and draws it. Skipped
+/// where Graphviz is not installed.
+#[test]
+fn graphviz_draws_the_name_of_each_arc_that_shares_its_place() {
+    let mut b = NetBuilder::new();
+    let p = b.place::<u32>("P");
+    let q = b.place::<u32>("Q");
+    b.transition(
+        "T",
+        (TakeArc::new(p).named("x"), TakeArc::new(p).named("y")),
+        (
+            q.named("from_x").passing_on("x"),
+            q.named("from_y").passing_on("y"),
+        ),
+        |x: Lent<u32>, y: Lent<u32>| (x.pass_on(), y.pass_on()),
+    );
+    let text = dot(&b.build().expect("the net builds"));
+    let Some(svg) = graphviz_svg(&text) else {
+        eprintln!("dot is not installed; skipped");
+        return;
+    };
+    for name in ["x", "y", "from_x", "from_y"] {
+        assert!(svg.contains(&format!(">{name}</text>")), "{name}: {svg}");
+    }
+}
+
 /// An arc is named only beside another arc of its transition in the same
 /// direction: `T` takes from `P` and `Q` and puts into `Q` and `P`, and `U`
 /// takes from `P` too, and no arc carries a `label`. A take beside two

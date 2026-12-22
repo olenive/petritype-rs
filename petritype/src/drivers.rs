@@ -151,8 +151,9 @@
 //! landing is its last where nothing is in flight, nothing in the tree
 //! reads external state and a round more would launch nothing, since that
 //! round would find what this one found. Otherwise [`run`] ends, if nothing is in flight, and
-//! else waits, blocked, for a transition function to come home or the first
-//! firing in flight to run out of time; [`run_indefinitely`] waits for
+//! else waits, blocked, for a transition function to come home, the first
+//! firing in flight to run out of time or, on a clock that moves, the next
+//! instant anything a round does is due; [`run_indefinitely`] waits for
 //! those, or the signal's wake or stop. No wait is of a fixed time and none
 //! polls. In [`Mode::Sequential`] a round of either run makes the first
 //! landing, then launches the tries due in the tree, or else is one firing,
@@ -1278,11 +1279,19 @@ fn run_sequential_with(
                 Fired::WaitsFor(watches) => {
                     crew.wait_blocked(net, &watches, limits.until, since);
                 }
-                Fired::InFlight => crew.wait_for_change(None),
+                // Nothing new is chosen until the net's own firing lands, so
+                // only a try, or the deadline of a firing between tries,
+                // wakes the run meanwhile.
+                Fired::InFlight => {
+                    let wake = net.next_try_wake_since(since);
+                    crew.wait_for_change_or(None, wake, &[]);
+                }
                 Fired::Moved => {}
                 // Nothing could fire: what it took over may still free
                 // something when it lands.
-                Fired::Nothing { .. } if crew.airborne() > 0 => crew.wait_for_change(None),
+                Fired::Nothing { since } if crew.airborne() > 0 => {
+                    crew.wait_in_flight(net, limits.until, since);
+                }
                 Fired::Nothing { since } if go_on_at_rest(net, limits, crew, tally, since) => {}
                 Fired::Nothing { .. } => return Ok(Some(true)),
             }
@@ -1757,8 +1766,9 @@ fn stopped(net: &mut Net, tally: &Tally) -> RunSummary {
 /// change came before its choice, in its first landing, where a round
 /// more would launch nothing ([`ends_with_its_round`]); one that did
 /// neither ends the run with nothing in flight, and else waits
-/// for a transition function to come home or the first firing airborne to
-/// run out of time. On a clock that moves, the round that begins at
+/// for a transition function to come home, the first firing airborne to
+/// run out of time or the next instant due ([`Crew::wait_in_flight`]). On a
+/// clock that moves, the round that begins at
 /// [`Limits::until`] is the last ([`end_at_until`]).
 ///
 /// True when the net came to rest: a round changed nothing and nothing is
@@ -1826,7 +1836,7 @@ fn run_rounds(
             }
             return true;
         }
-        crew.wait_for_change(None);
+        crew.wait_in_flight(net, limits.until, since);
     }
 }
 
@@ -2990,6 +3000,19 @@ impl Crew {
         }
     }
 
+    /// What a run that ends does with firings airborne once its round, which
+    /// looked at `since`, has nothing to do: it waits for a change
+    /// ([`wait_for_change_or`](Crew::wait_for_change_or)), and on a clock
+    /// that moves no longer than until the next thing due that a round does
+    /// with a firing in flight, a timed transition, a try, the deadline of a
+    /// firing between tries or a recheck ([`Net::waking`]), or until the
+    /// clock reads `until`, where its last round begins, whichever is first
+    /// (`time.md` 21).
+    fn wait_in_flight(&mut self, net: &Net, until: Option<SystemTime>, since: SystemTime) {
+        let wake = net.waking(since).at.into_iter().chain(until).min();
+        self.wait_for_change_or(None, wake, &[]);
+    }
+
     /// The first firing airborne, its function still out, that a wait of
     /// the run would block: its function is async, and its executor runs
     /// tasks only on the calling thread. Not one whose task the executor
@@ -4027,6 +4050,67 @@ mod tests {
         go_first.send(()).unwrap();
         crew.wait_blocked(&net, &[], None, net.now());
         assert_eq!(crew.home.len(), 1, "with no instant it waits for First");
+    }
+
+    /// A concurrent round looks for tries due once its landings are over,
+    /// asking nothing after: a try that comes due as the run then waits for
+    /// `Slow` wakes it, and so does the run's instant (`time.md` 21). What
+    /// was due at the look wakes nothing: the wait then waits for `Slow`.
+    #[test]
+    fn a_wait_with_a_firing_in_flight_ends_as_a_try_or_the_run_s_instant_is_due() {
+        let (done, ended) = mpsc::channel();
+        let waiting = thread::spawn(move || {
+            let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+            let mut b = NetBuilder::new();
+            b.clock(crate::Clock::real().source(hand.clone()));
+            let orders = b.place::<u32>("Orders");
+            b.seed(orders, [7]);
+            let charge = b
+                .transition(
+                    "Charge",
+                    (TakeArc::new(orders).named("order"),),
+                    (),
+                    |_: Lent<u32>| Err::<(), _>(std::io::Error::other("declined")),
+                )
+                .inline()
+                .tries(2)
+                .wait_between_tries(crate::Timing::after(Duration::from_secs(5)))
+                .id();
+            let (lets_go, goes_on) = mpsc::channel::<()>();
+            let goes_on = Mutex::new(goes_on);
+            let jobs = b.place::<u32>("Jobs");
+            b.seed(jobs, [1]);
+            let slow = b
+                .transition(
+                    "Slow",
+                    (TakeArc::new(jobs).named("job"),),
+                    (),
+                    move |_: Lent<u32>| {
+                        let _ = goes_on.lock().unwrap().recv();
+                    },
+                )
+                .real_time_limit(Duration::from_secs(600))
+                .id();
+            let mut net = b.build().unwrap();
+            net.fire(charge).unwrap();
+            net.fire(slow).unwrap();
+            let looked = net.now();
+            let mut crew = Crew::new(&mut net, None, Box::new(hire), None);
+            let two = looked + Duration::from_secs(2);
+            hand.move_on(Duration::from_secs(2));
+            crew.wait_in_flight(&net, Some(two), looked);
+            hand.move_on(Duration::from_secs(3));
+            crew.wait_in_flight(&net, None, looked);
+            assert!(crew.home.is_empty(), "Slow's function runs still");
+            lets_go.send(()).unwrap();
+            crew.wait_in_flight(&net, None, net.now());
+            assert_eq!(crew.home.len(), 1, "nothing due later: it waits for Slow");
+            done.send(()).unwrap();
+        });
+        ended
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the wait ends");
+        waiting.join().unwrap();
     }
 
     /// A run held up by functions the engine abandoned wakes for the

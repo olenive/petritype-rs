@@ -366,16 +366,18 @@ impl Net {
         // time, by the limit it ran out of first, whatever it made: its
         // result and its writes are refused. One that has not returned is
         // abandoned.
+        let let_go = watch.let_go_in_time();
         let late = match &outcome {
-            None => Some(watch.abandon(watch.let_go())),
+            None => Some(watch.abandon(let_go)),
             Some(_) if watch.returned_late() => Some(false),
             Some(_) => None,
         };
         if let Some(running) = late {
             // A task its executor let go of, waited for here, came back with
-            // nothing: cancelled, whatever tries remain.
-            let (mut kind, mut error): (FailureKind, SharedError) = if watch.let_go() {
-                (FailureKind::Cancelled, Arc::new(super::LetGo))
+            // nothing: cancelled, or out of the limit that had passed by
+            // then, whatever tries remain.
+            let (mut kind, mut error): (FailureKind, SharedError) = if let_go {
+                (FailureKind::Cancelled, Arc::new(super::LetGo::default()))
             } else {
                 let (kind, error) = watch.ran_out_failure(
                     transition,
@@ -395,6 +397,7 @@ impl Net {
             let abandoned_as = kind;
             if kind == FailureKind::TimedOut
                 && tries_left
+                && !watch.let_go_late()
                 && later.as_ref().is_none_or(|later| tried_again(later.kind))
             {
                 match self.next_try_due(transition, id, flight.try_number) {

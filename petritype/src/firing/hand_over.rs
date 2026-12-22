@@ -24,7 +24,7 @@ use crate::place::ErasedToken;
 use crate::said::Said;
 
 use super::task::{Stopped, TaskCell, TaskSeat};
-use super::{Arg, Holding, call_function, loans};
+use super::{Arg, Holding, LetGo, call_function, loans};
 
 /// The name of a thread started for one firing's transition function, which
 /// a panic message and a debugger show.
@@ -139,6 +139,10 @@ pub(crate) struct FunctionWatch {
     /// function a cancel finds returned is told as one whose result had
     /// come.
     in_time: Mutex<Option<InTime>>,
+    /// The letting go of an async function's task by its executor, where it
+    /// is told after a limit or a cancel: a panic of its future, dropped
+    /// then, is kept as its source.
+    let_go_as: OnceLock<Arc<LetGo>>,
     /// The firing's hold, once it lends its function a token's net: where
     /// a refused write is kept until the function returns or the engine
     /// abandons it, whichever comes first, under the lock of the phase.
@@ -252,7 +256,8 @@ struct Phase {
     /// ([`release`](FunctionWatch::release)).
     released: bool,
     /// The executor of an async function let go of its task unfinished:
-    /// the firing fails as cancelled, whatever tries remain.
+    /// the firing fails, whatever tries remain, as cancelled, or by the
+    /// limit it had run out of by then, which marks the function returned.
     let_go: bool,
     /// A cancel of the firing was asked, or the engine abandoned it first
     /// as it was dropped, not at a limit: what a write it refuses says.
@@ -270,6 +275,13 @@ impl Phase {
     /// it.
     fn begun(&self) -> bool {
         self.started || self.on_thread
+    }
+
+    /// Whether the executor of its async function let go of its task before
+    /// a limit was reached, a cancel asked or the engine gave it up: no
+    /// limit ends the firing from then, however late a call looks.
+    fn let_go_in_time(&self) -> bool {
+        self.let_go && self.returned.is_none() && !self.abandoned
     }
 }
 
@@ -314,6 +326,7 @@ impl FunctionWatch {
             failed_late: OnceLock::new(),
             came_to: Mutex::default(),
             in_time: Mutex::default(),
+            let_go_as: OnceLock::new(),
             hold: OnceLock::new(),
         }
     }
@@ -491,8 +504,13 @@ impl FunctionWatch {
     /// The real time until the firing runs out of either limit, as a wait
     /// for it wakes: the real time left before its real-time limit, or
     /// until its net's clock reads its deadline, whichever is sooner; a
-    /// clock that stands still never reaches its deadline by waiting.
+    /// clock that stands still never reaches its deadline by waiting. The
+    /// longest length there is for one whose executor let go of its task in
+    /// time, which no limit ends: the task tells the wait once it is done.
     pub(crate) fn ends_in(&self) -> Duration {
+        if self.phase().let_go_in_time() {
+            return Duration::MAX;
+        }
         let left = self.time_left();
         match self.deadline_at() {
             Some(deadline) => self
@@ -507,13 +525,18 @@ impl FunctionWatch {
     /// now: the one found passed first, kept once found so that the answer
     /// never changes. Found by the net as it looks at the firing, by the
     /// transition function's start, by a write refused to it and by its
-    /// return. Never before its launch.
+    /// return. Never before its launch, nor for one whose executor let go of
+    /// its task before then.
     pub(crate) fn ran_out(&self) -> Option<Limit> {
         if let Some(limit) = self.phase().ran_out {
             return Some(limit);
         }
         let passed = self.passed()?;
-        Some(*self.phase().ran_out.get_or_insert(passed))
+        let mut phase = self.phase();
+        if phase.let_go_in_time() {
+            return phase.ran_out;
+        }
+        Some(*phase.ran_out.get_or_insert(passed))
     }
 
     /// The limit the firing has passed by now, found afresh and kept
@@ -760,8 +783,14 @@ impl FunctionWatch {
     /// Keeps `failure`, a panic of an async function's future as the
     /// engine or its executor stopped it, as what it came to, of its
     /// transition function, told after what ended its firing and the
-    /// source of a limit that did.
+    /// source of a limit that did. Where the letting go itself is told so
+    /// ([`let_go_by_executor`](FunctionWatch::let_go_by_executor)), the
+    /// source of that.
     pub(crate) fn keep_stopped_failure(&self, failure: SharedError) {
+        if let Some(let_go) = self.let_go_as.get() {
+            let _ = let_go.panicked.set(failure);
+            return;
+        }
         let _ = self.failed_late.set(Arc::clone(&failure));
         self.keep_came_to(CameTo {
             later: LaterFailure::shared(FailureKind::TransitionFunction, failure),
@@ -1086,14 +1115,50 @@ impl FunctionWatch {
     }
 
     /// The executor of an async function let go of its task unfinished.
+    ///
+    /// Let go of past a limit of its firing, or once a cancel of it is
+    /// asked, the function ended then, failing with that ([`LetGo`]): what
+    /// is told after the limit or the cancel, and its source. Judged now,
+    /// so that it never depends on when a call looks. One the engine had
+    /// given up by now was stopped by the engine, which nothing here
+    /// changes.
     pub(crate) fn let_go_by_executor(&self) {
-        self.phase().let_go = true;
+        // Finds a limit passed by now, outside the lock taken next.
+        self.ran_out();
+        let mut phase = self.phase();
+        phase.let_go = true;
+        if phase.abandoned || (phase.ran_out.is_none() && !phase.cancelled) {
+            return;
+        }
+        phase.returned = Some(phase.ran_out);
+        let let_go = Arc::new(LetGo::default());
+        let _ = self.let_go_as.set(Arc::clone(&let_go));
+        let _ = self.failed_late.set(Arc::clone(&let_go) as SharedError);
+        self.keep_came_to(CameTo {
+            later: LaterFailure::shared(FailureKind::TransitionFunction, let_go),
+            nets: None,
+        });
     }
 
     /// Whether the executor of an async function let go of its task
-    /// unfinished: the firing fails as cancelled, whatever tries remain.
+    /// unfinished, whenever it did.
     pub(crate) fn let_go(&self) -> bool {
         self.phase().let_go
+    }
+
+    /// Whether the executor of an async function let go of its task
+    /// unfinished, before its firing ran out of a limit: the firing fails
+    /// as cancelled, whatever tries remain.
+    pub(crate) fn let_go_in_time(&self) -> bool {
+        self.phase().let_go_in_time()
+    }
+
+    /// Whether the executor of an async function let go of its task
+    /// unfinished, its firing out of a limit by then: the firing fails by
+    /// that limit, whatever tries remain.
+    pub(crate) fn let_go_late(&self) -> bool {
+        let phase = self.phase();
+        phase.let_go && matches!(phase.returned, Some(Some(_)))
     }
 
     /// Whether a wait for this function would block the only thread that

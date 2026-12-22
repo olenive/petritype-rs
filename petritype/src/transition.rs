@@ -564,7 +564,7 @@ impl Flight {
     /// Whether the executor of its async function let go of its task, and
     /// the task has let go of it: its mark has lapsed with what the task
     /// held, which the task drops once it is marked let go of. A sweep
-    /// ends it now, as cancelled.
+    /// ends it now, as cancelled or by the limit it had run out of.
     pub(crate) fn let_go(&self) -> bool {
         self.mark.strong_count() == 0 && self.watch.let_go()
     }

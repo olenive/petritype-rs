@@ -17,7 +17,8 @@
 //! future: at once, in the call that notices, when the task is between
 //! steps, and else as soon as the step it is in returns, the function
 //! abandoned until then. A task its executor drops unfinished lets go of
-//! the firing, which fails as cancelled at the net's next call.
+//! the firing, which fails as cancelled at the net's next call, or by the
+//! limit it had run out of by then.
 
 use std::any::Any;
 use std::fmt;
@@ -168,7 +169,10 @@ pub struct SpawnRefused {
 /// task hands the function's result to the net and ends. Dropping it
 /// unfinished stops the function: the executor has let go of it, and its
 /// firing fails as [cancelled](crate::FailureKind::Cancelled) at the net's
-/// next call, whatever tries remain, which ends a run.
+/// next call, whatever tries remain, which ends a run. Dropped once its
+/// firing's real-time limit or deadline has passed, the firing fails by
+/// that, whatever tries remain, the letting go told after it
+/// ([`FiringFailed::later`](crate::FiringFailed::later)).
 /// [`Net::set_spawner`](crate::Net::set_spawner) shows tasks polled by hand.
 pub struct FiringTask {
     cell: Arc<TaskCell>,
@@ -430,7 +434,8 @@ impl Future for FiringTask {
 
 impl Drop for FiringTask {
     /// Dropped unfinished by its executor: the task lets go of the firing,
-    /// which fails as cancelled at the net's next call.
+    /// which fails at the net's next call, as cancelled, or by the limit it
+    /// had run out of by now.
     fn drop(&mut self) {
         let left = std::mem::replace(&mut *self.cell.lock(), TaskState::Over);
         match left {

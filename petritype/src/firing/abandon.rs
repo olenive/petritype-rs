@@ -5,7 +5,7 @@
 //! returns.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::clock::SystemTime;
 use crate::deep::{Level, Way};
@@ -86,10 +86,30 @@ impl std::error::Error for Unlanded {
 }
 
 /// What a firing whose async function's executor let go of its task fails
-/// with, as cancelled: no cancel was asked for, so it ends a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the executor of its async function let go of its task before the function returned")]
-pub(crate) struct LetGo;
+/// with, as cancelled: no cancel was asked for, so it ends a run. Let go of
+/// past a limit of the firing, or once its cancel was asked, it is told
+/// after that instead, a panic of the function's future as it was dropped
+/// its [`source`](std::error::Error::source).
+#[derive(Debug, Default)]
+pub(crate) struct LetGo {
+    /// That panic, once the future is dropped.
+    pub(super) panicked: OnceLock<SharedError>,
+}
+
+impl std::fmt::Display for LetGo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the executor of its async function let go of its task before the function returned",
+        )
+    }
+}
+
+impl std::error::Error for LetGo {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        let panicked = self.panicked.get()?;
+        Some(&**panicked)
+    }
+}
 
 /// What still holds the tokens a failed firing held, read or taken and put
 /// back, beside their places: what keeps them in use until the net finds
@@ -109,7 +129,8 @@ pub(crate) enum HeldBy {
 /// How a firing found by a sweep, or cancelled, ends.
 enum Ending {
     Dropped,
-    /// The executor of its async function let go of its task.
+    /// The executor of its async function let go of its task before the
+    /// firing ran out of a limit.
     LetGo,
     /// It ran out of its real-time limit or its deadline: its watch says
     /// which.
@@ -175,7 +196,8 @@ impl Net {
                 // Given up at a limit before it was dropped, or its
                 // function returned past one, a firing ran out of time;
                 // dropped otherwise, it was cancelled. A task its executor
-                // let go of never returned its function. The mark is read
+                // let go of counts as a function returned past a limit
+                // where one had passed by then. The mark is read
                 // once: a task let go of on another thread is marked so
                 // before its mark lapses, and a second read could find it
                 // lapsed where the first found it not, a firing let go of
@@ -184,7 +206,7 @@ impl Net {
                 let ending = if flight.watch.given_up() || (dropped && flight.watch.returned_late())
                 {
                     Ending::RanOut
-                } else if dropped && flight.watch.let_go() {
+                } else if dropped && flight.watch.let_go_in_time() {
                     Ending::LetGo
                 } else if dropped {
                     Ending::Dropped
@@ -216,7 +238,8 @@ impl Net {
     /// Ends firing `id` of `transition` as [`end_flight`](Net::end_flight)
     /// does, but for a try that ran out of its real-time limit with tries
     /// left, which goes between tries unless its net-time deadline has also
-    /// passed: `None` then.
+    /// passed: `None` then. One whose executor let go of its task past the
+    /// limit is tried no more.
     fn end_or_try_again(
         &mut self,
         id: FiringId,
@@ -230,7 +253,8 @@ impl Net {
             let flight = slot.flight(id)?;
             let again = !flight.is_waiting()
                 && flight.try_number < slot.tries()
-                && flight.watch.limit_reached() == Limit::RealTime;
+                && flight.watch.limit_reached() == Limit::RealTime
+                && !flight.watch.let_go_late();
             if again {
                 match self.next_try_due(transition, id, flight.try_number) {
                     Ok(next_try) => {
@@ -475,7 +499,7 @@ impl Net {
         let own = own.or_else(|| watch.failed_late());
         let error: BoxedError = match ending {
             Ending::Dropped => unlanded(DROPPED, own),
-            Ending::LetGo => Box::new(LetGo),
+            Ending::LetGo => Box::new(LetGo::default()),
             Ending::Cancelled => unlanded(CANCELLED, own),
             Ending::RanOut => {
                 watch
@@ -3532,6 +3556,150 @@ mod tests {
         );
         assert!(std::error::Error::source(&*failed.error).is_some_and(|own| own.is::<PenBroke>()));
         assert_eq!(values(&net, inbox.id()), [7], "its token is back");
+    }
+
+    /// Wakes the thread that polls a task.
+    struct Unpark(std::thread::Thread);
+
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    /// An async function whose executor lets go of its task while
+    /// [`Launched::run`] waits for it: landed, its firing fails as at any
+    /// other call, by its limit, which had passed by then, the letting go
+    /// after it, or, let go of in time, as cancelled; a try is left and none
+    /// follows.
+    #[test]
+    fn a_task_let_go_of_while_its_firing_is_waited_for_is_judged_as_it_was_let_go_of() {
+        use std::future::Future;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::{Context, Waker};
+
+        for late in [true, false] {
+            let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+            let mut b = NetBuilder::new();
+            b.clock(crate::Clock::real().source(hand.clone()));
+            let inbox = b.place::<u32>("Inbox");
+            b.seed(inbox, [7]);
+            let begun = Arc::new(AtomicBool::new(false));
+            let begins = Arc::clone(&begun);
+            let work = b
+                .transition_async(
+                    "Work",
+                    (TakeArc::new(inbox).named("inbox"),),
+                    (),
+                    move |n: crate::Loan<u32>| {
+                        let begins = Arc::clone(&begins);
+                        async move {
+                            let _n = n;
+                            begins.store(true, Ordering::SeqCst);
+                            std::future::pending::<()>().await;
+                        }
+                    },
+                )
+                .real_time_limit(Duration::from_secs(5))
+                .tries(2)
+                .id();
+            let mut net = b.build().expect("one transition");
+            let (hands, tasks) = mpsc::channel::<crate::FiringTask>();
+            net.set_spawner(crate::Spawner::on_own_threads(move |task| {
+                hands.send(task).expect("the executor listens");
+                Ok(())
+            }))
+            .unwrap();
+            let moves = hand.clone();
+            let executor = std::thread::spawn(move || {
+                let mut task = Box::pin(tasks.recv().expect("a task"));
+                let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+                loop {
+                    let polled = task.as_mut().poll(&mut Context::from_waker(&waker));
+                    assert!(polled.is_pending());
+                    if begun.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    // Woken as its job comes.
+                    std::thread::park();
+                }
+                if late {
+                    moves.move_on(Duration::from_secs(6));
+                }
+                drop(task);
+            });
+            let completed = net.launch_by_hand(work).expect("enabled").run();
+            executor.join().unwrap();
+            hand.move_on(Duration::from_secs(6));
+            let Err((NetError::FiringFailed(failure), None)) =
+                net.land(completed).map_err(LandError::into_parts)
+            else {
+                panic!("late {late}: it fails for good");
+            };
+            let let_go = super::LetGo::default().to_string();
+            if late {
+                assert_eq!(failure.kind, FailureKind::TimedOut);
+                assert_eq!(
+                    failure.later.as_ref().map(|later| later.error.to_string()),
+                    Some(let_go)
+                );
+            } else {
+                assert_eq!(failure.kind, FailureKind::Cancelled);
+                assert_eq!(failure.error_text(), let_go);
+            }
+            assert!(net.firings_between_tries().is_empty(), "late {late}");
+            assert_eq!(net.count(inbox.id()), 1, "late {late}: its token is back");
+        }
+    }
+
+    /// Which came first, the engine giving a firing up at its limit or its
+    /// executor letting go of its task, decides whose doing it is: the
+    /// engine's, which leaves the firing its tries, or the executor's. One
+    /// let go of in time runs out of nothing after that, and no wait for it
+    /// ends by the time.
+    #[test]
+    fn an_executor_lets_go_only_of_a_task_the_engine_had_not_given_up() {
+        use crate::firing::FunctionWatch;
+        use crate::firing::hand_over::Overdue;
+
+        for (moved, given_up, late) in [
+            (true, true, false),
+            (true, false, true),
+            (false, false, false),
+        ] {
+            let case = format!("time passed {moved}, given up {given_up}");
+            let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+            let mut b = NetBuilder::new();
+            b.clock(crate::Clock::real().source(hand.clone()));
+            let net = b.build().expect("a net");
+            let watch =
+                FunctionWatch::new(FiringId::new(1), Duration::from_secs(5), net.clock.shared());
+            watch.launch(Value::None, net.now(), None);
+            assert!(watch.begin(), "{case}");
+            if moved {
+                hand.move_on(Duration::from_secs(6));
+            }
+            if given_up {
+                assert_eq!(watch.overdue(), Overdue::Yes { running: true }, "{case}");
+            }
+            watch.let_go_by_executor();
+            assert!(watch.let_go(), "{case}");
+            assert_eq!(watch.let_go_late(), late, "{case}");
+            assert_eq!(watch.returned(), late, "{case}");
+            hand.move_on(Duration::from_secs(6));
+            if moved {
+                assert_eq!(
+                    watch.overdue(),
+                    Overdue::Yes { running: given_up },
+                    "{case}"
+                );
+            } else {
+                assert!(watch.let_go_in_time(), "{case}");
+                assert_eq!(watch.overdue(), Overdue::No, "{case}");
+                assert_eq!(watch.ends_in(), Duration::MAX, "{case}");
+            }
+        }
     }
 
     /// A try that `run` gave up on at its real-time limit, a try left and

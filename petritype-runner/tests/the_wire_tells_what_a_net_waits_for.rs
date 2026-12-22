@@ -14,7 +14,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{Lent, Net, NetBuilder, ReadArc, Stepping, TakeArc, Timing, Waiting};
 use petritype_runner::protocol::Request;
-use petritype_runner::{Hosting, Input, LoadError, NetEntry, Outgoing, Owner, Params, StatusCell};
+use petritype_runner::{
+    Host, Hosting, Input, LoadError, NetEntry, Outgoing, Owner, Params, StatusCell,
+};
 use serde_json::{Value, json};
 
 #[path = "common/gate.rs"]
@@ -553,6 +555,48 @@ fn a_state_tells_what_the_net_waits_for() {
         }),
         "a try due later"
     );
+}
+
+/// `Charge`'s next try is due in the net of a passive place, which a run
+/// launches though it fires nothing new there: the state carries no
+/// `waiting`, `Hold` reserved beside it (`rules/time.md` 20). No request
+/// leaves a firing between tries in a passive place's net, so the net is a
+/// host program's, which fires there itself; once the try has landed, the
+/// state waits for `Hold`'s launch.
+#[test]
+fn a_state_carries_no_waiting_where_a_try_is_due_in_a_passive_net() {
+    let mut b = NetBuilder::new();
+    b.clock(petritype::Clock::simulated(start()));
+    let lot = b.place_nested::<Net>("Lot");
+    b.stepping(lot, Stepping::Passive);
+    b.seed(lot, [till().unwrap()]);
+    let hold_id = with_token(&mut b, "Hold").waits_for_launch().id();
+    let mut host = Host::new("lot", b.build().unwrap());
+    let state = |host: &mut Host| -> Value {
+        let request = json!({"id": "q", "method": "get_state", "params": {}}).to_string();
+        let answer: Value = serde_json::from_str(&host.request(&request)[0]).unwrap();
+        answer["result"].clone()
+    };
+    host.change(|net| {
+        assert!(net.fire(hold_id).unwrap().expect("named").is_reserved());
+        let token = net.tokens(lot.id()).next().unwrap().0;
+        let firing = net
+            .nested_scope(lot.id(), token, |nets| {
+                let charge = nets[0].1.transition_named("Charge").unwrap();
+                nets[0].1.fire(charge)
+            })
+            .unwrap()
+            .unwrap()
+            .expect("named");
+        assert!(firing.is_between_tries());
+        net.advance().unwrap();
+    });
+    let now = state(&mut host);
+    assert_eq!(now["clock"]["now"], at(20));
+    assert!(now.get("waiting").is_none(), "the try is due: {now}");
+
+    host.change(|net| drivers::run(net, Mode::Sequential, Limits::default()).unwrap());
+    assert_eq!(state(&mut host)["waiting"], hold());
 }
 
 /// What a net inside waits for is told with its path from the loaded net

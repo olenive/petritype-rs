@@ -17,8 +17,8 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::At;
 use crate::net::Net;
 
-/// What a net waits for where nothing in it, or in a net its deep step
-/// enters, can launch, and it is not quiescent: the first of these kinds
+/// What a net waits for where a run that went on would launch nothing
+/// ([`Net::waiting`]), and it is not quiescent: the first of these kinds
 /// that holds, in this order. Each carries [`words`](Waiting::words), the
 /// sentence for people, and every value the sentence names as a field, each
 /// net named by its [`path`](Waiting::path) from the net asked down.
@@ -269,10 +269,15 @@ pub(crate) struct TokenHolder {
 }
 
 impl Net {
-    /// What this net waits for, at any time ([`Waiting`]): `None` where
-    /// something here or in a net a deep step enters can launch, a try due
-    /// among them, and where the net is quiescent at every depth. Else the
-    /// first kind that holds, in this order:
+    /// What this net waits for, at any time ([`Waiting`]): `None` where a
+    /// run that went on would launch something, as a run reads it before it
+    /// ends (`rules/time.md` 20, 21): in this net or a net a deep step
+    /// enters, a net held still counted free where the next step of the net
+    /// around would let it go, or a try due in any net of the tree that no
+    /// firing holds still, a passive place's included; where a choice
+    /// there cannot be made, which a step meets rather than waits for; and
+    /// where the net is quiescent at every depth. Else the first kind that
+    /// holds, in this order:
     ///
     /// - a firing reserved, here or in a net inside, waits for its
     ///   [launch](Net::launch) ([`LaunchWaiting`]), with what the net waits
@@ -342,7 +347,7 @@ impl Net {
     /// ```
     pub fn waiting(&self) -> Option<Waiting> {
         let _work = self.begin_need();
-        if self.can_launch_deep() {
+        if self.goes_on() {
             return None;
         }
         self.first_waiting(None)
@@ -373,15 +378,24 @@ impl Net {
                 let stuck = self.due_waiting(due);
                 self.first_waiting(stuck)
             }
-            None if self.can_launch_deep() => None,
+            None if self.goes_on() => None,
             None => self.first_waiting(None),
         }
+    }
+
+    /// Whether a run that went on would launch something, or meet a choice
+    /// that cannot be made ([`would_launch`](Net::would_launch)): then the
+    /// net waits for nothing.
+    fn goes_on(&self) -> bool {
+        !matches!(self.would_launch(), Ok(false))
     }
 
     /// Whether a run on this net that went on would launch, or reserve,
     /// something more: what a run that has come to the instant it was
     /// given reads as it ends (`time.md` 21), in its round's piece of work,
-    /// asking nothing its round asked again. It counts:
+    /// asking nothing its round asked again, and what decides whether a net
+    /// waits for anything (`time.md` 20, [`waiting`](Net::waiting)). It
+    /// counts:
     ///
     /// - what the choice of this net, or of a net its deep step enters,
     ///   would offer, priority and the order timed transitions came due

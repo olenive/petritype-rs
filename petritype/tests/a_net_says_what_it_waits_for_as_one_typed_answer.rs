@@ -1531,6 +1531,148 @@ fn nothing_waits_where_something_can_launch_or_nothing_is_enabled() {
     }
 }
 
+/// The box was held still while `Work` was in flight in it; `Work` has
+/// landed, and the hold lasts until the next choice of the net around ends
+/// it, `Ship` waiting only for `Check`'s reservation then, which lets
+/// `Note` launch: so the net waits for nothing, as a run first fires `Note`
+/// (`rules/time.md` 20). The run then waits for `Check`'s launch, and so
+/// does the net.
+#[test]
+fn a_net_whose_next_choice_ends_a_hold_waits_for_nothing_where_that_lets_a_launch() {
+    for mode in MODES {
+        let gate = Gate::new();
+        let held = gate.clone();
+        let mut inner = NetBuilder::new();
+        inner.exposed();
+        let jobs = inner.place::<u32>("Jobs");
+        let worked = inner.place::<u32>("Worked");
+        let notes = inner.place::<u32>("Notes");
+        let noted = inner.place::<u32>("Noted");
+        inner.seed(jobs, [1]);
+        let work = inner
+            .transition(
+                "Work",
+                (TakeArc::new(jobs).named("job"),),
+                (worked.named("worked").passing_on("job"),),
+                move |job: Lent<u32>| {
+                    held.pass();
+                    (job.pass_on(),)
+                },
+            )
+            .id();
+        let note = inner
+            .transition(
+                "Note",
+                (TakeArc::new(notes).named("note"),),
+                (noted.named("noted").passing_on("note"),),
+                |note: Lent<u32>| (note.pass_on(),),
+            )
+            .inline()
+            .id();
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let orders = b.place::<u32>("Orders");
+        let boxes = b.place_nested::<Net>("Boxes");
+        b.seed(orders, [7]);
+        b.seed(boxes, [inner.build().unwrap()]);
+        let check = b
+            .transition(
+                "Check",
+                (ReadArc::new(orders).named("order"),),
+                (),
+                |_: &u32| {},
+            )
+            .inline()
+            .waits_for_launch()
+            .priority(2.0)
+            .id();
+        b.transition(
+            "Ship",
+            (
+                TakeArc::new(boxes).named("box"),
+                TakeArc::new(orders).named("order"),
+            ),
+            (),
+            |_: Lent<Net>, _: Lent<u32>| {},
+        )
+        .inline();
+        let mut net = b.build().unwrap();
+        let token = net.tokens(boxes.id()).next().unwrap().0;
+        assert!(net.fire(check).unwrap().expect("named").is_reserved());
+        let working = net
+            .nested_scope(boxes.id(), token, |nets| nets[0].1.fire(work))
+            .unwrap()
+            .unwrap()
+            .expect("named");
+        assert!(
+            net.fire(None).unwrap().is_none(),
+            "the choice holds the box"
+        );
+        net.nested_scope(boxes.id(), token, |nets| {
+            nets[0].1.put(notes, 1);
+            gate.open();
+            nets[0].1.wait(&[working])
+        })
+        .unwrap()
+        .unwrap();
+        let refused = net
+            .nested_scope(boxes.id(), token, |nets| nets[0].1.fire(note))
+            .unwrap();
+        assert!(
+            matches!(refused, Err(petritype::NetError::NetHeld(_))),
+            "{mode:?}: held until the next choice: {refused:?}"
+        );
+        assert_eq!(net.waiting(), None, "{mode:?}: a run would fire Note");
+
+        let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
+        let inside = net.nested(boxes.id(), token).unwrap()[0].1;
+        assert_eq!(inside.count(noted.id()), 1, "{mode:?}: Note fired");
+        assert!(
+            matches!(&summary.waiting, Some(Waiting::Launch(launch)) if launch.transition == check),
+            "{mode:?}: {summary:?}"
+        );
+        assert_eq!(net.waiting(), summary.waiting, "{mode:?}");
+    }
+}
+
+/// `Charge`'s next try is due in the net of a passive place, which a run
+/// launches though it fires nothing new there: the net waits for nothing,
+/// `Hold` reserved beside it, until the try has landed; the run then waits
+/// for `Hold`'s launch, and so does the net.
+#[test]
+fn a_net_with_a_try_due_in_a_passive_net_waits_for_nothing_beside_a_reservation() {
+    for mode in MODES {
+        let mut lot = NetBuilder::new();
+        let charge = till(&mut lot, 20, None);
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(nine()));
+        let lots = b.place_nested::<Net>("Lot");
+        b.stepping(lots, Stepping::Passive);
+        b.seed(lots, [lot.build().unwrap()]);
+        let hold = with_token(&mut b, "Hold").waits_for_launch().id();
+        let mut net = b.build().unwrap();
+        assert!(net.fire(hold).unwrap().expect("named").is_reserved());
+        let token = net.tokens(lots.id()).next().unwrap().0;
+        let firing = net
+            .nested_scope(lots.id(), token, |nets| nets[0].1.fire(charge))
+            .unwrap()
+            .unwrap()
+            .expect("named");
+        assert!(firing.is_between_tries(), "{mode:?}");
+        net.advance().unwrap();
+        assert_eq!(net.waiting(), None, "{mode:?}: the try is due");
+
+        let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
+        let inside = net.nested(lots.id(), token).unwrap()[0].1;
+        assert_eq!(inside.counts().landed, 1, "{mode:?}: the try landed");
+        assert!(
+            matches!(&summary.waiting, Some(Waiting::Launch(launch)) if launch.transition == hold),
+            "{mode:?}: {summary:?}"
+        );
+        assert_eq!(net.waiting(), summary.waiting, "{mode:?}");
+    }
+}
+
 // ----- a run -------------------------------------------------------------------------------
 
 /// A run that ends short of quiescence says what the net says: a launch,

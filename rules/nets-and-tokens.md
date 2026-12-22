@@ -60,9 +60,10 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
     enter a place, and a firing that would land it fails. A key that
     cannot be worked out again as a net its token carries changes, its
     function raising or answering a key that is not finite, fails there:
-    the change stands, its error is raised to whoever made the change,
-    and the token rests without keys until a later change gives it
-    lawful ones.
+    the change stands, the token rests without keys until a later change
+    gives it lawful ones, and whoever made the change meets the error: a
+    call raises it, a run ends with it as with a failed firing, and the
+    protocol runner answers the request `key_failed`.
 
 ## The functions a net is given
 

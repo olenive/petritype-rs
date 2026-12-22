@@ -1097,9 +1097,10 @@ habitats, also the conformance net `wildlife`.
 - **Keys are worked out as a token lands and kept beside it** in its
   place's queue (2026-12-21, `rules/nets-and-tokens.md` 9), so a key
   function is asked once of a token: every filter, query, listing and
-  move reads the kept values. A replace, or a change of a net the token
-  carries, works them out again. A key function should be pure and should
-  not panic: it runs inside the net's bookkeeping.
+  move reads the kept values. A replace works them out again, and so does
+  a call that changed a net the token carries, once, as it ends (or its
+  first read of them before that). A key function should be pure and
+  should not panic: it runs inside the net's bookkeeping.
 - **A filter is a function of one token** (2026-12-02; the reasons are in
   `dev-docs/API_MODEL.md`, "What a net's own code may read"): the standard
   ones are data a caller with no registered code can send, a designer's is

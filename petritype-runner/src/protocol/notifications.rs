@@ -564,6 +564,31 @@ pub enum Notification {
         /// See the type's documentation.
         running: bool,
     },
+    /// No executor took the task of the next try of a firing, due, that the
+    /// runner launched of its own, and neither an answer nor a stop tells
+    /// it: as [`ThreadUnavailable`](Notification::ThreadUnavailable), for a
+    /// try of an async function, and written where that is. This runner's
+    /// alone: the Python runner's functions run on its own event loop.
+    NoSpawner {
+        /// The runtime's word for the error: this runner's is `NoSpawner`.
+        error_type: String,
+        /// The error's text.
+        message: String,
+        /// The firing's id, in its net.
+        firing: u64,
+        /// Its transition's name, in its net.
+        transition: String,
+        /// The path of its net, for a net inside the loaded one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<Vec<PathStep>>,
+        /// That net's nested id, present and absent with `path`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nested_id: Option<String>,
+        /// See the type's documentation.
+        marking_version: u64,
+        /// See the type's documentation.
+        running: bool,
+    },
     /// Periodic while loaded: how many firings are reserved, how many are
     /// in flight and how many abandoned functions have not returned in the
     /// loaded net's whole tree, and the firing in flight launched earliest,
@@ -1105,6 +1130,7 @@ impl Notification {
             Notification::ExecutionStopped { .. } => "execution_stopped",
             Notification::KeyFailed { .. } => "key_failed",
             Notification::ThreadUnavailable { .. } => "thread_unavailable",
+            Notification::NoSpawner { .. } => "no_spawner",
             Notification::Heartbeat { .. } => "heartbeat",
             Notification::LoadProgress { .. } => "load_progress",
             Notification::Nested { .. } => "nested",

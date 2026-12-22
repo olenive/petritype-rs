@@ -1157,35 +1157,44 @@ impl Owner {
     }
 
     /// Tells a try due that a call of the runner's own could not launch,
-    /// where neither an answer nor a stop tells it: `thread_unavailable`,
-    /// after the change's own notifications. One that no executor takes has
-    /// no line, and is written to stderr.
+    /// where neither an answer nor a stop tells it, after the change's own
+    /// notifications: `thread_unavailable`, or `no_spawner` for one that no
+    /// executor takes.
     pub(super) fn tell_unlaunched(
         &mut self,
         unlaunched: &super::Unlaunched,
         out: &mut Vec<Outgoing>,
     ) {
-        if unlaunched.code != ErrorCode::ThreadUnavailable {
-            eprintln!(
-                "petritype-runner: a try that came due did not launch: {}",
-                unlaunched.message
-            );
-            return;
-        }
         let (path, nested_id) = unlaunched.address.clone();
-        push(
-            out,
-            Notification::ThreadUnavailable {
-                error_type: super::THREAD_UNAVAILABLE.to_owned(),
-                message: unlaunched.message.clone(),
-                firing: unlaunched.firing.1.get(),
-                transition: unlaunched.transition.clone(),
+        let message = unlaunched.message.clone();
+        let firing = unlaunched.firing.1.get();
+        let transition = unlaunched.transition.clone();
+        let marking_version = self.marking_version;
+        let running = self.loaded_ref().running;
+        let told = if unlaunched.code == ErrorCode::NoSpawner {
+            Notification::NoSpawner {
+                error_type: super::NO_SPAWNER.to_owned(),
+                message,
+                firing,
+                transition,
                 path,
                 nested_id,
-                marking_version: self.marking_version,
-                running: self.loaded_ref().running,
-            },
-        );
+                marking_version,
+                running,
+            }
+        } else {
+            Notification::ThreadUnavailable {
+                error_type: super::THREAD_UNAVAILABLE.to_owned(),
+                message,
+                firing,
+                transition,
+                path,
+                nested_id,
+                marking_version,
+                running,
+            }
+        };
+        push(out, told);
     }
 
     /// Stops a run that could not go on, with `execution_stopped`,

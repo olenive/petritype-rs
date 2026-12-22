@@ -926,6 +926,9 @@ const KEY_FAILED: &str = "KeyRefused";
 /// `thread_unavailable` notification: the library's type.
 const THREAD_UNAVAILABLE: &str = "ThreadUnavailable";
 
+/// The same for a task no executor took, in a `no_spawner` notification.
+const NO_SPAWNER: &str = "NoSpawner";
+
 impl Loaded {
     /// A key that failed as a net a token carries changed, as the wire
     /// names it (PROTOCOL.md §13.1): the key, its place in the net it is

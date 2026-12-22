@@ -5,8 +5,9 @@
 //! is answered `thread_unavailable`, as the library's wait is refused
 //! (PROTOCOL.md §6.3); with neither, a `thread_unavailable` notification
 //! tells it. It was only written to stderr. A try whose executor takes no
-//! task goes the same way, `no_spawner`, but has no notification. No test
-//! sleeps or polls: the clock reads a source moved by hand.
+//! task goes the same way, `no_spawner`, its notification too, which this
+//! runner alone has. No test sleeps or polls: the clock reads a source
+//! moved by hand.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -527,58 +528,141 @@ fn a_try_refused_a_thread_beside_a_failure_that_stops_the_net_is_told_by_a_notif
     assert_eq!(lines[3]["params"]["message"], "broke");
 }
 
-/// `Fetch`, async, whose second try no executor takes: the answer that
-/// waits is `no_spawner`, and a running net stops. With neither, stderr
-/// alone says it.
+/// Why `Fetch`'s second try did not launch.
+const NOT_TAKEN: &str = "transition \"Fetch\" cannot launch: its function is async, and its \
+                         spawner refused its task: it takes no task here, so its firing 1 stays \
+                         between tries, its next try due";
+
+/// `Fetch`, async, whose first try is declined, its second due 5 seconds
+/// later.
+fn fetching(b: &mut NetBuilder) {
+    let orders = b.place::<u32>("Orders");
+    b.seed(orders, [7]);
+    let done = declined_first();
+    b.transition_async(
+        "Fetch",
+        (TakeArc::new(orders).named("order"),),
+        (),
+        move |_: Loan<u32>| {
+            let done = done();
+            async move { done }
+        },
+    )
+    .tries(2)
+    .wait_between_tries(Timing::after(secs(5)));
+}
+
+/// What the runner tells of `Fetch`'s try, due, no executor taking it, in
+/// a loaded net of `make`, after `before`: its request waits where `wait`.
+fn due_with_no_executor(
+    make: impl Fn(&mut NetBuilder) + Send + Sync + 'static,
+    wait: bool,
+    before: impl FnOnce(&mut H),
+) -> Vec<Value> {
+    NO_TASKS.store(false, Ordering::SeqCst);
+    let mut h = H::load(make);
+    h.owner.set_spawner(refusing_executor(&NO_TASKS));
+    h.send("fire", json!({"transition": "Fetch", "wait": wait}));
+    h.returned();
+    before(&mut h);
+    NO_TASKS.store(true, Ordering::SeqCst);
+    h.hand.move_on(secs(5));
+    let lines = h.input(Input::Tick);
+    NO_TASKS.store(false, Ordering::SeqCst);
+    lines
+}
+
+/// The `no_spawner` notification of `Fetch`'s try.
+fn no_spawner(version: u64, running: bool) -> Value {
+    json!({"method": "no_spawner", "params": {
+        "error_type": "NoSpawner",
+        "message": NOT_TAKEN,
+        "firing": 1,
+        "transition": "Fetch",
+        "marking_version": version,
+        "running": running,
+    }})
+}
+
+/// `Fetch`'s second try, which no executor takes: the answer that waits is
+/// `no_spawner`, and a running net stops; with neither, a `no_spawner`
+/// notification tells it, as `thread_unavailable` tells a thread, also
+/// before the stop another failure makes. One test, since its tries share
+/// one executor's refusal.
 #[test]
-fn a_try_no_executor_takes_is_told_the_same_way_but_by_no_notification() {
-    const SAID: &str = "transition \"Fetch\" cannot launch: its function is async, and its \
-                        spawner refused its task: it takes no task here, so its firing 1 stays \
-                        between tries, its next try due";
+fn a_try_no_executor_takes_is_told_the_same_way() {
     for (wait, running) in [(true, false), (false, true), (true, true), (false, false)] {
         let case = format!("wait {wait}, running {running}");
-        NO_TASKS.store(false, Ordering::SeqCst);
-        let mut h = H::load(|b| {
-            let orders = b.place::<u32>("Orders");
-            b.seed(orders, [7]);
-            let done = declined_first();
-            b.transition_async(
-                "Fetch",
-                (TakeArc::new(orders).named("order"),),
-                (),
-                move |_: Loan<u32>| {
-                    let done = done();
-                    async move { done }
-                },
-            )
-            .tries(2)
-            .wait_between_tries(Timing::after(secs(5)));
+        let lines = due_with_no_executor(fetching, wait, |h| {
+            if running {
+                h.send("start", json!({}));
+            }
         });
-        h.owner.set_spawner(refusing_executor(&NO_TASKS));
-        h.send("fire", json!({"transition": "Fetch", "wait": wait}));
-        h.returned();
-        if running {
-            h.send("start", json!({}));
-        }
-        NO_TASKS.store(true, Ordering::SeqCst);
-        h.hand.move_on(secs(5));
-        let lines = h.input(Input::Tick);
         let mut expected = Vec::new();
         if wait {
-            expected.push(json!({"id": "2", "error": {"message": SAID, "code": "no_spawner"}}));
+            expected
+                .push(json!({"id": "2", "error": {"message": NOT_TAKEN, "code": "no_spawner"}}));
         }
         if running {
             expected.push(json!({"method": "execution_stopped", "params": {
                 "reason": "transition_failed",
                 "error_type": "error",
-                "message": format!("the run's next firing is refused: {SAID}"),
+                "message": format!("the run's next firing is refused: {NOT_TAKEN}"),
                 "marking_version": 2,
                 "running": false,
             }}));
         }
+        if !wait && !running {
+            expected.push(no_spawner(2, false));
+            let read: Notification = serde_json::from_value(lines[0].clone()).unwrap();
+            assert!(!read.is_state(), "it moves no version");
+            assert_eq!(serde_json::to_value(&read).unwrap(), lines[0]);
+        }
         assert_eq!(lines, expected, "{case}");
-        NO_TASKS.store(false, Ordering::SeqCst);
     }
+
+    let gate = Gate::new();
+    let held = gate.clone();
+    let lines = due_with_no_executor(
+        move |b| {
+            fetching(b);
+            let cups = b.place::<u32>("Cups");
+            b.seed(cups, [1]);
+            let held = held.clone();
+            b.transition(
+                "Break",
+                (TakeArc::new(cups).named("cup"),),
+                (),
+                move |_: Lent<u32>| {
+                    held.pass();
+                    Err::<(), _>(std::io::Error::other("broke"))
+                },
+            )
+            .real_time_limit(secs(600));
+        },
+        false,
+        |h| {
+            h.send("start", json!({}));
+            gate.arrivals(1);
+            gate.open();
+            h.wakes.take(1);
+        },
+    );
+    assert_eq!(
+        told(&lines)
+            .into_iter()
+            .filter(|told| *told != "enabled")
+            .collect::<Vec<_>>(),
+        ["failed", "no_spawner", "execution_stopped"],
+        "{lines:#?}"
+    );
+    let line = lines
+        .iter()
+        .find(|line| line["method"] == "no_spawner")
+        .unwrap();
+    let version = line["params"]["marking_version"].as_u64().unwrap();
+    assert_eq!(*line, no_spawner(version, true));
+    assert_eq!(lines.last().unwrap()["params"]["message"], "broke");
 }
 
 /// The answer of request `id` as `Charge`'s try gets no thread: its own

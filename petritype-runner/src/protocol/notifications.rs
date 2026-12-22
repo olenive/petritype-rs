@@ -423,16 +423,18 @@ pub enum Notification {
     },
     /// Each transition whose entry changed since the last `enabled` told
     /// it, after a batch of changes, a launch included (PROTOCOL.md §7.2),
-    /// and, in the loaded net's, `threads` when the threads in use
-    /// changed; sent only when one did, so `transitions` may be empty.
+    /// and, in the loaded net's, `threads` when the threads in use, or
+    /// whether the system refuses a thread, changed, also after a call
+    /// that changed nothing else; sent only when one did, so `transitions`
+    /// may be empty.
     /// One that stops being enabled is told with degree 0 and `false`
     /// throughout.
     Enabled {
         /// Those transitions, by name, in declaration order.
         transitions: EnabledTransitions,
-        /// The loaded net's thread limit and threads in use, when the
-        /// threads in use differ from the last sent; never in a `nested`
-        /// one.
+        /// The loaded net's `threads`, when the threads in use, or the
+        /// refusal of a thread, differ from the last sent; never in a
+        /// `nested` one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         threads: Option<ThreadLimit>,
         /// See the type's documentation.
@@ -797,7 +799,8 @@ pub struct Enabling {
     /// priority function fails is told not firable.
     pub firable: bool,
     /// Whether it waits for a thread: firable, its tokens free, and its
-    /// transition function does not fit the thread limit.
+    /// transition function does not fit the thread limit, or needs a
+    /// thread while the system refuses one (`threads.refused`).
     pub waiting_for_thread: bool,
     /// What holds it back by priority, when it is enabled and not firable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -825,10 +828,11 @@ pub struct Enabling {
 
 /// The loaded net's thread limit and threads in use, as the state and an
 /// `enabled` tell them as `threads` (PROTOCOL.md §5, §7.2): the limit
-/// `load` set, and the threads in use by the calls of transition functions
-/// on threads, in the loaded net and every net inside it, each counted from
+/// `load` set; the threads in use by the calls of transition functions on
+/// threads, in the loaded net and every net inside it, each counted from
 /// its `launched` to its `landed`, `failed` or `try_failed`, and an
-/// abandoned function's to its `function_returned`.
+/// abandoned function's to its `function_returned`; and whether the system
+/// refuses a thread in the tree.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadLimit {
     /// The thread limit, a whole number of threads.
@@ -837,6 +841,29 @@ pub struct ThreadLimit {
     /// `count` above 0: so many calls on threads of transitions that count
     /// that many calls to a thread. Empty when no call counts.
     pub in_use: Vec<(u32, u64)>,
+    /// Whether the system refuses a thread in the tree: from a launch it
+    /// refused a thread while a call counted until the refusal ends. While
+    /// it holds, every firable transition whose function needs a thread
+    /// waits for one, whatever `in_use`. Written only while it holds, and
+    /// read only as `true`.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "only_true"
+    )]
+    pub refused: bool,
+}
+
+/// A field the protocol writes only as `true`, and leaves out otherwise:
+/// `false` is refused.
+fn only_true<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    if bool::deserialize(deserializer)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom(
+            "`false`, which the protocol never writes here: the field is `true` or left out",
+        ))
+    }
 }
 
 /// The transitions an `enabled` tells of, `{name: {enabling_degree,
@@ -1687,6 +1714,7 @@ mod tests {
             threads: Some(ThreadLimit {
                 limit: 4,
                 in_use: vec![(1, 2), (10, 3)],
+                refused: false,
             }),
             marking_version: 5,
             running: true,
@@ -1699,6 +1727,41 @@ mod tests {
         );
         let back: Notification = serde_json::from_value(to_value(&n)).unwrap();
         assert_eq!(back, n);
+    }
+
+    /// `refused` is written only while it holds, and read as `true` or
+    /// absent: a reader refuses `false`.
+    #[test]
+    fn threads_carry_refused_only_while_the_system_refuses_a_thread() {
+        let held = ThreadLimit {
+            limit: 4,
+            in_use: vec![(1, 1)],
+            refused: true,
+        };
+        let written = serde_json::to_value(&held).unwrap();
+        assert_eq!(
+            written,
+            json!({"limit": 4, "in_use": [[1, 1]], "refused": true})
+        );
+        assert_eq!(
+            serde_json::from_value::<ThreadLimit>(written).unwrap(),
+            held
+        );
+        let free = ThreadLimit {
+            refused: false,
+            ..held
+        };
+        let written = serde_json::to_value(&free).unwrap();
+        assert_eq!(written, json!({"limit": 4, "in_use": [[1, 1]]}));
+        assert_eq!(
+            serde_json::from_value::<ThreadLimit>(written).unwrap(),
+            free
+        );
+        let refused = serde_json::from_value::<ThreadLimit>(
+            json!({"limit": 4, "in_use": [], "refused": false}),
+        )
+        .unwrap_err();
+        assert!(refused.to_string().contains("`false`"), "{refused}");
     }
 
     /// Reading `line` without the field at `path`, a list of keys from the

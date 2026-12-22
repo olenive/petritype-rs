@@ -1061,15 +1061,38 @@ impl Loaded {
         }
     }
 
-    /// The loaded net's `enabled`, naming each transition whose entry
-    /// changed since the last one told, with `threads` when the threads in
-    /// use changed since the last one told (PROTOCOL.md §7.2), then each
+    /// The loaded net's `enabled` ([`compare_outer_enabled`]), then each
     /// touched inner net's ([`compare_inner_enabled`]): the entries as they
-    /// stand, or with `after`, as a launch left them. None is sent where
-    /// nothing changed.
+    /// stand, or with `after`, as a launch left them.
     ///
+    /// [`compare_outer_enabled`]: Loaded::compare_outer_enabled
     /// [`compare_inner_enabled`]: Loaded::compare_inner_enabled
     fn compare_enabled(
+        &mut self,
+        outer_version: u64,
+        after: Option<&AfterLaunch>,
+        out: &mut Vec<Outgoing>,
+    ) {
+        self.compare_outer_enabled(outer_version, after, out);
+        self.compare_inner_enabled(outer_version, after, out);
+    }
+
+    /// Whether the system began or ended a refusal of a thread in the
+    /// loaded net's tree since the last `enabled` told `threads` (PROTOCOL.md
+    /// §5, §7.2): it begins at a launch the system refuses a thread while a
+    /// call counts, which may be all a call does, a step or an unnamed fire
+    /// that launches nothing, a named fire or launch refused
+    /// `waiting_for_thread`, or a try due that waits.
+    pub(super) fn refusal_moved(&self) -> bool {
+        self.net.thread_refused() != self.last_refused
+    }
+
+    /// The loaded net's `enabled`, naming each transition whose entry
+    /// changed since the last one told, with `threads` when the threads in
+    /// use, or whether the system refuses a thread, changed since the last
+    /// one told (PROTOCOL.md §7.2): the entries as they stand, or with
+    /// `after`, as a launch left them. None is sent where nothing changed.
+    pub(super) fn compare_outer_enabled(
         &mut self,
         outer_version: u64,
         after: Option<&AfterLaunch>,
@@ -1085,9 +1108,10 @@ impl Loaded {
         };
         let changed = changed_since(&self.last_enabled, &now);
         self.last_enabled = now;
-        let in_use = room.in_use();
-        let threads = (in_use != self.last_in_use).then(|| room.wire());
-        self.last_in_use = in_use;
+        let (in_use, refused) = (room.in_use(), room.refused());
+        let threads =
+            (in_use != self.last_in_use || refused != self.last_refused).then(|| room.wire());
+        (self.last_in_use, self.last_refused) = (in_use, refused);
         if !changed.is_empty() || threads.is_some() {
             push(
                 out,
@@ -1099,7 +1123,6 @@ impl Loaded {
                 },
             );
         }
-        self.compare_inner_enabled(outer_version, after, out);
     }
 
     /// The `enabled` of each inner net that had events since it was last
@@ -1260,8 +1283,11 @@ impl Owner {
     /// outer net raising its `marking_version` by one, each inner event
     /// `nested` and raising its own net's, each token a line tells as
     /// `placed`, drained with the batch, found it at its event. Then, if
-    /// anything happened, the outer `enabled` if an entry or the threads in
-    /// use changed, and each touched inner net's after it.
+    /// anything happened, the outer `enabled` if an entry, the threads in
+    /// use or the refusal of a thread changed, and each touched inner net's
+    /// after it; with no event, the outer `enabled` alone where the system
+    /// began or ended a refusal of a thread
+    /// ([`refusal_moved`](Loaded::refusal_moved)).
     ///
     /// Each firing is kept from its `launched` for its log entry and
     /// `duration_ms`, and its end kept for an answer that names it. A
@@ -1419,6 +1445,8 @@ impl Owner {
         }
         if !events.is_empty() {
             loaded.compare_enabled(*marking_version, None, out);
+        } else if loaded.refusal_moved() {
+            loaded.compare_outer_enabled(*marking_version, None, out);
         }
         Flushed { events }
     }

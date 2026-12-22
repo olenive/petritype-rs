@@ -2,11 +2,11 @@
 //! §6.3): the limit in force in its tree (`Net::threads`), which `load`
 //! states as it installs the net (`Net::set_thread_limit`), the threads the
 //! library has in use in the loaded net and every net inside it
-//! (`Net::threads_in_use`), and whether the system refused a thread there
-//! that no share given back has lifted (`Net::thread_refused`). The library
-//! counts a call from its launch to the moment it tells how the call ended,
-//! so what it has in use follows from the lines told before it, and the
-//! runner keeps no count and no limit of its own.
+//! (`Net::threads_in_use`), and whether the system refuses a thread there
+//! (`Net::thread_refused`). The library counts a call from its launch to
+//! the moment it tells how the call ended, so what it has in use follows
+//! from the lines told before it, and the runner keeps no count and no
+//! limit of its own.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -46,11 +46,17 @@ impl Room {
             .collect()
     }
 
-    /// As the wire writes it.
+    /// Whether the system refuses a thread in the tree.
+    pub(super) fn refused(&self) -> bool {
+        self.refused
+    }
+
+    /// As the wire writes it, `refused` only while it holds.
     pub(super) fn wire(&self) -> protocol::ThreadLimit {
         protocol::ThreadLimit {
             limit: self.limit,
             in_use: self.in_use(),
+            refused: self.refused,
         }
     }
 

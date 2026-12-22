@@ -238,9 +238,10 @@ struct Loaded {
     /// states again; `None` where it stated none. The limit in force and
     /// the threads in use are the library's to tell ([`Room::of`]).
     threads: Option<NonZeroUsize>,
-    /// The threads in use as the last `enabled` told them, or as the net
-    /// was installed.
+    /// The threads in use, and whether the system refused a thread, as the
+    /// last `enabled` told them, or as the net was installed.
     last_in_use: Vec<(u32, u64)>,
+    last_refused: bool,
     /// The loaded net's own firings told launched and not yet landed or
     /// failed, oldest first: what each took and when, for its log entry,
     /// its `duration_ms` and its time limit.

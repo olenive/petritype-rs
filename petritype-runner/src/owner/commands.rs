@@ -607,6 +607,7 @@ impl Owner {
             running: false,
             threads,
             last_in_use: room.in_use(),
+            last_refused: room.refused(),
             flights: Vec::new(),
             reserved: Vec::new(),
             inner_flights: HashMap::new(),

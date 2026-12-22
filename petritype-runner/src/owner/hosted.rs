@@ -99,7 +99,8 @@ impl Owner {
     /// rest and compares no enabled set.
     ///
     /// A call that leaves the net's event log empty costs the closure and
-    /// nothing else.
+    /// nothing else, but where the system began or ended a refusal of a
+    /// thread, which a listener is told by the loaded net's `enabled`.
     pub(crate) fn host_changes<R>(
         &mut self,
         change: impl FnOnce(&mut Net) -> R,
@@ -109,6 +110,10 @@ impl Owner {
         let result = change(&mut loaded.net);
         let (events, placed) = loaded.drain_named();
         if events.is_empty() {
+            // A launch the system refused a thread may be all it did.
+            if self.listening && loaded.refusal_moved() {
+                loaded.compare_outer_enabled(self.marking_version, None, &mut out);
+            }
             return (result, out);
         }
         // A token the host put in or a firing produced may carry nets
@@ -392,6 +397,7 @@ impl Loaded {
         let room = Room::of(&self.net);
         self.last_enabled = enablings(&self.net, &self.names, &room);
         self.last_in_use = room.in_use();
+        self.last_refused = room.refused();
         let records = &mut self.inner;
         let mut refreshed = HashSet::new();
         walk_all_held(&self.net, &mut |_, way, _, net| {

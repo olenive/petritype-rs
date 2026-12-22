@@ -394,6 +394,95 @@ fn held_doubler(gate: &Gate) -> Net {
     b.build().expect("the net builds")
 }
 
+/// Whether the system refuses a thread to the one test that has it so.
+static REFUSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Starts a thread for a transition function, unless [`REFUSING`] says the
+/// system refuses one.
+fn refusing_starter(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    if REFUSING.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(std::io::Error::other("no threads here"));
+    }
+    std::thread::spawn(work);
+    Ok(())
+}
+
+/// The program's step that the system refuses a thread while a call counts
+/// launches nothing and logs nothing, and the host tells the refusal it
+/// began by the loaded net's `enabled`: `threads` refused, and `Wash`
+/// waiting for a thread. The landing of `Cook`, whose function counted,
+/// ends it (`rules/firing.md` 15).
+#[test]
+fn a_thread_the_system_refuses_the_program_is_told_as_the_refusal_begins_and_ends() {
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    let orders = b.place::<u32>("Orders");
+    let dishes = b.place::<u32>("Dishes");
+    let done = b.place::<u32>("Done");
+    b.seed(orders, [1]);
+    b.seed(dishes, [2]);
+    let held = gate.clone();
+    let cook = b
+        .transition(
+            "Cook",
+            (TakeArc::new(orders).named("order"),),
+            (done.named("done"),),
+            move |n: Lent<u32>| {
+                held.pass();
+                (*n,)
+            },
+        )
+        .id();
+    b.transition(
+        "Wash",
+        (TakeArc::new(dishes).named("dish"),),
+        (done.named("done"),),
+        |n: Lent<u32>| (*n,),
+    );
+    let mut net = b.build().expect("the kitchen builds");
+    net.set_thread_starter(refusing_starter);
+    let mut host = Host::new("kitchen", net);
+    let (tell, returns) = mpsc::channel();
+    changed(&mut host, |net| {
+        net.wake_on_return(move || {
+            let _ = tell.send(());
+        });
+    });
+    changed(&mut host, |net| net.fire(cook).expect("Cook launches"));
+    gate.arrivals(1);
+
+    REFUSING.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (stepped, lines) = changed(&mut host, |net| net.step().expect("a step is a wait"));
+    REFUSING.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(stepped.is_empty(), "nothing launched");
+    assert_eq!(methods(&lines), ["enabled"], "{lines:#?}");
+    assert_eq!(
+        lines[0]["params"]["threads"],
+        json!({"limit": 16, "in_use": [[1, 1]], "refused": true})
+    );
+    assert_eq!(
+        lines[0]["params"]["transitions"]["Wash"]["waiting_for_thread"],
+        true
+    );
+    let (_, again) = changed(&mut host, |net| net.step().expect("a step is a wait"));
+    assert!(again.is_empty(), "the refusal holds, and nothing changed");
+
+    gate.open();
+    returns
+        .recv_timeout(PATIENCE)
+        .expect("Cook's function returned");
+    let (_, lines) = changed(&mut host, Net::catch_up);
+    assert_eq!(methods(&lines), ["landed", "enabled"], "{lines:#?}");
+    assert_eq!(
+        lines[1]["params"]["threads"],
+        json!({"limit": 16, "in_use": []})
+    );
+    assert_eq!(
+        lines[1]["params"]["transitions"]["Wash"]["waiting_for_thread"],
+        false
+    );
+}
+
 /// A firing the program cancels with `Net::cancel_in_flight` while its
 /// transition function runs is a failed firing, of kind `cancelled`: the
 /// host tells it with the tokens put back, logs it and counts it as failed,

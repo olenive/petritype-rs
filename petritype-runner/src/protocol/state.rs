@@ -37,8 +37,8 @@ pub struct State {
     /// The net's own firings whose functions the engine abandoned and which
     /// have not yet been told returned (§5, §6.3).
     pub abandoned: Vec<AbandonedFiring>,
-    /// The loaded net's thread limit and threads in use, the same in every
-    /// net's state (§5).
+    /// The loaded net's thread limit, threads in use and refusal of a
+    /// thread, the same in every net's state (§5).
     pub threads: ThreadLimit,
     /// The inner net's path, for the state of an inner net (§12.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -299,7 +299,8 @@ pub struct TransitionState {
     /// in its net firable or with a firing in flight.
     pub firable: bool,
     /// Whether it waits for a thread: firable, its tokens free, and its
-    /// transition function does not fit the thread limit.
+    /// transition function does not fit the thread limit, or needs a
+    /// thread while the system refuses one (`threads.refused`).
     pub waiting_for_thread: bool,
     /// The priority of its binding, the oldest; omitted for a
     /// transition with no binding, and for one whose priority function

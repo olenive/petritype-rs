@@ -128,8 +128,10 @@ impl Host {
     /// whether anyone is listening or not.
     ///
     /// A call that changes nothing returns no lines and costs the closure
-    /// alone, so it is cheap to call on every tick. The log entries and the
-    /// progress carry instants of the net's clock.
+    /// alone, so it is cheap to call on every tick; one whose only change
+    /// is that the system began or ended refusing a thread returns the
+    /// `enabled` that tells it. The log entries and the progress carry
+    /// instants of the net's clock.
     ///
     /// The lines are made from the net's event log, so `change` should leave
     /// the log to the host: events it drains itself are told to nobody. A

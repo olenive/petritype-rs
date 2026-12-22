@@ -715,6 +715,20 @@ pub enum BuildError {
         /// `BuildError` small.
         refusal: Box<GuardRefusal>,
     },
+    /// A transition's [binding function](crate::binding_function) cannot
+    /// be asked as it asks of the transition's arcs and the net's
+    /// parameters, or is declared where none may be: see
+    /// [`BindingFunctionRefusal`], which says what. Reported for the first
+    /// such transition, after its guard; one on a transition that fires in
+    /// batches as its batch is checked.
+    #[error("{}", .refusal.sentence(Some(.transition)))]
+    BindingFunctionRefused {
+        /// The transition.
+        transition: String,
+        /// What is refused, boxed to keep every `Result` with a
+        /// `BuildError` small.
+        refusal: Box<BindingFunctionRefusal>,
+    },
     /// A token [seeded](crate::NetBuilder::seed) in a place has a key its
     /// place refuses: a number with a fraction that is not finite, or a
     /// key function that panics. See [`KeyRefused`].
@@ -849,7 +863,8 @@ pub enum BuildError {
     /// capture aside. A guard's name counts too: one name stands for one
     /// function in a net, guards and filters together, and two guards of
     /// one function that ask for different names are two. So do the names
-    /// of placement, priority and timing functions and of the selector.
+    /// of placement, priority, timing and binding functions and of the
+    /// selector.
     #[error("two different functions are named {name:?}")]
     DuplicateFunctionName {
         /// The name given to more than one function.
@@ -857,9 +872,11 @@ pub enum BuildError {
     },
     /// A designer's function takes the name of a standard function (`equal`
     /// and the other comparisons, `one_of`, `all_of`, `absent`, `present`,
-    /// `same_key`), or a designer's timing, deadline or wait between tries
+    /// `same_key`), a designer's timing, deadline or wait between tries
     /// that of a standard timing (`after`, `every`, `daily_at`, `doubling`),
-    /// which a reader would take for that function.
+    /// or a designer's binding function that of a standard binding function
+    /// (`as_much_as_fits`, `declaration_order`, `even_shares`), which a
+    /// reader would take for that function.
     #[error("a designer's function is named {name:?}, as a standard function is")]
     StandardFunctionName {
         /// The name.
@@ -1115,6 +1132,12 @@ pub enum Named {
         /// The transition, by its name.
         transition: String,
     },
+    /// A transition's binding function
+    /// ([`BindingFunction::function`](crate::BindingFunction::function)).
+    BindingFunctionOf {
+        /// The transition, by its name.
+        transition: String,
+    },
     /// A transition's priority function
     /// ([`Priority::function`](crate::Priority::function)). Not `Priority`,
     /// nor `Timing` and `Selector` below: a variant of a type's name makes the
@@ -1176,6 +1199,9 @@ impl std::fmt::Display for Named {
             }
             Named::PlacementOf { transition } => {
                 write!(f, "the placement function of transition {transition:?}")
+            }
+            Named::BindingFunctionOf { transition } => {
+                write!(f, "the binding function of transition {transition:?}")
             }
             Named::PriorityOf { transition } => {
                 write!(f, "the priority function of transition {transition:?}")
@@ -1387,6 +1413,445 @@ pub enum GuardRefusal {
         second_kind: KeyKind,
     },
 }
+
+/// What a transition's [binding function](crate::binding_function) is
+/// refused for when the net is built
+/// ([`BuildError::BindingFunctionRefused`]), each in the order the build
+/// checks it: one on a transition that fires in batches; one that asks for
+/// nothing; a name asked for twice; then, for each name it asks for in
+/// order, one that is no arc of its transition and no parameter of the
+/// net, one that names two things it could be handed, an inhibitor arc,
+/// candidates asked of what is no input arc that takes all, an arc of all
+/// asked for other than as candidates, an arc it decides that has a filter
+/// over all or whose number a reach entry follows, a survey it reads beside
+/// an arc of all on its place, and a type that is not what the name hands
+/// it; and last, what it gives: a name given twice, one that is no arc it
+/// decides, tokens of another type than the arc's, and an arc it decides
+/// that it does not give.
+///
+/// Its `Display` names the function; the [`BuildError`] names its
+/// transition too.
+///
+/// `#[non_exhaustive]`: match with a `_` arm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BindingFunctionRefusal {
+    /// It is declared on a transition that fires in batches
+    /// ([`TransitionBuilder::batch`](crate::TransitionBuilder::batch)),
+    /// whose arcs take a number of tokens each time and none all.
+    OnBatch {
+        /// The function's name.
+        function: String,
+    },
+    /// It asks for nothing: handed nothing, it would give one answer
+    /// always.
+    HandedNothing {
+        /// The function's name.
+        function: String,
+    },
+    /// It asks for one name twice.
+    AskedTwice {
+        /// The function's name.
+        function: String,
+        /// The name it asks for twice.
+        name: String,
+    },
+    /// It asks for a name that is no arc of its transition and no
+    /// parameter of the net.
+    NoSuchInput {
+        /// The function's name.
+        function: String,
+        /// The name it asks for.
+        name: String,
+    },
+    /// It asks for a name that is both an input arc and an output arc into
+    /// another place, so it could be handed either.
+    InputAndOutput {
+        /// The function's name.
+        function: String,
+        /// The name both arcs have.
+        name: String,
+        /// The input arc's place.
+        from: String,
+        /// The output arc's place.
+        into: String,
+    },
+    /// It asks for a name that is both an output arc and a parameter of
+    /// the net, so it could be handed either.
+    OutputAndParameter {
+        /// The function's name.
+        function: String,
+        /// The name the arc and the parameter have.
+        name: String,
+        /// The output arc's place.
+        into: String,
+    },
+    /// It asks for an inhibitor arc, which hands nothing.
+    AsksForInhibitor {
+        /// The function's name.
+        function: String,
+        /// The inhibitor arc.
+        arc: String,
+        /// Whether it asks for the arc as candidates.
+        as_candidates: bool,
+    },
+    /// It asks for the candidates of a read arc or a survey arc, whose
+    /// tokens the engine picks or the firing's takes leave: it decides
+    /// only arcs that take.
+    CandidatesOfRead {
+        /// The function's name.
+        function: String,
+        /// The arc.
+        arc: String,
+        /// Whether the arc is a survey arc, which reads all.
+        survey: bool,
+    },
+    /// It asks for the candidates of an input arc that takes a number,
+    /// whose tokens the engine picks: a binding function does not yet
+    /// choose them.
+    CandidatesOfNumber {
+        /// The function's name.
+        function: String,
+        /// The arc.
+        arc: String,
+        /// How many tokens the arc takes.
+        count: u32,
+        /// Whether the arc declares a list.
+        list: bool,
+    },
+    /// It asks for the candidates of an output arc, which hands the level
+    /// of its place.
+    CandidatesOfOutput {
+        /// The function's name.
+        function: String,
+        /// The output arc.
+        arc: String,
+        /// Its place.
+        into: String,
+    },
+    /// It asks for the candidates of a parameter of the net.
+    CandidatesOfParameter {
+        /// The function's name.
+        function: String,
+        /// The parameter.
+        name: String,
+    },
+    /// It asks for an input arc that takes all other than as candidates:
+    /// it decides each arc of all it names, since what the arc would take
+    /// otherwise depends on its own answer.
+    AllNotAsCandidates {
+        /// The function's name.
+        function: String,
+        /// The arc.
+        arc: String,
+    },
+    /// An arc it decides has a filter over all, which would choose its
+    /// tokens too.
+    FilterOverAll {
+        /// The function's name.
+        function: String,
+        /// The arc.
+        arc: String,
+        /// The filter over all's name.
+        filter: String,
+    },
+    /// It decides an arc of all whose number an entry of another arc's
+    /// reach follows: it is handed no level in a carried net.
+    FollowedByReach {
+        /// The function's name.
+        function: String,
+        /// The arc it decides.
+        arc: String,
+        /// The carried net's place the reach entry names.
+        reach: String,
+        /// The input arc whose reach it is.
+        reaching: String,
+    },
+    /// It asks for a survey arc on a place where an arc of all of its
+    /// transition takes: the survey reads what the firing's takes leave,
+    /// which depends on its own answer.
+    SurveyBesideTake {
+        /// The function's name.
+        function: String,
+        /// The survey arc.
+        arc: String,
+        /// Its place.
+        place: String,
+        /// The arc of all that takes there.
+        takes: String,
+    },
+    /// Its argument for a name is not what that name hands it:
+    /// `Candidates<'_, T>` for an arc it decides, `&T` or `&[&T]` for an
+    /// arc the engine picks, `&Level<i64>` for an output arc, `&T` for a
+    /// parameter.
+    TypeMismatch {
+        /// The function's name.
+        function: String,
+        /// The name it asks for.
+        input: String,
+        /// What the name hands it.
+        hands: String,
+        /// What its argument is.
+        asked: String,
+    },
+    /// It gives one arc twice.
+    GivesTwice {
+        /// The function's name.
+        function: String,
+        /// The arc.
+        name: String,
+    },
+    /// It gives a name that is no arc it decides.
+    GivesUndecided {
+        /// The function's name.
+        function: String,
+        /// The name it gives.
+        name: String,
+        /// The arcs it decides, in the order it asks for them.
+        decides: Vec<String>,
+    },
+    /// It gives tokens of another type than its arc's candidates.
+    GivesTypeMismatch {
+        /// The function's name.
+        function: String,
+        /// The arc.
+        arc: String,
+        /// What it answers for the arc, `Vec<&U>`.
+        gives: String,
+        /// The type of the arc's candidates, `T`.
+        holds: String,
+    },
+    /// It decides an arc it does not give.
+    NotGiven {
+        /// The function's name.
+        function: String,
+        /// The arc.
+        arc: String,
+        /// The arcs it decides, in the order it asks for them.
+        decides: Vec<String>,
+    },
+}
+
+impl BindingFunctionRefusal {
+    /// The refusal in words, the function named with its transition where
+    /// `transition` is given.
+    pub(crate) fn sentence(&self, transition: Option<&String>) -> String {
+        use BindingFunctionRefusal as R;
+        let said = |function: &str| match transition {
+            Some(transition) => {
+                format!("the binding function {function:?} of transition {transition:?}")
+            }
+            None => format!("the binding function {function:?}"),
+        };
+        let listed = |decides: &[String]| {
+            if decides.is_empty() {
+                String::from("none")
+            } else {
+                decides
+                    .iter()
+                    .map(|name| format!("{name:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        };
+        match self {
+            R::OnBatch { function } => {
+                let fires = match transition {
+                    Some(transition) => format!("transition {transition:?}"),
+                    None => String::from("its transition"),
+                };
+                format!(
+                    "{fires} fires in batches and declares the binding function {function:?}; a \
+                     batch transition declares none: no arc of it takes all, and a binding \
+                     function's choice of tokens is not defined for each time of a batch firing"
+                )
+            }
+            R::HandedNothing { function } => format!(
+                "{} asks for nothing, so it gives one answer always; it names the input arcs and \
+                 parameters it asks for as its arguments. It names each arc of all it decides, \
+                 and what it reads",
+                said(function)
+            ),
+            R::AskedTwice { function, name } => {
+                format!("{} asks for {name:?} twice", said(function))
+            }
+            R::NoSuchInput { function, name } => format!(
+                "{} asks for {name:?}, which is neither an arc of the transition nor a parameter \
+                 of the net",
+                said(function)
+            ),
+            R::InputAndOutput {
+                function,
+                name,
+                from,
+                into,
+            } => format!(
+                "{} asks for {name:?}, which names both input arc {name:?}, from place {from:?}, \
+                 and output arc {name:?}, into place {into:?}, so it could be handed either: name \
+                 the two arcs apart",
+                said(function)
+            ),
+            R::OutputAndParameter {
+                function,
+                name,
+                into,
+            } => format!(
+                "{} asks for {name:?}, which names both output arc {name:?}, into place {into:?}, \
+                 and a parameter of the net, so it could be handed either: name the arc or the \
+                 parameter otherwise",
+                said(function)
+            ),
+            R::AsksForInhibitor {
+                function,
+                arc,
+                as_candidates,
+            } => format!(
+                "{} asks for {arc:?}{}, an inhibitor arc, which hands nothing; a binding function \
+                 is handed the tokens of the arcs that take or read, the candidates of the arcs \
+                 it decides, the levels of the places of the arcs it names and the net's \
+                 parameters",
+                said(function),
+                if *as_candidates { " as Candidates" } else { "" }
+            ),
+            R::CandidatesOfRead {
+                function,
+                arc,
+                survey,
+            } => format!(
+                "{} asks for {arc:?} as Candidates, but it is {}: a binding function decides only \
+                 arcs that take. Take it as a guard takes the arc",
+                said(function),
+                if *survey {
+                    "a survey arc, which reads what the firing's takes leave"
+                } else {
+                    "a read arc, which reads the tokens the engine picks"
+                }
+            ),
+            R::CandidatesOfNumber {
+                function,
+                arc,
+                count,
+                list,
+            } => format!(
+                "{} asks for {arc:?} as Candidates, but input arc {arc:?} takes {count}: a binding \
+                 function does not yet choose the tokens of an arc that takes a number, which \
+                 the engine picks. Take it as a guard takes the arc, {} for the place's T",
+                said(function),
+                if *list { "&[&T]" } else { "&T" }
+            ),
+            R::CandidatesOfOutput {
+                function,
+                arc,
+                into,
+            } => format!(
+                "{} asks for {arc:?}, output arc {arc:?} into place {into:?}, as Candidates; an \
+                 output arc hands the Level of its place, and only an input arc that takes is \
+                 handed candidates",
+                said(function)
+            ),
+            R::CandidatesOfParameter { function, name } => format!(
+                "{} asks for {name:?}, a parameter of the net, as Candidates; only an input arc \
+                 that takes is handed candidates: take it as &T, the parameter's type",
+                said(function)
+            ),
+            R::AllNotAsCandidates { function, arc } => format!(
+                "{} asks for {arc:?}, input arc {arc:?}, which takes all, as other than \
+                 Candidates; a binding function decides each arc of all it names, handed its \
+                 candidates, since what the arc would take otherwise depends on the function's \
+                 own answer: take it as Candidates<'_, T>",
+                said(function)
+            ),
+            R::FilterOverAll {
+                function,
+                arc,
+                filter,
+            } => {
+                let of = transition
+                    .map(|transition| format!(" of transition {transition:?}"))
+                    .unwrap_or_default();
+                format!(
+                    "input arc {arc:?}{of} has the filter over all {filter:?}, and {} decides it; \
+                     only one of them chooses the arc's tokens: give the arc a filter of one \
+                     token, or leave the choice to the binding function",
+                    said(function)
+                )
+            }
+            R::FollowedByReach {
+                function,
+                arc,
+                reach,
+                reaching,
+            } => format!(
+                "{} decides input arc {arc:?}, whose number the reach of {reach:?} on input arc \
+                 {reaching:?} follows; a binding function decides no arc of all whose number a \
+                 reach entry follows, since it is handed no level in a carried net",
+                said(function)
+            ),
+            R::SurveyBesideTake {
+                function,
+                arc,
+                place,
+                takes,
+            } => format!(
+                "{} asks for {arc:?}, a survey arc on place {place:?}, where input arc {takes:?} \
+                 takes all: the survey reads what the firing's takes leave, and so what the \
+                 function's own answer leaves, which it cannot be handed before it answers",
+                said(function)
+            ),
+            R::TypeMismatch {
+                function,
+                input,
+                hands,
+                asked,
+            } => format!(
+                "{} asks for {input:?} as `{asked}`, but {input:?} hands a binding function \
+                 `{hands}`",
+                said(function)
+            ),
+            R::GivesTwice { function, name } => {
+                format!("{} gives {name:?} twice", said(function))
+            }
+            R::GivesUndecided {
+                function,
+                name,
+                decides,
+            } => format!(
+                "{} gives {name:?}, which is no arc it decides; it gives the tokens of each arc it \
+                 asks for as Candidates, and of no other. The arcs it decides: {}",
+                said(function),
+                listed(decides)
+            ),
+            R::GivesTypeMismatch {
+                function,
+                arc,
+                gives,
+                holds,
+            } => format!(
+                "{} gives {arc:?} as `{gives}`, but the candidates of input arc {arc:?} are \
+                 `{holds}`",
+                said(function)
+            ),
+            R::NotGiven {
+                function,
+                arc,
+                decides,
+            } => format!(
+                "{} gives no tokens for input arc {arc:?}, which it decides; it gives the tokens \
+                 of each arc it decides. The arcs it decides: {}",
+                said(function),
+                listed(decides)
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for BindingFunctionRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.sentence(None))
+    }
+}
+
+impl std::error::Error for BindingFunctionRefusal {}
 
 /// What a designer's priority function or selector asks for that cannot be
 /// handed to it: refused when the net is built

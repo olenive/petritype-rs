@@ -1231,6 +1231,13 @@ impl TransitionBuilder<'_> {
     /// the tokens of every other arc. See the
     /// [module](crate::binding_function) for what it is handed and answers.
     /// A second call replaces the first.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::BindingFunctionRefused`](crate::BuildError::BindingFunctionRefused)
+    /// from [`build`](crate::NetBuilder::build) for a binding function
+    /// that cannot be asked as it asks of the transition's arcs and the
+    /// net's parameters, or whose `gives` is not the arcs it decides.
     pub fn binding_function(
         &mut self,
         binding_function: crate::binding_function::BindingFunction,

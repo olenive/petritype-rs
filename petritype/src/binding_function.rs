@@ -11,7 +11,8 @@
 //! hands the level of its place, and a parameter its value.
 //!
 //! What it is handed for each name it asks for is fixed by what the name is,
-//! and read when the net is built:
+//! and checked when the net is built
+//! ([`BuildError::BindingFunctionRefused`](crate::BuildError::BindingFunctionRefused)):
 //!
 //! | the name is | the binding function is handed |
 //! |---|---|
@@ -67,11 +68,17 @@ use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
 
+use crate::arc::Count;
 use crate::arity::for_each_arity;
+use crate::error::BindingFunctionRefusal;
+use crate::ids::PlaceId;
+use crate::param::{ParamSlot, param_slot};
+use crate::place::PlaceSlot;
 use crate::sealed::{
     BindingAnswer, BindingArg, BindingArgs, BindingCall, BindingFnSealed, BindingGive,
     BindingHanded, BindingInput, ErasedBinding, ErasedBindingFn, GivesNames, Handed,
 };
+use crate::transition::{Amount, OutputRule, TransitionSlot};
 
 // ----- what it is handed --------------------------------------------------------
 
@@ -177,9 +184,9 @@ impl<T: fmt::Debug> fmt::Debug for Candidates<'_, T> {
 /// See the [module](crate::binding_function) for what it is handed and
 /// answers.
 #[derive(Clone)]
-#[expect(
-    dead_code,
-    reason = "the build and the search read it, as later commits build"
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the search asks it, as a later commit builds")
 )]
 pub struct BindingFunction {
     name: String,
@@ -267,24 +274,8 @@ impl BindingFunction {
 
     /// The type of the function itself, which tells two functions under
     /// one name apart.
-    #[expect(
-        dead_code,
-        reason = "the one-name rule reads it, as the next commit builds"
-    )]
     pub(crate) fn type_id(&self) -> TypeId {
         self.function
-    }
-
-    /// What each argument of the function is, in the order of its names.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read as later commits build"))]
-    pub(crate) fn handed(&self) -> &[BindingHanded] {
-        &self.handed
-    }
-
-    /// What each element of its answer holds, in the order of its gives.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read as later commits build"))]
-    pub(crate) fn given(&self) -> &[Handed] {
-        &self.given
     }
 
     /// Asks it of these inputs, one per name it asks for, in that order:
@@ -353,25 +344,259 @@ pub(crate) struct Checked {
 }
 
 /// The binding function of `transition`, each name it asks for found among
-/// its arcs and the net's parameters: an input arc it takes as candidates
-/// is one it decides.
+/// its arcs and the net's parameters and checked against what that name
+/// hands it, and what it gives checked against the arcs it decides: an
+/// input arc it takes as candidates is one it decides. `None` for a
+/// transition with none. `reach_rules` are its arcs' reach entries, as the
+/// build resolved them.
+///
+/// # Errors
+///
+/// The first [`BindingFunctionRefusal`], in the order its documentation
+/// gives; a binding function on a transition that fires in batches is
+/// refused before, with its batch ([`refused_on_batch`]).
 pub(crate) fn check(
-    transition: &crate::transition::TransitionSlot,
-    params: &[crate::param::ParamSlot],
-) -> Option<Checked> {
-    let function = transition.binding_function.as_ref()?;
+    transition: &TransitionSlot,
+    places: &[PlaceSlot],
+    params: &[ParamSlot],
+    reach_rules: &[Vec<OutputRule>],
+) -> Result<Option<Checked>, BindingFunctionRefusal> {
+    use BindingFunctionRefusal as R;
+    let Some(function) = transition.binding_function.as_ref() else {
+        return Ok(None);
+    };
+    let named = || function.name.clone();
+    if function.asks.is_empty() {
+        return Err(R::HandedNothing { function: named() });
+    }
+    if let Some((_, name)) = function
+        .asks
+        .iter()
+        .enumerate()
+        .find(|&(at, name)| function.asks[..at].contains(name))
+    {
+        return Err(R::AskedTwice {
+            function: named(),
+            name: name.clone(),
+        });
+    }
+    let meta = |place: PlaceId| &places[place.0 as usize].meta;
     let mut inputs = Vec::with_capacity(function.asks.len());
     for (name, handed) in function.asks.iter().zip(&function.handed) {
         let input = transition.input_names.iter().position(|arc| arc == name);
         let output = transition.output_names.iter().position(|arc| arc == name);
-        inputs.push(match (input, output) {
-            (Some(arc), _) if handed.candidates => Asked::Decided(arc),
-            (Some(arc), _) => Asked::Arc(arc),
-            (None, Some(arc)) => Asked::Level(arc),
-            (None, None) if crate::param::param_slot(params, name).is_some() => {
-                Asked::Param(name.clone())
+        let param = param_slot(params, name);
+        let candidates = handed.candidates;
+        let (asked, hands) = match (input, output) {
+            (None, None) => {
+                let Some(param) = param else {
+                    return Err(R::NoSuchInput {
+                        function: named(),
+                        name: name.clone(),
+                    });
+                };
+                if candidates {
+                    return Err(R::CandidatesOfParameter {
+                        function: named(),
+                        name: name.clone(),
+                    });
+                }
+                (
+                    Asked::Param(name.clone()),
+                    one(param.type_id, param.type_name),
+                )
             }
-            (None, None) => continue,
+            (None, Some(arc)) => {
+                let into = meta(transition.outputs[arc]).name.clone();
+                if param.is_some() {
+                    return Err(R::OutputAndParameter {
+                        function: named(),
+                        name: name.clone(),
+                        into,
+                    });
+                }
+                if candidates {
+                    return Err(R::CandidatesOfOutput {
+                        function: named(),
+                        arc: name.clone(),
+                        into,
+                    });
+                }
+                (
+                    Asked::Level(arc),
+                    one(
+                        TypeId::of::<Level<i64>>(),
+                        std::any::type_name::<Level<i64>>(),
+                    ),
+                )
+            }
+            (Some(arc), output) => {
+                let (place, kind) = transition.inputs[arc];
+                if let Some(output) = output
+                    && transition.outputs[output] != place
+                {
+                    return Err(R::InputAndOutput {
+                        function: named(),
+                        name: name.clone(),
+                        from: meta(place).name.clone(),
+                        into: meta(transition.outputs[output]).name.clone(),
+                    });
+                }
+                let held = Handed {
+                    list: !kind.gives_one(),
+                    type_id: meta(place).type_id,
+                    type_name: meta(place).type_name,
+                };
+                if kind.inhibits() {
+                    return Err(R::AsksForInhibitor {
+                        function: named(),
+                        arc: name.clone(),
+                        as_candidates: candidates,
+                    });
+                }
+                let survey = matches!(kind.count, Count::All { .. });
+                if !kind.consumes() {
+                    if candidates {
+                        return Err(R::CandidatesOfRead {
+                            function: named(),
+                            arc: name.clone(),
+                            survey,
+                        });
+                    }
+                    if survey
+                        && let Some(takes) = transition
+                            .inputs
+                            .iter()
+                            .position(|&(other, kind)| other == place && kind.takes_every())
+                    {
+                        return Err(R::SurveyBesideTake {
+                            function: named(),
+                            arc: name.clone(),
+                            place: meta(place).name.clone(),
+                            takes: transition.input_names[takes].clone(),
+                        });
+                    }
+                    (
+                        Asked::Arc(arc),
+                        BindingHanded {
+                            candidates,
+                            handed: held,
+                        },
+                    )
+                } else if let Some(count) = kind.count.weight() {
+                    if candidates {
+                        return Err(R::CandidatesOfNumber {
+                            function: named(),
+                            arc: name.clone(),
+                            count,
+                            list: !kind.gives_one(),
+                        });
+                    }
+                    (
+                        Asked::Arc(arc),
+                        BindingHanded {
+                            candidates,
+                            handed: held,
+                        },
+                    )
+                } else {
+                    if !candidates {
+                        return Err(R::AllNotAsCandidates {
+                            function: named(),
+                            arc: name.clone(),
+                        });
+                    }
+                    if let Some(filter) = transition.filters[arc]
+                        .as_ref()
+                        .and_then(crate::filter::Filter::over_all)
+                    {
+                        return Err(R::FilterOverAll {
+                            function: named(),
+                            arc: name.clone(),
+                            filter: filter.name().to_owned(),
+                        });
+                    }
+                    for (reaching, rules) in reach_rules.iter().enumerate() {
+                        if let Some(entry) = rules
+                            .iter()
+                            .position(|rule| rule.at_most == Some(Amount::Took(arc)))
+                        {
+                            return Err(R::FollowedByReach {
+                                function: named(),
+                                arc: name.clone(),
+                                reach: transition.reaches[reaching][entry].place.clone(),
+                                reaching: transition.input_names[reaching].clone(),
+                            });
+                        }
+                    }
+                    (
+                        Asked::Decided(arc),
+                        BindingHanded {
+                            candidates: true,
+                            handed: held,
+                        },
+                    )
+                }
+            }
+        };
+        if hands.candidates != handed.candidates
+            || hands.handed.list != handed.handed.list
+            || hands.handed.type_id != handed.handed.type_id
+        {
+            return Err(R::TypeMismatch {
+                function: named(),
+                input: name.clone(),
+                hands: written(&hands),
+                asked: written(handed),
+            });
+        }
+        inputs.push(asked);
+    }
+    // The arcs it decides, in the order it asks for them, for a refusal's
+    // words.
+    let decided: Vec<String> = function
+        .asks
+        .iter()
+        .zip(&inputs)
+        .filter(|(_, input)| matches!(input, Asked::Decided(_)))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let mut gives = Vec::with_capacity(function.gives.len());
+    for (at, (name, given)) in function.gives.iter().zip(&function.given).enumerate() {
+        if function.gives[..at].contains(name) {
+            return Err(R::GivesTwice {
+                function: named(),
+                name: name.clone(),
+            });
+        }
+        let Some(asked) = function
+            .asks
+            .iter()
+            .zip(&inputs)
+            .position(|(asked, input)| asked == name && matches!(input, Asked::Decided(_)))
+        else {
+            return Err(R::GivesUndecided {
+                function: named(),
+                name: name.clone(),
+                decides: decided,
+            });
+        };
+        let holds = &function.handed[asked].handed;
+        if holds.type_id != given.type_id {
+            return Err(R::GivesTypeMismatch {
+                function: named(),
+                arc: name.clone(),
+                gives: format!("Vec<&{}>", given.type_name),
+                holds: holds.type_name.to_owned(),
+            });
+        }
+        gives.push(asked);
+    }
+    if let Some(arc) = decided.iter().find(|arc| !function.gives.contains(arc)) {
+        return Err(R::NotGiven {
+            function: named(),
+            arc: arc.clone(),
+            decides: decided.clone(),
         });
     }
     let mut decides: Vec<usize> = inputs
@@ -382,22 +607,45 @@ pub(crate) fn check(
         })
         .collect();
     decides.sort_unstable();
-    let gives = function
-        .gives
-        .iter()
-        .filter_map(|name| {
-            function
-                .asks
-                .iter()
-                .zip(&inputs)
-                .position(|(asked, input)| asked == name && matches!(input, Asked::Decided(_)))
-        })
-        .collect();
-    Some(Checked {
+    Ok(Some(Checked {
         inputs,
         decides,
         gives,
+    }))
+}
+
+/// The refusal of a binding function on `transition` where it fires in
+/// batches, as its batch is checked: each time of a batch firing takes a
+/// number of tokens, and no arc of it takes all.
+pub(crate) fn refused_on_batch(transition: &TransitionSlot) -> Option<BindingFunctionRefusal> {
+    let function = transition.binding_function.as_ref()?;
+    transition.batch.map(|_| BindingFunctionRefusal::OnBatch {
+        function: function.name.clone(),
     })
+}
+
+/// What one value of `type_id` hands a binding function, `&T`.
+fn one(type_id: TypeId, type_name: &'static str) -> BindingHanded {
+    BindingHanded {
+        candidates: false,
+        handed: Handed {
+            list: false,
+            type_id,
+            type_name,
+        },
+    }
+}
+
+/// An argument as it is written: `&T`, `&[&T]` or `Candidates<'_, T>`.
+fn written(handed: &BindingHanded) -> String {
+    let name = handed.handed.type_name;
+    if handed.candidates {
+        format!("Candidates<'_, {name}>")
+    } else if handed.handed.list {
+        format!("&[&{name}]")
+    } else {
+        format!("&{name}")
+    }
 }
 
 // ----- the function's type ------------------------------------------------------
@@ -713,7 +961,7 @@ mod tests {
         assert_eq!(made.asks(), ["most", "parcels", "van"]);
         assert_eq!(made.gives(), ["parcels"]);
         let kinds: Vec<(bool, bool, TypeId)> = made
-            .handed()
+            .handed
             .iter()
             .map(|handed| (handed.candidates, handed.handed.list, handed.handed.type_id))
             .collect();
@@ -725,8 +973,8 @@ mod tests {
                 (false, false, TypeId::of::<Level<i64>>()),
             ]
         );
-        assert_eq!(made.given().len(), 1);
-        assert_eq!(made.given()[0].type_id, TypeId::of::<u32>());
+        assert_eq!(made.given.len(), 1);
+        assert_eq!(made.given[0].type_id, TypeId::of::<u32>());
     }
 
     #[test]

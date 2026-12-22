@@ -271,6 +271,8 @@ impl NetBuilder {
         // Each transition's guard checked, found below with its other
         // checks and kept once every transition has passed.
         let mut guards = Vec::with_capacity(self.transitions.len());
+        // Each transition's binding function checked, kept as its guard is.
+        let mut bindings = Vec::with_capacity(self.transitions.len());
         let mut priorities: Vec<Vec<crate::guard::AskedInput>> =
             Vec::with_capacity(self.transitions.len());
         let mut outputs = Vec::with_capacity(self.transitions.len());
@@ -443,6 +445,19 @@ impl NetBuilder {
                     }
                 })?,
             );
+            // What its binding function asks for and the arcs it decides.
+            bindings.push(
+                crate::binding_function::check(
+                    slot,
+                    &self.places,
+                    &self.params,
+                    reach_rules.last().map_or(&[][..], Vec::as_slice),
+                )
+                .map_err(|refusal| BuildError::BindingFunctionRefused {
+                    transition: slot.name.clone(),
+                    refusal: Box::new(refusal),
+                })?,
+            );
             // The priority: a finite number, or a function asked of what
             // the transition's arcs and the net's parameters hand it.
             priorities.push(match &slot.priority {
@@ -581,10 +596,11 @@ impl NetBuilder {
             }
             outputs.push(resolved);
         }
-        for (((((slot, checked), asked), resolved), reach_rules), whole) in self
+        for ((((((slot, checked), binding), asked), resolved), reach_rules), whole) in self
             .transitions
             .iter_mut()
             .zip(guards)
+            .zip(bindings)
             .zip(priorities)
             .zip(outputs)
             .zip(reach_rules)
@@ -593,7 +609,7 @@ impl NetBuilder {
             slot.pins = checked.pins;
             slot.whole = whole;
             slot.asked = checked.asked;
-            slot.binding = crate::binding_function::check(slot, &self.params);
+            slot.binding = binding;
             slot.priority_asked = asked;
             for (at, resolved) in resolved.into_iter().enumerate() {
                 slot.output_counts[at] = resolved.count;
@@ -627,67 +643,77 @@ impl NetBuilder {
             .selector
             .iter()
             .map(|selector| (selector.name(), Designed::Selector(selector.function)));
-        let functions =
-            self.transitions
-                .iter()
-                .flat_map(|slot| {
-                    let filters = slot
-                        .filters
-                        .iter()
-                        .flatten()
-                        .flat_map(|filter| filter.designers())
-                        .map(|(name, function)| (name, Designed::Filter(function)));
-                    let guards =
-                        slot.guard.iter().flat_map(|guard| guard.designers()).map(
-                            |(name, (function, asks))| (name, Designed::Guard(function, asks)),
-                        );
-                    let priority = slot.priority.function().map(|function| {
+        let functions = self
+            .transitions
+            .iter()
+            .flat_map(|slot| {
+                let filters = slot
+                    .filters
+                    .iter()
+                    .flatten()
+                    .flat_map(|filter| filter.designers())
+                    .map(|(name, function)| (name, Designed::Filter(function)));
+                let guards = slot
+                    .guard
+                    .iter()
+                    .flat_map(|guard| guard.designers())
+                    .map(|(name, (function, asks))| (name, Designed::Guard(function, asks)));
+                let priority = slot.priority.function().map(|function| {
+                    (
+                        function.name(),
+                        Designed::Priority(function.function, function.asks()),
+                    )
+                });
+                // A net-time deadline is a timing function as a timing is,
+                // and so is a wait between tries.
+                let timing = slot
+                    .timing
+                    .iter()
+                    .chain(&slot.net_time_deadline)
+                    .chain(&slot.wait_between_tries)
+                    .filter_map(crate::timing::Timing::function_info)
+                    .map(|function| {
                         (
                             function.name(),
-                            Designed::Priority(function.function, function.asks()),
+                            Designed::Timing(function.function, function.asks()),
                         )
                     });
-                    // A net-time deadline is a timing function as a timing is,
-                    // and so is a wait between tries.
-                    let timing = slot
-                        .timing
-                        .iter()
-                        .chain(&slot.net_time_deadline)
-                        .chain(&slot.wait_between_tries)
-                        .filter_map(crate::timing::Timing::function_info)
-                        .map(|function| {
-                            (
-                                function.name(),
-                                Designed::Timing(function.function, function.asks()),
-                            )
-                        });
-                    let placement = slot
-                        .placement_function
-                        .iter()
-                        .map(|(name, function)| (name.as_str(), Designed::Placement(*function)));
-                    filters
-                        .chain(guards)
-                        .chain(placement)
-                        .chain(priority)
-                        .chain(timing)
-                })
-                .chain(selector)
-                .chain(
-                    self.wait_between_tries
-                        .iter()
-                        .filter_map(crate::timing::Timing::function_info)
-                        .map(|function| {
-                            (
-                                function.name(),
-                                Designed::Timing(function.function, function.asks()),
-                            )
-                        }),
-                );
+                let placement = slot
+                    .placement_function
+                    .iter()
+                    .map(|(name, function)| (name.as_str(), Designed::Placement(*function)));
+                let binding = slot.binding_function.iter().map(|function| {
+                    (
+                        function.name(),
+                        Designed::Binding(function.type_id(), function.asks(), function.gives()),
+                    )
+                });
+                filters
+                    .chain(guards)
+                    .chain(placement)
+                    .chain(binding)
+                    .chain(priority)
+                    .chain(timing)
+            })
+            .chain(selector)
+            .chain(
+                self.wait_between_tries
+                    .iter()
+                    .filter_map(crate::timing::Timing::function_info)
+                    .map(|function| {
+                        (
+                            function.name(),
+                            Designed::Timing(function.function, function.asks()),
+                        )
+                    }),
+            );
         for (name, function) in functions {
             let timing = matches!(function, Designed::Timing(..));
+            let binding = matches!(function, Designed::Binding(..));
             if STANDARD.contains(&name)
                 || Comparison::named(name).is_some()
                 || (timing && STANDARD_TIMINGS.contains(&name))
+                || (binding && STANDARD_BINDING_FUNCTIONS.contains(&name))
             {
                 return Err(BuildError::StandardFunctionName {
                     name: name.to_owned(),
@@ -1306,6 +1332,15 @@ impl NetBuilder {
                 });
             }
             if slot
+                .binding_function
+                .as_ref()
+                .is_some_and(|function| function.name().is_empty())
+            {
+                return Some(Named::BindingFunctionOf {
+                    transition: transition(),
+                });
+            }
+            if slot
                 .priority
                 .function()
                 .is_some_and(|function| function.name().is_empty())
@@ -1376,6 +1411,11 @@ const STANDARD: [&str; 5] = ["one_of", "all_of", "absent", "present", "same_key"
 /// designer's function of another kind may.
 const STANDARD_TIMINGS: [&str; 4] = ["after", "every", "daily_at", "doubling"];
 
+/// The names of the standard binding functions, which no designer's binding
+/// function takes.
+const STANDARD_BINDING_FUNCTIONS: [&str; 3] =
+    ["as_much_as_fits", "declaration_order", "even_shares"];
+
 /// A designer's function as the one-name rule tells two apart: its kind,
 /// the type of the function, and what it asks for where that is declared
 /// beside it. Two under one name that differ in any of these are two
@@ -1388,6 +1428,7 @@ enum Designed<'a> {
     Selector(std::any::TypeId),
     Timing(std::any::TypeId, &'a [String]),
     Placement(std::any::TypeId),
+    Binding(std::any::TypeId, &'a [String], &'a [String]),
 }
 
 /// [`BuildError::InFlight`] for `place`, given a net that `refusal`, a
@@ -1429,6 +1470,12 @@ fn batch_refusal(transition: &TransitionSlot) -> Result<(), BuildError> {
             transition: transition.name.clone(),
             at_least: batch.at_least,
             at_most: batch.at_most,
+        });
+    }
+    if let Some(refusal) = crate::binding_function::refused_on_batch(transition) {
+        return Err(BuildError::BindingFunctionRefused {
+            transition: transition.name.clone(),
+            refusal: Box::new(refusal),
         });
     }
     let refused = |arc: Option<&String>, why: String| BuildError::BatchRefused {

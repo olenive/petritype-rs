@@ -561,10 +561,6 @@ impl std::fmt::Debug for ErasedBinding {
 /// What one argument of a binding function is: as a guard's, one value or
 /// a list of one type ([`Handed`]), or the candidates of an arc it decides.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the build reads it, as the next commit builds")
-)]
 pub struct BindingHanded {
     /// The candidates of an arc it decides, `Candidates<'_, T>`.
     pub(crate) candidates: bool,

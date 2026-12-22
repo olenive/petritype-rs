@@ -601,12 +601,13 @@ pub use command::Command;
 #[cfg(feature = "serde")]
 pub use command::JsonCommand;
 pub use error::{
-    BuildError, CarrierNames, CommandError, ControlError, DeadlineFailed, DeadlinePassed, DueFirst,
-    EncapsulatedRefusal, FilterRefusal, FiringFailed, FunctionRefusal, FunctionStillRunning,
-    GuardRefusal, KeyFault, KeyRefused, LaterFailure, Named, NetError, NetHeld, NoSpawner, NotDue,
-    NotEnabledReason, NotReserved, OutputFault, OutputRefused, Outranked, Panicked, PassOnFault,
-    PassOnRefused, PathStep, PressError, ReachRefused, SelectionFailed, SelectionFault,
-    ThreadUnavailable, TimedOut, TokenUse, WaitFailed, WaitWouldBlock, WaitingForThread,
+    BindingFunctionRefusal, BuildError, CarrierNames, CommandError, ControlError, DeadlineFailed,
+    DeadlinePassed, DueFirst, EncapsulatedRefusal, FilterRefusal, FiringFailed, FunctionRefusal,
+    FunctionStillRunning, GuardRefusal, KeyFault, KeyRefused, LaterFailure, Named, NetError,
+    NetHeld, NoSpawner, NotDue, NotEnabledReason, NotReserved, OutputFault, OutputRefused,
+    Outranked, Panicked, PassOnFault, PassOnRefused, PathStep, PressError, ReachRefused,
+    SelectionFailed, SelectionFault, ThreadUnavailable, TimedOut, TokenUse, WaitFailed,
+    WaitWouldBlock, WaitingForThread,
 };
 #[cfg(feature = "serde")]
 pub use error::{NoJsonForm, TemplateError};

@@ -185,13 +185,14 @@ fn moving_on<'b>(
 /// `Ping`, due 4 seconds past nine in a passive place's net, `until` ten
 /// seconds past: on a clock that moves the net stopped `until_reached`,
 /// naming nothing; it stops `waiting`, as on one that stands still, with
-/// the same fields, a `"24/7"` net on a clock that moves too.
+/// the same fields, a `"24/7"` net on either clock too.
 #[test]
 fn a_started_net_stops_at_until_saying_what_it_left_due_on_either_clock() {
     for reserved in [false, true] {
         for (hosting, moving) in [
             (None, false),
             (None, true),
+            (Some(Hosting::Continuous), false),
             (Some(Hosting::Continuous), true),
         ] {
             let case = format!("reserved {reserved}, {hosting:?}, moving {moving}");

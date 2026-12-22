@@ -167,6 +167,25 @@ impl std::fmt::Debug for ThreadLimit {
     }
 }
 
+/// The thread limit of a tree beside the calls on threads that a net of it
+/// and the nets inside it do not count, a firing's of a net around it, as
+/// they stood when they were read
+/// ([`Net::threads_elsewhere`](crate::Net)).
+pub(crate) struct ThreadsElsewhere {
+    pub(crate) limit: NonZeroUsize,
+    pub(crate) in_use: InUse,
+    /// Whether the system refused a thread, and no share is given back.
+    pub(crate) refused: bool,
+}
+
+impl ThreadsElsewhere {
+    /// Whether a function of a transition with this `per_thread` can start
+    /// beside them, as [`ThreadLimit::fits`] says of every call counted.
+    pub(crate) fn fits(&self, per_thread: NonZeroU32) -> bool {
+        !self.refused && fits(self.limit, self.in_use.clone(), per_thread)
+    }
+}
+
 /// Whether one more call at `per_thread` fits `limit` beside `in_use`.
 fn fits(limit: NonZeroUsize, mut in_use: InUse, per_thread: NonZeroU32) -> bool {
     *in_use.entry(per_thread).or_default() += 1;

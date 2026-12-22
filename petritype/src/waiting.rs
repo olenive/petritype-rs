@@ -16,6 +16,7 @@ use crate::firing::{Held, held_by_switch};
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::At;
 use crate::net::Net;
+use crate::thread_limit::{InUse, ThreadsElsewhere};
 
 /// What a net waits for where a run that went on would launch nothing
 /// ([`Net::waiting`]), and it is not quiescent: the first of these kinds
@@ -268,6 +269,10 @@ pub(crate) struct TokenHolder {
     of: String,
 }
 
+/// Whether the function of a transition of a net can start now, as far as
+/// the thread limit goes.
+type CanStart<'a> = &'a dyn Fn(&Net, TransitionId) -> bool;
+
 impl Net {
     /// What this net waits for, at any time ([`Waiting`]): `None` where a
     /// run that went on would launch something, as a run reads it before it
@@ -410,8 +415,7 @@ impl Net {
     ///
     /// The thread limit and a function abandoned in the tree, which refuse
     /// a launch where it is tried, are not asked: a run that ends at its
-    /// instant asks of the second beside this one
-    /// ([`left_due`](Net::left_due)).
+    /// instant asks of both beside this one ([`left_due`](Net::left_due)).
     ///
     /// # Errors
     ///
@@ -424,14 +428,74 @@ impl Net {
     /// turn fired nothing, to take a turn more as a run takes a round more.
     #[doc(hidden)]
     pub fn would_launch(&self) -> Result<bool, SelectionFailed> {
+        self.would_launch_with(&|_, _| true)
+    }
+
+    /// [`would_launch`](Net::would_launch), of the launches whose function
+    /// `can_start`, asked of each net and its transition: one that cannot is
+    /// not offered, and waits, firable still, as in a step.
+    fn would_launch_with(&self, can_start: CanStart<'_>) -> Result<bool, SelectionFailed> {
         let _work = self.begin_need();
         let above = self.held_from_around();
         let mut holds = Vec::new();
-        if self.offers_down(&above, &mut Vec::new(), &mut holds)? {
+        if self.offers_down(can_start, &above, &mut Vec::new(), &mut holds)? {
             return Ok(true);
         }
         let held = self.refuse_while_held().is_err();
-        Ok(self.try_due_within(held, &above, &holds))
+        Ok(self.try_due_within(can_start, held, &above, &holds))
+    }
+
+    /// Whether a round more of a run on this net would launch something
+    /// beside the calls on threads of firings outside it, in a net around
+    /// it: no call on this net or a net inside it lands such a firing, one
+    /// whose function has returned included, so its thread stays in use.
+    /// This net's own calls are not counted, since the round lands what has
+    /// returned first. As [`would_launch`](Net::would_launch) where no
+    /// firing outside has a thread, as for the outermost net of a tree.
+    fn would_launch_beside_others(&self) -> Result<bool, SelectionFailed> {
+        let Some(others) = self.threads_elsewhere() else {
+            return self.would_launch();
+        };
+        self.would_launch_with(&|net, transition| {
+            let slot = &net.transitions[transition.0 as usize];
+            net.needs_no_seat(transition) || !slot.needs_thread() || others.fits(slot.share())
+        })
+    }
+
+    /// Whether something would launch in this net, or a net inside it, as a
+    /// run on it ends at rest ([`would_launch`](Net::would_launch)) while a
+    /// firing outside it, in a net around it, has a thread: it waits for
+    /// that thread, so the net has not come to rest (`firing.md` 4).
+    pub(crate) fn waits_for_a_thread_elsewhere(&self) -> bool {
+        self.threads_elsewhere().is_some() && matches!(self.would_launch(), Ok(true))
+    }
+
+    /// The tree's thread limit beside the calls on threads this net and the
+    /// nets inside it do not count: those of firings, and of functions
+    /// abandoned, in a net around it. `None` where there is none.
+    fn threads_elsewhere(&self) -> Option<ThreadsElsewhere> {
+        if self.clock.is_outermost() {
+            return None;
+        }
+        let own = self.in_use_deep();
+        let in_use: InUse = self
+            .threads_in_use()
+            .into_iter()
+            .map(|(share, calls)| {
+                (
+                    share,
+                    calls - own.get(&share).copied().unwrap_or(0).min(calls),
+                )
+            })
+            .filter(|&(_, calls)| calls > 0)
+            .collect();
+        (!in_use.is_empty()).then(|| ThreadsElsewhere {
+            limit: self.threads(),
+            in_use,
+            // A share of this net's own given back lets a thread be asked
+            // for again.
+            refused: self.thread_refused() && own.is_empty(),
+        })
     }
 
     /// How a run that ends at its instant on a clock that moves leaves this
@@ -444,7 +508,9 @@ impl Net {
     /// launches nothing, whatever the first says and whatever the thread
     /// limit (`firing.md` 19), so what is due by then is named; one that has
     /// returned, its return not told yet, holds nothing, since a round more
-    /// tells it first.
+    /// tells it first. So too where all a round more would launch waits for
+    /// a thread that a firing outside this net, in a net around it, has
+    /// ([`would_launch_beside_others`](Net::would_launch_beside_others)).
     ///
     /// # Errors
     ///
@@ -452,7 +518,10 @@ impl Net {
     pub(crate) fn left_due(&self) -> Result<(bool, Option<Due>), SelectionFailed> {
         let _work = self.begin_need();
         let launches = self.would_launch()?;
-        if launches && self.abandoned_everywhere().is_empty() {
+        if launches
+            && self.abandoned_everywhere().is_empty()
+            && self.would_launch_beside_others()?
+        {
             return Ok((true, None));
         }
         Ok((launches, self.due_by_now()))
@@ -500,27 +569,28 @@ impl Net {
 
     /// Whether the choice of this net, at `way` from the net a run runs, or
     /// of a net its deep step enters that nothing holds still, would offer
-    /// something now, `above` the nets the nets around it hold still. Each
+    /// something now whose function `can_start`, `above` the nets the nets
+    /// around it hold still. Each
     /// net found to offer nothing is noted in `holds`, with what its next
     /// step would hold still.
     fn offers_down(
         &self,
+        can_start: CanStart<'_>,
         above: &[NetId],
         way: &mut Vec<Level>,
         holds: &mut Vec<(NetId, Vec<NetId>)>,
     ) -> Result<bool, SelectionFailed> {
         let offered = match self.uniform_priority() {
-            Some(_) => !self.launchable().is_empty(),
-            None => !self
-                .ranking()
-                .map_err(|failed| failed.along(way))?
-                .offer()
-                .is_empty(),
+            Some(_) => self.launchable(),
+            None => self.ranking().map_err(|failed| failed.along(way))?.offer(),
         };
-        if offered {
+        if offered
+            .into_iter()
+            .any(|transition| can_start(self, transition))
+        {
             return Ok(true);
         }
-        let next = self.held_next();
+        let next = self.held_next(can_start);
         let mut above = above.to_vec();
         above.extend(&next);
         holds.push((self.id, next));
@@ -537,40 +607,46 @@ impl Net {
                 step: inside.step,
                 id: inside.net.id,
             });
-            found = inside.net.offers_down(&above, way, holds);
+            found = inside.net.offers_down(can_start, &above, way, holds);
             way.pop();
         });
         found
     }
 
     /// The nets this net's next choice would hold still, it offering
-    /// nothing: what [`set_holds`](Net::set_holds) would set then, the
-    /// thread limit not asked.
-    fn held_next(&self) -> Vec<NetId> {
+    /// nothing: what [`set_holds`](Net::set_holds) would set then, what
+    /// does not `can_start` waiting for a thread.
+    fn held_next(&self, can_start: CanStart<'_>) -> Vec<NetId> {
         if self.holds.is_empty() && !self.summary().in_flight_within {
             return Vec::new();
         }
         self.holding_nets(
             |transition| self.holds.iter().any(|&(by, _)| by == transition),
-            |_| true,
+            |transition| can_start(self, transition),
         )
         .into_iter()
         .map(|(_, held)| held)
         .collect()
     }
 
-    /// Whether a try is due by the clock's reading in this net, unless
-    /// `held` says it is held still, or in a net inside it, at any depth,
+    /// Whether a try whose function `can_start` is due by the clock's
+    /// reading in this net, unless `held` says it is held still, or in a net inside it, at any depth,
     /// whatever its place's stepping, that nothing holds still: a net at
     /// rest, not read by a firing nor reached at a port, and held by no
     /// net around, `above` those the nets around this one hold. Each net
     /// noted in `holds` holds what its next step would hold; any other what
     /// it holds now.
-    fn try_due_within(&self, held: bool, above: &[NetId], holds: &[(NetId, Vec<NetId>)]) -> bool {
+    fn try_due_within(
+        &self,
+        can_start: CanStart<'_>,
+        held: bool,
+        above: &[NetId],
+        holds: &[(NetId, Vec<NetId>)],
+    ) -> bool {
         if held || self.summary().between_tries == 0 {
             return false;
         }
-        if self.has_try_due() {
+        if self.has_try_due(can_start) {
             return true;
         }
         let mut above = above.to_vec();
@@ -584,7 +660,7 @@ impl Net {
                 return;
             }
             let still = !inside.at_rest || inside.held || above.contains(&inside.net.id);
-            found = inside.net.try_due_within(still, &above, holds);
+            found = inside.net.try_due_within(can_start, still, &above, holds);
         });
         found
     }

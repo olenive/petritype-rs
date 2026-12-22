@@ -546,7 +546,10 @@ pub struct RunSummary {
     /// False: a limit or, for [`run_indefinitely`], the signal's stop ended the
     /// call, and work may remain; or the call went as far as it could, and
     /// a transition is enabled whose every token is in use, which
-    /// [`waiting`](RunSummary::waiting) says. Note the asymmetry: a call capped by
+    /// [`waiting`](RunSummary::waiting) says; or, for a run on a net inside
+    /// another, what it would launch waits for a thread that a firing of a
+    /// net around it has, which nothing says: run it again once that firing
+    /// has landed. Note the asymmetry: a call capped by
     /// [`stop_after_n_firings`](Limits::stop_after_n_firings) reports false
     /// even if the net happens to have nothing left, because the driver
     /// stopped before it could find out. The summary carried by a
@@ -580,7 +583,9 @@ pub struct RunSummary {
     /// bring about waits for the clock, for that, beside a reservation
     /// where there is one, on either clock. `None` otherwise: the call
     /// quiesced, a limit, the fuse or the signal's stop ended it with
-    /// something it could still launch, or it failed. A summary carried by
+    /// something it could still launch, what it would launch waits for a
+    /// thread that a firing of a net around it has, with nothing due by an
+    /// instant it was given, or it failed. A summary carried by
     /// a [`DriverError`] has none.
     pub waiting: Option<crate::Waiting>,
 }
@@ -1396,11 +1401,14 @@ fn sequential_round(
 /// The summary of a run that came to rest, saying what it waits for as
 /// [`Net::waiting_at_rest`] does: one given [`Limits::until`] with
 /// something due at or before the clock's reading that it could not bring
-/// about waits for the clock, for that.
+/// about waits for the clock, for that. A run on a net inside another where
+/// a launch waits for a thread that a firing of a net around it has ends as
+/// a limit ends it, not quiesced and naming nothing
+/// ([`Net::waits_for_a_thread_elsewhere`]).
 fn summary_at_rest(net: &Net, tally: &Tally, limits: Limits) -> RunSummary {
     let waiting = net.waiting_at_rest(limits.until);
     RunSummary {
-        quiesced: waiting.is_none(),
+        quiesced: waiting.is_none() && !net.waits_for_a_thread_elsewhere(),
         waiting,
         ..tally.summary(false)
     }

@@ -273,8 +273,8 @@ impl Net {
     /// due by the clock's reading and would launch in a round: its
     /// transition switched on, its wait not failed, and its net-time
     /// deadline, where it has one, still ahead, a firing past it being
-    /// failed rather than tried.
-    pub(crate) fn has_try_due(&self) -> bool {
+    /// failed rather than tried. Only one whose function `can_start`.
+    pub(crate) fn has_try_due(&self, can_start: &dyn Fn(&Net, TransitionId) -> bool) -> bool {
         if !self.has_between_tries() {
             return false;
         }
@@ -284,6 +284,7 @@ impl Net {
                 .flight(id)
                 .and_then(|flight| flight.watch.deadline_at())
                 .is_none_or(|deadline| now < deadline)
+                && can_start(self, transition)
         })
     }
 

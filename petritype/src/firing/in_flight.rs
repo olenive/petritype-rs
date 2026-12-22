@@ -543,22 +543,31 @@ impl Net {
     /// Whether the token `token` of `place`, in its place or taken, carries
     /// the net `wanted` at any depth.
     fn token_carries(&self, place: PlaceId, token: TokenId, wanted: NetId) -> bool {
+        self.nets_of(place, token)
+            .into_iter()
+            .any(|inner| inner.is_or_holds(wanted))
+    }
+
+    /// The nets the token `token` of `place`, in its place or taken,
+    /// carries: none for one that carries none, and for one not there.
+    pub(crate) fn nets_of(&self, place: PlaceId, token: TokenId) -> Vec<&Net> {
         let Some(slot) = slot_of(&self.places, place) else {
-            return false;
+            return Vec::new();
         };
         let Some(nested) = slot.meta.nested else {
-            return false;
+            return Vec::new();
         };
         let value = match slot.position(token) {
             Some(at) => &slot.tokens[at].1,
             None => match slot.taken.binary_search_by_key(&token, |each| each.token) {
                 Ok(at) => &slot.taken[at].value,
-                Err(_) => return false,
+                Err(_) => return Vec::new(),
             },
         };
         (nested.nets)(&**value)
             .into_iter()
-            .any(|(_, inner)| inner.is_or_holds(wanted))
+            .map(|(_, inner)| inner)
+            .collect()
     }
 
     /// Whether this net is `wanted`, or carries it at any depth.

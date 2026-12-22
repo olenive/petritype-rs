@@ -12,10 +12,10 @@ use std::sync::{Arc, Weak};
 use crate::clock::{DueKind, SystemTime};
 use crate::encapsulated::{Hold, RefusedNets};
 use crate::error::{
-    FiringFailed, LaterFailure, NetError, Panicked, Stays, WaitFailed, failure_text,
+    FiringFailed, HeldLate, LaterFailure, NetError, Panicked, Stays, WaitFailed, failure_text,
 };
 use crate::event::{Event, FailureKind, InputToken};
-use crate::ids::{FiringId, NetId, TransitionId};
+use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::limits::{LeftBehind, RoomReserved};
 use crate::net::Net;
 use crate::observe::resume;
@@ -406,6 +406,49 @@ impl Net {
             .collect();
         passed.sort_unstable_by_key(|&(_, id, _)| id.0);
         passed
+    }
+
+    /// The firing `firing` of `transition`, of this net, lets go of `tokens`,
+    /// which it took or read, or its function does, `abandoned` for that
+    /// reason: each firing between tries in the nets they carry, at any
+    /// depth, whose net-time deadline the clock reads or has passed, notes
+    /// that it held its net, the last to let go kept, for its failure to say
+    /// (`nets-inside-nets.md` 20).
+    pub(crate) fn lets_go(
+        &self,
+        tokens: impl Iterator<Item = (PlaceId, TokenId)>,
+        (firing, transition): (FiringId, TransitionId),
+        abandoned: Option<FailureKind>,
+    ) {
+        if !self.holds_nets {
+            return;
+        }
+        let held = || HeldLate {
+            firing,
+            name: self.transition_name(transition),
+            net: self.id,
+            net_name: self.display_name(),
+            abandoned,
+        };
+        for (place, token) in tokens {
+            for net in self.nets_of(place, token) {
+                net.note_held_late(&held);
+            }
+        }
+    }
+
+    /// [`lets_go`](Net::lets_go) for the firings between tries of this net
+    /// and of each net inside it.
+    fn note_held_late(&self, held: &dyn Fn() -> HeldLate) {
+        if self.summary().between_tries == 0 {
+            return;
+        }
+        for (_, id, transition) in self.deadlines_passed_by(self.now()) {
+            if let Some(flight) = self.transitions[transition.0 as usize].flight(id) {
+                flight.watch.note_held_late(held());
+            }
+        }
+        self.each_net_within(&mut |_, inner| inner.note_held_late(held));
     }
 
     /// Launches the next try of firing `id` of `transition`, of this net,

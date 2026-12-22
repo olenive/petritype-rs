@@ -16,7 +16,8 @@ use crate::control::Value;
 use crate::encapsulated::{Hold, RefusedNets};
 use crate::erased::{ErasedOutcome, Function};
 use crate::error::{
-    DeadlineFailed, DeadlinePassed, LaterFailure, NetError, Panicked, TimedOut, failure_text,
+    DeadlineFailed, DeadlinePassed, HeldLate, LaterFailure, NetError, Panicked, TimedOut,
+    failure_text,
 };
 use crate::event::FailureKind;
 use crate::ids::{FiringId, NetId, TransitionId};
@@ -126,6 +127,10 @@ pub(crate) struct FunctionWatch {
     /// error's [`source`](std::error::Error::source). Set under the lock of
     /// the phase as it returned, or as the engine stopped it.
     failed_late: OnceLock<SharedError>,
+    /// The firing that held its net as it was between tries with its
+    /// deadline passed, and has let go of it, the last that did
+    /// ([`note_held_late`](FunctionWatch::note_held_late)).
+    held_late: Mutex<Option<HeldLate>>,
     /// What the function came to that a firing its limit or a cancel ends
     /// tells after that, as its later failure
     /// ([`FiringFailed::later`](crate::FiringFailed::later)): a write
@@ -330,6 +335,7 @@ impl FunctionWatch {
             late_error: OnceLock::new(),
             refused_before: OnceLock::new(),
             failed_late: OnceLock::new(),
+            held_late: Mutex::new(None),
             came_to: Mutex::default(),
             in_time: Mutex::default(),
             let_go_as: OnceLock::new(),
@@ -378,6 +384,23 @@ impl FunctionWatch {
         if let Some(deadline) = deadline {
             let _ = self.deadline.set(deadline);
         }
+    }
+
+    /// Notes that `held`, letting go of its net now, held it as its deadline
+    /// had passed, the firing between tries: what it says as it then fails.
+    pub(crate) fn note_held_late(&self, held: HeldLate) {
+        *self
+            .held_late
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(held);
+    }
+
+    /// What [`note_held_late`](FunctionWatch::note_held_late) noted last.
+    fn held_late(&self) -> Option<HeldLate> {
+        self.held_late
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Sets the due instant the firing was chosen for.
@@ -645,6 +668,7 @@ impl FunctionWatch {
                     begun,
                     abandoned,
                     between,
+                    held_by: between.then(|| self.held_late()).flatten(),
                     // Its transition function never started, on whatever
                     // seat: the launch ended the firing.
                     at_launch: !begun && self.refused_at_launch(),

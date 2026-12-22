@@ -55,7 +55,8 @@ fn till(late: bool) -> Result<Net, LoadError> {
 }
 
 /// A yard whose `Bay` holds the till: `Look` reads it and `Move` takes it,
-/// each reserved first, its function at `gate`.
+/// each for a token of `Go`, none there where `late`, and reserved first,
+/// its function at `gate`.
 fn yard(late: bool, gate: &Gate) -> Result<NetBuilder, LoadError> {
     let mut b = NetBuilder::new();
     b.exposed();
@@ -63,20 +64,31 @@ fn yard(late: bool, gate: &Gate) -> Result<NetBuilder, LoadError> {
     b.seed(bay, [till(late)?]);
     b.stepping(bay, Stepping::OuterFirst);
     let moved = b.place_nested::<Net>("Moved");
+    let go = b.place::<u32>("Go");
+    b.serializable(go);
+    if !late {
+        b.seed(go, [1]);
+    }
     let held = gate.clone();
     b.transition(
         "Look",
-        (ReadArc::new(bay).named("till"),),
+        (
+            ReadArc::new(bay).named("till"),
+            TakeArc::new(go).named("go"),
+        ),
         (),
-        move |_: &Net| held.pass(),
+        move |_: &Net, _: Lent<u32>| held.pass(),
     )
     .waits_for_launch();
     let held = gate.clone();
     b.transition(
         "Move",
-        (TakeArc::new(bay).named("till"),),
+        (
+            TakeArc::new(bay).named("till"),
+            TakeArc::new(go).named("go"),
+        ),
         (moved.named("moved").passing_on("till"),),
-        move |till: Lent<Net>| {
+        move |till: Lent<Net>, _: Lent<u32>| {
             held.pass();
             (till.pass_on(),)
         },
@@ -358,5 +370,83 @@ fn a_holder_in_a_net_inside_is_named_by_the_way_to_it() {
         assert_eq!(clock["nested_id"], till.as_str());
         let words = clock["words"].as_str().unwrap();
         assert!(words.contains(&whose), "{words}");
+    }
+}
+
+/// A deadline between tries passed while `Look` read the till, reserved: the
+/// waiting answers name it, and once `Look` is cancelled the next request
+/// that lands fails the firing, whose error says that it failed late and
+/// which firing held its net, the net as a request addresses it, in the
+/// `failed` line, the log and the message of a started net that stops on it
+/// alike.
+#[test]
+fn a_deadline_told_late_names_the_net_of_the_firing_that_held_it_as_a_request_addresses_it() {
+    for (net, method) in [("yard", "fire"), ("yard", "start"), ("town", "fire")] {
+        let case = format!("{net}, {method}");
+        let mut h = H::load(net, true, 0);
+        let (yard, whose) = match net {
+            "yard" => (None, "net \"yard\"".to_owned()),
+            _ => {
+                let places = h.state(None)["marking"]["places"].clone();
+                let id = places["Yard"]["subnet"]["nested_id"].as_str().unwrap();
+                (Some(id.to_owned()), format!("the net with nested_id {id}"))
+            }
+        };
+        let till = h.till_in(yard.as_deref());
+        let on = |mut params: Value| {
+            if let Some(id) = &yard {
+                params["nested_id"] = json!(id);
+            }
+            params
+        };
+        let fired = h.answer("fire", json!({}));
+        assert_eq!(fired["firings"][0]["transition"], "Charge", "{case}");
+        h.answer("inject", on(json!({"place": "Go", "token": 1})));
+        let fired = h.answer("fire", json!({}));
+        assert_eq!(fired["reserved"][0]["transition"], "Look", "{case}");
+        h.answer("advance", json!({}));
+        if net == "yard" {
+            let holds = ("Look", "reads", RESERVED);
+            let waiting = beside("Look", clock(&till, true, holds, true));
+            assert_eq!(h.state(None)["waiting"], waiting, "{case}");
+            let held = clock(&till, true, holds, false);
+            assert_eq!(h.state(Some(&till))["waiting"], held, "{case}");
+        }
+        h.answer("cancel", on(json!({"transition": "Look"})));
+        let lines = h.lines(method, json!({}));
+        let told: Vec<&Value> = lines
+            .iter()
+            .map(|mut line| {
+                while line["method"] == "nested" {
+                    line = &line["params"]["event"];
+                }
+                line
+            })
+            .collect();
+        let failed = told.iter().find(|line| line["method"] == "failed");
+        let failed = failed.unwrap_or_else(|| panic!("{case}: {lines:#?}"));
+        let error = format!(
+            "firing 1 of transition \"Charge\" had not landed by its net-time deadline, {SINCE}: \
+             it was between tries, and its next try never runs; it failed late, since firing 1 of \
+             transition \"Look\" of {whose} held its net; its try had failed: declined"
+        );
+        assert_eq!(failed["params"]["kind"], "deadline_passed", "{case}");
+        assert_eq!(failed["params"]["error"], error.as_str(), "{case}");
+        if method == "start" {
+            let stopped = told
+                .iter()
+                .find(|line| line["method"] == "execution_stopped");
+            assert_eq!(
+                stopped.unwrap()["params"]["message"],
+                error.as_str(),
+                "{case}"
+            );
+        }
+        let log = h.answer("get_log", json!({}));
+        assert!(
+            log.to_string().contains("it failed late, since"),
+            "{case}: {log:#}"
+        );
+        assert!(!log.to_string().contains("NetId("), "{case}: {log:#}");
     }
 }

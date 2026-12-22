@@ -1777,7 +1777,11 @@ impl Net {
     }
 
     /// Takes the firing `id` of `transition` out of flight: a call on a
-    /// thread counted out, its share given back.
+    /// thread counted out, its share given back. Each firing between tries
+    /// in the nets its tokens carry whose deadline has passed notes that it
+    /// held them ([`lets_go`](Net::lets_go)): where it goes between tries, or
+    /// its function is abandoned, whatever lets go of them last is noted
+    /// after it.
     pub(crate) fn take_flight(
         &mut self,
         transition: TransitionId,
@@ -1787,6 +1791,7 @@ impl Net {
         if flight.counted.take().is_some() {
             self.share_given_back();
         }
+        self.lets_go(flight.held(), (id, transition), None);
         Some(flight)
     }
 

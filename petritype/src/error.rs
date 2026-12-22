@@ -4528,7 +4528,9 @@ pub struct TimedOut {
 /// abandoned, has not returned, and no net launches beside it until it
 /// returns`, and as a [`TimedOut`] ends, `...: it ended late, and its result
 /// is refused` and so on; for a firing between tries, `...: it was between
-/// tries, and its next try never runs`; and for one whose deadline the
+/// tries, and its next try never runs`, and where another firing held its net
+/// as the deadline passed, `...; it failed late, since firing 1 of transition
+/// "Look" of net "yard" held its net`; and for one whose deadline the
 /// clock read already at its launch, `...: its deadline was its launch, so
 /// its transition function never started`. Its
 /// [`source`](std::error::Error::source) is a [`TimedOut`]'s.
@@ -4555,6 +4557,9 @@ pub struct DeadlinePassed {
     /// Whether it was between tries, its earlier try ended and its next not
     /// launched: what the words say.
     pub(crate) between: bool,
+    /// The firing that held its net with a token as its deadline passed, the
+    /// last to let go, for one between tries: what the words say.
+    pub(crate) held_by: Option<HeldLate>,
     /// Whether the clock read its deadline already at its launch, so that
     /// its transition function never started: what the words say.
     pub(crate) at_launch: bool,
@@ -4566,6 +4571,40 @@ pub struct DeadlinePassed {
     /// returned late, or its async function's future as it was stopped:
     /// its source.
     pub(crate) failure: Option<std::sync::Arc<dyn std::error::Error + Send + Sync>>,
+}
+
+/// The firing that held the net of a firing between tries as the deadline of
+/// that one passed, or whose abandoned function did, and has let it go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeldLate {
+    /// The firing, and its transition's name, in its net.
+    pub(crate) firing: FiringId,
+    pub(crate) name: String,
+    /// Its net, and what the library's words call it.
+    pub(crate) net: NetId,
+    pub(crate) net_name: String,
+    /// For its abandoned function, why that was abandoned.
+    pub(crate) abandoned: Option<crate::event::FailureKind>,
+}
+
+impl HeldLate {
+    /// `firing 1 of transition "Look" of net "yard"`, or `the function of
+    /// ..., abandoned when its firing ran out of time,`.
+    fn pieces(&self) -> Vec<Piece> {
+        let firing = firing_of(self.firing, &self.name);
+        let (before, after) = match self.abandoned {
+            None => (firing, String::new()),
+            Some(kind) => (
+                format!("the function of {firing}"),
+                format!(", abandoned when its firing {},", abandoned_how(kind)),
+            ),
+        };
+        vec![
+            Piece::text(format!("{before} of ")),
+            Piece::named(Some(self.net), &self.net_name),
+            Piece::text(after),
+        ]
+    }
 }
 
 /// Whether two limit errors' sources say the same: what equality of a
@@ -4609,8 +4648,10 @@ impl std::error::Error for TimedOut {
     }
 }
 
-impl std::fmt::Display for DeadlinePassed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl DeadlinePassed {
+    /// The pieces of its message, which names a net where another firing
+    /// held the net of this one.
+    pub(crate) fn pieces(&self) -> Vec<Piece> {
         let after = if self.at_launch {
             "its deadline was its launch, so its transition function never started"
         } else {
@@ -4622,12 +4663,28 @@ impl std::fmt::Display for DeadlinePassed {
                 self.failure.is_some(),
             )
         };
-        write!(
-            f,
+        let mut pieces = vec![Piece::text(format!(
             "{} had not landed by its net-time deadline, {}: {after}",
             firing_of(self.firing, &self.name),
             crate::clock::written(self.deadline_at),
-        )
+        ))];
+        if let Some(held) = &self.held_by {
+            pieces.push(Piece::text("; it failed late, since "));
+            pieces.extend(held.pieces());
+            pieces.push(Piece::text(" held its net"));
+        }
+        pieces
+    }
+
+    /// Whether its message names a net.
+    pub(crate) fn names_a_net(&self) -> bool {
+        self.held_by.is_some()
+    }
+}
+
+impl std::fmt::Display for DeadlinePassed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&own_words(&self.pieces()))
     }
 }
 
@@ -4674,6 +4731,7 @@ impl PartialEq for DeadlinePassed {
                 other.at_launch,
                 other.stopped,
             )
+            && self.held_by == other.held_by
             && same_failure(self.failure.as_ref(), other.failure.as_ref())
     }
 }
@@ -7581,6 +7639,7 @@ mod tests {
             abandoned: false,
             between: false,
             at_launch: false,
+            held_by: None,
             stopped: false,
             failure,
         };
@@ -7607,6 +7666,7 @@ mod tests {
             abandoned: false,
             between,
             at_launch: false,
+            held_by: None,
             stopped: false,
             failure: None,
         };
@@ -7642,6 +7702,7 @@ mod tests {
             abandoned: false,
             between: false,
             at_launch,
+            held_by: None,
             stopped: false,
             failure: None,
         };
@@ -7745,6 +7806,7 @@ mod tests {
                 abandoned: false,
                 between: false,
                 at_launch,
+                held_by: None,
                 stopped: false,
                 failure: None,
             };

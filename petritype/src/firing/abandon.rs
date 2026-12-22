@@ -1023,6 +1023,10 @@ impl Net {
             .partition(|each| each.watch.released());
         self.abandoned = running;
         self.kept.forget_summary();
+        for each in returned.iter().filter(|each| each.net == self.id) {
+            let firing = (each.firing, each.transition);
+            self.lets_go(each.held.iter().copied(), firing, Some(each.kind));
+        }
         // Every one that has returned is counted out before the first is
         // told, as it leaves the list.
         for each in &mut returned {

@@ -17,11 +17,11 @@ use std::error::Error;
 use crate::drivers::DriverError;
 use crate::encapsulated::RefusedNets;
 use crate::error::{
-    BuildError, CommandError, DueFirst, FiringFailed, FunctionStillRunning, LandError,
-    LaterFailure, NetError, NetHeld, NoSpawner, NotDue, NotReserved, PassOnRefused, Piece,
-    PressError, SelectionFailed, StepError, THEN, TRIED, ThreadUnavailable, WaitWouldBlock,
+    BuildError, CommandError, DeadlinePassed, DueFirst, FiringFailed, FunctionStillRunning,
+    LandError, LaterFailure, NetError, NetHeld, NoSpawner, NotDue, NotReserved, PassOnRefused,
+    Piece, PressError, SelectionFailed, StepError, THEN, TRIED, ThreadUnavailable, WaitWouldBlock,
     abandoned_pieces, being_read_pieces, beyond_reach_pieces, build_in_flight_pieces,
-    carrier_busy_pieces, encapsulated_pieces, in_flight_pieces, inside_net, leading,
+    carrier_busy_pieces, encapsulated_pieces, failure_text, in_flight_pieces, inside_net, leading,
     not_outermost_pieces, not_reserved_pieces, selection_pieces, tokens_being_read_pieces,
 };
 use crate::ids::{NetId, TokenId};
@@ -163,8 +163,14 @@ impl Said {
             let then = Said::of_failure(
                 (&*tried.error, tried.nets),
                 tried.later.as_deref().map(|later| (later, later.nets)),
-            )?;
-            let mut said = Said::text(error.to_string());
+            );
+            let first = Said::of(error, nets);
+            if first.is_none() && then.is_none() {
+                return None;
+            }
+            let then = then
+                .unwrap_or_else(|| Said::text(failure_text(&*tried.error, tried.later.as_deref())));
+            let mut said = first.unwrap_or_else(|| Said::text(error.to_string()));
             said.lead();
             said.extend(Said::text(TRIED));
             said.extend(then);
@@ -306,6 +312,11 @@ fn refusal(error: &(dyn Error + 'static)) -> Option<Said> {
     }
     if let Some(refused) = error.downcast_ref::<NetHeld>() {
         return Some(Said::named(refused.pieces()));
+    }
+    if let Some(passed) = error.downcast_ref::<DeadlinePassed>()
+        && passed.names_a_net()
+    {
+        return Some(Said::named(passed.pieces()));
     }
     if let Some(refused) = error.downcast_ref::<DueFirst>() {
         return Some(Said::named(refused.pieces()));

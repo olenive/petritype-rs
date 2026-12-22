@@ -351,9 +351,12 @@ impl Net {
         way
     }
 
-    /// The token a firing took from `place`, `value`, is about to be used up, and the nets it carries with it: what is due inside
-    /// them is worked out now, and a failure kept to be told, the way to it
-    /// leading by the place the token was taken from.
+    /// The token a firing took from `place`, `value`, is about to be used up,
+    /// and the nets it carries with it: no key of a token inside them is
+    /// worked out any more, since nothing can read it
+    /// (`rules/nets-and-tokens.md` 9). A failure a read met there earlier in
+    /// the call is kept to be told, the way to it leading by the place the
+    /// token was taken from.
     pub(crate) fn keys_due_in_used_up(
         &mut self,
         place: PlaceId,
@@ -373,7 +376,7 @@ impl Net {
                 }
                 each.refused = inner
                     .follow(&each.way[depth..])
-                    .and_then(|net| net.key_refused_at(each.place, each.token, true))
+                    .and_then(|net| net.key_refused_at(each.place, each.token, false))
                     .map(Box::new);
                 each.refused.is_some()
             });

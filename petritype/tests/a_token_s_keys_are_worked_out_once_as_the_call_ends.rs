@@ -5,7 +5,9 @@
 //! middle of the call, a filter's say, works the keys it reads out for the
 //! call, once. A key that fails stops the call nowhere: it does all it would
 //! have done, and then meets the failure, the first with the others beside
-//! it, naming where each token is as its keys are worked out.
+//! it, naming where each token is as its keys are worked out. Of a carrier
+//! the call used up, in no place and held by no firing as it ends, no key is
+//! worked out, nor of any token inside it.
 //!
 //! Each key function records its place and the crates it counted,
 //! `Bays(2)`, so each test shows what was asked, of what and in what order.
@@ -19,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use petritype::control::Value;
 use petritype::{
-    Event, Filter, Firing, KeyRefused, KeyValue, Lent, Net, NetBuilder, NetError, PathStep,
+    Event, Filter, Firing, KeyRefused, KeyValue, Lent, Nested, Net, NetBuilder, NetError, PathStep,
     PlaceId, PlaceRef, Query, Reach, Stepping, TakeArc, TokenId, TransitionId,
 };
 
@@ -92,6 +94,19 @@ fn bay(crates: u32, waits_for_launch: bool) -> Net {
         load.waits_for_launch();
     }
     b.build().expect("a bay")
+}
+
+/// Calls `f` with the bay `net` carries, at any depth, through scopes.
+fn in_the_bay<R>(net: &mut Net, f: &mut dyn FnMut(&mut Net) -> R) -> R {
+    let carrier = ["Docks", "Ports", "Yards", "Bays"]
+        .into_iter()
+        .find_map(|name| net.place_named(name));
+    let Some(place) = carrier else {
+        return f(net);
+    };
+    let (token, _) = net.tokens(place).next().expect("a carrier");
+    net.nested_scope(place, token, |nets| in_the_bay(&mut *nets[0].1, f))
+        .expect("the carrier rests there")
 }
 
 /// What `Take` does with the yard it takes.
@@ -446,8 +461,7 @@ fn several_carriers_are_asked_in_the_order_the_changes_reached_them() {
 /// call. Moved to another place, the yard has its keys worked out there, as
 /// it lands, and not in the place it left; the bay's is worked out as the
 /// call ends, and a failure names the way to it by where the yard rests
-/// then. Used up, the yard has no keys, and the bay's failure is met all
-/// the same.
+/// then. Used up, neither is asked anything.
 #[test]
 fn a_carrier_the_call_takes_is_asked_where_it_rests() {
     let moved = &["Moved(2)", "Bays(2)"][..];
@@ -457,8 +471,8 @@ fn a_carrier_the_call_takes_is_asked_where_it_rests() {
         (Act::Move, &["Bays"], moved, Some("Bays(2) broke")),
         (Act::Back, &[], back, None),
         (Act::Back, &["Bays"], back, Some("Bays(2) broke")),
-        (Act::UseUp, &[], &["Bays(2)"], None),
-        (Act::UseUp, &["Bays"], &["Bays(2)"], Some("Bays(2) broke")),
+        (Act::UseUp, &[], &[], None),
+        (Act::UseUp, &["Bays"], &[], None),
     ] {
         let case = format!("{act:?}, {fails:?}");
         let mut f = port(vec![bay(3, false)], act, false);
@@ -491,6 +505,219 @@ fn a_carrier_the_call_takes_is_asked_where_it_rests() {
             }
         }
     }
+}
+
+/// A barge, a token that carries a yard.
+#[derive(Debug)]
+struct Barge(Net);
+
+impl Nested for Barge {
+    fn nets(&self) -> Vec<(&str, &Net)> {
+        vec![("yard", &self.0)]
+    }
+    fn nets_mut(&mut self) -> Vec<(&str, &mut Net)> {
+        vec![("yard", &mut self.0)]
+    }
+}
+
+/// A firing uses a barge up and carries its yard on in a new one: the yard's
+/// net went on, so its bay's key is asked as the call ends, where the call
+/// landed what the bay had loaded, and where it cancelled what was reserved
+/// there, after which the new barge's own is asked again. The old barge's is
+/// not.
+#[test]
+fn a_carrier_whose_net_went_on_in_another_token_has_what_is_inside_it_asked() {
+    for (cancels, fails, asked) in [
+        (false, false, &["Barges(2)", "Bays(2)"][..]),
+        (false, true, &["Barges(2)", "Bays(2)"]),
+        (true, false, &["Barges(2)", "Bays(3)", "Barges(3)"]),
+        (true, true, &["Barges(2)", "Bays(3)", "Barges(3)"]),
+    ] {
+        let case = format!("cancels {cancels}, fails {fails}");
+        let keys = Keys::default();
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let bays = b.place_nested::<Net>("Bays");
+        b.stepping(bays, Stepping::Passive);
+        b.key(bays, "crates", keys.counted("Bays"));
+        b.seed(bays, [bay(3, cancels)]);
+        let mut yard = b.build().expect("a yard");
+        yard.check_kept_answers(false);
+
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let quay = b.place_nested::<Barge>("Quay");
+        let barges = b.place_nested::<Barge>("Barges");
+        for (place, name) in [(quay, "Quay"), (barges, "Barges")] {
+            b.stepping(place, Stepping::Passive);
+            let counted = keys.counted(name);
+            b.key(place, "crates", move |barge: &Barge| counted(&barge.0));
+        }
+        b.seed(quay, [Barge(yard)]);
+        let mut taking = TakeArc::new(quay);
+        if cancels {
+            taking = taking.cancels_reserved();
+        }
+        let relay = b
+            .transition(
+                "Relay",
+                (taking.named("barge"),),
+                (barges.named("out"),),
+                |barge: Lent<Barge>| (barge.carry_on(Barge(Net::stand_in())),),
+            )
+            .inline()
+            .id();
+        let mut net = b.build().expect("a river");
+        net.check_kept_answers(false);
+        let returns = gate::Returns::of(&mut net);
+        let (token, _) = net.tokens(quay.id()).next().expect("a barge");
+        net.nested_scope(quay.id(), token, |nets| {
+            in_the_bay(&mut *nets[0].1, &mut |bay| {
+                let load = bay.transition_named("Load").expect("Load");
+                bay.fire(load).expect("Load fires").expect("named");
+            });
+        })
+        .expect("the barge");
+        if !cancels {
+            returns.next();
+        }
+        keys.asked();
+        if fails {
+            keys.fail(&["Bays"]);
+        }
+        let came = met(|| net.fire(relay).expect("not refused").expect("named"));
+        assert_eq!(keys.asked(), asked, "{case}");
+        let broke = format!("Bays({}) broke", if cancels { 3 } else { 2 });
+        assert_eq!(
+            came.err().map(|refused| told(&refused)),
+            fails.then(|| words(&[("Bays", &broke)])),
+            "{case}"
+        );
+    }
+}
+
+/// The dock used up holds the port, which holds the yard and its bay: no
+/// key is worked out at any depth.
+#[test]
+fn nothing_inside_a_used_up_carrier_is_asked_at_any_depth() {
+    let f = port(vec![bay(3, true)], Act::Move, false);
+    let keys = f.keys;
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let ports = b.place_nested::<Net>("Ports");
+    b.stepping(ports, Stepping::Passive);
+    b.seed(ports, [f.net]);
+    let dock = b.build().expect("a dock");
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let docks = b.place_nested::<Net>("Docks");
+    b.stepping(docks, Stepping::Passive);
+    b.seed(docks, [dock]);
+    let scrap = b
+        .transition(
+            "Scrap",
+            (TakeArc::new(docks).cancels_reserved().named("dock"),),
+            (),
+            |_: Lent<Net>| {},
+        )
+        .inline()
+        .id();
+    let mut sea = b.build().expect("a sea");
+    sea.check_kept_answers(false);
+    in_the_bay(&mut sea, &mut |bay| {
+        let load = bay.transition_named("Load").expect("Load");
+        assert!(bay.fire(load).unwrap().expect("named").is_reserved());
+    });
+    assert_eq!(keys.asked(), ["Bays(2)", "Yards(2)"], "each rests");
+    keys.fail(&["Bays", "Yards"]);
+    sea.record_events(true);
+    let fired = sea.fire(scrap).expect("not refused").expect("named");
+    assert!(fired.outcome().is_some_and(petritype::Outcome::landed));
+    let cancelled = sea
+        .drain_events()
+        .filter(|event| matches!(event, Event::Nested { .. }))
+        .count();
+    assert_eq!(cancelled, 1, "the reservation in the bay was cancelled");
+    assert_eq!(keys.asked(), Vec::<String>::new());
+}
+
+/// What a read asked during the call was asked: an observer reads the bay's
+/// key as the firing that takes the yard launches, and where it fails the
+/// call meets it, though the yard is gone as the call ends; nothing more is
+/// asked.
+#[test]
+fn a_read_of_what_the_call_then_uses_up_is_met_by_the_call() {
+    for fails in [false, true] {
+        let mut f = port(vec![bay(3, false)], Act::UseUp, false);
+        f.loads_returned(1);
+        if fails {
+            f.keys.fail(&["Bays"]);
+        }
+        let bays = f.bays.id();
+        let (yards, token, yard) = f.yard();
+        let (bay_token, _) = yard.tokens(bays).next().expect("a bay");
+        f.net
+            .observe(move |event: &Event, _: &[PathStep], net: &Net| {
+                if matches!(event, Event::Launched { .. }) {
+                    let yard = net.taken_token(yards, token).expect("just taken");
+                    let yard = yard.nested().expect("a place of nets")[0].1;
+                    let _ = yard.keys(bays, bay_token);
+                }
+            });
+        let take = f.take;
+        let came = met(|| f.net.fire(take).expect("not refused").expect("named"));
+        assert_eq!(f.keys.asked(), ["Bays(2)"], "fails {fails}");
+        assert_eq!(
+            came.err().map(|refused| told(&refused)),
+            fails.then(|| words(&[("Bays", "Bays(2) broke")]))
+        );
+    }
+}
+
+/// The yard is in a firing's hold as the call ends, not used up: its bay
+/// rests in it, and is asked.
+#[test]
+fn what_is_inside_a_carrier_a_firing_holds_is_asked_as_the_call_ends() {
+    let f = port(vec![bay(3, false)], Act::UseUp, false);
+    let (_, _, yard) = f.yard();
+    let bays = f.bays.id();
+    let (bay_token, _) = yard.tokens(bays).next().expect("a bay");
+    let gate = gate::Gate::new();
+    let held = gate.clone();
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let ports = b.place_nested::<Net>("Ports");
+    b.stepping(ports, Stepping::Passive);
+    b.seed(ports, [f.net]);
+    let hold = b
+        .transition(
+            "Hold",
+            (TakeArc::new(ports).named("port"),),
+            (),
+            move |_: Lent<Net>| held.pass(),
+        )
+        .id();
+    let mut sea = b.build().expect("a sea");
+    sea.check_kept_answers(false);
+    let (token, _) = sea.tokens(ports.id()).next().expect("the port");
+    let returns = gate::Returns::of(&mut sea);
+    in_the_bay(&mut sea, &mut |bay| {
+        let load = bay.transition_named("Load").expect("Load");
+        bay.fire(load).expect("Load fires").expect("named");
+    });
+    returns.next();
+    f.keys.asked();
+    let firing = sea.fire(hold).expect("not refused").expect("named");
+    assert_eq!(f.keys.asked(), ["Bays(2)", "Yards(2)"]);
+    let port = sea.taken_token(ports.id(), token).expect("held");
+    let port = port.nested().expect("a place of nets")[0].1;
+    let (yard, _) = port.tokens(f.yards.id()).next().expect("the yard");
+    let yard = port.nested(f.yards.id(), yard).expect("a net")[0].1;
+    let kept = yard.keys(bays, bay_token).expect("Bays declares keys");
+    assert_eq!(kept.get("crates"), Some(&KeyValue::Int(2)));
+    gate.open();
+    sea.wait(&[firing]).expect("it lands");
+    assert_eq!(f.keys.asked(), Vec::<String>::new());
 }
 
 /// Where the landing is refused for the key of the place the yard goes to,
@@ -775,7 +1002,8 @@ fn an_observer_in_the_middle_of_the_call_reads_the_keys_as_they_are() {
 /// the yard's nets as it lands, after the landing asked its key for the
 /// place it lands in: the bay's key and then the yard's own are worked out
 /// again as the call ends, each naming where the yard rests, and one that
-/// fails leaves its token without keys and is met by the call.
+/// fails leaves its token without keys and is met by the call. Used up,
+/// neither is asked.
 #[test]
 fn a_cancel_of_what_is_reserved_in_a_carrier_is_told_where_it_rests() {
     for act in [Act::Move, Act::Back, Act::UseUp] {
@@ -799,11 +1027,11 @@ fn a_cancel_of_what_is_reserved_in_a_carrier_is_told_where_it_rests() {
             let (asked, own): (&[&str], _) = match act {
                 Act::Move => (&["Moved(2)", "Bays(3)", "Moved(3)"], Some("Moved")),
                 Act::Back => (&["Bays(3)", "Yards(3)"], Some("Yards")),
-                Act::UseUp => (&["Bays(3)"], None),
+                Act::UseUp => (&[], None),
             };
             assert_eq!(f.keys.asked(), asked, "{case}");
             let mut expected = Vec::new();
-            if fails.contains(&"Bays") {
+            if fails.contains(&"Bays") && act != Act::UseUp {
                 expected.push(("Bays", "Bays(3) broke".to_owned()));
             }
             let own_fails = fails.len() > 1;

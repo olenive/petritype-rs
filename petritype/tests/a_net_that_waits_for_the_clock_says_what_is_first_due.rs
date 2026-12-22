@@ -835,8 +835,8 @@ fn a_recheck_is_named_only_where_it_comes_sooner() {
 }
 
 /// A run given `until` on a clock that stands still that cannot advance
-/// past something due in a net no step enters ends there, naming it, as
-/// the advance refused names it.
+/// past something due in a net no step enters ends there, naming what the
+/// advance refused names, due since then.
 #[test]
 fn what_holds_a_run_given_until_is_named() {
     for mode in MODES {
@@ -857,7 +857,7 @@ fn what_holds_a_run_given_until_is_named() {
         assert_eq!(
             said(&summary.waiting),
             Some(due(&format!(
-                "transition \"Ping\" is due to fire at {}{}",
+                "transition \"Ping\" has been due to fire since {}{}",
                 at(4),
                 Where::Passive.words()
             ))),

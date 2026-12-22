@@ -266,6 +266,24 @@ impl Net {
         self.transitions.iter().any(|slot| slot.has_between_tries())
     }
 
+    /// Whether the next try of a firing of this net's own between tries is
+    /// due by the clock's reading and would launch in a round: its
+    /// transition switched on, its wait not failed, and its net-time
+    /// deadline, where it has one, still ahead, a firing past it being
+    /// failed rather than tried.
+    pub(crate) fn has_try_due(&self) -> bool {
+        if !self.has_between_tries() {
+            return false;
+        }
+        let now = self.now();
+        self.due_tries().into_iter().any(|(_, id, transition)| {
+            self.transitions[transition.0 as usize]
+                .flight(id)
+                .and_then(|flight| flight.watch.deadline_at())
+                .is_none_or(|deadline| now < deadline)
+        })
+    }
+
     /// Each firing of this net's own between tries whose next try is due
     /// and may launch, by the order they launch in: the earliest due
     /// first, then the lower firing id. One whose transition is switched
@@ -625,9 +643,13 @@ impl Net {
     /// the deadline of a firing between tries whose transition is switched
     /// off says that first, `firing 1 of transition "Charge" waits between
     /// tries for its transition to be switched on, and reaches its
-    /// net_time_deadline at ...`.
+    /// net_time_deadline at ...`. What has been due since an instant at or
+    /// before the clock's reading, which a run given an instant could not
+    /// bring about, is said so: `has been due to fire since ...`, `reached
+    /// its net_time_deadline at ...`.
     pub(crate) fn own_due_words(&self, index: usize, at: SystemTime, kind: DueKind) -> String {
         let slot = &self.transitions[index];
+        let past = at <= self.now();
         if let DueKind::Deadline(id) = kind
             && !slot.switched_on
             && slot
@@ -635,12 +657,13 @@ impl Net {
                 .is_some_and(|flight| flight.is_between_tries())
         {
             return format!(
-                "{}, and reaches its net_time_deadline at {}",
+                "{}, and {} its net_time_deadline at {}",
                 held_by_switch(id, &slot.name),
+                if past { "reached" } else { "reaches" },
                 crate::clock::written(at)
             );
         }
-        crate::error::due_what(&slot.name, "", at, kind)
+        crate::error::due_what(&slot.name, at, kind, past)
     }
 }
 

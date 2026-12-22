@@ -2691,49 +2691,59 @@ impl DueFirst {
             (false, _) => format!("before the instant asked: advance to that first, and {when}"),
         };
         let mut pieces = vec![Piece::text("the clock stands still, and ")];
-        pieces.extend(due_what_pieces(&self.name, way, self.due, kind));
+        pieces.extend(due_what_pieces(&self.name, way, self.due, kind, false));
         pieces.push(Piece::text(format!(", {tail}")));
         pieces
     }
 }
 
-/// What is due, and when, in the words of a [`DueFirst`] and of
-/// [`Net::waiting`](crate::Net::waiting): of transition `name`, `way`
-/// saying where it is, or empty, at `due`.
+/// What is due, and when, in the words of [`Net::waiting`](crate::Net::waiting):
+/// of transition `name`, at `due`; `past` where `due` is at or before the
+/// clock's reading, what a run given an instant could not bring about,
+/// which has been due since then: `has been due to fire since ...`.
 pub(crate) fn due_what(
     name: &str,
-    way: &str,
     due: crate::SystemTime,
     kind: crate::clock::DueKind,
+    past: bool,
 ) -> String {
-    own_words(&due_what_pieces(name, vec![Piece::text(way)], due, kind))
+    own_words(&due_what_pieces(name, Vec::new(), due, kind, past))
 }
 
-/// [`due_what`], `way` in pieces.
+/// What is due, and when, in the words of a [`DueFirst`] and of
+/// [`due_what`], `way` saying where it is, or empty.
 fn due_what_pieces(
     name: &str,
     way: Vec<Piece>,
     due: crate::SystemTime,
     kind: crate::clock::DueKind,
+    past: bool,
 ) -> Vec<Piece> {
     use crate::clock::DueKind;
     let due = crate::clock::written(due);
+    let said = |what: &str| {
+        if past {
+            format!(" has been {what} since {due}")
+        } else {
+            format!(" is {what} at {due}")
+        }
+    };
     let (what, after) = match kind {
-        DueKind::Fire => (
-            format!("transition {name:?}"),
-            format!(" is due to fire at {due}"),
-        ),
+        DueKind::Fire => (format!("transition {name:?}"), said("due to fire")),
         DueKind::Recheck => (
             format!("transition {name:?}"),
-            format!(" is due to be asked again at {due}"),
+            said("due to be asked again"),
         ),
         DueKind::Deadline(firing) => (
             firing_of(firing, name),
-            format!(" reaches its net_time_deadline at {due}"),
+            format!(
+                " {} its net_time_deadline at {due}",
+                if past { "reached" } else { "reaches" }
+            ),
         ),
         DueKind::Try(firing) => (
             format!("the next try of {}", firing_of(firing, name)),
-            format!(" is due at {due}"),
+            said("due"),
         ),
     };
     let mut pieces = vec![Piece::text(what)];

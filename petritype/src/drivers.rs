@@ -474,20 +474,29 @@ pub struct Limits {
     /// It launches a try due in a passive place's net on the way, as any
     /// other, and fails a firing between tries there at its deadline; but
     /// what it cannot bring about it cannot advance past
-    /// ([`Net::advance`]), and it ends there, its summary saying why
-    /// ([`RunSummary::waiting`]): a timed transition due in a net no step
-    /// enters, a passive place's, or a try that waits, as in a net held
-    /// still. On a clock that moves, at rest before `until` it sleeps
-    /// until the next thing due, rechecks and the tries and deadlines of
-    /// firings between tries in a passive place's nets included, or
-    /// `until`, not ending sooner for want of anything to do; and the round
-    /// that begins once the clock reads `until` or later is its last. That
-    /// round does what a round does at any wake: it lands what has come
-    /// home, fails what is out of time and launches the tries due and what
-    /// else can launch. The run then lands what is in flight and ends, at
-    /// rest where nothing more can launch, and else as a limit ends it. So
-    /// what is due or out of time by `until` is done as on a clock that
-    /// stands still.
+    /// ([`Net::advance`]), and it ends there. On a clock that moves, at
+    /// rest before `until` it sleeps until the next thing due, rechecks and
+    /// the tries and deadlines of firings between tries in a passive
+    /// place's nets included, or `until`, not ending sooner for want of
+    /// anything to do; and the round that begins once the clock reads
+    /// `until` or later is its last. That round does what a round does at
+    /// any wake: it lands what has come home, fails what is out of time and
+    /// launches the tries due and what else can launch. The run then lands
+    /// what is in flight and ends as a limit ends it where a round more
+    /// would launch or reserve something, counting priority, the order
+    /// timed transitions came due, a hold the next step of the net around
+    /// would end and a try due then in any net of the tree, a passive
+    /// place's included; a choice such a round could not make, a priority
+    /// that is not a finite number or a timing that fails, ends the run
+    /// with it ([`DriverError::SelectionFailed`]), and a guard, filter or
+    /// priority that panics there panics. Where none would, it is at rest.
+    /// On either clock, a run at rest at `until`, or short of it on a clock
+    /// that stands still, with something due by then that it could not
+    /// bring about, a timed transition outranked, waiting for a free token
+    /// or in a net no step enters, or a try that waits, as in a net held
+    /// still, says it waits for the clock, for that, its instant at or
+    /// before the clock's reading, beside a reservation where one is
+    /// ([`RunSummary::waiting`]).
     /// A run that ends for another reason leaves the clock where it got to.
     /// An instant before the clock's reading is refused
     /// ([`DriverError::BeforeNow`]), and so is one after the last a clock
@@ -546,12 +555,13 @@ pub struct RunSummary {
     /// waits for the clock; a firing between tries waits for its transition
     /// to be switched on; a transition is enabled, and every token it fits
     /// is in use by a firing the call did not launch; or a net a firing
-    /// holds still has something enabled. A run given [`Limits::until`] on a clock that stands still
-    /// that cannot advance past something due in a net no step enters
-    /// waits for the clock, for that, beside a reservation where there is
-    /// one. `None` otherwise: the call quiesced, a limit, the fuse or the
-    /// signal's stop ended it with something it could still launch, or it
-    /// failed. A summary carried by a [`DriverError`] has none.
+    /// holds still has something enabled. A run given [`Limits::until`]
+    /// that ended at rest with something due by then that it could not
+    /// bring about waits for the clock, for that, beside a reservation
+    /// where there is one, on either clock. `None` otherwise: the call
+    /// quiesced, a limit, the fuse or the signal's stop ended it with
+    /// something it could still launch, or it failed. A summary carried by
+    /// a [`DriverError`] has none.
     pub waiting: Option<crate::Waiting>,
 }
 
@@ -1338,9 +1348,9 @@ fn sequential_round(
 }
 
 /// The summary of a run that came to rest, saying what it waits for as
-/// [`Net::waiting_at_rest`] does: one given [`Limits::until`] on a clock
-/// that stands still, short of it, that could not advance past something
-/// due at the reading waits for the clock, for that.
+/// [`Net::waiting_at_rest`] does: one given [`Limits::until`] with
+/// something due at or before the clock's reading that it could not bring
+/// about waits for the clock, for that.
 fn summary_at_rest(net: &Net, tally: &Tally, limits: Limits) -> RunSummary {
     let waiting = net.waiting_at_rest(limits.until);
     RunSummary {
@@ -1361,11 +1371,14 @@ fn until_reached(net: &Net, limits: Limits) -> bool {
 
 /// How a run on a clock that moves ends once the round that began at
 /// [`Limits::until`] is done: what is airborne lands, or runs out of time,
-/// as at the end of any run, and then the run is at rest where nothing can
-/// launch and its firing limit is not spent, `Some(true)`, and else ends as
-/// a limit ends it, `Some(false)`. `None` where a failure, or a wait that
-/// would block, ends it. A panic of the net's own code as a firing lands
-/// goes on once every firing has landed.
+/// as at the end of any run; then, its firing limit not spent and a round
+/// more launching nothing ([`Net::would_launch`]), the run is at rest,
+/// `Some(true)`, and says what it waits for as on a clock that stands still
+/// ([`summary_at_rest`]); else it ends as a limit ends it, `Some(false)`.
+/// `None` where a failure, a wait that would block or a choice that a round
+/// more could not make ends it. A panic of the net's own code as a firing
+/// lands goes on once every firing has landed, and so does one of a guard,
+/// a filter or a priority the reading meets.
 fn end_at_until(
     net: &mut Net,
     crew: &mut Crew,
@@ -1379,7 +1392,16 @@ fn end_at_until(
     if crew.blocked.is_some() || !ending.is_clear() {
         return None;
     }
-    Some(!tally.capped(limits) && !net.can_launch_now())
+    if tally.capped(limits) {
+        return Some(false);
+    }
+    match net.would_launch() {
+        Ok(launches) => Some(!launches),
+        Err(failed) => {
+            ending.fail(StepError::SelectionFailed(failed));
+            None
+        }
+    }
 }
 
 /// What a run does with the net at rest, nothing of its own airborne:

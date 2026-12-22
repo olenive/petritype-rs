@@ -1637,8 +1637,8 @@ fn a_run_given_until_that_cannot_bring_about_what_is_due_waits_for_it() {
             assert_eq!(
                 stuck.words,
                 format!(
-                    "waits for the clock: transition \"Carried\" is due to fire at {} (in the net \
-                     of token {token} of place \"Shelf\")",
+                    "waits for the clock: transition \"Carried\" has been due to fire since {} (in \
+                     the net of token {token} of place \"Shelf\")",
                     at(20)
                 ),
                 "{case}"

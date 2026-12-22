@@ -806,7 +806,7 @@ fn what_is_due_where_no_step_goes_holds_a_run_given_until() {
         assert_eq!(
             said(&summary.waiting),
             Some(clock_due(
-                "transition \"Carried\" is due to fire at 2027-01-15T09:00:20.000Z \
+                "transition \"Carried\" has been due to fire since 2027-01-15T09:00:20.000Z \
                  (in the net of token 0 of place \"Shelf\")"
             )),
             "{mode:?}: what the advance is refused for"

@@ -469,8 +469,8 @@ fn a_run_given_until_stops_as_the_library_s_run_ends() {
             json!({
                 "kind": "clock",
                 "words": format!(
-                    "waits for the clock: transition \"Carried\" is due to fire at {} (in the net \
-                     of token {token} of place \"Shelf\")",
+                    "waits for the clock: transition \"Carried\" has been due to fire since {} (in \
+                     the net of token {token} of place \"Shelf\")",
                     at(20)
                 ),
                 "transition": "Carried",

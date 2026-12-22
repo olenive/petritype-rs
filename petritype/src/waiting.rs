@@ -9,10 +9,11 @@
 use std::fmt;
 
 use crate::clock::{Due, DueKind, SystemTime};
-use crate::error::{PathStep, TokenUse, carrier_said, token_use_words};
+use crate::deep::Level;
+use crate::error::{PathStep, SelectionFailed, TokenUse, carrier_said, token_use_words};
 use crate::event::FailureKind;
 use crate::firing::{Held, held_by_switch};
-use crate::ids::{FiringId, PlaceId, TokenId, TransitionId};
+use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::At;
 use crate::net::Net;
 
@@ -71,11 +72,14 @@ pub struct LaunchWaiting {
 #[non_exhaustive]
 pub struct ClockWaiting {
     /// `waits for the clock: transition "Ring" is due to fire at
-    /// 2027-01-15T08:00:10.000Z`, said where.
+    /// 2027-01-15T08:00:10.000Z`, said where; for an instant at or before
+    /// the clock's reading, `has been due to fire since ...`, `has been due
+    /// to be asked again since ...`, `the next try of ... has been due since
+    /// ...` and `reached its net_time_deadline at ...`.
     pub words: String,
     /// The instant, on the tree's clock. At or before the clock's reading
-    /// where a run given an instant on a clock that stands still ended at
-    /// something due it could not bring about
+    /// where a run given an instant, on either clock, ended at something
+    /// due it could not bring about
     /// ([`RunSummary::waiting`](crate::drivers::RunSummary::waiting)).
     pub at: SystemTime,
     /// What is due then, with the firing for a deadline or a try.
@@ -353,12 +357,14 @@ impl Net {
     /// What a run that has come to rest says it waits for
     /// ([`RunSummary::waiting`](crate::drivers::RunSummary::waiting)):
     /// [`waiting`](Net::waiting), unless the run was given `until`
-    /// ([`Limits::until`](crate::drivers::Limits::until)), the clock stands
-    /// still short of it, and something is due at or before the clock's
-    /// reading that the run cannot bring about ([`next_due`](Net::next_due)):
-    /// a timed transition in a net no step enters, or a try that waits. The
-    /// clock then names that, at or before the reading, beside a
-    /// reservation where one is.
+    /// ([`Limits::until`](crate::drivers::Limits::until)) and something is
+    /// due at or before the clock's reading that the run could not bring
+    /// about ([`next_due`](Net::next_due)): a timed transition outranked,
+    /// waiting for a free token or in a net no step enters, or a try that
+    /// waits. The clock then names that, at or before the reading, beside a
+    /// reservation where one is, on either clock: a run that moves comes to
+    /// rest at `until` alone, and one that stands still at `until` or short
+    /// of it.
     ///
     /// Hidden: for the runner crate, whose started net says it once at rest.
     #[doc(hidden)]
@@ -366,7 +372,6 @@ impl Net {
         let _work = self.begin_need();
         let now = self.now();
         let stuck = until
-            .filter(|&until| self.clock_rate() == Some(0.0) && now < until)
             .and_then(|_| self.first_due())
             .filter(|due| due.at <= now);
         match stuck {
@@ -377,6 +382,133 @@ impl Net {
             None if self.can_launch_deep() => None,
             None => self.first_waiting(None),
         }
+    }
+
+    /// Whether a run on this net that went on would launch, or reserve,
+    /// something more: what a run that has come to the instant it was
+    /// given reads as it ends (`time.md` 21), in its round's piece of work,
+    /// asking nothing its round asked again. It counts:
+    ///
+    /// - what the choice of this net, or of a net its deep step enters,
+    ///   would offer, priority and the order timed transitions came due
+    ///   counted, a timed transition due by the clock's reading included;
+    /// - a net held still for a firable transition that waits, as the next
+    ///   step of the net around would hold it (`nets-inside-nets.md` 21): a
+    ///   hold that step ends counts as ended, though a turn before it would
+    ///   still find it;
+    /// - a try due by the clock's reading in any net of the tree, a passive
+    ///   place's included, but where its net is held still, its wait failed
+    ///   or its deadline has passed.
+    ///
+    /// The thread limit and a function abandoned in the tree, which refuse
+    /// a launch where it is tried, are not asked.
+    ///
+    /// # Errors
+    ///
+    /// A choice that cannot be made in a net the step enters, a priority
+    /// that is not a finite number or a timing that failed, as the next step
+    /// would meet it, with the way down to its net. A guard, filter or
+    /// priority that panics panics here, as the step would.
+    pub(crate) fn would_launch(&self) -> Result<bool, SelectionFailed> {
+        let _work = self.begin_need();
+        let above = self.held_from_around();
+        let mut holds = Vec::new();
+        if self.offers_down(&above, &mut Vec::new(), &mut holds)? {
+            return Ok(true);
+        }
+        let held = self.refuse_while_held().is_err();
+        Ok(self.try_due_within(held, &above, &holds))
+    }
+
+    /// Whether the choice of this net, at `way` from the net a run runs, or
+    /// of a net its deep step enters that nothing holds still, would offer
+    /// something now, `above` the nets the nets around it hold still. Each
+    /// net found to offer nothing is noted in `holds`, with what its next
+    /// step would hold still.
+    fn offers_down(
+        &self,
+        above: &[NetId],
+        way: &mut Vec<Level>,
+        holds: &mut Vec<(NetId, Vec<NetId>)>,
+    ) -> Result<bool, SelectionFailed> {
+        let offered = match self.uniform_priority() {
+            Some(_) => !self.launchable().is_empty(),
+            None => !self
+                .ranking()
+                .map_err(|failed| failed.along(way))?
+                .offer()
+                .is_empty(),
+        };
+        if offered {
+            return Ok(true);
+        }
+        let next = self.held_next();
+        let mut above = above.to_vec();
+        above.extend(&next);
+        holds.push((self.id, next));
+        let mut found = Ok(false);
+        self.each_inside(&mut |inside| {
+            if !matches!(found, Ok(false))
+                || !inside.stepped
+                || inside.held
+                || above.contains(&inside.net.id)
+            {
+                return;
+            }
+            way.push(Level {
+                step: inside.step,
+                id: inside.net.id,
+            });
+            found = inside.net.offers_down(&above, way, holds);
+            way.pop();
+        });
+        found
+    }
+
+    /// The nets this net's next choice would hold still, it offering
+    /// nothing: what [`set_holds`](Net::set_holds) would set then, the
+    /// thread limit not asked.
+    fn held_next(&self) -> Vec<NetId> {
+        if self.holds.is_empty() && !self.summary().in_flight_within {
+            return Vec::new();
+        }
+        self.holding_nets(
+            |transition| self.holds.iter().any(|&(by, _)| by == transition),
+            |_| true,
+        )
+        .into_iter()
+        .map(|(_, held)| held)
+        .collect()
+    }
+
+    /// Whether a try is due by the clock's reading in this net, unless
+    /// `held` says it is held still, or in a net inside it, at any depth,
+    /// whatever its place's stepping, that nothing holds still: a net at
+    /// rest, not read by a firing nor reached at a port, and held by no
+    /// net around, `above` those the nets around this one hold. Each net
+    /// noted in `holds` holds what its next step would hold; any other what
+    /// it holds now.
+    fn try_due_within(&self, held: bool, above: &[NetId], holds: &[(NetId, Vec<NetId>)]) -> bool {
+        if held || self.summary().between_tries == 0 {
+            return false;
+        }
+        if self.has_try_due() {
+            return true;
+        }
+        let mut above = above.to_vec();
+        match holds.iter().find(|(id, _)| *id == self.id) {
+            Some((_, next)) => above.extend(next),
+            None => above.extend(self.holds.iter().map(|&(_, held)| held)),
+        }
+        let mut found = false;
+        self.each_inside(&mut |inside| {
+            if found {
+                return;
+            }
+            let still = !inside.at_rest || inside.held || above.contains(&inside.net.id);
+            found = inside.net.try_due_within(still, &above, holds);
+        });
+        found
     }
 
     /// The first kind of [`Waiting`] that holds, nothing able to launch;

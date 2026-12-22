@@ -344,51 +344,89 @@ fn a_run_past_its_instant_names_what_was_due_though_its_limit_on_launches_is_spe
     }
 }
 
-/// So does one whose limit is spent on `Tick` before its instant, and which
-/// lands `Mix`, of a net no run fires in, once that has passed.
+/// What is due as a run whose limit is spent lands what is in flight.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Due {
+    /// `Bake`, at 5.
+    Timed,
+    /// `Charge`'s second try, at 5.
+    Try,
+    /// `Late`, at 12, past the instant.
+    Later,
+    Nothing,
+}
+
+/// So does one whose limit is spent on `Tick`, at nine, before its instant,
+/// and which lands `Mix`, of a net no run fires in, once that has passed; a
+/// try as a timed transition, in both modes. It names nothing where nothing
+/// was due by the instant, nor where `Mix` lands before it.
 #[test]
 fn a_run_whose_limit_is_spent_names_what_came_due_as_it_landed_what_was_in_flight() {
     for mode in MODES {
-        let (hand, gate) = (ManualTime::new(nine()), Gate::new());
-        let mut lot = NetBuilder::new();
-        lot.exposed();
-        let (moves, held) = (hand.clone(), gate.clone());
-        doing(&mut lot, "Mix", move || {
-            held.pass();
-            move_to(&moves, 15);
-            nothing()
-        })
-        .real_time_limit(secs(600));
-        let mut b = NetBuilder::new();
-        b.exposed();
-        b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
-        let place = b.subnet_place("Lot", lot.build().unwrap());
-        b.stepping(place, Stepping::Passive);
-        doing(&mut b, "Tick", move || {
-            gate.open();
-            nothing()
-        })
-        .inline();
-        timed(&mut b, "Bake", 5);
-        let mut net = b.build().unwrap();
-        net.subnet_scope(place.id(), |lot| lot.fire(None).unwrap())
-            .unwrap()
-            .expect("Mix");
-        let (_, limits) = until_ten(1);
-        let limits = Limits {
-            stop_after_n_firings: Some(1),
-            ..limits
-        };
-        let summary = patiently("the run", &mut net, move |net| {
-            drivers::run(net, mode, limits)
-        })
-        .unwrap();
-        assert_eq!(
-            (summary.counts.launched, summary.counts.landed),
-            (1, 2),
-            "{mode:?}"
-        );
-        assert_eq!(ended(&summary), names("Bake", 5), "{mode:?}");
+        for lands in [15, 8] {
+            for due in [Due::Timed, Due::Try, Due::Later, Due::Nothing] {
+                let case = format!("{mode:?}, Mix lands at {lands}, {due:?}");
+                let (hand, gate) = (ManualTime::new(nine()), Gate::new());
+                let mut lot = NetBuilder::new();
+                lot.exposed();
+                let (moves, held) = (hand.clone(), gate.clone());
+                doing(&mut lot, "Mix", move || {
+                    held.pass();
+                    move_to(&moves, lands);
+                    nothing()
+                })
+                .real_time_limit(secs(600));
+                let mut b = NetBuilder::new();
+                b.exposed();
+                b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+                let place = b.subnet_place("Lot", lot.build().unwrap());
+                b.stepping(place, Stepping::Passive);
+                doing(&mut b, "Tick", move || {
+                    gate.open();
+                    nothing()
+                })
+                .inline();
+                match due {
+                    Due::Timed => timed(&mut b, "Bake", 5),
+                    Due::Try => {
+                        tried(&mut b, "Charge", 5, || {}).inline();
+                    }
+                    Due::Later => timed(&mut b, "Late", 12),
+                    Due::Nothing => {}
+                }
+                let mut net = b.build().unwrap();
+                if due == Due::Try {
+                    declined(&mut net, "Charge");
+                }
+                net.subnet_scope(place.id(), |lot| lot.fire(None).unwrap())
+                    .unwrap()
+                    .expect("Mix");
+                let (_, limits) = until_ten(1);
+                let limits = Limits {
+                    stop_after_n_firings: Some(1),
+                    ..limits
+                };
+                let summary = patiently("the run", &mut net, move |net| {
+                    drivers::run(net, mode, limits)
+                })
+                .unwrap();
+                assert_eq!(summary.counts.launched, 1, "{case}");
+                // Where the clock reads 8 as the run waits for `Tick`, that
+                // wait finds `Charge`'s try due and launches it, no launch
+                // of a new firing.
+                let tried_too = u64::from(lands == 8 && due == Due::Try);
+                assert!(
+                    (2..=2 + tried_too).contains(&summary.counts.landed),
+                    "{case}: {summary:?}"
+                );
+                let expected = match due {
+                    Due::Timed if lands == 15 => names("Bake", 5),
+                    Due::Try if lands == 15 => names("Charge", 5),
+                    _ => (false, None),
+                };
+                assert_eq!(ended(&summary), expected, "{case}");
+            }
+        }
     }
 }
 

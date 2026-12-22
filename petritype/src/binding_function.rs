@@ -9,12 +9,12 @@
 //! arc takes, exactly its number for an arc of a number. Two arcs it
 //! decides on one place are handed the same candidates. With fewer
 //! candidates than an arc of a number's number, or than an arc of all's `at
-//! least`, it is not asked, and that choice of the engine's has no binding;
-//! where tokens in use would make up a number, the transition waits for a
-//! free one. The engine still picks
-//! the tokens of every other arc by its search, and hands the function
-//! those it names as it hands a guard; an output arc it names hands the
-//! level of its place, and a parameter its value.
+//! least`, it is not asked, and that choice of the engine's has no binding,
+//! whether or not tokens in use would make up the number: no arc it decides
+//! waits for a free token. The engine still picks the tokens of every other
+//! arc by its search, and hands the function those it names as it hands a
+//! guard; an output arc it names hands the level of its place, and a
+//! parameter its value.
 //!
 //! What it is handed for each name it asks for is fixed by what the name is,
 //! and checked when the net is built

@@ -3,8 +3,8 @@
 //! filter accepts that no arc the engine picks chose, oldest first, and
 //! answers exactly the arc's number of them (`rules/enabling.md` 16, 17,
 //! 19). With fewer candidates than the number it is not asked and there is
-//! no binding; where tokens in use would make up the number, the
-//! transition waits for a free token, as an arc of a number does.
+//! no binding, whether or not tokens in use would make up the number:
+//! unlike an arc of a number the engine picks, it waits for none.
 //!
 //! Worked example 2 of the rules is here: `Load` takes the two heaviest
 //! parcels of `Shelf`, which its binding function picks, and a pallet,
@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use petritype::control::Value;
 use petritype::{
     BindingFunction, BindingFunctionRefusal, BuildError, Candidates, Filter, Guard, Lent, Level,
-    Net, NetBuilder, PlaceRef, Reach, ReadArc, ResetArc, SurveyArc, TakeArc, TransitionId,
-    TransitionStatus,
+    Net, NetBuilder, PlaceRef, Priority, Reach, ReadArc, ResetArc, SurveyArc, TakeArc,
+    TransitionId, TransitionStatus,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -333,7 +333,7 @@ fn with_one_parcel_on_the_shelf_it_is_not_asked() {
 }
 
 #[test]
-fn where_a_token_in_use_would_make_up_its_number_it_waits_for_a_free_one() {
+fn where_a_token_in_use_would_make_up_its_number_it_is_not_enabled_until_the_token_is_free() {
     let asked = Record::new();
     let loaded = Record::new();
     let mut l = loading(Some(heaviest(&asked)), shelf(2), &loaded, "p2");
@@ -344,14 +344,8 @@ fn where_a_token_in_use_would_make_up_its_number_it_waits_for_a_free_one() {
         .expect("named");
     asked.clear();
     let told = status(&l.net, l.load);
-    assert_eq!(
-        (
-            told.enabled,
-            told.enabling_degree,
-            told.waiting_for_free_token
-        ),
-        (true, 0, true)
-    );
+    assert_eq!((told.enabled, told.waiting_for_free_token), (false, false));
+    assert_eq!(told.held_back, None);
     assert!(
         asked.all().is_empty(),
         "handed fewer candidates than its number, it is not asked"
@@ -404,6 +398,247 @@ fn an_arc_of_one_token_hands_the_function_its_candidates_and_the_transition_func
             weight: 1
         }]
     );
+}
+
+// ----- Short of free tokens -----------------------------------------------------------
+
+/// A closure as a binding function handed the pallet too.
+fn with_the_pallet<F>(f: F) -> F
+where
+    F: for<'a> Fn(Candidates<'a, Parcel>, &Pallet) -> Option<(Vec<&'a Parcel>,)>,
+{
+    f
+}
+
+struct ShortOfFree {
+    net: Net,
+    load: TransitionId,
+    idle: TransitionId,
+    weigh: TransitionId,
+    inspect: Option<TransitionId>,
+}
+
+/// `Load`, of priority 1, takes two parcels of the first `parcels`, which
+/// `heaviest_two` picks, and the one pallet, which the engine picks;
+/// `Idle`, of priority 0, has a job to do. `Weigh` and, where `inspect`,
+/// `Inspect`, of priority 2, which wait for their launch, read p2 and the
+/// pallet. `heaviest_two`, the guard `light_enough` and the priority
+/// `urgency` record each call.
+fn short_of_free(asked: &Record<String>, parcels: usize, inspect: bool) -> ShortOfFree {
+    let called = |name: &'static str| {
+        let asked = asked.clone();
+        move |parcels: &[&Parcel], pallet: &Pallet| {
+            asked.push(format!(
+                "{name}([{}], {})",
+                names(parcels.iter().copied()).join(", "),
+                pallet.name
+            ));
+        }
+    };
+    let (bind, guard, urgency) = (
+        called("heaviest_two"),
+        called("light_enough"),
+        called("urgency"),
+    );
+    let mut b = NetBuilder::new();
+    let shelf_place = b.place::<Parcel>("Shelf");
+    let pallets = b.place::<Pallet>("Pallets");
+    let vans = b.place::<String>("Vans");
+    let weighed = b.place::<String>("Weighed");
+    let seen = b.place::<String>("Seen");
+    let jobs = b.place::<u32>("Jobs");
+    let done = b.place::<u32>("Done");
+    b.seed(shelf_place, shelf(parcels));
+    b.seed(
+        pallets,
+        [Pallet {
+            name: "small".to_owned(),
+            limit: 15,
+        }],
+    );
+    b.seed(jobs, [1]);
+    let load = b
+        .transition(
+            "Load",
+            (
+                TakeArc::new(shelf_place).list_of(2).named("parcels"),
+                TakeArc::new(pallets).named("pallet"),
+            ),
+            (vans.named("van"),),
+            |_: Vec<Lent<Parcel>>, pallet: Lent<Pallet>| (pallet.name.clone(),),
+        )
+        .inline()
+        .guard(Guard::function(
+            "light_enough",
+            ("parcels", "pallet"),
+            move |parcels: &[&Parcel], pallet: &Pallet| {
+                guard(parcels, pallet);
+                true
+            },
+        ))
+        .priority(Priority::function(
+            "urgency",
+            ("parcels", "pallet"),
+            move |parcels: &[&Parcel], pallet: &Pallet| {
+                urgency(parcels, pallet);
+                1.0
+            },
+        ))
+        .binding_function(BindingFunction::function(
+            "heaviest_two",
+            ("parcels", "pallet"),
+            ("parcels",),
+            with_the_pallet(move |parcels, pallet| {
+                let mut heaviest = parcels.to_vec();
+                bind(&heaviest, pallet);
+                heaviest.sort_by_key(|parcel| std::cmp::Reverse(parcel.weight));
+                heaviest.truncate(2);
+                Some((heaviest,))
+            }),
+        ))
+        .id();
+    let weigh = b
+        .transition(
+            "Weigh",
+            (ReadArc::new(shelf_place)
+                .filter(Filter::function("second", |parcel: &Parcel| {
+                    parcel.name == "p2"
+                }))
+                .named("parcel"),),
+            (weighed.named("weighed"),),
+            |parcel: &Parcel| (parcel.name.clone(),),
+        )
+        .inline()
+        .waits_for_launch()
+        .priority(2.0)
+        .id();
+    let inspect = inspect.then(|| {
+        b.transition(
+            "Inspect",
+            (ReadArc::new(pallets).named("pallet"),),
+            (seen.named("seen"),),
+            |pallet: &Pallet| (pallet.name.clone(),),
+        )
+        .inline()
+        .waits_for_launch()
+        .priority(2.0)
+        .id()
+    });
+    let idle = b
+        .transition(
+            "Idle",
+            (TakeArc::new(jobs).named("job"),),
+            (done.named("done"),),
+            |job: Lent<u32>| (*job,),
+        )
+        .inline()
+        .id();
+    let mut net = b.build().expect("the net builds");
+    net.check_kept_answers(false);
+    ShortOfFree {
+        net,
+        load,
+        idle,
+        weigh,
+        inspect,
+    }
+}
+
+impl ShortOfFree {
+    /// The status of `Load` and of `Idle`, of one listing.
+    fn listing(&self) -> (TransitionStatus, TransitionStatus) {
+        let each = self.net.transition_statuses();
+        let of = |transition: TransitionId| each[transition.index() as usize].clone();
+        (of(self.load), of(self.idle))
+    }
+}
+
+#[test]
+fn its_arc_short_holds_nothing_back_and_no_function_is_asked_of_tokens_in_use() {
+    let asked = Record::new();
+    let mut s = short_of_free(&asked, 2, false);
+    let weighing = s
+        .net
+        .fire(s.weigh)
+        .expect("Weigh is reserved")
+        .expect("named");
+    asked.clear();
+    let (load, idle) = s.listing();
+    assert_eq!(
+        (
+            load.enabled,
+            load.waiting_for_free_token,
+            load.firable,
+            load.priority
+        ),
+        (false, false, false, None)
+    );
+    assert!(
+        idle.firable && idle.outranked_by.is_none(),
+        "Load has no binding, so it holds Idle back by none"
+    );
+    assert_eq!(
+        asked.all(),
+        Vec::<String>::new(),
+        "no guard, priority or binding function is asked about p2, which is in use"
+    );
+    s.net
+        .launch(weighing.id(), Value::None)
+        .expect("Weigh launches");
+    assert!(s.listing().0.enabled, "p2 is free");
+    assert_eq!(
+        asked.all(),
+        [
+            "heaviest_two([p1, p2], small)",
+            "light_enough([p1, p2], small)",
+            "urgency([p1, p2], small)"
+        ]
+    );
+}
+
+#[test]
+fn the_engine_s_arc_short_beside_its_arc_with_enough_waits_for_a_free_token() {
+    let asked = Record::new();
+    let mut s = short_of_free(&asked, 3, true);
+    s.net.fire(s.weigh).expect("Weigh is reserved");
+    s.net.fire(s.inspect).expect("Inspect is reserved");
+    asked.clear();
+    let (load, idle) = s.listing();
+    assert_eq!(
+        (
+            load.enabled,
+            load.enabling_degree,
+            load.waiting_for_free_token
+        ),
+        (true, 0, true),
+        "the pallet, which the engine picks, is in use: it waits, as without a binding function"
+    );
+    assert_eq!(
+        idle.outranked_by.map(|outranker| outranker.transition),
+        Some(s.load)
+    );
+    assert_eq!(
+        asked.all(),
+        [
+            "heaviest_two([p1, p3], small)",
+            "light_enough([p1, p3], small)",
+            "urgency([p1, p3], small)"
+        ],
+        "asked of the pallet in use, its own arc's candidates free"
+    );
+}
+
+#[test]
+fn both_arcs_short_it_is_not_enabled() {
+    let asked = Record::new();
+    let mut s = short_of_free(&asked, 2, true);
+    s.net.fire(s.weigh).expect("Weigh is reserved");
+    s.net.fire(s.inspect).expect("Inspect is reserved");
+    asked.clear();
+    let (load, idle) = s.listing();
+    assert_eq!((load.enabled, load.waiting_for_free_token), (false, false));
+    assert!(idle.firable && idle.outranked_by.is_none());
+    assert_eq!(asked.all(), Vec::<String>::new());
 }
 
 // ----- Two arcs it decides on one place --------------------------------------------

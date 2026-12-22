@@ -8,10 +8,9 @@
 //! `fits` refuses; the search goes back to `large`, where `heaviest_two` is
 //! handed the same and its kept answer serves; `fits` passes. `Weigh`,
 //! reserved before the act, reads one parcel, which is then no candidate;
-//! where that leaves fewer parcels than two, `heaviest_two` is not asked
-//! and `Load` waits for a free parcel with the oldest two, which `fits` is
-//! asked of, as of any binding a transition waits with. `|` marks where a
-//! program's next call begins. Nothing waits: every transition function is
+//! where that leaves fewer parcels than two, `Load` has no binding, though
+//! the parcel read would make up two: nothing is asked of it until it is
+//! free. `|` marks where a program's next call begins. Nothing waits: every transition function is
 //! inline, and nothing reads a clock.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -107,7 +106,7 @@ fn expected() -> Vec<(&'static str, &'static str, String)> {
         ),
         (FAILS, FIRE, format!("heaviest_two({ALL})")),
         (SHORT, LISTING, "| |".to_owned()),
-        (WAITING, LISTING, "fits([p1, p2], small) | |".to_owned()),
+        (WAITING, LISTING, "| |".to_owned()),
     ]
 }
 
@@ -148,15 +147,15 @@ fn no_act_asks_a_function_twice_with_the_same_inputs_in_one_piece_of_work() {
 }
 
 #[test]
-fn where_a_token_in_use_would_make_up_its_number_the_status_says_it_waits() {
+fn where_a_token_in_use_would_make_up_its_number_the_status_says_it_is_not_enabled() {
     let (mut net, load, weigh) = net_of(WAITING, &Asked::default());
     assert!(net.transition_status(load).expect("Load").enabled);
     net.fire(weigh).expect("Weigh is reserved").expect("named");
     let told = net.transition_status(load).expect("Load");
     assert_eq!(
         (told.enabled, told.waiting_for_free_token, told.firable),
-        (true, true, true),
-        "firable, it cannot launch until p2 is free"
+        (false, false, false),
+        "no binding until p2 is free"
     );
 }
 

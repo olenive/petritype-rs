@@ -1396,13 +1396,12 @@ impl<'s> Search<'s> {
     /// tokens, oldest first; `None` for no binding.
     ///
     /// Each is handed its candidates ([`candidates_decided`](Search::candidates_decided)).
-    /// Where an arc of all has fewer than its `at least`, or than the least
-    /// of `as_much_as_fits` ([`least_of`](Search::least_of)), no answer
-    /// could be enough: the function is not asked and the choice has no
-    /// binding. Nor where an arc of a number has fewer than its number; but where tokens in use
-    /// would make up the number, the search that counts them finds the
-    /// binding the transition waits with ([`waiting`](Search::waiting)).
-    /// Else a designer's function is asked ([`answered`](Search::answered)).
+    /// Where an arc of a number has fewer than its number, or an arc of all
+    /// fewer than its `at least` or the least of `as_much_as_fits`
+    /// ([`least_of`](Search::least_of)), no answer could be enough: the
+    /// function is not asked and the choice has no binding, whether or not
+    /// tokens in use would make up the number. Else a designer's function
+    /// is asked ([`answered`](Search::answered)).
     fn decided(&self, chosen: &[Option<Chosen>]) -> Option<Vec<(usize, Vec<usize>)>> {
         let transition = self.transition;
         let binding = transition
@@ -1414,33 +1413,19 @@ impl<'s> Search<'s> {
             .iter()
             .map(|&arc| self.candidates_decided(arc, chosen))
             .collect();
-        let mut waits = false;
         for (&arc, free) in binding.decides.iter().zip(&handed) {
-            let number = match transition.inputs[arc].1.count {
+            let short = match transition.inputs[arc].1.count {
+                // The arc's own first, so that no parameter is read where it
+                // decides.
                 Count::All { at_least } => {
-                    // The arc's own first, so that no parameter is read
-                    // where it decides.
-                    if free.len() < at_least as usize
-                        || free.len() < self.least_of(at_least) as usize
-                    {
-                        return None;
-                    }
-                    continue;
+                    free.len() < at_least as usize || free.len() < self.least_of(at_least) as usize
                 }
-                count => count.weight().unwrap_or(1),
+                Count::One => free.is_empty(),
+                Count::Number(number) => free.len() < number as usize,
             };
-            if free.len() >= number as usize {
-                continue;
-            }
-            if !self.busy.counts_every_token()
-                || self.decided_tokens(arc, chosen, true).len() < number as usize
-            {
+            if short {
                 return None;
             }
-            waits = true;
-        }
-        if waits {
-            return self.waiting(&handed, chosen);
         }
         if let Some(standard) = &binding.standard {
             return self.standard(standard, &handed, chosen);
@@ -1670,85 +1655,20 @@ impl<'s> Search<'s> {
         true
     }
 
-    /// The binding a transition waits with, in the search that counts the
-    /// tokens in use, where tokens in use would make up the number of an
-    /// arc of a number its binding function decides, the function not
-    /// asked: each arc of a number it decides is given its oldest tokens,
-    /// counting those in use, as an arc of a number the engine picks waits
-    /// with, and each arc of all it decides the oldest of its candidates
-    /// that its `at least` needs, each token to one arc; `None` where too
-    /// few are left. `handed` is each arc's candidates, in declaration
-    /// order.
-    fn waiting(
-        &self,
-        handed: &[Vec<(usize, TokenId)>],
-        chosen: &[Option<Chosen>],
-    ) -> Option<Vec<(usize, Vec<usize>)>> {
-        let transition = self.transition;
-        let binding = transition
-            .binding
-            .as_ref()
-            .expect("the build checked a binding function");
-        let mut used: Vec<(PlaceId, usize)> = Vec::new();
-        let mut answer = Vec::with_capacity(handed.len());
-        for (&arc, free) in binding.decides.iter().zip(handed) {
-            let (place, kind) = transition.inputs[arc];
-            let (pool, number) = match kind.count {
-                Count::All { at_least } => (free.clone(), at_least),
-                count => (
-                    self.decided_tokens(arc, chosen, true),
-                    count.weight().unwrap_or(1),
-                ),
-            };
-            let taking: Vec<usize> = pool
-                .into_iter()
-                .map(|(at, _)| at)
-                .filter(|&at| !used.contains(&(place, at)))
-                .take(number as usize)
-                .collect();
-            if taking.len() < number as usize {
-                return None;
-            }
-            used.extend(taking.iter().map(|&at| (place, at)));
-            answer.push((arc, taking));
-        }
-        Some(answer)
-    }
-
     /// The free tokens the filter of the arc at `arc`, which the binding
     /// function decides, accepts, as `(position, token)` oldest first: none
     /// an arc the engine picks chose in `chosen`, none set aside, none in
     /// use to an arc that takes, whatever the search counts, and on an arc
     /// that reaches, none whose nets lack what its reach needs.
     fn candidates_decided(&self, arc: usize, chosen: &[Option<Chosen>]) -> Vec<(usize, TokenId)> {
-        self.decided_tokens(arc, chosen, false)
-    }
-
-    /// [`candidates_decided`](Search::candidates_decided), with the tokens
-    /// in use counted where `in_use_too`: what makes up the number of an
-    /// arc of a number the transition waits for.
-    fn decided_tokens(
-        &self,
-        arc: usize,
-        chosen: &[Option<Chosen>],
-        in_use_too: bool,
-    ) -> Vec<(usize, TokenId)> {
         let transition = self.transition;
         let (place, _) = transition.inputs[arc];
         let Some(slot) = slot_of(self.places, place) else {
             return Vec::new();
         };
-        let busy = if in_use_too {
-            None
-        } else {
-            Busy::launching().for_arc(transition, arc, Some(slot))
-        };
+        let busy = Busy::launching().for_arc(transition, arc, Some(slot));
         let aside = self.aside_in(place);
-        let read = if in_use_too {
-            Vec::new()
-        } else {
-            self.read_in(place)
-        };
+        let read = self.read_in(place);
         let taken: Vec<usize> = chosen
             .iter()
             .enumerate()

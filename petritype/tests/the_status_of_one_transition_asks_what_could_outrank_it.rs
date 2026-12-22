@@ -218,14 +218,13 @@ const ASKED: [(&str, [&str; 5], &str); 8] = [
      "Scan is not enabled, so Load's status goes on to Ship's 3; Scan's status, not enabled, asks \
       nothing more"),
     ("declared_scan_fails_later",
-     ["load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3)",
-      "load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3) | scan_guard(4)",
-      "scan_guard(2) scan_guard(4)", "ship_guard(3) scan_guard(2) scan_guard(4)",
+     ["load_guard(1) scan_guard(2)", "load_guard(1) scan_guard(2) |",
+      "scan_guard(2) scan_guard(4)", "ship_guard(3) scan_guard(2)",
       "load_guard(1) scan_guard(2) ship_guard(3) scan_guard(4)"],
-     "Scan's 5 is above Load's 0 and Ship's 3, so their status asks Scan's enabling degree too, as \
-      the listing does, which fails on parcel 4: Scan holds nothing back, so Load's goes on to \
-      Ship's 3; the next piece of work asks again only the degree that failed. The listing asks \
-      every binding before any degree"),
+     "Scan's 5 is above Load's 0 and Ship's 3, so their status asks whether Scan is enabled, which \
+      it is with parcel 2, so Load's does not ask Ship's 3; Scan's enabling degree, whose count \
+      stops at a failure on parcel 4, changes nothing there and is asked by Scan's own status and \
+      the listing alone. The listing asks every binding before any degree"),
     ("ship_timed_external",
      ["load_guard(1)", "load_guard(1) |", "scan_guard(2)", "ship_guard(3)",
       "load_guard(1) scan_guard(2) ship_guard(3)"],
@@ -318,7 +317,7 @@ fn load_s_status_says_what_outranks_it() {
         ("scan_higher", Some(("Scan", 5.0))),
         ("declared", Some(("Scan", 5.0))),
         ("declared_scan_refuses", Some(("Ship", 3.0))),
-        ("declared_scan_fails_later", Some(("Ship", 3.0))),
+        ("declared_scan_fails_later", Some(("Scan", 5.0))),
     ] {
         let net = parcels(situation, &Asked::default());
         let status = net.transition_status(named(&net, "Load")).expect("Load");

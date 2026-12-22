@@ -234,9 +234,10 @@ pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, E
 /// wait, and what a place's limit alone holds it back by, told only of a
 /// transition an arc of which touches a limit (PROTOCOL.md §5.2); not yet
 /// whether it waits for a thread. A guard that panics leaves its transition
-/// not enabled and `enabling_failed`, a binding function that fails
-/// `binding_failed`, and the runner goes on, so that a guard which panics
-/// is met as a refused step, never as a lost runner.
+/// `enabling_failed`, a binding function that fails `binding_failed`, not
+/// enabled, or where it stopped the count of the enabling degree enabled
+/// for the binding found, and the runner goes on, so that a guard which
+/// panics is met as a refused step, never as a lost runner.
 pub(super) fn enabling(
     names: &Names,
     transition: TransitionId,

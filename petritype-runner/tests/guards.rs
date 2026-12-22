@@ -1,10 +1,15 @@
 //! A transition's guard and placement function on the wire, the net's own
 //! code panicking in a filter while a launch searches for a binding, and a
-//! guard that panics told in a state and an `enabled` as `enabling_failed`.
+//! guard that panics told in a state and an `enabled` as `enabling_failed`,
+//! beside a transition enabled and firable where it stopped the count of
+//! the enabling degree, as a binding function's `binding_failed` is.
 
 use std::time::Duration;
 
-use petritype::{Filter, Guard, Lent, NetBuilder, Placement, PlacementFunction, ReadArc, TakeArc};
+use petritype::{
+    BindingFunction, Candidates, Filter, Guard, Lent, NetBuilder, Placement, PlacementFunction,
+    ReadArc, ResetArc, TakeArc,
+};
 use petritype_runner::protocol::{Guard as WireGuard, Request};
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -351,4 +356,129 @@ fn an_enabled_tells_a_failure_alone_where_nothing_else_changed() {
         act_enabled(&lines).get("enabling_failed").is_none(),
         "{lines:#?}"
     );
+}
+
+/// A closure shaped as `load`: handed the parcel, the candidates of
+/// `crates` and the parameter `strict`.
+fn load_shape<F>(f: F) -> F
+where
+    F: for<'a> Fn(&'a u32, Candidates<'a, u32>, &'a bool) -> Option<(Vec<&'a u32>,)>,
+{
+    f
+}
+
+/// `Ship`, of priority 5 and auto-concurrency 2, takes a parcel from
+/// `Dock`, holding 1 and 2, where its guard `inspect` lets it, or, with
+/// `binding`, takes the oldest crate of `Crates`, holding 10 and 20, beside
+/// it, as its binding function `load` decides. `inspect`, or `load`,
+/// panics for parcel 2 while the parameter `strict` holds, which it does
+/// not at the start. `Idle`, of priority 0, takes from `Bench`.
+fn harbour(binding: bool) -> impl Fn(&Params) -> Result<petritype::Net, LoadError> {
+    move |_: &Params| {
+        let mut b = NetBuilder::new();
+        let dock = b.place::<u32>("Dock");
+        let crates = b.place::<u32>("Crates");
+        let shipped = b.place::<u32>("Shipped");
+        let bench = b.place::<u32>("Bench");
+        let done = b.place::<u32>("Done");
+        b.seed(dock, [1, 2]);
+        b.seed(crates, [10, 20]);
+        b.seed(bench, [7]);
+        b.serializable_param("strict", false);
+        let mut ship = if binding {
+            let mut ship = b.transition(
+                "Ship",
+                (
+                    TakeArc::new(dock).named("parcel"),
+                    ResetArc::new(crates).named("crates"),
+                ),
+                (shipped.named("out").passing_on("parcel"),),
+                |parcel: Lent<u32>, _: Vec<Lent<u32>>| (parcel.pass_on(),),
+            );
+            ship.binding_function(BindingFunction::function(
+                "load",
+                ("parcel", "crates", "strict"),
+                ("crates",),
+                load_shape(|parcel, crates, strict| {
+                    assert!(!(*strict && *parcel == 2), "parcel 2 cannot be loaded");
+                    Some((crates.iter().copied().take(1).collect(),))
+                }),
+            ));
+            ship
+        } else {
+            let mut ship = b.transition(
+                "Ship",
+                (TakeArc::new(dock).named("parcel"),),
+                (shipped.named("out").passing_on("parcel"),),
+                |parcel: Lent<u32>| (parcel.pass_on(),),
+            );
+            ship.guard(Guard::function(
+                "inspect",
+                ("parcel", "strict"),
+                |parcel: &u32, strict: &bool| {
+                    assert!(!(*strict && *parcel == 2), "parcel 2 cannot be inspected");
+                    true
+                },
+            ));
+            ship
+        };
+        ship.priority(5.0).auto_concurrency(2);
+        b.transition(
+            "Idle",
+            (TakeArc::new(bench).named("x"),),
+            (done.named("y").passing_on("x"),),
+            |x: Lent<u32>| (x.pass_on(),),
+        );
+        Ok(b.build()?)
+    }
+}
+
+/// Where a guard or a binding function stops the count of the enabling
+/// degree, a binding found, a state and an `enabled` tell the transition
+/// enabled and firable, its degree the firings counted before the failure,
+/// and the mark beside them (PROTOCOL.md §5.2, §7.2).
+#[test]
+fn a_state_and_an_enabled_tell_a_count_stopped_at_a_failure_firable_with_its_degree_and_the_mark() {
+    for (binding, mark) in [(false, "enabling_failed"), (true, "binding_failed")] {
+        let mut h = H::loaded(vec![NetEntry::new("harbour", harbour(binding))], "harbour");
+        let state = &h.send("get_state", json!({}))[0]["result"];
+        let ship = &state["transitions"]["Ship"];
+        assert_eq!(
+            (&ship["enabling_degree"], &ship["firable"], ship.get(mark)),
+            (&json!(2), &json!(true), None),
+            "{mark}: {ship}"
+        );
+        let lines = h.send("set_param", json!({"param": "strict", "value": true}));
+        let enabled: Vec<&Value> = lines
+            .iter()
+            .filter(|line| line["method"] == "enabled")
+            .collect();
+        assert_eq!(enabled.len(), 1, "{mark}: one enabled: {lines:#?}");
+        let mut expected = json!({"enabling_degree": 1, "waiting_for_free_token": false,
+                                  "firable": true, "waiting_for_thread": false});
+        expected[mark] = json!(true);
+        assert_eq!(
+            enabled[0]["params"]["transitions"]["Ship"], expected,
+            "{mark}: {lines:#?}"
+        );
+        let state = &h.send("get_state", json!({}))[0]["result"];
+        let ship = &state["transitions"]["Ship"];
+        assert_eq!(
+            (
+                &ship["enabled"],
+                &ship["enabling_degree"],
+                &ship["firable"],
+                &ship[mark],
+                &ship["priority"]
+            ),
+            (
+                &json!(true),
+                &json!(1),
+                &json!(true),
+                &json!(true),
+                &json!(5.0)
+            ),
+            "{mark}: {ship}"
+        );
+    }
 }

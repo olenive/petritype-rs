@@ -1,14 +1,18 @@
 //! A guard or a filter that panics as a transition's enabling is worked
 //! out is told in its status, `enabling_failed`, and never goes on from a
-//! status, one transition's or the listing: the transition is not enabled,
-//! not firable, holds nothing back and is held back by nothing. So at every
-//! stage of the working-out: the search for a binding, the enabling degree
-//! and what a place's limit holds it back by. A fire, a step and a run
-//! still panic with the function's words. A status keeps what the function
-//! failed with for its piece of work, so a choice in that piece of work
-//! fails with the same words without asking again, and the next piece of
-//! work asks afresh (`rules/nets-and-tokens.md` 13, 14). Each function
-//! records its call.
+//! status, one transition's or the listing. Where it panicked before a
+//! binding was found, as the bindings or what a place's limit holds the
+//! transition back by were searched for, the transition is not enabled,
+//! not firable, holds nothing back and is held back by nothing, and a
+//! fire, a step and a run still panic with the function's words; where it
+//! panicked as the enabling degree was counted, the transition is enabled
+//! with the firings counted before it, firable as for its binding
+//! (`a_transition_with_a_lawful_binding_is_enabled_though_its_enabling_degree_failed.rs`).
+//! A status keeps what the function failed with for its piece of work, so
+//! a choice in that piece of work fails with the same words without asking
+//! again, or takes the binding found, asking nothing, and the next piece
+//! of work asks again the call that failed alone (`rules/enabling.md` 7,
+//! `rules/nets-and-tokens.md` 13, 14). Each function records its call.
 
 #[path = "support/call_counts.rs"]
 mod call_counts;
@@ -218,6 +222,37 @@ fn assert_failed(status: &TransitionStatus, case: &str) {
     );
 }
 
+/// Checks that `status` tells a guard or a filter that failed as the
+/// enabling degree was counted: enabled with the one firing counted before
+/// it, firable with priority 5 as for its binding, and marked.
+fn assert_count_stopped(status: &TransitionStatus, case: &str) {
+    assert!(status.enabling_failed, "{case}: {status:?}");
+    assert_eq!(
+        (
+            status.enabled,
+            status.enabling_degree,
+            status.waiting_for_free_token,
+            status.firable,
+            status.priority,
+        ),
+        (true, 1, false, true, Some(5.0)),
+        "{case}: {status:?}"
+    );
+    assert!(
+        status.outranked_by.is_none() && status.held_back.is_none() && !status.binding_failed,
+        "{case}: {status:?}"
+    );
+}
+
+/// Checks that `status` of `High` tells a failure at `stage`.
+fn assert_told(status: &TransitionStatus, stage: Stage, case: &str) {
+    if stage == Stage::Degree {
+        assert_count_stopped(status, case);
+    } else {
+        assert_failed(status, case);
+    }
+}
+
 /// Checks that `status` is of `Low`, firable and held back by nothing.
 fn assert_free(status: &TransitionStatus, case: &str) {
     assert!(
@@ -226,15 +261,37 @@ fn assert_free(status: &TransitionStatus, case: &str) {
     );
 }
 
+/// Checks that `status` is of `Low`, held back by `High` at 5.
+fn assert_held_back_by_high(bench: &Bench, status: &TransitionStatus, case: &str) {
+    assert!(status.enabled && !status.firable, "{case}: {status:?}");
+    assert_eq!(
+        status
+            .outranked_by
+            .map(|by| (by.transition, by.priority, by.firing)),
+        Some((bench.high, 5.0, None)),
+        "{case}: {status:?}"
+    );
+}
+
+/// Checks that `status` is of `Low` as a failure of `High` at `stage`
+/// leaves it: held back by `High` where its count stopped, else by nothing.
+fn assert_low(bench: &Bench, status: &TransitionStatus, stage: Stage, case: &str) {
+    if stage == Stage::Degree {
+        assert_held_back_by_high(bench, status, case);
+    } else {
+        assert_free(status, case);
+    }
+}
+
 #[test]
-fn a_listing_tells_the_failure_at_every_stage_and_holds_nothing_back() {
+fn a_listing_tells_the_failure_at_every_stage() {
     for stage in STAGES {
         for &fails in failing_at(stage) {
             let case = format!("{fails} fails at {stage:?}");
             let bench = bench(fails, stage);
             let statuses = bench.net.transition_statuses();
-            assert_failed(&statuses[bench.high.index() as usize], &case);
-            assert_free(&statuses[bench.low.index() as usize], &case);
+            assert_told(&statuses[bench.high.index() as usize], stage, &case);
+            assert_low(&bench, &statuses[bench.low.index() as usize], stage, &case);
         }
     }
 }
@@ -246,7 +303,7 @@ fn a_status_of_one_tells_the_failure_at_every_stage() {
             let case = format!("{fails} fails at {stage:?}");
             let bench = bench(fails, stage);
             let status = bench.net.transition_status(bench.high).expect("High");
-            assert_failed(&status, &case);
+            assert_told(&status, stage, &case);
         }
     }
     // Low asks High, whose bindings fail, which then holds nothing back.
@@ -259,8 +316,10 @@ fn a_status_of_one_tells_the_failure_at_every_stage() {
 
 /// The status of each transition is its entry in the listing, at every
 /// stage a guard or a filter fails at: `Low`'s status asks of `High`, whose
-/// priority is above its own, every stage the listing asks, so `High`
-/// holds it back in neither.
+/// priority is above its own, what holds `Low` back. Where `High` failed
+/// before a binding was found, it holds `Low` back in neither; where the
+/// count of its enabling degree met the failure, it is firable with its
+/// binding and holds `Low` back in both.
 #[test]
 fn the_status_of_one_transition_is_its_entry_in_the_listing_whatever_stage_failed() {
     for stage in STAGES {
@@ -268,8 +327,13 @@ fn the_status_of_one_transition_is_its_entry_in_the_listing_whatever_stage_faile
             let case = format!("{fails} fails at {stage:?}");
             let listed = bench(fails, stage);
             let statuses = listed.net.transition_statuses();
-            assert_failed(&statuses[listed.high.index() as usize], &case);
-            assert_free(&statuses[listed.low.index() as usize], &case);
+            assert_told(&statuses[listed.high.index() as usize], stage, &case);
+            assert_low(
+                &listed,
+                &statuses[listed.low.index() as usize],
+                stage,
+                &case,
+            );
             for name in ["High", "Low"] {
                 let alone = bench(fails, stage);
                 let transition = alone.net.transition_named(name).expect(name);
@@ -283,19 +347,19 @@ fn the_status_of_one_transition_is_its_entry_in_the_listing_whatever_stage_faile
     }
 }
 
-/// The status of `Low` asks the enabling degree of `High`, above it, once:
-/// the search for `High`'s binding, then its degree, which fails.
+/// `High`, above `Low`, holds `Low` back with its binding whatever the
+/// count of its enabling degree meets, so the status of `Low` asks
+/// `High`'s binding and nothing of the second token of `P`.
 #[test]
-fn the_status_of_a_lower_transition_asks_the_enabling_degree_of_one_above_it_once() {
+fn the_status_of_a_lower_transition_asks_the_binding_of_one_above_it_and_not_its_enabling_degree() {
     let bench = bench("guard", Stage::Degree);
     let status = bench.net.transition_status(bench.low).expect("Low");
-    assert_free(&status, "the status of Low");
+    assert_held_back_by_high(&bench, &status, "the status of Low");
     check(
         "the status of Low",
         &bench.calls.take(),
         "
             inhibitor_filter(9) filter(1) guard(1) filter_over_all(3) -- High's binding
-            filter(2) guard(2) -- High's enabling degree; other: the second token of P
         ",
     );
 }
@@ -382,13 +446,14 @@ fn a_fire_a_step_and_a_run_still_fail_with_the_function_s_words() {
 }
 
 /// Within the piece of work of a listing that met the failure, a choice
-/// fails with the same words and asks nothing: the failure stands there,
-/// at whichever stage it was met. The next piece of work asks again what
-/// failed, and no more: what answered before it stands, at whichever stage
-/// it failed.
+/// asks nothing: it fails with the same words where the failure was met
+/// before a binding was found, and where the count of the enabling degree
+/// met it, `High` is firable with its binding. The next piece of work asks
+/// again what failed, and no more: what answered before it stands, at
+/// whichever stage it failed.
 #[test]
 #[rustfmt::skip]
-fn a_choice_in_the_piece_of_work_of_the_status_fails_with_what_it_kept_without_asking() {
+fn a_choice_in_the_piece_of_work_of_the_status_asks_nothing_again() {
     for (stage, next) in [
         (Stage::Search, "guard(1) -- the search for a binding, from the answers that stand"),
         (Stage::Degree, "guard(2) -- the enabling degree, afresh; the bindings stand"),
@@ -401,8 +466,13 @@ fn a_choice_in_the_piece_of_work_of_the_status_fails_with_what_it_kept_without_a
             let statuses = bench.net.transition_statuses();
             assert!(statuses[bench.high.index() as usize].enabling_failed, "{case}");
             bench.calls.take();
-            let words = panicked(|| bench.net.fire(None));
-            assert_eq!(words, Some("the guard fails".to_owned()), "{case}");
+            if stage == Stage::Degree {
+                // What the choice offers, read without launching it.
+                assert_eq!(bench.net.firable().expect("a choice"), [bench.high], "{case}");
+            } else {
+                let words = panicked(|| bench.net.fire(None));
+                assert_eq!(words, Some("the guard fails".to_owned()), "{case}");
+            }
             check(&format!("{case}, the choice"), &bench.calls.take(), "");
         }
         assert!(bench.nothing_fired(), "{case}");
@@ -451,10 +521,10 @@ fn after_a_later_stage_failed_the_next_piece_of_work_asks_again_only_what_failed
         let case = format!("{fails} fails at {stage:?}");
         let bench = bench(fails, stage);
         let high = bench.high.index() as usize;
-        assert_failed(&bench.net.transition_statuses()[high], &case);
+        assert_told(&bench.net.transition_statuses()[high], stage, &case);
         check(&format!("{case}, first"), &bench.calls.take(), first);
         for time in 1..=2 {
-            assert_failed(&bench.net.transition_statuses()[high], &case);
+            assert_told(&bench.net.transition_statuses()[high], stage, &case);
             check(&format!("{case}, again {time}"), &bench.calls.take(), again);
         }
         bench.failing.store(false, Ordering::SeqCst);

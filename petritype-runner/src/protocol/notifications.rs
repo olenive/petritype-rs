@@ -829,11 +829,13 @@ pub struct Enabling {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outranked_by: Option<OutrankedBy>,
     /// Whether its guard or a filter panicked as its enabling was worked
-    /// out, which tells it not enabled; written only when it did.
+    /// out: not enabled where no binding was found before it, and beside an
+    /// `enabling_degree` of 1 or more, `firable` as for that binding, where
+    /// it stopped the count of the degree; written only when it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enabling_failed: bool,
     /// Whether its binding function failed as its enabling was worked out,
-    /// a panic or an answer it may not give, which tells it not enabled;
+    /// a panic or an answer it may not give, told as `enabling_failed` is;
     /// written only when it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub binding_failed: bool,

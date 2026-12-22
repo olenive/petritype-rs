@@ -49,7 +49,9 @@
 //! search for bindings that failed is made again from them
 //! ([`Answer::failed`]), so the next piece of work asks again the call that
 //! failed alone, but of a transition that reads external state, which it
-//! asks afresh.
+//! asks afresh. One that fails as the enabling degree is counted, a
+//! binding found, fails nothing: it stops the count, kept with the firings
+//! counted before it for its piece of work ([`Stopped`]).
 //!
 //! Whether a firing holds the net, beyond that room, the thread limit, the
 //! refusal while an abandoned function runs and the selector's turn are
@@ -97,8 +99,13 @@ pub(crate) struct Answer {
     /// The priority of the launch binding, else of the enabling one, `None`
     /// inside for a transition with neither: `None` until first asked.
     pub(crate) priority: Option<Option<f64>>,
-    /// Its enabling degree, `None` until first asked.
+    /// Its enabling degree, `None` until first asked: where a designer's
+    /// function failed as it was counted, the firings counted before the
+    /// failure ([`Stopped`]).
     pub(crate) degree: Option<u32>,
+    /// Where a designer's function failed as the enabling degree was
+    /// counted, what it failed with ([`Stopped`]), `None` otherwise.
+    pub(crate) stopped: Option<Box<Stopped>>,
     /// What a place's limit holds it back by, where it is not enabled for
     /// that alone ([`Net::why_held_back`]): `None` until first asked.
     pub(crate) held_back: Option<Option<Box<NotEnabledReason>>>,
@@ -125,15 +132,33 @@ pub(crate) struct Answer {
 /// work, by the part of its answer each was asked for: failed again there
 /// without asking, and asked again in the next, where what answered before
 /// it stands ([`Notes`]). A guard, filter, key or binding function that
-/// failed, at whichever stage, leaves its enabling unknown, so every part
-/// fails there; a priority function that failed fails the priority alone.
-/// A failure as its bindings were searched for leaves it no part.
+/// failed as its bindings, or what a place's limit holds it back by, were
+/// searched for leaves its enabling unknown, so every part fails there; a
+/// priority function that failed fails the priority alone. A failure as
+/// its bindings were searched for leaves it no part. One that stops the
+/// count of its enabling degree is no part of this ([`Stopped`]).
 #[derive(Debug, Clone)]
 pub(crate) struct Raised {
     /// The piece of work they failed in.
     work: u64,
     /// Each part, and what it failed with.
     parts: Vec<(Part, Fault)>,
+}
+
+/// A count of the enabling degree that a guard, filter, key or binding
+/// function stopped by failing as a later firing was searched for, a
+/// binding having been found (`rules/enabling.md` 7): the transition is
+/// enabled, its degree the firings counted before the failure, and the
+/// failure is told beside it, never raised from the count. It holds for
+/// the piece of work it was met in; the next counts again, asking the call
+/// that failed alone, what answered before it standing ([`Notes`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Stopped {
+    /// The piece of work it was met in, `None` where none was under way:
+    /// then it holds for none.
+    work: Option<u64>,
+    /// What the function failed with.
+    fault: Fault,
 }
 
 /// What a designer's function failed with: a panic, by its words, since a
@@ -210,6 +235,7 @@ impl Answer {
             enabling: None,
             priority: None,
             degree: None,
+            stopped: None,
             held_back: None,
             notes: boxed(notes),
             until: None,
@@ -255,6 +281,25 @@ impl Answer {
                 }));
             }
         }
+    }
+
+    /// Whether its enabling degree is counted for the piece of work `work`:
+    /// counted whole, or stopped at a failure in that piece of work.
+    fn counted_in(&self, work: Option<u64>) -> bool {
+        self.degree.is_some()
+            && self
+                .stopped
+                .as_deref()
+                .is_none_or(|stopped| stopped.work.is_some() && stopped.work == work)
+    }
+
+    /// Where the count of its enabling degree stopped at a failure, whether
+    /// its binding function failed, else its guard, a filter or a key
+    /// function; `None` where the count did not stop.
+    pub(crate) fn stopped_by_binding(&self) -> Option<bool> {
+        self.stopped
+            .as_deref()
+            .map(|stopped| matches!(stopped.fault, Fault::Binding(_)))
     }
 }
 
@@ -881,7 +926,9 @@ impl Net {
     /// kept for the piece of work under way, so that `part`, and for any
     /// but a priority function every part ([`Raised`]), fails again there
     /// as it did without asking it. In the next, it is asked again, and
-    /// what answered before it stands, at whichever stage it failed.
+    /// what answered before it stands, at whichever stage it failed. One
+    /// that fails as the enabling degree is counted fails no call: the
+    /// degree is the firings counted before it ([`Stopped`]).
     pub(crate) fn answer<R>(
         &self,
         index: usize,
@@ -918,7 +965,7 @@ impl Net {
                         drop(answers);
                         return fault.again();
                     }
-                    if has(answer, part) {
+                    if has(answer, part, self.clock.work_under_way()) {
                         if self.kept.check {
                             let answer = answer.clone();
                             drop(answers);
@@ -1043,7 +1090,7 @@ impl Net {
     /// before it, which it keeps whatever it comes to: a designer's
     /// function that panics is caught here, its payload handed back.
     fn complete(&self, index: usize, answer: &mut Answer, part: Part) -> Result<(), Failed> {
-        if has(answer, part) {
+        if has(answer, part, self.clock.work_under_way()) {
             return Ok(());
         }
         let notes = RefCell::new(unboxed(answer.notes.take()));
@@ -1086,9 +1133,17 @@ impl Net {
                 }
             }
             Part::Degree => {
-                if answer.degree.is_none() {
-                    answer.degree = Some(self.degree_now(index, answer.launch.as_ref(), notes));
-                }
+                // Counted afresh, or again where a count stopped at a
+                // failure in an earlier piece of work: the notes ask the
+                // call that failed alone.
+                let (degree, fault) = self.degree_now(index, answer.launch.as_ref(), notes);
+                answer.degree = Some(degree);
+                answer.stopped = fault.map(|fault| {
+                    Box::new(Stopped {
+                        work: self.clock.work_under_way(),
+                        fault,
+                    })
+                });
             }
             Part::HeldBack => {
                 if answer.held_back.is_none() {
@@ -1126,6 +1181,7 @@ impl Net {
             enabling: Some(None),
             priority: None,
             degree: None,
+            stopped: None,
             held_back: None,
             notes: None,
             until: None,
@@ -1248,16 +1304,20 @@ impl Net {
     ///
     /// A stage of its working-out: the first binding is `launch`, the one a
     /// launch would take, and the searches after it ask nothing `notes`
-    /// hold. At an auto-concurrency of 1 there is no search.
+    /// hold. At an auto-concurrency of 1 there is no search. A guard,
+    /// filter, key or binding function that panics as a later firing is
+    /// searched for stops the count there (`rules/enabling.md` 7): the
+    /// firings counted before it, 1 or more, with what it failed with,
+    /// which goes no further.
     pub(crate) fn degree_now(
         &self,
         index: usize,
         launch: Option<&Found>,
         notes: &RefCell<Notes>,
-    ) -> u32 {
+    ) -> (u32, Option<Fault>) {
         let slot = &self.transitions[index];
         let Some(launch) = launch.filter(|_| slot.switched_on) else {
-            return 0;
+            return (0, None);
         };
         let room = slot.room();
         let mut aside: Vec<(PlaceId, usize)> = Vec::new();
@@ -1268,21 +1328,28 @@ impl Net {
         let mut degree = 0;
         let mut next = Some(launch.clone());
         while degree < room {
-            let Some(found) = next.take().or_else(|| {
-                search_setting_aside(
-                    &self.places,
-                    &self.params,
-                    &self.index,
-                    slot,
-                    Busy::launching(),
-                    Aside {
-                        taken: &aside,
-                        reserved: &reserved,
-                        read: &read,
-                    },
-                    notes,
-                )
-            }) else {
+            let found = match next.take() {
+                Some(found) => Some(found),
+                None => match catch_unwind(AssertUnwindSafe(|| {
+                    search_setting_aside(
+                        &self.places,
+                        &self.params,
+                        &self.index,
+                        slot,
+                        Busy::launching(),
+                        Aside {
+                            taken: &aside,
+                            reserved: &reserved,
+                            read: &read,
+                        },
+                        notes,
+                    )
+                })) {
+                    Ok(found) => found,
+                    Err(payload) => return (degree, Some(Fault::of_payload(payload).0)),
+                },
+            };
+            let Some(found) = found else {
                 break;
             };
             degree += 1;
@@ -1310,10 +1377,10 @@ impl Net {
             if (aside.len(), reserved.len()) == before {
                 // A binding that takes nothing and reserves no room is found
                 // again, as often as there is room.
-                return room;
+                return (room, None);
             }
         }
-        degree
+        (degree, None)
     }
 
     /// What every choice and every reading does first: begins a piece of
@@ -1418,6 +1485,10 @@ impl Net {
     pub(crate) fn forget_raised(&self) {
         for answer in self.kept.lock().iter_mut().flatten() {
             answer.raised = None;
+            // A count that stopped at a failure is counted again.
+            if answer.stopped.take().is_some() {
+                answer.degree = None;
+            }
         }
     }
 
@@ -1575,10 +1646,21 @@ impl Net {
                 differ("the priority", &priority, &now);
             }
         }
-        if let Some(degree) = answer.degree {
-            let now = self.degree_now(index, fresh.launch.as_ref(), &notes);
-            if degree != now {
-                differ("the enabling degree", &degree, &now);
+        // A count that stopped at a failure is not compared: a count afresh
+        // would only stop at it again.
+        if let Some(degree) = answer.degree.filter(|_| answer.stopped.is_none()) {
+            match self.degree_now(index, fresh.launch.as_ref(), &notes) {
+                (now, None) if now == degree => {}
+                (now, None) => {
+                    differ("the enabling degree", &degree, &now);
+                }
+                (now, Some(fault)) => {
+                    differ(
+                        "the enabling degree",
+                        &degree,
+                        &format_args!("{now}, the count stopped at {fault:?}"),
+                    );
+                }
             }
         }
         let slot = &self.transitions[index];
@@ -1606,13 +1688,13 @@ fn unboxed(notes: Option<Box<Notes>>) -> Notes {
     notes.map_or_else(Notes::default, |notes| *notes)
 }
 
-/// Whether `answer` has what `part` needs.
-fn has(answer: &Answer, part: Part) -> bool {
+/// Whether `answer` has what `part` needs in the piece of work `work`.
+fn has(answer: &Answer, part: Part, work: Option<u64>) -> bool {
     match part {
         Part::Bindings => true,
         Part::Enabling => answer.enabling.is_some(),
         Part::Priority => answer.priority.is_some(),
-        Part::Degree => answer.degree.is_some(),
+        Part::Degree => answer.counted_in(work),
         Part::HeldBack => answer.held_back.is_some(),
     }
 }

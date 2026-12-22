@@ -134,7 +134,11 @@ parameter in angle brackets: `lands by after <grace>`.
     the run then lands what is in flight and ends as a limit ends it
     where a round more would launch something, counting a try due then
     and a net held still by a hold the next step ends
-    (`nets-inside-nets.md` 21), and else as rule 20 says.
+    (`nets-inside-nets.md` 21), and else as rule 20 says. While an
+    abandoned function runs in its tree (`firing.md` 19) a round more
+    would launch nothing: the run waits for no return past that instant,
+    and says as rule 20 does what was due by then; with nothing due, it
+    ends as a limit ends it where that function alone holds a launch back.
 22. A save holds no clock. A restored or duplicated net starts every wait
     over at its clock's reading then. A load is one change: a transition
     enabled before it and after it keeps its wait (rule 11).

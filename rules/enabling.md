@@ -15,9 +15,11 @@
    token where a later arc or the guard finds nothing, or a limit that
    depends on the tokens chosen refuses them (`places.md`). It takes the
    first binding it finds. A token in use is passed over for as long as
-   it stays in use. With a binding function it searches the arcs the
-   function does not decide, and asks the function at each choice (rule
-   20).
+   it stays in use. Without a binding function, where what its arcs of a
+   number take would leave a place below its minimum, it asks nothing,
+   an inhibitor arc's filter included. With a binding function it
+   searches the arcs the function does not decide, and asks the function
+   at each choice (rule 20).
 4. A guard is a function handed the tokens of the input arcs it names, as
    each hands the transition function (`arcs.md`), and the net parameters
    it names, never the net.
@@ -108,14 +110,11 @@ and nothing for the default.
     arc the engine picks chose, oldest first: none in use, none set aside
     for an earlier firing in the enabling degree, and on an arc that
     reaches none whose net lacks the room (`nets-inside-nets.md` 18). Two
-    arcs it decides on one place are handed the same candidates. An arc
-    of all it decides never waits for a token in use. Where an arc of a
-    number it decides has fewer candidates than its number, the function
-    is not asked and that choice has no binding; where tokens in use
-    would make up the number, the transition waits for a free token, the
-    function not asked, with each arc of a number it decides given the
-    oldest tokens its filter accepts, counting those in use, and each arc
-    of all it decides its oldest candidates for its `at least`.
+    arcs it decides on one place are handed the same candidates. No arc
+    it decides waits for a token in use: where an arc of a number it
+    decides has fewer candidates than its number, the function is not
+    asked and that choice has no binding, whether or not tokens in use
+    would make up the number.
 18. It is handed what a guard is handed of the arcs the engine picks
     (rule 4); the candidates of each arc it decides, with the level of
     its place; what a survey arc it names reads of what the engine's
@@ -137,13 +136,14 @@ and nothing for the default.
     handed for that arc, or that nothing can move. The answer is judged,
     never cut: an arc given fewer than its `at least` is no binding, and
     an answer past a place's minimum or room holds the transition back
-    by that limit (`places.md` 13). It is asked even where an arc of all
-    it decides has fewer candidates than its `at least`. An answer that
-    leaves out an arc it decides, names one it does not, gives a token
-    it was not handed for that arc, one token twice or for two arcs, or
-    an arc of a number other than that number, is an error, as a guard's
-    that raises (`firing.md` 22). The transition function is handed each
-    arc's tokens oldest first.
+    by that limit (`places.md` 13). Where an arc of all it decides has
+    fewer candidates than its `at least`, or than the least given to "as
+    much as fits", it is not asked and that choice has no binding. An
+    answer that leaves out an arc it decides, names one it does not,
+    gives a token it was not handed for that arc, one token twice or for
+    two arcs, or an arc of a number other than that number, is an error,
+    as a guard's that raises (`firing.md` 22). The transition function
+    is handed each arc's tokens oldest first.
 20. Once the engine's arcs are chosen the function is asked; then each
     arc of all it does not decide takes what fits, each survey arc reads
     what is left, the firing is judged against its places' limits, and

@@ -11,15 +11,18 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    the step.
 2. Fire and step answer at launch unless asked to wait for the end; an
    inline firing, and a firing a fire launches in a net inside, have
-   landed by then, or wait between tries. A net changes only inside a
-   call on a net of its tree, or a run. A fire, a step, a launch, a
-   wait, a catch-up and a cancel first land what has returned and fail
-   what is out of time in every net of their tree, from the outermost
-   down, then launch the tries due there (rule 27); a run's round lands
-   and fails so before anything else. A write, a load and a setting
-   land, fail and launch nothing.
-3. A firing by name that cannot launch is refused with the reason, and
-   nothing is launched or reserved.
+   landed by then, or wait between tries. A fire, a step or a launch
+   that fails first lands what it launched whose function has returned,
+   waits for none still running and launches nothing more. A net
+   changes only inside a call on a net of its tree, or a run. A fire, a
+   step, a launch, a wait, a catch-up and a cancel first land what has
+   returned and fail what is out of time in every net of their tree,
+   from the outermost down, then launch the tries due there (rule 27);
+   a run's round lands and fails so before anything else. A write, a
+   load and a setting land, fail and launch nothing.
+3. A firing by name asks of the other transitions only those whose
+   priority could be above its own. One that cannot launch is refused
+   with the reason, and nothing is launched or reserved.
 4. A net is at rest when nothing more will happen in it without an input
    from outside. A run that is not meant to go on until stopped, and has
    no instant to run until (`time.md`), ends at a limit it was given or
@@ -162,7 +165,8 @@ Drawn: `waits for launch` in the transition's box.
     A run that would launch there ends with that error, naming each such
     function whose transition does not declare that a failure switches it
     off (rule 28); where every one does, the run waits for their return,
-    as for a firing in flight, and carries on. A wait for a firing whose
+    as for a firing in flight, and carries on, or ends at the instant it
+    was given on a clock that moves (`time.md` 21). A wait for a firing whose
     try is due there, and a fire that waits for its end, do as a run
     does. Where an abandoned function's return is told, it tells what the
     function failed with once abandoned; a write refused only because it
@@ -193,8 +197,8 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     launch or wait; a run it ends (rule 4) ends with it as its error. A
     guard, filter, priority, selector or binding function that fails
     does so before the firing it was choosing takes any token: that
-    firing is not recorded, and the caller gets the error, while what a
-    step launched before it stays in flight.
+    firing is not recorded, and the caller gets the error once what the
+    call launched before it has landed or is left in flight (rule 2).
 23. Cancelling a net's firings, and those of every net inside it, lands
     what has returned and fails what is out of time, then fails every
     other firing reserved, between tries or in flight as cancelled; a
@@ -242,7 +246,10 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     as a reservation does (rule 8), the parameters its function names
     read then, and waits, due, while its transition is switched off,
     while its function does not fit (rule 15), and while nothing may
-    launch in its net (rule 19, `nets-inside-nets.md` 5 and 21). A wait
+    launch in its net (rule 19, `nets-inside-nets.md` 5 and 21). Where the
+    machine gives no thread for it while no call counts (rule 15), the
+    call or run that would launch it ends with that error, and the firing
+    stays between tries, its try due. A wait
     for the firing's end, and a fire that waits for it, wait through its
     tries on a clock that moves; on one that stands still they answer
     with it between tries, unless its try is due and waits for a thread

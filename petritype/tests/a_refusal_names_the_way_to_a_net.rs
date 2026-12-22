@@ -104,9 +104,10 @@ fn a_take_of_a_token_a_subnet_s_firing_reads_names_the_subnet() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Leave\" cannot launch now: a token it would take is being read by the \
-             firing of transition \"Look\" in net \"{:?}\", the subnet of place \"Level 1\", until \
-             its firing lands",
+            "transition \"Leave\" waits for a free token: the firing of transition \"Look\" in \
+             net \"{:?}\", the subnet of place \"Level 1\", reads a token it would take, until it \
+             lands, and a firing that takes a token needs it alone, and one being read is held, \
+             shared, until its firing lands. Fire it again once that firing has landed",
             net.subnet(level_1.id()).unwrap().id()
         )
     );
@@ -227,9 +228,8 @@ fn a_function_still_running_inside_names_the_way_to_its_net() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "the net launches nothing while the function of firing {} of transition \"Slow\" in \
-             net \"{inner:?}\", which token {token} at place \"Desk\" carries, has not returned: \
-             it was abandoned when its firing was cancelled",
+            "the function of firing {} of transition \"Slow\" in \
+             net \"{inner:?}\", which token {token} at place \"Desk\" carries, has not returned, and neither its net, the nets around it nor the nets inside them launch anything until it returns: it was abandoned when its firing was cancelled",
             slow.id()
         )
     );

@@ -181,7 +181,7 @@ fn a_press_of_an_outranked_transition_is_refused_as_outranked() {
     assert_eq!(error["code"], "outranked", "{lines:?}");
     assert_eq!(
         error["message"],
-        "a press of \"low\" is refused: transition \"Low\" is outranked: transition \"High\", \
+        "a press of \"low\" is refused: transition \"Low\" is outranked, since transition \"High\", \
          of priority 2, is firable; a priority holds the transitions of lower priority in its \
          net back"
     );

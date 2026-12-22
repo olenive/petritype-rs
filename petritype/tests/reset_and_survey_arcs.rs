@@ -691,8 +691,10 @@ fn change_waits_for_go_to_land_and_then_launches() {
         );
         assert_eq!(
             error.to_string(),
-            "transition \"Change\" cannot launch now: a token it would take is being read by \
-             the firing of transition \"Go\", until its firing lands"
+            "transition \"Change\" waits for a free token: the firing of transition \"Go\" reads \
+             a token it would take, until it lands, and a firing that takes a token needs it \
+             alone, and one being read is held, shared, until its firing lands. Fire it again \
+             once that firing has landed"
         );
     }
     assert!(net.step().unwrap().is_empty(), "nothing that can launch");

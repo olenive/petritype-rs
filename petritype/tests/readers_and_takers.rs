@@ -1305,7 +1305,7 @@ fn a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take() 
         assert_eq!(
             refused.to_string(),
             format!(
-                "transition \"Sweep\" cannot launch now: a firing of transition \"Work\" is in \
+                "transition \"Sweep\" waits for a free token: a firing of transition \"Work\" is in \
                  flight in net \"{inner:?}\", which {what} at place \"Yard\" carries, until it \
                  lands, and {why}. Fire it again once that firing has landed"
             ),
@@ -1398,7 +1398,7 @@ fn a_reset_arc_whose_filter_is_over_all_waits_for_a_reserved_carrier_saying_why(
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Sweep\" cannot launch now: a firing of transition \"Work\" is reserved \
+            "transition \"Sweep\" waits for a free token: a firing of transition \"Work\" is reserved \
              in net \"{first:?}\", which a token its filter would be handed at place \"Yard\" \
              carries, until it lands or is cancelled, and its filter is handed every token the \
              other arcs leave, none in use, so it waits while one is. Fire it again once that \
@@ -1558,7 +1558,7 @@ fn a_take_of_two_is_refused_for_the_first_of_its_tokens_in_use_a_busy_carrier_be
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Pair\" cannot launch now: a firing of transition \"File\" is in flight \
+            "transition \"Pair\" waits for a free token: a firing of transition \"File\" is in flight \
              in net \"{busy:?}\", which a token it would take at place \"Posts\" carries, until it \
              lands, and {BUSY_WHY}"
         )
@@ -1676,7 +1676,7 @@ fn a_survey_whose_filter_over_all_answers_otherwise_without_a_busy_carrier_is_re
         "{refused:?}"
     );
     let said = format!(
-        "transition \"Count\" cannot launch now: a firing of transition \"File\" is in flight in \
+        "transition \"Count\" waits for a free token: a firing of transition \"File\" is in flight in \
          net \"{busy:?}\", which a token at place \"Posts\" carries, until it lands, and \
          {BUSY_WHY}"
     );

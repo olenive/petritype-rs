@@ -401,9 +401,8 @@ fn a_function_abandoned_inside_a_lent_net_is_named_from_it_as_inside() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "the net launches nothing while the function of firing 1 of transition \"Watch\" in \
-             net \"{room:?}\", which token {room_token} at place \"Rooms\" carries, has not \
-             returned: it was abandoned when its firing was cancelled"
+            "the function of firing 1 of transition \"Watch\" in \
+             net \"{room:?}\", which token {room_token} at place \"Rooms\" carries, has not returned, and neither its net, the nets around it nor the nets inside them launch anything until it returns: it was abandoned when its firing was cancelled"
         )
     );
     let ended =

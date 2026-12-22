@@ -837,9 +837,11 @@ fn a_run_names_only_the_functions_it_does_not_wait_for() {
         let words = refused.to_string();
         assert!(
             words.contains(
-                "these functions have not returned: the function of firing 2 of transition \
-                 \"Audit\", abandoned when its firing ran out of time; the function of firing 3 \
-                 of transition \"Weigh\", abandoned when its firing ran out of time"
+                "these functions have not returned, and neither their nets, the nets around \
+                 them nor the nets inside them launch anything until they return: the function \
+                 of firing 2 of transition \"Audit\", abandoned when its firing ran out of time; \
+                 the function of firing 3 of transition \"Weigh\", abandoned when its firing ran \
+                 out of time"
             ),
             "{mode:?}: {words}"
         );

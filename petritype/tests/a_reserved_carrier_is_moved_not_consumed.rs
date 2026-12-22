@@ -196,7 +196,7 @@ fn reserved_words(transition: &str, worker: NetId, carried: NetId) -> String {
         format!(", a net inside net \"{carried:?}\"")
     };
     format!(
-        "transition \"{transition}\" cannot launch now: a firing of transition \"Work\" is \
+        "transition \"{transition}\" waits for a free token: a firing of transition \"Work\" is \
          reserved in net \"{worker:?}\"{within}, which a token it would take at place \"Dock\" \
          carries, until it lands or is cancelled, and an arc that takes passes over a token whose \
          net, at any depth, has a firing reserved, unless every token the arc takes is passed on, \
@@ -894,7 +894,7 @@ fn a_carrier_busy_refusal_names_the_nets_and_the_place_for_a_firing_in_flight_to
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Peek\" cannot launch now: a firing of transition \"Work\" is in flight \
+            "transition \"Peek\" waits for a free token: a firing of transition \"Work\" is in flight \
              in net \"{worker:?}\", a net inside net \"{carried:?}\", which a token it would read \
              at place \"Dock\" carries, until it lands, and every arc passes over a token whose \
              net, at any depth, has a firing in flight, so that the firing lands in a net no \

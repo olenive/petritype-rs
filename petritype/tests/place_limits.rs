@@ -710,7 +710,7 @@ fn two_transitions_fill_one_place_in_turn() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "place \"Shelf\" ({:?}) has no room for 1 more token: it holds 1 of its capacity of 1",
+            "place \"Shelf\" ({:?}) has a capacity of 1 and holds 1, so it has room for 0 and not for 1",
             shelf.id()
         )
     );
@@ -970,7 +970,7 @@ fn a_place_that_starts_below_its_minimum_only_fills() {
     assert_eq!(
         first.unwrap_err().to_string(),
         format!(
-            "place \"Float\" ({:?}) keeps 2: 1 is present and the write would leave 0",
+            "place \"Float\" ({:?}) keeps 2, and it would be left with 0 of the 1 present",
             float.id()
         )
     );
@@ -1356,7 +1356,7 @@ fn a_caller_s_write_over_the_capacity_is_refused_whole() {
 }
 
 #[test]
-#[should_panic(expected = "has no room for 1 more token")]
+#[should_panic(expected = "has a capacity of 1 and holds 1, so it has room for 0 and not for 1")]
 fn a_put_over_the_capacity_panics_with_the_refusal() {
     let mut b = NetBuilder::new();
     b.exposed();
@@ -1422,7 +1422,9 @@ fn an_inject_into_a_full_place_is_refused() {
         Err(refused @ PressError::Write(NetError::PlaceFull { .. })) => {
             let message = refused.to_string();
             assert!(
-                message.contains("has no room for 1 more token"),
+                message.contains(
+                    "has a capacity of 1 and holds 1, so it has room for 0 and not for 1"
+                ),
                 "{message}"
             )
         }

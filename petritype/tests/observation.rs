@@ -959,6 +959,38 @@ fn by_default_an_observer_s_failure_does_not_end_a_run() {
     }
 }
 
+/// An observer's failure for an event of a net inside names that net in
+/// double quotes, as every message names a net.
+#[test]
+fn an_observer_s_failure_inside_names_the_net_in_quotes() {
+    let mut inner = NetBuilder::new();
+    let todo = inner.place::<u32>("Todo");
+    inner.seed(todo, [1]);
+    inner.transition(
+        "Work",
+        (TakeArc::new(todo).named("todo"),),
+        (),
+        |_: Lent<u32>| (),
+    );
+    let inner = inner.build().expect("an inner net");
+    let mut b = NetBuilder::new();
+    let desk = b.place_nested::<Net>("Desk");
+    b.seed(desk, [inner]);
+    let mut net = b.build().expect("a net");
+    let token = net.tokens(desk.id()).next().expect("a net at the desk").0;
+    let inside = net.nested(desk.id(), token).expect("its net")[0].1.id();
+    net.observe(|_, path, _| {
+        assert!(path.is_empty(), "an event inside it cannot draw");
+    });
+    net.fire_with(None, petritype::Launch::WAIT)
+        .expect("the net carries on");
+    let words = net.last_observer_failure().expect("its words");
+    assert!(
+        words.contains(&format!(" in the net \"{inside:?}\" inside it")),
+        "{words}"
+    );
+}
+
 // ----- a run notices the input its own code made -----------------------------
 
 #[test]

@@ -42,6 +42,19 @@ clock in Python and on a monotonic clock in Rust; Python hands a taken
 token's value beside the firing's tokens, Rust through a reading of its
 own.
 
+## Sentences
+
+What a net waits for and each refusal both libraries have were compared
+on 2026-12-22. Where they still differ, the reason is one of language.
+
+| Subject | Python | Rust | Reason |
+|---|---|---|---|
+| A name in a message | In single quotes, as `repr` writes it: `'Low'`. | In double quotes, a quote in it as `\"`, as `Debug` writes it: `"Low"`. | Each language's own form. |
+| A place or transition named by a library refusal | By its name. | `Display` adds its id, `place "Inbox" (PlaceId(1))`; `NetError::message_naming`, which the runner tells, names it alone. | A Rust error carries the typed id a program matches on. |
+| A fire of a transition the net does not have | Names the name given. | `no such transition: TransitionId(5)`; the runner names the name it was given. | A Rust program names a transition by its typed id. |
+| The holder of a token a firing of the net around a subnet reads, at its port | Named, in a wait and a refusal. | `a firing of a net around this one reads …`; the runner names it. | A Rust net holds no reference to the net around it. |
+| Why no thread could be had | The exception's type and words: `(RuntimeError: can't start new thread)`. | The `io::Error`'s words alone. | The error is always an `io::Error`. |
+
 ## DOT drawings
 
 | Subject | Python | Rust |

@@ -665,8 +665,8 @@ fn a_carrier_s_nets_are_named_by_template_and_nested_id_or_by_nested_id_alone() 
             (
                 "carrier_busy".to_owned(),
                 format!(
-                    "firing \"Unload\" by name is refused: transition \"Unload\" cannot launch \
-                     now: {}",
+                    "firing \"Unload\" by name is refused: transition \"Unload\" waits for a \
+                     free token: {}",
                     carrier_busy(&busy, refused_at)
                 )
             ),
@@ -697,17 +697,16 @@ fn a_reader_across_a_port_is_named_with_its_net() {
             ),
             "{net}"
         );
-        let reader = format!(
-            "is being read by the firing of transition \"Peek\" in {desk}, the subnet of place \
-             \"Desk\", until its firing lands"
-        );
         assert_eq!(
             h.refused("fire", json!({"transition": "Grab"})),
             (
                 "tokens_being_read".to_owned(),
                 format!(
-                    "firing \"Grab\" by name is refused: transition \"Grab\" cannot launch now: \
-                     a token it would take {reader}"
+                    "firing \"Grab\" by name is refused: transition \"Grab\" waits for a free \
+                     token: the firing of transition \"Peek\" in {desk}, the subnet of place \
+                     \"Desk\", reads a token it would take, until it lands, and a firing that \
+                     takes a token needs it alone, and one being read is held, shared, until its \
+                     firing lands. Fire it again once that firing has landed"
                 )
             ),
             "{net}"
@@ -718,7 +717,11 @@ fn a_reader_across_a_port_is_named_with_its_net() {
             h.refused("press", json!({"control": "clear"})),
             (
                 "tokens_being_read".to_owned(),
-                format!("cannot remove a token from place \"Inbox\": token 0 {reader}")
+                format!(
+                    "cannot remove a token from place \"Inbox\": token 0 is being read by the \
+                     firing of transition \"Peek\" in {desk}, the subnet of place \"Desk\", until \
+                     its firing lands"
+                )
             ),
             "{net}"
         );
@@ -940,9 +943,8 @@ fn a_launch_inside_refused_for_a_function_abandoned_deeper_names_its_net() {
             (
                 "function_still_running".to_owned(),
                 format!(
-                    "launching \"Rest\" is refused: the net launches nothing while the function \
-                     of firing 1 of transition \"Watch\" in {room}, which token 0 at place \
-                     \"Rooms\" carries, has not returned: it was abandoned when its firing passed \
+                    "launching \"Rest\" is refused: the function of firing 1 of transition \"Watch\" in {room}, which token 0 at place \
+                     \"Rooms\" carries, has not returned, and neither its net, the nets around it nor the nets inside them launch anything until it returns: it was abandoned when its firing passed \
                      its deadline"
                 )
             ),

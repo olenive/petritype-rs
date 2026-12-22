@@ -267,7 +267,7 @@ fn a_refusal_is_passed_on_in_the_librarys_words() {
     assert_eq!(lines[0]["error"]["code"], "outranked");
     assert_eq!(
         message,
-        "firing \"Hold\" by name is refused: transition \"Hold\" is outranked: transition \
+        "firing \"Hold\" by name is refused: transition \"Hold\" is outranked, since transition \
          \"Sort\", of priority 2, is firable; a priority holds the transitions of lower \
          priority in its net back"
     );

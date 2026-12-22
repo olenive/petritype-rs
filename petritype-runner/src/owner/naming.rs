@@ -648,9 +648,9 @@ mod tests {
         assert_eq!(
             ask(&mut owner, "4", "start", json!({}))["error"],
             json!({"code": "function_still_running", "message": format!(
-                "the net launches nothing while the function of firing 1 of transition \"Watch\" \
+                "the function of firing 1 of transition \"Watch\" \
                  in the net with nested_id {room}, a net inside the net with nested_id {keeper}, \
-                 which token 0 at place \"Tower\" carries, has not returned: it was abandoned \
+                 which token 0 at place \"Tower\" carries, has not returned, and neither its net, the nets around it nor the nets inside them launch anything until it returns: it was abandoned \
                  when its firing was cancelled"
             )})
         );

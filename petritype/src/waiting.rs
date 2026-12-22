@@ -242,10 +242,6 @@ impl fmt::Display for Waiting {
     }
 }
 
-/// Why a firing that would take a token another firing reads waits.
-const TAKER_WHY: &str = "a firing that takes a token needs it alone, and one being read is held, \
-                         shared, until its firing lands. Fire it again once that firing has landed";
-
 /// Why a firing that would take a token an abandoned function keeps waits.
 const ABANDONED_TOKEN_WHY: &str = "a firing that ran out of time, passed its deadline or was \
                                    cancelled keeps every token it was handed in use, those put \
@@ -639,7 +635,7 @@ impl Net {
                         "{}. Fire it again once the function has returned",
                         crate::error::HANDED_WHY
                     ),
-                    (true, false) => TAKER_WHY.to_owned(),
+                    (true, false) => crate::error::TAKER_WHY.to_owned(),
                     (true, true) => ABANDONED_TOKEN_WHY.to_owned(),
                 };
                 let holder = found.map(|found| WaitingHolder {

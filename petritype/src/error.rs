@@ -2093,9 +2093,9 @@ pub enum NetError {
     /// inject, or a transition function's write into a net its token
     /// carries. Refused whole; the net is unchanged.
     #[error(
-        "place {name:?} ({place:?}) has no room for {adding} more {}: it holds {held} of its \
-         capacity of {capacity}",
-        if *.adding == 1 { "token" } else { "tokens" }
+        "place {name:?} ({place:?}) has a capacity of {capacity} and holds {held}, so it has room \
+         for {} and not for {adding}",
+        capacity.saturating_sub(*held)
     )]
     PlaceFull {
         /// The place.
@@ -2839,12 +2839,12 @@ impl FunctionStillRunning {
             }
         };
         if self.also.is_empty() {
-            let mut pieces = vec![Piece::text(
-                "the net launches nothing while the function of ",
-            )];
+            let mut pieces = vec![Piece::text("the function of ")];
             pieces.extend(named(self));
             pieces.push(Piece::text(format!(
-                "{} has not returned: it was abandoned when its firing {}",
+                "{} has not returned, and neither its net, the nets around it nor the nets \
+                 inside them launch anything until it returns: it was abandoned when its \
+                 firing {}",
                 if self.path.is_empty() || self.around {
                     ""
                 } else {
@@ -2855,7 +2855,8 @@ impl FunctionStillRunning {
             return pieces;
         }
         let mut pieces = vec![Piece::text(
-            "the net launches nothing while these functions have not returned: ",
+            "these functions have not returned, and neither their nets, the nets around them \
+             nor the nets inside them launch anything until they return: ",
         )];
         for (at, each) in std::iter::once(self).chain(&self.also).enumerate() {
             let lead = if at == 0 { "" } else { "; " };
@@ -2910,7 +2911,7 @@ impl std::fmt::Display for Outranked {
         };
         write!(
             f,
-            "transition {:?} is outranked: {firing}transition {:?}, of priority {}, {state}; a \
+            "transition {:?} is outranked, since {firing}transition {:?}, of priority {}, {state}; a \
              priority holds the transitions of lower priority in its net back",
             self.name, self.by_name, self.by_priority
         )
@@ -2946,8 +2947,9 @@ impl ThreadUnavailable {
             &format!("transition {:?}", self.name),
             (&self.path, self.names.as_deref()),
             &format!(
-                " cannot launch: no thread can be had for its transition function, which is not \
-                 inline: {}",
+                " did not launch: no thread could be had for its transition function ({}), so \
+                 nothing was taken and no firing was recorded; a transition function runs on a \
+                 thread of its own unless its transition is declared inline",
                 self.reason
             ),
         )
@@ -3240,9 +3242,8 @@ fn below_minimum_words(
 ) -> String {
     match landing {
         None => format!(
-            "place {name:?} ({place:?}) keeps {minimum}: {present} {} present and the write \
-             would leave {left}",
-            if present == 1 { "is" } else { "are" }
+            "place {name:?} ({place:?}) keeps {minimum}, and it would be left with {left} of the \
+             {present} present"
         ),
         Some(net) => format!(
             "landing the transition function's writes into net {net:?} is refused: place \
@@ -5881,7 +5882,7 @@ pub(crate) fn carrier_busy_pieces(error: &NetError) -> Vec<Piece> {
     );
     pieces.insert(
         0,
-        Piece::text(format!("transition {name:?} cannot launch now: ")),
+        Piece::text(format!("transition {name:?} waits for a free token: ")),
     );
     pieces.push(Piece::text(format!(", and {why}")));
     pieces
@@ -5972,6 +5973,12 @@ pub(crate) fn token_use_words(token_use: TokenUse) -> &'static str {
     }
 }
 
+/// Why a transition waits for a token a firing reads and it would take,
+/// with when to fire it again.
+pub(crate) const TAKER_WHY: &str = "a firing that takes a token needs it alone, and one being \
+                                    read is held, shared, until its firing lands. Fire it again \
+                                    once that firing has landed";
+
 /// Why a transition waits for a token its reset arc's filter over all
 /// would be handed and not take.
 pub(crate) const HANDED_WHY: &str =
@@ -6058,8 +6065,10 @@ pub(crate) fn being_read_pieces(error: &NetError) -> Vec<Piece> {
     pieces
 }
 
-/// [`NetError::TokensBeingRead`]'s message: the transition, the token it
-/// would take or its filter be handed, and the firing that reads it.
+/// [`NetError::TokensBeingRead`]'s message, in the words of a wait for a
+/// free token: the transition, the firing that reads the token it would
+/// take or its filter be handed, and why it waits, with when to fire it
+/// again.
 pub(crate) fn tokens_being_read_pieces(error: &NetError) -> Vec<Piece> {
     let NetError::TokensBeingRead {
         name,
@@ -6072,26 +6081,31 @@ pub(crate) fn tokens_being_read_pieces(error: &NetError) -> Vec<Piece> {
     else {
         unreachable!("the words of a TokensBeingRead");
     };
-    let what = if *takes {
-        "a token it would take"
+    let (what, why) = if *takes {
+        ("a token it would take", TAKER_WHY.to_owned())
     } else {
-        "a token its filter would be handed"
+        (
+            "a token its filter would be handed",
+            format!("{HANDED_WHY}. Fire it again once that firing has landed"),
+        )
     };
     let mut pieces = vec![Piece::text(format!(
-        "transition {name:?} cannot launch now: {what} is being read by "
+        "transition {name:?} waits for a free token: "
     ))];
     pieces.extend(reader_pieces(
         reader.as_ref().map(|(_, name)| name.as_str()),
         path,
         names.as_deref(),
     ));
-    pieces.push(Piece::text(if *takes {
-        ", until its firing lands".to_owned()
+    // The way to the reader's net ends in a clause of its own.
+    let after_way = if reader.is_some() && !path.is_empty() {
+        ","
     } else {
-        format!(
-            ", until its firing lands, and {HANDED_WHY}. Fire it again once that firing has landed"
-        )
-    }));
+        ""
+    };
+    pieces.push(Piece::text(format!(
+        "{after_way} reads {what}, until it lands, and {why}"
+    )));
     pieces
 }
 
@@ -6553,8 +6567,8 @@ mod tests {
             assert_eq!(
                 still(1, "Dry", kind).to_string(),
                 format!(
-                    "the net launches nothing while the function of firing 1 of transition \
-                     \"Dry\" has not returned: it was abandoned when its firing {why}"
+                    "the function of firing 1 of transition \
+                     \"Dry\" has not returned, and neither its net, the nets around it nor the nets inside them launch anything until it returns: it was abandoned when its firing {why}"
                 )
             );
         }
@@ -6568,7 +6582,7 @@ mod tests {
         ];
         assert_eq!(
             first.to_string(),
-            "the net launches nothing while these functions have not returned: the function of \
+            "these functions have not returned, and neither their nets, the nets around them nor the nets inside them launch anything until they return: the function of \
              firing 1 of transition \"Dry\", abandoned when its firing ran out of time; the \
              function of firing 2 of transition \"Glaze\" in a net around this one or one it \
              replaced, abandoned when its firing passed its deadline; the function of firing 3 of \
@@ -6661,10 +6675,7 @@ mod tests {
                 (timed_out.to_string(), named.clone()),
                 (passed(false).to_string(), named.clone()),
                 (passed(true).to_string(), named.clone()),
-                (
-                    abandoned.to_string(),
-                    format!("the net launches nothing while the function of {named}"),
-                ),
+                (abandoned.to_string(), format!("the function of {named}")),
                 (
                     deadline_failed.to_string(),
                     format!("the net_time_deadline of {named}"),

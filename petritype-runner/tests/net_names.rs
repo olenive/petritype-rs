@@ -1358,7 +1358,7 @@ fn not_loaded(template: Option<&str>) -> String {
 fn a_library_refusal_a_function_met_names_its_nets_as_nets_that_are_not_loaded() {
     let busy = |net: &str| {
         format!(
-            "transition \"Unload\" cannot launch now: a firing of transition \"Work\" is reserved \
+            "transition \"Unload\" waits for a free token: a firing of transition \"Work\" is reserved \
              in {net}, which a token it would take at place \"Yard\" carries, until it lands or \
              is cancelled, and an arc that takes passes over a token whose net, at any depth, has \
              a firing reserved, unless every token the arc takes is passed on, so that the firing \
@@ -1403,8 +1403,7 @@ fn a_library_refusal_a_function_met_names_its_nets_as_nets_that_are_not_loaded()
         (
             "thread-unavailable",
             "transition \"Turn\" in a net that is not loaded, which token 0 at place \"Wheels\" \
-             carries, cannot launch: no thread can be had for its transition function, which is \
-             not inline: no threads here"
+             carries, did not launch: no thread could be had for its transition function (no threads here), so nothing was taken and no firing was recorded; a transition function runs on a thread of its own unless its transition is declared inline"
                 .to_owned(),
         ),
     ] {
@@ -1545,12 +1544,12 @@ fn a_refused_command_names_no_id_of_the_library() {
         (
             "overfill",
             "place_full",
-            "place \"Shelf\" has no room for 1 more token: it holds 1 of its capacity of 1",
+            "place \"Shelf\" has a capacity of 1 and holds 1, so it has room for 0 and not for 1",
         ),
         (
             "below",
             "below_minimum",
-            "place \"Float\" keeps 1: 1 is present and the write would leave 0",
+            "place \"Float\" keeps 1, and it would be left with 0 of the 1 present",
         ),
     ] {
         let lines = h.send("press", json!({"control": control}));
@@ -1564,8 +1563,7 @@ fn a_refused_command_names_no_id_of_the_library() {
     let lines = h.send("inject", json!({"place": "Shelf", "token": 3}));
     assert_eq!(
         lines.last().expect("an answer")["error"],
-        json!({"code": "place_full", "message": "place \"Shelf\" has no room for 1 more token: it \
-                holds 1 of its capacity of 1"})
+        json!({"code": "place_full", "message": "place \"Shelf\" has a capacity of 1 and holds 1, so it has room for 0 and not for 1"})
     );
 }
 
@@ -1734,7 +1732,7 @@ fn no_text_names_a_net_by_the_core_s_id_nor_a_named_place_or_transition_by_its_i
         "is given a net that cannot come under this net's clock: transition \"Work\" is reserved \
          in a net that is not loaded",
         "place \"Shelf\" holds no token 99",
-        "place \"Shelf\" has no room for 1 more token",
+        "place \"Shelf\" has a capacity of 1 and holds 1, so it has room for 0 and not for 1",
         "place \"Float\" keeps 1",
         "the net did not build: place \"Yard\"",
     ] {

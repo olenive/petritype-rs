@@ -320,7 +320,7 @@ fn failure_words(watcher: &Watcher, event: &Event, net: &Net, panic: &(dyn Any +
     let at = if net.id == watcher.net {
         String::new()
     } else {
-        format!(" in the net {} inside it", net.display_name())
+        format!(" in the net {:?} inside it", net.display_name())
     };
     format!(
         "observer {} of the net {:?} failed when told of {event:?}{at}: it panicked: {message}; \

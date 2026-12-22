@@ -198,19 +198,24 @@ fn a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_token_is_i
                 "{case}: {refused:?}"
             );
             let (what, why) = if read == 1 {
-                ("a token it would take", "")
+                (
+                    "a token it would take",
+                    "a firing that takes a token needs it alone, and one being read is held, \
+                     shared, until its firing lands",
+                )
             } else {
                 (
                     "a token its filter would be handed",
-                    ", and its filter is handed every token the other arcs leave, none in use, so \
-                     it waits while one is. Fire it again once that firing has landed",
+                    "its filter is handed every token the other arcs leave, none in use, so it \
+                     waits while one is",
                 )
             };
             assert_eq!(
                 refused.to_string(),
                 format!(
-                    "transition \"T\" cannot launch now: {what} is being read by the firing of \
-                     transition \"Hold\", until its firing lands{why}"
+                    "transition \"T\" waits for a free token: the firing of transition \"Hold\" \
+                     reads {what}, until it lands, and {why}. Fire it again once that firing has \
+                     landed"
                 ),
                 "{case}"
             );
@@ -295,10 +300,10 @@ fn a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_handed_is_
         );
         assert_eq!(
             refused.to_string(),
-            "transition \"T\" cannot launch now: a token its filter would be handed is being read \
-             by the firing of transition \"Hold\", until its firing lands, and its filter is \
-             handed every token the other arcs leave, none in use, so it waits while one is. \
-             Fire it again once that firing has landed",
+            "transition \"T\" waits for a free token: the firing of transition \"Hold\" reads a \
+             token its filter would be handed, until it lands, and its filter is handed every \
+             token the other arcs leave, none in use, so it waits while one is. Fire it again \
+             once that firing has landed",
             "beside {beside}"
         );
         assert_eq!(values(&net, p), [1, 2, 3, 5], "beside {beside}");

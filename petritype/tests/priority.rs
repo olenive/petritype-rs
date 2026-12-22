@@ -72,7 +72,7 @@ fn a_higher_priority_that_is_firable_holds_a_lower_one_back() {
     assert_eq!((*transition, *by, *in_flight), (low, high, false));
     assert_eq!(
         refused.to_string(),
-        "transition \"Low\" is outranked: transition \"High\", of priority 1, is firable; a \
+        "transition \"Low\" is outranked, since transition \"High\", of priority 1, is firable; a \
          priority holds the transitions of lower priority in its net back"
     );
     assert!(matches!(
@@ -111,7 +111,7 @@ fn a_firing_keeps_the_priority_of_its_launch_and_holds_lower_ones_back_in_flight
     );
     assert_eq!(
         outranked.to_string(),
-        "transition \"Low\" is outranked: a firing of transition \"High\", of priority 1, is \
+        "transition \"Low\" is outranked, since a firing of transition \"High\", of priority 1, is \
          in flight; a priority holds the transitions of lower priority in its net back"
     );
 
@@ -168,7 +168,7 @@ fn an_outranked_transition_is_told_the_first_firable_and_else_the_earliest_firin
     );
     assert_eq!(
         outranked.to_string(),
-        "transition \"Low\" is outranked: transition \"Second\", of priority 2.5, is firable; a \
+        "transition \"Low\" is outranked, since transition \"Second\", of priority 2.5, is firable; a \
          priority holds the transitions of lower priority in its net back"
     );
     gate.open();
@@ -197,7 +197,7 @@ fn an_outranked_transition_is_told_the_first_firable_and_else_the_earliest_firin
     );
     assert_eq!(
         outranked.to_string(),
-        "transition \"Low\" is outranked: a firing of transition \"Second\", of priority 2.5, is \
+        "transition \"Low\" is outranked, since a firing of transition \"Second\", of priority 2.5, is \
          in flight; a priority holds the transitions of lower priority in its net back"
     );
     gate.open();

@@ -768,7 +768,7 @@ fn break_one_at_the_minimum_is_refused_below_minimum() {
         refused["message"]
             .as_str()
             .unwrap()
-            .ends_with("keeps 2: 2 are present and the write would leave 1"),
+            .ends_with("keeps 2, and it would be left with 1 of the 2 present"),
         "the net's words: {refused}"
     );
     assert_eq!(pots(&h.state(), "Shelf"), ["g1", "g2"]);

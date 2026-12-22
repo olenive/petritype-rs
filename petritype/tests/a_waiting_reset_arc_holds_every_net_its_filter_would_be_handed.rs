@@ -515,7 +515,7 @@ fn a_fire_of_sweep_by_name_neither_begins_nor_ends_the_hold() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Sweep\" cannot launch now: a firing of transition \"Work\" is in flight \
+            "transition \"Sweep\" waits for a free token: a firing of transition \"Work\" is in flight \
              in net \"{worker_net:?}\", which a token its filter would be handed at place \"Yard\" \
              carries, until it lands, and its filter is handed every token the other arcs leave, \
              none in use, so it waits while one is. Fire it again once that firing has landed"

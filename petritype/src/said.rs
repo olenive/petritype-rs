@@ -1023,7 +1023,7 @@ mod tests {
                     held: 1,
                     adding: 1,
                 }),
-                "place \"Shelf\" has no room for 1 more token: it holds 1 of its capacity of 1",
+                "place \"Shelf\" has a capacity of 1 and holds 1, so it has room for 0 and not for 1",
             ),
             (
                 Box::new(NetError::TooFewTokens {
@@ -1043,7 +1043,7 @@ mod tests {
                     left: 1,
                     landing: None,
                 }),
-                "place \"Shelf\" keeps 2: 2 are present and the write would leave 1",
+                "place \"Shelf\" keeps 2, and it would be left with 1 of the 2 present",
             ),
             (
                 Box::new(NetError::NoClonePlace {
@@ -1153,9 +1153,9 @@ mod tests {
                     summary: Box::new(RunSummary::default()),
                     error: stopped,
                 }),
-                "the run stopped: the net launches nothing while the function of firing 1 of \
+                "the run stopped: the function of firing 1 of \
                  transition \"Watch\" in <9 Worker>, a net inside <5 NetId(5)>, which token 1 at place \
-                 \"Dock\" carries, has not returned: it was abandoned when its firing ran out of time",
+                 \"Dock\" carries, has not returned, and neither its net, the nets around it nor the nets inside them launch anything until it returns: it was abandoned when its firing ran out of time",
             ),
             (
                 Box::new(DriverError::ThreadUnavailable {
@@ -1168,9 +1168,7 @@ mod tests {
                         names: None,
                     },
                 }),
-                "the run stopped: transition \"Turn\" in a net inside this one, cannot launch: no \
-                 thread can be had for its transition function, which is not inline: no threads \
-                 here",
+                "the run stopped: transition \"Turn\" in a net inside this one, did not launch: no thread could be had for its transition function (no threads here), so nothing was taken and no firing was recorded; a transition function runs on a thread of its own unless its transition is declared inline",
             ),
             (
                 Box::new(DriverError::NoSpawner {

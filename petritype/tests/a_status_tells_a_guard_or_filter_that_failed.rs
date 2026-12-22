@@ -1,0 +1,374 @@
+//! A guard or a filter that panics as a transition's enabling is worked
+//! out is told in its status, `enabling_failed`, and never goes on from a
+//! status, one transition's or the listing: the transition is not enabled,
+//! not firable, holds nothing back and is held back by nothing. So at every
+//! stage of the working-out: the search for a binding, the enabling degree
+//! and what a place's limit holds it back by. A fire, a step and a run
+//! still panic with the function's words. A status keeps what the function
+//! failed with for its piece of work, so a choice in that piece of work
+//! fails with the same words without asking again, and the next piece of
+//! work asks afresh (`rules/nets-and-tokens.md` 13, 14). Each function
+//! records its call.
+
+#[path = "support/call_counts.rs"]
+mod call_counts;
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use petritype::drivers::{self, Limits, Mode};
+use petritype::{
+    Filter, Guard, InhibitorArc, Lent, Net, NetBuilder, PlaceRef, ResetArc, TakeArc, TransitionId,
+    TransitionStatus,
+};
+
+use call_counts::{Calls, check};
+
+/// The designer's functions of `High` that may fail, each by the name its
+/// calls are recorded under.
+const WHERE: [&str; 4] = ["guard", "filter", "filter_over_all", "inhibitor_filter"];
+
+/// The stage of the working-out at which the function fails.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stage {
+    /// The search for a binding: it fails of the first token it is asked
+    /// about.
+    Search,
+    /// The enabling degree: `High` has an auto-concurrency of 2, and the
+    /// guard or the filter passes the oldest token of `P` and fails of the
+    /// next, which only the degree asks about.
+    Degree,
+    /// What a place's limit holds `High` back by: `P` keeps 2, so the
+    /// search for a binding stops before it asks anything, and only the
+    /// search with no limit looked at asks the functions.
+    HeldBack,
+}
+
+const STAGES: [Stage; 3] = [Stage::Search, Stage::Degree, Stage::HeldBack];
+
+/// The functions that may fail at `stage`: at the enabling degree, only
+/// those asked about the second token of `P`.
+fn failing_at(stage: Stage) -> &'static [&'static str] {
+    match stage {
+        Stage::Degree => &WHERE[..2],
+        Stage::Search | Stage::HeldBack => &WHERE,
+    }
+}
+
+/// A net, its transitions, the places they put into and the record of
+/// its calls.
+struct Bench {
+    net: Net,
+    high: TransitionId,
+    low: TransitionId,
+    outputs: [PlaceRef<u32>; 2],
+    calls: Calls,
+}
+
+impl Bench {
+    /// Whether nothing has fired: neither transition put a token.
+    fn nothing_fired(&self) -> bool {
+        self.outputs
+            .iter()
+            .all(|place| self.net.count(place.id()) == 0)
+    }
+}
+
+/// `High`, of priority 5, takes `x` from `P`, holding 1 and 2, through its
+/// filter, which its guard is asked of; every token of `Bin`, holding 3,
+/// through a filter over all; and is held back by a token of `Stop`,
+/// holding 9, that its inhibitor arc's filter accepts, which it refuses.
+/// `Low`, of priority 0, takes from `R`, holding 7, and asks no designer's
+/// function. The function `fails` names panics, saying `the <fails>
+/// fails`, as `stage` says; any other name fails nothing. The net does not
+/// check what it keeps, since the check asks the functions too.
+fn bench(fails: &'static str, stage: Stage) -> Bench {
+    let calls = Calls::new();
+    let from = if stage == Stage::Degree { 2 } else { 1 };
+    let mut b = NetBuilder::new();
+    let p = b.place::<u32>("P");
+    let bin = b.place::<u32>("Bin");
+    let stop = b.place::<u32>("Stop");
+    let q = b.place::<u32>("Q");
+    let r = b.place::<u32>("R");
+    let s = b.place::<u32>("S");
+    b.seed(p, [1, 2]);
+    b.seed(bin, [3]);
+    b.seed(stop, [9]);
+    b.seed(r, [7]);
+    if stage == Stage::HeldBack {
+        b.minimum(p, 2);
+    }
+    let fail = move |function: &str, token: u32| {
+        assert!(!(function == fails && token >= from), "the {fails} fails");
+    };
+    let (filter, guard, over_all, inhibitor) =
+        (calls.clone(), calls.clone(), calls.clone(), calls.clone());
+    let mut high = b.transition(
+        "High",
+        (
+            TakeArc::new(p)
+                .filter(Filter::function("wanted", move |x: &u32| {
+                    filter.record("filter", x);
+                    fail("filter", *x);
+                    true
+                }))
+                .named("x"),
+            ResetArc::new(bin)
+                .filter_all("binned", move |tokens: &[&u32]| {
+                    let written: Vec<String> = tokens.iter().map(ToString::to_string).collect();
+                    over_all.record("filter_over_all", written.join(","));
+                    fail("filter_over_all", 1);
+                    tokens.to_vec()
+                })
+                .named("bin"),
+        ),
+        (q.named("y"),),
+        |x: Lent<u32>, _: Vec<Lent<u32>>| (*x,),
+    );
+    high.guard(Guard::function("fits", ("x",), move |x: &u32| {
+        guard.record("guard", x);
+        fail("guard", *x);
+        true
+    }))
+    .inhibitor(
+        InhibitorArc::new(stop)
+            .filter(Filter::function("stopping", move |token: &u32| {
+                inhibitor.record("inhibitor_filter", token);
+                fail("inhibitor_filter", 1);
+                false
+            }))
+            .named("stop"),
+    )
+    .priority(5.0)
+    .auto_concurrency(if stage == Stage::Degree { 2 } else { 1 })
+    .inline();
+    let high = high.id();
+    let low = b
+        .transition(
+            "Low",
+            (TakeArc::new(r).named("y"),),
+            (s.named("z").passing_on("y"),),
+            |y: Lent<u32>| (y.pass_on(),),
+        )
+        .inline()
+        .id();
+    let mut net = b.build().expect("the bench builds");
+    net.check_kept_answers(false);
+    Bench {
+        net,
+        high,
+        low,
+        outputs: [q, s],
+        calls,
+    }
+}
+
+/// The words a panic of `call` carried, or `None` where it did not panic.
+fn panicked<R>(call: impl FnOnce() -> R) -> Option<String> {
+    catch_unwind(AssertUnwindSafe(call)).err().map(|payload| {
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|words| (*words).to_owned())
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// Checks that `status` tells a guard or a filter that failed: not enabled,
+/// not firable, holding nothing back and held back by nothing, and nothing
+/// else told.
+fn assert_failed(status: &TransitionStatus, case: &str) {
+    assert!(status.enabling_failed, "{case}: {status:?}");
+    assert_eq!(
+        (
+            status.enabled,
+            status.enabling_degree,
+            status.waiting_for_free_token,
+            status.firable
+        ),
+        (false, 0, false, false),
+        "{case}: {status:?}"
+    );
+    assert!(
+        status.priority.is_none() && status.outranked_by.is_none() && status.held_back.is_none(),
+        "{case}: {status:?}"
+    );
+    assert!(
+        !status.priority_failed && !status.timing_failed,
+        "{case}: {status:?}"
+    );
+    assert!(
+        status.enabled_since.is_none() && status.due.is_none(),
+        "{case}: {status:?}"
+    );
+}
+
+/// Checks that `status` is of `Low`, firable and held back by nothing.
+fn assert_free(status: &TransitionStatus, case: &str) {
+    assert!(
+        status.firable && status.outranked_by.is_none() && !status.enabling_failed,
+        "{case}: held back by nothing that failed, {status:?}"
+    );
+}
+
+#[test]
+fn a_listing_tells_the_failure_at_every_stage_and_holds_nothing_back() {
+    for stage in STAGES {
+        for &fails in failing_at(stage) {
+            let case = format!("{fails} fails at {stage:?}");
+            let bench = bench(fails, stage);
+            let statuses = bench.net.transition_statuses();
+            assert_failed(&statuses[bench.high.index() as usize], &case);
+            assert_free(&statuses[bench.low.index() as usize], &case);
+        }
+    }
+}
+
+#[test]
+fn a_status_of_one_tells_the_failure_at_every_stage() {
+    for stage in STAGES {
+        for &fails in failing_at(stage) {
+            let case = format!("{fails} fails at {stage:?}");
+            let bench = bench(fails, stage);
+            let status = bench.net.transition_status(bench.high).expect("High");
+            assert_failed(&status, &case);
+        }
+    }
+    // Low asks High, whose bindings fail, which then holds nothing back.
+    for &fails in &WHERE {
+        let bench = bench(fails, Stage::Search);
+        let status = bench.net.transition_status(bench.low).expect("Low");
+        assert_free(&status, &format!("{fails} fails, the status of Low"));
+    }
+}
+
+/// What a listing asks of each function, by stage: each is asked once, the
+/// one that fails last.
+#[test]
+#[rustfmt::skip]
+fn a_listing_asks_each_function_once_and_stops_at_the_one_that_fails() {
+    for (stage, fails, expected) in [
+        (Stage::Search, "guard", "
+            inhibitor_filter(9) filter(1) guard(1) -- the search for a binding
+        "),
+        (Stage::Degree, "guard", "
+            inhibitor_filter(9) filter(1) guard(1) filter_over_all(3) -- the search for a binding
+            filter(2) guard(2) -- the enabling degree; other: the second token of P
+        "),
+        (Stage::Degree, "filter", "
+            inhibitor_filter(9) filter(1) guard(1) filter_over_all(3) -- the search for a binding
+            filter(2) -- the enabling degree; other: the second token of P
+        "),
+        (Stage::HeldBack, "guard", "
+            inhibitor_filter(9) filter(1) guard(1) -- what P's minimum holds it back by: the search with no limit
+        "),
+        (Stage::HeldBack, "filter_over_all", "
+            inhibitor_filter(9) filter(1) guard(1) filter_over_all(3) -- what P's minimum holds it back by
+        "),
+    ] {
+        let case = format!("{fails} fails at {stage:?}");
+        let bench = bench(fails, stage);
+        let statuses = bench.net.transition_statuses();
+        assert!(statuses[bench.high.index() as usize].enabling_failed, "{case}");
+        check(&case, &bench.calls.take(), expected);
+    }
+}
+
+#[test]
+fn a_transition_whose_functions_answer_says_nothing_failed() {
+    for stage in STAGES {
+        let bench = bench("nothing", stage);
+        let statuses = bench.net.transition_statuses();
+        let high = &statuses[bench.high.index() as usize];
+        let low = &statuses[bench.low.index() as usize];
+        assert!(!high.enabling_failed && !low.enabling_failed, "{stage:?}");
+        if stage == Stage::HeldBack {
+            assert!(!high.enabled && high.held_back.is_some(), "{high:?}");
+            assert!(low.firable, "{low:?}");
+        } else {
+            assert!(high.firable, "{high:?}");
+            assert!(low.outranked_by.is_some(), "{low:?}");
+        }
+    }
+}
+
+#[test]
+fn a_fire_a_step_and_a_run_still_fail_with_the_function_s_words() {
+    type Act = fn(&mut Net, TransitionId);
+    let acts: [(&str, Act); 5] = [
+        ("an unnamed fire", |net, _| drop(net.fire(None))),
+        ("a fire of High", |net, high| drop(net.fire(high))),
+        ("a step", |net, _| drop(net.step())),
+        ("a sequential run", |net, _| {
+            drop(drivers::run(net, Mode::Sequential, Limits::default()));
+        }),
+        ("a concurrent run", |net, _| {
+            drop(drivers::run(net, Mode::Concurrent, Limits::default()));
+        }),
+    ];
+    for &fails in &WHERE {
+        for (act, call) in acts {
+            let case = format!("{fails} fails, {act}");
+            let mut bench = bench(fails, Stage::Search);
+            let statuses = bench.net.transition_statuses();
+            assert!(
+                statuses[bench.high.index() as usize].enabling_failed,
+                "{case}"
+            );
+            let high = bench.high;
+            let words = panicked(|| call(&mut bench.net, high));
+            assert_eq!(words, Some(format!("the {fails} fails")), "{case}");
+            assert!(bench.nothing_fired(), "{case}");
+        }
+    }
+}
+
+/// Within the piece of work of a listing that met the failure, a choice
+/// fails with the same words and asks nothing: the failure stands there,
+/// at whichever stage it was met. The next piece of work asks afresh what
+/// failed, and no more: a failed search for a binding is made again, while
+/// bindings found before a later stage failed stand, so that only that
+/// stage's question is asked again.
+#[test]
+#[rustfmt::skip]
+fn a_choice_in_the_piece_of_work_of_the_status_fails_with_what_it_kept_without_asking() {
+    for (stage, next) in [
+        (Stage::Search, "inhibitor_filter(9) filter(1) guard(1) -- the search for a binding, afresh"),
+        (Stage::Degree, "guard(2) -- the enabling degree, afresh; the bindings stand"),
+        (Stage::HeldBack, "guard(1) -- what P's minimum holds it back by, afresh"),
+    ] {
+        let case = format!("the guard fails at {stage:?}");
+        let mut bench = bench("guard", stage);
+        {
+            let _work = bench.net.piece_of_work();
+            let statuses = bench.net.transition_statuses();
+            assert!(statuses[bench.high.index() as usize].enabling_failed, "{case}");
+            bench.calls.take();
+            let words = panicked(|| bench.net.fire(None));
+            assert_eq!(words, Some("the guard fails".to_owned()), "{case}");
+            check(&format!("{case}, the choice"), &bench.calls.take(), "");
+        }
+        assert!(bench.nothing_fired(), "{case}");
+        let statuses = bench.net.transition_statuses();
+        assert!(statuses[bench.high.index() as usize].enabling_failed, "{case}");
+        check(&format!("{case}, the next listing"), &bench.calls.take(), next);
+    }
+}
+
+#[test]
+fn a_net_inside_tells_its_own_failure() {
+    let inner = bench("filter", Stage::Search);
+    let mut b = NetBuilder::new();
+    let units = b.place_nested::<Net>("Units");
+    b.seed(units, [inner.net]);
+    let outer = b.build().expect("the outer net builds");
+    let (token, _) = outer.tokens(units.id()).next().expect("a unit");
+    let nets = outer.nested(units.id(), token).expect("a nested place");
+    let statuses = nets[0].1.transition_statuses();
+    assert_failed(&statuses[inner.high.index() as usize], "the net inside");
+    assert_free(&statuses[inner.low.index() as usize], "the net inside");
+}

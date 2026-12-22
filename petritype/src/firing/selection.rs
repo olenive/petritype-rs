@@ -9,7 +9,7 @@ use crate::error::{
     NetError, NotEnabledReason, Outranked, PathStep, SelectionFailed, SelectionFault, TokenUse,
 };
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
-use crate::kept::{Answer, Part};
+use crate::kept::{Answer, Part, Wait};
 use crate::limits::{Unfit, held_back};
 use crate::net::{Net, slot_of};
 use crate::param::param_slot;
@@ -84,7 +84,10 @@ pub enum TieBreak {
 /// Where one transition stands with respect to firing, as
 /// [`Net::transition_statuses`] and [`Net::transition_status`] tell it to a
 /// reader: everything about it, worked out once. A guard, filter, key or
-/// priority function that panics is caught there.
+/// priority function that panics is caught there and told
+/// ([`enabling_failed`](TransitionStatus::enabling_failed),
+/// [`priority_failed`](TransitionStatus::priority_failed)), never let go
+/// on.
 ///
 /// ```
 /// use petritype::{Lent, NetBuilder, ReadArc, TakeArc};
@@ -112,7 +115,8 @@ pub enum TieBreak {
 #[non_exhaustive]
 pub struct TransitionStatus {
     /// Whether it is enabled, by the rules in [`Net::enabled`]; false for
-    /// one whose guard, filters or key functions panicked.
+    /// one whose guard, filters or key functions panicked
+    /// ([`enabling_failed`](TransitionStatus::enabling_failed)).
     pub enabled: bool,
     /// Its enabling degree: how many more of its firings could start now,
     /// 0 where it is not enabled. The search for a binding a launch makes,
@@ -152,6 +156,14 @@ pub struct TransitionStatus {
     /// that is enabled, not firable and below a firable transition or a
     /// firing in flight, a timed one not yet due included.
     pub outranked_by: Option<Outranker>,
+    /// Whether its guard or one of its filters panicked as its enabling was
+    /// worked out: as its bindings were searched for, its enabling degree
+    /// counted, or what a place's limit holds it back by looked for. Such a
+    /// transition is told not enabled, at degree 0, not firable, with no
+    /// priority, holding nothing back and held back by nothing, and
+    /// nothing else is told of it. A key function that panics as the
+    /// search reads a token's key is told so too.
+    pub enabling_failed: bool,
     /// Whether its priority function failed, asked of the binding a launch
     /// would take: it answered what is not a finite number, or panicked.
     /// Such a transition is not firable, holds nothing back and is
@@ -170,6 +182,31 @@ pub struct TransitionStatus {
     /// that failed.
     pub timing_failed: bool,
 }
+
+impl TransitionStatus {
+    /// The status of a transition whose guard or one of its filters
+    /// panicked as its enabling was worked out: that alone is told.
+    fn failed_enabling() -> TransitionStatus {
+        TransitionStatus {
+            enabled: false,
+            enabling_degree: 0,
+            waiting_for_free_token: false,
+            held_back: None,
+            priority: None,
+            firable: false,
+            outranked_by: None,
+            enabling_failed: true,
+            priority_failed: false,
+            enabled_since: None,
+            due: None,
+            timing_failed: false,
+        }
+    }
+}
+
+/// Whether a transition is enabled, its enabling degree, and what a place's
+/// limit holds it back by, as its status tells them.
+type Described = (bool, u32, Option<NotEnabledReason>);
 
 /// One transition as the choice sees it.
 #[derive(Debug, Clone, Copy)]
@@ -539,12 +576,16 @@ impl Net {
     /// such as a viewer or a runner tells it: its priority and whether
     /// it is firable.
     ///
-    /// Where [`firable`](Net::firable) fails, this reads on: a
-    /// transition whose priority function answers what is not a finite
-    /// number, or whose guard, filters or priority function panic, is told
-    /// with no priority and not firable, and holds nothing back in this
-    /// reading, as a guard that says no would. The panic is caught here
-    /// and goes no further.
+    /// Where [`firable`](Net::firable) fails, this reads on, and no
+    /// designer's function that fails makes it fail: a transition whose
+    /// guard or filters panic, at any stage of the working-out, is told
+    /// [`enabling_failed`](TransitionStatus::enabling_failed), not enabled;
+    /// one whose priority function answers what is not a finite number, or
+    /// panics, [`priority_failed`](TransitionStatus::priority_failed); one
+    /// whose timing failed, `timing_failed`. Each is told not firable, and
+    /// holds nothing back in this reading. The panic is caught here and
+    /// goes no further: it is kept for the piece of work, so that a choice
+    /// in it fails with the same words without asking again.
     ///
     /// Each also says whether it is enabled, its enabling degree, whether
     /// it waits for a free token, what a place's limit holds it back by,
@@ -558,51 +599,71 @@ impl Net {
         let stood: Vec<(Ranked, Option<f64>, bool, bool)> = (0..self.transitions.len())
             .map(|index| self.stands(index, now, false))
             .collect();
-        let ranking = self.ranked_all(stood.iter().map(|each| each.0).collect());
+        let described: Vec<(Option<Described>, Option<Wait>)> = (0..self.transitions.len())
+            .map(|index| (self.described(index), self.wait_of(index)))
+            .collect();
+        // One whose guard or filters failed holds nothing back, whichever
+        // stage met the failure.
+        let ranking = self.ranked_all(
+            stood
+                .iter()
+                .zip(&described)
+                .map(|(stood, (described, _))| match described {
+                    Some(_) => stood.0,
+                    None => Ranked::NONE,
+                })
+                .collect(),
+        );
         let outranker = self.outranker(&ranking);
-        (0..ranking.each.len())
-            .map(|index| {
-                let (_, priority, priority_failed, timing_failed) = stood[index];
-                let (enabled, enabling_degree, held_back) = self.described(index);
-                // By the priority it is told, so that a timed transition not
-                // yet due is held back as it will be once due.
-                let outranked = !ranking.is_firable(index)
-                    && priority
-                        .zip(ranking.top)
-                        .is_some_and(|(own, top)| own < top);
-                let wait = self.wait_of(index);
-                TransitionStatus {
-                    enabled,
-                    enabling_degree,
-                    waiting_for_free_token: enabled && enabling_degree == 0,
-                    held_back,
-                    priority,
-                    firable: ranking.is_firable(index),
-                    outranked_by: outranker.filter(|_| outranked),
-                    priority_failed,
-                    enabled_since: wait.map(|wait| wait.start),
-                    due: wait.and_then(|wait| wait.due?.ok()),
-                    timing_failed,
-                }
-            })
+        stood
+            .into_iter()
+            .zip(described)
+            .enumerate()
+            .map(
+                |(index, ((_, priority, priority_failed, timing_failed), described))| {
+                    let (Some((enabled, enabling_degree, held_back)), wait) = described else {
+                        return TransitionStatus::failed_enabling();
+                    };
+                    // By the priority it is told, so that a timed transition not
+                    // yet due is held back as it will be once due.
+                    let outranked = !ranking.is_firable(index)
+                        && priority
+                            .zip(ranking.top)
+                            .is_some_and(|(own, top)| own < top);
+                    TransitionStatus {
+                        enabled,
+                        enabling_degree,
+                        waiting_for_free_token: enabled && enabling_degree == 0,
+                        held_back,
+                        priority,
+                        firable: ranking.is_firable(index),
+                        outranked_by: outranker.filter(|_| outranked),
+                        enabling_failed: false,
+                        priority_failed,
+                        enabled_since: wait.map(|wait| wait.start),
+                        due: wait.and_then(|wait| wait.due?.ok()),
+                        timing_failed,
+                    }
+                },
+            )
             .collect()
     }
 
     /// The status of one transition now: its entry in
     /// [`transition_statuses`](Net::transition_statuses), worked out in a
     /// piece of work of its own, in which its own designer's functions are
-    /// asked once and a panic among them is caught as there. `None` for an
-    /// unknown id.
+    /// asked once and a panic among them is caught and told as there.
+    /// `None` for an unknown id.
     ///
     /// Whether it is firable, and what outranks it, turn on the rest of the
     /// net, so of the other transitions it asks only those whose priority
     /// could be above its own: none where it has no priority, being not
-    /// enabled or its priority or timing having failed; else each whose
-    /// priority is a function, then of those that declare a higher number,
-    /// highest first, each until the highest firable one is known. Of those
-    /// it asks only for a binding and its priority, and of the
-    /// [timed](crate::timing) ones that read external state it notes only
-    /// those it asks.
+    /// enabled or its guard, filters, priority or timing having failed;
+    /// else each whose priority is a function, then of those that declare a
+    /// higher number, highest first, each until the highest firable one is
+    /// known. Of those it asks only for a binding and its priority, and of
+    /// the [timed](crate::timing) ones that read external state it notes
+    /// only those it asks.
     ///
     /// ```
     /// use petritype::{Lent, NetBuilder, TakeArc};
@@ -630,7 +691,11 @@ impl Net {
         let _work = self.begin_need();
         let now = self.timed_now();
         let (ranked, priority, priority_failed, timing_failed) = self.stands(index, now, true);
-        let (enabled, enabling_degree, held_back) = self.described(index);
+        let Some((enabled, enabling_degree, held_back)) = self.described(index) else {
+            // Noted as any reading notes it, though no wait is told.
+            self.wait_alone(index);
+            return Some(TransitionStatus::failed_enabling());
+        };
         let (firable, outranked_by) = match priority {
             None => (false, None),
             Some(own) => {
@@ -655,6 +720,7 @@ impl Net {
             priority,
             firable,
             outranked_by,
+            enabling_failed: false,
             priority_failed,
             enabled_since: wait.map(|wait| wait.start),
             due: wait.and_then(|wait| wait.due?.ok()),
@@ -712,10 +778,10 @@ impl Net {
 
     /// Whether the transition at `index` is enabled, its enabling degree,
     /// and what a place's limit holds it back by, from what the net keeps,
-    /// each worked out here if not yet: a guard, filter or key function
-    /// that panics leaves it not enabled, at degree 0 and held back by
-    /// nothing, the panic caught here.
-    fn described(&self, index: usize) -> (bool, u32, Option<NotEnabledReason>) {
+    /// each worked out here if not yet; `None` where a guard, filter or key
+    /// function panicked as they were worked out, now or earlier in the
+    /// piece of work, the panic caught here.
+    fn described(&self, index: usize) -> Option<Described> {
         catch_unwind(AssertUnwindSafe(|| {
             let enabled = self.kept_enabled(index);
             let degree = self.kept_degree(index);
@@ -729,7 +795,7 @@ impl Net {
             };
             (enabled, degree, held_back)
         }))
-        .unwrap_or((false, 0, None))
+        .ok()
     }
 
     /// The transition at `index` as the choice sees it, from what the net

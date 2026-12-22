@@ -1,5 +1,6 @@
-//! A transition's guard and placement function on the wire, and the net's
-//! own code panicking in a filter while a launch searches for a binding.
+//! A transition's guard and placement function on the wire, the net's own
+//! code panicking in a filter while a launch searches for a binding, and a
+//! guard that panics told in a state and an `enabled` as `enabling_failed`.
 
 use std::time::Duration;
 
@@ -248,5 +249,106 @@ fn a_filter_that_panics_while_a_launch_searches_is_net_function_failed() {
     assert_eq!(
         state["progress"]["counts"],
         json!({"reserved": 0, "launched": 0, "landed": 0, "failed": 0})
+    );
+}
+
+/// `In -Act-> Out`, whose guard `by_mood`, asked of the token and the
+/// parameter `mood`, panics in a bad mood, says no in a mood of `no` and
+/// yes in any other.
+fn moody(_: &Params) -> Result<petritype::Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let input = b.place::<u32>("In");
+    let output = b.place::<u32>("Out");
+    b.seed(input, [1]);
+    b.serializable_param("mood", "fine".to_owned());
+    b.transition(
+        "Act",
+        (TakeArc::new(input).named("x"),),
+        (output.named("y").passing_on("x"),),
+        |x: Lent<u32>| (x.pass_on(),),
+    )
+    .guard(Guard::function(
+        "by_mood",
+        ("x", "mood"),
+        |_: &u32, mood: &String| {
+            assert!(mood != "bad", "a bad mood");
+            mood != "no"
+        },
+    ));
+    Ok(b.build()?)
+}
+
+/// The `enabled` among `lines`, its entry for `Act`.
+fn act_enabled(lines: &[Value]) -> &Value {
+    let enabled: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["method"] == "enabled")
+        .collect();
+    assert_eq!(enabled.len(), 1, "one enabled: {lines:#?}");
+    &enabled[0]["params"]["transitions"]["Act"]
+}
+
+/// A guard that panics is told in the state and in an `enabled` as
+/// `enabling_failed: true` while it panics, beside the transition not
+/// enabled and not firable, with no priority, and left out once it
+/// answers again; a step that meets it is answered `net_function_failed`
+/// (PROTOCOL.md §5.2, §7.2).
+#[test]
+fn a_state_and_an_enabled_tell_a_guard_that_starts_failing_and_stops() {
+    let mut h = H::loaded(vec![NetEntry::new("moody", moody)], "moody");
+    let state = &h.send("get_state", json!({}))[0]["result"];
+    assert!(
+        state["transitions"]["Act"].get("enabling_failed").is_none(),
+        "{state}"
+    );
+    let lines = h.send("set_param", json!({"param": "mood", "value": "bad"}));
+    assert_eq!(
+        act_enabled(&lines),
+        &json!({"enabling_degree": 0, "waiting_for_free_token": false, "firable": false,
+                "waiting_for_thread": false, "enabling_failed": true}),
+        "{lines:#?}"
+    );
+    let state = &h.send("get_state", json!({}))[0]["result"];
+    let act = &state["transitions"]["Act"];
+    assert_eq!(
+        (&act["enabled"], &act["firable"], &act["enabling_failed"]),
+        (&json!(false), &json!(false), &json!(true)),
+        "{act}"
+    );
+    assert!(
+        act.get("priority").is_none() && act.get("priority_failed").is_none(),
+        "{act}"
+    );
+    let lines = h.send("step", json!({}));
+    let error = &lines.last().unwrap()["error"];
+    assert_eq!(error["code"], "net_function_failed", "{lines:#?}");
+    assert!(
+        error["message"].as_str().unwrap().contains("a bad mood"),
+        "{error}"
+    );
+    let lines = h.send("set_param", json!({"param": "mood", "value": "fine"}));
+    let act = act_enabled(&lines);
+    assert!(act.get("enabling_failed").is_none(), "{act}");
+    assert_eq!(act["firable"], true, "{act}");
+}
+
+/// `Act` is not enabled whether its guard says no or panics, so a change
+/// of `enabling_failed` alone is told by an `enabled`.
+#[test]
+fn an_enabled_tells_a_failure_alone_where_nothing_else_changed() {
+    let mut h = H::loaded(vec![NetEntry::new("moody", moody)], "moody");
+    let lines = h.send("set_param", json!({"param": "mood", "value": "no"}));
+    assert_eq!(
+        act_enabled(&lines),
+        &json!({"enabling_degree": 0, "waiting_for_free_token": false, "firable": false,
+                "waiting_for_thread": false}),
+        "{lines:#?}"
+    );
+    let lines = h.send("set_param", json!({"param": "mood", "value": "bad"}));
+    assert_eq!(act_enabled(&lines)["enabling_failed"], true, "{lines:#?}");
+    let lines = h.send("set_param", json!({"param": "mood", "value": "no"}));
+    assert!(
+        act_enabled(&lines).get("enabling_failed").is_none(),
+        "{lines:#?}"
     );
 }

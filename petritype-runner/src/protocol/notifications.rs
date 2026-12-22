@@ -805,6 +805,10 @@ pub struct Enabling {
     /// What holds it back by priority, when it is enabled and not firable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outranked_by: Option<OutrankedBy>,
+    /// Whether its guard or a filter panicked as its enabling was worked
+    /// out, which tells it not enabled; written only when it did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabling_failed: bool,
     /// Whether its priority function failed; written only when it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub priority_failed: bool,
@@ -1679,6 +1683,7 @@ mod tests {
                 firable,
                 waiting_for_thread,
                 outranked_by: None,
+                enabling_failed: false,
                 priority_failed: false,
                 held_back: None,
             };
@@ -1762,6 +1767,47 @@ mod tests {
         )
         .unwrap_err();
         assert!(refused.to_string().contains("`false`"), "{refused}");
+    }
+
+    /// An entry carries `enabling_failed` only while its guard or a filter
+    /// fails, after `outranked_by` and before `priority_failed`, as the
+    /// Python runner writes it, and is read back as written.
+    #[test]
+    fn an_entry_carries_enabling_failed_only_while_it_holds() {
+        let failed = Enabling {
+            enabling_failed: true,
+            ..Enabling::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&failed).unwrap(),
+            concat!(
+                r#"{"enabling_degree":0,"waiting_for_free_token":false,"firable":false,"#,
+                r#""waiting_for_thread":false,"enabling_failed":true}"#
+            )
+        );
+        let read: Enabling = serde_json::from_value(to_value(&failed)).unwrap();
+        assert_eq!(read, failed);
+        let both = Enabling {
+            outranked_by: Some(OutrankedBy {
+                transition: "High".into(),
+                priority: 5.0,
+                firing: None,
+            }),
+            priority_failed: true,
+            ..failed
+        };
+        let written = serde_json::to_string(&both).unwrap();
+        assert!(
+            written.ends_with(concat!(
+                r#""outranked_by":{"transition":"High","priority":5.0},"#,
+                r#""enabling_failed":true,"priority_failed":true}"#
+            )),
+            "{written}"
+        );
+        let unfailed = to_value(Enabling::default());
+        assert!(unfailed.get("enabling_failed").is_none(), "{unfailed}");
+        let read: Enabling = serde_json::from_value(unfailed).unwrap();
+        assert!(!read.enabling_failed, "absent reads as false");
     }
 
     /// Reading `line` without the field at `path`, a list of keys from the

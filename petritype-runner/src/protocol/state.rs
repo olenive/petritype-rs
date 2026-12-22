@@ -311,6 +311,10 @@ pub struct TransitionState {
     /// What holds it back by priority, when it is enabled and not firable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outranked_by: Option<OutrankedBy>,
+    /// Whether its guard or a filter panicked as its enabling was worked
+    /// out, which tells it not enabled; written only when it did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabling_failed: bool,
     /// Whether its priority function failed; written only when it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub priority_failed: bool,
@@ -1066,6 +1070,7 @@ mod tests {
             waiting_for_thread: false,
             priority: None,
             outranked_by: None,
+            enabling_failed: false,
             priority_failed: false,
             held_back: None,
         };
@@ -1078,6 +1083,18 @@ mod tests {
         );
         let back: TransitionState = serde_json::from_str(&text).unwrap();
         assert_eq!(back, state);
+        assert!(!text.contains("enabling_failed"), "{text}");
+        let failed = TransitionState {
+            enabling_failed: true,
+            ..state
+        };
+        let text = serde_json::to_string(&failed).unwrap();
+        assert!(
+            text.ends_with(r#""firable":false,"waiting_for_thread":false,"enabling_failed":true}"#),
+            "written only while it holds: {text}"
+        );
+        let back: TransitionState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, failed);
     }
 
     /// A net's progress always carries `last_landed` and

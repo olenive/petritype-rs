@@ -111,8 +111,11 @@ pub(crate) struct Answer {
 
 /// What a transition's designer's functions failed with in one piece of
 /// work, by the part of its answer each was asked for: failed again there
-/// for that part without asking, and asked afresh in the next. A failure
-/// as its bindings were searched for leaves it no part.
+/// without asking, and asked afresh in the next. A guard, filter or key
+/// function that failed, at whichever stage, leaves its enabling unknown,
+/// so every part fails there; a priority function that failed fails the
+/// priority alone. A failure as its bindings were searched for leaves it
+/// no part.
 #[derive(Debug, Clone)]
 pub(crate) struct Raised {
     /// The piece of work they failed in.
@@ -189,7 +192,7 @@ impl Answer {
     }
 
     /// What `part` failed with in the piece of work `work`, if it did:
-    /// every part, where the bindings did.
+    /// every part, where any part but the priority did ([`Raised`]).
     fn raised_for(&self, part: Part, work: Option<u64>) -> Option<&Fault> {
         let raised = self.raised.as_deref()?;
         if Some(raised.work) != work {
@@ -198,7 +201,7 @@ impl Answer {
         raised
             .parts
             .iter()
-            .find(|(failed, _)| *failed == Part::Bindings || *failed == part)
+            .find(|(failed, _)| *failed != Part::Priority || *failed == part)
             .map(|(_, fault)| fault)
     }
 
@@ -705,8 +708,9 @@ impl Net {
     /// worked out: the kept one, else worked out now and kept. A guard,
     /// filter or priority function that fails, a panic or a priority that
     /// is not finite, fails the call; what it failed with is kept for the
-    /// piece of work under way, so that `part` fails again there as it did
-    /// without asking it, and is asked afresh in the next.
+    /// piece of work under way, so that `part`, and for a guard or a filter
+    /// every part ([`Raised`]), fails again there as it did without asking
+    /// it, and is asked afresh in the next.
     pub(crate) fn answer<R>(
         &self,
         index: usize,

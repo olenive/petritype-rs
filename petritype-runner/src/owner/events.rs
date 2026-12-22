@@ -229,13 +229,13 @@ pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, E
 
 /// One transition's entry as its [`TransitionStatus`] tells it: its enabling
 /// degree, whether it waits for a free token, whether it is firable, what
-/// outranks it, whether its priority function failed, a timed one's wait,
-/// and what a place's limit alone holds it back by, told only of a
-/// transition an arc of which touches a limit (PROTOCOL.md §5.2); not yet
-/// whether it waits for a thread. A guard that panics leaves its transition
-/// not enabled, as a guard that says no would, and the runner goes on, so
-/// that a guard which panics is met as a refused step, never as a lost
-/// runner.
+/// outranks it, whether its guard or a filter failed, whether its priority
+/// function failed, a timed one's wait, and what a place's limit alone
+/// holds it back by, told only of a transition an arc of which touches a
+/// limit (PROTOCOL.md §5.2); not yet whether it waits for a thread. A guard
+/// that panics leaves its transition not enabled and `enabling_failed`, and
+/// the runner goes on, so that a guard which panics is met as a refused
+/// step, never as a lost runner.
 pub(super) fn enabling(
     names: &Names,
     transition: TransitionId,
@@ -251,6 +251,7 @@ pub(super) fn enabling(
             priority: outranker.priority,
             firing: outranker.firing.map(FiringId::get),
         }),
+        enabling_failed: status.enabling_failed,
         priority_failed: status.priority_failed,
         // A timed transition's wait, as the library notes it (§5.2).
         enabled_since: status.enabled_since.map(iso8601),

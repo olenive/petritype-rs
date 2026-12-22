@@ -111,6 +111,17 @@ pub(crate) trait Seats {
     }
 }
 
+/// Whether one of `ended` failed so that a run it is in ends (`firing.md`
+/// 4).
+fn one_ends_a_run(ended: &[Firing]) -> bool {
+    ended.iter().any(|firing| {
+        firing
+            .outcome()
+            .and_then(super::Outcome::failure)
+            .is_some_and(crate::FiringFailed::ends_a_run)
+    })
+}
+
 /// Whether a wait waits for a firing ([`Net::waits_for_try`]).
 enum TryWait {
     No,
@@ -361,7 +372,8 @@ impl Net {
     /// waits until its firing has ended, or its try has failed and another
     /// follows: between tries a firing holds the run no more than one
     /// reserved does (`firing.md` 26), and its next try is a later round's
-    /// to launch.
+    /// to launch. It launches nothing after a failure that ends the run
+    /// ([`turn`](Net::turn)).
     ///
     /// Given `blown`, the run's limit on launches is spent: the first
     /// choice of a firing that would launch blows it, nothing launched, and
@@ -407,7 +419,8 @@ impl Net {
 
     /// What the unnamed fire of a run's turn lands and launches: what has
     /// returned lands and what is out of time fails, then the tries due
-    /// launch, and then the net's choice.
+    /// launch, and then the net's choice. Where a firing failed so far that
+    /// ends the run, nothing launches after it, `Ok(None)` (`firing.md` 4).
     fn turn(
         &mut self,
         launch: Launch,
@@ -415,13 +428,22 @@ impl Net {
         blown: Option<&mut Option<crate::nested::Blown>>,
         launched: &mut Vec<Firing>,
     ) -> Result<Option<Firing>, NetError> {
-        let thread_limit = self.begin_launching(launch.threads, launched)?;
+        let ended = self.land_down();
+        if ended.iter().any(|(_, ended)| one_ends_a_run(ended)) {
+            return Ok(None);
+        }
+        let (thread_limit, tried) = self.launch_due_first(launch.threads, launched)?;
+        if one_ends_a_run(&tried) {
+            return Ok(None);
+        }
         self.fire_choice(thread_limit, launch.wait, at_inner_launch, blown, launched)
     }
 
     /// The turn of the run that the protocol runner drives, its started net:
-    /// [`fire_choice_with`](Net::fire_choice_with), the turn as
-    /// [`turn`](Net::turn) says.
+    /// [`fire_choice_with`](Net::fire_choice_with), but that nothing
+    /// launches where a firing fails as the call lands what has returned,
+    /// or as a try due it launches lands, unless that failure ends no run
+    /// (`firing.md` 4): `Ok(None)` then too, the failure told as any is.
     ///
     /// # Errors
     ///
@@ -1886,14 +1908,25 @@ impl Net {
         launched: &mut Vec<Firing>,
     ) -> Result<ThreadLimit, NetError> {
         self.land_down();
+        self.launch_due_first(threads, launched)
+            .map(|(thread_limit, _)| thread_limit)
+    }
+
+    /// The rest of [`begin_launching`](Net::begin_launching), once it has
+    /// landed: the thread limit stated and the tries due in the tree
+    /// launched, before anything new is chosen, with those of their firings
+    /// that ended.
+    fn launch_due_first(
+        &mut self,
+        threads: Option<NonZeroUsize>,
+        launched: &mut Vec<Firing>,
+    ) -> Result<(ThreadLimit, Vec<Firing>), NetError> {
         if let Some(threads) = threads {
             self.state_threads(threads);
         }
         let thread_limit = self.thread_limit(self.threads());
-        // The tries due in the tree launch before anything new is chosen.
         let wake = self.wake_in_force();
         self.launch_tries_down(thread_limit, wake.as_ref(), launched)
-            .map(|(thread_limit, _)| thread_limit)
     }
 
     /// A named fire, the net caught up: launched with its transition

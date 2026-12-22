@@ -557,7 +557,8 @@ impl Owner {
     /// made: a key that fails in it is told as
     /// [`tell_unasked`](Owner::tell_unasked) says, and is the turn's
     /// refusal, `key_failed`, where the call met nothing else. Nothing
-    /// launches past the run's `until`, unless the turn
+    /// launches after a failure it lands that stops the run
+    /// ([`Net::fire_turn_with`]), nor past the run's `until`, unless the turn
     /// is its `last`. `before` is
     /// how many launches the turn made before it.
     fn turn_choice(
@@ -1032,6 +1033,11 @@ impl Owner {
             return;
         }
         let chosen = self.turn_choice("the run's next firing", (launches, at_until), out);
+        // A failure that its fire landed stops the run, nothing launched
+        // after it.
+        if matches!(chosen, Ok(None)) && self.stop_on_told(None, out) {
+            return;
+        }
         // Whether the last turn went on to this one with nothing fired: if
         // so, this one does not go on so again ([`a_turn_more`]).
         //

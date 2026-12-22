@@ -109,42 +109,42 @@ parameter in angle brackets: `lands by after <grace>`.
     run given an instant to run until moves the clock to each due
     instant on the way and ends at that instant, or at the first instant
     due of something it cannot launch there. On either clock, a run that
-    ends at its instant with something due by then that it could not
-    bring about (a timed transition outranked, waiting for a free token
-    or in a net the run does not fire in, `nets-inside-nets.md` 22, or a
-    try that waits, `firing.md` 27) waits for the clock: for the first
-    such thing, its instant at or before the clock's reading. An error a
-    guard, filter, priority, timing or binding function raises as a run
-    reaches its instant is raised by the run, on either clock. Beside a
-    firing reserved, a run does with what is due as with a waiting net's,
-    on either clock, and leaves the firing reserved. Where a round more
-    of a run would launch nothing, counted as rule 21 counts it, what a
-    net waits for is one answer, saying where from the net asked down,
-    the first that holds of: a firing reserved (`firing.md` 9), with the
-    clock beside it; the clock; a firing between tries whose transition
-    is switched off; a transition for a token in use, and what holds it;
-    a net a firing holds still with something enabled.
+    ends at its instant with something due by then that did not launch,
+    a timed transition or a try, waits for the clock: for the first such
+    thing, its instant at or before the clock's reading, whether or not
+    a round more would launch it. An error a guard, filter, priority,
+    timing or binding function raises as a run reaches its instant is
+    raised by the run, on either clock. Beside a firing reserved, a run
+    does with what is due as with a waiting net's, on either clock, and
+    leaves the firing reserved. Where a round more of a run would launch
+    nothing, counted as rule 21 counts it but for the threads firings
+    outside the net have, what a net waits for is one answer, saying
+    where from the net asked down, the first that holds of: a firing
+    reserved (`firing.md` 9), with the clock beside it; what was due by
+    a run's instant; in a net inside another, a due try or a transition
+    for a thread, and the firing outside that net that has it; the
+    clock; a firing between tries whose transition is switched off; a
+    transition for a token in use, and what holds it; a net a firing
+    holds still with something enabled.
 21. On a clock that moves, a waiting net is not at rest: a run sleeps
     until the next instant due in a net it fires in, the deadline of a
     firing between tries there, or a recheck there, whichever is first.
     The tries and those deadlines in the nets of passive places count
     too, since it launches and fails them there (`nets-inside-nets.md`
-    22). Given an instant to run until, its last round is the one that
-    begins once the clock reads that instant, which goes as at any wake;
-    the run then lands what is in flight and ends as a limit ends it
-    where a round more would launch something, counting a try due then
-    and a net held still by a hold the next step ends
-    (`nets-inside-nets.md` 21), and else as rule 20 says. A launch that
-    waits for a thread which a firing outside the run's net has, in a net
-    around it, is not counted, since a round more would not make it: what
-    was due by then is named, and with nothing due the run ends as a
-    limit ends it. Where a firing was in flight as the last round began,
-    whoever launched it, what was due by then and did not launch is named
-    though a round more would launch it. While an abandoned function runs
-    in its tree (`firing.md` 19) a round more would launch nothing: the
-    run waits for no return past that instant, and says as rule 20 does
-    what was due by then; with nothing due, it ends as a limit ends it
-    where that function alone holds a launch back.
+    22). Given an instant to run until, a run launches nothing once that
+    instant has passed, a due try included, and names what was due by
+    then and did not launch (rule 20), its limit on launches spent or
+    not. Its last round is the one that begins once the clock reads the
+    instant, whatever is in flight; it goes as at any wake, and what it
+    launches is the last. Where the instant passes while a firing holds
+    the run, its round waiting for the function, or where a function in
+    flight as it passed has returned before that round begins, there is
+    no such round. Either way the run then lands what is in flight and
+    waits for no abandoned function's return (`firing.md` 19). With
+    nothing left due by its instant it ends as a limit ends it where a
+    round more would launch something, were no abandoned function running,
+    counting as ended a hold the next step ends (`nets-inside-nets.md`
+    21); and else as rule 20 says.
 22. A save holds no clock. A restored or duplicated net starts every wait
     over at its clock's reading then. A load is one change: a transition
     enabled before it and after it keeps its wait (rule 11).

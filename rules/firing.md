@@ -11,10 +11,11 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    the step.
 2. Fire and step answer at launch unless asked to wait for the end; an
    inline firing, and a firing a fire launches in a net inside, have
-   landed by then, or wait between tries. A fire, a step or a launch
-   that fails first lands what it launched whose function has returned,
-   waits for none still running and launches nothing more, and its error
-   tells beside it each firing it launched that failed. A net changes
+   landed by then, or wait between tries. A fire, a step, a launch, a
+   wait, a catch-up or a cancel that fails first lands what it launched,
+   a later try among it, whose function has returned, waits for none
+   still running and launches nothing more, and its error tells beside it
+   each firing it launched so that failed. A net changes
    only inside a call on a net of its tree, or a run. A fire, a step, a
    launch, a wait, a catch-up and a cancel first land what has returned
    and fail what is out of time in every net of their tree, from the
@@ -28,22 +29,21 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    from outside. A run that is not meant to go on until stopped, and has
    no instant to run until (`time.md`), ends at a limit it was given or
    once nothing it can launch or land remains. A run on a net inside
-   another that ends while a launch it would make waits for a thread that
-   a firing in a net around it has is not at rest: it ends as a limit
-   ends it. Given a number of
-   launches past which it fails, it fails only as it is about to launch
-   one more, in its net or a net inside, naming that transition and
-   where its net is: never for a transition that waits for a free token
-   or a thread, is outranked, is held still or is not due, nor for a
-   firing reserved. A run about to end or to sleep (`time.md` 21) asks
-   nothing again: it rests on its round's answers (`nets-and-tokens.md`
-   14). A run lands every firing in flight in its net and in every net
-   inside it, whoever launched it. While it goes, a firing that fails
-   there ends it, whoever launched or landed the firing, unless a cancel
-   that was asked for, or that an arc declares, failed it, or its
-   failure switched its transition off (rule 28): the run launches
-   nothing more, lands what is in flight, and ends with the first such
-   failure as its error.
+   another that ends while all it would launch waits for a thread that a
+   firing outside that net has is not at rest, and says so (`time.md`
+   20). Given a number of launches past which it fails, it fails only as
+   it is about to launch one more, in its net or a net inside, naming
+   that transition and where its net is: never for a transition that
+   waits for a free token or a thread, is outranked, is held still or is
+   not due, nor for a firing reserved. A run about to end or to sleep
+   (`time.md` 21) asks nothing again: it rests on its round's answers
+   (`nets-and-tokens.md` 14). A run lands every firing in flight in its
+   net and in every net inside it, whoever launched it. While it goes, a
+   firing that fails there ends it, whoever launched or landed the
+   firing, unless a cancel that was asked for, or that an arc declares,
+   failed it, or its failure switched its transition off (rule 28): the
+   run launches nothing more, lands what is in flight, and ends with the
+   first such failure as its error.
 
 ## The life of a firing
 
@@ -154,9 +154,9 @@ Drawn: `waits for launch` in the transition's box.
     fails late fails as timed out too, a failure of its own told after it
     (rule 20).
 18. When a firing ends with its async transition function unfinished, by
-    its real-time limit, its deadline (`time.md` 17) or a cancel, the call
-    that notices stops the function; no timer of the library's own does
-    (`in-python.md` 22, `in-rust.md` 17). While a stopped
+    its real-time limit, its deadline (`time.md` 17) or a cancel, the
+    call that notices stops the function; no timer of the library's own
+    does (`in-python.md` 22, `in-rust.md` 17). While a stopped
     function's code may still run it is abandoned; once it cannot,
     nothing is, and its failure says nothing runs on. The tokens it was
     handed stay in use until its task has let go of them, also where its
@@ -168,8 +168,9 @@ Drawn: `waits for launch` in the transition's box.
     it ends a run (rule 4). Where the firing's real-time limit or its
     deadline had passed before the function was stopped so, that goes
     first, as for any late ending (rule 20): the firing fails by it,
-    whatever tries remain, the cancellation told after it, and its
-    transition is switched off where declared (rule 28).
+    whatever tries remain, the cancellation told after it, whether or
+    not its task has had a turn since, and its transition is switched
+    off where declared (rule 28).
 19. While a function is abandoned, no firing launches in its net, the
     nets around it or the nets inside any of them, a due try included,
     and a fire, a step or a launch there is refused, naming the function.
@@ -257,15 +258,15 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     from the outermost net down, then the lower firing id. It launches
     as a reservation does (rule 8), the parameters its function names
     read then, and waits, due, while its transition is switched off,
-    while its function does not fit (rule 15), and while nothing may
-    launch in its net (rule 19, `nets-inside-nets.md` 5 and 21). Where the
-    machine gives no thread for it while no call counts (rule 15), the
-    call or run that would launch it ends with that error, and the firing
-    stays between tries, its try due. A wait
-    for the firing's end, and a fire that waits for it, wait through its
-    tries on a clock that moves; on one that stands still they answer
-    with it between tries, unless its try is due and waits for a thread
-    or an abandoned function (rule 19).
+    while its function does not fit (rule 15), while nothing may launch
+    in its net (rule 19, `nets-inside-nets.md` 5 and 21), and in a run
+    past its instant (`time.md` 21). Where the machine gives no thread
+    for it while no call counts (rule 15), the call or run that would
+    launch it ends with that error, and the firing stays between tries,
+    its try due. A wait for the firing's end, and a fire that waits for
+    it, wait through its tries on a clock that moves; on one that stands
+    still they answer with it between tries, unless its try is due and
+    waits for a thread or an abandoned function (rule 19).
 28. A transition may declare that a failure switches it off. A firing of
     it that fails, a cancel excepted, then switches it off in the same
     change, once the failure is told; that failure counts as failed but

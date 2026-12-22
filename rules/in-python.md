@@ -175,25 +175,27 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     function meanwhile.
 22. A stopped async transition function (`firing.md` 18) has its task
     cancelled and, where the call that notices runs on the task's loop,
-    given one turn of it. One whose task has not ended after that turn,
-    having caught the cancel or awaiting as it cleans up, is abandoned
-    until its task ends or its loop closes. A function that raises
-    `CancelledError` itself is stopped by something other than the
-    library, unless the library had cancelled its task; whether its limit
-    had passed by then (`firing.md` 18) is judged by when it ended, or,
-    where it never began or its loop closed first, by when that is
-    noticed. Anything else it raises as it is stopped is its failure
-    (`firing.md` 19, 20). What no firing catches, `SystemExit`,
-    `KeyboardInterrupt` or another `BaseException` that is no `Exception`,
-    an async function's cancellation aside, fails the firing of the
-    transition function or placement function that raised it as cancelled
-    in its own words, whatever tries remain, or after its limit where it
-    ended past it; an inline function's then goes on out of the call that
-    ran it, and asyncio sends an async one's `SystemExit` or
-    `KeyboardInterrupt` out of the event loop. Before it goes out of a
-    step, the inline firings the step launched before it land; out of a
-    run, unless it is a cancellation, every firing in the run's tree
-    whose function has returned lands.
+    given one turn of it; one the program had cancelled already has a
+    turn first, so that the cancellation told is the program's. One
+    whose task has not ended after that turn, having caught the cancel
+    or awaiting as it cleans up, is abandoned until its task ends or its
+    loop closes. A function that raises `CancelledError` itself is
+    stopped by something other than the library, unless the library had
+    cancelled its task; whether its limit had passed by then
+    (`firing.md` 18) is judged by when it ended, or, where it never
+    began or its loop closed first, by when that is noticed. Anything
+    else it raises as it is stopped is its failure (`firing.md` 19, 20).
+    What no firing catches, `SystemExit`, `KeyboardInterrupt` or another
+    `BaseException` that is no `Exception`, an async function's
+    cancellation aside, fails the firing of the transition function or
+    placement function that raised it as cancelled in its own words,
+    whatever tries remain, or after its limit where it ended past it; an
+    inline function's then goes on out of the call that ran it, and
+    asyncio sends an async one's `SystemExit` or `KeyboardInterrupt` out
+    of the event loop. Before it goes out of a step, the inline firings
+    the step launched before it land; out of a run, unless it is a
+    cancellation, every firing in the run's tree whose function has
+    returned lands.
 
 ## An abandoned transition function
 

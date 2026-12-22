@@ -625,6 +625,7 @@ impl Owner {
             idle: false,
             until: None,
             until_turn: false,
+            went_on: false,
             inner: HashMap::new(),
             touched: Vec::new(),
             projection: None,

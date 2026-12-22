@@ -659,7 +659,9 @@ impl Owner {
     /// choice it meets itself; on a clock that moves, once the turn that
     /// begins as the clock reads its `until` has ended, or at once where
     /// that turn fires nothing; and, with nothing it could launch and
-    /// nothing in flight in its tree, as [`at_rest`](Owner::at_rest) says.
+    /// nothing in flight in its tree, as [`at_rest`](Owner::at_rest) says,
+    /// unless a turn more would launch what a hold its choice ended kept
+    /// back, when it takes that turn, once ([`a_turn_more`](Owner::a_turn_more)).
     /// With nothing to launch and something in flight anywhere in the
     /// tree, a passive place's net included, it waits for a landing. A turn
     /// that ended within its call, inline or inside, or an advance of the
@@ -753,7 +755,13 @@ impl Owner {
             }
             return;
         }
-        match self.fire_choice("the run's next firing", out) {
+        let chosen = self.fire_choice("the run's next firing", out);
+        // Whether the last turn went on to this one with nothing fired: if
+        // so, this one does not go on so again ([`a_turn_more`]).
+        //
+        // [`a_turn_more`]: Owner::a_turn_more
+        let went_on = std::mem::take(&mut self.loaded_mut().went_on);
+        match chosen {
             Ok(Some(firing)) => {
                 let loaded = self.loaded_mut();
                 loaded.idle = false;
@@ -787,8 +795,16 @@ impl Owner {
                 // library's run waits for every firing in flight in its
                 // tree; its return wakes the runner. A firing between tries
                 // is in flight no longer.
-                if self.loaded_ref().net.in_flight_summary().in_flight == 0 {
-                    self.at_rest(continuous, out);
+                if self.loaded_ref().net.in_flight_summary().in_flight > 0 {
+                    return;
+                }
+                match self.a_turn_more(went_on) {
+                    Ok(true) => {
+                        self.loaded_mut().went_on = true;
+                        self.poke = true;
+                    }
+                    Ok(false) => self.at_rest(continuous, out),
+                    Err(refusal) => self.stop_on(refusal.error_type, refusal.answer.message, out),
                 }
             }
             Err(refusal) => self.stop_on(refusal.error_type, refusal.answer.message, out),
@@ -903,6 +919,37 @@ impl Owner {
         let loaded = (net.id(), self.loaded_ref().name);
         let said = super::waiting::wire(net, &[], None, loaded, &waiting);
         self.stop_for("waiting", next_due, Some(said), out);
+    }
+
+    /// Whether a running net whose turn fired nothing, with nothing in
+    /// flight in its tree, takes a turn more before it is at rest, as the
+    /// library's run takes a round more: where a turn more would launch, or
+    /// reserve, something ([`Net::would_launch`]), as where the turn's
+    /// choice ended a hold (`rules/nets-inside-nets.md` 21) that kept a net
+    /// from launching, so that the run stops only once nothing it can launch
+    /// remains (`rules/firing.md` 4). Read in the turn's piece of work,
+    /// asking nothing again, and only where the loaded net holds nets,
+    /// since only a net that holds nets holds one still. Never where the
+    /// turn before went on so (`went_on`): a reading the next choice did not
+    /// bear out ends the run rather than spins.
+    ///
+    /// # Errors
+    ///
+    /// What the next turn's choice would meet, and stop the run with: a
+    /// choice that cannot be made, or a guard, a filter or a priority that
+    /// panics.
+    fn a_turn_more(&self, went_on: bool) -> Result<bool, Refusal> {
+        let loaded = self.loaded_ref();
+        if went_on || loaded.holding.is_empty() {
+            return Ok(false);
+        }
+        let net = &loaded.net;
+        let act = "the run's next firing";
+        match catch_unwind(AssertUnwindSafe(|| net.would_launch())) {
+            Ok(Ok(launches)) => Ok(launches),
+            Ok(Err(failed)) => Err(self.refusal(act, &[], &NetError::SelectionFailed(failed))),
+            Err(panic) => Err(panicked(act, panic.as_ref())),
+        }
     }
 
     /// The loaded net no longer runs, and its run's `until` and a failure

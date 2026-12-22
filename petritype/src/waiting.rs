@@ -417,7 +417,11 @@ impl Net {
     /// that is not a finite number or a timing that failed, as the next step
     /// would meet it, with the way down to its net. A guard, filter or
     /// priority that panics panics here, as the step would.
-    pub(crate) fn would_launch(&self) -> Result<bool, SelectionFailed> {
+    ///
+    /// Hidden: for the runner crate, whose started net reads it where a
+    /// turn fired nothing, to take a turn more as a run takes a round more.
+    #[doc(hidden)]
+    pub fn would_launch(&self) -> Result<bool, SelectionFailed> {
         let _work = self.begin_need();
         let above = self.held_from_around();
         let mut holds = Vec::new();

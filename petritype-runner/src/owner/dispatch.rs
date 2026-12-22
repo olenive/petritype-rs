@@ -523,6 +523,7 @@ impl Owner {
                 loaded.idle = false;
                 loaded.until = until;
                 loaded.until_turn = false;
+                loaded.went_on = false;
                 // A failure told before the run started does not stop it,
                 // that of a turn of an earlier run included.
                 loaded.failed_while_running = None;

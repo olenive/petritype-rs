@@ -295,6 +295,9 @@ struct Loaded {
     /// On a clock that moves, whether the run has taken its turn at its
     /// `until`, its last: the run stops once that turn has ended.
     until_turn: bool,
+    /// Whether the run's last turn fired nothing and went on to a turn
+    /// more ([`a_turn_more`](Owner::a_turn_more)): the next turn does not.
+    went_on: bool,
     /// One record per live inner net, by nested id (PROTOCOL.md §12.3).
     inner: HashMap<NetId, Inner>,
     /// Inner nets that have had events since their enabled set was last

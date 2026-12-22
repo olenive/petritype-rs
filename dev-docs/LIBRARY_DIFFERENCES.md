@@ -98,4 +98,5 @@ The rules' Drawn lines give only what both libraries write.
 
 | Defect | Confirmed in | The other library |
 |---|---|---|
+| A net that a firing between tries holds is not found: a request that names it by `nested_id` is `unknown_net`, an `inject` into it too, and a `due_first` calls it `a net that is not loaded` (2026-12-22). | Python's runner, at `946e50a`. `firing.md` 26 says that between tries a firing is as one reserved, and PROTOCOL.md §7.1's `held` tells such a holder by `between_tries`. | Rust had it, and finds the net now (`petritype-runner/tests/a_net_a_firing_holds_is_in_the_loaded_net_s_tree.rs`). |
 | A restored net is said to number its firings from 1. It counts on instead from any firings the template's factory made while building it (not checked again). | Python: restore is the factory plus a load, and neither resets the counter. | Rust the same. No test in either. `from-outside.md` 12 leaves the numbering out; 15 says a duplicate numbers from 1. |

@@ -778,6 +778,7 @@ mod tests {
             refused: None,
             path: path.clone(),
             names: names.clone(),
+            stays: None,
         };
         let would_block = WaitWouldBlock {
             firing: Some(FiringId::new(3)),
@@ -1184,6 +1185,7 @@ mod tests {
                         refused: None,
                         path: path.clone(),
                         names: names.clone(),
+                        stays: None,
                     },
                 }),
                 "the run stopped: transition \"Fetch\" in <9 Worker>, a net inside <5 NetId(5)>, \

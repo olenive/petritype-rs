@@ -3758,12 +3758,25 @@ pub struct ThreadUnavailable {
     pub(crate) stays: Option<Stays>,
 }
 
-/// A firing whose launch got no thread, as it stays.
+/// A firing whose launch got no thread, or no executor, as it stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stays {
     Reserved(FiringId),
     /// Between tries, its next try due.
     BetweenTries(FiringId),
+}
+
+impl Stays {
+    /// `its firing 1 stays reserved`, or `its firing 1 stays between tries,
+    /// its next try due`.
+    fn words(self) -> String {
+        match self {
+            Stays::Reserved(firing) => format!("its firing {firing} stays reserved"),
+            Stays::BetweenTries(firing) => {
+                format!("its firing {firing} stays between tries, its next try due")
+            }
+        }
+    }
 }
 
 impl ThreadUnavailable {
@@ -3780,10 +3793,7 @@ impl ThreadUnavailable {
     pub(crate) fn pieces(&self) -> Vec<Piece> {
         let so = match self.stays {
             None => "nothing was taken and no firing was recorded".to_owned(),
-            Some(Stays::Reserved(firing)) => format!("its firing {firing} stays reserved"),
-            Some(Stays::BetweenTries(firing)) => {
-                format!("its firing {firing} stays between tries, its next try due")
-            }
+            Some(stays) => stays.words(),
         };
         launch_refused_pieces(
             &format!("transition {:?}", self.name),
@@ -3816,11 +3826,15 @@ fn launch_refused_pieces(
 
 /// A launch of an async function
 /// ([`NetBuilder::transition_async`](crate::NetBuilder::transition_async))
-/// that no executor would take, so it did not launch: no token was taken,
-/// no firing made and no id spent. The outermost net of its tree had no
-/// [`Spawner`](crate::Spawner) ([`Net::set_spawner`](crate::Net::set_spawner)),
-/// or its spawner refused the task. A firing reserved needs none until its
-/// launch.
+/// that no executor would take, so it did not launch: for a firing not yet
+/// chosen no token was taken, no firing made and no id spent; a firing
+/// [reserved](crate::Firing::is_reserved), which needs none until its
+/// launch, stays reserved; and one [between
+/// tries](crate::Firing::is_between_tries), whose next try is due, stays
+/// between tries, its try due still. The message says so of the last two.
+/// The outermost net of its tree had no [`Spawner`](crate::Spawner)
+/// ([`Net::set_spawner`](crate::Net::set_spawner)), or its spawner refused
+/// the task.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error("{}", own_words(&self.pieces()))]
@@ -3838,16 +3852,31 @@ pub struct NoSpawner {
     /// The way's places and nets by name, for the message; `None` for the
     /// net's own.
     pub names: Option<Box<CarrierNames>>,
+    /// The firing it was to launch, for the message, where one had been
+    /// chosen: `None` for one not yet chosen.
+    pub(crate) stays: Option<Stays>,
 }
 
 impl NoSpawner {
+    /// The refusal of the launch of a firing chosen before, which stays as
+    /// `stays` says.
+    pub(crate) fn staying(self, stays: Stays) -> NoSpawner {
+        NoSpawner {
+            stays: Some(stays),
+            ..self
+        }
+    }
+
     /// The words of a [`NoSpawner`], the net it names by its id.
     pub(crate) fn pieces(&self) -> Vec<Piece> {
+        let so = self
+            .stays
+            .map_or_else(String::new, |stays| format!(", so {}", stays.words()));
         launch_refused_pieces(
             &format!("transition {:?}", self.name),
             (&self.path, self.names.as_deref()),
             &format!(
-                " cannot launch: {}",
+                " cannot launch: {}{so}",
                 no_spawner_words(self.refused.as_ref())
             ),
         )

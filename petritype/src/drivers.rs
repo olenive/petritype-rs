@@ -1370,7 +1370,7 @@ fn sequential_round(
     if tries.launch(net) > 0 {
         return Ok((landed, Fired::Moved));
     }
-    // A try no executor took ends the run.
+    // A try the system gave no thread, or no executor took, ends the run.
     if !ending.is_clear() {
         return Ok((landed, Fired::Stop));
     }
@@ -1541,8 +1541,9 @@ impl Tries<'_> {
     /// out of time there ([`Net::sweep_firings`]), a firing between tries past its
     /// deadline among them, whose try is then not launched; a failure is
     /// told to the run as any is. A thread the system refuses one with no
-    /// call on a thread counted ends the run ([`ThreadUnavailable`]), and
-    /// the launching with it. Returns how many it launched.
+    /// call on a thread counted ends the run ([`ThreadUnavailable`]), and so
+    /// does an async one's task that no executor takes ([`NoSpawner`]), the
+    /// launching with it. Returns how many it launched.
     fn launch(&mut self, net: &mut Net) -> usize {
         let held = net.refuse_while_held().is_err();
         let due = net.tries_due_down(held, &mut self.above, &mut |inner| {
@@ -1570,9 +1571,9 @@ impl Tries<'_> {
             match seated {
                 Ok(Some((count, tried))) => {
                     launched += count as usize;
-                    if let Err(mut refused) = tried {
-                        refused.path = each.way.iter().map(|level| level.step.clone()).collect();
-                        self.ending.fail(StepError::ThreadUnavailable(refused));
+                    if let Err(refused) = tried {
+                        let path = each.way.iter().map(|level| level.step.clone()).collect();
+                        self.ending.fail(refused.at(path));
                         break;
                     }
                 }
@@ -2381,7 +2382,7 @@ impl Pass<'_> {
         // The tries due launch before anything new is chosen.
         let stepped = match net.launch_due_tries(&mut seats) {
             Ok(_) => net.maximal_step(&mut seats),
-            Err(refused) => Err(StepError::ThreadUnavailable(refused)),
+            Err(refused) => Err(refused.into()),
         };
         let launched = seats.launched;
         match stepped {
@@ -2443,16 +2444,8 @@ impl Seats for CrewSeats<'_> {
         self.crew.can_start(net, transition)
     }
 
-    /// A try refused for want of an executor ends the run, as a launch
-    /// does: the step's own refusal goes up from the step.
     fn seat(&mut self, net: &Net, transition: TransitionId) -> Result<Option<Seat>, Unseated> {
-        let seated = self.crew.seat(net, transition);
-        if let Err(Unseated::Spawner(refused)) = &seated {
-            let mut refused = refused.clone();
-            refused.path = self.way.iter().map(|level| level.step.clone()).collect();
-            self.ending.fail(StepError::NoSpawner(refused));
-        }
-        seated
+        self.crew.seat(net, transition)
     }
 
     /// Asked before each launch: none once a failure has been told, or the

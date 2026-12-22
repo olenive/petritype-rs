@@ -12,8 +12,7 @@ use std::sync::{Arc, Weak};
 use crate::clock::{DueKind, SystemTime};
 use crate::encapsulated::{Hold, RefusedNets};
 use crate::error::{
-    FiringFailed, LaterFailure, NetError, Panicked, Stays, ThreadUnavailable, WaitFailed,
-    failure_text,
+    FiringFailed, LaterFailure, NetError, Panicked, Stays, WaitFailed, failure_text,
 };
 use crate::event::{Event, FailureKind, InputToken};
 use crate::ids::{FiringId, NetId, TransitionId};
@@ -330,10 +329,7 @@ impl Net {
     /// # Errors
     ///
     /// As [`launch_due_try`](Net::launch_due_try)'s, none launched after.
-    pub(crate) fn launch_due_tries(
-        &mut self,
-        seats: &mut dyn Seats,
-    ) -> Result<usize, ThreadUnavailable> {
+    pub(crate) fn launch_due_tries(&mut self, seats: &mut dyn Seats) -> Result<usize, Unseated> {
         if !self.has_between_tries() {
             return Ok(0);
         }
@@ -367,16 +363,16 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`ThreadUnavailable`] when the system refuses it a thread with no
-    /// call on a thread counted in the tree, so that no landing could give
-    /// one back (`firing.md` 27): the firing stays between tries, its try
-    /// due.
+    /// [`Unseated`] when the system refuses it a thread with no call on a
+    /// thread counted in the tree, so that no landing could give one back
+    /// (`firing.md` 27), or no executor takes an async function's task
+    /// (`firing.md` 14): the firing stays between tries, its try due.
     pub(crate) fn launch_due_try(
         &mut self,
         id: FiringId,
         transition: TransitionId,
         seats: &mut dyn Seats,
-    ) -> Result<bool, ThreadUnavailable> {
+    ) -> Result<bool, Unseated> {
         let between = self.transitions[transition.0 as usize]
             .flight(id)
             .is_some_and(|flight| flight.is_between_tries());
@@ -398,10 +394,8 @@ impl Net {
         };
         let seat = match seats.seat(self, transition) {
             Ok(Some(seat)) => seat,
-            Err(Unseated::Thread(refused)) => {
-                return Err(refused.staying(Stays::BetweenTries(id)));
-            }
-            Ok(None) | Err(Unseated::Spawner(_)) => return Ok(false),
+            Err(refused) => return Err(refused.staying(Stays::BetweenTries(id))),
+            Ok(None) => return Ok(false),
         };
         let wake = seats.wake().cloned();
         // An observer that panics at the launch does so once the try is

@@ -283,7 +283,7 @@ impl Net {
     /// in the tree, which it would launch first, that the system refuses a
     /// thread, as [`catch_up`](Net::catch_up) says;
     /// [`NetError::NoSpawner`] for an async function no executor
-    /// takes, and [`NetError::WaitWouldBlock`] for a firing inside, run
+    /// takes, a try due so launched among them, and [`NetError::WaitWouldBlock`] for a firing inside, run
     /// within the call, or a fire that waits, whose async function's
     /// executor runs on the calling thread. A transition function that
     /// fails is not an error of the call: it is its firing's
@@ -885,6 +885,9 @@ impl Net {
                 NoSeat::Unavailable(refused) => {
                     NoSeat::Unavailable(refused.staying(Stays::Reserved(id)))
                 }
+                NoSeat::NoSpawner(refused) => {
+                    NoSeat::NoSpawner(refused.staying(Stays::Reserved(id)))
+                }
                 other => other,
             })
             .map_err(NoSeat::refusal)?;
@@ -1368,8 +1371,9 @@ impl Net {
     ///
     /// [`NetError::ThreadUnavailable`] when the system refuses a try a
     /// thread with no call on a thread counted in the tree (`firing.md` 27),
-    /// with the way down to its net: nothing more launches, and the inline
-    /// tries launched before it have landed.
+    /// and [`NetError::NoSpawner`] when no executor takes the task of an
+    /// async one (`firing.md` 14), with the way down to its net: nothing
+    /// more launches, and the inline tries launched before it have landed.
     pub(super) fn launch_tries_down(
         &mut self,
         thread_limit: ThreadLimit,
@@ -1412,9 +1416,9 @@ impl Net {
                         .into_iter()
                         .map(|firing| (due.way.clone(), along(&due.way, firing))),
                 );
-                if let Err(mut unavailable) = launching {
-                    unavailable.path = due.way.iter().map(|level| level.step.clone()).collect();
-                    refused = Some(unavailable);
+                if let Err(unseated) = launching {
+                    let path = due.way.iter().map(|level| level.step.clone()).collect();
+                    refused = Some(unseated.at(path));
                     break;
                 }
             }
@@ -1442,9 +1446,7 @@ impl Net {
                 }
             }
             if let Some(refused) = refused {
-                return Err(crate::error::StepError::ThreadUnavailable(refused)
-                    .named_from(self)
-                    .into());
+                return Err(refused.named_from(self).into());
             }
         }
     }
@@ -1497,9 +1499,10 @@ impl Net {
     /// a try due, here or inside, with no call on a thread counted in the
     /// tree, so that no landing could give one back: the firing stays
     /// between tries, its try due, and the next call that lands launches it
-    /// where a thread can be had. What has returned has landed, and what is
-    /// out of time has failed, all the same, each told to the nets'
-    /// observers and logs and by its own [`Firing::outcome`].
+    /// where a thread can be had. So too, with [`NetError::NoSpawner`], when
+    /// no executor takes the task of an async one. What has returned has
+    /// landed, and what is out of time has failed, all the same, each told
+    /// to the nets' observers and logs and by its own [`Firing::outcome`].
     pub fn catch_up(&mut self) -> Result<Vec<Firing>, NetError> {
         self.one_call(Result::is_err, Net::land_and_launch_due)
     }

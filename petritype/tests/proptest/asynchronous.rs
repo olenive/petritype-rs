@@ -13,7 +13,8 @@
 //! - every token is in its place, out, or held by a firing not ended;
 //! - nothing is ever abandoned: a function polled on the calling thread is
 //!   never inside a step while the net is called, so a stop drops it;
-//! - a launch is refused only for want of a spawner, and only without one;
+//! - a launch, and a catch-up, which launches a try due, is refused only
+//!   for want of a spawner, and only without one;
 //! - while a loan moved out of its future is held, the token it is of stays
 //!   in use, and the net's kept answers agree with fresh ones throughout
 //!   (`check_kept_answers`), the moment the last loan is dropped included.
@@ -337,11 +338,15 @@ fn run(tokens: u32, auto_concurrency: u32, tries: u32, ops: Vec<Op>) -> Result<(
             }
             Op::Decide(pick, act) => s.hub.decide(pick, act),
             Op::MoveOn(secs) => s.hand.move_on(Duration::from_secs(secs)),
-            Op::CatchUp => {
-                for firing in s.net.catch_up().unwrap() {
-                    prop_assert!(firing.outcome().is_some(), "{firing:?} ended");
+            // Refused, as a launch is, for a try due with no spawner.
+            Op::CatchUp => match s.net.catch_up() {
+                Ok(ended) => {
+                    for firing in ended {
+                        prop_assert!(firing.outcome().is_some(), "{firing:?} ended");
+                    }
                 }
-            }
+                refused => launched(refused, spawner)?,
+            },
             Op::CancelInFlight => {
                 for firing in s.net.cancel_in_flight() {
                     prop_assert!(firing.outcome().is_some(), "{firing:?} ended");

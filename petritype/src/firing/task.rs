@@ -622,6 +622,26 @@ pub(crate) enum Unseated {
     Spawner(crate::error::NoSpawner),
 }
 
+impl Unseated {
+    /// The refusal of the next try of firing `firing`, which stays between
+    /// tries, its try due.
+    pub(crate) fn staying(self, stays: crate::error::Stays) -> Unseated {
+        match self {
+            Unseated::Thread(refused) => Unseated::Thread(refused.staying(stays)),
+            Unseated::Spawner(refused) => Unseated::Spawner(refused.staying(stays)),
+        }
+    }
+
+    /// The refusal, with `path` the way down to the transition's net.
+    pub(crate) fn at(mut self, path: Vec<crate::PathStep>) -> crate::error::StepError {
+        match &mut self {
+            Unseated::Thread(refused) => refused.path = path,
+            Unseated::Spawner(refused) => refused.path = path,
+        }
+        self.into()
+    }
+}
+
 impl From<Unseated> for crate::error::StepError {
     fn from(unseated: Unseated) -> Self {
         match unseated {
@@ -780,6 +800,7 @@ impl crate::net::Net {
             refused,
             path: Vec::new(),
             names: None,
+            stays: None,
         };
         let spawner = self.spawner().ok_or_else(|| refused(None))?;
         spawner

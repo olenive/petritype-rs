@@ -5,12 +5,13 @@
 //! the same net. It never takes two such turns in a row, so a reading that
 //! the next turn does not bear out stops the run rather than spins it.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use petritype::{
-    Clock, Guard, Lent, Loan, ManualTime, Net, NetBuilder, Priority, ReadArc, TakeArc, Timing,
+    Clock, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, Priority, ReadArc, TakeArc,
+    Timing,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
@@ -20,7 +21,7 @@ use serde_json::{Value, json};
 #[allow(dead_code)]
 mod gate;
 
-use gate::{Gate, Wakes, refusing_executor, settle};
+use gate::{Gate, Wakes, settle};
 
 /// The start of the simulated clock.
 const START: &str = "2030-01-01T00:00:00.000Z";
@@ -147,37 +148,51 @@ enum Note {
     PanickingGuard,
 }
 
-/// Whether the executor refuses the tasks [`retried`]'s box asks for. Only
-/// [`a_turn_more_that_launches_nothing_stops_the_started_net`] loads that
-/// net, so no other test here is refused one.
-static REFUSING: AtomicBool = AtomicBool::new(false);
-
-/// A box on `Boxes`, inner first, whose `Work`, async, run by
-/// [`refusing_executor`], fails its tries and tries again `WAIT` later. A
-/// try due that the executor refuses is not launched and stays due, and
-/// whether a turn more would launch something does not ask the executor: a
-/// reading that a turn more would launch it is one the turn does not bear
-/// out. Real time read on `hand`.
-fn retried(hand: &ManualTime) -> Result<Net, LoadError> {
+/// A box on `Boxes`, inner first, whose `Fades` and `Goes`, inline, are
+/// enabled from the first and due once `WAIT` and twice `WAIT` have passed.
+/// Each reads external state, its guard saying yes only until it is due:
+/// the turn in which it comes due, having asked it before, reads that a
+/// turn more would fire it, and that turn's choice, asking again, does not
+/// bear it out. `Peek`, of the net around, asked once the box had its turn,
+/// says no, and moves real time, read on `hand`, on by `WAIT` at each of
+/// its next `armed` calls.
+fn fading(hand: &ManualTime, armed: &Arc<AtomicUsize>) -> Result<Net, LoadError> {
+    let lit = |b: &mut NetBuilder, name: &str, guard: Guard, timing: Option<Timing>| {
+        let light = b.place::<u32>(format!("{name} from"));
+        b.seed(light, [1]);
+        let mut made = b.transition(
+            name,
+            (TakeArc::new(light).named("light"),),
+            (),
+            |_: Lent<u32>| {},
+        );
+        made.inline()
+            .reads_external_state(ExternalState::new().what("the light"))
+            .guard(guard);
+        if let Some(timing) = timing {
+            made.timing(timing);
+        }
+    };
     let mut inner = NetBuilder::new();
-    let jobs = inner.place::<u32>("Jobs");
-    let worked = inner.place::<u32>("Worked");
-    inner.seed(jobs, [1]);
-    inner
-        .transition_async(
-            "Work",
-            (TakeArc::new(jobs).named("job"),),
-            (worked.named("worked"),),
-            |_: Loan<u32>| async { Err::<(u32,), _>(NotDone) },
-        )
-        .tries(2)
-        .wait_between_tries(Timing::after(WAIT));
-    let inner = inner.build()?;
-
+    for (name, waits) in [("Fades", WAIT), ("Goes", 2 * WAIT)] {
+        let hand = hand.clone();
+        let until_due = Guard::function("lit", ("light",), move |_: &u32| hand.elapsed() < waits);
+        lit(&mut inner, name, until_due, Some(Timing::after(waits)));
+    }
     let mut b = NetBuilder::new();
     b.clock(Clock::real().source(hand.clone()));
     let boxes = b.place_nested::<Net>("Boxes");
-    b.seed(boxes, [inner]);
+    b.seed(boxes, [inner.build()?]);
+    let (hand, armed) = (hand.clone(), Arc::clone(armed));
+    let looked = Guard::function("looked", ("light",), move |_: &u32| {
+        let left = armed.load(Ordering::SeqCst);
+        if left > 0 {
+            armed.store(left - 1, Ordering::SeqCst);
+            hand.move_on(WAIT);
+        }
+        false
+    });
+    lit(&mut b, "Peek", looked, None);
     Ok(b.build()?)
 }
 
@@ -205,15 +220,15 @@ impl H {
         )
     }
 
-    /// [`retried`], loaded as [`boxed`](H::boxed) is.
-    fn retried(moving: bool) -> H {
+    /// [`fading`], loaded as [`boxed`](H::boxed) is, on a clock that moves.
+    fn fading(armed: &Arc<AtomicUsize>) -> H {
         let hand = ManualTime::new(start());
-        let source = hand.clone();
+        let (source, arming) = (hand.clone(), Arc::clone(armed));
         H::load(
-            NetEntry::new("retried", move |_: &Params| retried(&source)),
+            NetEntry::new("fading", move |_: &Params| fading(&source, &arming)),
             Gate::new(),
             hand,
-            moving,
+            true,
         )
     }
 
@@ -222,7 +237,6 @@ impl H {
     fn load(entry: NetEntry, gate: Gate, hand: ManualTime, moving: bool) -> H {
         let name = entry.name();
         let mut owner = Owner::new(vec![entry], Default::default(), Duration::from_secs(30));
-        owner.set_spawner(refusing_executor(&REFUSING));
         let wakes = Wakes::of(&mut owner);
         let mut h = H {
             owner,
@@ -395,51 +409,25 @@ fn a_started_net_fires_in_a_net_whose_hold_its_turn_ended_where_the_landing_came
     }
 }
 
-/// `Work`'s second try comes due with the executor refusing its task and
-/// nothing in flight. The run's first turn launches nothing, and reads that
-/// a turn more would launch the try, so it takes one; that turn launches
-/// nothing either, and the run stops there rather than reading again: one
-/// turn more, never two in a row. It stops as it did before it took any.
+/// `Fades` comes due in the box as the run's first turn looks, and `Goes`
+/// as its second does. The first turn fires nothing and reads that a turn
+/// more would fire `Fades`, so it takes one; that turn fires nothing
+/// either, and reads the same of `Goes`, but the run stops there rather
+/// than going on again: one turn more, never two in a row.
 #[test]
 fn a_turn_more_that_launches_nothing_stops_the_started_net() {
-    for moving in [false, true] {
-        let case = format!("the clock moving: {moving}");
-        REFUSING.store(false, Ordering::SeqCst);
-        let mut h = H::retried(moving);
-        let tried = h.result("fire", json!({}));
-        assert_eq!(
-            tried["firings"],
-            json!([{"firing": 1, "transition": "Work"}]),
-            "{case}: {tried}"
-        );
-        h.wakes.take(1);
-        REFUSING.store(true, Ordering::SeqCst);
-        if h.moving {
-            h.hand.move_on(WAIT);
-        } else {
-            h.result("advance", json!({}));
-        }
-        let the_box = h.the_box();
-        let inside = h.result("get_state", json!({"nested_id": the_box}));
-        let work = &inside["transitions"]["Work"];
-        assert_eq!(
-            (
-                work["between_tries"].as_array().map(Vec::len),
-                &inside["clock"]["now"]
-            ),
-            (Some(1), &inside["clock"]["next_due"]),
-            "{case}: the try is due: {inside}"
-        );
-
-        let (told, ticks) = h.start_counting(&case);
-        assert_eq!(ticks, 1, "{case}: one turn more: {told:#?}");
-        let found = stopped(&told);
-        assert_eq!(
-            (&found["reason"], found.get("waiting")),
-            (&json!("no_enabled_transitions"), None),
-            "{case}: {found}"
-        );
-    }
+    let armed = Arc::new(AtomicUsize::new(0));
+    let mut h = H::fading(&armed);
+    armed.store(2, Ordering::SeqCst);
+    let (told, ticks) = h.start_counting("fading");
+    assert_eq!(ticks, 1, "one turn more: {told:#?}");
+    assert_eq!(armed.load(Ordering::SeqCst), 0, "each turn looked");
+    let found = stopped(&told);
+    assert_eq!(
+        (&found["reason"], found.get("waiting")),
+        (&json!("no_enabled_transitions"), None),
+        "{found}"
+    );
 }
 
 /// As the first test, but `Note` cannot be asked: its priority function

@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::deep::Level;
-use crate::error::{FiringFailed, PathStep};
+use crate::error::{FiringFailed, KeyRefused, PathStep};
 use crate::event::Event;
 use crate::ids::{NetId, PlaceId, TokenId};
 use crate::net::{Logged, Net};
@@ -156,15 +156,30 @@ impl Above {
 /// What a run listens with while it goes ([`crate::drivers`]): how many
 /// firings failed in its net or in a net inside it, at any depth, a
 /// cancelled one included, and the first failure, a cancel and a failure
-/// that switched its transition off excepted, with the way down to its net. The run sets it on its net as it starts and
-/// takes it off as it returns, so a failure told before the run started is
-/// never heard. A net tells it a failure as it tells its observers, whether
-/// or not anything observes the net, and lends it to every net inside it
-/// that it reaches, as it lends its observers.
+/// that switched its transition off excepted, or key that failed as a net
+/// a token carries changed (`rules/nets-and-tokens.md` 12), with the way
+/// down to its net. The run sets it on its net as it starts and takes it
+/// off as it returns, so a failure told before the run started is never
+/// heard. A net tells it a failure as it tells its observers, whether or
+/// not anything observes the net, and lends it to every net inside it that
+/// it reaches, as it lends its observers.
 #[derive(Debug, Default)]
 pub(crate) struct FailureListener {
-    first: Mutex<Option<FiringFailed>>,
+    first: Mutex<Option<Heard>>,
     failed: AtomicU64,
+    /// The net the run runs, where the way of what it hears begins.
+    net: std::sync::OnceLock<NetId>,
+}
+
+/// What ends a run, as its listener hears it: a failed firing, or a key
+/// that failed, each other key that failed after it beside it.
+#[derive(Debug)]
+pub(crate) enum Heard {
+    /// A firing that failed.
+    Firing(FiringFailed),
+    /// A key that cannot be worked out again as a net its token carries
+    /// changed.
+    Key(KeyRefused),
 }
 
 impl FailureListener {
@@ -180,12 +195,24 @@ impl FailureListener {
         self.first
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert(failed);
+            .get_or_insert(Heard::Firing(failed));
+    }
+
+    /// Keeps `refused` if it is the first heard since the last take, and
+    /// else beside the first where that is a key's failure too, as
+    /// [`keep_key`](crate::deep::keep_key) does.
+    fn hear_key(&self, refused: KeyRefused) {
+        let mut first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
+        match &mut *first {
+            None => *first = Some(Heard::Key(refused)),
+            Some(Heard::Key(key)) => key.beside(refused),
+            Some(Heard::Firing(_)) => crate::deep::logged_beside(&refused),
+        }
     }
 
     /// The first failure heard since the last take, a cancel excepted,
     /// taken.
-    pub(crate) fn take(&self) -> Option<FiringFailed> {
+    pub(crate) fn take(&self) -> Option<Heard> {
         self.first
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -880,6 +907,7 @@ impl Net {
     /// for a run of this net, until
     /// [`stop_listening`](Net::stop_listening).
     pub(crate) fn listen_for_failures(&mut self, listener: Arc<FailureListener>) {
+        let _ = listener.net.set(self.id);
         self.observation.listeners.push(listener);
     }
 
@@ -919,6 +947,38 @@ impl Net {
                 .collect();
             listening.listener.hear(failed.clone().along(&way));
         }
+    }
+
+    /// Tells every run that listens for the failures in this net that a key
+    /// of a token of this net failed as a net it carries changed,
+    /// `refused`, whose way leads down from this net: a run of this net
+    /// `refused` as it is, and a run of a net around `refused` along the
+    /// way down to this net. False, telling nothing, where no run listens.
+    pub(crate) fn tell_listeners_key(&self, refused: &KeyRefused) -> bool {
+        if !self.observation.listened() {
+            return false;
+        }
+        for listener in &self.observation.listeners {
+            listener.hear_key(refused.clone());
+        }
+        if let Some(above) = self.observation.above.as_deref() {
+            for listening in &above.listeners {
+                let way: Vec<Level> = listening
+                    .steps
+                    .iter()
+                    .zip(&listening.ids)
+                    .map(|(step, &id)| Level {
+                        step: step.clone(),
+                        id,
+                    })
+                    .collect();
+                let from = listening.listener.net.get().copied().unwrap_or(self.id);
+                listening
+                    .listener
+                    .hear_key(refused.clone().along(&way, from));
+            }
+        }
+        true
     }
 
     /// What this net has to tell the net around it, taken: its changes

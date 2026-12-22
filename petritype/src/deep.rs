@@ -739,8 +739,10 @@ impl Net {
     /// by that net's id, for one that came from the nets this level
     /// reached.
     ///
-    /// A key's failure that came from inside goes on, its way put one level
-    /// further out, with `keyed` beside it. Else `keyed` goes on, as the
+    /// Where a run listens, `keyed` is told to it, which ends the run as a
+    /// failed firing does ([`crate::drivers`]), and the call goes on. Else
+    /// a key's failure that came from inside goes on, its way put one level
+    /// further out, with `keyed` beside it; or `keyed` goes on, as the
     /// payload of a panic, once the change is whole; but where the call
     /// failed of its own, a panic or a result `failed` says is its error,
     /// that goes on, and `keyed` is logged.
@@ -751,6 +753,7 @@ impl Net {
         failed: impl FnOnce(&R) -> bool,
         into: impl FnOnce(NetId) -> Option<Way>,
     ) -> R {
+        let keyed = keyed.filter(|refused| !self.tell_listeners_key(refused));
         match result {
             Ok(result) => {
                 if let Some(refused) = keyed {

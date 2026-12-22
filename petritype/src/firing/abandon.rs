@@ -907,7 +907,8 @@ impl Net {
                 for (name, id, lifted) in lifted {
                     let ((keyed, told), panicked) = self
                         .keeping_panics(|net| net.lift_token(place, token, at, &name, id, lifted));
-                    if let Some(refused) = keyed {
+                    if let Some(refused) = keyed.filter(|refused| !self.tell_listeners_key(refused))
+                    {
                         keep_key(&mut first, refused);
                     }
                     first = first.or(told).or(panicked);

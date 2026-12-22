@@ -2518,8 +2518,9 @@ fn a_panic_inside_lands_everything_in_flight_and_lifts_what_the_net_logged() {
 #[test]
 fn a_panic_inside_a_deep_step_lifts_what_the_net_inside_had_logged() {
     // `Bags` keys its token by a key that panics once the net it carries
-    // has fired, so the middle net panics as it indexes the token again,
-    // with the bottom net's firing in its log.
+    // has fired, so the middle net's key fails as it indexes the token
+    // again, with the bottom net's firing in its log: an unnamed fire
+    // panics with it, and a run ends with it.
     let build = || {
         let mut m = NetBuilder::new();
         let bags = m.place_nested::<Net>("Bags");
@@ -2543,11 +2544,15 @@ fn a_panic_inside_a_deep_step_lifts_what_the_net_inside_had_logged() {
         net.record_events(true);
         let ran = catch_unwind(AssertUnwindSafe(|| match mode {
             None => net.fire(None).map(drop).map_err(drop),
-            Some(mode) => drivers::run(&mut net, mode, Limits::default())
-                .map(drop)
-                .map_err(drop),
+            Some(mode) => match drivers::run(&mut net, mode, Limits::default()) {
+                Err(drivers::DriverError::KeyRefused { .. }) => Err(()),
+                other => panic!("the run ends on the key: {other:?}"),
+            },
         }));
-        assert!(ran.is_err(), "{mode:?}: the key's panic went on");
+        assert!(
+            matches!(ran, Err(_) if mode.is_none()) || matches!(ran, Ok(Err(()))),
+            "{mode:?}: the fire's panic went on, or the run ended on the key"
+        );
         let events: Vec<Event> = net.drain_events().collect();
         let landed = unwrapped(&events)
             .into_iter()

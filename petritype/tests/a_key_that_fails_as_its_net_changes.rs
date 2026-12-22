@@ -901,3 +901,216 @@ fn a_token_in_a_port_names_its_place_in_the_subnet() {
     );
     assert!(world.keys(door.id(), token).expect("keys").is_empty());
 }
+
+// ----- a run ends on a key that fails, as on a failed firing -------------------
+
+/// A run of the port, `run` or `run_indefinitely`, the second ended by
+/// its signal should nothing else end it first.
+fn ran(
+    net: &mut Net,
+    mode: petritype::drivers::Mode,
+    how: &str,
+    each_round: impl FnMut(&mut Net),
+) -> Result<petritype::drivers::RunSummary, petritype::drivers::DriverError> {
+    use petritype::drivers::{self, Limits, RunSignal};
+    if how == "run" {
+        return drivers::run(net, mode, Limits::default());
+    }
+    let signal = RunSignal::new();
+    let _deadline = gate::Deadline::on(&signal);
+    drivers::run_indefinitely(net, mode, None, &signal, each_round)
+}
+
+/// The key error a run ended with.
+fn ended_on(
+    ran: Result<petritype::drivers::RunSummary, petritype::drivers::DriverError>,
+) -> KeyRefused {
+    match ran {
+        Err(petritype::drivers::DriverError::KeyRefused { error, .. }) => *error,
+        other => panic!("the run ends on the key: {other:?}"),
+    }
+}
+
+const MODES: [petritype::drivers::Mode; 2] = [
+    petritype::drivers::Mode::Sequential,
+    petritype::drivers::Mode::Concurrent,
+];
+
+/// A clock that stands still, or one that moves, whose source only the
+/// test would move.
+fn on_a_clock(net: &mut Net, moving: bool) {
+    let nine = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_798_016_400);
+    let clock = petritype::Clock::simulated(nine)
+        .rate(if moving { 1.0 } else { 0.0 })
+        .source(petritype::ManualTime::new(nine));
+    net.set_clock(clock).expect("nothing in flight");
+}
+
+/// The bay's first `Load` takes a crate, and the key of the bay's carrier,
+/// one net out, or of the yard's, two out, fails: the run ends with it as
+/// a failed firing ends a run, by `run` and `run_indefinitely`, sequential
+/// and concurrent, on a clock that stands still and one that moves. The
+/// change stands, the firing in flight landed, and the second `Load` never
+/// launched. The launch and the landing are two changes, each asking each
+/// carrier once; the landing's failure is beside the launch's.
+#[test]
+fn a_key_that_fails_ends_a_run_as_a_failed_firing_ends_it() {
+    for mode in MODES {
+        for moving in [false, true] {
+            for failing in ["Bays", "Yards"] {
+                for how in ["run", "run_indefinitely"] {
+                    let case = format!("{mode:?}, moving {moving}, {failing}, {how}");
+                    let mut f = port(false);
+                    on_a_clock(&mut f.net, moving);
+                    f.fails.add(failing);
+                    let refused = ended_on(ran(&mut f.net, mode, how, |_| {}));
+                    let expected = if failing == "Bays" {
+                        (
+                            f.bays.id(),
+                            f.bay,
+                            vec![f.step_into_the_yard()],
+                            vec![f.yard_id],
+                        )
+                    } else {
+                        (f.yards.id(), f.yard, vec![], vec![])
+                    };
+                    assert_eq!(
+                        (
+                            refused.place,
+                            refused.token.expect("a token at rest"),
+                            refused.path.clone(),
+                            refused.nested_ids.clone()
+                        ),
+                        expected,
+                        "{case}"
+                    );
+                    assert_eq!(refused.why, broke(failing), "{case}");
+                    let beside: Vec<&str> = refused
+                        .also
+                        .iter()
+                        .map(|other| other.name.as_str())
+                        .collect();
+                    assert_eq!(beside, [failing], "{case}: the landing's, beside");
+                    assert_eq!(
+                        f.asked.take(),
+                        ["Bays(1)", "Yards(1)", "Bays(1)", "Yards(1)"],
+                        "{case}"
+                    );
+                    assert_eq!(
+                        f.bay_holds(),
+                        (1, 1),
+                        "{case}: one landed, none more launched"
+                    );
+                    assert!(f.net.in_flight().is_empty(), "{case}");
+                    let [yard_keys, bay_keys] = f.keys();
+                    let keyless = if failing == "Bays" {
+                        bay_keys
+                    } else {
+                        yard_keys
+                    };
+                    assert_eq!(keyless, [], "{case}: it rests without keys");
+                    assert_eq!(f.asked.take(), Vec::<String>::new(), "{case}: no read asks");
+                }
+            }
+        }
+    }
+}
+
+/// Both carriers fail: the innermost's failure ends the run, the outer's
+/// beside it, then the landing's.
+#[test]
+fn where_two_carriers_fail_the_innermost_ends_the_run() {
+    for mode in MODES {
+        let mut f = port(false);
+        f.fails.add("Bays");
+        f.fails.add("Yards");
+        let refused = ended_on(ran(&mut f.net, mode, "run", |_| {}));
+        assert_eq!(refused.name, "Bays", "{mode:?}");
+        let beside: Vec<&str> = refused
+            .also
+            .iter()
+            .map(|other| other.name.as_str())
+            .collect();
+        assert_eq!(beside, ["Yards", "Bays", "Yards"], "{mode:?}");
+        assert_eq!(f.bay_holds(), (1, 1), "{mode:?}");
+    }
+}
+
+/// The program's input to a run, a crate its `each_round` puts in the
+/// empty bay, is a change of the run's: the yard's key fails there, and
+/// the run ends before `Load`, which the crate enables, launches.
+#[test]
+fn input_that_fails_a_key_ends_the_run_before_anything_launches() {
+    for mode in MODES {
+        let mut f = port(false);
+        let crates = f.crates;
+        f.in_the_bay(|bay| bay.set_tokens(crates, Vec::<u32>::new()))
+            .expect("the bay empties");
+        f.asked.take();
+        f.fails.add("Yards");
+        let (yards, bays, yard, bay) = (f.yards.id(), f.bays.id(), f.yard, f.bay);
+        let mut given = false;
+        let refused = ended_on(ran(&mut f.net, mode, "run_indefinitely", |net| {
+            if std::mem::replace(&mut given, true) {
+                return;
+            }
+            net.nested_scope(yards, yard, |nets| {
+                nets[0]
+                    .1
+                    .nested_scope(bays, bay, |nets| {
+                        nets[0].1.put(crates, 5);
+                    })
+                    .expect("the bay")
+            })
+            .expect("the yard");
+        }));
+        assert_eq!(
+            (refused.place, refused.token),
+            (f.yards.id(), Some(f.yard)),
+            "{mode:?}"
+        );
+        assert_eq!(
+            f.asked.take(),
+            ["Bays(1)", "Yards(1)"],
+            "{mode:?}: asked once each"
+        );
+        assert_eq!(
+            f.bay_holds(),
+            (1, 0),
+            "{mode:?}: the input stands, and nothing launched"
+        );
+    }
+}
+
+/// A firing the program launched on a thread is in flight as a run that
+/// is stopped already starts: the run lands it as it ends, the bay's key
+/// fails there, and the run ends with it.
+#[test]
+fn a_key_that_fails_as_a_stopped_run_lands_what_is_in_flight_ends_it() {
+    use petritype::drivers::{self, RunSignal};
+    for mode in MODES {
+        let mut f = port(true);
+        let load = f.load;
+        f.in_the_bay(|bay| bay.fire(load).expect("Load fires").expect("named"))
+            .expect("the launch fails no key");
+        assert_eq!(f.asked.take(), ["Bays(1)", "Yards(1)"], "{mode:?}");
+        f.fails.add("Bays");
+        let signal = RunSignal::new();
+        signal.stop();
+        let refused = ended_on(drivers::run_indefinitely(
+            &mut f.net,
+            mode,
+            None,
+            &signal,
+            |_| {},
+        ));
+        assert_eq!(
+            (refused.place, refused.token),
+            (f.bays.id(), Some(f.bay)),
+            "{mode:?}"
+        );
+        assert_eq!(f.asked.take(), ["Bays(1)", "Yards(1)"], "{mode:?}");
+        assert_eq!(f.bay_holds(), (1, 1), "{mode:?}: it landed");
+        assert_eq!(f.keys()[1], [], "{mode:?}");
+    }
+}

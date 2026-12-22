@@ -305,6 +305,14 @@
 //! failure catches it in the transition function and sends a token to a
 //! place for it, so that the failure path is drawn.
 //!
+//! **A key that fails as a net a token carries changes ends the run the
+//! same way** (`rules/nets-and-tokens.md` 12): a landing, a launch or the
+//! program's `each_round` that changes such a net, at any depth, whose
+//! token's key cannot be worked out again. The change stands, the token
+//! rests without keys, and the run launches nothing more, lands what is in
+//! flight and returns [`DriverError::KeyRefused`] with the first told, each
+//! key told after it beside it.
+//!
 //! **A cancel ends no run**: the program's cancel of a reservation or of
 //! firings in flight, a [`Command::Cancel`](crate::Command::Cancel), a
 //! control's press that cancels, and the cancel an arc declares
@@ -347,8 +355,8 @@
 //! driver launched in.
 //!
 //! That holds for a panic too. A panic of the net's own code on the
-//! driver's thread, a guard, a priority, a selector, a key function or
-//! `Clone` met in a launch or a landing, in the net or in a net inside it,
+//! driver's thread, a guard, a priority, a selector or `Clone` met in a
+//! launch or a landing, in the net or in a net inside it,
 //! or the `each_round` of [`run_indefinitely`], stops the launching as an
 //! error does: the concurrent driver waits for every firing airborne and
 //! lands it, and the panic goes on to the caller after that, with what
@@ -370,8 +378,8 @@ use std::time::Duration;
 use crate::clock::{RealTime, SharedClock, SystemTime};
 use crate::deep::{Level, Turn, Way};
 use crate::error::{
-    FiringFailed, FunctionStillRunning, NetError, NetHeld, NoSpawner, PathStep, SelectionFailed,
-    StepError, ThreadUnavailable, WaitWouldBlock,
+    FiringFailed, FunctionStillRunning, KeyRefused, NetError, NetHeld, NoSpawner, PathStep,
+    SelectionFailed, StepError, ThreadUnavailable, WaitWouldBlock,
 };
 use crate::firing::{
     Done, Firing, FunctionWatch, Job, Launch, Outcome, Ping, Seat, Seats, Unseated,
@@ -379,7 +387,7 @@ use crate::firing::{
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::nested::Member;
 use crate::net::Net;
-use crate::observe::FailureListener;
+use crate::observe::{FailureListener, Heard};
 use crate::thread_limit::ThreadLimit;
 use crate::transition::{Counts, FlightMark};
 
@@ -746,6 +754,24 @@ pub enum DriverError {
         /// Which transition of which net around holds it.
         #[source]
         error: NetHeld,
+    },
+    /// A key of a token in the net or in a net inside it, at any depth,
+    /// could not be worked out again as a net the token carries changed,
+    /// by a landing, a launch or the program's `each_round`
+    /// (`rules/nets-and-tokens.md` 12): the change stands and the token
+    /// rests without keys. It stops the run as a failed firing does: it
+    /// launched nothing more, and landed what was in flight.
+    ///
+    /// The first such failure told, the way down to its place's net named
+    /// from the net run, each told after it beside it
+    /// ([`KeyRefused::also`]).
+    #[error("the run stopped on a key that failed: {error}")]
+    KeyRefused {
+        /// What the interrupted call had done by then.
+        summary: Box<RunSummary>,
+        /// The key, its place and its token, and what its function did.
+        #[source]
+        error: Box<KeyRefused>,
     },
 }
 
@@ -1250,7 +1276,7 @@ fn run_sequential(
         return Err(stopped_by(net, error, tally.summary(false)));
     }
     match ended {
-        Err(error) => Err(stopped_by(net, error, tally.summary(false))),
+        Err(error) => Err(stopped_by(net, Stopped::Step(error), tally.summary(false))),
         Ok(Some(true)) => Ok(summary_at_rest(net, tally, limits)),
         Ok(_) => Ok(tally.summary(false)),
     }
@@ -1971,7 +1997,7 @@ where
         return Err(stopped_by(net, error, tally.summary(false)));
     }
     if let Err(error) = ended {
-        return Err(stopped_by(net, error, tally.summary(false)));
+        return Err(stopped_by(net, Stopped::Step(error), tally.summary(false)));
     }
     Ok(stopped(net, tally))
 }
@@ -2488,25 +2514,44 @@ impl Fuse {
 /// limit, the fuse, and the first failure or the first choice that could not
 /// be made. A failure is heard from the run's listener, which every net of
 /// the tree tells as the failure is told, whoever launched or landed the
-/// firing, a cancel excepted.
+/// firing, a cancel excepted, and as a key fails as a net a token carries
+/// changes, whoever made the change.
 #[derive(Debug, Default)]
 struct Ending {
     capped: bool,
     fuse: Option<Fuse>,
-    first_failure: Option<StepError>,
+    first_failure: Option<Stopped>,
     /// What the run listens for failures with, set on its net for the run's
     /// time ([`with_crew`]).
     listener: Arc<FailureListener>,
 }
 
+/// What a run stopped on, short of its limits: a step's error, a failed
+/// firing among them, or a key that failed.
+#[derive(Debug)]
+enum Stopped {
+    Step(StepError),
+    Key(KeyRefused),
+}
+
 impl Ending {
     /// Takes in the first failure told since the run last asked, the run's
-    /// error unless it has one already.
+    /// error unless it has one already; a key that failed after one that
+    /// did is kept beside it.
     fn hear(&mut self) {
-        if let Some(failed) = self.listener.take()
-            && self.first_failure.is_none()
-        {
-            self.first_failure = Some(StepError::FiringFailed(failed));
+        let Some(heard) = self.listener.take() else {
+            return;
+        };
+        match (&mut self.first_failure, heard) {
+            (None, Heard::Firing(failed)) => {
+                self.first_failure = Some(Stopped::Step(StepError::FiringFailed(failed)));
+            }
+            (None, Heard::Key(refused)) => self.first_failure = Some(Stopped::Key(refused)),
+            (Some(Stopped::Key(first)), Heard::Key(refused)) => first.beside(refused),
+            (Some(Stopped::Step(_)), Heard::Key(refused)) => {
+                crate::deep::logged_beside(&refused);
+            }
+            (Some(_), Heard::Firing(_)) => {}
         }
     }
 
@@ -2520,7 +2565,7 @@ impl Ending {
     fn fail(&mut self, error: StepError) {
         self.hear();
         if self.first_failure.is_none() {
-            self.first_failure = Some(error);
+            self.first_failure = Some(Stopped::Step(error));
         }
     }
 }
@@ -3399,10 +3444,19 @@ fn land(net: &mut Net, way: &[Level], firing: FiringId, let_go: bool) {
 }
 
 /// The error a run returns for what stopped it: a failed firing, a choice
-/// that could not be made, or what stops the net, its way named from
-/// `net`, the net run.
-fn stopped_by(net: &Net, error: StepError, summary: RunSummary) -> DriverError {
+/// that could not be made, a key that failed, or what stops the net, its
+/// way named from `net`, the net run.
+fn stopped_by(net: &Net, error: Stopped, summary: RunSummary) -> DriverError {
     let summary = Box::new(summary);
+    let error = match error {
+        Stopped::Step(error) => error,
+        Stopped::Key(error) => {
+            return DriverError::KeyRefused {
+                summary,
+                error: Box::new(error),
+            };
+        }
+    };
     match error.named_from(net) {
         StepError::FiringFailed(error) => DriverError::FiringFailed {
             summary,
@@ -3912,7 +3966,8 @@ mod tests {
             assert_eq!(failed.kind, FailureKind::Cancelled);
             assert!(matches!(
                 &ending.first_failure,
-                Some(StepError::FiringFailed(failed)) if failed.kind == FailureKind::Cancelled
+                Some(Stopped::Step(StepError::FiringFailed(failed)))
+                    if failed.kind == FailureKind::Cancelled
             ));
             assert_eq!(net.count(inbox.id()), 1, "{calling_thread}: its token back");
         }

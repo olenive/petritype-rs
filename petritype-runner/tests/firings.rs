@@ -565,54 +565,48 @@ fn the_enabled(lines: &[Value]) -> &Value {
 /// waits no more (`rules/firing.md` 15).
 #[test]
 fn a_refusal_a_launching_call_meets_is_told_and_ended_by_the_next_landing() {
-    for (at, act) in [(1, "step"), (2, "fire")] {
-        let (gate, held) = gate();
-        let factory: Box<dyn Fn(&Params) -> Result<Net, LoadError> + Send + Sync> = if at == 1 {
-            Box::new(kitchen::<1>(held))
-        } else {
-            Box::new(kitchen::<2>(held))
-        };
-        let refusing = |on| {
-            if at == 1 {
-                refuse::<1>(on)
-            } else {
-                refuse::<2>(on)
-            }
-        };
-        let mut runner = Runner::over(NetEntry::new("kitchen", factory)).load("kitchen", 4);
-        let cooking = runner.send("fire", json!({"transition": "Cook"}));
-        assert_eq!(tags(&cooking)[0], "launched", "{act}: {cooking:#?}");
-        gate.reached();
-        refusing(true);
-        let lines = runner.send(act, json!({}));
-        refusing(false);
-        assert_eq!(tags(&lines), ["enabled", "#3"], "{act}: {lines:#?}");
-        let told = the_enabled(&lines);
-        assert_eq!(told["threads"], refused_threads(), "{act}");
-        assert_eq!(told["transitions"]["Wash"]["waiting_for_thread"], true);
-        assert_eq!(runner.answer(&lines)["result"]["firings"], json!([]));
-        let state = runner.state();
-        assert_eq!(state["threads"], refused_threads(), "{act}");
-        assert_eq!(state["transitions"]["Wash"]["waiting_for_thread"], true);
+    refusal_told_and_ended::<1>("step");
+    refusal_told_and_ended::<2>("fire");
+}
 
-        gate.open();
-        let landed = runner.returned();
-        assert_eq!(
-            tags(&landed)[..2],
-            ["landed", "enabled"],
-            "{act}: {landed:#?}"
-        );
-        assert_eq!(
-            landed[1]["params"]["threads"],
-            json!({"limit": 4, "in_use": []}),
-            "{act}: the refusal ended, and refused is left out"
-        );
-        assert_eq!(
-            landed[1]["params"]["transitions"]["Wash"]["waiting_for_thread"],
-            false
-        );
-        assert_eq!(runner.state()["threads"], json!({"limit": 4, "in_use": []}));
-    }
+/// [`a_refusal_a_launching_call_meets_is_told_and_ended_by_the_next_landing`]
+/// for `act`, a request with no params, the system refusing threads as the
+/// test numbered `AT`.
+fn refusal_told_and_ended<const AT: usize>(act: &str) {
+    let (gate, held) = gate();
+    let mut runner = Runner::over(NetEntry::new("kitchen", kitchen::<AT>(held))).load("kitchen", 4);
+    let cooking = runner.send("fire", json!({"transition": "Cook"}));
+    assert_eq!(tags(&cooking)[0], "launched", "{act}: {cooking:#?}");
+    gate.reached();
+    refuse::<AT>(true);
+    let lines = runner.send(act, json!({}));
+    refuse::<AT>(false);
+    assert_eq!(tags(&lines), ["enabled", "#3"], "{act}: {lines:#?}");
+    let told = the_enabled(&lines);
+    assert_eq!(told["threads"], refused_threads(), "{act}");
+    assert_eq!(told["transitions"]["Wash"]["waiting_for_thread"], true);
+    assert_eq!(runner.answer(&lines)["result"]["firings"], json!([]));
+    let state = runner.state();
+    assert_eq!(state["threads"], refused_threads(), "{act}");
+    assert_eq!(state["transitions"]["Wash"]["waiting_for_thread"], true);
+
+    gate.open();
+    let landed = runner.returned();
+    assert_eq!(
+        tags(&landed)[..2],
+        ["landed", "enabled"],
+        "{act}: {landed:#?}"
+    );
+    assert_eq!(
+        landed[1]["params"]["threads"],
+        json!({"limit": 4, "in_use": []}),
+        "{act}: the refusal ended, and refused is left out"
+    );
+    assert_eq!(
+        landed[1]["params"]["transitions"]["Wash"]["waiting_for_thread"],
+        false
+    );
+    assert_eq!(runner.state()["threads"], json!({"limit": 4, "in_use": []}));
 }
 
 /// A fire of `Wash` by name that the system refuses a thread while `Cook`

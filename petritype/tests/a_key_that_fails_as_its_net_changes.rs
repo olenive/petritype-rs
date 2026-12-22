@@ -698,10 +698,9 @@ fn a_change_at_depth_two_meets_the_innermost_failure_with_the_others_beside_it()
 
 /// An unnamed fire of the port, a deep step, launches the bay's `Load`,
 /// which takes a crate, and lands it within the call: two changes of the
-/// bay's net, each asking each carrier once. The firing lands, its events
-/// are lifted into the port's record, and the call panics with the
-/// innermost failure at the launch, each other beside it, those of the
-/// landing after those of the launch.
+/// bay's net in one call, which asks each carrier once. The firing lands,
+/// its events are lifted into the port's record, and the call panics with
+/// the innermost failure, the other beside it.
 #[test]
 fn a_deep_step_that_lands_in_a_carried_net_meets_the_failure_once_it_has_landed() {
     for failing in [&["Bays"][..], &["Bays", "Yards"]] {
@@ -713,8 +712,8 @@ fn a_deep_step_that_lands_in_a_carried_net_meets_the_failure_once_it_has_landed(
         let refused = refused(caught);
         assert_eq!(
             f.asked.take(),
-            ["Bays(1)", "Yards(1)", "Bays(1)", "Yards(1)"],
-            "{failing:?}: at the launch, then at the landing"
+            ["Bays(1)", "Yards(1)"],
+            "{failing:?}: once, as the call ended"
         );
         assert_eq!(
             (
@@ -736,15 +735,7 @@ fn a_deep_step_that_lands_in_a_carried_net_meets_the_failure_once_it_has_landed(
             .iter()
             .map(|other| other.name.as_str())
             .collect();
-        assert_eq!(
-            beside,
-            if failing.len() == 2 {
-                vec!["Yards", "Bays", "Yards"]
-            } else {
-                vec!["Bays"]
-            },
-            "{failing:?}"
-        );
+        assert_eq!(beside, failing[1..], "{failing:?}");
         assert_eq!(f.bay_holds(), (1, 1), "{failing:?}: it landed");
         let landed = f.net.drain_events().any(|event| {
             matches!(&event, Event::Nested { event, .. }
@@ -826,7 +817,7 @@ fn a_call_that_fails_of_its_own_goes_on_with_its_failure() {
     assert_eq!((refused.place, refused.token), (f.bays.id(), Some(f.bay)));
     assert_eq!(
         f.asked.take(),
-        ["Bays(1)", "Yards(1)", "Bays(2)", "Yards(2)"],
+        ["Bays(2)", "Yards(2)"],
         "its launch took the crate, its failure put it back"
     );
     let failed = f.net.drain_events().any(|event| {
@@ -953,8 +944,10 @@ fn on_a_clock(net: &mut Net, moving: bool) {
 /// a failed firing ends a run, by `run` and `run_indefinitely`, sequential
 /// and concurrent, on a clock that stands still and one that moves. The
 /// change stands, the firing in flight landed, and the second `Load` never
-/// launched. The launch and the landing are two changes, each asking each
-/// carrier once; the landing's failure is beside the launch's.
+/// launched. A sequential run launches and lands it in one change, which
+/// asks each carrier once; a concurrent run launches it in its launch phase
+/// and lands it as it ends, two changes, the landing's failure beside the
+/// launch's.
 #[test]
 fn a_key_that_fails_ends_a_run_as_a_failed_firing_ends_it() {
     for mode in MODES {
@@ -992,10 +985,15 @@ fn a_key_that_fails_ends_a_run_as_a_failed_firing_ends_it() {
                         .iter()
                         .map(|other| other.name.as_str())
                         .collect();
-                    assert_eq!(beside, [failing], "{case}: the landing's, beside");
+                    let changes = changes(mode);
+                    assert_eq!(
+                        beside,
+                        vec![failing; changes - 1],
+                        "{case}: a landing's of its own, beside"
+                    );
                     assert_eq!(
                         f.asked.take(),
-                        ["Bays(1)", "Yards(1)", "Bays(1)", "Yards(1)"],
+                        ["Bays(1)", "Yards(1)"].repeat(changes),
                         "{case}"
                     );
                     assert_eq!(
@@ -1018,8 +1016,18 @@ fn a_key_that_fails_ends_a_run_as_a_failed_firing_ends_it() {
     }
 }
 
+/// How many changes a run in `mode` makes of an inline firing inside: its
+/// launch and its landing are one in a sequential run, two in a concurrent
+/// one.
+fn changes(mode: petritype::drivers::Mode) -> usize {
+    match mode {
+        petritype::drivers::Mode::Sequential => 1,
+        _ => 2,
+    }
+}
+
 /// Both carriers fail: the innermost's failure ends the run, the outer's
-/// beside it, then the landing's.
+/// beside it, then a landing's of its own.
 #[test]
 fn where_two_carriers_fail_the_innermost_ends_the_run() {
     for mode in MODES {
@@ -1033,7 +1041,11 @@ fn where_two_carriers_fail_the_innermost_ends_the_run() {
             .iter()
             .map(|other| other.name.as_str())
             .collect();
-        assert_eq!(beside, ["Yards", "Bays", "Yards"], "{mode:?}");
+        assert_eq!(
+            beside,
+            ["Bays", "Yards"].repeat(changes(mode))[1..],
+            "{mode:?}"
+        );
         assert_eq!(f.bay_holds(), (1, 1), "{mode:?}");
     }
 }

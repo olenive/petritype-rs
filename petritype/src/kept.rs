@@ -1571,7 +1571,7 @@ impl Net {
                 continue;
             }
             for (at, (token, value)) in slot.tokens.iter().enumerate() {
-                let Some(kept) = slot.tokens.keys_at(at) else {
+                let Some(kept) = slot.keys_at(at) else {
                     continue;
                 };
                 let fresh = keys.values(&**value);

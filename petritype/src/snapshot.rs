@@ -257,7 +257,7 @@ fn copy_tokens(slot: &PlaceSlot, place: PlaceId, name: &str) -> Result<Queue, Ne
         .enumerate()
         .map(|(at, (token, value))| {
             duplicate(&**value)
-                .map(|copy| (*token, copy, slot.tokens.keys_at(at).cloned()))
+                .map(|copy| (*token, copy, slot.keys_at(at).cloned()))
                 .map_err(|source| NetError::CannotDuplicate {
                     place,
                     name: name.to_owned(),

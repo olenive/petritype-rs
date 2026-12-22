@@ -1325,7 +1325,7 @@ impl Took {
 /// the firing, so nothing moves before.
 fn keep(slot: &mut PlaceSlot, index: &mut KeyIndex, here: PlaceId, out: Removed) -> Holding {
     let keys = out.keys;
-    index.left(&slot.meta, here, out.arrival, keys.as_ref());
+    index.left(&slot.meta, here, out.arrival, keys.indexed());
     let carried = slot.meta.nested.is_some();
     let value = out.value;
     slot.keep_taken(Taken {

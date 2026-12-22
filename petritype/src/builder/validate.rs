@@ -1153,6 +1153,7 @@ impl NetBuilder {
             // Filled by the seeds below, which go in through the one
             // insertion path like every other token.
             index: KeyIndex::new(),
+            keys_due: crate::one_call::KeysDue::default(),
             kept,
             #[cfg(feature = "serde")]
             stamp: None,

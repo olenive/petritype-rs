@@ -18,7 +18,7 @@ use crate::index::KeyIndex;
 use crate::keys::KeyInfo;
 use crate::nested::Stepping;
 use crate::param::{ParamSlot, param_of, param_slot_index};
-use crate::place::{ErasedToken, PlaceSlot, Window, erase_all, is_read};
+use crate::place::{ErasedToken, KeptKeys, PlaceSlot, Window, erase_all, is_read};
 use crate::priority::Selector;
 use crate::said::{NetMention, Said};
 use crate::style::{PlaceStyle, Style};
@@ -191,6 +191,10 @@ pub struct Net {
     /// [`query`](Net::query) starts from (DESIGN §8.3). Kept in step by every
     /// method that moves or changes a token, never saved.
     pub(crate) index: KeyIndex,
+    /// The keys the call under way is to work out as it ends, of tokens
+    /// whose nets it changed ([`one_call`](Net::one_call)). Never saved,
+    /// duplicated or copied.
+    pub(crate) keys_due: crate::one_call::KeysDue,
     /// Per transition, what the net last worked out of it, and what tells
     /// it which of that a change reaches (see [`kept`](crate::kept)). Never
     /// saved, duplicated or copied.
@@ -1400,7 +1404,7 @@ impl Net {
         token: TokenId,
         firing: Option<FiringId>,
     ) -> Result<ErasedToken, NetError> {
-        let value = {
+        let removed = {
             let (holder, at) = self.holder_mut(place);
             let slot = &mut holder.places[at.0 as usize];
             let index = slot.position(token).ok_or_else(|| NetError::NoSuchToken {
@@ -1416,16 +1420,20 @@ impl Net {
                 .expect("the position was just found");
             holder
                 .index
-                .left(&slot.meta, at, removed.arrival, removed.keys.as_ref());
-            removed.value
+                .left(&slot.meta, at, removed.arrival, removed.keys.indexed());
+            removed
         };
+        // What a read met in the call under way is told as it ends.
+        if let Some(refused) = removed.keys.untold_failure() {
+            self.key_failed_in_hold(place, token, refused);
+        }
         self.touch(place);
         self.emit(|| Event::Removed {
             place,
             token,
             firing,
         });
-        Ok(value)
+        Ok(removed.value)
     }
 
     /// Refuses a write that would send the token `token` of `place` away
@@ -1778,7 +1786,8 @@ impl Net {
         let (holder, at) = self.holder_mut(place);
         let slot = &mut holder.places[at.0 as usize];
         let arrival = slot.tokens.push_back(token, value, values);
-        let kept = slot.tokens.keys_at(slot.tokens.len() - 1);
+        let kept = slot.tokens.kept_at(slot.tokens.len() - 1);
+        let kept = kept.and_then(KeptKeys::indexed);
         holder.index.enter_values(&slot.meta, at, arrival, kept);
         self.touch(place);
     }
@@ -1897,15 +1906,20 @@ impl Net {
     /// A token into `place`, its type checked and its key values read
     /// already, with the [`Added`](Event::Added) and what a nested token's
     /// nets have to tell after it: a transition function's write into a net
-    /// it reaches, as its firing lands.
+    /// it reaches, as its firing lands. With `changed`, its nets changed
+    /// since its keys were read, which are worked out again
+    /// ([`keys_changed`](Net::keys_changed)).
     pub(crate) fn push_read(
         &mut self,
         place: PlaceId,
         value: ErasedToken,
-        values: Option<crate::index::KeyValues>,
+        (values, changed): (Option<crate::index::KeyValues>, bool),
         firing: FiringId,
     ) -> TokenId {
         let token = self.insert_read(place, value, values);
+        if changed {
+            self.keys_changed(place, token);
+        }
         self.emit(|| Event::Added {
             place,
             token,
@@ -2121,7 +2135,10 @@ impl Net {
             // are those kept beside it; one that rested without keys is in
             // no posting, and enters by the new.
             let arrival = slot.tokens.arrival_at(index);
-            match (slot.tokens.keys_at(index), &values) {
+            match (
+                slot.tokens.kept_at(index).and_then(KeptKeys::indexed),
+                &values,
+            ) {
                 (Some(before), Some(after)) => {
                     holder.index.changed(&slot.meta, at, arrival, before, after);
                 }
@@ -2133,7 +2150,7 @@ impl Net {
                 (Some(_), None) => {}
             }
             *slot.tokens.value_mut(index) = value;
-            slot.tokens.set_keys(index, values);
+            slot.tokens.set_keys(index, KeptKeys::Known(values));
         }
         self.touch(place);
         self.emit(|| Event::Mutated {
@@ -2241,7 +2258,7 @@ impl Net {
             let removed = slot.tokens.remove(0).expect("a token for each read");
             holder
                 .index
-                .left(&slot.meta, at, removed.arrival, removed.keys.as_ref());
+                .left(&slot.meta, at, removed.arrival, removed.keys.indexed());
             self.touch(place);
             let token = removed.token;
             self.emit(|| Event::Removed {

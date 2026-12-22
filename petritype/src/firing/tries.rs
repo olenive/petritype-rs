@@ -711,6 +711,11 @@ impl Net {
     /// net's in the order of their ids and a net's before those inside it,
     /// those of a net inside with the way down to it ([`Firing::path`]).
     pub fn catch_up_deep(&mut self) -> Vec<Firing> {
+        self.one_call(|_| false, Net::land_and_launch_due_deep)
+    }
+
+    /// [`catch_up_deep`](Net::catch_up_deep), within its call.
+    fn land_and_launch_due_deep(&mut self) -> Vec<Firing> {
         let mut ended = self.land_down();
         for firing in self
             .launch_tries_due()

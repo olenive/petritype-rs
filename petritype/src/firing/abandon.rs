@@ -8,7 +8,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 use crate::clock::SystemTime;
-use crate::deep::{Level, Way, keep_key, one_level_out};
+use crate::deep::{Level, Way};
 use crate::encapsulated::Hold;
 use crate::error::{
     FiringFailed, FunctionStillRunning, LaterFailure, NetError, NotReserved, PathStep,
@@ -328,6 +328,11 @@ impl Net {
     /// put back, its failure counted and told, its function abandoned if it
     /// has not returned, and its outcome set. Its handle, ended.
     fn end_flight(&mut self, id: FiringId, transition: TransitionId, ending: Ending) -> Firing {
+        self.one_call(|_| false, |net| net.end_in_flight(id, transition, ending))
+    }
+
+    /// [`end_flight`](Net::end_flight), within its call.
+    fn end_in_flight(&mut self, id: FiringId, transition: TransitionId, ending: Ending) -> Firing {
         let Flight {
             consumed,
             arcs,
@@ -612,14 +617,19 @@ impl Net {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn cancel_in_flight(&mut self) -> Vec<Firing> {
-        let mut ended = Vec::new();
-        let mut landed = Vec::new();
-        self.land_for_cancel(&[], &mut ended, &mut landed);
-        self.ask_cancels();
-        let (first, panicked) =
-            self.keeping_panics(|net| net.cancel_from(&[], &landed, &mut ended));
-        resume(first.or(panicked));
-        ended
+        self.one_call(
+            |_| false,
+            |net| {
+                let mut ended = Vec::new();
+                let mut landed = Vec::new();
+                net.land_for_cancel(&[], &mut ended, &mut landed);
+                net.ask_cancels();
+                let (first, panicked) =
+                    net.keeping_panics(|net| net.cancel_from(&[], &landed, &mut ended));
+                resume(first.or(panicked));
+                ended
+            },
+        )
     }
 
     /// What [`cancel_in_flight`](Net::cancel_in_flight) does first, from this
@@ -775,6 +785,11 @@ impl Net {
     /// nothing named is reserved.
     pub fn cancel(&mut self, reserved: impl Into<Reservation>) -> Result<Firing, NetError> {
         let reserved = reserved.into();
+        self.one_call(Result::is_err, |net| net.catch_up_and_cancel(reserved))
+    }
+
+    /// [`cancel`](Net::cancel), within its call.
+    fn catch_up_and_cancel(&mut self, reserved: Reservation) -> Result<Firing, NetError> {
         self.catch_up();
         if let Reservation::Oldest(transition) = reserved
             && !self.knows(transition)
@@ -857,14 +872,10 @@ impl Net {
                     continue;
                 }
                 subnet.set_lent(lent);
-                let (kept, panicked) = subnet.keeping_panics(Net::cancel_reserved_deep);
+                let (kept, panicked) =
+                    subnet.joined(|net| net.keeping_panics(Net::cancel_reserved_deep));
                 subnet.set_lent(None);
                 let (id, lifted) = (subnet.id, subnet.take_lifted());
-                let into = Level {
-                    step: PathStep::Subnet { place },
-                    id,
-                };
-                let kept = kept.map(|kept| one_level_out(kept, into.way_to(), self.id));
                 first = first.or(kept).or(panicked);
                 self.lift_subnet(place, id, lifted);
                 continue;
@@ -874,7 +885,6 @@ impl Net {
             };
             for at in 0..self.places[index].tokens.len() {
                 let token = self.places[index].tokens[at].0;
-                let outer = self.id;
                 let mut lifted = Vec::new();
                 let slot = &mut self.places[index];
                 // A token a firing reads is not changed under it.
@@ -890,27 +900,15 @@ impl Net {
                         token,
                         net: name.to_owned(),
                     }));
-                    let (kept, panicked) = inner.keeping_panics(Net::cancel_reserved_deep);
+                    let (kept, panicked) =
+                        inner.joined(|net| net.keeping_panics(Net::cancel_reserved_deep));
                     inner.set_lent(None);
-                    let into = Level {
-                        step: PathStep::Token {
-                            place,
-                            token,
-                            net: name.to_owned(),
-                        },
-                        id: inner.id,
-                    };
-                    let kept = kept.map(|kept| one_level_out(kept, into.way_to(), outer));
                     first = first.or(kept).or(panicked);
                     lifted.push((name.to_owned(), inner.id, inner.take_lifted()));
                 }
                 for (name, id, lifted) in lifted {
-                    let ((keyed, told), panicked) = self
-                        .keeping_panics(|net| net.lift_token(place, token, at, &name, id, lifted));
-                    if let Some(refused) = keyed.filter(|refused| !self.tell_listeners_key(refused))
-                    {
-                        keep_key(&mut first, refused);
-                    }
+                    let (told, panicked) =
+                        self.keeping_panics(|net| net.lift_token(place, token, name, id, lifted));
                     first = first.or(told).or(panicked);
                 }
             }

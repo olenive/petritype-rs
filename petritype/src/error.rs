@@ -5285,14 +5285,15 @@ pub(crate) const TRIED: &str = "; its try had failed: ";
 ///
 /// As a net a token resting in its place carries changes, `token` names it:
 /// the change stands, and the token rests without keys until a later change
-/// gives it lawful ones. Whoever made the change meets this, once the change
-/// is whole and its events are lifted: a program's call panics with it as
-/// its payload, as it goes on with the panic of a guard; a run ends with
+/// gives it lawful ones. One call works a token's keys out once, as it ends,
+/// however often it changed its nets, and does all it would have done
+/// before it meets this: a program's call panics with it as its payload, as
+/// it goes on with the panic of a guard; a run ends with
 /// [`DriverError::KeyRefused`](crate::drivers::DriverError::KeyRefused).
-/// Where the keys of several tokens fail in one change, the innermost goes
-/// on, the others in [`also`](KeyRefused::also); where the call fails of
-/// its own, a closure's panic or a firing inside that failed, that goes on,
-/// and the key's failure is logged.
+/// Where the keys of several tokens fail in one call, the first goes on, the
+/// others in [`also`](KeyRefused::also); where the call fails of its own, a
+/// refusal or a closure's panic, that goes on, and the key's failure is
+/// logged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error("{}", key_refused_words(self))]
@@ -5310,13 +5311,17 @@ pub struct KeyRefused {
     pub token: Option<TokenId>,
     /// The way down from the net the call was made on, or the run ran, to
     /// the net the place is in, outer to inner, as
-    /// [`FiringFailed::path`] names it; empty for a place of that net.
+    /// [`FiringFailed::path`] names it; empty for a place of that net. It
+    /// leads by where the tokens on it rest as the keys are worked out: a
+    /// carrier the call moved is named where it landed.
     pub path: Vec<PathStep>,
     /// The nested id of the net each step of [`path`](KeyRefused::path)
     /// leads to, in the same order: the last is the net the place is in.
     pub nested_ids: Vec<NetId>,
     /// The keys of other tokens that could not be worked out again in the
-    /// same change, further out, each its own error, nearest first.
+    /// same call, each its own error: first those a read met during the
+    /// call, then in the order the changes reached the tokens, each change
+    /// going from the net it was made in outward.
     pub also: Vec<KeyRefused>,
     /// The net `path` leads down from.
     root: NetId,
@@ -5380,8 +5385,8 @@ impl KeyRefused {
         refused
     }
 
-    /// Notes `other`, a key of a token further out that failed in the same
-    /// change, beside this one.
+    /// Notes `other`, a key of another token that failed in the same call,
+    /// beside this one.
     pub(crate) fn beside(&mut self, other: KeyRefused) {
         let others = std::iter::once(KeyRefused {
             also: Vec::new(),

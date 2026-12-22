@@ -872,15 +872,17 @@ pub(crate) fn keys_in(
 }
 
 /// The keys of the token at `at` of `slot`, as its place keeps them beside
-/// it, asking no key function; empty for a place that declares none, and
-/// for a token that rests without keys, its keys not worked out again after
-/// a net it carries changed (`rules/nets-and-tokens.md` 12).
+/// it; empty for a place that declares none, and for a token that rests
+/// without keys, its keys not worked out again after a net it carries
+/// changed (`rules/nets-and-tokens.md` 12). A key function is asked only of
+/// a token whose net the call under way changed, once
+/// ([`PlaceSlot::keys_at`]).
 ///
 /// # Panics
 ///
 /// If `at` is past the end, as indexing is.
 pub(crate) fn keys_at(slot: &PlaceSlot, at: usize) -> Keys {
-    match (&slot.meta.keys, slot.tokens.keys_at(at)) {
+    match (&slot.meta.keys, slot.keys_at(at)) {
         (Some(keys), Some(values)) => keys.keys_of(values),
         _ => Keys::default(),
     }
@@ -902,7 +904,7 @@ pub(crate) fn key_at(slot: &PlaceSlot, at: usize, name: &str) -> Option<KeyValue
 /// The value of the key at `position` among its place's keys of the token
 /// at `at` of `slot`, read as [`keys_at`] reads them.
 fn value_at(slot: &PlaceSlot, at: usize, position: usize) -> Option<KeyValue> {
-    slot.tokens.keys_at(at)?[position].clone()
+    slot.keys_at(at)?[position].clone()
 }
 
 /// What a query is refused for, before it reads a token:
@@ -1079,7 +1081,11 @@ pub(crate) fn matches_in(
     let (value, at, taken_keys) = match slot.position(token) {
         Some(index) => (&*slot.tokens[index].1, Some(index), None),
         None => match slot.taken.binary_search_by_key(&token, |each| each.token) {
-            Ok(at) => (&*slot.taken[at].value, None, slot.taken[at].keys.as_ref()),
+            Ok(at) => (
+                &*slot.taken[at].value,
+                None,
+                slot.taken[at].read_keys(&slot.meta),
+            ),
             Err(_) => return false,
         },
     };

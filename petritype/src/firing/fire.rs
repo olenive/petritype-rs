@@ -313,10 +313,22 @@ impl Net {
         transition: impl Into<Option<TransitionId>>,
         launch: Launch,
     ) -> Result<Option<Firing>, NetError> {
+        let transition = transition.into();
+        self.one_call(Result::is_err, |net| {
+            net.catch_up_and_fire(transition, launch)
+        })
+    }
+
+    /// [`fire_with`](Net::fire_with), within its call.
+    fn catch_up_and_fire(
+        &mut self,
+        transition: Option<TransitionId>,
+        launch: Launch,
+    ) -> Result<Option<Firing>, NetError> {
         // One piece of work, the choice and the launch alike.
         let _work = self.begin_need();
         let thread_limit = self.begin_launching(launch.threads);
-        let fired = match transition.into() {
+        let fired = match transition {
             Some(transition) => Some(self.fire_named(transition, &thread_limit, launch.wait)?),
             None => self.fire_choice(thread_limit, launch.wait, None, None)?,
         };
@@ -331,7 +343,10 @@ impl Net {
     /// An unnamed [`fire_with`](Net::fire_with) of a sequential run whose
     /// limit on launches is spent: the first choice of a firing that would
     /// launch blows it, nothing launched, and `blown` says which
-    /// ([`fire_choice`](Net::fire_choice)); a firing reserved is made.
+    /// ([`fire_choice`](Net::fire_choice)); a firing reserved is made. Each
+    /// landing before it, its choice and firing, and each landing it waits
+    /// for are calls of their own ([`one_call`](Net::one_call)), as a run
+    /// works out what each of its changes leaves due.
     pub(crate) fn fire_fused(
         &mut self,
         launch: Launch,
@@ -343,7 +358,7 @@ impl Net {
         if launch.wait
             && let Some(firing) = &fired
         {
-            self.wait(std::slice::from_ref(firing))?;
+            self.wait_for(std::slice::from_ref(firing))?;
         }
         Ok(fired)
     }
@@ -403,16 +418,18 @@ impl Net {
         launch: Launch,
         mut at_inner_launch: impl FnMut(&Firing, &Net),
     ) -> Result<Option<Firing>, NetError> {
-        let _work = self.begin_need();
-        let thread_limit = self.begin_launching(launch.threads);
-        let fired =
-            self.fire_choice(thread_limit, launch.wait, Some(&mut at_inner_launch), None)?;
-        if launch.wait
-            && let Some(firing) = &fired
-        {
-            self.wait(std::slice::from_ref(firing))?;
-        }
-        Ok(fired)
+        self.one_call(Result::is_err, |net| {
+            let _work = net.begin_need();
+            let thread_limit = net.begin_launching(launch.threads);
+            let fired =
+                net.fire_choice(thread_limit, launch.wait, Some(&mut at_inner_launch), None)?;
+            if launch.wait
+                && let Some(firing) = &fired
+            {
+                net.wait(std::slice::from_ref(firing))?;
+            }
+            Ok(fired)
+        })
     }
 
     /// Launches a maximal step of this net's own transitions and returns at
@@ -501,6 +518,11 @@ impl Net {
     ///
     /// As [`step`](Net::step)'s.
     pub fn step_with(&mut self, launch: Launch) -> Result<Vec<Firing>, NetError> {
+        self.one_call(Result::is_err, |net| net.catch_up_and_step(launch))
+    }
+
+    /// [`step_with`](Net::step_with), within its call.
+    fn catch_up_and_step(&mut self, launch: Launch) -> Result<Vec<Firing>, NetError> {
         // One piece of work, its launches included.
         let _work = self.begin_need();
         let thread_limit = self.begin_launching(launch.threads);
@@ -634,12 +656,15 @@ impl Net {
         {
             return Err(NetError::LaunchValueNotFinite { value: number });
         }
-        let thread_limit = self.begin_launching(launch.threads);
-        let firing = self.launch_named(reserved.into(), value, &thread_limit, launch.wait)?;
-        if launch.wait {
-            self.wait(std::slice::from_ref(&firing))?;
-        }
-        Ok(firing)
+        let reserved = reserved.into();
+        self.one_call(Result::is_err, |net| {
+            let thread_limit = net.begin_launching(launch.threads);
+            let firing = net.launch_named(reserved, value, &thread_limit, launch.wait)?;
+            if launch.wait {
+                net.wait(std::slice::from_ref(&firing))?;
+            }
+            Ok(firing)
+        })
     }
 
     /// A launch of `reserved`, the net caught up: launched with its
@@ -790,6 +815,12 @@ impl Net {
     /// only on the calling thread, in flight, abandoned, or due to try
     /// again: nothing would run it meanwhile.
     pub fn wait(&mut self, firings: &[Firing]) -> Result<Vec<Waited>, NetError> {
+        self.one_call(Result::is_err, |net| net.wait_for(firings))
+    }
+
+    /// [`wait`](Net::wait), each landing in it a call of its own where none
+    /// is under way.
+    fn wait_for(&mut self, firings: &[Firing]) -> Result<Vec<Waited>, NetError> {
         if let Some(foreign) = firings.iter().find(|firing| {
             firing.net != self.id
                 && firing.outcome().is_none()
@@ -1237,6 +1268,11 @@ impl Net {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn catch_up(&mut self) -> Vec<Firing> {
+        self.one_call(|_| false, Net::land_and_launch_due)
+    }
+
+    /// [`catch_up`](Net::catch_up), within its call.
+    fn land_and_launch_due(&mut self) -> Vec<Firing> {
         let mut ended: Vec<Firing> = self
             .land_down()
             .into_iter()

@@ -274,17 +274,24 @@ pub(crate) struct Observation {
 }
 
 /// What a net one step inside another has to tell it: how many changes it
-/// made since it last told, and the events it kept for the nets around.
+/// made since it last told, the events it kept for the nets around, and the
+/// keys the call under way is to work out there, or further in, as it ends.
 #[derive(Default)]
 pub(crate) struct Lifted {
     count: u64,
     events: Vec<(Logged, bool)>,
+    due: crate::one_call::Noted,
 }
 
 impl Lifted {
     /// Whether the net inside changed at all.
     pub(crate) fn changed(&self) -> bool {
         self.count > 0
+    }
+
+    /// The keys left to work out, taken.
+    pub(crate) fn take_due(&mut self) -> crate::one_call::Noted {
+        std::mem::take(&mut self.due)
     }
 
     /// The events that wait to be told to the observers around.
@@ -798,6 +805,7 @@ impl Net {
     pub(crate) fn emit_said(&mut self, make: impl FnOnce() -> Logged) {
         self.state_counter += 1;
         self.observation.unlifted += 1;
+        self.keys_due.changed_here();
         // An event outside a change of several is a whole change: what holds
         // after it is noted of its timed transitions before anyone hears of
         // it. Within one, nothing is noted until it is whole.
@@ -982,27 +990,31 @@ impl Net {
     }
 
     /// What this net has to tell the net around it, taken: its changes
-    /// since it last told, and the events it kept for the nets around.
+    /// since it last told, the events it kept for the nets around, and the
+    /// keys left to work out.
     pub(crate) fn take_lifted(&mut self) -> Lifted {
         Lifted {
             count: std::mem::take(&mut self.observation.unlifted),
             events: std::mem::take(&mut self.observation.pending),
+            due: self.keys_due.take(),
         }
     }
 
-    /// Lifts what a net one step inside this one had to tell: its changes
-    /// counted here, each one a change; each event it kept wrapped by `wrap`
-    /// into this net's terms, told to the observers that have not heard it
+    /// Lifts what the net one step inside this one that `level` leads to had
+    /// to tell: its changes counted here, each one a change; the keys left
+    /// to work out there kept for the call here ([`join_due`](Net::join_due));
+    /// each event it kept wrapped into this net's terms, told to the observers that have not heard it
     /// yet, found down the wrappers, and kept in this net's record and for
     /// the nets around, as each wants it. An observer's panic goes on once
     /// every event is kept, or is kept while
     /// [`keeping_panics`](Net::keeping_panics) runs.
-    pub(crate) fn lift_in(&mut self, lifted: Lifted, wrap: impl Fn(Event) -> Event) {
+    pub(crate) fn lift_in(&mut self, lifted: Lifted, level: &Level) {
+        self.join_due(level, lifted.due);
         self.state_counter += lifted.count;
         self.observation.unlifted += lifted.count;
         let mut first = None;
         for ((event, said), told) in lifted.events {
-            let event = wrap(event);
+            let event = level.wrap(event);
             if !told && let Some(panic) = self.tell_lifted(&event) {
                 first.get_or_insert(panic);
             }
@@ -1059,6 +1071,7 @@ impl Net {
     /// Forgets what this net has to tell and what it recorded: what its
     /// setup did is no change.
     pub(crate) fn forget_events(&mut self) {
+        self.keys_due.take();
         let observation = &mut self.observation;
         observation.events.clear();
         observation.said.clear();
@@ -1159,10 +1172,7 @@ impl Net {
                         None => Vec::new(),
                     };
                 for (name, nested_id, lifted) in lifted {
-                    self.lift_in(
-                        lifted,
-                        crate::nested::wrap_token(place, token, &name, nested_id),
-                    );
+                    self.lift_in(lifted, &Level::of_token(place, token, name, nested_id));
                 }
             }
         }

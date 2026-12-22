@@ -412,13 +412,13 @@ fn a_fire_whose_firing_changes_a_carried_net_is_answered_key_failed() {
         );
         assert_eq!(
             message.matches("; then the key").count(),
-            2 * failing.len() - 1,
-            "{failing:?}: each other that failed, at the launch and the landing: {message}"
+            failing.len() - 1,
+            "{failing:?}: each other that failed: {message}"
         );
         assert_eq!(
             h.shared.asked(),
-            ["Bays(1)", "Yards(1)", "Bays(1)", "Yards(1)"],
-            "{failing:?}"
+            ["Bays(1)", "Yards(1)"],
+            "{failing:?}: the launch and the landing are one call's"
         );
         let nested_id = address["nested_id"].as_str().expect("the yard").to_owned();
         assert_eq!(h.tokens("Bays", Some(&nested_id))[0]["keys"], json!({}));
@@ -521,7 +521,11 @@ fn a_landing_no_request_answers_is_told_by_a_notification() {
             .is_some_and(|message| message.contains("the Bays key broke")),
         "{params}"
     );
-    assert_eq!(h.shared.asked(), ["Bays(1)", "Yards(1)"]);
+    assert_eq!(
+        h.shared.asked(),
+        ["Yards(1)", "Bays(1)"],
+        "the yard's as its landing is told with its keys, the bay's as the call ended"
+    );
     let nested_id = address["nested_id"].as_str().expect("the yard").to_owned();
     assert_eq!(h.tokens("Bays", Some(&nested_id))[0]["keys"], json!({}));
 }

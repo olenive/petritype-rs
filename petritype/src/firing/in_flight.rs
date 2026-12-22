@@ -131,15 +131,16 @@ impl<'a> TakenToken<'a> {
     }
 
     /// Its keys, as [`Net::keys`] gives a token in its place: those its
-    /// place kept beside it, taken with it, which asks no key function, and
-    /// none for a token that rested without keys; `None` for a place that
-    /// declares none.
+    /// place kept beside it, taken with it, and none for a token that rested
+    /// without keys; `None` for a place that declares none. A key function
+    /// is asked only of a token whose net changed in the call that took it,
+    /// once, as its keys are first read: one that fails there gives no keys,
+    /// and is met by the call that ends the firing.
     pub fn keys(&self) -> Option<Keys> {
         let keys = self.meta.keys.as_ref()?;
         Some(
             self.taken
-                .keys
-                .as_ref()
+                .read_keys(self.meta)
                 .map_or_else(Keys::default, |values| keys.keys_of(values)),
         )
     }

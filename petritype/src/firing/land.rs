@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use crate::carried::{Act, Write};
-use crate::deep::{Level, one_level_out};
+use crate::deep::Level;
 use crate::encapsulated::{Hold, RefusedNets};
 use crate::erased::{ArcAddress, ErasedOutcome, ErasedOutput, OutputTarget};
 use crate::error::{
@@ -17,10 +17,10 @@ use crate::event::{Event, FailureKind, PlacedToken};
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::index::KeyValues;
 use crate::lent::Ticket;
-use crate::nested::{NestedVtable, wrap_token};
+use crate::nested::NestedVtable;
 use crate::net::{Net, refused_key, slot_of};
 use crate::observe::Panic;
-use crate::place::{ErasedToken, PlaceSlot, Taken};
+use crate::place::{ErasedToken, KeptKeys, PlaceSlot, Taken};
 use crate::placement::PlacementError;
 use crate::said::Said;
 use crate::transition::{Amount, OutputRule};
@@ -197,7 +197,9 @@ impl Net {
 
     /// [`land`](Net::land), for the library's own callers.
     pub(crate) fn land_handed(&mut self, completed: Completed) -> Result<(), LandError> {
-        self.land_handed_into(completed, &mut Vec::new())
+        self.one_call(Result::is_err, |net| {
+            net.land_handed_into(completed, &mut Vec::new())
+        })
     }
 
     /// [`land_handed`](Net::land_handed), appending every firing swept before
@@ -278,7 +280,12 @@ impl Net {
         let handle = self.firing_in_flight(firing)?;
         let completed = handle.end.take()?;
         // Its failure is kept in its outcome.
-        let _ = self.land_handed_into(completed, swept);
+        self.one_call(
+            |()| false,
+            |net| {
+                let _ = net.land_handed_into(completed, swept);
+            },
+        );
         Some(handle)
     }
 
@@ -653,6 +660,21 @@ impl Net {
         refused_nets: Option<RefusedNets>,
         note: Option<String>,
     ) -> Result<(), FiringFailed> {
+        self.one_call(
+            |_| false,
+            |net| net.land_prepared(firing, produced, (writes, limited), refused_nets, note),
+        )
+    }
+
+    /// [`land_outcome`](Net::land_outcome), within its call.
+    fn land_prepared(
+        &mut self,
+        firing: Landing,
+        produced: crate::erased::Produced,
+        (writes, limited): (Vec<Write>, bool),
+        refused_nets: Option<RefusedNets>,
+        note: Option<String>,
+    ) -> Result<(), FiringFailed> {
         let prepared = match self.prepare(&firing, produced, &writes, limited) {
             Ok(prepared) => prepared,
             Err(Unprepared { error, nets }) => {
@@ -663,7 +685,7 @@ impl Net {
         let Prepared {
             mut resolved,
             out_arcs,
-            mut out_keys,
+            out_keys,
             write_keys,
             ..
         } = prepared;
@@ -707,18 +729,6 @@ impl Net {
         for (written, cancelled) in written.iter_mut().zip(cancelled) {
             *written |= cancelled;
         }
-        for ((place, checked), keys) in resolved.iter().zip(&mut out_keys) {
-            let (at, value) = match checked {
-                Checked::PassedOn(at) => (*at, &kept[*at].as_ref().expect(UNSHARED).value),
-                Checked::CarriedOn(at, value) => (*at, value),
-                Checked::New(_) => continue,
-            };
-            if written[at]
-                && let Ok(again) = self.read_keys(*place, value)
-            {
-                *keys = again;
-            }
-        }
 
         // A token passed on back to the place it was taken from is where it
         // stood, since it never left; to another place of its net it keeps
@@ -730,6 +740,10 @@ impl Net {
         let mut landed = Vec::with_capacity(resolved.len());
         let mut carrying = Vec::new();
         for (((place, output), values), arc) in resolved.into_iter().zip(out_keys).zip(out_arcs) {
+            let changed = match &output {
+                Checked::PassedOn(at) | Checked::CarriedOn(at, _) => written[*at],
+                Checked::New(_) => false,
+            };
             let token = match output {
                 Checked::New(value) | Checked::CarriedOn(_, value) => {
                     self.push_produced(place, value, values)
@@ -740,7 +754,7 @@ impl Net {
                         .expect("a token is passed on once, as checked");
                     let (from, token) = consumed[at];
                     if from == place {
-                        taken.keys = values;
+                        taken.keys = KeptKeys::Known(values);
                         self.settle(place, taken);
                         token
                     } else if self.same_holder(from, place) {
@@ -751,6 +765,11 @@ impl Net {
                     }
                 }
             };
+            // The keys read as the landing was checked are those from before
+            // its nets were written, or what is reserved there cancelled.
+            if changed {
+                self.keys_changed(place, token);
+            }
             landed.push(PlacedToken {
                 arc,
                 place,
@@ -762,6 +781,13 @@ impl Net {
         }
         // What was neither passed on nor moved is used up here, a token
         // carried on with the stand-ins it was left with.
+        for (&(place, _), taken) in consumed.iter().zip(&kept) {
+            if let Some(taken) = taken
+                && let Some(nested) = slot_of(&self.places, place).and_then(|slot| slot.meta.nested)
+            {
+                self.keys_due_in_used_up(place, nested, &taken.value);
+            }
+        }
         drop(kept);
 
         // What the transition function wrote into a nested token that
@@ -938,7 +964,6 @@ impl Net {
             .filter(|&arc| cancels[arc])
             .flat_map(|arc| (0..consumed.len()).filter(move |&at| arcs[at] == arc))
             .collect();
-        let outer = self.id;
         for carrier in taken {
             let (from, token) = consumed[carrier];
             let nested = self.nested_at(from);
@@ -964,21 +989,16 @@ impl Net {
                         .lend_also(&mut lent, || step(window.port));
                 }
                 inner.set_lent(lent);
-                let (kept, panicked) = inner.keeping_panics(Net::cancel_reserved_deep);
+                let (kept, panicked) =
+                    inner.joined(|net| net.keeping_panics(Net::cancel_reserved_deep));
                 inner.set_lent(None);
-                let into = Level {
-                    step: step(from),
-                    id: inner.id(),
-                };
-                let kept = kept.map(|kept| one_level_out(kept, into.way_to(), outer));
                 first = first.or(kept).or(panicked);
                 lifted.push((name.to_owned(), inner.id(), inner.take_lifted()));
             }
             for (name, nested_id, lifted) in lifted {
                 changed[carrier] |= lifted.changed();
-                let ((), panicked) = self.keeping_panics(|net| {
-                    net.lift_in(lifted, wrap_token(from, token, &name, nested_id));
-                });
+                let level = Level::of_token(from, token, name, nested_id);
+                let ((), panicked) = self.keeping_panics(|net| net.lift_in(lifted, &level));
                 first = first.or(panicked);
             }
         }
@@ -1532,9 +1552,10 @@ impl Net {
                     let taken = self.kept(from, token);
                     // Passed on back to its place, it keeps the keys it was
                     // taken with: nothing changed it since. One that rested
-                    // without keys has them worked out as it lands.
-                    let kept = from == *place && taken.keys.is_some();
-                    (&taken.value, kept.then_some(&taken.keys))
+                    // without keys, or whose keys are still to be worked
+                    // out, has them worked out as it lands.
+                    let kept = taken.keys.worked_out().filter(|_| from == *place);
+                    (&taken.value, kept)
                 }
             };
             // A net from another clock with a firing reserved or in flight
@@ -1544,10 +1565,10 @@ impl Net {
             out.push(match kept {
                 Some(keys) => {
                     let meta = &self.places[place.0 as usize].meta;
-                    if let Some(refused) = refused_key(self.id, *place, meta, keys.as_deref()) {
+                    if let Some(refused) = refused_key(self.id, *place, meta, Some(keys)) {
                         return Err(boxed(Box::new(refused)));
                     }
-                    keys.clone()
+                    Some(keys.clone())
                 }
                 None => self.read_keys(*place, value).map_err(boxed)?,
             });
@@ -1653,7 +1674,7 @@ impl Net {
                 net.set_lent(self.observation.lend_deferred());
                 let ((), kept_panic) = net.keeping_panics(|net| match (write.act, moved) {
                     (Act::Put(value), _) => {
-                        net.push_read(write.place, value, keys, firing);
+                        net.push_read(write.place, value, (keys, false), firing);
                     }
                     (Act::Remove(token), _) => net
                         .remove_admitted(write.place, token, Some(firing))
@@ -1664,12 +1685,7 @@ impl Net {
                     (Act::Move(_), Some((value, changed))) => {
                         // Worked out again where its own nets changed just
                         // now.
-                        let keys = if changed {
-                            net.read_keys(write.place, &value).unwrap_or(keys)
-                        } else {
-                            keys
-                        };
-                        net.push_read(write.place, value, keys, firing);
+                        net.push_read(write.place, value, (keys, changed), firing);
                     }
                     (Act::Move(_), None) => unreachable!("a move has its token"),
                 });
@@ -1699,6 +1715,9 @@ impl Net {
         if slot.meta.nested.is_some() {
             holder.kept.forget_summary();
         }
+        if let Some(refused) = taken.keys.untold_failure() {
+            self.key_failed_in_hold(place, token, refused);
+        }
         taken
     }
 
@@ -1710,8 +1729,12 @@ impl Net {
         let slot = &mut holder.places[at.0 as usize];
         holder
             .index
-            .enter_values(&slot.meta, at, taken.arrival, taken.keys.as_ref());
+            .enter_values(&slot.meta, at, taken.arrival, taken.keys.indexed());
+        let (token, due) = (taken.token, taken.keys.is_stale());
         slot.put_back(taken);
+        if due {
+            self.keys_still_due(place, token);
+        }
         self.touch(place);
     }
 

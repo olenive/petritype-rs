@@ -561,8 +561,15 @@ impl Owner {
         let (called, after, started) = self.choose();
         let keys = self.keys_of(&called);
         let stopped = failed_of_its_own(&called);
-        let (_, launches) =
-            self.tell_unasked((after.as_ref(), started), (keys.as_ref(), stopped), out);
+        // A try due that did not launch stops the run, once each answer
+        // that waits for its firing has said so.
+        if let Ok(Err(error)) = &called
+            && let Some(unlaunched) = self.loaded_ref().unlaunched(error)
+        {
+            self.loaded_mut().tell_waits(&unlaunched);
+        }
+        let met = (keys.as_ref(), stopped);
+        let (_, launches) = self.tell_unasked((after.as_ref(), started), met, None, out);
         self.came_to(act, (called, before + launches))
     }
 
@@ -684,12 +691,14 @@ impl Owner {
             reserved,
             wait,
             keys_failed: Vec::new(),
+            unlaunched: None,
         });
         self.answer_waits(out);
     }
 
     /// Writes the answer of each request that waits and whose firings have
-    /// all ended, in arrival order, and that of each that does not wait.
+    /// all ended, in arrival order, that of each that does not wait, and the
+    /// error of each that waits for a firing whose try due did not launch.
     pub(super) fn answer_waits(&mut self, out: &mut Vec<Outgoing>) {
         let marking_version = self.marking_version;
         let Some(loaded) = &mut self.loaded else {
@@ -724,7 +733,10 @@ impl Owner {
         };
         let mut ready = Vec::new();
         for each in std::mem::take(&mut loaded.waits) {
-            if !each.wait || each.firings.iter().all(|(key, _)| ended(key)) {
+            if !each.wait
+                || each.unlaunched.is_some()
+                || each.firings.iter().all(|(key, _)| ended(key))
+            {
                 ready.push(each);
             } else {
                 loaded.waits.push(each);
@@ -741,10 +753,16 @@ impl Owner {
         marking_version: u64,
         out: &mut Vec<Outgoing>,
     ) {
-        let Some(loaded) = &mut self.loaded else {
-            return;
-        };
         for each in ready {
+            if let Some((code, message)) = each.unlaunched {
+                // A key that failed as another of its firings ended.
+                if let Some(refused) = super::keys_together(each.keys_failed) {
+                    self.tell_key_failed(&refused, out);
+                }
+                respond_error(out, &each.id, RpcError::new(code, message));
+                continue;
+            }
+            let loaded = self.loaded_ref();
             // A key failed as one of its firings ended (PROTOCOL.md §13.1).
             if let Some(refused) = super::keys_together(each.keys_failed) {
                 respond_error(out, &each.id, loaded.key_failed(&refused));
@@ -780,10 +798,12 @@ impl Owner {
     /// it with a firing in flight or between tries, then launches the tries
     /// due there, on whatever those gave back, and tells what that changed
     /// ([`Net::catch_up_deep`]): a function the engine abandoned that
-    /// returned among it. A try due that the system refuses a thread is
-    /// written to stderr, its firing between tries still: the next call
-    /// that would launch it, a request's or a run's turn, meets it and
-    /// tells it. Gives how many tries it launched.
+    /// returned among it. A try due that the system refuses a thread, or no
+    /// executor takes, its firing between tries still, is the answer of each
+    /// request that waits for that firing, and stops a running net, as it
+    /// ends the library's run; where neither tells it, a notification does
+    /// ([`tell_unasked`](Owner::tell_unasked)). Gives how many tries it
+    /// launched.
     pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) -> usize {
         if self.hosted || self.loaded.is_none() {
             return 0;
@@ -795,12 +815,22 @@ impl Owner {
         // Keys that failed as what landed changed a net a token carries: they
         // stop a running net, or are told (PROTOCOL.md §13.1). A panic of the
         // net's own code stops one before them, and a try refused a thread
-        // does not: the turn after meets that.
+        // after them.
         let keys = self.keys_of(&caught);
         let own_panic = matches!(&caught, Err(panic) if !panic.is::<petritype::KeyRefused>());
-        let (stops, launches) = self.tell_unasked((None, None), (keys.as_ref(), own_panic), out);
-        if let Ok(Err(refused)) = &caught {
-            eprintln!("petritype-runner: catching up a net met a refusal: {refused}");
+        let refused = match &caught {
+            Ok(Err(refused)) => Some(refused),
+            _ => None,
+        };
+        let unlaunched = refused.and_then(|refused| self.loaded_ref().unlaunched(refused));
+        let met = (keys.as_ref(), own_panic);
+        let (stops, launches) = self.tell_unasked((None, None), met, unlaunched.as_ref(), out);
+        if let Some(refused) = refused {
+            let loaded = self.loaded_ref();
+            if loaded.running && !stops && loaded.failed_while_running.is_none() {
+                let refusal = self.refusal("the run's next firing", &[], (refused, launches));
+                self.stop_refused(refusal, out);
+            }
         }
         if let Err(panic) = caught {
             eprintln!(
@@ -1097,6 +1127,38 @@ impl Owner {
                 data,
                 error_type: super::KEY_FAILED.to_owned(),
                 message: refused.to_string(),
+                marking_version: self.marking_version,
+                running: self.loaded_ref().running,
+            },
+        );
+    }
+
+    /// Tells a try due that a call of the runner's own could not launch,
+    /// where neither an answer nor a stop tells it: `thread_unavailable`,
+    /// after the change's own notifications. One that no executor takes has
+    /// no line, and is written to stderr.
+    pub(super) fn tell_unlaunched(
+        &mut self,
+        unlaunched: &super::Unlaunched,
+        out: &mut Vec<Outgoing>,
+    ) {
+        if unlaunched.code != ErrorCode::ThreadUnavailable {
+            eprintln!(
+                "petritype-runner: a try that came due did not launch: {}",
+                unlaunched.message
+            );
+            return;
+        }
+        let (path, nested_id) = unlaunched.address.clone();
+        push(
+            out,
+            Notification::ThreadUnavailable {
+                error_type: super::THREAD_UNAVAILABLE.to_owned(),
+                message: unlaunched.message.clone(),
+                firing: unlaunched.firing.1.get(),
+                transition: unlaunched.transition.clone(),
+                path,
+                nested_id,
                 marking_version: self.marking_version,
                 running: self.loaded_ref().running,
             },
@@ -1711,5 +1773,31 @@ mod tests {
         assert_eq!(lines[0]["method"], "key_failed");
         assert_eq!(lines[0]["params"]["data"], data);
         assert_eq!(lines[0]["params"]["error_type"], "KeyRefused");
+    }
+
+    /// An answer that waits for two firings, one whose end failed a key and
+    /// one whose next try could not launch, is that refusal, and the key is
+    /// told before it by a `key_failed` notification.
+    #[test]
+    fn a_key_held_for_an_answer_that_a_refused_try_gives_is_told_beside_it() {
+        let mut owner = loaded();
+        let refused = failed_key(&mut owner);
+        owner.loaded_mut().waits.push(Waiting {
+            id: "7".into(),
+            firings: Vec::new(),
+            reserved: Vec::new(),
+            wait: true,
+            keys_failed: vec![refused],
+            unlaunched: Some((ErrorCode::ThreadUnavailable, "no thread".into())),
+        });
+        let mut out = Vec::new();
+        owner.answer_waits(&mut out);
+        let lines = lines(out);
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert_eq!(lines[0]["method"], "key_failed");
+        assert_eq!(
+            lines[1],
+            json!({"id": "7", "error": {"message": "no thread", "code": "thread_unavailable"}})
+        );
     }
 }

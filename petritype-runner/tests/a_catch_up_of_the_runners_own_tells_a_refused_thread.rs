@@ -1,0 +1,580 @@
+//! Where the system gives no thread for a try that comes due as the runner
+//! catches up of its own, at a wake no request made, and no call counts, a
+//! started net stops `transition_failed` with that error, as the library's
+//! run ends (`rules/firing.md` 27), and a request that waits for the firing
+//! is answered `thread_unavailable`, as the library's wait is refused
+//! (PROTOCOL.md §6.3); with neither, a `thread_unavailable` notification
+//! tells it. It was only written to stderr. A try whose executor takes no
+//! task goes the same way, `no_spawner`, but has no notification. No test
+//! sleeps or polls: the clock reads a source moved by hand.
+
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use petritype::{
+    Clock, ExternalState, Guard, Lent, Loan, ManualTime, Net, NetBuilder, TakeArc, Timing,
+};
+use petritype_runner::protocol::{Notification, Request};
+use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
+use serde_json::{Value, json};
+
+#[path = "common/gate.rs"]
+#[allow(dead_code)]
+mod gate;
+
+use gate::{Gate, Wakes, refusing_executor, settle};
+
+thread_local! {
+    /// Whether the system refuses the threads asked for by the net of the
+    /// test on this thread, which launches every transition function.
+    static REFUSING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Starts a thread for a transition function, unless [`REFUSING`] says the
+/// system refuses one.
+fn refusing_starter(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    if REFUSING.get() {
+        return Err(std::io::Error::other("no threads here"));
+    }
+    std::thread::spawn(work);
+    Ok(())
+}
+
+fn secs(seconds: u64) -> Duration {
+    Duration::from_secs(seconds)
+}
+
+/// 2026-12-12T09:00:00Z.
+fn nine() -> SystemTime {
+    UNIX_EPOCH + secs(1_797_066_000)
+}
+
+/// Why `Charge`'s second try did not launch, after its name and where it
+/// is.
+const STAYS: &str = " did not launch: no thread could be had for its transition function (no \
+                     threads here), so its firing 1 stays between tries, its next try due; a \
+                     transition function runs on a thread of its own unless its transition is \
+                     declared inline";
+
+fn refused() -> String {
+    format!("transition \"Charge\"{STAYS}")
+}
+
+/// A function whose first call is declined, and whose later ones are done.
+fn declined_first() -> impl Fn() -> std::io::Result<()> + Send + Sync + 'static {
+    let tried = AtomicBool::new(false);
+    move || {
+        if tried.swap(true, Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("declined"))
+        }
+    }
+}
+
+/// `Charge`, on a thread, whose first try is declined, its second due 5
+/// seconds later.
+fn charging(b: &mut NetBuilder) {
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [7]);
+    let done = declined_first();
+    b.transition(
+        "Charge",
+        (TakeArc::new(orders).named("order"),),
+        (paid.named("paid").passing_on("order"),),
+        move |order: Lent<u32>| done().map(|()| (order.pass_on(),)),
+    )
+    .tries(2)
+    .wait_between_tries(Timing::after(secs(5)));
+}
+
+/// Whether the executor of the one test that refuses its tasks refuses
+/// them; no other test's does.
+static NO_TASKS: AtomicBool = AtomicBool::new(false);
+static ALL_TASKS: AtomicBool = AtomicBool::new(false);
+
+struct H {
+    owner: Owner,
+    wakes: Wakes,
+    hand: ManualTime,
+    next: u64,
+}
+
+impl H {
+    /// The net `make` builds, loaded on a clock that runs from nine at the
+    /// speed of a source moved by hand.
+    fn load(make: impl Fn(&mut NetBuilder) + Send + Sync + 'static) -> H {
+        let hand = ManualTime::new(nine());
+        let source = hand.clone();
+        let entry = NetEntry::new("till", move |_: &Params| -> Result<Net, LoadError> {
+            let mut b = NetBuilder::new();
+            b.exposed();
+            b.clock(Clock::real().source(source.clone()));
+            make(&mut b);
+            let mut net = b.build()?;
+            net.set_thread_starter(refusing_starter);
+            if let Some(till) = net.place_named("Till") {
+                net.subnet_scope(till, |till| till.set_thread_starter(refusing_starter))
+                    .expect("a subnet");
+            }
+            Ok(net)
+        });
+        let mut owner = Owner::new(vec![entry], Default::default(), secs(30));
+        owner.set_spawner(refusing_executor(&ALL_TASKS));
+        let wakes = Wakes::of(&mut owner);
+        let mut h = H {
+            owner,
+            wakes,
+            hand,
+            next: 0,
+        };
+        let clock = json!({"kind": "simulated", "start": "2026-12-12T09:00:00.000Z", "rate": 1});
+        let lines = h.send("load", json!({"net": "till", "threads": 4, "clock": clock}));
+        assert!(lines.last().unwrap().get("result").is_some(), "{lines:#?}");
+        h
+    }
+
+    fn input(&mut self, input: Input) -> Vec<Value> {
+        settle(&mut self.owner, &self.wakes, input, false)
+            .into_iter()
+            .filter_map(|outgoing| match outgoing {
+                Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+                Outgoing::Exit => None,
+            })
+            .collect()
+    }
+
+    fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
+        self.next += 1;
+        self.input(Input::Request(Request {
+            id: self.next.to_string(),
+            method: method.into(),
+            params,
+        }))
+    }
+
+    /// The next function's return, heard.
+    fn returned(&mut self) -> Vec<Value> {
+        self.wakes.take(1);
+        self.input(Input::Returned)
+    }
+
+    /// `Charge` launched by a request, which waits for its end where
+    /// `wait`, and left between its tries.
+    fn charged(&mut self, wait: bool) {
+        self.send("fire", json!({"transition": "Charge", "wait": wait}));
+        let lines = self.returned();
+        assert_eq!(told(&lines)[0], "try_failed", "{lines:#?}");
+        assert!(!told(&lines).contains(&"answer"), "{lines:#?}");
+    }
+
+    /// What the owner tells as `Charge`'s try comes due and is refused a
+    /// thread.
+    fn due_with_no_thread(&mut self) -> Vec<Value> {
+        assert_eq!(self.owner.wake_in(), Some(secs(5)), "woken for the try");
+        self.hand.move_on(secs(5));
+        REFUSING.set(true);
+        let lines = self.input(Input::Tick);
+        REFUSING.set(false);
+        lines
+    }
+
+    /// The firing stayed between tries, its try due: the next call that
+    /// lands launches it.
+    fn tries_again(&mut self) {
+        let lines = self.send("step", json!({}));
+        assert_eq!(told(&lines)[0], "try_launched", "{lines:#?}");
+        let lines = self.returned();
+        assert_eq!(told(&lines)[0], "landed", "{lines:#?}");
+    }
+}
+
+/// What each of `lines` is: a notification's method, or `answer` or
+/// `error`.
+fn told(lines: &[Value]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(|line| match line["method"].as_str() {
+            Some(method) => method,
+            None if line.get("error").is_some() => "error",
+            None => "answer",
+        })
+        .collect()
+}
+
+/// The stop of a run a try refused a thread ends.
+fn stop(version: u64) -> Value {
+    json!({"method": "execution_stopped", "params": {
+        "reason": "transition_failed",
+        "error_type": "error",
+        "message": format!("the run's next firing is refused: {}", refused()),
+        "marking_version": version,
+        "running": false,
+    }})
+}
+
+#[test]
+fn a_started_net_stops_on_a_try_refused_a_thread_at_a_wake() {
+    let mut h = H::load(charging);
+    h.send("start", json!({}));
+    let lines = h.returned();
+    assert_eq!(told(&lines)[0], "try_failed", "{lines:#?}");
+    assert_eq!(h.due_with_no_thread(), [stop(2)]);
+    h.tries_again();
+}
+
+/// `Pour`, async, waits at a gate.
+fn pouring(b: &mut NetBuilder, gate: &Gate) {
+    let cups = b.place::<u32>("Cups");
+    b.seed(cups, [1]);
+    let held = gate.clone();
+    b.transition_async(
+        "Pour",
+        (TakeArc::new(cups).named("cup"),),
+        (),
+        move |_: Loan<u32>| {
+            let held = held.clone();
+            async move { held.pass() }
+        },
+    )
+    .real_time_limit(secs(600));
+}
+
+/// `Pour`, the run's own firing, runs on no thread, so nothing gives one
+/// back and no turn comes while it runs: the net ran on, telling nothing.
+#[test]
+fn a_started_net_with_an_async_firing_of_its_own_in_flight_stops_on_a_try_refused_a_thread() {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut h = H::load(move |b| {
+        charging(b);
+        pouring(b, &held);
+    });
+    h.charged(false);
+    let lines = h.send("start", json!({}));
+    let launched: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["method"] == "launched")
+        .map(|line| &line["params"]["transition"])
+        .collect();
+    assert_eq!(launched, ["Pour"]);
+    gate.arrivals(1);
+    assert_eq!(h.due_with_no_thread(), [stop(3)]);
+    gate.open();
+    let lines = h.returned();
+    assert!(told(&lines).contains(&"try_launched"), "{lines:#?}");
+    h.returned();
+}
+
+/// The answer waited on, the try due and nothing to launch it. A running
+/// net stops after that answer, as after that of a request whose firing
+/// failed.
+#[test]
+fn a_request_that_waits_for_the_firing_is_answered_thread_unavailable() {
+    for running in [false, true] {
+        let mut h = H::load(charging);
+        h.charged(true);
+        if running {
+            h.send("start", json!({}));
+        }
+        let answer = json!({"id": "2", "error": {
+            "message": refused(),
+            "code": "thread_unavailable",
+        }});
+        let mut expected = vec![answer];
+        if running {
+            expected.push(stop(2));
+        }
+        assert_eq!(h.due_with_no_thread(), expected, "running {running}");
+        h.tries_again();
+    }
+}
+
+/// `Pour`'s request waits for `Pour` alone, which goes on: it is told by a
+/// notification.
+#[test]
+fn a_request_that_waits_for_another_firing_waits_on() {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut h = H::load(move |b| {
+        charging(b);
+        pouring(b, &held);
+    });
+    h.charged(false);
+    h.send("fire", json!({"transition": "Pour", "wait": true}));
+    gate.arrivals(1);
+    assert_eq!(told(&h.due_with_no_thread()), ["thread_unavailable"]);
+    gate.open();
+    let lines = h.returned();
+    let answer = lines.last().unwrap();
+    assert_eq!(
+        answer["result"]["firings"][0]["status"], "landed",
+        "{answer}"
+    );
+}
+
+/// No request waits for it and the net does not run: a notification, once
+/// for the wake, which names the firing, in a net inside by its address
+/// too, and reads back as the protocol's type.
+#[test]
+fn with_no_request_waiting_and_no_run_a_notification_tells_it() {
+    let mut h = H::load(charging);
+    h.charged(false);
+    let lines = h.due_with_no_thread();
+    assert_eq!(
+        lines,
+        [json!({"method": "thread_unavailable", "params": {
+            "error_type": "ThreadUnavailable",
+            "message": refused(),
+            "firing": 1,
+            "transition": "Charge",
+            "marking_version": 2,
+            "running": false,
+        }})]
+    );
+    let read: Notification = serde_json::from_value(lines[0].clone()).unwrap();
+    assert!(!read.is_state(), "it moves no version");
+    assert_eq!(serde_json::to_value(&read).unwrap(), lines[0]);
+    assert_eq!(h.owner.wake_in(), None, "and no wake comes for it again");
+    h.tries_again();
+}
+
+/// The subnet `Till` with [`charging`]'s net.
+fn till(b: &mut NetBuilder) {
+    let mut inner = NetBuilder::new();
+    inner.exposed();
+    charging(&mut inner);
+    b.subnet_place("Till", inner.build().unwrap());
+}
+
+#[test]
+fn a_try_in_a_net_inside_is_told_with_its_address() {
+    let mut h = H::load(till);
+    let state = h.send("get_state", json!({}));
+    let subnet = state[0]["result"]["marking"]["places"]["Till"]["subnet"]["nested_id"].clone();
+    // An unnamed fire's firing inside is run within the request.
+    h.send("fire", json!({}));
+    h.wakes.take(1);
+    let words = format!(
+        "transition \"Charge\" in the net with nested_id {}, the subnet of place \"Till\",{STAYS}",
+        subnet.as_str().unwrap()
+    );
+    assert_eq!(
+        h.due_with_no_thread(),
+        [json!({"method": "thread_unavailable", "params": {
+            "error_type": "ThreadUnavailable",
+            "message": words,
+            "firing": 1,
+            "transition": "Charge",
+            "path": [{"place": "Till"}],
+            "nested_id": subnet,
+            "marking_version": 0,
+            "running": false,
+        }})]
+    );
+}
+
+#[test]
+fn a_request_that_waits_for_a_firing_in_a_net_inside_is_answered_thread_unavailable() {
+    let mut h = H::load(till);
+    h.send("fire", json!({"wait": true}));
+    h.wakes.take(1);
+    let lines = h.due_with_no_thread();
+    assert_eq!(told(&lines), ["error"], "{lines:#?}");
+    let error = &lines[0]["error"];
+    assert_eq!(error["code"], "thread_unavailable");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("the subnet of place \"Till\""),
+        "{message}"
+    );
+}
+
+/// The try comes due unseen, and the first turn of a `start` finds it: the
+/// answer that waits for its firing comes before the stop.
+#[test]
+fn a_turn_refused_a_thread_answers_the_request_that_waits_before_the_net_stops() {
+    let mut h = H::load(charging);
+    h.charged(true);
+    h.hand.move_on(secs(5));
+    REFUSING.set(true);
+    let lines = h.send("start", json!({}));
+    REFUSING.set(false);
+    assert_eq!(told(&lines), ["answer", "error", "execution_stopped"]);
+    assert_eq!(lines[1]["id"], "2");
+    assert_eq!(lines[1]["error"]["code"], "thread_unavailable");
+    assert_eq!(lines[2], stop(2));
+    h.tries_again();
+}
+
+/// The try comes due once the turn has launched the tries due and before its
+/// own fire, which then meets it: `Soon`'s try, due earlier, lands, and
+/// `Peek`'s guard, asked as that is told, takes 2 seconds. The answer comes
+/// before the stop here too.
+#[test]
+fn a_turn_s_own_fire_refused_a_thread_answers_before_the_net_stops() {
+    let armed = Arc::new(AtomicBool::new(false));
+    let arming = Arc::clone(&armed);
+    let source = Arc::new(Mutex::new(None::<ManualTime>));
+    let hand = Arc::clone(&source);
+    let mut h = H::load(move |b| {
+        charging(b);
+        let soon = b.place::<u32>("Early");
+        b.seed(soon, [1]);
+        let done = declined_first();
+        b.transition(
+            "Soon",
+            (TakeArc::new(soon).named("one"),),
+            (),
+            move |_: Lent<u32>| done(),
+        )
+        .inline()
+        .tries(2)
+        .wait_between_tries(Timing::after(secs(3)));
+        let sky = b.place::<u32>("Sky");
+        b.seed(sky, [1]);
+        let (armed, hand) = (Arc::clone(&armed), Arc::clone(&hand));
+        b.transition(
+            "Peek",
+            (TakeArc::new(sky).named("sky"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .inline()
+        .reads_external_state(ExternalState::new().what("the sky"))
+        .guard(Guard::function("clear", ("sky",), move |_: &u32| {
+            if armed.swap(false, Ordering::SeqCst) {
+                hand.lock().unwrap().as_ref().unwrap().move_on(secs(2));
+            }
+            false
+        }));
+    });
+    *source.lock().unwrap() = Some(h.hand.clone());
+    h.charged(true);
+    h.send("fire", json!({"transition": "Soon"}));
+    h.hand.move_on(secs(3));
+    arming.store(true, Ordering::SeqCst);
+    REFUSING.set(true);
+    let lines = h.send("start", json!({}));
+    REFUSING.set(false);
+    assert_eq!(
+        told(&lines)
+            .into_iter()
+            .filter(|told| *told != "enabled")
+            .collect::<Vec<_>>(),
+        [
+            "answer",
+            "try_launched",
+            "landed",
+            "error",
+            "execution_stopped"
+        ],
+        "{lines:#?}"
+    );
+    assert!(!arming.load(Ordering::SeqCst), "Peek was asked");
+    let last = &lines[lines.len() - 2..];
+    assert_eq!((&last[0]["id"], &last[1]), (&json!("2"), &stop(6)));
+}
+
+/// `Break`, whose only try fails as the same catch-up finds `Charge`'s try
+/// due: that failure stops the running net, and a notification before it
+/// tells the try, `running`.
+#[test]
+fn a_try_refused_a_thread_beside_a_failure_that_stops_the_net_is_told_by_a_notification() {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut h = H::load(move |b| {
+        charging(b);
+        let cups = b.place::<u32>("Cups");
+        b.seed(cups, [1]);
+        let held = held.clone();
+        b.transition_async(
+            "Break",
+            (TakeArc::new(cups).named("cup"),),
+            (),
+            move |_: Loan<u32>| {
+                let held = held.clone();
+                async move {
+                    held.pass();
+                    Err::<(), _>(std::io::Error::other("broke"))
+                }
+            },
+        )
+        .real_time_limit(secs(600));
+    });
+    h.charged(false);
+    h.send("start", json!({}));
+    gate.arrivals(1);
+    gate.open();
+    h.wakes.take(1);
+    let lines = h.due_with_no_thread();
+    assert_eq!(
+        told(&lines),
+        [
+            "failed",
+            "enabled",
+            "thread_unavailable",
+            "execution_stopped"
+        ],
+        "{lines:#?}"
+    );
+    assert_eq!(lines[2]["params"]["running"], true);
+    assert_eq!(lines[3]["params"]["message"], "broke");
+}
+
+/// `Fetch`, async, whose second try no executor takes: the answer that
+/// waits is `no_spawner`, and a running net stops. With neither, stderr
+/// alone says it.
+#[test]
+fn a_try_no_executor_takes_is_told_the_same_way_but_by_no_notification() {
+    const SAID: &str = "transition \"Fetch\" cannot launch: its function is async, and its \
+                        spawner refused its task: it takes no task here, so its firing 1 stays \
+                        between tries, its next try due";
+    for (wait, running) in [(true, false), (false, true), (true, true), (false, false)] {
+        let case = format!("wait {wait}, running {running}");
+        NO_TASKS.store(false, Ordering::SeqCst);
+        let mut h = H::load(|b| {
+            let orders = b.place::<u32>("Orders");
+            b.seed(orders, [7]);
+            let done = declined_first();
+            b.transition_async(
+                "Fetch",
+                (TakeArc::new(orders).named("order"),),
+                (),
+                move |_: Loan<u32>| {
+                    let done = done();
+                    async move { done }
+                },
+            )
+            .tries(2)
+            .wait_between_tries(Timing::after(secs(5)));
+        });
+        h.owner.set_spawner(refusing_executor(&NO_TASKS));
+        h.send("fire", json!({"transition": "Fetch", "wait": wait}));
+        h.returned();
+        if running {
+            h.send("start", json!({}));
+        }
+        NO_TASKS.store(true, Ordering::SeqCst);
+        h.hand.move_on(secs(5));
+        let lines = h.input(Input::Tick);
+        let mut expected = Vec::new();
+        if wait {
+            expected.push(json!({"id": "2", "error": {"message": SAID, "code": "no_spawner"}}));
+        }
+        if running {
+            expected.push(json!({"method": "execution_stopped", "params": {
+                "reason": "transition_failed",
+                "error_type": "error",
+                "message": format!("the run's next firing is refused: {SAID}"),
+                "marking_version": 2,
+                "running": false,
+            }}));
+        }
+        assert_eq!(lines, expected, "{case}");
+        NO_TASKS.store(false, Ordering::SeqCst);
+    }
+}

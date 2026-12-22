@@ -606,6 +606,25 @@ struct Waiting {
     /// carries, where no request made that change: the answer is
     /// `key_failed` once each has ended (PROTOCOL.md §13.1).
     keys_failed: Vec<petritype::KeyRefused>,
+    /// Why the next try of one of `firings`, due, did not launch as the
+    /// runner's own catch-up came to it: the answer is this error, at once,
+    /// the firing staying between tries (PROTOCOL.md §6.3).
+    unlaunched: Option<(ErrorCode, String)>,
+}
+
+/// The next try of a firing, due, that a call the runner made of its own
+/// could not launch for want of a thread or an executor, as it is told.
+#[derive(Debug, Clone)]
+struct Unlaunched {
+    /// The firing, by its net and its id there.
+    firing: (NetId, FiringId),
+    /// Its transition's name, in its net.
+    transition: String,
+    /// Its net's address, for a net inside the loaded one.
+    address: waiting::Address,
+    code: ErrorCode,
+    /// The library's words, each net named as the wire names it.
+    message: String,
 }
 
 /// One net's progress (PROTOCOL.md §5.4) besides its `counts`, which are
@@ -903,6 +922,10 @@ impl Owner {
 /// and notification: the library's type.
 const KEY_FAILED: &str = "KeyRefused";
 
+/// The runtime's word for a thread that could not be had, in a
+/// `thread_unavailable` notification: the library's type.
+const THREAD_UNAVAILABLE: &str = "ThreadUnavailable";
+
 impl Loaded {
     /// A key that failed as a net a token carries changed, as the wire
     /// names it (PROTOCOL.md §13.1): the key, its place in the net it is
@@ -938,6 +961,47 @@ impl Loaded {
             message: format!("{KEY_FAILED}: {refused}"),
             data: Some(Box::new(self.key_failure(refused))),
         }
+    }
+
+    /// The try due that `error`, which a call of the runner's own met, says
+    /// did not launch: `None` for another error.
+    fn unlaunched(&self, error: &petritype::NetError) -> Option<Unlaunched> {
+        let (firing, transition, path) = match error {
+            petritype::NetError::ThreadUnavailable(refused) => {
+                (refused.firing_kept()?, &refused.name, &refused.path)
+            }
+            petritype::NetError::NoSpawner(refused) => {
+                (refused.firing_kept()?, &refused.name, &refused.path)
+            }
+            _ => return None,
+        };
+        let net = address::along(&self.net, path)
+            .last()
+            .map_or_else(|| self.net.id(), |net| net.id());
+        Some(Unlaunched {
+            firing: (net, firing),
+            transition: transition.clone(),
+            address: waiting::way(&self.net, &[], path),
+            code: code_of(CoreError::Net(error)),
+            message: self.said(&[], error),
+        })
+    }
+
+    /// Has each answer that waits for the firing `unlaunched` names say why
+    /// its try did not launch: whether one does.
+    fn tell_waits(&mut self, unlaunched: &Unlaunched) -> bool {
+        let mut told = false;
+        for each in &mut self.waits {
+            if each
+                .firings
+                .iter()
+                .any(|(key, _)| *key == unlaunched.firing)
+            {
+                each.unlaunched = Some((unlaunched.code.clone(), unlaunched.message.clone()));
+                told = true;
+            }
+        }
+        told
     }
 
     /// Keeps each key that failed in a change no request made, `refused` and

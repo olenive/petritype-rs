@@ -3767,6 +3767,13 @@ pub(crate) enum Stays {
 }
 
 impl Stays {
+    /// The firing.
+    fn firing(self) -> FiringId {
+        match self {
+            Stays::Reserved(firing) | Stays::BetweenTries(firing) => firing,
+        }
+    }
+
     /// `its firing 1 stays reserved`, or `its firing 1 stays between tries,
     /// its next try due`.
     fn words(self) -> String {
@@ -3787,6 +3794,16 @@ impl ThreadUnavailable {
             stays: Some(stays),
             ..self
         }
+    }
+
+    /// The firing it was to launch, in its net, where one had been chosen:
+    /// one reserved or between tries, which stays so. `None` for one not
+    /// yet chosen.
+    ///
+    /// Hidden: for the runner crate, which answers whoever waits for it.
+    #[doc(hidden)]
+    pub fn firing_kept(&self) -> Option<FiringId> {
+        self.stays.map(Stays::firing)
     }
 
     /// The words of a [`ThreadUnavailable`], the net it names by its id.
@@ -3865,6 +3882,15 @@ impl NoSpawner {
             stays: Some(stays),
             ..self
         }
+    }
+
+    /// The firing it was to launch, as
+    /// [`ThreadUnavailable::firing_kept`] says.
+    ///
+    /// Hidden: for the runner crate.
+    #[doc(hidden)]
+    pub fn firing_kept(&self) -> Option<FiringId> {
+        self.stays.map(Stays::firing)
     }
 
     /// The words of a [`NoSpawner`], the net it names by its id.

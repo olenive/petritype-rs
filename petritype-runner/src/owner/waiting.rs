@@ -128,7 +128,7 @@ pub(super) fn wire(
 
 /// A path from the loaded net and the nested id of the net it leads to,
 /// neither for the loaded net.
-type Address = (Option<Vec<PathStep>>, Option<String>);
+pub(super) type Address = (Option<Vec<PathStep>>, Option<String>);
 
 /// A token, by its place, a port's by its pair, and its id as a string.
 fn token(token: &petritype::WaitingToken) -> protocol::WaitingToken {
@@ -369,7 +369,7 @@ fn around_words(
 /// loaded net. A step through a token a firing took is followed where the
 /// place keeps it. Where a step leads to no net, as no live marking would,
 /// the path stops there and has no nested id.
-fn way(asked: &Net, prefix: &[PathStep], steps: &[petritype::PathStep]) -> Address {
+pub(super) fn way(asked: &Net, prefix: &[PathStep], steps: &[petritype::PathStep]) -> Address {
     let mut path = prefix.to_vec();
     let mut at = Some(asked);
     for step in steps {

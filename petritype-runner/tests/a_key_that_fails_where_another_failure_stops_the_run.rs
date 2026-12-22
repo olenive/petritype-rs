@@ -613,7 +613,7 @@ fn with_a_try_that_gets_no_thread<const AT: usize>() -> H {
 }
 
 /// A runner's catch-up that fails a key and is refused a thread tells the
-/// key; in a net that runs, the key stops it.
+/// key, then the try; in a net that runs, the key stops it.
 #[test]
 fn in_a_catch_up_refused_a_thread() {
     for runs in [false, true] {
@@ -624,12 +624,20 @@ fn in_a_catch_up_refused_a_thread() {
             h.input(Input::Tick)
         };
         assert_eq!(h.key.asked(), ["Yards(0)"], "running {runs}: {lines:#?}");
-        let told = if runs {
-            h.stopped("key_failed", "KeyRefused", WORDS)
+        // The try is told by a notification, since neither an answer nor
+        // the stop, the key's, tells it.
+        let no_thread = lines
+            .iter()
+            .position(|line| line["method"] == "thread_unavailable")
+            .expect("the try is told");
+        assert_eq!(lines[no_thread]["params"]["running"], runs, "{lines:#?}");
+        let (told, at) = if runs {
+            let stop = h.stopped("key_failed", "KeyRefused", WORDS);
+            (stop, no_thread + 1)
         } else {
-            h.key_failed(false)
+            (h.key_failed(false), no_thread - 1)
         };
-        assert_eq!(lines[lines.len() - 1], told, "running {runs}: {lines:#?}");
+        assert_eq!(lines[at], told, "running {runs}: {lines:#?}");
         assert!(
             order(&lines).contains(&"nested landed".to_owned()),
             "{lines:#?}"

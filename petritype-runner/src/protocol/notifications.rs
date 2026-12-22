@@ -536,6 +536,34 @@ pub enum Notification {
         /// See the type's documentation.
         running: bool,
     },
+    /// The system gave no thread for the next try of a firing, due, that
+    /// the runner launched of its own, at a wake or a run's turn, and
+    /// neither an answer nor a stop tells it: the firing stays between
+    /// tries, its try due, until a later call launches it
+    /// (`rules/firing.md` 27). Written after what that catch-up changed: in
+    /// a net that does not run, or, `running`, before the
+    /// `execution_stopped` of a run another failure stops.
+    ThreadUnavailable {
+        /// The runtime's word for the error: this runner's is
+        /// `ThreadUnavailable`.
+        error_type: String,
+        /// The error's text.
+        message: String,
+        /// The firing's id, in its net.
+        firing: u64,
+        /// Its transition's name, in its net.
+        transition: String,
+        /// The path of its net, for a net inside the loaded one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<Vec<PathStep>>,
+        /// That net's nested id, present and absent with `path`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nested_id: Option<String>,
+        /// See the type's documentation.
+        marking_version: u64,
+        /// See the type's documentation.
+        running: bool,
+    },
     /// Periodic while loaded: how many firings are reserved, how many are
     /// in flight and how many abandoned functions have not returned in the
     /// loaded net's whole tree, and the firing in flight launched earliest,
@@ -1076,6 +1104,7 @@ impl Notification {
             Notification::Idle { .. } => "idle",
             Notification::ExecutionStopped { .. } => "execution_stopped",
             Notification::KeyFailed { .. } => "key_failed",
+            Notification::ThreadUnavailable { .. } => "thread_unavailable",
             Notification::Heartbeat { .. } => "heartbeat",
             Notification::LoadProgress { .. } => "load_progress",
             Notification::Nested { .. } => "nested",

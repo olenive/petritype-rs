@@ -154,6 +154,11 @@ pub(crate) struct TransitionSlot {
     /// built: only then does its landing mark that place, for the room its
     /// tokens out with the firing gave back.
     pub(crate) frees_room: bool,
+    /// Whether a place without a capacity it takes from has its level read
+    /// by a binding function of its net, or is a window or a port, whose
+    /// level a net inside or around may read: only then does its landing
+    /// mark the readers of those levels ([`Net::touch_levels`](crate::Net)).
+    pub(crate) frees_levels: bool,
     /// The erased function, called on a thread or inline, or async. It
     /// stays here while a firing runs: the launch carries a share of it to
     /// wherever it is called.
@@ -273,6 +278,7 @@ impl fmt::Debug for TransitionSlot {
             .field("passes_on", &self.passes_on)
             .field("limited", &self.limited)
             .field("frees_room", &self.frees_room)
+            .field("frees_levels", &self.frees_levels)
             .field("flights", &self.flights)
             .field("auto_concurrency", &self.auto_concurrency)
             .field("batch", &self.batch)

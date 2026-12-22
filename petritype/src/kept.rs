@@ -17,8 +17,14 @@
 //!   produce into it are among them; room a firing of a net around reserves
 //!   in this net, which no change of this net tells, is compared at every
 //!   choice and reading ([`Net::forget_held`]);
-//! - a parameter set marks the transitions whose guard, filter or priority
-//!   names it;
+//! - a parameter set marks the transitions whose guard, filter, priority or
+//!   binding function names it;
+//! - a binding function reads the level of the places it is handed one of,
+//!   an output arc's place without a capacity among them: a change of its
+//!   tokens marks it, and so does a firing that took from it and lands,
+//!   which lets go of its tokens out; through a window, the readers on its
+//!   port in the subnet too, and the subnet tells the net around of its
+//!   own such landings at its ports as it is lifted;
 //! - a switch, a launch and the end of a firing mark their own transition;
 //! - a marking loaded, a net rebuilt, restored or duplicated starts with
 //!   everything marked.
@@ -56,7 +62,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::clock::SystemTime;
 use crate::deep::Busy;
 use crate::error::{NotEnabledReason, SelectionFailed, SelectionFault};
-use crate::ids::{PlaceId, TransitionId};
+use crate::ids::{PlaceId, TokenId, TransitionId};
 use crate::net::Net;
 use crate::priority::PriorityInfo;
 use crate::search::{Aside, Found, Notes, handed, search_setting_aside};
@@ -263,12 +269,20 @@ pub(crate) struct Kept {
     /// Per place, by index, the transitions with an arc of any kind on it,
     /// an output arc only where the place has a capacity.
     on_place: Vec<Vec<TransitionId>>,
-    /// Per parameter, by index, the transitions whose guard, filter or
-    /// priority names it.
+    /// Per parameter, by index, the transitions whose guard, filter,
+    /// priority or binding function names it.
     on_param: Vec<Vec<TransitionId>>,
+    /// Per place, by index, the transitions whose binding function is
+    /// handed its level: what a landing that lets go of tokens out of it
+    /// marks ([`Net::touch_levels`]).
+    on_level: Vec<Vec<TransitionId>>,
     /// The ports of this net a change of its own reached since the net
     /// around last lifted it.
     ports: Vec<PlaceId>,
+    /// The ports of this net out of which a firing of its own let go of
+    /// tokens as it landed since the net around last lifted it: what the
+    /// readers of a window on them in the net around are told.
+    level_ports: Vec<PlaceId>,
     /// Whether every choice and reading checks what is kept against answers
     /// worked out afresh ([`Net::check_kept_answers`]).
     pub(crate) check: bool,
@@ -348,8 +362,21 @@ impl Kept {
     ) -> Kept {
         let mut on_place: Vec<Vec<TransitionId>> = vec![Vec::new(); places.len()];
         let mut on_param: Vec<Vec<TransitionId>> = vec![Vec::new(); params.len()];
+        let mut on_level: Vec<Vec<TransitionId>> = vec![Vec::new(); places.len()];
         for (index, slot) in transitions.iter().enumerate() {
             let transition = TransitionId::new(index as u32);
+            // A binding function reads the level of each place it is
+            // handed one of, a place without a capacity included.
+            for place in levels_read(slot) {
+                for list in [
+                    &mut on_place[place.0 as usize],
+                    &mut on_level[place.0 as usize],
+                ] {
+                    if !list.contains(&transition) {
+                        list.push(transition);
+                    }
+                }
+            }
             // A place with a capacity reaches the transitions that produce
             // into it too: its room is part of their answer.
             let producing = slot
@@ -375,7 +402,9 @@ impl Kept {
             answers: Mutex::new(vec![None; transitions.len()]),
             on_place,
             on_param,
+            on_level,
             ports: Vec::new(),
+            level_ports: Vec::new(),
             check: cfg!(feature = "check-kept-answers"),
             external: transitions
                 .iter()
@@ -610,10 +639,54 @@ impl Kept {
     pub(crate) fn take_ports(&mut self) -> Vec<PlaceId> {
         std::mem::take(&mut self.ports)
     }
+
+    /// The ports out of which a landing of this net's own let go of tokens
+    /// since the last call, emptied.
+    pub(crate) fn take_level_ports(&mut self) -> Vec<PlaceId> {
+        std::mem::take(&mut self.level_ports)
+    }
+
+    /// Marks the answers of the transitions whose binding function is
+    /// handed the level of `place`.
+    fn mark_levels(&mut self, place: PlaceId) {
+        let Kept {
+            answers,
+            on_level,
+            timed,
+            waits,
+            ..
+        } = self;
+        let Some(list) = on_level
+            .get(place.0 as usize)
+            .filter(|list| !list.is_empty())
+        else {
+            return;
+        };
+        let answers = answers.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let waits = waits.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for transition in list {
+            answers[transition.0 as usize] = None;
+            Kept::pend(timed, waits, transition.0 as usize);
+        }
+        self.forget_summary();
+    }
 }
 
-/// The names of the parameters a transition's guard, filters or priority
-/// read: the parameters whose change reaches its answer. A parameter only
+/// The places whose level a transition's binding function is handed: those
+/// of the input arcs it decides and of the output arcs it names.
+pub(crate) fn levels_read(slot: &TransitionSlot) -> impl Iterator<Item = PlaceId> + '_ {
+    slot.binding
+        .iter()
+        .flat_map(|binding| &binding.inputs)
+        .filter_map(|input| match input {
+            crate::binding_function::Asked::Decided(arc) => Some(slot.inputs[*arc].0),
+            crate::binding_function::Asked::Level(output) => Some(slot.outputs[*output]),
+            _ => None,
+        })
+}
+
+/// The names of the parameters a transition's guard, filters, priority or
+/// binding function read: the parameters whose change reaches its answer. A parameter only
 /// its transition function is handed reaches no answer.
 fn names_params(slot: &TransitionSlot) -> Vec<&str> {
     let asked = slot
@@ -625,6 +698,14 @@ fn names_params(slot: &TransitionSlot) -> Vec<&str> {
             crate::guard::AskedInput::Param(name) => Some(name.as_str()),
             crate::guard::AskedInput::Arc(_) => None,
         });
+    let bound = slot
+        .binding
+        .iter()
+        .flat_map(|binding| &binding.inputs)
+        .filter_map(|input| match input {
+            crate::binding_function::Asked::Param(name) => Some(name.as_str()),
+            _ => None,
+        });
     let filtered = slot
         .filters
         .iter()
@@ -634,7 +715,7 @@ fn names_params(slot: &TransitionSlot) -> Vec<&str> {
         .timing
         .iter()
         .flat_map(crate::timing::Timing::parameters);
-    asked.chain(filtered).chain(timing).collect()
+    asked.chain(bound).chain(filtered).chain(timing).collect()
 }
 
 impl Net {
@@ -681,7 +762,10 @@ impl Net {
     }
 
     /// Marks the windows on the ports of the subnet at `place` that a change
-    /// of the subnet's own reached: the subnet was just lifted.
+    /// of the subnet's own reached: the subnet was just lifted. Where a
+    /// landing of the subnet's own let go of tokens out of a port, the
+    /// transitions whose binding function reads the level of a window on
+    /// it are marked too.
     pub(crate) fn lift_ports(&mut self, place: PlaceId) {
         let Some(subnet) = self
             .places
@@ -691,9 +775,9 @@ impl Net {
             return;
         };
         let ports = subnet.net.kept.take_ports();
-        for port in ports {
-            let windows: Vec<PlaceId> = self
-                .places
+        let level_ports = subnet.net.kept.take_level_ports();
+        let windows = |places: &[crate::place::PlaceSlot], port: PlaceId| -> Vec<PlaceId> {
+            places
                 .iter()
                 .enumerate()
                 .filter(|(_, slot)| {
@@ -702,9 +786,56 @@ impl Net {
                         .is_some_and(|window| window.subnet == place && window.port == port)
                 })
                 .map(|(index, _)| PlaceId(index as u32))
-                .collect();
-            for window in windows {
+                .collect()
+        };
+        for port in ports {
+            for window in windows(&self.places, port) {
                 self.kept.mark_on_place(window);
+            }
+        }
+        for port in level_ports {
+            for window in windows(&self.places, port) {
+                self.kept.mark_levels(window);
+            }
+        }
+    }
+
+    /// Marks the readers of the levels a landing changed: the transitions
+    /// whose binding function reads the level of a place without a
+    /// capacity among `consumed`, the tokens the firing took, which it lets
+    /// go of; through a window, those on its port in the subnet as well; and
+    /// for a port of this net, the net around is told as it lifts it. A
+    /// place with a capacity is marked whole as the firing lands
+    /// ([`Net::touch_out`]).
+    pub(crate) fn touch_levels(&mut self, consumed: &[(PlaceId, TokenId)]) {
+        let mut touched: Vec<PlaceId> = Vec::new();
+        for &(place, _) in consumed {
+            if touched.contains(&place) {
+                continue;
+            }
+            touched.push(place);
+            let Some(meta) = self.places.get(place.0 as usize).map(|slot| &slot.meta) else {
+                continue;
+            };
+            if meta.capacity.is_some() {
+                continue;
+            }
+            let (window, port) = (meta.window, meta.port);
+            self.kept.mark_levels(place);
+            if port && !self.kept.level_ports.contains(&place) {
+                self.kept.level_ports.push(place);
+            }
+            let Some(window) = window else {
+                continue;
+            };
+            if let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref_mut() {
+                subnet.net.kept.mark_levels(window.port);
+                if subnet.net.kept.any_timed() {
+                    *self.kept.subnets_to_note.get_mut() = true;
+                    if self.kept.changing > 0 {
+                        subnet.net.kept.held_by_around = true;
+                    }
+                }
             }
         }
     }

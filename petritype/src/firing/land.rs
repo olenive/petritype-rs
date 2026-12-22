@@ -687,6 +687,9 @@ impl Net {
         if self.transitions[transition.0 as usize].frees_room {
             self.touch_out(&consumed);
         }
+        if self.transitions[transition.0 as usize].frees_levels {
+            self.touch_levels(&consumed);
+        }
         // What is reserved in the nets of the tokens an arc that cancels it
         // took is cancelled now, the firing standing and nothing landed yet,
         // the transition function's writes after it; told before the

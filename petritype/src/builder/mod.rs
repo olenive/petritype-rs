@@ -1622,6 +1622,7 @@ impl NetBuilder {
             output_rules: vec![crate::transition::OutputRule::ONE; outputs],
             limited: false,
             frees_room: false,
+            frees_levels: false,
             // The one place where both the typed function and the erased
             // engine are in scope, so the one place the wrapper can be built.
             function,

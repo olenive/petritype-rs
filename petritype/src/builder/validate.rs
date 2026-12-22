@@ -634,6 +634,23 @@ impl NetBuilder {
                 kind.consumes() && self.places[place.0 as usize].meta.capacity.is_some()
             });
         }
+        // The places without a capacity whose level a binding function of
+        // this net reads: a landing that lets go of tokens out of one marks
+        // its readers, as one out of a window or a port may mark those of a
+        // net inside or around.
+        let levels_read: Vec<PlaceId> = self
+            .transitions
+            .iter()
+            .flat_map(crate::kept::levels_read)
+            .collect();
+        for slot in &mut self.transitions {
+            slot.frees_levels = slot.inputs.iter().any(|&(place, kind)| {
+                let meta = &self.places[place.0 as usize].meta;
+                kind.consumes()
+                    && meta.capacity.is_none()
+                    && (meta.window.is_some() || meta.port || levels_read.contains(&place))
+            });
+        }
 
         // A designer's filter, guard, placement function, priority, timing or
         // selector is known by its name on the wire and in a drawing, so one

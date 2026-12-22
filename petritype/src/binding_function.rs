@@ -41,8 +41,14 @@
 //! answer, each survey arc reads what is left, the whole firing is judged
 //! against its places' limits, and the guards that name an arc the engine
 //! does not pick are asked; where anything refuses, the engine's next
-//! choice is tried. It is asked once of what it is handed in one
-//! working-out of its transition's answer. A panic in
+//! choice is tried. It is asked once of what it is handed, and its answer
+//! is kept with its transition's until what it reads changes: the tokens
+//! of a place whose level it is handed, an output arc's place without a
+//! capacity included, or what a firing took from one, landing; or a
+//! parameter it names. One that reads what the net does not hold is
+//! declared so
+//! ([`reads_external_state`](crate::TransitionBuilder::reads_external_state)),
+//! as a guard is, and asked again in each piece of work. A panic in
 //! it, or an answer of a token it was not handed or of one token twice, is
 //! its failure: a status tells it as
 //! [`binding_failed`](crate::TransitionStatus::binding_failed), and a

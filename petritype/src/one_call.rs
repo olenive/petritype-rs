@@ -28,10 +28,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use crate::deep::{Level, Way, keep_key, one_level_out};
-use crate::error::{KeyRefused, PathStep};
+use crate::error::{KeyFault, KeyRefused, PathStep};
 use crate::ids::{NetId, PlaceId, TokenId};
 use crate::nested::NestedVtable;
 use crate::net::Net;
+use crate::observe::Panic;
 use crate::place::{ErasedToken, KeptKeys, exclusive};
 
 /// A token whose keys the call under way is to work out again, or a key of
@@ -470,11 +471,33 @@ fn into_subnet(place: PlaceId, id: NetId) -> Level {
 
 /// Goes on with `first`, the panic a call came to, if any, and `refused`,
 /// the keys that failed as it ended: a key's failure first with the others
-/// beside it, any other with the keys' logged.
-fn meet(first: Option<crate::observe::Panic>, refused: Vec<KeyRefused>) -> ! {
+/// beside it, which the panic hook is told of ([`tell_the_hook`]), any other
+/// with the keys' logged.
+fn meet(first: Option<Panic>, refused: Vec<KeyRefused>) -> ! {
+    if first.as_ref().is_none_or(|first| first.is::<KeyRefused>()) {
+        tell_the_hook(&refused);
+    }
     let mut first = first;
     for each in refused {
         keep_key(&mut first, each);
     }
     resume_unwind(first.expect("a call that meets nothing goes on"))
+}
+
+/// Tells the panic hook, in one panic with the words of a [`KeyRefused`],
+/// of those of `refused` whose key is not finite, as a program ends on them
+/// if nothing catches what the call goes on with: that goes on with
+/// [`resume_unwind`], which tells the hook nothing, and the hook the program
+/// starts with has no words for a payload that is no text. A key function
+/// that panicked told the hook itself.
+fn tell_the_hook(refused: &[KeyRefused]) {
+    let mut untold = refused
+        .iter()
+        .filter(|each| matches!(each.why, KeyFault::NotFinite(_)));
+    let Some(first) = untold.next() else {
+        return;
+    };
+    let mut told = first.clone();
+    untold.for_each(|each| told.beside(each.clone()));
+    let _ = catch_unwind(|| panic!("{told}"));
 }

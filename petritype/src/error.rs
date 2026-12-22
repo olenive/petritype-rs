@@ -5288,7 +5288,9 @@ pub(crate) const TRIED: &str = "; its try had failed: ";
 /// gives it lawful ones. One call works a token's keys out once, as it ends,
 /// however often it changed its nets, and does all it would have done
 /// before it meets this: a program's call panics with it as its payload, as
-/// it goes on with the panic of a guard; a run ends with
+/// it goes on with the panic of a guard, and the panic hook is told, by the
+/// key function's own panic or, for a key that is not finite, in these
+/// words; a run ends with
 /// [`DriverError::KeyRefused`](crate::drivers::DriverError::KeyRefused).
 /// Where the keys of several tokens fail in one call, the first goes on, the
 /// others in [`also`](KeyRefused::also); where the call fails of its own, a

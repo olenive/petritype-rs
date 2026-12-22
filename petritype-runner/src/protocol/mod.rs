@@ -20,6 +20,7 @@
 //! character in a name has a special meaning.
 
 mod address;
+mod binding_function;
 mod filter;
 mod framing;
 mod guard;
@@ -31,6 +32,7 @@ mod timing;
 mod topology;
 
 pub use address::{PathStep, PlaceName, parse_path};
+pub use binding_function::BindingFunction;
 pub use filter::Filter;
 pub use framing::{ErrorBody, ErrorCode, Malformed, Outcome, Request, Response};
 pub use guard::{ArcKey, Guard};

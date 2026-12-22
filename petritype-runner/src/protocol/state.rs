@@ -315,6 +315,11 @@ pub struct TransitionState {
     /// out, which tells it not enabled; written only when it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enabling_failed: bool,
+    /// Whether its binding function failed as its enabling was worked out,
+    /// a panic or an answer it may not give, which tells it not enabled;
+    /// written only when it did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binding_failed: bool,
     /// Whether its priority function failed; written only when it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub priority_failed: bool,
@@ -1071,6 +1076,7 @@ mod tests {
             priority: None,
             outranked_by: None,
             enabling_failed: false,
+            binding_failed: false,
             priority_failed: false,
             held_back: None,
         };
@@ -1095,6 +1101,33 @@ mod tests {
         );
         let back: TransitionState = serde_json::from_str(&text).unwrap();
         assert_eq!(back, failed);
+    }
+
+    /// A transition's state carries `binding_failed` only while its
+    /// binding function fails, after `enabling_failed` and before
+    /// `priority_failed`, and is read back as written (PROTOCOL.md §5.2).
+    #[test]
+    fn a_transition_state_carries_binding_failed_only_while_it_holds() {
+        let written = concat!(
+            r#"{"switched_on":true,"enabled":false,"enabling_degree":0,"#,
+            r#""waiting_for_free_token":false,"reserved":[],"in_flight":[],"between_tries":[],"#,
+            r#""counts":{"reserved":0,"launched":0,"landed":0,"failed":0},"firable":false,"#,
+            r#""waiting_for_thread":false,"enabling_failed":true,"binding_failed":true,"#,
+            r#""priority_failed":true}"#
+        );
+        let read: TransitionState = serde_json::from_str(written).unwrap();
+        assert!(read.binding_failed);
+        assert_eq!(serde_json::to_string(&read).unwrap(), written);
+        let unfailed = TransitionState {
+            enabling_failed: false,
+            binding_failed: false,
+            priority_failed: false,
+            ..read
+        };
+        let text = serde_json::to_string(&unfailed).unwrap();
+        assert!(!text.contains("binding_failed"), "{text}");
+        let back: TransitionState = serde_json::from_str(&text).unwrap();
+        assert!(!back.binding_failed, "absent reads as false");
     }
 
     /// A net's progress always carries `last_landed` and

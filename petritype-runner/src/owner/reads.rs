@@ -581,6 +581,7 @@ impl Owner {
                         priority: status.priority,
                         outranked_by: enabling.outranked_by,
                         enabling_failed: enabling.enabling_failed,
+                        binding_failed: enabling.binding_failed,
                         priority_failed: enabling.priority_failed,
                         enabled_since: enabling.enabled_since,
                         due: enabling.due,

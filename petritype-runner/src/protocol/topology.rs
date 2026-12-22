@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Filter, Guard, Timing};
+use super::{BindingFunction, Filter, Guard, Timing};
 
 /// The net's shape keyed by names (PROTOCOL.md §5.1). No `hints`: nothing in
 /// the core produces positions.
@@ -369,6 +369,10 @@ pub struct Transition {
     /// group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// The transition's binding function (§5.1, §13.5); written only for
+    /// a transition with one. The arcs it decides each carry `chosen_by`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_function: Option<BindingFunction>,
     /// The transition's guard (§5.1, §13.5); written only for a
     /// transition with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -562,6 +566,12 @@ pub struct TopologyArc {
     /// `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancels_reserved: Option<bool>,
+    /// `"binding_function"` on an input arc that takes whose tokens its
+    /// transition's binding function chooses (§5.1, §13.5); written only
+    /// there. Read, it is refused on an output arc, on an arc that reads or
+    /// inhibits, and as any other word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_by: Option<String>,
 }
 
 /// An entry of an input [`TopologyArc`]'s `reaches`: `{"place"}`, a place
@@ -672,7 +682,9 @@ impl TopologyArc {
     /// `list_of`; no `count` on an arc that takes or reads, and its
     /// `at_least` where its `list_of` is `"all"`; an output arc's `count`,
     /// or its `at_least` and `at_most`, in their shapes and the least not
-    /// above a numeric most, and no `list_of`; and each reach entry's.
+    /// above a numeric most, and no `list_of`; each reach entry's; and
+    /// `cancels_reserved`, only as true, and `chosen_by`, only as
+    /// `"binding_function"`, on no arc that does not take.
     fn lacks(&self) -> Option<String> {
         let missing = |field: &str| {
             Some(format!(
@@ -700,11 +712,32 @@ impl TopologyArc {
                     .to_owned(),
             );
         }
+        if let Some(chooser) = &self.chosen_by
+            && chooser != "binding_function"
+        {
+            return refused(
+                if self.direction == Direction::In {
+                    "input"
+                } else {
+                    "output"
+                },
+                format!(
+                    "`chosen_by: {chooser:?}`, where the protocol writes only \
+                     \"binding_function\""
+                ),
+            );
+        }
         if self.direction != Direction::In {
             if self.cancels_reserved.is_some() {
                 return refused(
                     "output",
                     "`cancels_reserved`, which only an arc that takes declares".to_owned(),
+                );
+            }
+            if self.chosen_by.is_some() {
+                return refused(
+                    "output",
+                    "`chosen_by`: a binding function decides only arcs that take".to_owned(),
                 );
             }
             if self.list_of.is_some() {
@@ -758,6 +791,19 @@ impl TopologyArc {
                     "`cancels_reserved` and {does}: only an arc that takes cancels what is \
                      reserved in the nets of the tokens it takes"
                 ),
+            );
+        }
+        if self.chosen_by.is_some()
+            && let Some(does @ (Does::Read | Does::Inhibit)) = &self.does
+        {
+            let does = if *does == Does::Read {
+                "reads"
+            } else {
+                "inhibits"
+            };
+            return refused(
+                "input",
+                format!("`chosen_by` and {does}: a binding function decides only arcs that take"),
             );
         }
         match (&self.does, &self.list_of, &self.count, self.at_least) {
@@ -1199,6 +1245,7 @@ mod tests {
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
+            binding_function: None,
             guard: None,
             placement_function: None,
             reads_external_state: None,
@@ -1238,6 +1285,7 @@ mod tests {
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
+            binding_function: None,
             guard: None,
             placement_function: Some(PlacementFunction {
                 function: "route".into(),
@@ -1276,6 +1324,7 @@ mod tests {
             waits_for_launch: true,
             real_time_limit: 300.0,
             group: None,
+            binding_function: None,
             guard: None,
             placement_function: None,
             reads_external_state: None,
@@ -1312,6 +1361,7 @@ mod tests {
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
+            binding_function: None,
             guard: None,
             placement_function: None,
             reads_external_state: None,
@@ -1380,6 +1430,7 @@ mod tests {
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
+            binding_function: None,
             guard: None,
             placement_function: None,
             reads_external_state: None,
@@ -1409,6 +1460,7 @@ mod tests {
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
+            binding_function: None,
             guard: None,
             placement_function: None,
             reads_external_state: None,
@@ -1499,6 +1551,7 @@ mod tests {
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
+            binding_function: None,
             guard: None,
             placement_function: None,
             reads_external_state: None,
@@ -1553,6 +1606,7 @@ mod tests {
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
+            binding_function: None,
             guard: None,
             placement_function: None,
             reads_external_state: None,
@@ -1586,6 +1640,7 @@ mod tests {
             waits_for_launch: false,
             real_time_limit: 300.0,
             group: None,
+            binding_function: None,
             guard: None,
             placement_function: None,
             reads_external_state: None,
@@ -1656,6 +1711,7 @@ mod tests {
             waits_for_launch: false,
             real_time_limit: 0.05,
             group: Some("Sorting".into()),
+            binding_function: None,
             guard: None,
             placement_function: None,
             reads_external_state: None,
@@ -1897,6 +1953,149 @@ mod tests {
         ] {
             assert_eq!(refusal(shaped(place.clone(), json!([arc]))), refused);
         }
+    }
+
+    /// `chosen_by` is read as `"binding_function"` on an arc that takes, of
+    /// one token, a number or all, and on one whose `does` this version
+    /// does not know, and written back after `cancels_reserved`; it is
+    /// refused on an output arc, on an arc that reads or inhibits, and as
+    /// any other word, naming the arc, as the Python library's reader
+    /// refuses it (PROTOCOL.md §5.1).
+    #[test]
+    fn chosen_by_is_read_on_an_arc_that_takes_and_refused_elsewhere() {
+        let place = json!([{"name": "A", "type_name": "u32", "serializable": true}]);
+        let arc = |direction: &str, does: Option<&str>, fields: Value| {
+            let mut arc = json!({"name": "a", "place": "A", "transition": "Merge",
+                                 "direction": direction});
+            if let Some(does) = does {
+                arc["does"] = json!(does);
+            }
+            arc.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            arc
+        };
+        for (does, fields) in [
+            ("take", json!({"chosen_by": "binding_function"})),
+            (
+                "take",
+                json!({"list_of": 2, "chosen_by": "binding_function"}),
+            ),
+            (
+                "take",
+                json!({"list_of": "all", "at_least": 0, "chosen_by": "binding_function"}),
+            ),
+            ("dock", json!({"chosen_by": "binding_function"})),
+        ] {
+            let taking = arc("in", Some(does), fields);
+            let read: Topology =
+                serde_json::from_value(shaped(place.clone(), json!([taking.clone()]))).unwrap();
+            assert_eq!(
+                read.arcs[0].chosen_by.as_deref(),
+                Some("binding_function"),
+                "{taking}"
+            );
+            assert_eq!(to_value(&read.arcs[0]), taking);
+        }
+        let both = arc(
+            "in",
+            Some("take"),
+            json!({"cancels_reserved": true, "chosen_by": "binding_function"}),
+        );
+        let read: Topology = serde_json::from_value(shaped(place.clone(), json!([both]))).unwrap();
+        assert!(
+            serde_json::to_string(&read.arcs[0])
+                .unwrap()
+                .ends_with(r#""cancels_reserved":true,"chosen_by":"binding_function"}"#)
+        );
+        let plain: Topology = serde_json::from_value(shaped(
+            place.clone(),
+            json!([arc("in", Some("take"), json!({}))]),
+        ))
+        .unwrap();
+        assert_eq!(plain.arcs[0].chosen_by, None);
+        assert!(!serde_json::to_string(&plain).unwrap().contains("chosen_by"));
+        for (arc, refused) in [
+            (
+                arc(
+                    "out",
+                    None,
+                    json!({"count": 1, "chosen_by": "binding_function"}),
+                ),
+                "output arc \"a\" of transition \"Merge\" carries `chosen_by`: a binding \
+                 function decides only arcs that take, which the protocol refuses there",
+            ),
+            (
+                arc("in", Some("read"), json!({"chosen_by": "binding_function"})),
+                "input arc \"a\" of transition \"Merge\" carries `chosen_by` and reads: a \
+                 binding function decides only arcs that take, which the protocol refuses there",
+            ),
+            (
+                arc(
+                    "in",
+                    Some("inhibit"),
+                    json!({"count": 1, "chosen_by": "binding_function"}),
+                ),
+                "input arc \"a\" of transition \"Merge\" carries `chosen_by` and inhibits: a \
+                 binding function decides only arcs that take, which the protocol refuses there",
+            ),
+            (
+                arc("in", Some("take"), json!({"chosen_by": "guard"})),
+                "input arc \"a\" of transition \"Merge\" carries `chosen_by: \"guard\"`, where \
+                 the protocol writes only \"binding_function\", which the protocol refuses there",
+            ),
+        ] {
+            assert_eq!(refusal(shaped(place.clone(), json!([arc]))), refused);
+        }
+    }
+
+    /// A transition's `binding_function` is written in its shape only where
+    /// it has one, after `group` and before `guard`, and read back; one
+    /// whose members do not fit its function refuses the topology.
+    #[test]
+    fn a_binding_function_is_written_only_where_there_is_one_and_read_back() {
+        let transition = |binding: Option<Value>| {
+            let mut transition = json!({"name": "Merge", "auto_concurrency": 1, "per_thread": 1,
+                                        "priority": 0.0, "runs": "inline",
+                                        "waits_for_launch": false, "real_time_limit": 300.0,
+                                        "group": "Yard", "guard": {"function": "fits"},
+                                        "tries": 1, "switched_off_when_failed": false});
+            if let Some(binding) = binding {
+                transition["binding_function"] = binding;
+            }
+            transition
+        };
+        let topology = |binding: Option<Value>| {
+            json!({"places": [], "transitions": [transition(binding)], "arcs": [],
+                   "tie_break": "first_declared"})
+        };
+        let shares = json!({"function": "even_shares", "arcs": []});
+        let read: Topology = serde_json::from_value(topology(Some(shares))).unwrap();
+        assert_eq!(
+            read.transitions[0].binding_function,
+            Some(BindingFunction::EvenShares { arcs: Vec::new() })
+        );
+        let written = serde_json::to_string(&read.transitions[0]).unwrap();
+        assert!(
+            written.contains(
+                r#""group":"Yard","binding_function":{"function":"even_shares","arcs":[]},"guard":"#
+            ),
+            "{written}"
+        );
+        let plain: Topology = serde_json::from_value(topology(None)).unwrap();
+        assert_eq!(plain.transitions[0].binding_function, None);
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains("binding_function")
+        );
+        let refused = refusal(topology(Some(
+            json!({"function": "heaviest_two", "arc": "a"}),
+        )));
+        assert!(
+            refused.contains("binding function \"heaviest_two\" has no \"arc\""),
+            "{refused}"
+        );
     }
 
     /// A topology whose input arc leaves out `does`, an inhibitor arc's

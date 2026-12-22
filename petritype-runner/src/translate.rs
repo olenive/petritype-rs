@@ -800,7 +800,9 @@ pub(crate) fn place_id(name: &protocol::PlaceName, net: &Net) -> Result<PlaceId,
 /// carries the places it says its function changes in the nets its tokens
 /// carry as `reaches`, and every arc what it declares it carries. A place
 /// carries its `capacity` and its `minimum` where it declares them, a port
-/// listed under its subnet place too.
+/// listed under its subnet place too. A transition with a binding function
+/// carries it as `binding_function`, its members as declared, and each
+/// input arc it decides `chosen_by: "binding_function"` (§5.1, §13.5).
 ///
 /// The net's own groups are `groups`, in declared order, and each place,
 /// subnet place and transition in one carries its `group`, each written
@@ -853,6 +855,27 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
             )
         })
         .collect();
+    // Each transition's binding function, as the net declares it, and the
+    // names of the input arcs it decides (§5.1, §13.5).
+    let bindings: Vec<(Option<protocol::BindingFunction>, Vec<&str>)> = net
+        .transitions()
+        .map(|(_, info)| {
+            (
+                info.binding_function.map(protocol::BindingFunction::of),
+                info.input_names
+                    .iter()
+                    .zip(info.chosen_by_binding_function)
+                    .filter(|(_, chosen)| **chosen)
+                    .map(|(name, _)| name.as_str())
+                    .collect(),
+            )
+        })
+        .collect();
+    let chosen = |transition: TransitionId, arc: &str| {
+        bindings
+            .get(transition.index() as usize)
+            .is_some_and(|(_, decided)| decided.contains(&arc))
+    };
     protocol::Topology {
         places: topology
             .places
@@ -901,6 +924,9 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                 waits_for_launch: t.waits_for_launch,
                 real_time_limit: t.real_time_limit.as_secs_f64(),
                 group: t.group.clone(),
+                binding_function: bindings
+                    .get(t.id.index() as usize)
+                    .and_then(|(function, _)| function.clone()),
                 guard: t.guard.as_ref().map(protocol::Guard::of),
                 placement_function: t.placement_function.as_ref().map(|name| {
                     protocol::PlacementFunction {
@@ -945,7 +971,12 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                     *place,
                     *transition,
                     *kind,
-                    (filter.as_ref(), reaches, *cancels_reserved),
+                    (
+                        filter.as_ref(),
+                        reaches,
+                        *cancels_reserved,
+                        chosen(*transition, name),
+                    ),
                     names,
                 ),
                 // What an output arc declares: its count or its range, and
@@ -975,6 +1006,7 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                         filter: None,
                         reaches: Vec::new(),
                         cancels_reserved: None,
+                        chosen_by: None,
                     })
                 }
                 // A kind of arc this runner does not know yet: left out, as
@@ -1129,15 +1161,17 @@ pub(crate) fn launch_value_out(value: &petritype::control::Value) -> Option<prot
 /// name, what it does, its `list_of` where an arc that takes or reads
 /// declares one and none for an arc of one token, an inhibitor arc's
 /// `count`, `at_least` exactly for a `list_of` of `"all"`, its filter as
-/// declared (§13.5) with its places by name, and the entries of its reach.
-/// `None` for an arc that does what this runner does not know, which is
-/// left out, as a reader of the protocol would skip it.
+/// declared (§13.5) with its places by name, the entries of its reach,
+/// `cancels_reserved` where it declares it, and `chosen_by` where its
+/// transition's binding function decides it (`chosen`). `None` for an arc
+/// that does what this runner does not know, which is left out, as a
+/// reader of the protocol would skip it.
 fn input_arc(
     name: &str,
     place: PlaceId,
     transition: TransitionId,
     kind: petritype::ArcKind,
-    (filter, reaches, cancels_reserved): (Option<&Filter>, &[petritype::Reach], bool),
+    (filter, reaches, cancels_reserved, chosen): (Option<&Filter>, &[petritype::Reach], bool, bool),
     names: &Names,
 ) -> Option<protocol::TopologyArc> {
     use petritype::{Count, Does};
@@ -1169,6 +1203,7 @@ fn input_arc(
         filter: filter.map(filter_to_wire),
         reaches: reaches.iter().map(reach).collect(),
         cancels_reserved: cancels_reserved.then_some(true),
+        chosen_by: chosen.then(|| "binding_function".to_owned()),
     })
 }
 

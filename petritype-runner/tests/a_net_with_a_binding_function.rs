@@ -1,8 +1,8 @@
 //! A net whose transition has a binding function loads and runs through
-//! the runner, the firing taking the tokens the function answered; one
-//! that fails is told as a guard's failure is today, in a step's refusal
-//! and in a run's end. The wire does not yet name the function, the arcs it
-//! decides or its failure in a state (PROTOCOL.md says what it lists).
+//! the runner, the firing taking the tokens the function answered, its
+//! topology naming the function and marking the arcs it decides; one that
+//! fails is told in a state as `binding_failed`, and as a guard's failure
+//! is told in a step's refusal and in a run's end.
 
 use std::time::Duration;
 
@@ -169,10 +169,19 @@ fn the_runner_loads_and_runs_a_net_with_a_binding_function() {
         .as_array()
         .and_then(|transitions| transitions.first())
         .expect("T");
-    assert!(
-        transition.get("binding_function").is_none(),
-        "the wire lists it in a later piece: {transition}"
+    assert_eq!(
+        transition["binding_function"],
+        json!({"function": "bind"}),
+        "{transition}"
     );
+    let chosen: Vec<&str> = state["topology"]["arcs"]
+        .as_array()
+        .expect("arcs")
+        .iter()
+        .filter(|arc| arc["chosen_by"] == "binding_function")
+        .map(|arc| arc["name"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(chosen, ["b"], "{state}");
 }
 
 #[test]
@@ -182,8 +191,8 @@ fn a_failing_binding_function_is_told_as_a_guard_s_failure_is_told() {
     let t = &state["transitions"]["T"];
     assert_eq!(t["enabled"], false, "{t}");
     assert!(
-        t.get("enabling_failed").is_none() && t.get("binding_failed").is_none(),
-        "no flag on the wire yet: {t}"
+        t.get("enabling_failed").is_none() && t["binding_failed"] == true,
+        "the binding function's failure, not a guard's: {t}"
     );
     let lines = h.send("step", json!({}));
     let error = &lines.last().expect("an answer")["error"];

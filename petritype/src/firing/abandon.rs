@@ -1387,6 +1387,7 @@ impl Net {
                         transition: each.transition,
                         name: each.name.clone(),
                         net: before.display_name(),
+                        stands: self.clock.stands(),
                         abandoned: true,
                     };
                     Counted::new(&tree, call)

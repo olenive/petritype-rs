@@ -1792,6 +1792,7 @@ impl Net {
                 transition: TransitionId::of(self.id, transition.0 as usize),
                 name: slot.name.clone(),
                 net: self.display_name(),
+                stands: self.clock.stands(),
                 abandoned,
             };
             Counted::new(&self.clock.shared(), call)

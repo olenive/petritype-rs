@@ -30,9 +30,10 @@ pub(crate) use web_time::Instant;
 pub use web_time::SystemTime;
 
 use crate::error::{DueFirst, NetError, PathStep};
-use crate::ids::{NetId, TransitionId};
+use crate::ids::{NetId, PlaceId, TransitionId};
 use crate::net::Net;
-use crate::thread_limit::{Call, InUse};
+use crate::place::Arrival;
+use crate::thread_limit::{Call, InUse, Stands};
 
 // ----- the source of real time ----------------------------------------------
 
@@ -390,7 +391,9 @@ fn valid_rate(rate: f64) -> bool {
 /// the tree shares, and whether this net is the tree's outermost. Behind a
 /// lock, so that a net that enters a tree, wherever it is, takes the
 /// tree's clock through a shared borrow.
-pub(crate) struct NetClock(Mutex<Link>);
+/// With it, where the net stands in the walk down that tree
+/// ([`Stands`]), set each time a call goes down into it.
+pub(crate) struct NetClock(Mutex<Link>, Mutex<Stands>);
 
 #[derive(Clone)]
 struct Link {
@@ -680,10 +683,11 @@ impl NetClock {
     }
 
     fn of(shared: Arc<SharedClock>) -> NetClock {
-        NetClock(Mutex::new(Link {
+        let link = Link {
             shared,
             outermost: true,
-        }))
+        };
+        NetClock(Mutex::new(link), Mutex::default())
     }
 
     fn link(&self) -> Link {
@@ -760,6 +764,24 @@ impl NetClock {
         link.shared = Arc::clone(&copy);
         link.outermost = true;
         copy
+    }
+
+    /// Where this net stands in the walk down its tree.
+    pub(crate) fn stands(&self) -> Stands {
+        self.stand().clone()
+    }
+
+    fn stand(&self) -> MutexGuard<'_, Stands> {
+        self.1.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that this net stands at `step` in the net that stands at
+    /// `around`, as a call goes down into it.
+    pub(crate) fn stands_in(&self, around: &Stands, step: (PlaceId, Arrival, usize)) {
+        let mut stands = self.stand();
+        stands.clear();
+        stands.extend(around);
+        stands.push(step);
     }
 
     /// Goes by `copy`, the clock the net around it took as it left its
@@ -895,15 +917,19 @@ impl SharedClock {
         Some(call)
     }
 
-    /// The first call counted of those counted now, launched first of them
-    /// here: `None` where there is none, or where one is of a function the
+    /// The first of the calls counted now, in the order the tree is walked,
+    /// a net before the nets inside it, each net's by firing id: `None`
+    /// where there is none, or where one is of a function the
     /// engine abandoned, which no launch of the tree waits a thread for.
     pub(crate) fn first_call(&self) -> Option<Call> {
         let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         if calls.values().any(|call| call.abandoned) {
             return None;
         }
-        calls.values().next().cloned()
+        calls
+            .values()
+            .min_by(|one, other| (&one.stands, one.firing.0).cmp(&(&other.stands, other.firing.0)))
+            .cloned()
     }
 
     /// Whether the system refused a thread in the tree, and no call's

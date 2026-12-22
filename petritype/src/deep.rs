@@ -35,7 +35,7 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::{At, Member, Stepping};
 use crate::net::Net;
 use crate::observe::{Lifted, Panic, resume};
-use crate::place::{PlaceSlot, exclusive, is_read};
+use crate::place::{Arrival, PlaceSlot, exclusive, is_read};
 use crate::transition::{Flight, TransitionSlot};
 
 /// One level of the way down to a net inside another: the step a path
@@ -457,6 +457,9 @@ impl Net {
                 step: PathStep::Subnet { place },
                 id: member.id,
             };
+            subnet
+                .clock
+                .stands_in(&self.clock.stands(), (place, Arrival(0), 0));
             subnet.set_lent(self.observation.lend(|| level.step.clone()));
             let result = catch_unwind(AssertUnwindSafe(|| subnet.joined(|net| f(net, level))));
             subnet.set_lent(None);
@@ -467,14 +470,19 @@ impl Net {
         let slot = &mut self.places[member.place];
         let nested = slot.meta.nested?;
         let at = slot.position(token)?;
+        let arrival = slot.tokens.arrival_at(at);
         let (name, result, lifted) = {
             // A token a firing reads is passed over: its nets do not run
             // while the reader holds them.
             let value = exclusive(slot.tokens.value_mut(at))?;
-            let (name, inner) = (nested.nets_mut)(value)
+            let (which, (name, inner)) = (nested.nets_mut)(value)
                 .into_iter()
-                .find(|(_, inner)| inner.id == member.id)?;
+                .enumerate()
+                .find(|(_, (_, inner))| inner.id == member.id)?;
             let name = name.to_owned();
+            inner
+                .clock
+                .stands_in(&self.clock.stands(), (place, arrival, which));
             let level = Level {
                 step: PathStep::Token {
                     place,
@@ -531,6 +539,9 @@ impl Net {
                 else {
                     return Err(f);
                 };
+                subnet
+                    .clock
+                    .stands_in(&self.clock.stands(), (place, Arrival(0), 0));
                 subnet.set_lent(self.observation.lend(|| level.step.clone()));
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     subnet.joined(|net| net.down(way, rest, f))
@@ -550,19 +561,24 @@ impl Net {
                 let (Some(nested), Some(at)) = (slot.meta.nested, slot.position(token)) else {
                     return Err(f);
                 };
+                let arrival = slot.tokens.arrival_at(at);
                 let (name, result, lifted) = {
                     // A token a firing reads is not reached: its nets do not
                     // run while the reader holds them.
                     let Some(value) = exclusive(slot.tokens.value_mut(at)) else {
                         return Err(f);
                     };
-                    let Some((name, inner)) = (nested.nets_mut)(value)
+                    let Some((which, (name, inner))) = (nested.nets_mut)(value)
                         .into_iter()
-                        .find(|(_, inner)| inner.id == level.id)
+                        .enumerate()
+                        .find(|(_, (_, inner))| inner.id == level.id)
                     else {
                         return Err(f);
                     };
                     let name = name.to_owned();
+                    inner
+                        .clock
+                        .stands_in(&self.clock.stands(), (place, arrival, which));
                     inner.set_lent(self.observation.lend(|| level.step.clone()));
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         inner.joined(|net| net.down(way, rest, f))

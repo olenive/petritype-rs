@@ -94,8 +94,9 @@ pub struct ThreadWaiting {
     pub path: Vec<PathStep>,
     /// The firing whose next try it is, in that net, for a due try.
     pub firing: Option<FiringId>,
-    /// The firing that has a thread, the one counted first where several
-    /// do, [`InFlight`](HolderState::InFlight). It is in no net that a way
+    /// The firing that has a thread, where several do the first in the order
+    /// the tree is walked, a net before the nets inside it, each net's by
+    /// firing id, [`InFlight`](HolderState::InFlight). It is in no net that a way
     /// down from the net asked leads to, so that its
     /// [`path`](WaitingHolder::path) is empty here; `words` name its net.
     pub holder: WaitingHolder,

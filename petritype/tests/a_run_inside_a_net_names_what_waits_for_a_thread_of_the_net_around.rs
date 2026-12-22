@@ -702,3 +702,161 @@ fn a_net_inside_that_an_abandoned_async_function_holds_up_waits_for_no_thread() 
     mix.open();
     slow.open();
 }
+
+/// `name` fired in the net `way` leads down to, each step a subnet place, in
+/// scopes opened from `net`, and then `then` done there.
+fn down<R>(net: &mut Net, way: &[&str], act: &mut dyn FnMut(&mut Net) -> R) -> R {
+    match way.split_first() {
+        None => act(net),
+        Some((step, rest)) => {
+            let place = net.place_named(step).unwrap();
+            net.subnet_scope(place, |inner| down(inner, rest, act))
+                .expect("a subnet")
+        }
+    }
+}
+
+/// Of several firings outside the net that have a thread, the first in the
+/// order the tree is walked is named, a net before the nets inside it, each
+/// net's own in the order launched, as in the Python library, whichever was
+/// launched first. In `house`, `Attic`, `Oven` and `Yard` are subnets in
+/// that order; `Ring` waits in `Grill`, a subnet of `Oven`, whose own
+/// `Baste` may have a thread too.
+#[test]
+fn of_several_firings_that_have_a_thread_the_first_in_walk_order_is_named() {
+    // Each launch, by the way to its net and its transition, and the one
+    // named; the last ones within the scope the question is asked in.
+    let attic: (&[&str], &str) = (&["Attic"], "Dust");
+    let yard: (&[&str], &str) = (&["Yard"], "Dig");
+    let (mix, stir): ((&[&str], &str), _) = ((&[], "Mix"), (&[][..], "Stir"));
+    for (launches, baste, named) in [
+        (&[yard, attic, mix][..], false, "Mix"),
+        (&[yard, stir, mix], false, "Stir"),
+        (&[mix, stir], false, "Mix"),
+        (&[yard, attic], false, "Dust"),
+        (&[yard], false, "Dig"),
+        (&[yard], true, "Baste"),
+        (&[yard, attic], true, "Dust"),
+        (&[], true, "Baste"),
+    ] {
+        let gate = Gate::new();
+        let held = |b: &mut NetBuilder, name: &str| {
+            let held = gate.clone();
+            doing(b, name, move || {
+                held.pass();
+                Ok(())
+            });
+        };
+        let subnet = |name: &str| {
+            let mut b = NetBuilder::new();
+            b.exposed();
+            held(&mut b, name);
+            b
+        };
+        let mut oven = subnet("Baste");
+        let mut grill = NetBuilder::new();
+        grill.exposed();
+        doing(&mut grill, "Ring", || Ok(()));
+        oven.subnet_place("Grill", grill.build().unwrap());
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.subnet_place("Attic", subnet("Dust").build().unwrap());
+        b.subnet_place("Oven", oven.build().unwrap());
+        b.subnet_place("Yard", subnet("Dig").build().unwrap());
+        held(&mut b, "Mix");
+        held(&mut b, "Stir");
+        let mut net = b.build().unwrap();
+        let returns = Returns::of(&mut net);
+        let fire = |net: &mut Net, name: &str| {
+            let transition = net.transition_named(name).unwrap();
+            net.fire(transition).unwrap().expect("named");
+        };
+        let threads = launches.len() + usize::from(baste);
+        net.set_thread_limit(NonZeroUsize::new(threads).unwrap());
+        for (way, name) in launches {
+            down(&mut net, way, &mut |net| fire(net, name));
+        }
+        let waiting = down(&mut net, &["Oven"], &mut |oven| {
+            if baste {
+                fire(oven, "Baste");
+            }
+            down(oven, &["Grill"], &mut |grill| grill.waiting())
+        });
+        let case = format!("{launches:?}, baste {baste}");
+        let Some(Waiting::Thread(thread)) = waiting else {
+            panic!("{case}: {waiting:?}")
+        };
+        assert_eq!(thread.name, "Ring", "{case}");
+        assert_eq!(thread.holder.name, named, "{case}");
+        assert!(thread.holder.path.is_empty(), "{case}");
+        assert!(
+            thread.words.contains(&format!("transition {named:?}")),
+            "{case}: {}",
+            thread.words
+        );
+        gate.open();
+        returns.take(threads);
+    }
+}
+
+/// Nets that tokens carry stand in the order their tokens arrived, after
+/// those of the places declared before theirs: `Lots` comes after the subnet
+/// `Attic` and before `Oven`, where `Ring` waits. The answer is the same
+/// read from outside, without a scope.
+#[test]
+fn a_net_a_token_carries_stands_where_its_token_arrived() {
+    for (fired, named) in [
+        (&["Lots 1", "Lots 0"][..], "Dig 0"),
+        (&["Lots 1"], "Dig 1"),
+        (&["Yard", "Lots 1"], "Dig 1"),
+        (&["Lots 0", "Attic"], "Dust"),
+    ] {
+        let gate = Gate::new();
+        let held = |name: &str| {
+            let held = gate.clone();
+            let mut b = NetBuilder::new();
+            b.exposed();
+            doing(&mut b, name, move || {
+                held.pass();
+                Ok(())
+            });
+            b.build().unwrap()
+        };
+        let mut oven = NetBuilder::new();
+        oven.exposed();
+        doing(&mut oven, "Ring", || Ok(()));
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.subnet_place("Attic", held("Dust"));
+        let lots = b.place_nested::<Net>("Lots");
+        b.seed(lots, [held("Dig 0"), held("Dig 1")]);
+        let oven = b.subnet_place("Oven", oven.build().unwrap());
+        b.subnet_place("Yard", held("Mow"));
+        let mut net = b.build().unwrap();
+        net.set_thread_limit(NonZeroUsize::new(fired.len()).unwrap());
+        let returns = Returns::of(&mut net);
+        let fire = |net: &mut Net| {
+            let (only, _) = net.transitions().next().unwrap();
+            net.fire(only).unwrap().expect("named");
+        };
+        let tokens: Vec<_> = net.tokens(lots.id()).map(|(token, _)| token).collect();
+        for at in fired {
+            match at.strip_prefix("Lots ") {
+                Some(which) => net
+                    .nested_scope(lots.id(), tokens[which.parse::<usize>().unwrap()], |nets| {
+                        fire(&mut *nets[0].1);
+                    })
+                    .unwrap(),
+                None => down(&mut net, &[at], &mut |inner| fire(inner)),
+            }
+        }
+        let read = net.subnet(oven.id()).unwrap().waiting();
+        assert_eq!(down(&mut net, &["Oven"], &mut |oven| oven.waiting()), read);
+        let Some(Waiting::Thread(thread)) = read else {
+            panic!("{fired:?}: {read:?}")
+        };
+        assert_eq!(thread.holder.name, named, "{fired:?}");
+        gate.open();
+        returns.take(fired.len());
+    }
+}

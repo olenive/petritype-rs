@@ -68,8 +68,8 @@ use crate::firing::{Choice, End, Firing, Launched, NoSeat, Outcome, Seat};
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::net::{Net, slot_of};
 use crate::observe::{Above, Lifted, resume};
-use crate::place::{ErasedToken, PlaceSlot, exclusive, is_read};
-use crate::thread_limit::ThreadLimit;
+use crate::place::{Arrival, ErasedToken, PlaceSlot, exclusive, is_read};
+use crate::thread_limit::{Stands, ThreadLimit};
 
 /// A token type that owns Petri nets of its own, each under a name.
 ///
@@ -905,13 +905,18 @@ impl Net {
         // An encapsulated net shields the nets it lends, for the closure's
         // time (DESIGN §6.9).
         let lending = self.lending(window);
+        let around = self.stands_through(window);
         let (result, lifted, (holder_id, at, handed)) = {
             let (holder, at) = self.holder_mut(place);
             let holder_id = holder.id;
             let slot = &mut holder.places[at.0 as usize];
             let nested = slot.meta.nested.expect("a nested place, as just found");
             let index = slot.position(token).expect("its token, as just found");
+            let arrival = slot.tokens.arrival_at(index);
             let value = slot.tokens.value_mut(index);
+            for (which, (_, inner)) in (nested.nets)(&**value).into_iter().enumerate() {
+                inner.clock.stands_in(&around, (at, arrival, which));
+            }
             let found = lending.lend_all(nested, value);
             let value = exclusive(value).expect("a token no firing reads, as just found");
             let handed: Vec<(String, NetId)> = (nested.nets)(&*value)
@@ -1022,6 +1027,14 @@ impl Net {
                 (inner.id(), lent)
             })
             .collect()
+    }
+
+    /// Where the net that holds a token of a place of this net stands in the
+    /// walk down its tree: this one, or, through `window`, the subnet.
+    fn stands_through(&self, window: Option<crate::place::Window>) -> Stands {
+        let mut stands = self.clock.stands();
+        stands.extend(window.map(|window| (window.subnet, Arrival(0), 0)));
+        stands
     }
 
     /// Lifts what the nets of the token `token` in `place` had to tell, as
@@ -1169,6 +1182,9 @@ impl Net {
             .expect("the place was just found to hold a subnet")
             .net;
         let nested_id = subnet.id();
+        subnet
+            .clock
+            .stands_in(&self.clock.stands(), (place, Arrival(0), 0));
         let found = lending.lend(subnet);
         subnet.set_lent(lent);
         let result = catch_unwind(AssertUnwindSafe(|| f(&mut *subnet)));

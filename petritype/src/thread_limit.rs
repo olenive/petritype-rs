@@ -35,11 +35,20 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::clock::SharedClock;
-use crate::ids::{FiringId, TransitionId};
+use crate::ids::{FiringId, PlaceId, TransitionId};
+use crate::place::Arrival;
 
 /// How many calls of transition functions are on threads at each
 /// `per_thread`, none at 0.
 pub(crate) type InUse = BTreeMap<NonZeroU32, u64>;
+
+/// Where a net stands in the walk down its tree: for each step from the
+/// outermost net to it, the step's place, by its declaration, when the token
+/// arrived there, and which of the token's nets it is, 0 and 0 for a subnet.
+/// The order of these is the order the walk comes to the nets in, a net
+/// before the nets inside it, while no token on the way moves, and none does
+/// while a net it carries has a firing in flight.
+pub(crate) type Stands = Vec<(PlaceId, Arrival, usize)>;
 
 /// Whose call on a thread a tree counts: what a net that waits for a thread
 /// tells of the firing that has it, which may be of a net around it that no
@@ -55,6 +64,9 @@ pub(crate) struct Call {
     pub(crate) name: String,
     /// What the library's words call its net.
     pub(crate) net: String,
+    /// Where its net stood in the walk down its tree as it was counted in,
+    /// and stands while its firing is in flight.
+    pub(crate) stands: Stands,
     /// Whether the engine abandoned the function.
     pub(crate) abandoned: bool,
 }
@@ -406,13 +418,14 @@ mod tests {
             transition: TransitionId::new(0),
             name: String::from("Work"),
             net: String::from("shop"),
+            stands: Stands::new(),
             abandoned: false,
         };
         let first = Counted::new(&tree, call(1));
         assert!(two.is_busy());
         assert!(two.fits(n(1)));
         let second = Counted::new(&tree, call(2));
-        assert_eq!(tree.first_call(), Some(call(1)), "the one launched first");
+        assert_eq!(tree.first_call(), Some(call(1)), "the first of one net's");
         assert!(!two.fits(n(1)), "two calls in use of two");
         second.move_to(&other);
         assert_eq!(tree.in_use(), BTreeMap::from([(n(1), 1)]));

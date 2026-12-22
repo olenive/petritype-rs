@@ -137,8 +137,8 @@ pub(super) fn wire(
 /// made it: where that is a thread, with the first firing that has one, in
 /// the order the tree is walked from the loaded net down, each net's in the
 /// order launched, its path and nested id, and its net named in the words as
-/// a request addresses it (PROTOCOL.md §5). The library names the one
-/// counted first, from a net that no way leads from to it.
+/// a request addresses it (PROTOCOL.md §5). The library names the same
+/// firing, from a net that no way leads from to it.
 pub(super) fn with_thread_holder(
     mut said: protocol::Waiting,
     outer: &Net,

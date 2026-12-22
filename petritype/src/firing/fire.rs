@@ -303,8 +303,10 @@ impl Net {
     /// A fire that fails, with an error or a panic, lands first what it
     /// launched whose function has returned, a try due among them, waits for
     /// none still running, which stays in flight, and launches nothing more.
-    /// What an observer or a key fails with at such a landing is logged, the
-    /// call's own failure going on.
+    /// Each firing it launched that failed is told by
+    /// [`failed_beside_call_error`](Net::failed_beside_call_error). What an
+    /// observer or a key fails with at such a landing is logged, the call's
+    /// own failure going on.
     pub fn fire(
         &mut self,
         transition: impl Into<Option<TransitionId>>,
@@ -523,7 +525,9 @@ impl Net {
     /// firing's [`Outcome`](super::Outcome). A step that fails, with an
     /// error or a panic, launches nothing more and lands first, in launch
     /// order, what it launched whose function has returned, waiting for
-    /// none still running, which stays in flight.
+    /// none still running, which stays in flight; each of those that failed
+    /// is told by
+    /// [`failed_beside_call_error`](Net::failed_beside_call_error).
     ///
     /// # Panics
     ///
@@ -605,17 +609,89 @@ impl Net {
     /// them. Where it fails, with an error or a panic, those of them whose
     /// functions have returned land first
     /// ([`land_launched`](Net::land_launched)), and then it goes on
-    /// (`firing.md` 2).
+    /// (`firing.md` 2), each of them that failed kept for
+    /// [`failed_beside_call_error`](Net::failed_beside_call_error).
     fn landing_where_it_fails<R>(
         &mut self,
         call: impl FnOnce(&mut Net, &mut Vec<Firing>) -> Result<R, NetError>,
     ) -> Result<R, NetError> {
+        self.failed_beside.clear();
         let mut launched = Vec::new();
         let made = catch_unwind(AssertUnwindSafe(|| call(&mut *self, &mut launched)));
         if !matches!(made, Ok(Ok(_))) {
             self.land_launched(&launched);
+            self.keep_failed_beside(&launched);
         }
         made.unwrap_or_else(|panic| resume_unwind(panic))
+    }
+
+    /// Each firing that failed among those the last fire, step or launch
+    /// asked of this net launched, in launch order, where that call failed
+    /// too, with an error or a panic (`rules/firing.md` 2): one that failed
+    /// before the call met its own failure, and one that failed as the call
+    /// landed it, a try among them. Empty where the last such call did not
+    /// fail, or launched nothing that failed, and for a net no such call was
+    /// asked of; a run tells of its firings itself.
+    ///
+    /// The caller of a call that fails gets no [`Firing`] to read an
+    /// [`outcome`](Firing::outcome) from, so it reads here what failed
+    /// beside the error or the panic it was handed. Each is the
+    /// [`FiringFailed`](crate::FiringFailed) its outcome holds, its
+    /// [`path`](crate::FiringFailed::path) saying where from this net. Each
+    /// is logged at error level too.
+    ///
+    /// ```
+    /// use petritype::{Guard, Lent, NetBuilder, NetError, TakeArc, priority::Selector};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let parcels = b.place::<u32>("Parcels");
+    /// b.seed(parcels, [1, 2]);
+    /// b.transition(
+    ///     "Ship",
+    ///     (TakeArc::new(parcels).named("parcel"),),
+    ///     (),
+    ///     |parcel: Lent<u32>| -> Result<(), std::io::Error> {
+    ///         Err(std::io::Error::other(format!("parcel {} broke", *parcel)))
+    ///     },
+    /// )
+    /// .auto_concurrency(2)
+    /// .inline();
+    /// // The selector chooses once, and then declines.
+    /// let left = std::sync::atomic::AtomicU32::new(1);
+    /// b.selector(Selector::function("once", (), move |offered: &[petritype::priority::Offered]| {
+    ///     let first = left.swap(0, std::sync::atomic::Ordering::Relaxed) == 1;
+    ///     offered.first().filter(|_| first).map(|each| each.transition)
+    /// }));
+    /// let mut net = b.build()?;
+    ///
+    /// assert!(matches!(net.step(), Err(NetError::SelectionFailed(_))));
+    /// let [failed] = net.failed_beside_call_error() else { panic!("one firing failed") };
+    /// assert_eq!(failed.error.to_string(), "parcel 1 broke");
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
+    pub fn failed_beside_call_error(&self) -> &[crate::FiringFailed] {
+        &self.failed_beside
+    }
+
+    /// Keeps, and logs, each of `launched` that failed, told from this net,
+    /// the call that launched them having failed itself.
+    fn keep_failed_beside(&mut self, launched: &[Firing]) {
+        let failed: Vec<crate::FiringFailed> = launched
+            .iter()
+            .filter_map(|firing| {
+                let mut failed = firing.outcome()?.failure()?.clone();
+                if !firing.path.is_empty() {
+                    failed.path.clone_from(&firing.path);
+                    failed.nested_ids.clone_from(&firing.nested_ids);
+                    failed.names = self.way_names(&failed.path);
+                }
+                Some(failed)
+            })
+            .collect();
+        for each in &failed {
+            log::error!("a firing launched by a call that failed itself failed too: {each}");
+        }
+        self.failed_beside = failed;
     }
 
     /// Lands each firing of `launched`, which a call that failed launched

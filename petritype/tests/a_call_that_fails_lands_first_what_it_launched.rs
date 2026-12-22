@@ -3,9 +3,11 @@
 //! firing, and a firing whose function on a thread or whose async function
 //! has returned, a try due that the call launched among them. It waits for
 //! no function still running and launches nothing more, as a run's round
-//! does that meets a failure (`rules/firing.md` 2). An observer's failure
-//! as one lands, and a key that fails as the landing changes a net a token
-//! carries, are logged beside the call's own, which goes on.
+//! does that meets a failure (`rules/firing.md` 2). Each firing it launched
+//! that failed is read from the net, `Net::failed_beside_call_error`. An
+//! observer's failure as one lands, and a key that fails as the landing
+//! changes a net a token carries, are logged beside the call's own, which
+//! goes on.
 //!
 //! `Ship` takes a parcel from `Parcels` (1, then 2) and puts it in
 //! `Shipped`, two firings at once; the function a test fails panics for
@@ -26,8 +28,8 @@ use petritype::control::Value;
 use petritype::priority::{Offered, Selector};
 use petritype::{
     BindingFunction, Candidates, Clock, Event, Filter, FiringId, FiringTask, Guard, Inside, Lent,
-    Loan, ManualTime, Net, NetBuilder, NetError, Observing, PlaceRef, Priority, Spawner, TakeArc,
-    Timing, TransitionId,
+    Loan, ManualTime, Net, NetBuilder, NetError, Observing, PathStep, PlaceRef, Priority, Spawner,
+    TakeArc, Timing, TransitionId,
 };
 
 mod support;
@@ -135,20 +137,51 @@ struct Shipping {
     ship: TransitionId,
 }
 
-/// `Parcels`, holding `parcels`, `-(Ship)-> Shipped`, two at once, with the
-/// function `fails` names, which panics for parcel 2 once it has done
-/// `first`.
-fn shipping(
+/// The parcels of [`shipping`].
+struct Parcels<'a> {
+    held: &'a [u32],
+    /// The one the function that fails panics for.
+    at: u32,
+    /// Those `Ship`'s transition function fails for.
+    broken: &'a [u32],
+}
+
+impl<'a, const N: usize> From<&'a [u32; N]> for Parcels<'a> {
+    fn from(held: &'a [u32; N]) -> Parcels<'a> {
+        Parcels {
+            held,
+            at: 2,
+            broken: &[],
+        }
+    }
+}
+
+/// `Parcels`, holding `parcels`, `-(Ship)-> Shipped`, as many at once as
+/// there are, two or more, with the function `fails` names, which panics for
+/// parcel 2, or the one `parcels` says, once it has done `first`.
+fn shipping<'a>(
     b: &mut NetBuilder,
     fails: Fails,
-    parcels: &[u32],
+    parcels: impl Into<Parcels<'a>>,
     runs: Runs,
     (asked, first): (&Asked, &First),
 ) -> Shipping {
+    let Parcels {
+        held: parcels,
+        at,
+        broken,
+    } = parcels.into();
+    let broken = broken.to_vec();
+    let shipped_or_not = move |parcel: u32| {
+        if broken.contains(&parcel) {
+            return Err(std::io::Error::other(format!("parcel {parcel} broke")));
+        }
+        Ok((parcel,))
+    };
     let fail = {
         let first = first.clone();
         move |kind: Fails, parcel: u32| {
-            if fails == kind && parcel == 2 {
+            if fails == kind && parcel == at {
                 first.run();
                 panic!("{}", kind.words());
             }
@@ -178,7 +211,8 @@ fn shipping(
             (shipped.named("shipped"),),
             move |parcel: Loan<u32>| {
                 called.note(format!("ship({})", *parcel));
-                async move { (*parcel,) }
+                let done = shipped_or_not(*parcel);
+                async move { done }
             },
         ),
         Runs::Inline => b.transition(
@@ -187,7 +221,7 @@ fn shipping(
             (shipped.named("shipped"),),
             move |parcel: Lent<u32>| {
                 called.note(format!("ship({})", *parcel));
-                (*parcel,)
+                shipped_or_not(*parcel)
             },
         ),
         Runs::OnAThread(gate) => b.transition(
@@ -197,11 +231,11 @@ fn shipping(
             move |parcel: Lent<u32>| {
                 called.note(format!("ship({})", *parcel));
                 gate.pass();
-                (*parcel,)
+                shipped_or_not(*parcel)
             },
         ),
     };
-    ship.auto_concurrency(2);
+    ship.auto_concurrency(parcels.len().max(2) as u32);
     if inline {
         ship.inline();
     }
@@ -523,6 +557,166 @@ fn a_step_that_fails_leaves_what_an_earlier_call_launched() {
     gate.open();
 }
 
+// ----- a firing that fails ------------------------------------------------------
+
+/// What `net` tells of the firings that failed beside its last call's own
+/// failure: each by its message.
+fn beside(net: &Net) -> Vec<String> {
+    net.failed_beside_call_error()
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// What [`beside`] tells of `Ship`'s firing for `parcel`.
+fn broke(at: Shipping, parcel: u32) -> String {
+    format!(
+        "transition \"Ship\" ({:?}) failed: parcel {parcel} broke",
+        at.ship
+    )
+}
+
+/// A firing the call launched that fails as it lands, inline, on a thread or
+/// async, is told beside the call's own failure, whose caller gets no
+/// handle, with its cause; and only until the net's next call.
+#[test]
+fn a_firing_that_fails_as_the_failing_step_lands_it_is_told_beside_its_failure() {
+    for runs in [Runs::Inline, Runs::OnAThread(Gate::opened()), Runs::Async] {
+        let (asked, first) = (Asked::default(), First::default());
+        let mut b = NetBuilder::new();
+        let parcels = Parcels {
+            held: &[1, 2],
+            at: 2,
+            broken: &[1],
+        };
+        let threaded = matches!(runs, Runs::OnAThread(_));
+        let at = shipping(&mut b, Fails::Guard, parcels, runs, (&asked, &first));
+        let mut net = made(b);
+        net.set_spawner(AtOnce::spawner())
+            .expect("the outermost net");
+        if threaded {
+            once_one_has_returned(&mut net, &first);
+        }
+        assert!(beside(&net).is_empty(), "no call has failed");
+        assert_eq!(failed_with(|| net.step()), Fails::Guard.words());
+        assert_eq!(beside(&net), [broke(at, 1)]);
+        let failed = &net.failed_beside_call_error()[0];
+        assert_eq!(failed.error.to_string(), "parcel 1 broke");
+        let mut calls = asked.calls();
+        calls.sort_unstable();
+        assert_eq!(calls, ["guard(1)", "guard(2)", "ship(1)"], "nothing more");
+        assert_eq!(values(&net, at.parcels), [1, 2]);
+        assert_eq!(kinds(&mut net), ["launched", "failed"]);
+        net.switch_off(at.ship).expect("Ship is there");
+        net.step().expect("nothing to launch");
+        assert!(beside(&net).is_empty(), "the last call did not fail");
+    }
+}
+
+/// Each of several is told, in launch order, and the one that landed is not.
+#[test]
+fn each_firing_that_failed_is_told_in_launch_order() {
+    let asked = Asked::default();
+    let mut b = NetBuilder::new();
+    let parcels = Parcels {
+        held: &[1, 2, 3, 4],
+        at: 4,
+        broken: &[1, 3],
+    };
+    let with = (&asked, &First::default());
+    let at = shipping(&mut b, Fails::Guard, parcels, Runs::Inline, with);
+    let mut net = made(b);
+    failed_with(|| net.step());
+    assert_eq!(beside(&net), [broke(at, 1), broke(at, 3)]);
+    assert_eq!(values(&net, at.parcels), [1, 3, 4]);
+    assert_eq!(values(&net, at.shipped), [2]);
+}
+
+/// A firing that failed before the call met its own failure is told too: an
+/// observer fails as the launch is told, and the firing, inline, fails as it
+/// lands, before the observer's failure leaves the call.
+#[test]
+fn a_firing_that_failed_before_the_call_met_its_failure_is_told_too() {
+    for act in ["step", "fire", "named fire"] {
+        let asked = Asked::default();
+        let mut b = NetBuilder::new();
+        let parcels = Parcels {
+            held: &[1],
+            at: 2,
+            broken: &[1],
+        };
+        let with = (&asked, &First::default());
+        let at = shipping(&mut b, Fails::Guard, parcels, Runs::Inline, with);
+        let mut net = made(b);
+        net.observe_with(
+            |event, _, _| assert!(!matches!(event, Event::Launched { .. }), "seen Launched"),
+            STOPS,
+        );
+        let words = failed_with(|| match act {
+            "step" => net.step().map(drop),
+            "fire" => net.fire(None).map(drop),
+            _ => net.fire(at.ship).map(drop),
+        });
+        assert_eq!(words, "seen Launched", "{act}");
+        assert_eq!(beside(&net), [broke(at, 1)], "{act}");
+    }
+}
+
+/// So is one an unnamed fire launched in a net inside, its way told from the
+/// net the call was made on.
+#[test]
+fn a_firing_inside_that_failed_is_told_with_its_way() {
+    let asked = Asked::default();
+    let mut inner = NetBuilder::new();
+    let parcels = Parcels {
+        held: &[1],
+        at: 2,
+        broken: &[1],
+    };
+    let with = (&asked, &First::default());
+    shipping(&mut inner, Fails::Guard, parcels, Runs::Inline, with);
+    let mut b = NetBuilder::new();
+    let place = b.subnet_place("Harbour", made(inner));
+    let mut net = made(b);
+    net.subnet_scope(place.id(), |harbour| {
+        harbour.observe_with(
+            |event, _, _| assert!(!matches!(event, Event::Launched { .. }), "seen Launched"),
+            STOPS,
+        );
+    })
+    .expect("the subnet is there");
+    assert_eq!(failed_with(|| net.fire(None)), "seen Launched");
+    let [failed] = net.failed_beside_call_error() else {
+        panic!("one: {:?}", beside(&net));
+    };
+    assert_eq!(failed.path, [PathStep::Subnet { place: place.id() }]);
+    assert_eq!(failed.nested_ids.len(), 1);
+    let said = failed.to_string();
+    assert!(
+        said.contains("Harbour") && said.ends_with("failed: parcel 1 broke"),
+        "{said}"
+    );
+}
+
+/// A call that ends well has none to tell, a firing of its own that failed
+/// told by its handle.
+#[test]
+fn a_call_that_ends_well_tells_none() {
+    let asked = Asked::default();
+    let mut b = NetBuilder::new();
+    let parcels = Parcels {
+        held: &[1],
+        at: 2,
+        broken: &[1],
+    };
+    let with = (&asked, &First::default());
+    shipping(&mut b, Fails::Guard, parcels, Runs::Inline, with);
+    let mut net = made(b);
+    let firing = net.fire(None).expect("a choice").expect("Ship");
+    assert!(firing.outcome().is_some_and(|outcome| !outcome.landed()));
+    assert!(beside(&net).is_empty());
+}
+
 // ----- a landing that fails -----------------------------------------------------
 
 /// How an observer that ends the call it is told in is attached.
@@ -730,6 +924,33 @@ fn a_try_due_that_the_call_launched_lands_before_the_error_goes_on() {
     }
 }
 
+/// A last try the call launched that fails is told beside the call's own
+/// failure.
+#[test]
+fn a_last_try_the_call_launched_that_fails_is_told_beside_its_failure() {
+    for act in ["step", "fire", "named fire", "launch"] {
+        let asked = Asked::default();
+        let mut b = NetBuilder::new();
+        let with = (&asked, &First::default());
+        let at = shipping(&mut b, Fails::Guard, &[2], Runs::Inline, with);
+        let (charge, _) = charging(&mut b, 2);
+        let mut net = made(b);
+        net.set_spawner(AtOnce::spawner())
+            .expect("the outermost net");
+        net.fire(charge).expect("Charge launches").expect("named");
+        failed_with(|| match act {
+            "step" => net.step().map(drop),
+            "fire" => net.fire(None).map(drop),
+            "named fire" => net.fire(at.ship).map(drop),
+            _ => net.launch(FiringId::new(99), Value::None).map(drop),
+        });
+        let told = beside(&net);
+        assert_eq!(told.len(), 1, "{act}: {told:?}");
+        assert!(told[0].contains("\"Charge\""), "{act}: {told:?}");
+        assert!(told[0].ends_with("declined"), "{act}: {told:?}");
+    }
+}
+
 /// `Charge` is in `Till`, a subnet: the unnamed fire of the net around
 /// launches its try there, finds nothing else to fire inside, and meets the
 /// failure of `Ship`'s guard in its own net. Where the try fails, its last,
@@ -770,6 +991,11 @@ fn a_try_in_a_net_inside_that_a_fire_launched_lands_before_the_error_goes_on() {
         assert_eq!(asked.calls(), ["guard(2)"]);
         let outcome = charged.outcome().expect("the try ended the firing");
         assert_eq!(outcome.landed(), !fails);
+        let told = net.failed_beside_call_error();
+        assert_eq!(told.len(), usize::from(fails), "{told:?}");
+        for failed in told {
+            assert_eq!(failed.path, [PathStep::Subnet { place: place.id() }]);
+        }
         let till = net.subnet(place.id()).expect("the subnet");
         assert_eq!(values(till, paid), if fails { vec![] } else { vec![7] });
         assert_eq!(till.is_switched_on(charge), !fails);

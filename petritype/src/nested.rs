@@ -561,6 +561,21 @@ struct LaunchedInside {
     nested_ids: Vec<NetId>,
 }
 
+impl LaunchedInside {
+    /// The firing as the net it was launched in keeps it, with its way down
+    /// from `asked`, the net the step was asked of.
+    fn handle(&self, asked: NetId) -> Firing {
+        Firing {
+            net: self.nested_ids.last().copied().unwrap_or(asked),
+            id: self.firing.id(),
+            transition: self.firing.transition(),
+            path: self.path.clone(),
+            nested_ids: self.nested_ids.clone(),
+            end: self.firing.end(),
+        }
+    }
+}
+
 impl Watch {
     /// A watch at the top of a deep step judged against `thread_limit`,
     /// which seats the choice of the net stepped when `seat_own` says so,
@@ -1187,9 +1202,8 @@ impl Net {
     /// launches. The step ends there, `Ok(None)`, nothing launched, no
     /// cursor moved and no hold set by that choice, and `blown` says which.
     ///
-    /// A firing of this net's own is added to `launched`, what the call
-    /// launched, before an observer's panic goes on; one inside has landed
-    /// by then.
+    /// The firing, here or inside, is added to `launched`, what the call
+    /// launched, before an observer's panic goes on.
     pub(crate) fn fire_choice(
         &mut self,
         thread_limit: ThreadLimit,
@@ -1221,6 +1235,7 @@ impl Net {
             *blown = watch.blown.take();
         }
         if let Some(launched) = watch.launched.take() {
+            called.push(launched.handle(self.id));
             return Ok(Some(self.run_inside(launched, stepped, at_inner_launch)?));
         }
         // A firing reserved inside is handed back as it stands.
@@ -1299,12 +1314,8 @@ impl Net {
     ) -> Result<Firing, NetError> {
         let flight_end = launched.firing.end();
         let mut handle = Firing {
-            net: launched.nested_ids.last().copied().unwrap_or(self.id),
-            id: launched.firing.id(),
-            transition: launched.firing.transition(),
-            path: launched.path.clone(),
-            nested_ids: launched.nested_ids.clone(),
             end: Arc::default(),
+            ..launched.handle(self.id)
         };
         // The hook reads the net as the launch left it; should it panic,
         // the firing still runs and lands, and the panic goes on after.

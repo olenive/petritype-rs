@@ -1154,6 +1154,7 @@ impl NetBuilder {
             // insertion path like every other token.
             index: KeyIndex::new(),
             keys_due: crate::one_call::KeysDue::default(),
+            failed_beside: Vec::new(),
             kept,
             #[cfg(feature = "serde")]
             stamp: None,

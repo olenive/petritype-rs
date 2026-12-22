@@ -750,7 +750,10 @@ fn asking(asked: &Asked) -> Net {
         weighed.record("light_enough", parcels, pallet);
         nets::depot::light_enough(parcels, pallet)
     };
-    nets::depot::depot_with(choose, weigh).expect("depot builds")
+    let mut net = nets::depot::depot_with(choose, weigh).expect("depot builds");
+    // Recorded, so not checked: the check asks every function again.
+    net.check_kept_answers(false);
+    net
 }
 
 /// `pick` hands `heaviest_pair` every free parcel of `Shelf` and the

@@ -379,7 +379,7 @@ pub(crate) fn check(
     places: &[PlaceSlot],
     params: &[ParamSlot],
     reach_rules: &[Vec<OutputRule>],
-) -> Result<Option<Checked>, BindingFunctionRefusal> {
+) -> Result<Option<Box<Checked>>, BindingFunctionRefusal> {
     use BindingFunctionRefusal as R;
     let Some(function) = transition.binding_function.as_ref() else {
         return Ok(None);
@@ -631,6 +631,7 @@ pub(crate) fn check(
         decides,
         gives,
     }))
+    .map(|checked| checked.map(Box::new))
 }
 
 /// The refusal of a binding function on `transition` where it fires in

@@ -189,12 +189,13 @@ pub(crate) struct TransitionSlot {
     /// function, with that function's type, which tells two functions of
     /// one name apart; `None` for a transition function without one.
     pub(crate) placement_function: Option<(String, std::any::TypeId)>,
-    /// The transition's binding function, or `None` for none.
-    pub(crate) binding_function: Option<crate::binding_function::BindingFunction>,
+    /// The transition's binding function, or `None` for none: boxed, so
+    /// that a transition without one, as most are, stays small.
+    pub(crate) binding_function: Option<Box<crate::binding_function::BindingFunction>>,
     /// What its binding function asks for, each name found by
     /// [`build`](crate::NetBuilder::build), and the arcs it decides: what
     /// the search asks. `None` until then, and for a transition with none.
-    pub(crate) binding: Option<crate::binding_function::Checked>,
+    pub(crate) binding: Option<Box<crate::binding_function::Checked>>,
     /// Each `same_key` of the guard, its arcs found by name, checked and
     /// found by [`build`](crate::NetBuilder::build): what the search pairs
     /// by. Empty until then, and for a transition with none.
@@ -1248,7 +1249,7 @@ impl TransitionBuilder<'_> {
         &mut self,
         binding_function: crate::binding_function::BindingFunction,
     ) -> &mut Self {
-        self.builder.transition_slot(self.id).binding_function = Some(binding_function);
+        self.builder.transition_slot(self.id).binding_function = Some(Box::new(binding_function));
         self
     }
 

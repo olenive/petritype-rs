@@ -138,11 +138,13 @@ parameter in angle brackets: `lands by after <grace>`.
     waits for a thread which a firing outside the run's net has, in a net
     around it, is not counted, since a round more would not make it: what
     was due by then is named, and with nothing due the run ends as a
-    limit ends it. While an
-    abandoned function runs in its tree (`firing.md` 19) a round more
-    would launch nothing: the run waits for no return past that instant,
-    and says as rule 20 does what was due by then; with nothing due, it
-    ends as a limit ends it where that function alone holds a launch back.
+    limit ends it. Where a firing was in flight as the last round began,
+    whoever launched it, what was due by then and did not launch is named
+    though a round more would launch it. While an abandoned function runs
+    in its tree (`firing.md` 19) a round more would launch nothing: the
+    run waits for no return past that instant, and says as rule 20 does
+    what was due by then; with nothing due, it ends as a limit ends it
+    where that function alone holds a launch back.
 22. A save holds no clock. A restored or duplicated net starts every wait
     over at its clock's reading then. A load is one change: a transition
     enabled before it and after it keeps its wait (rule 11).

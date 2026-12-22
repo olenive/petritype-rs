@@ -27,7 +27,10 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
 4. A net is at rest when nothing more will happen in it without an input
    from outside. A run that is not meant to go on until stopped, and has
    no instant to run until (`time.md`), ends at a limit it was given or
-   once nothing it can launch or land remains. Given a number of
+   once nothing it can launch or land remains. A run on a net inside
+   another that ends while a launch it would make waits for a thread that
+   a firing in a net around it has is not at rest: it ends as a limit
+   ends it. Given a number of
    launches past which it fails, it fails only as it is about to launch
    one more, in its net or a net inside, naming that transition and
    where its net is: never for a transition that waits for a free token
@@ -55,7 +58,10 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    their first moment, launched, landed and failed, each firing once
    however many tries it makes. A firing that does not wait for its
    launch counts as reserved and launched together. A net's counts are
-   the sums over its own transitions.
+   the sums over its own transitions. A net's summary counts the firings
+   reserved, in flight and between tries in it and every net inside it,
+   and the abandoned functions of its tree; a net whose token a firing
+   took counts where the token was taken from until that firing ends.
 8. A transition may declare that its firings wait for their launch. A
    firing chosen for it is then reserved: it has its id and holds its
    tokens, but takes no thread, runs no time limit and does not start its
@@ -205,12 +211,13 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     other firing reserved, between tries or in flight as cancelled; a
     function still running on a thread is abandoned, and an async one
     stopped (rule 18). It asks every such firing's cancel before it ends
-    any. Cancelling a run lands nothing first: a firing whose function
-    had failed fails with that failure, and one out of time by its
-    limit. Once a firing's cancel is asked, whichever call lands it ends
-    it as the cancel would and launches no try of it: its result
-    refused, its tokens back, and its function's own failure told after
-    the cancel.
+    any, and hands back every firing it ended: first those that landed or
+    failed before the cancel, then those it cancelled. Cancelling a run
+    lands nothing first: a firing whose function had failed fails with
+    that failure, and one out of time by its limit. Once a firing's cancel
+    is asked, whichever call lands it ends it as the cancel would and
+    launches no try of it: its result refused, its tokens back, and its
+    function's own failure told after the cancel.
 
 ## Tries
 

@@ -17,7 +17,7 @@ use petritype::control::Value;
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     BindingFunction, Candidates, Event, Guard, LeftBehind, Lent, Level, Limit, Net, NetBuilder,
-    NetError, NotEnabledReason, PlaceRef, Priority, ReadArc, ResetArc, SurveyArc, TakeArc,
+    NetError, NotEnabledReason, PlaceRef, Priority, Reach, ReadArc, ResetArc, SurveyArc, TakeArc,
     TransitionId, TransitionStatus,
 };
 
@@ -1153,6 +1153,58 @@ fn a_survey_it_reads_is_what_the_engine_s_picks_leave() {
     net.fire(None).expect("fired");
     assert_eq!(asked.calls(), ["[6, 7]"]);
     assert_eq!(values(&net, out), [2]);
+}
+
+/// A bus: `Seats`, a port, of capacity 2, with `seated` riders in it.
+fn bus(seated: u32) -> Net {
+    let mut b = NetBuilder::new();
+    let seats = b.place::<u32>("Seats");
+    b.port(seats);
+    b.capacity(seats, 2);
+    b.seed(seats, 0..seated);
+    b.build().expect("a bus")
+}
+
+#[test]
+fn a_token_whose_net_lacks_the_room_its_arc_s_reach_needs_is_no_candidate() {
+    let handed: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let record = Arc::clone(&handed);
+    let mut b = NetBuilder::new();
+    let stop = b.place_nested::<Net>("Stop");
+    let gone = b.place_nested::<Net>("Gone");
+    b.seed(stop, [bus(2), bus(0)]);
+    let board = b
+        .transition(
+            "Board",
+            (ResetArc::new(stop)
+                .reaching([Reach::new("Seats").at_most(1)])
+                .named("buses"),),
+            (gone.named("gone").passing_on("buses"),),
+            |buses: Vec<Lent<Net>>| (buses.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),),
+        )
+        .inline()
+        .binding_function(BindingFunction::function(
+            "every",
+            ("buses",),
+            ("buses",),
+            deciding(move |buses: Candidates<'_, Net>| {
+                record
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(buses.len());
+                Some((buses.to_vec(),))
+            }),
+        ))
+        .id();
+    let mut net = b.build().expect("the net builds");
+    net.check_kept_answers(false);
+    net.fire(board).expect("fired");
+    assert_eq!(
+        *handed.lock().unwrap_or_else(PoisonError::into_inner),
+        [1],
+        "the full bus is no candidate"
+    );
+    assert_eq!((net.count(stop.id()), net.count(gone.id())), (1, 1));
 }
 
 // ----- What follows its answer -----------------------------------------------------

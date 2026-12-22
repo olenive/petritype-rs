@@ -1265,6 +1265,7 @@ fn run_sequential_with(
             // On a clock that moves, the round that begins at `until` is
             // the last.
             let last = until_reached(net, limits);
+            let since = net.now();
             let fired = sequential_round(net, crew, limits, tally, ending)?.1;
             if last {
                 return Ok(match fired {
@@ -1274,7 +1275,9 @@ fn run_sequential_with(
             }
             match fired {
                 Fired::Stop => return Ok(None),
-                Fired::WaitsFor(watches) => crew.wait_blocked(net, &watches, limits.until),
+                Fired::WaitsFor(watches) => {
+                    crew.wait_blocked(net, &watches, limits.until, since);
+                }
                 Fired::InFlight => crew.wait_for_change(None),
                 Fired::Moved => {}
                 // Nothing could fire: what it took over may still free
@@ -1349,6 +1352,10 @@ fn sequential_round(
     // left out.
     net.sweep_firings();
     net.tell_returned_within();
+    // Nor may one that this found out of time wait for a return.
+    if !ending.is_clear() {
+        return Ok((landed, Fired::Stop));
+    }
     // A function the engine abandoned whose transition is switched off when
     // its firing fails is waited for; another ends the run, naming each
     // such.
@@ -1809,7 +1816,7 @@ fn run_rounds(
         // A function the engine abandoned whose transition is switched off
         // when its firing fails is waited for.
         if let Some(Ok(watches)) = net.run_blocked() {
-            crew.wait_blocked(net, &watches, limits.until);
+            crew.wait_blocked(net, &watches, limits.until, since);
             continue;
         }
         if crew.airborne() == 0 {
@@ -1986,13 +1993,14 @@ where
         while !program.signal.is_stopped() && crew.blocked.is_none() {
             tally.begin_round(net);
             let started = crew.ears.source.elapsed();
+            let looked = net.now();
             // An endless run has no limits.
             let (landed, fired) = sequential_round(net, crew, Limits::default(), tally, ending)?;
             let in_flight = matches!(fired, Fired::InFlight);
             let since = match fired {
                 Fired::Stop => return Ok(()),
                 Fired::Moved | Fired::InFlight => None,
-                Fired::WaitsFor(_) => Some(net.now()),
+                Fired::WaitsFor(_) => Some(looked),
                 Fired::Nothing { since } => Some(since),
             };
             // A failure the round met though its fire fired nothing stops
@@ -2916,9 +2924,10 @@ impl Crew {
     /// launching and their transitions are switched off when their firings
     /// fail ([`Net::run_blocked`]). Not once `signal` is stopped: a look
     /// at the run's channel since may have taken what the stop told it. Nor
-    /// past `until`, once the net's clock reads it: a run given an instant
-    /// waits for no return past it (`time.md` 21). A clock that stands still
-    /// never comes to it meanwhile.
+    /// past `wake`, once the net's clock reads it: the run's instant, since
+    /// it waits for no return past that (`time.md` 21), or something due
+    /// that a round does though nothing may launch. A clock that stands
+    /// still never comes to it meanwhile.
     ///
     /// One whose executor runs on the calling thread is not waited for: the
     /// run is blocked, and ends.
@@ -2927,7 +2936,7 @@ impl Crew {
         net: &Net,
         watches: &[Arc<FunctionWatch>],
         signal: Option<&RunSignal>,
-        until: Option<SystemTime>,
+        wake: Option<SystemTime>,
     ) {
         if signal.is_some_and(RunSignal::is_stopped) {
             return;
@@ -2950,7 +2959,7 @@ impl Crew {
             returned |= watch.arm_return(&self.ears.to);
         }
         if !returned {
-            let left = until.and_then(|until| self.clock.real_time_until(until));
+            let left = wake.and_then(|wake| self.clock.real_time_until(wake));
             self.ears.hear_by(left);
         }
     }
@@ -2960,18 +2969,24 @@ impl Crew {
     /// airborne it waits for the return of one
     /// ([`wait_for_returns`](Crew::wait_for_returns)), and else for that or
     /// a change ([`wait_for_change_or`](Crew::wait_for_change_or)); either
-    /// way until the net's clock reads `until` at the latest, on a clock that moves,
-    /// where its last round begins ([`end_at_until`]).
+    /// way, on a clock that moves, until the net's clock reads `until` at the
+    /// latest, where its last round begins ([`end_at_until`]), or the
+    /// deadline of a firing between tries, which a round fails whoever holds
+    /// the run up, its round having looked at `since`
+    /// ([`Net::deadline_between_tries_since`]).
     fn wait_blocked(
         &mut self,
         net: &Net,
         watches: &[Arc<FunctionWatch>],
         until: Option<SystemTime>,
+        since: SystemTime,
     ) {
+        let deadline = net.deadline_between_tries_since(since);
+        let wake = until.into_iter().chain(deadline).min();
         if self.airborne() == 0 {
-            self.wait_for_returns(net, watches, None, until);
+            self.wait_for_returns(net, watches, None, wake);
         } else {
-            self.wait_for_change_or(None, until, watches);
+            self.wait_for_change_or(None, wake, watches);
         }
     }
 
@@ -3094,11 +3109,11 @@ impl Crew {
         // Nothing launches until the functions the engine abandoned return,
         // each of a transition switched off when its firing fails.
         if let Some(Ok(watches)) = net.run_blocked() {
+            // A deadline or a recheck may come meanwhile.
+            let waking = net.waking(since);
             if self.airborne() == 0 {
-                self.wait_for_returns(net, &watches, Some(signal), None);
+                self.wait_for_returns(net, &watches, Some(signal), waking.at);
             } else {
-                // A deadline or a recheck may come meanwhile.
-                let waking = net.waking(since);
                 self.wait_for_change_or(Some(signal), waking.at, &watches);
             }
             return;
@@ -4007,11 +4022,84 @@ mod tests {
         let (mut net, [first, _], [go_first, _]) = gated();
         let mut crew = Crew::new(&mut net, None, Box::new(hire), None);
         launch(&mut net, &mut crew, first);
-        crew.wait_blocked(&net, &[], Some(net.now()));
+        crew.wait_blocked(&net, &[], Some(net.now()), net.now());
         assert!(crew.home.is_empty(), "First's function runs still");
         go_first.send(()).unwrap();
-        crew.wait_blocked(&net, &[], None);
+        crew.wait_blocked(&net, &[], None, net.now());
         assert_eq!(crew.home.len(), 1, "with no instant it waits for First");
+    }
+
+    /// A run held up by functions the engine abandoned wakes for the
+    /// deadline of a firing between tries, in a net inside here, whichever
+    /// side of the wait the time comes to it: passed since the round looked,
+    /// it is not waited for, and there at the look, it wakes nothing.
+    #[test]
+    fn a_run_held_up_wakes_for_a_deadline_passed_since_its_round_looked() {
+        let (done, ended) = mpsc::channel();
+        let waiting = thread::spawn(move || {
+            let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+            let mut till = NetBuilder::new();
+            let orders = till.place::<u32>("Orders");
+            till.seed(orders, [7]);
+            let charge = till
+                .transition(
+                    "Charge",
+                    (TakeArc::new(orders).named("order"),),
+                    (),
+                    |_: Lent<u32>| Err::<(), _>(std::io::Error::other("declined")),
+                )
+                .inline()
+                .tries(2)
+                .wait_between_tries(crate::Timing::after(Duration::from_secs(5)))
+                .net_time_deadline(crate::Timing::after(Duration::from_secs(10)))
+                .id();
+            let mut b = NetBuilder::new();
+            b.clock(crate::Clock::real().source(hand.clone()));
+            let place = b.subnet_place("Till", till.build().unwrap());
+            // `Work`'s function, abandoned, runs until the test ends.
+            let (lets_go, goes_on) = mpsc::channel::<()>();
+            let goes_on = Mutex::new(goes_on);
+            let (begins, begun) = mpsc::channel::<()>();
+            let jobs = b.place::<u32>("Jobs");
+            b.seed(jobs, [1]);
+            let work = b
+                .transition(
+                    "Work",
+                    (TakeArc::new(jobs).named("job"),),
+                    (),
+                    move |_: Lent<u32>| {
+                        begins.send(()).unwrap();
+                        let _ = goes_on.lock().unwrap().recv();
+                    },
+                )
+                .real_time_limit(Duration::from_secs(1))
+                .switched_off_when_failed(true)
+                .id();
+            let mut net = b.build().unwrap();
+            let deadline = net.now() + Duration::from_secs(10);
+            net.subnet_scope(place.id(), |till| till.fire(charge).unwrap())
+                .unwrap();
+            net.fire(work).unwrap();
+            begun.recv().expect("Work's function begins");
+            hand.move_on(Duration::from_secs(1));
+            net.catch_up().unwrap();
+            assert_eq!(net.abandoned().len(), 1);
+            let looked = net.now();
+            assert_eq!(net.deadline_between_tries_since(looked), Some(deadline));
+            hand.move_on(Duration::from_secs(10));
+            assert_eq!(net.deadline_between_tries_since(looked), Some(deadline));
+            assert_eq!(net.deadline_between_tries_since(net.now()), None);
+            let mut crew = Crew::new(&mut net, None, Box::new(hire), None);
+            crew.wait_blocked(&net, &[], None, looked);
+            // So does a run meant to go on until stopped.
+            crew.sleep(&net, &RunSignal::new(), looked, &Tally::default());
+            drop(lets_go);
+            done.send(()).unwrap();
+        });
+        ended
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the wait ends");
+        waiting.join().unwrap();
     }
 
     /// The land phase lands what has come home in the order the firings

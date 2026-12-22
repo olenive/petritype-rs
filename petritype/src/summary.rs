@@ -802,6 +802,33 @@ impl Net {
             .collect()
     }
 
+    /// The earliest net-time deadline after `since` of a firing between
+    /// tries, here or in a net at rest inside that no firing holds still, a
+    /// passive place's included: when a run that a function the engine
+    /// abandoned holds up, having looked at the clock's reading `since`,
+    /// looks again though none has returned, to fail that firing. A try
+    /// that comes due meanwhile launches nothing and wakes no such run. It
+    /// asks no function of a designer's.
+    pub(crate) fn deadline_between_tries_since(&self, since: SystemTime) -> Option<SystemTime> {
+        if self.summary().between_tries == 0 {
+            return None;
+        }
+        let mut earliest = self
+            .deadlines_between_tries()
+            .into_iter()
+            .filter(|at| *at > since)
+            .min();
+        self.each_inside(&mut |inside| {
+            if inside.at_rest
+                && !inside.held
+                && let Some(at) = inside.net.deadline_between_tries_since(since)
+            {
+                earliest = Some(earliest.map_or(at, |earliest| earliest.min(at)));
+            }
+        });
+        earliest
+    }
+
     /// The earliest net-time deadline of a firing of this net's own between
     /// tries, or with `in_flight` in flight too, with its transition's index
     /// and its id: the lowest id among those alike.

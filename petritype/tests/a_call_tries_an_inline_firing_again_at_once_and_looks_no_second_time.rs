@@ -313,6 +313,29 @@ fn a_call_leaves_an_inline_firing_whose_next_try_is_not_due_at_once_between_its_
     }
 }
 
+/// "At once" is by what the wait answered: a wait of a second that has passed
+/// by the time the call would try again, an observer of the failed try taking
+/// its time, leaves the try to the next call.
+#[test]
+fn a_wait_that_has_passed_since_the_try_failed_is_not_at_once() {
+    let mut desk = desk(Make {
+        moving: true,
+        first: 1,
+        ..Make::default()
+    });
+    let told = listen(&mut desk.net);
+    let moves = desk.hand.clone();
+    desk.net.observe(move |event, _, _| {
+        if matches!(event, Event::TryFailed { .. }) {
+            moves.move_on(secs(2));
+        }
+    });
+    desk.between("Mine");
+    assert_eq!(take(&told), LAUNCHED);
+    desk.net.catch_up().unwrap();
+    assert_eq!(take(&told), AGAIN);
+}
+
 // ----- a try the call finds due --------------------------------------------
 
 const FINDS: [&str; 8] = [

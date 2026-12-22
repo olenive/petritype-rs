@@ -1976,10 +1976,9 @@ fn a_refused_write_is_told_after_the_limit_its_function_then_ran_past() {
 /// `TryFailed`, and the last on the firing's `Failed`.
 #[test]
 fn a_try_past_its_limit_after_a_refused_write_tells_both() {
+    // The fire makes both tries, the second due as the first failed.
     let mut o = overrun(Runs::Inline, Limit::TimedOut, Then::Files, 2);
     let firing = o.net.fire(o.file).unwrap().expect("named");
-    assert!(firing.is_between_tries());
-    o.net.catch_up().unwrap();
     let failed = firing
         .outcome()
         .and_then(petritype::Outcome::failure)

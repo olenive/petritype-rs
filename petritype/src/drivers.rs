@@ -385,7 +385,7 @@ use crate::error::{
     FiringFailed, FunctionStillRunning, KeyRefused, NetError, NetHeld, NoSpawner, PathStep,
     SelectionFailed, StepError, ThreadUnavailable, WaitWouldBlock,
 };
-use crate::firing::{Done, Firing, FunctionWatch, Job, Outcome, Ping, Seat, Seats, Unseated};
+use crate::firing::{Done, Firing, FunctionWatch, Job, Outcome, Ping, Seat, Seats, Unseated, Went};
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::nested::Member;
 use crate::net::Net;
@@ -1413,7 +1413,7 @@ fn sequential_round(
     // The tries due in every net of the tree that is not held still launch
     // before anything new is chosen, kept by the run, judged by the count
     // the tree keeps.
-    let mut tries = Tries {
+    let tries = Tries {
         crew: &mut *crew,
         limits,
         tally: &mut *tally,
@@ -1517,7 +1517,8 @@ fn end_at_until(
 }
 
 /// How a run whose limit on launches is spent ends: what is airborne
-/// lands, and where the clock, one that moves, reads its instant by then,
+/// lands, an inline firing's next tries due at once run, being no launches of
+/// new firings ([`Crew::try_landed_again`]), and where the clock, one that moves, reads its instant by then,
 /// it names what was due by it as [`end_at_until`] does (`time.md` 21).
 /// `None` as there.
 fn end_capped(
@@ -1529,6 +1530,9 @@ fn end_capped(
 ) -> Option<Ended> {
     if let Some(panic) = crew.land_all(net, tally, ending) {
         resume_unwind(panic);
+    }
+    if crew.blocked.is_none() && !ending.is_stopped() {
+        crew.try_landed_again(net, limits, tally, ending);
     }
     if crew.blocked.is_some() || ending.is_stopped() {
         None
@@ -1598,6 +1602,22 @@ fn go_on_at_rest(
     true
 }
 
+/// A firing between tries, in the net `way` leads down to, whose next try a
+/// run launches.
+#[derive(Debug, Clone)]
+struct Tried {
+    firing: FiringId,
+    transition: TransitionId,
+    way: Way,
+}
+
+/// A try a run launched: the net it is in, and whether it is inline, its
+/// function having run.
+struct TryLaunch {
+    net: NetId,
+    inline: bool,
+}
+
 /// What a run launches the due tries of its tree with: its crew, which
 /// keeps each, what a launch is judged against, and the nets held still
 /// from above the net it is down at, by id.
@@ -1612,55 +1632,55 @@ struct Tries<'t> {
 impl Tries<'_> {
     /// Launches the tries due in `net` and in every net inside it with a
     /// firing between tries, at any depth, but in a net held still and the
-    /// nets inside it, in the order [`Net::tries_due_down`] gives: the
+    /// nets inside it, in the order [`Net::each_try_due`] gives: the
     /// earliest due first, then the net a walk down the tree comes to
     /// first, then the lower firing id. Each is kept by the crew with the
-    /// way down to its net. Each net the walk comes to first fails what is
+    /// way down to its net, but an inline one, which lands here, and is
+    /// tried again at once where it says so ([`Crew::land_and_try_again`]).
+    /// Each net the look comes to first fails what is
     /// out of time there ([`Net::sweep_firings`]), a firing between tries past its
     /// deadline among them, whose try is then not launched; a failure is
     /// told to the run as any is. A thread the system refuses one with no
     /// call on a thread counted ends the run ([`ThreadUnavailable`]), and so
     /// does an async one's task that no executor takes ([`NoSpawner`]), the
     /// launching with it. Returns how many it launched.
-    fn launch(&mut self, net: &mut Net) -> usize {
-        let held = net.refuse_while_held().is_err();
-        let due = net.tries_due_down(held, &mut self.above, &mut |inner| {
-            inner.sweep_firings();
-        });
+    fn launch(self, net: &mut Net) -> usize {
+        let Tries {
+            crew,
+            limits,
+            tally,
+            ending,
+            mut above,
+        } = self;
         let mut launched = 0;
-        for each in due {
-            let mut timed = Vec::new();
-            let seated = net.within_way(&each.way, |inner, _| {
-                let mut seats = CrewSeats {
-                    crew: &mut *self.crew,
-                    limits: self.limits,
-                    tally: &mut *self.tally,
-                    ending: &mut *self.ending,
-                    timed: &mut timed,
-                    way: &each.way,
-                    launched: 0,
-                };
-                if !seats.more() {
-                    return None;
-                }
-                let tried = inner.launch_due_try(each.firing, each.transition, &mut seats);
-                Some((seats.launched, tried))
-            });
-            match seated {
-                Ok(Some((count, tried))) => {
-                    launched += count as usize;
-                    if let Err(refused) = tried {
-                        let path = each.way.iter().map(|level| level.step.clone()).collect();
-                        self.ending.fail(refused.at(path));
-                        break;
-                    }
-                }
-                // The limits, the fuse or a failure end the launching.
-                Ok(None) => break,
-                // A net no longer where the walk found it launches nothing.
-                Err(_) => {}
+        let mut sweep = |inner: &mut Net| {
+            inner.sweep_firings();
+        };
+        net.each_try_due(&mut above, &mut sweep, &mut |net, each| {
+            // The limits, the fuse or a failure end the launching.
+            if !ending.is_clear() || !crew.clock.run_launches() {
+                return Went::Stop;
             }
-        }
+            if tally.capped(limits) {
+                ending.capped = true;
+                return Went::Stop;
+            }
+            let tried = Tried {
+                firing: each.firing,
+                transition: each.transition,
+                way: each.way.clone(),
+            };
+            let Some(launch) = crew.launch_try(net, &tried, limits, tally, ending) else {
+                return Went::On;
+            };
+            launched += 1;
+            if !launch.inline {
+                return Went::On;
+            }
+            crew.land_tried(net, launch.net, tried.firing, tally, ending);
+            launched += crew.try_again(net, &tried, limits, tally, ending);
+            Went::Moved
+        });
         launched
     }
 }
@@ -1935,7 +1955,7 @@ fn launch_phase(
     // The tries due in every net of the tree that is not held still launch
     // before anything new is chosen, whatever place holds the net and
     // whether a step enters it.
-    let mut tries = Tries {
+    let tries = Tries {
         crew: &mut *crew,
         limits,
         tally: &mut *tally,
@@ -2004,7 +2024,9 @@ fn may_launch(net: &mut Net, crew: &Crew, ending: &mut Ending) -> bool {
     }
 }
 
-/// What a concurrent round does once its land phase is over: the tries due
+/// What a concurrent round does once its land phase is over: the next tries
+/// of the inline firings it landed that are due at once run
+/// ([`Crew::try_landed_again`]), and then the tries due
 /// in every net of the tree that is not held still launch, judged by the
 /// count the landings left, so that a try waiting for a thread launches in
 /// the round whose landing gave that thread back. None launches once a
@@ -2022,14 +2044,15 @@ fn launch_tries_landed(
     if !ending.is_clear() || !may_launch(net, crew, ending) {
         return 0;
     }
-    let mut tries = Tries {
+    let again = crew.try_landed_again(net, limits, tally, ending);
+    let tries = Tries {
         crew,
         limits,
         tally,
         ending,
         above: net.held_from_around(),
     };
-    tries.launch(net) as u64
+    again + tries.launch(net) as u64
 }
 
 /// [`Mode::Sequential`] for [`run_indefinitely`]: a round is
@@ -2451,11 +2474,7 @@ impl Pass<'_> {
             way,
             launched: 0,
         };
-        // The tries due launch before anything new is chosen.
-        let stepped = match net.launch_due_tries(&mut seats) {
-            Ok(_) => net.maximal_step(&mut seats),
-            Err(refused) => Err(refused.into()),
-        };
+        let stepped = net.maximal_step(&mut seats);
         let launched = seats.launched;
         match stepped {
             Ok(_) => {}
@@ -2775,6 +2794,10 @@ struct Crew {
     /// The firings come home, by the order of their launch and their key,
     /// not yet landed.
     home: Vec<(u64, (NetId, FiringId))>,
+    /// The inline firings a land phase landed whose tries failed, each next
+    /// one due at once, in the order they landed: tried again before
+    /// anything else launches ([`try_landed_again`](Crew::try_landed_again)).
+    again: Vec<Tried>,
     /// How many firings the run has launched or taken over: the order of
     /// the next.
     launches: u64,
@@ -2837,6 +2860,7 @@ impl Crew {
             thread_limit: ThreadLimit::of(limit, Arc::clone(&clock)),
             clock,
             home: Vec::new(),
+            again: Vec::new(),
             launches: 0,
             airborne: HashMap::new(),
             inside: HashMap::new(),
@@ -3306,8 +3330,117 @@ impl Crew {
         if let Some(each) = self.taken(key) {
             land(net, &each.way, each.firing.id, each.watch.let_go());
             account(&each, None, tally, ending);
+            let tried = Tried {
+                firing: each.firing.id,
+                transition: each.firing.transition,
+                way: each.way,
+            };
+            if each.firing.is_between_tries() && tries_again_at_once(net, &tried) {
+                self.again.push(tried);
+            }
         }
         true
+    }
+
+    /// Launches the next try of `tried`, due, whose firing the crew keeps
+    /// from then on, an inline one's function having run. `None` where it
+    /// did not launch, a thread it could not have, or no executor for its
+    /// task, ending the run.
+    fn launch_try(
+        &mut self,
+        net: &mut Net,
+        tried: &Tried,
+        limits: Limits,
+        tally: &mut Tally,
+        ending: &mut Ending,
+    ) -> Option<TryLaunch> {
+        let mut timed = Vec::new();
+        // A net no longer where the walk found it launches nothing.
+        let (launched, launch) = net
+            .within_way(&tried.way, |inner, _| {
+                let mut seats = CrewSeats {
+                    crew: &mut *self,
+                    limits,
+                    tally,
+                    ending: &mut *ending,
+                    timed: &mut timed,
+                    way: &tried.way,
+                    launched: 0,
+                };
+                let launched = inner.launch_due_try(tried.firing, tried.transition, &mut seats);
+                let launch = TryLaunch {
+                    net: inner.id,
+                    inline: inner.transitions[tried.transition.0 as usize].inline,
+                };
+                (launched, launch)
+            })
+            .ok()?;
+        match launched {
+            Ok(launched) => launched.then_some(launch),
+            Err(refused) => {
+                let path = tried.way.iter().map(|level| level.step.clone()).collect();
+                ending.fail(refused.at(path));
+                None
+            }
+        }
+    }
+
+    /// Lands the inline try of firing `firing` of the net `id` that the run
+    /// just launched, before anything else launches.
+    fn land_tried(
+        &mut self,
+        net: &mut Net,
+        id: NetId,
+        firing: FiringId,
+        tally: &mut Tally,
+        ending: &mut Ending,
+    ) {
+        self.home.retain(|&(_, home)| home != (id, firing));
+        if let Some(each) = self.taken((id, firing)) {
+            land(net, &each.way, firing, false);
+            account(&each, None, tally, ending);
+        }
+    }
+
+    /// Runs and lands the next tries of `tried`, whose try has just failed
+    /// here, where each is due at the instant the last failed, before any
+    /// other launches (`firing.md` 27), until the firing ends, a wait
+    /// follows a try, or a failure stops the run. How many it launched.
+    fn try_again(
+        &mut self,
+        net: &mut Net,
+        tried: &Tried,
+        limits: Limits,
+        tally: &mut Tally,
+        ending: &mut Ending,
+    ) -> usize {
+        let mut launched = 0;
+        while !ending.is_stopped() && tries_again_at_once(net, tried) {
+            let Some(launch) = self.launch_try(net, tried, limits, tally, ending) else {
+                break;
+            };
+            launched += 1;
+            self.land_tried(net, launch.net, tried.firing, tally, ending);
+        }
+        launched
+    }
+
+    /// Runs the next tries, due at once, of each inline firing a land phase
+    /// landed, in the order they landed
+    /// ([`try_again`](Crew::try_again)): what a round does once it has
+    /// landed every one it launched. How many it launched.
+    fn try_landed_again(
+        &mut self,
+        net: &mut Net,
+        limits: Limits,
+        tally: &mut Tally,
+        ending: &mut Ending,
+    ) -> u64 {
+        let mut launched = 0;
+        for tried in std::mem::take(&mut self.again) {
+            launched += self.try_again(net, &tried, limits, tally, ending);
+        }
+        launched as u64
     }
 
     /// Accounts for every firing airborne that has ended already, in the
@@ -3584,6 +3717,15 @@ fn with_crew<T>(
 }
 
 // ----- the pieces the loops share ------------------------------------------
+
+/// Whether the next try of `tried`, whose last has just failed, runs straight
+/// away ([`Net::tries_again_at_once`]).
+fn tries_again_at_once(net: &mut Net, tried: &Tried) -> bool {
+    net.within_way(&tried.way, |inner, _| {
+        inner.tries_again_at_once(tried.firing, tried.transition)
+    })
+    .unwrap_or(false)
+}
 
 /// Lands firing `firing` of the net `way` leads down to from the one the
 /// driver runs, if its result waits there: the net the driver runs, or a

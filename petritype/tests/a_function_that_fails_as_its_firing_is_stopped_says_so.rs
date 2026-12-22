@@ -456,9 +456,8 @@ fn a_try_that_raises_past_its_limit_tells_both() {
         dry.tries(2)
             .wait_between_tries(Timing::after(Duration::ZERO));
     });
+    // The fire makes both tries, the second due as the first failed.
     let firing = c.net.fire(c.dry).unwrap().expect("named");
-    assert!(firing.is_between_tries());
-    c.net.catch_up().unwrap();
     let failed = failure(&firing);
     let both = format!(
         "{}; then its transition function failed: {CRACKED}",

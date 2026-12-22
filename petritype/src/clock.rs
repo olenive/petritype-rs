@@ -531,10 +531,11 @@ impl SharedClock {
     /// The firing `watch` watches is about to land, its function returned:
     /// where the run's instant had passed by then, the firing was in flight
     /// as it passed, and the run is over, what its landing lets launch
-    /// included.
-    pub(crate) fn landing(&self, watch: &crate::firing::FunctionWatch) {
+    /// included. Not so an `inline` one that lands in the launch phase of the
+    /// run's last round, which began past the instant and launched it.
+    pub(crate) fn landing(&self, watch: &crate::firing::FunctionWatch, inline: bool) {
         if let Some(run) = self.run().as_mut() {
-            run.over |= watch.returned_past(run.until);
+            run.over |= !(inline && run.last) && watch.returned_past(run.until);
         }
     }
 

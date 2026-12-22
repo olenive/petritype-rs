@@ -552,20 +552,13 @@ fn declining(b: &mut NetBuilder, gate: Gate, inline: bool) -> TransitionId {
 }
 
 /// `Charge`, in a subnet and inline, declines its first try, its next due
-/// at once. A sequential round tries it again as it lands, on either clock,
-/// and a concurrent run on a clock that stands still goes on and launches
-/// it: the try lands, and the run is at rest. A concurrent run on a clock
-/// that moves is left out: the Python library's round lands the firing
-/// after the tries it launches and ends as a limit ends it, the try due,
-/// where this library's launches the tries due once its land phase is over
-/// and the try lands within the round.
+/// at once. The round that launched it tries it again as it lands, in both
+/// modes and on either clock (`firing.md` 27), the instant not yet passed
+/// (`time.md` 21): the try lands, and the run is at rest.
 #[test]
 fn a_try_due_at_once_after_an_inline_landing_lands_before_the_run_ends() {
     for mode in MODES {
         for moving in CLOCKS {
-            if moving && mode != Mode::Sequential {
-                continue;
-            }
             let case = format!("{mode:?}, moving {moving}");
             let mut inner = open();
             declining(&mut inner, Gate::opened(), true);

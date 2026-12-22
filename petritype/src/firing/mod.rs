@@ -144,7 +144,7 @@ pub use selection::{TieBreak, TransitionStatus};
 pub(crate) use task::Unseated;
 pub use task::{FiringTask, SpawnRefused, Spawner};
 pub use tries::FiringBetweenTries;
-pub(crate) use tries::held_by_switch;
+pub(crate) use tries::{Went, held_by_switch};
 
 use hand_over::{Returned, run_on};
 

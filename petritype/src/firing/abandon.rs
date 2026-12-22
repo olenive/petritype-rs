@@ -288,10 +288,16 @@ impl Net {
         id: FiringId,
         transition: TransitionId,
     ) -> Option<Firing> {
-        let overdue = self.transitions[transition.0 as usize]
+        self.past_deadline(id, transition)
+            .then(|| self.end_flight(id, transition, Ending::RanOut))
+    }
+
+    /// Whether the net's clock reads the deadline of firing `id` of
+    /// `transition`, between tries.
+    pub(super) fn past_deadline(&self, id: FiringId, transition: TransitionId) -> bool {
+        self.transitions[transition.0 as usize]
             .flight(id)
-            .is_some_and(|flight| flight.watch.overdue() != Overdue::No);
-        overdue.then(|| self.end_flight(id, transition, Ending::RanOut))
+            .is_some_and(|flight| flight.watch.overdue() != Overdue::No)
     }
 
     /// Keeps firing `id` of `transition`, whose try ran out of its

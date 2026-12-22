@@ -3839,7 +3839,8 @@ fn catch_up_hands_back_firings_swept_while_landing_another() {
     );
 
     // 4. An inline retry whose transition function moves time past another
-    //    firing's deadline before landing during `catch_up`.
+    //    firing's deadline before landing during `catch_up`, which had failed
+    //    what was out of time first: the next call fails that firing.
     let hand = ManualTime::new(nine());
     let advance_during_retry = hand.clone();
     let gate = Gate::new();
@@ -3890,8 +3891,12 @@ fn catch_up_hands_back_firings_swept_while_landing_another() {
     let f2 = net.fire(slow).unwrap().unwrap();
     gate.arrivals(1);
     hand.move_on(millis(1));
-    let ended = net.catch_up().unwrap();
-    assert_eq!(ended, [f1.clone(), f2.clone()]);
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&f1));
+    assert!(
+        f2.outcome().is_none(),
+        "its deadline passed as the call worked"
+    );
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&f2));
     assert!(f1.outcome().is_some_and(Outcome::landed));
     assert_eq!(
         f2.outcome().and_then(Outcome::failure).map(|f| f.kind),

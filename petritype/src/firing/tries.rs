@@ -22,7 +22,7 @@ use crate::observe::resume;
 use crate::transition::{BetweenTries, Flight, FlightMark, Stage};
 
 use super::hand_over::SharedError;
-use super::{Arg, Firing, FunctionWatch, Holding, Launched, Seats, Unseated};
+use super::{Arg, Firing, FunctionWatch, Holding, Launched, Seat, Seats, Unseated};
 
 /// When a firing's next try is due: the instant its last try was found
 /// failed, the start its wait counts from, and the instant its wait
@@ -82,15 +82,65 @@ pub struct FiringBetweenTries {
     pub next_try_at: SystemTime,
 }
 
-/// A try due in a net of a tree, as [`Net::tries_due_down`] found it: when
-/// it came due, where the walk came to its net, its firing and its
-/// transition there, and the way down to that net.
+/// A try due in a net of a tree, as [`Net::each_try_due`] found it: when
+/// it came due, where the walk came to its net, whether its firing's
+/// deadline has passed since the call landed, its firing and its transition
+/// there, and the way down to that net.
 pub(crate) struct DueTry {
     at: SystemTime,
     order: usize,
+    late: bool,
     pub(crate) firing: FiringId,
     pub(crate) transition: TransitionId,
     pub(crate) way: crate::deep::Way,
+}
+
+/// How the launching of the tries due goes on after one of them
+/// ([`Net::each_try_due`]).
+pub(crate) enum Went {
+    /// With the next: it launched, its function running on, or waits.
+    On,
+    /// It ran here and landed, or its firing failed: what it gave back may
+    /// let a try before the next launch, so they are looked for afresh.
+    Moved,
+    /// Nothing more launches.
+    Stop,
+}
+
+/// What a call runs an inline firing's next tries with, where one is due at
+/// the instant the last failed ([`Net::try_again`]): no seat but the
+/// calling thread's, each try launched, and the firing where it failed as
+/// one was to launch, added to what the call launched, with `way`, the way
+/// down to its net.
+pub(super) struct Again<'c> {
+    pub(super) launched: &'c mut Vec<Firing>,
+    pub(super) way: &'c [crate::deep::Level],
+}
+
+impl Seats for Again<'_> {
+    fn can_start(&self, _net: &Net, _transition: TransitionId) -> bool {
+        true
+    }
+
+    fn seat(&mut self, _net: &Net, _transition: TransitionId) -> Result<Option<Seat>, Unseated> {
+        Ok(Some(Seat::Inline))
+    }
+
+    fn launched(&mut self, _net: &Net, firing: Firing) {
+        self.launched.push(along(self.way, firing));
+    }
+
+    fn reserved(&mut self, _net: &Net, firing: Firing) {
+        self.launched.push(along(self.way, firing));
+    }
+
+    fn tried(&mut self, _net: &Net, firing: Firing) {
+        self.launched.push(along(self.way, firing));
+    }
+
+    fn ended(&mut self, _net: &Net, firing: Firing) {
+        self.launched.push(along(self.way, firing));
+    }
 }
 
 impl Net {
@@ -278,7 +328,7 @@ impl Net {
             return Vec::new();
         }
         let now = self.now();
-        let mut due = self.due_tries();
+        let mut due = self.due_tries(now);
         due.retain(|&(_, id, transition)| {
             self.transitions[transition.0 as usize]
                 .flight(id)
@@ -293,12 +343,11 @@ impl Net {
     /// first, then the lower firing id. One whose transition is switched
     /// off waits, as one whose wait failed does, for the sweep to fail it.
     ///
-    /// Due by the clock's reading, and by the instant a run that goes was
-    /// given; none once that has passed, but in the run's last round
-    /// (`time.md` 21).
-    fn due_tries(&self) -> Vec<(SystemTime, FiringId, TransitionId)> {
+    /// Due by `now`, a reading of the clock, and by the instant a run that
+    /// goes was given; none once that has passed, but in the run's last
+    /// round (`time.md` 21).
+    fn due_tries(&self, now: SystemTime) -> Vec<(SystemTime, FiringId, TransitionId)> {
         let clock = self.clock.shared();
-        let now = clock.now();
         let by = clock.due_by(now);
         let launches = clock.run_launches();
         let mut due: Vec<(SystemTime, FiringId, TransitionId)> = self
@@ -334,37 +383,6 @@ impl Net {
         due
     }
 
-    /// Launches the next try of each firing of this net's own between tries
-    /// that is due, the earliest due first, then the lower firing id, each
-    /// as [`launch_due_try`](Net::launch_due_try) does, while `seats` has
-    /// room for more; none while a function the engine abandoned runs in
-    /// its net or a net around holds it still, as a scope lent it. Returns
-    /// how many it launched.
-    ///
-    /// # Errors
-    ///
-    /// As [`launch_due_try`](Net::launch_due_try)'s, none launched after.
-    pub(crate) fn launch_due_tries(&mut self, seats: &mut dyn Seats) -> Result<usize, Unseated> {
-        if !self.has_between_tries() {
-            return Ok(0);
-        }
-        let due = self.due_tries();
-        if due.is_empty()
-            || self.refuse_while_abandoned().is_err()
-            || self.refuse_while_held().is_err()
-        {
-            return Ok(0);
-        }
-        let mut launched = 0;
-        for (_, id, transition) in due {
-            if !seats.more() {
-                break;
-            }
-            launched += usize::from(self.launch_due_try(id, transition, seats)?);
-        }
-        Ok(launched)
-    }
-
     /// Launches the next try of firing `id` of `transition`, of this net,
     /// between tries and due: what every call that lands and fails firings
     /// does once it has, before anything new is chosen. It needs a seat
@@ -394,9 +412,16 @@ impl Net {
         if !between || !seats.can_start(self, transition) {
             return Ok(false);
         }
-        // An inline try before it may have taken a run past its instant.
-        if !self.clock.shared().run_launches() {
-            self.clock.shared().held_a_try_back();
+        // An inline try before it may have taken a run past its instant, and
+        // one due at once after a try that did is due past it.
+        let clock = self.clock.shared();
+        let by = clock.due_by(clock.now());
+        let due_by_then = self.transitions[transition.0 as usize]
+            .flight(id)
+            .and_then(crate::transition::Flight::next_try_at)
+            .is_some_and(|at| at <= by);
+        if !due_by_then || !clock.run_launches() {
+            clock.held_a_try_back();
             return Ok(false);
         }
         // The parameters the try is handed, copied before a seat is
@@ -430,21 +455,146 @@ impl Net {
         Ok(true)
     }
 
-    /// Every try due in this net and in every net inside it, at any depth,
-    /// with a firing between tries, in the order they launch (`firing.md`
-    /// 27): the earliest due first, the tree sharing one clock; then the
-    /// net a walk down the tree comes to first, a net before the nets
-    /// inside it; then the lower firing id. None of a net held still, nor of
-    /// the nets inside it ([`Net::holds_still`]), nor of a net where a
-    /// function the engine abandoned runs: `held` says whether this net is
-    /// held still, and `above` holds the nets held from around it. Each net
-    /// the walk comes to is handed to `sweep` first, which may fail what is
-    /// out of time there, a firing past its deadline among them.
-    pub(crate) fn tries_due_down(
+    /// Whether the next try of firing `id` of `transition`, of this net,
+    /// runs straight away in the call that ran the last one (`firing.md`
+    /// 27): the transition is inline, and the try is due at the instant the
+    /// last was found failed, no wait between them. Not where nothing may
+    /// launch in this net, nor where its transition is switched off.
+    pub(crate) fn tries_again_at_once(&self, id: FiringId, transition: TransitionId) -> bool {
+        let slot = &self.transitions[transition.0 as usize];
+        slot.inline
+            && slot.switched_on
+            && slot.flight(id).is_some_and(|flight| {
+                matches!(&flight.stage, Stage::BetweenTries(between)
+                    if between.wait_failed.is_none()
+                        && between.next_try_at == between.failed_at)
+            })
+            && self.refuse_while_abandoned().is_ok()
+            && self.refuse_while_held().is_ok()
+    }
+
+    /// Runs the next try of firing `id` of `transition`, of this net, whose
+    /// try has just failed here, where it is due at once
+    /// ([`tries_again_at_once`](Net::tries_again_at_once)), and lands it,
+    /// and so on until the firing ends or a wait follows a try. It looks
+    /// for no other try due, and fails no other firing.
+    ///
+    /// # Errors
+    ///
+    /// As [`launch_due_try`](Net::launch_due_try)'s, which an inline try
+    /// meets none of.
+    pub(super) fn try_again(
+        &mut self,
+        id: FiringId,
+        transition: TransitionId,
+        seats: &mut dyn Seats,
+    ) -> Result<(), Unseated> {
+        while self.tries_again_at_once(id, transition)
+            && self.launch_due_try(id, transition, seats)?
+        {
+            self.land_try(id);
+        }
+        Ok(())
+    }
+
+    /// Lands the try of firing `id` of this net that just ran here, and
+    /// nothing else. An observer that panics as it is told does so once the
+    /// landing is whole.
+    fn land_try(&mut self, id: FiringId) {
+        let ((), told) = self.keeping_panics(|net| net.land_alone(id));
+        resume(told);
+    }
+
+    /// [`launch_due_try`](Net::launch_due_try), an inline try landed, and
+    /// tried again at once where it says so ([`try_again`](Net::try_again)):
+    /// whether the firing's try landed or failed here, `None` where none
+    /// launched.
+    pub(super) fn launch_and_land_due_try(
+        &mut self,
+        id: FiringId,
+        transition: TransitionId,
+        seats: &mut dyn Seats,
+    ) -> Result<Option<bool>, Unseated> {
+        if !self.launch_due_try(id, transition, seats)? {
+            return Ok(None);
+        }
+        let lands = self.lands_at_launch(transition, id);
+        if lands {
+            self.land_try(id);
+            self.try_again(id, transition, seats)?;
+        }
+        Ok(Some(lands))
+    }
+
+    /// One look for the tries due in this net and in every net inside it, at
+    /// any depth (`firing.md` 27), each handed to `launch`, with this net,
+    /// in the order they launch: the earliest due first, the tree sharing
+    /// one clock; then the net a walk down the tree comes to first, a net
+    /// before the nets inside it; then the lower firing id. None of a net
+    /// held still, nor of the nets inside it ([`Net::holds_still`]), nor of
+    /// a net where a function the engine abandoned runs; `above` holds the
+    /// nets held from around this one. Each net the look comes to is handed
+    /// to `sweep` first, which may fail what is out of time there, a firing
+    /// past its deadline among them.
+    ///
+    /// Due by the clock's reading as the look begins. Once a try has landed
+    /// or its firing has failed here, the walk is made afresh, since what
+    /// that gave back may let a try before it launch; but what came due
+    /// meanwhile, the clock going on, is not looked for: the next call that
+    /// lands finds it. Nor does a deadline that passed meanwhile fail a
+    /// firing here, but one whose try was due as the look began, whose try
+    /// then does not launch. Hands back those firings, ended, each with the
+    /// way down to its net.
+    pub(crate) fn each_try_due(
+        &mut self,
+        above: &mut Vec<NetId>,
+        sweep: &mut dyn FnMut(&mut Net),
+        launch: &mut dyn FnMut(&mut Net, &DueTry) -> Went,
+    ) -> Vec<Firing> {
+        let held = self.refuse_while_held().is_err();
+        let looked = self.now();
+        let mut ended = Vec::new();
+        let mut first = true;
+        'look: loop {
+            let mut sweeps = |net: &mut Net| {
+                if first {
+                    sweep(net);
+                }
+            };
+            let due = self.tries_due_down(held, above, &mut sweeps, looked);
+            first = false;
+            let mut late = false;
+            for each in due.iter().filter(|each| each.late) {
+                late = true;
+                let failed = self.within_way(&each.way, |inner: &mut Net, _: &[_]| {
+                    inner.end_if_past_deadline(each.firing, each.transition)
+                });
+                ended.extend(failed.ok().flatten().map(|firing| along(&each.way, firing)));
+            }
+            if late {
+                continue;
+            }
+            for each in due {
+                match launch(self, &each) {
+                    Went::On => {}
+                    Went::Moved => continue 'look,
+                    Went::Stop => break 'look,
+                }
+            }
+            break;
+        }
+        ended
+    }
+
+    /// Every try due by `looked` that [`each_try_due`](Net::each_try_due)
+    /// comes to, in the order it hands them over: `held` says whether this
+    /// net is held still.
+    fn tries_due_down(
         &mut self,
         held: bool,
         above: &mut Vec<NetId>,
         sweep: &mut dyn FnMut(&mut Net),
+        looked: SystemTime,
     ) -> Vec<DueTry> {
         let mut due = Vec::new();
         let mut order = 0;
@@ -452,7 +602,7 @@ impl Net {
             &mut crate::deep::Way::new(),
             held,
             above,
-            sweep,
+            (sweep, looked),
             (&mut order, &mut due),
         );
         due.sort_by_key(|each| (each.at, each.order, each.firing.0));
@@ -466,7 +616,7 @@ impl Net {
         way: &mut crate::deep::Way,
         held: bool,
         above: &mut Vec<NetId>,
-        sweep: &mut dyn FnMut(&mut Net),
+        (sweep, looked): (&mut dyn FnMut(&mut Net), SystemTime),
         (order, due): (&mut usize, &mut Vec<DueTry>),
     ) {
         let here = *order;
@@ -478,11 +628,12 @@ impl Net {
             && self.refuse_while_held().is_ok()
         {
             due.extend(
-                self.due_tries()
+                self.due_tries(looked)
                     .into_iter()
                     .map(|(at, firing, transition)| DueTry {
                         at,
                         order: here,
+                        late: self.past_deadline(firing, transition),
                         firing,
                         transition,
                         way: way.clone(),
@@ -503,7 +654,13 @@ impl Net {
             // A net no longer where it was listed, or one a firing reads, is
             // passed over.
             let _ = self.within_way(std::slice::from_ref(&level), |inner: &mut Net, _: &[_]| {
-                inner.due_down_from(way, still, above, sweep, (&mut *order, &mut *due));
+                inner.due_down_from(
+                    way,
+                    still,
+                    above,
+                    (&mut *sweep, looked),
+                    (&mut *order, &mut *due),
+                );
             });
             way.pop();
         }

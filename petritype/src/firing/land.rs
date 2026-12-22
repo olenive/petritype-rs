@@ -135,8 +135,7 @@ impl Net {
     // ----- landing --------------------------------------------------------
 
     /// Lands a firing whose transition function the caller ran itself, for
-    /// this crate's unit tests ([`land_handed`](Net::land_handed) for the
-    /// library's own callers). It clears the in-flight mark and writes what
+    /// this crate's unit tests. It clears the in-flight mark and writes what
     /// the transition function produced.
     ///
     /// All or nothing: every output, and every write the transition
@@ -192,23 +191,34 @@ impl Net {
     /// what had been written stays, and the rest is lost.
     #[cfg(test)]
     pub(crate) fn land(&mut self, completed: Completed) -> Result<(), LandError> {
-        self.land_handed(completed)
-    }
-
-    /// [`land`](Net::land), for the library's own callers.
-    pub(crate) fn land_handed(&mut self, completed: Completed) -> Result<(), LandError> {
         self.one_call(Result::is_err, |net| {
             net.land_handed_into(completed, &mut Vec::new())
         })
     }
 
-    /// [`land_handed`](Net::land_handed), appending every firing swept before
-    /// the landing to `swept`.
+    /// Lands a firing the call under way launched and ran, failing no other
+    /// firing that is out of time.
+    pub(crate) fn land_handed_alone(&mut self, completed: Completed) -> Result<(), LandError> {
+        self.one_call(Result::is_err, |net| {
+            let completed = net.lands_here(completed)?;
+            net.land_completed(completed).map_err(LandError::failed)
+        })
+    }
+
+    /// Lands `completed`, every other firing out of time failed first and
+    /// appended to `swept`.
     fn land_handed_into(
         &mut self,
         completed: Completed,
         swept: &mut Vec<Firing>,
     ) -> Result<(), LandError> {
+        let completed = self.lands_here(completed)?;
+        swept.extend(self.sweep_firings_but(Some(completed.id)));
+        self.land_completed(completed).map_err(LandError::failed)
+    }
+
+    /// `completed`, of a firing in flight in this net, or its refusal.
+    fn lands_here(&self, completed: Completed) -> Result<Completed, LandError> {
         // The stamp first, exactly as a `PlaceRef` is checked before it is
         // used as an index: a `TransitionId` from another net would otherwise
         // name whatever transition sits at that index here.
@@ -232,8 +242,7 @@ impl Net {
             };
             return Err(LandError::handed_back(grounded, completed));
         }
-        swept.extend(self.sweep_firings_but(Some(completed.id)));
-        self.land_completed(completed).map_err(LandError::failed)
+        Ok(completed)
     }
 
     /// Lands every firing of this net whose transition function has
@@ -293,7 +302,7 @@ impl Net {
     /// returned and its result waits here, as
     /// [`land_firing`](Net::land_firing) does, but failing no other firing
     /// that is out of time: within a call under way.
-    pub(super) fn land_alone(&mut self, firing: FiringId) {
+    pub(crate) fn land_alone(&mut self, firing: FiringId) {
         let returned = self
             .firing_in_flight(firing)
             .and_then(|handle| handle.end.take());
@@ -310,7 +319,8 @@ impl Net {
     /// watched ([`watch_loans`](Net::watch_loans)).
     pub(super) fn land_completed(&mut self, completed: Completed) -> Result<(), FiringFailed> {
         let watch = Arc::clone(&completed.watch);
-        self.clock.shared().landing(&watch);
+        let inline = self.transitions[completed.transition.0 as usize].inline;
+        self.clock.shared().landing(&watch, inline);
         let held: Vec<(PlaceId, TokenId)> = if watch.loans_out() > 0 {
             self.transitions[completed.transition.0 as usize]
                 .flight(completed.id)

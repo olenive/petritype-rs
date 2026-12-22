@@ -361,10 +361,10 @@ fn a_fire_that_waits_waits_for_a_try_due_inside_that_it_launches() {
 }
 
 /// An inline try that fails with its next try due at once is tried again
-/// within the same call, wherever in the tree it is, until a try lands or
-/// none is due. In the net at `Desk`, `Charge`, inline, of three tries and
-/// no wait between them, declines its first two calls: the fire inside
-/// makes the first, and one catch-up of the net around the other two.
+/// within the same call, wherever in the tree it is, until a try lands or a
+/// wait follows one. In the net at `Desk`, `Charge`, inline, of three tries
+/// and no wait between them, declines its first two calls: the fire inside
+/// makes all three.
 #[test]
 fn a_call_tries_an_inline_firing_again_while_its_next_try_is_due_at_once() {
     let mut inner = NetBuilder::new();
@@ -397,8 +397,6 @@ fn a_call_tries_an_inline_firing_again_while_its_next_try_is_due_at_once() {
     let charging = inside(&mut net, |inner| {
         inner.fire(charge).unwrap().expect("named")
     });
-    assert!(charging.is_between_tries(), "its first call declined");
-    net.catch_up().unwrap();
     assert!(
         charging.outcome().is_some_and(petritype::Outcome::landed),
         "its third call landed: {charging:?}"

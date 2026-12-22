@@ -561,6 +561,25 @@ struct LaunchedInside {
     nested_ids: Vec<NetId>,
 }
 
+/// The end of a firing of a net inside, `outcome` its outcome as the net
+/// asked tells it, with the firing's instants as its own net kept them,
+/// `kept`.
+fn ended_as(kept: &End, outcome: Outcome) -> Arc<End> {
+    let end = End::default();
+    for (to, from) in [
+        (&end.reserved_at, &kept.reserved_at),
+        (&end.launched_at, &kept.launched_at),
+        (&end.due_at, &kept.due_at),
+        (&end.deadline_at, &kept.deadline_at),
+    ] {
+        if let Some(at) = from.get() {
+            let _ = to.set(*at);
+        }
+    }
+    end.ended(outcome);
+    Arc::new(end)
+}
+
 impl LaunchedInside {
     /// The firing as the net it was launched in keeps it, with its way down
     /// from `asked`, the net the step was asked of.
@@ -1241,7 +1260,8 @@ impl Net {
         }
         if let Some(launched) = watch.launched.take() {
             called.push(launched.handle(self.id));
-            return Ok(Some(self.run_inside(launched, stepped, at_inner_launch)?));
+            let firing = self.run_inside(launched, stepped, at_inner_launch)?;
+            return Ok(Some(self.try_inside_again(firing, called)?));
         }
         // A firing reserved inside is handed back as it stands.
         if let Some(reserved) = watch.reserved.take() {
@@ -1257,12 +1277,13 @@ impl Net {
                 let (firing, told) = self.keeping_panics(|net| {
                     let firing = net.launch_started(transition, seat, chosen.priority);
                     if net.lands_at_launch(transition, firing.id) {
-                        net.land_firing(firing.id);
+                        net.land_alone(firing.id);
                     }
                     firing
                 });
                 called.push(firing.clone());
                 resume(told);
+                self.try_own_again(&firing, called)?;
                 Ok(Some(firing))
             }
             Some(Staged::Chosen(chosen, None)) => {
@@ -1346,21 +1367,47 @@ impl Net {
             Err(StepError::FiringFailed(failed)) => Outcome::Failed(failed),
             Err(other) => return Err(other.into()),
         };
-        // The handle tells the firing's instants as the net kept them.
-        let end = End::default();
-        for (to, from) in [
-            (&end.reserved_at, &flight_end.reserved_at),
-            (&end.launched_at, &flight_end.launched_at),
-            (&end.due_at, &flight_end.due_at),
-            (&end.deadline_at, &flight_end.deadline_at),
-        ] {
-            if let Some(at) = from.get() {
-                let _ = to.set(*at);
-            }
-        }
-        end.ended(outcome);
-        handle.end = Arc::new(end);
+        handle.end = ended_as(&flight_end, outcome);
         Ok(handle)
+    }
+
+    /// `firing`, which an unnamed fire launched, ran and landed in a net
+    /// inside, its next tries run there where each is due at once
+    /// ([`try_again`](Net::try_again)), each added to `called`: its handle,
+    /// ended where one of them ended it, a failure's path saying where from
+    /// this net.
+    fn try_inside_again(
+        &mut self,
+        mut firing: Firing,
+        called: &mut Vec<Firing>,
+    ) -> Result<Firing, NetError> {
+        if !firing.is_between_tries() {
+            return Ok(firing);
+        }
+        let way: Vec<Level> = firing
+            .path
+            .iter()
+            .cloned()
+            .zip(&firing.nested_ids)
+            .map(|(step, &id)| Level { step, id })
+            .collect();
+        self.within_way(&way, |inner: &mut Net, _: &[_]| {
+            inner.try_again_inside(firing.id, firing.transition, called, &way)
+        })
+        .unwrap_or(Ok(()))
+        .map_err(|refused| refused.at(firing.path.clone()).named_from(self))?;
+        if let Some(outcome) = firing.end.outcome().cloned() {
+            let outcome = match outcome {
+                Outcome::Failed(failed) => {
+                    let mut failed = failed.along(&way);
+                    failed.names = self.way_names(&failed.path);
+                    Outcome::Failed(failed)
+                }
+                landed @ Outcome::Landed { .. } => landed,
+            };
+            firing.end = ended_as(&firing.end, outcome);
+        }
+        Ok(firing)
     }
 
     /// Runs the transition function of an inner firing a deep step
@@ -1384,7 +1431,7 @@ impl Net {
             .zip(nested_ids)
             .map(|(step, id)| Level { step, id })
             .collect();
-        let land = |net: &mut Net, way: &[Level]| match net.land_handed(completed) {
+        let land = |net: &mut Net, way: &[Level]| match net.land_handed_alone(completed) {
             Ok(()) => Ok(()),
             Err(refused) => match refused.into_parts() {
                 (NetError::FiringFailed(failed), _) => {

@@ -13,10 +13,11 @@
 //!
 //! The reckoning tries the engine's choices for `x` oldest first; for each,
 //! it hands the function the tokens of `A` its filter accepts that `x` did
-//! not take, with the level of `A` as `x` leaves it, and judges the answer:
-//! below `least` is no binding, a take that would leave `A` below its
-//! minimum or a firing with no room in `C` is held back, never cut; then
-//! `d` takes the oldest tokens that fit beside the answer. The first choice
+//! not take, with the level of `A` as `x` leaves it, unless they are fewer
+//! than `least`, and judges the answer: below `least` is no binding, a take
+//! that would leave `A` below its minimum or a firing with no room in `C`
+//! is held back, never cut; then `d` takes the oldest tokens that fit
+//! beside the answer. The first choice
 //! that passes is the binding. The engine and the reckoning must agree,
 //! firing after firing, on whether `T` is enabled, on what holds it back,
 //! and on every place's tokens. The cases are drawn from a seeded
@@ -317,6 +318,10 @@ fn reckoned(shape: &Shape, marking: &[Vec<u32>; 4]) -> (Option<Binding>, Option<
             Some((amount - minimum).max(0)),
             None,
         ];
+        if candidates.len() < shape.least as usize {
+            // No answer could be enough: it is not asked.
+            continue;
+        }
         let Some(answer) = pick(shape.seed, &candidates, &level) else {
             continue;
         };

@@ -901,6 +901,107 @@ fn a_token_an_arc_the_engine_picks_chose_on_its_place_is_no_candidate() {
     assert_eq!(asked.calls(), ["[2, 3]"]);
 }
 
+// ----- Not asked where no answer could be enough ---------------------------------------
+
+/// Where an arc of all it decides has fewer candidates than its `at
+/// least`, no answer could be enough: it is not asked, that choice of the
+/// engine's arcs has no binding, and the search goes on to the engine's
+/// next choice.
+#[test]
+fn short_for_every_choice_it_is_never_asked_and_nothing_holds_the_transition_back() {
+    let asked = Asked::default();
+    let (chosen, first) = (asked.clone(), asked.clone());
+    let mut b = NetBuilder::new();
+    let orders = b.place::<u32>("Orders");
+    let items = b.place::<u32>("Items");
+    let packed = b.place::<u32>("Packed");
+    b.seed(orders, [1, 2]);
+    b.seed(items, [5]);
+    let pack = b
+        .transition(
+            "Pack",
+            (
+                TakeArc::new(orders).named("order"),
+                ResetArc::new(items).at_least(2).named("items"),
+            ),
+            (packed.named("packed"),),
+            |order: Lent<u32>, _: Vec<Lent<u32>>| (*order,),
+        )
+        .inline()
+        .guard(petritype::Guard::function(
+            "first",
+            ("order",),
+            move |order: &u32| {
+                first.record(format!("first({order})"));
+                true
+            },
+        ))
+        .binding_function(BindingFunction::function(
+            "chosen",
+            ("order", "items"),
+            ("items",),
+            with_one(move |order: &u32, items: Candidates<'_, u32>| {
+                chosen.record(format!("chosen({order}, {:?})", items.to_vec()));
+                Some((items.to_vec(),))
+            }),
+        ))
+        .id();
+    let mut net = b.build().expect("the net builds");
+    net.check_kept_answers(false);
+    let told = status(&net, pack);
+    assert_eq!((told.enabled, told.binding_failed), (false, false));
+    assert_eq!(told.held_back, None);
+    assert_eq!(
+        asked.calls(),
+        ["first(1)", "first(2)"],
+        "the search goes on to the engine's next choice, asking it nothing"
+    );
+    assert_eq!(refused_why(&mut net, pack), "no binding");
+    assert_eq!(asked.calls(), ["first(1)", "first(2)"]);
+}
+
+#[test]
+fn it_is_asked_only_of_the_engine_s_choice_that_leaves_it_enough() {
+    let asked = Asked::default();
+    let record = asked.clone();
+    let mut b = NetBuilder::new();
+    let stock = b.place::<u32>("Stock");
+    let out = b.place::<u32>("Out");
+    b.seed(stock, [1, 2, 3]);
+    b.transition(
+        "Split",
+        (
+            TakeArc::new(stock).named("first"),
+            ResetArc::new(stock)
+                .at_least(2)
+                .filter(petritype::Filter::function("low", |x: &u32| *x <= 2))
+                .named("rest"),
+        ),
+        (out.named("first"),),
+        |first: Lent<u32>, _: Vec<Lent<u32>>| (*first,),
+    )
+    .inline()
+    .binding_function(BindingFunction::function(
+        "chosen",
+        ("rest",),
+        ("rest",),
+        deciding(move |rest: Candidates<'_, u32>| {
+            record.record(format!("chosen({:?})", rest.to_vec()));
+            Some((rest.to_vec(),))
+        }),
+    ));
+    let mut net = b.build().expect("the net builds");
+    net.check_kept_answers(false);
+    net.fire(None).expect("fired");
+    assert_eq!(
+        asked.calls(),
+        ["chosen([1, 2])"],
+        "first 1 leaves it [2] and first 2 leaves it [1], too few: not asked"
+    );
+    assert_eq!(values(&net, stock), Vec::<u32>::new());
+    assert_eq!(values(&net, out), [3]);
+}
+
 /// `Look`, which waits for its launch, reads `Stock`'s token 2; `Take`
 /// takes all of `Stock`, at least `at_least`, decided by a function that
 /// answers every candidate and records them.

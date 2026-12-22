@@ -1396,8 +1396,10 @@ impl<'s> Search<'s> {
     /// tokens, oldest first; `None` for no binding.
     ///
     /// Each is handed its candidates ([`candidates_decided`](Search::candidates_decided)).
-    /// Where an arc of a number has fewer than its number, the function is
-    /// not asked and the choice has no binding; but where tokens in use
+    /// Where an arc of all has fewer than its `at least`, or than the least
+    /// of `as_much_as_fits` ([`least_of`](Search::least_of)), no answer
+    /// could be enough: the function is not asked and the choice has no
+    /// binding. Nor where an arc of a number has fewer than its number; but where tokens in use
     /// would make up the number, the search that counts them finds the
     /// binding the transition waits with ([`waiting`](Search::waiting)).
     /// Else a designer's function is asked ([`answered`](Search::answered)).
@@ -1414,8 +1416,18 @@ impl<'s> Search<'s> {
             .collect();
         let mut waits = false;
         for (&arc, free) in binding.decides.iter().zip(&handed) {
-            let Some(number) = transition.inputs[arc].1.count.weight() else {
-                continue;
+            let number = match transition.inputs[arc].1.count {
+                Count::All { at_least } => {
+                    // The arc's own first, so that no parameter is read
+                    // where it decides.
+                    if free.len() < at_least as usize
+                        || free.len() < self.least_of(at_least) as usize
+                    {
+                        return None;
+                    }
+                    continue;
+                }
+                count => count.weight().unwrap_or(1),
             };
             if free.len() >= number as usize {
                 continue;
@@ -1436,6 +1448,32 @@ impl<'s> Search<'s> {
         let mut answer = self.answered(chosen, &handed)?;
         answer.sort_unstable_by_key(|&(arc, _)| arc);
         Some(answer)
+    }
+
+    /// The fewest candidates with which an answer could be enough for an arc
+    /// of all the binding function decides, whose `at least` is `at_least`:
+    /// that, or the least given to `as_much_as_fits`, never smaller, a
+    /// parameter read as it stands. A parameter that holds no such least is
+    /// the function's failure.
+    fn least_of(&self, at_least: u32) -> u32 {
+        let standard = self
+            .transition
+            .binding
+            .as_ref()
+            .and_then(|binding| binding.standard.as_ref());
+        match standard.map(|standard| standard.least(at_least, self.params)) {
+            None => at_least,
+            Some(Ok(least)) => least,
+            Some(Err(refusal)) => self.bound_failed(&refusal),
+        }
+    }
+
+    /// Goes on with `refusal`, of a bound of `as_much_as_fits`, as a
+    /// binding function's failure.
+    fn bound_failed(&self, refusal: &crate::BindingFunctionRefusal) -> ! {
+        resume_unwind(Box::new(crate::binding_function::Failed(Box::new(
+            refusal.sentence(Some(&self.transition.name)),
+        ))))
     }
 
     /// What the standard binding function `standard` answers once the
@@ -1474,9 +1512,7 @@ impl<'s> Search<'s> {
         if standard.kind == StandardKind::AsMuchAsFits {
             match standard.bounds(leasts[0], self.params) {
                 Ok((least, bound)) => (leasts[0], most) = (least, bound),
-                Err(refusal) => resume_unwind(Box::new(crate::binding_function::Failed(Box::new(
-                    refusal.sentence(Some(&transition.name)),
-                )))),
+                Err(refusal) => self.bound_failed(&refusal),
             }
         }
         // What each arc takes, where known: the engine's picks, each arc of

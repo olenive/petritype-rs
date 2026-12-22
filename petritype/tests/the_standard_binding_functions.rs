@@ -77,11 +77,22 @@ struct Merging {
 }
 
 /// `A` holds a1 a2 a3, `B` b1 to b4, `C` has capacity 5 and holds
-/// `c_holds`; `Merge` takes all from each, at least `least`, `b` first
+/// `c_holds`; `Merge` takes all from each, at least 1, `b` first
 /// where `b_first`, and passes them on into `C`, `a`'s along `from_a` and
 /// `b`'s along `from_b`, deciding by `binding`. The net has the parameters
 /// `params`.
 fn merging(
+    binding: impl Into<BindingFunction>,
+    c_holds: &[&str],
+    b_first: bool,
+    params: &[(&str, u32)],
+) -> Merging {
+    merging_at_least(1, binding, c_holds, b_first, params)
+}
+
+/// [`merging`], `a` taking at least `a_least`.
+fn merging_at_least(
+    a_least: u32,
     binding: impl Into<BindingFunction>,
     c_holds: &[&str],
     b_first: bool,
@@ -109,7 +120,7 @@ fn merging(
             "Merge",
             (
                 ResetArc::new(bb).at_least(1).named("b"),
-                ResetArc::new(a).at_least(1).named("a"),
+                ResetArc::new(a).at_least(a_least).named("a"),
             ),
             outputs,
             move |b: Vec<Lent<String>>, a: Vec<Lent<String>>| (pass(a), pass(b)),
@@ -118,7 +129,7 @@ fn merging(
         b.transition(
             "Merge",
             (
-                ResetArc::new(a).at_least(1).named("a"),
+                ResetArc::new(a).at_least(a_least).named("a"),
                 ResetArc::new(bb).at_least(1).named("b"),
             ),
             outputs,
@@ -795,6 +806,64 @@ fn two_transitions_may_declare_one_standard_function() {
     )
     .binding_function(BindingFunction::even_shares(&[]));
     b.build().expect("one standard function on two transitions");
+}
+
+// ----- Not worked out where no answer could be enough --------------------------------
+
+/// Where an arc of all it decides has fewer candidates than its `at
+/// least`, or than the least given to `as_much_as_fits`, that choice has
+/// no binding and nothing holds the transition back.
+#[test]
+fn with_three_candidates_and_a_least_of_four_there_is_no_binding() {
+    let cases: [(BindingFunction, u32); 5] = [
+        (BindingFunction::as_much_as_fits("a").into(), 4),
+        (BindingFunction::as_much_as_fits("a").least(4).into(), 1),
+        (
+            BindingFunction::as_much_as_fits("a")
+                .least(Parameter::named("least"))
+                .into(),
+            1,
+        ),
+        (BindingFunction::declaration_order(&[]), 4),
+        (BindingFunction::even_shares(&[]), 4),
+    ];
+    for (at, (binding, a_least)) in cases.into_iter().enumerate() {
+        let m = merging_at_least(a_least, binding, &[], false, &[("least", 4)]);
+        let told = status(&m.net, m.merge);
+        assert_eq!(
+            (told.enabled, told.binding_failed),
+            (false, false),
+            "case {at}"
+        );
+        assert_eq!(told.held_back, None, "case {at}");
+    }
+}
+
+/// Its most is read only where it is worked out: with too few candidates a
+/// most that cannot be is no failure, and with enough it is.
+#[test]
+fn a_most_that_cannot_be_is_no_failure_while_it_is_not_worked_out() {
+    // The least given and the arc's `at least`, short, then met by three.
+    for (short, enough) in [((None, 4), (None, 3)), ((Some(4), 1), (Some(3), 1))] {
+        let net_of = |(least, a_least): (Option<u32>, u32)| {
+            let mut made = BindingFunction::as_much_as_fits("a").most(Parameter::named("most"));
+            if let Some(least) = least {
+                made = made.least(least);
+            }
+            let mut m = merging_at_least(a_least, made, &[], false, &[("most", 5)]);
+            m.net.set_param("most", 0_u32).expect("set");
+            m
+        };
+        let mut m = net_of(short);
+        let told = status(&m.net, m.merge);
+        assert_eq!((told.enabled, told.binding_failed), (false, false));
+        assert!(m.net.fire(None).expect("nothing fails").is_none());
+        let m = net_of(enough);
+        assert!(
+            status(&m.net, m.merge).binding_failed,
+            "with candidates enough it is worked out, and its most fails"
+        );
+    }
 }
 
 // ----- A failure -----------------------------------------------------------------------

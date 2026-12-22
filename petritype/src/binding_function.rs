@@ -8,9 +8,10 @@
 //! first, with the [`Level`] of the arc's place, and answers the tokens the
 //! arc takes, exactly its number for an arc of a number. Two arcs it
 //! decides on one place are handed the same candidates. With fewer
-//! candidates than an arc of a number's number it is not asked, and that
-//! choice of the engine's has no binding; where tokens in use would make up
-//! the number, the transition waits for a free one. The engine still picks
+//! candidates than an arc of a number's number, or than an arc of all's `at
+//! least`, it is not asked, and that choice of the engine's has no binding;
+//! where tokens in use would make up a number, the transition waits for a
+//! free one. The engine still picks
 //! the tokens of every other arc by its search, and hands the function
 //! those it names as it hands a guard; an output arc it names hands the
 //! level of its place, and a parameter its value.
@@ -505,7 +506,8 @@ impl BindingFunction {
     /// The standard binding function "as much as fits", which decides one
     /// input arc of all, `arc`: it takes the most there that fits, oldest
     /// first, up to its [most](AsMuchAsFits::most), and says that nothing
-    /// can move where that is below its [least](AsMuchAsFits::least). Every
+    /// can move where that is below its [least](AsMuchAsFits::least); with
+    /// fewer candidates than its least it is not worked out. Every
     /// other arc of all of its transition takes the default, after it. It
     /// chooses among the free tokens, so it takes what the default would,
     /// but never waits for a token in use.
@@ -841,7 +843,8 @@ impl Standard {
 
     /// The least and the most of `as_much_as_fits` of an arc whose `at
     /// least` is `at_least`, each parameter read as it stands in `params`:
-    /// the least never below `at_least`, and `None` for no most.
+    /// the least as [`least`](Standard::least) gives it, and `None` for no
+    /// most.
     ///
     /// # Errors
     ///
@@ -852,60 +855,88 @@ impl Standard {
         at_least: u32,
         params: &[ParamSlot],
     ) -> Result<(u32, Option<u32>), BindingFunctionRefusal> {
-        let function = || self.kind.name().to_owned();
-        let read = |bound: &BindingBound, which: &'static str, lowest: u32| {
-            let (value, parameter) = match bound {
-                BindingBound::Number(number) => (*number, None),
-                BindingBound::Parameter(name) => {
-                    let Some(param) = param_slot(params, name) else {
-                        return Err(BindingFunctionRefusal::NoSuchBoundParameter {
-                            function: function(),
-                            bound: which,
-                            parameter: name.clone(),
-                        });
-                    };
-                    let Some(value) = param.value.downcast_ref::<u32>() else {
-                        return Err(BindingFunctionRefusal::BoundParameterType {
-                            function: function(),
-                            bound: which,
-                            parameter: name.clone(),
-                            has: param.type_name,
-                        });
-                    };
-                    (*value, Some(name.clone()))
-                }
-            };
-            if value < lowest {
-                return Err(BindingFunctionRefusal::BoundOutOfRange {
-                    function: function(),
-                    bound: which,
-                    parameter,
-                    holds: value,
-                });
-            }
-            Ok(value)
-        };
-        let least = self
-            .least
-            .as_ref()
-            .map(|least| read(least, "least", 0))
-            .transpose()?;
+        let least = self.least(at_least, params)?;
         let most = self
             .most
             .as_ref()
-            .map(|most| read(most, "most", 1))
+            .map(|most| self.read(most, "most", 1, params))
             .transpose()?;
-        let least = least.map_or(at_least, |least| least.max(at_least));
         if let Some(most) = most
             && least > most
         {
             return Err(BindingFunctionRefusal::LeastAboveMost {
-                function: function(),
+                function: self.kind.name().to_owned(),
                 least,
                 most,
             });
         }
         Ok((least, most))
+    }
+
+    /// The fewest candidates with which the arc it decides, whose `at
+    /// least` is `at_least`, could have enough: the least of
+    /// `as_much_as_fits`, a parameter read as it stands in `params`, and
+    /// never below `at_least`, which stands where none is given.
+    ///
+    /// # Errors
+    ///
+    /// A parameter the net lacks or of another type than `u32`.
+    pub(crate) fn least(
+        &self,
+        at_least: u32,
+        params: &[ParamSlot],
+    ) -> Result<u32, BindingFunctionRefusal> {
+        match &self.least {
+            None => Ok(at_least),
+            Some(least) => Ok(self.read(least, "least", 0, params)?.max(at_least)),
+        }
+    }
+
+    /// `bound`, the `which` of `as_much_as_fits`, a parameter read as it
+    /// stands in `params`.
+    ///
+    /// # Errors
+    ///
+    /// A parameter the net lacks or of another type than `u32`, and a
+    /// number below `lowest`.
+    fn read(
+        &self,
+        bound: &BindingBound,
+        which: &'static str,
+        lowest: u32,
+        params: &[ParamSlot],
+    ) -> Result<u32, BindingFunctionRefusal> {
+        let function = || self.kind.name().to_owned();
+        let (value, parameter) = match bound {
+            BindingBound::Number(number) => (*number, None),
+            BindingBound::Parameter(name) => {
+                let Some(param) = param_slot(params, name) else {
+                    return Err(BindingFunctionRefusal::NoSuchBoundParameter {
+                        function: function(),
+                        bound: which,
+                        parameter: name.clone(),
+                    });
+                };
+                let Some(value) = param.value.downcast_ref::<u32>() else {
+                    return Err(BindingFunctionRefusal::BoundParameterType {
+                        function: function(),
+                        bound: which,
+                        parameter: name.clone(),
+                        has: param.type_name,
+                    });
+                };
+                (*value, Some(name.clone()))
+            }
+        };
+        if value < lowest {
+            return Err(BindingFunctionRefusal::BoundOutOfRange {
+                function: function(),
+                bound: which,
+                parameter,
+                holds: value,
+            });
+        }
+        Ok(value)
     }
 }
 

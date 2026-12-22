@@ -10,7 +10,10 @@
 //!    clamped to start, `None`, past `last_instant`), and untimed transitions.
 //!    Verified against an exact nanosecond shadow clock model covering zero-length
 //!    advances, sub-ms precision, `DueFirst`, `BeforeNow`, `PastLastInstant`,
-//!    `NothingDue`, `next_due` agreement, and readiness `until` expiration.
+//!    `NothingDue`, `next_due` agreement, and readiness `until` expiration, with
+//!    `Picky`, above the rest, whose guard may fail as its enabling degree is
+//!    worked out, and the status of each transition its entry in the listing
+//!    throughout.
 //! 2. **External-state recheck & kept-answer expiry (`until: Some(t)`)**:
 //!    `ExternalState::recheck_every` (whole-ms and sub-ms intervals) beside a
 //!    parameterized timed transition on a still clock, verifying `until` expiry,
@@ -30,6 +33,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroUsize;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -159,6 +163,8 @@ enum StillOp {
     TryPut { place: usize, val: u32 },
     Remove { place: usize, slot: usize },
     SwitchToggle { trans: usize, on: bool },
+    PickyPut(u32),
+    PickyFails(bool),
 }
 
 fn arb_still_advance_by() -> impl Strategy<Value = StillAdvanceBy> {
@@ -208,13 +214,15 @@ fn arb_still_op() -> impl Strategy<Value = StillOp> {
         7 => arb_still_advance_to().prop_map(StillOp::AdvanceTo),
         5 => arb_wait_param().prop_map(StillOp::SetWaitParam),
         4 => (0i32..=5).prop_map(StillOp::SetFnMode),
-        6 => (0usize..6).prop_map(StillOp::FireNamed),
+        6 => (0usize..7).prop_map(StillOp::FireNamed),
         5 => Just(StillOp::FireUnnamed),
         4 => Just(StillOp::Step),
         2 => Just(StillOp::CatchUp),
         3 => (0usize..2, 1u32..50).prop_map(|(place, val)| StillOp::TryPut { place, val }),
         2 => (0usize..2, 0usize..6).prop_map(|(place, slot)| StillOp::Remove { place, slot }),
-        4 => (0usize..6, any::<bool>()).prop_map(|(trans, on)| StillOp::SwitchToggle { trans, on }),
+        4 => (0usize..7, any::<bool>()).prop_map(|(trans, on)| StillOp::SwitchToggle { trans, on }),
+        3 => (0u32..3).prop_map(StillOp::PickyPut),
+        3 => any::<bool>().prop_map(StillOp::PickyFails),
     ]
 }
 
@@ -223,13 +231,64 @@ struct StillFixture {
     places: [PlaceRef<u32>; 3],
     timed: [TransitionId; 5],
     untimed: TransitionId,
-    all_transitions: [TransitionId; 6],
+    /// `Picky`, of priority 7, which may fire twice at once.
+    picky: TransitionId,
+    picky_in: PlaceRef<u32>,
+    /// Whether `Picky`'s guard is to fail for any token but 0: the machine
+    /// sets the parameter `picky_fails` so only while the oldest token of
+    /// `PickyIn` is 0 ([`StillFixture::pick`]), so that it fails only as
+    /// `Picky`'s enabling degree is worked out, which no choice and no
+    /// reading but a status asks.
+    picky_fails: bool,
+    all_transitions: [TransitionId; 7],
+}
+
+/// What `Picky`'s guard panics with.
+const PICKY_FAILS: &str = "Picky's guard fails";
+
+impl StillFixture {
+    /// Sets `picky_fails` on the net where [`picky_fails`](StillFixture::picky_fails)
+    /// asks for it and the oldest token of `PickyIn` is 0, and off otherwise.
+    fn pick(&mut self) {
+        let oldest_is_zero = self
+            .net
+            .tokens(self.picky_in.id())
+            .next()
+            .is_some_and(|(_, value)| value.downcast_ref::<u32>() == Some(&0));
+        let fails = self.picky_fails && oldest_is_zero;
+        if self.net.param::<bool>("picky_fails") != Some(&fails) {
+            self.net.set_param("picky_fails", fails).unwrap();
+            let _ = self.net.drain_events().count();
+        }
+    }
+}
+
+/// Runs `act`, which may meet `Picky`'s guard failing: its panic is caught
+/// and handed back as `None`, and any other panic goes on.
+fn unless_picky_fails<T>(act: impl FnOnce() -> T) -> Option<T> {
+    match catch_unwind(AssertUnwindSafe(act)) {
+        Ok(done) => Some(done),
+        Err(payload) => {
+            let words = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or_default();
+            if words.contains(PICKY_FAILS) {
+                None
+            } else {
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
 }
 
 fn build_still_fixture(
     work_seed: &[u32],
     cadence_seed: &[u32],
     initial_subms_us: u64,
+    picky_seed: &[u32],
+    picky_fails: bool,
 ) -> (StillFixture, SystemTime) {
     let exact_start = start_time() + Duration::from_micros(initial_subms_us);
     let hand = ManualTime::new(start_time());
@@ -247,6 +306,10 @@ fn build_still_fixture(
 
     b.param("wait", Duration::from_millis(750));
     b.param("fn_mode", 0i32);
+    b.param("picky_fails", false);
+    let picky_in = b.place::<u32>("PickyIn");
+    b.capacity(picky_in, 4);
+    b.seed(picky_in, picky_seed.iter().copied());
 
     // T0: Fixed Timing::after
     let t_fixed = b
@@ -331,22 +394,46 @@ fn build_still_fixture(
         .inline()
         .id();
 
+    // T6: Picky, above the rest, may fire twice at once; its guard panics
+    // for any token but 0 while `picky_fails` holds.
+    let t_picky = b
+        .transition(
+            "Picky",
+            (TakeArc::new(picky_in).named("x"),),
+            (done.named("d").passing_on("x"),),
+            |x: Lent<u32>| (x.pass_on(),),
+        )
+        .inline()
+        .priority(7.0)
+        .auto_concurrency(2)
+        .guard(Guard::function(
+            "picky_guard",
+            ("x", "picky_fails"),
+            |x: &u32, fails: &bool| {
+                assert!(!*fails || *x == 0, "{PICKY_FAILS} for {x}");
+                true
+            },
+        ))
+        .id();
+
     let mut net = b.build().expect("still clock net builds");
     net.check_kept_answers(true);
     net.record_events(true);
     net.switch_off(t_untimed).expect("switch_off untimed");
     let _ = net.drain_events().count();
 
-    (
-        StillFixture {
-            net,
-            places: [work, cadence, done],
-            timed: [t_fixed, t_param, t_every, t_fn, t_daily],
-            untimed: t_untimed,
-            all_transitions: [t_fixed, t_param, t_every, t_fn, t_daily, t_untimed],
-        },
-        exact_start,
-    )
+    let mut fix = StillFixture {
+        net,
+        places: [work, cadence, done],
+        timed: [t_fixed, t_param, t_every, t_fn, t_daily],
+        untimed: t_untimed,
+        picky: t_picky,
+        picky_in,
+        picky_fails,
+        all_transitions: [t_fixed, t_param, t_every, t_fn, t_daily, t_untimed, t_picky],
+    };
+    fix.pick();
+    (fix, exact_start)
 }
 
 /// Checks all still-clock invariants, including zero-length and backward-advance
@@ -503,8 +590,11 @@ fn assert_still_invariants(
             .expect("firable succeeds when no timing failed")
             .into_iter()
             .collect();
+        // Picky, firable as the choice sees it, holds every timed transition
+        // back, its priority above theirs.
+        let picky_first = firable.contains(&fix.picky);
         for &t in &fix.timed {
-            if due_timed.contains(&t) {
+            if due_timed.contains(&t) && !picky_first {
                 prop_assert!(
                     firable.contains(&t),
                     "{}: due timed transition {:?} not in firable (stale readiness.until?)",
@@ -571,9 +661,17 @@ proptest! {
         work_seed in proptest::collection::vec(1u32..20, 1..=3),
         cadence_seed in proptest::collection::vec(1u32..20, 1..=2),
         initial_subms_us in prop_oneof![Just(0u64), Just(500), Just(999)],
+        picky_seed in proptest::collection::vec(0u32..3, 0..=3),
+        picky_fails in any::<bool>(),
         ops in proptest::collection::vec(arb_still_op(), 20..=50),
     ) {
-        let (mut fix, mut exact) = build_still_fixture(&work_seed, &cadence_seed, initial_subms_us);
+        let (mut fix, mut exact) = build_still_fixture(
+            &work_seed,
+            &cadence_seed,
+            initial_subms_us,
+            &picky_seed,
+            picky_fails,
+        );
         let mut prev_now = fix.net.now();
         assert_still_invariants(&mut fix, exact, prev_now, "still init")?;
 
@@ -869,7 +967,14 @@ proptest! {
                     let t = fix.all_transitions[idx % fix.all_transitions.len()];
                     let due_t = fix.net.transition_status(t).unwrap().due;
                     let any_timing_failed = fix.timed.iter().any(|&ti| fix.net.transition_status(ti).unwrap().timing_failed);
-                    let res = fix.net.fire(t);
+                    let Some(res) = unless_picky_fails(|| fix.net.fire(t)) else {
+                        prop_assert_eq!(fix.net.counts(), counts_before, "{}: Picky's failure fired nothing", label);
+                        let _ = fix.net.drain_events().count();
+                        fix.pick();
+                        assert_still_invariants(&mut fix, exact, prev_now, &label)?;
+                        prev_now = fix.net.now();
+                        continue;
+                    };
                     if let Some(d) = due_t
                         && d > now_before
                     {
@@ -918,7 +1023,9 @@ proptest! {
                     }
                 }
                 StillOp::FireUnnamed => {
-                    let _ = fix.net.fire(None);
+                    if unless_picky_fails(|| fix.net.fire(None)).is_none() {
+                        prop_assert_eq!(fix.net.counts(), counts_before, "{}: Picky's failure fired nothing", label);
+                    }
                     for ev in fix.net.drain_events() {
                         if let Event::Launched {
                             transition,
@@ -938,7 +1045,11 @@ proptest! {
                     }
                 }
                 StillOp::Step => {
-                    let _ = fix.net.step();
+                    // What a step that meets Picky's failure launched before
+                    // it lands as the net catches up.
+                    if unless_picky_fails(|| fix.net.step()).is_none() {
+                        let _ = fix.net.catch_up();
+                    }
                     for ev in fix.net.drain_events() {
                         if let Event::Launched {
                             transition,
@@ -982,8 +1093,14 @@ proptest! {
                     }
                     let _ = fix.net.drain_events().count();
                 }
+                StillOp::PickyPut(val) => {
+                    let _ = fix.net.try_put(fix.picky_in, val);
+                    let _ = fix.net.drain_events().count();
+                }
+                StillOp::PickyFails(fails) => fix.picky_fails = fails,
             }
 
+            fix.pick();
             assert_still_invariants(&mut fix, exact, prev_now, &label)?;
             prev_now = fix.net.now();
         }

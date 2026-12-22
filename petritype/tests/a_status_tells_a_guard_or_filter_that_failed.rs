@@ -246,6 +246,49 @@ fn a_status_of_one_tells_the_failure_at_every_stage() {
     }
 }
 
+/// The status of each transition is its entry in the listing, at every
+/// stage a guard or a filter fails at: `Low`'s status asks of `High`, whose
+/// priority is above its own, every stage the listing asks, so `High`
+/// holds it back in neither.
+#[test]
+fn the_status_of_one_transition_is_its_entry_in_the_listing_whatever_stage_failed() {
+    for stage in STAGES {
+        for &fails in failing_at(stage) {
+            let case = format!("{fails} fails at {stage:?}");
+            let listed = bench(fails, stage);
+            let statuses = listed.net.transition_statuses();
+            assert_failed(&statuses[listed.high.index() as usize], &case);
+            assert_free(&statuses[listed.low.index() as usize], &case);
+            for name in ["High", "Low"] {
+                let alone = bench(fails, stage);
+                let transition = alone.net.transition_named(name).expect(name);
+                assert_eq!(
+                    alone.net.transition_status(transition).as_ref(),
+                    statuses.get(transition.index() as usize),
+                    "{case}, {name}"
+                );
+            }
+        }
+    }
+}
+
+/// The status of `Low` asks the enabling degree of `High`, above it, once:
+/// the search for `High`'s binding, then its degree, which fails.
+#[test]
+fn the_status_of_a_lower_transition_asks_the_enabling_degree_of_one_above_it_once() {
+    let bench = bench("guard", Stage::Degree);
+    let status = bench.net.transition_status(bench.low).expect("Low");
+    assert_free(&status, "the status of Low");
+    check(
+        "the status of Low",
+        &bench.calls.take(),
+        "
+            inhibitor_filter(9) filter(1) guard(1) filter_over_all(3) -- High's binding
+            filter(2) guard(2) -- High's enabling degree; other: the second token of P
+        ",
+    );
+}
+
 /// What a listing asks of each function, by stage: each is asked once, the
 /// one that fails last.
 #[test]

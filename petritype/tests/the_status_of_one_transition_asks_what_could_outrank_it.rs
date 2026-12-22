@@ -57,6 +57,9 @@ impl Asked {
 ///   is a function, which answers 5.
 /// - `declared`: `Scan` declares priority 5 and `Ship` 3.
 /// - `declared_scan_refuses`: so, and `Scan`'s guard says no.
+/// - `declared_scan_fails_later`: so, `Belt` holds a second parcel, 4, and
+///   `Scan` may fire twice at once, its guard panicking for parcel 4, which
+///   only its enabling degree asks of.
 /// - `ship_timed_external`: `Ship` declares a timing and reads external
 ///   state, and no transition declares a priority.
 /// - [`BOTH_TIMED`]: `Scan` declares a timing and its priority is a
@@ -72,12 +75,14 @@ fn parcels(situation: &str, asked: &Asked) -> Net {
     let scanned = b.place::<u32>("Scanned");
     let shipped = b.place::<u32>("Shipped");
     b.seed(dock, [1]);
-    b.seed(belt, [2]);
+    let fails_later = situation == "declared_scan_fails_later";
+    b.seed(belt, if fails_later { vec![2, 4] } else { vec![2] });
     b.seed(scanned, [3]);
     let guard = |name: &'static str, says: bool| {
         let asked = asked.clone();
         Guard::function(name, ("parcel",), move |parcel: &u32| {
             asked.record(name, parcel);
+            assert!(*parcel != 4, "Scan's guard fails");
             says
         })
     };
@@ -123,6 +128,9 @@ fn parcels(situation: &str, asked: &Asked) -> Net {
     }
     if situation.starts_with("declared") {
         scan.priority(5.0);
+    }
+    if fails_later {
+        scan.auto_concurrency(2);
     }
     if situation.starts_with("scan_timed") {
         scan.timing(timing("scan_timing"));
@@ -177,7 +185,7 @@ fn asked_by(act: &str, situation: &str) -> String {
 /// What each act of [`ACTS`] asks, by situation, and why it asks what it
 /// does of the transitions not asked about.
 #[rustfmt::skip]
-const ASKED: [(&str, [&str; 5], &str); 7] = [
+const ASKED: [(&str, [&str; 5], &str); 8] = [
     ("no_priority",
      ["load_guard(1)", "load_guard(1) |", "scan_guard(2)", "ship_guard(3)",
       "load_guard(1) scan_guard(2) ship_guard(3)"],
@@ -209,6 +217,15 @@ const ASKED: [(&str, [&str; 5], &str); 7] = [
       "scan_guard(2)", "ship_guard(3) scan_guard(2)", "load_guard(1) scan_guard(2) ship_guard(3)"],
      "Scan is not enabled, so Load's status goes on to Ship's 3; Scan's status, not enabled, asks \
       nothing more"),
+    ("declared_scan_fails_later",
+     ["load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3)",
+      "load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3) | scan_guard(4)",
+      "scan_guard(2) scan_guard(4)", "ship_guard(3) scan_guard(2) scan_guard(4)",
+      "load_guard(1) scan_guard(2) ship_guard(3) scan_guard(4)"],
+     "Scan's 5 is above Load's 0 and Ship's 3, so their status asks Scan's enabling degree too, as \
+      the listing does, which fails on parcel 4: Scan holds nothing back, so Load's goes on to \
+      Ship's 3; the next piece of work asks again only the degree that failed. The listing asks \
+      every binding before any degree"),
     ("ship_timed_external",
      ["load_guard(1)", "load_guard(1) |", "scan_guard(2)", "ship_guard(3)",
       "load_guard(1) scan_guard(2) ship_guard(3)"],
@@ -301,6 +318,7 @@ fn load_s_status_says_what_outranks_it() {
         ("scan_higher", Some(("Scan", 5.0))),
         ("declared", Some(("Scan", 5.0))),
         ("declared_scan_refuses", Some(("Ship", 3.0))),
+        ("declared_scan_fails_later", Some(("Ship", 3.0))),
     ] {
         let net = parcels(situation, &Asked::default());
         let status = net.transition_status(named(&net, "Load")).expect("Load");

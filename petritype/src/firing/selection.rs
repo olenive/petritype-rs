@@ -661,9 +661,10 @@ impl Net {
     /// enabled or its guard, filters, priority or timing having failed;
     /// else each whose priority is a function, then of those that declare a
     /// higher number, highest first, each until the highest firable one is
-    /// known. Of those it asks only for a binding and its priority, and of
-    /// the [timed](crate::timing) ones that read external state it notes
-    /// only those it asks.
+    /// known. Of those it asks for a binding and its priority and, where
+    /// they count, its enabling degree, as the listing does, and of the
+    /// [timed](crate::timing) ones that read external state it notes only
+    /// those it asks.
     ///
     /// ```
     /// use petritype::{Lent, NetBuilder, TakeArc};
@@ -737,6 +738,8 @@ impl Net {
     /// until one at or above it is known, but one with a transition asked
     /// before it in declaration order at that height. Each timed one that
     /// reads external state is noted alone ([`wait_alone`](Net::wait_alone)).
+    /// Each asked that has a priority is asked its enabling degree too, as
+    /// the listing asks it ([`counted`](Net::counted)).
     fn ranked_above(&self, index: usize, own: f64, now: Option<crate::SystemTime>) -> Vec<Ranked> {
         let mut each = vec![Ranked::NONE; self.transitions.len()];
         let mut declared: Vec<(f64, usize)> = Vec::new();
@@ -745,7 +748,7 @@ impl Net {
                 continue;
             }
             match slot.priority.number() {
-                None => each[other] = self.stands(other, now, true).0,
+                None => each[other] = self.counted(other, now),
                 Some(number) if number > own => declared.push((number, other)),
                 Some(_) => {}
             }
@@ -771,9 +774,22 @@ impl Net {
                     continue;
                 }
             }
-            each[other] = self.stands(other, now, true).0;
+            each[other] = self.counted(other, now);
         }
         each
+    }
+
+    /// The transition at `index` as the status of another counts it, as the
+    /// listing does ([`stands`](Net::stands), its wait read alone): where it
+    /// has a priority, its enabling degree is asked too, since a guard or a
+    /// filter that panics only there fails it in the listing, which then
+    /// ranks it with no priority.
+    fn counted(&self, index: usize, now: Option<crate::SystemTime>) -> Ranked {
+        let ranked = self.stands(index, now, true).0;
+        if ranked.priority.is_some() && self.described(index).is_none() {
+            return Ranked::NONE;
+        }
+        ranked
     }
 
     /// Whether the transition at `index` is enabled, its enabling degree,

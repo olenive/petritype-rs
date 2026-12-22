@@ -27,9 +27,9 @@ use std::time::{Duration, SystemTime};
 use petritype::control::Value;
 use petritype::priority::{Offered, Selector};
 use petritype::{
-    BindingFunction, Candidates, Clock, Event, Filter, FiringId, FiringTask, Guard, Inside, Lent,
-    Loan, ManualTime, Net, NetBuilder, NetError, Observing, PathStep, PlaceRef, Priority, Spawner,
-    TakeArc, Timing, TransitionId,
+    BindingFunction, Candidates, Clock, Event, Filter, FiringId, FiringTask, Guard, Inside, Launch,
+    Lent, Loan, ManualTime, Net, NetBuilder, NetError, Observing, PathStep, PlaceRef, Priority,
+    Spawner, TakeArc, Timing, TransitionId,
 };
 
 mod support;
@@ -1125,4 +1125,106 @@ fn an_inline_later_try_in_a_net_inside_is_told_with_its_way_once() {
         assert_eq!(failed.path, [PathStep::Subnet { place: place.id() }]);
         assert_eq!(failed.error.to_string(), "declined", "{act}");
     }
+}
+
+/// A catch-up, here and across the tree, a wait and a cancel launch the tries
+/// due too: one of them that fails tells beside its failure each firing it
+/// tried again that failed, as the calls that launch something new do. Each
+/// fails as an observer does, told of the later try, and the cancel as it is
+/// refused too. `Charge`'s last try, inline, is declined or not.
+#[test]
+fn a_call_that_launches_only_what_is_due_tells_each_firing_it_tried_that_failed() {
+    let calls = [
+        "catch-up",
+        "deep catch-up",
+        "wait",
+        "cancel",
+        "refused cancel",
+        "waited fire",
+    ];
+    for call in calls {
+        for declined in [1, 2] {
+            let case = format!("{call}, {declined} of 2 declined");
+            let hand = ManualTime::new(SystemTime::UNIX_EPOCH);
+            let mut b = NetBuilder::new();
+            b.clock(Clock::real().source(hand.clone()));
+            let (charge, _) = charging_inline(&mut b, 2, declined, Duration::from_secs(5));
+            let mut net = made(b);
+            if call != "refused cancel" {
+                net.observe_with(
+                    |event, _, _| {
+                        assert!(!matches!(event, Event::TryLaunched { .. }), "seen a try");
+                    },
+                    STOPS,
+                );
+            }
+            let first = net.fire(charge).expect("Charge launches").expect("named");
+            assert!(first.is_between_tries(), "{case}");
+            hand.move_on(Duration::from_secs(5));
+            let words = failed_with(|| match call {
+                "catch-up" => net.catch_up().map(drop),
+                "deep catch-up" => net.catch_up_deep().map(drop),
+                "wait" => net.wait(std::slice::from_ref(&first)).map(drop),
+                "waited fire" => net.fire_with(None, Launch::WAIT).map(drop),
+                _ => net.cancel(FiringId::new(99)).map(drop),
+            });
+            assert_eq!(words == "seen a try", call != "refused cancel", "{case}");
+            let ended = first.outcome().expect("its last try ran in the call");
+            assert_eq!(ended.landed(), declined == 1, "{case}");
+            let expected = if declined == 1 {
+                vec![]
+            } else {
+                vec![format!(
+                    "transition \"Charge\" ({charge:?}) failed: declined"
+                )]
+            };
+            assert_eq!(beside(&net), expected, "{case}");
+            net.catch_up().expect("nothing is due");
+            assert!(
+                beside(&net).is_empty(),
+                "{case}: the last call did not fail"
+            );
+        }
+    }
+}
+
+/// A wait that fails lands first a try it launched that has returned: here
+/// an async one, which its executor ran as it launched.
+#[test]
+fn a_wait_that_fails_lands_first_a_try_it_launched_that_has_returned() {
+    let hand = ManualTime::new(SystemTime::UNIX_EPOCH);
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let orders = b.place::<u32>("Orders");
+    b.seed(orders, [7]);
+    let charge = b
+        .transition_async(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (),
+            |_: Loan<u32>| async { Err::<(), _>(std::io::Error::other("declined")) },
+        )
+        .tries(2)
+        .wait_between_tries(Timing::after(Duration::from_secs(5)))
+        .id();
+    let mut net = made(b);
+    net.set_spawner(AtOnce::spawner())
+        .expect("the outermost net");
+    let first = net.fire(charge).expect("Charge launches").expect("named");
+    net.catch_up().expect("its first try fails");
+    assert!(first.is_between_tries());
+    hand.move_on(Duration::from_secs(5));
+    net.observe_with(
+        |event, _, _| assert!(!matches!(event, Event::TryLaunched { .. }), "seen a try"),
+        STOPS,
+    );
+    let words = failed_with(|| net.wait(std::slice::from_ref(&first)));
+    assert_eq!(words, "seen a try");
+    assert!(first.outcome().is_some(), "landed before the wait failed");
+    assert_eq!(
+        beside(&net),
+        [format!(
+            "transition \"Charge\" ({charge:?}) failed: declined"
+        )]
+    );
 }

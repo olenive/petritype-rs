@@ -751,14 +751,20 @@ impl Net {
     ///
     /// As [`catch_up`](Net::catch_up)'s.
     pub fn catch_up_deep(&mut self) -> Result<Vec<Firing>, NetError> {
-        self.one_call(Result::is_err, Net::land_and_launch_due_deep)
+        self.one_call(Result::is_err, |net| {
+            net.landing_where_it_fails(Net::land_and_launch_due_deep)
+        })
     }
 
-    /// [`catch_up_deep`](Net::catch_up_deep), within its call.
-    fn land_and_launch_due_deep(&mut self) -> Result<Vec<Firing>, NetError> {
+    /// [`catch_up_deep`](Net::catch_up_deep), within its call, each firing
+    /// whose later try it launches added to `launched`.
+    fn land_and_launch_due_deep(
+        &mut self,
+        launched: &mut Vec<Firing>,
+    ) -> Result<Vec<Firing>, NetError> {
         let mut ended = self.land_down();
         for firing in self
-            .launch_tries_due()?
+            .launch_tries_due(launched)?
             .into_iter()
             .filter(|firing| firing.outcome().is_some())
         {

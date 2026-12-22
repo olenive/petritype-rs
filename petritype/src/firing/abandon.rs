@@ -808,15 +808,24 @@ impl Net {
     /// [`NetError::UnknownTransition`], then [`NetError::NotReserved`] when
     /// nothing named is reserved. Before either, and as any call that lands,
     /// [`NetError::ThreadUnavailable`] for a try due anywhere in the tree
-    /// that the system refuses a thread ([`catch_up`](Net::catch_up)).
+    /// that the system refuses a thread ([`catch_up`](Net::catch_up)). A
+    /// firing whose later try it launched and that failed is told beside the
+    /// refusal by [`failed_beside_call_error`](Net::failed_beside_call_error).
     pub fn cancel(&mut self, reserved: impl Into<Reservation>) -> Result<Firing, NetError> {
         let reserved = reserved.into();
-        self.one_call(Result::is_err, |net| net.catch_up_and_cancel(reserved))
+        self.one_call(Result::is_err, |net| {
+            net.landing_where_it_fails(|net, launched| net.catch_up_and_cancel(reserved, launched))
+        })
     }
 
-    /// [`cancel`](Net::cancel), within its call.
-    fn catch_up_and_cancel(&mut self, reserved: Reservation) -> Result<Firing, NetError> {
-        self.catch_up()?;
+    /// [`cancel`](Net::cancel), within its call, each firing whose later try
+    /// it launches added to `launched`.
+    fn catch_up_and_cancel(
+        &mut self,
+        reserved: Reservation,
+        launched: &mut Vec<Firing>,
+    ) -> Result<Firing, NetError> {
+        self.land_and_launch_due(launched)?;
         if let Reservation::Oldest(transition) = reserved
             && !self.knows(transition)
         {

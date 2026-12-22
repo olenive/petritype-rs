@@ -351,21 +351,21 @@ impl Net {
     ) -> Result<Option<Firing>, NetError> {
         // One piece of work, the choice and the launch alike.
         let _work = self.begin_need();
-        let fired = self.landing_where_it_fails(|net, launched| {
+        self.landing_where_it_fails(|net, launched| {
             let thread_limit = net.begin_launching(launch.threads, launched)?;
-            Ok(match transition {
+            let fired = match transition {
                 Some(transition) => {
                     Some(net.fire_named(transition, &thread_limit, launch.wait, launched)?)
                 }
                 None => net.fire_choice(thread_limit, launch.wait, None, None, launched)?,
-            })
-        })?;
-        if launch.wait
-            && let Some(firing) = &fired
-        {
-            self.wait(std::slice::from_ref(firing))?;
-        }
-        Ok(fired)
+            };
+            if launch.wait
+                && let Some(firing) = &fired
+            {
+                net.wait_through(std::slice::from_ref(firing), true, launched)?;
+            }
+            Ok(fired)
+        })
     }
 
     /// The unnamed [`fire_with`](Net::fire_with) of a sequential run, which
@@ -389,15 +389,16 @@ impl Net {
         if blown.is_some() {
             let _work = self.begin_need();
             // The run lands what is in flight, whatever ends it.
-            let fired = self.turn(Launch::WAIT, None, blown, &mut Vec::new())?;
-            return self.wait_for_the_try(fired);
+            let launched = &mut Vec::new();
+            let fired = self.turn(Launch::WAIT, None, blown, launched)?;
+            return self.wait_for_the_try(fired, launched);
         }
         self.one_call(Result::is_err, |net| {
             let _work = net.begin_need();
-            let fired = net.landing_where_it_fails(|net, launched| {
-                net.turn(Launch::WAIT, None, None, launched)
-            })?;
-            net.wait_for_the_try(fired)
+            net.landing_where_it_fails(|net, launched| {
+                let fired = net.turn(Launch::WAIT, None, None, launched)?;
+                net.wait_for_the_try(fired, launched)
+            })
         })
     }
 
@@ -405,11 +406,15 @@ impl Net {
     /// run's turn, has ended. The launch phase of the run's last round is
     /// over with that turn: what comes due or free meanwhile launches only
     /// until the run's instant.
-    fn wait_for_the_try(&mut self, fired: Option<Firing>) -> Result<Option<Firing>, NetError> {
+    fn wait_for_the_try(
+        &mut self,
+        fired: Option<Firing>,
+        launched: &mut Vec<Firing>,
+    ) -> Result<Option<Firing>, NetError> {
         let clock = self.clock.shared();
         clock.last_launches(false);
         if let Some(firing) = &fired {
-            self.wait_through(std::slice::from_ref(firing), false)?;
+            self.wait_through(std::slice::from_ref(firing), false, launched)?;
             if !firing.is_reserved() {
                 clock.held_the_run();
             }
@@ -521,17 +526,17 @@ impl Net {
     ) -> Result<Option<Firing>, NetError> {
         self.one_call(Result::is_err, |net| {
             let _work = net.begin_need();
-            let fired = net.landing_where_it_fails(|net, launched| {
+            net.landing_where_it_fails(|net, launched| {
                 let thread_limit = net.begin_launching(launch.threads, launched)?;
                 let hook = Some(&mut at_inner_launch as &mut dyn FnMut(&Firing, &Net));
-                net.fire_choice(thread_limit, launch.wait, hook, None, launched)
-            })?;
-            if launch.wait
-                && let Some(firing) = &fired
-            {
-                net.wait(std::slice::from_ref(firing))?;
-            }
-            Ok(fired)
+                let fired = net.fire_choice(thread_limit, launch.wait, hook, None, launched)?;
+                if launch.wait
+                    && let Some(firing) = &fired
+                {
+                    net.wait_through(std::slice::from_ref(firing), true, launched)?;
+                }
+                Ok(fired)
+            })
         })
     }
 
@@ -635,14 +640,14 @@ impl Net {
     fn catch_up_and_step(&mut self, launch: Launch) -> Result<Vec<Firing>, NetError> {
         // One piece of work, its launches included.
         let _work = self.begin_need();
-        let launched = self.landing_where_it_fails(|net, launched| {
+        self.landing_where_it_fails(|net, launched| {
             let thread_limit = net.begin_launching(launch.threads, launched)?;
-            net.launch_step(thread_limit, launch.wait, launched)
-        })?;
-        if launch.wait {
-            self.wait(&launched)?;
-        }
-        Ok(launched)
+            let own = net.launch_step(thread_limit, launch.wait, launched)?;
+            if launch.wait {
+                net.wait_through(&own, true, launched)?;
+            }
+            Ok(own)
+        })
     }
 
     /// What a [`step`](Net::step) launches, the net caught up, each firing
@@ -686,14 +691,14 @@ impl Net {
         Ok(own)
     }
 
-    /// `call`, the part of a fire, a step or a launch that launches, handed
-    /// a list to which it adds each firing it launches, a try due among
+    /// `call`, a fire, a step, a launch, a wait, a catch-up or a cancel,
+    /// handed a list to which it adds each firing it launches, a try due among
     /// them. Where it fails, with an error or a panic, those of them whose
     /// functions have returned land first
     /// ([`land_launched`](Net::land_launched)), and then it goes on
     /// (`firing.md` 2), each of them that failed kept for
     /// [`failed_beside_call_error`](Net::failed_beside_call_error).
-    fn landing_where_it_fails<R>(
+    pub(super) fn landing_where_it_fails<R>(
         &mut self,
         call: impl FnOnce(&mut Net, &mut Vec<Firing>) -> Result<R, NetError>,
     ) -> Result<R, NetError> {
@@ -707,8 +712,9 @@ impl Net {
         made.unwrap_or_else(|panic| resume_unwind(panic))
     }
 
-    /// Each firing that failed among those the last fire, step or launch
-    /// asked of this net launched, in launch order, where that call failed
+    /// Each firing that failed among those the last fire, step, launch,
+    /// wait, catch-up or cancel asked of this net launched, or launched a
+    /// later try of, in launch order, where that call failed
     /// too, with an error or a panic (`rules/firing.md` 2): one that failed
     /// before the call met its own failure, and one that failed as the call
     /// landed it, a try among them. Empty where the last such call did not
@@ -922,14 +928,15 @@ impl Net {
         }
         let reserved = reserved.into();
         self.one_call(Result::is_err, |net| {
-            let firing = net.landing_where_it_fails(|net, launched| {
+            net.landing_where_it_fails(|net, launched| {
                 let thread_limit = net.begin_launching(launch.threads, launched)?;
-                net.launch_named(reserved, value, &thread_limit, launch.wait, launched)
-            })?;
-            if launch.wait {
-                net.wait(std::slice::from_ref(&firing))?;
-            }
-            Ok(firing)
+                let firing =
+                    net.launch_named(reserved, value, &thread_limit, launch.wait, launched)?;
+                if launch.wait {
+                    net.wait_through(std::slice::from_ref(&firing), true, launched)?;
+                }
+                Ok(firing)
+            })
         })
     }
 
@@ -1094,15 +1101,25 @@ impl Net {
     /// again: nothing would run it meanwhile. [`NetError::ThreadUnavailable`]
     /// for a try due anywhere in the tree that the system refuses a thread,
     /// as [`catch_up`](Net::catch_up) says, what is in flight left so, unless
-    /// each of `firings` had ended or was reserved as the wait began.
+    /// each of `firings` had ended or was reserved as the wait began. A wait
+    /// that fails lands first what it launched whose function has returned,
+    /// as a [`fire`](Net::fire) does.
     pub fn wait(&mut self, firings: &[Firing]) -> Result<Vec<Waited>, NetError> {
-        self.one_call(Result::is_err, |net| net.wait_through(firings, true))
+        self.one_call(Result::is_err, |net| {
+            net.landing_where_it_fails(|net, launched| net.wait_through(firings, true, launched))
+        })
     }
 
     /// [`wait`](Net::wait), each landing in it a call of its own where none
-    /// is under way; without `tries`, a firing between tries is waited for
+    /// is under way, each firing whose later try it launches added to
+    /// `launched`; without `tries`, a firing between tries is waited for
     /// no longer, and handed back so.
-    fn wait_through(&mut self, firings: &[Firing], tries: bool) -> Result<Vec<Waited>, NetError> {
+    fn wait_through(
+        &mut self,
+        firings: &[Firing],
+        tries: bool,
+        launched: &mut Vec<Firing>,
+    ) -> Result<Vec<Waited>, NetError> {
         if let Some(foreign) = firings.iter().find(|firing| {
             firing.net != self.id
                 && firing.outcome().is_none()
@@ -1136,7 +1153,7 @@ impl Net {
             // Read once, before the tries due launch: a try that comes due
             // after it is ahead, and waited for.
             let now = clock.now();
-            match self.launch_tries_due() {
+            match self.launch_tries_due(launched) {
                 Err(refused) if pending => return Err(refused),
                 Ok(_) | Err(_) => {}
             }
@@ -1438,15 +1455,19 @@ impl Net {
     /// tree's thread limit, each inline one landed: what a call that lands
     /// and fails firings does once it has. Hands back the firings whose
     /// tries it launched, or failed as they were to launch, each with the
-    /// way down to its net.
+    /// way down to its net; each firing whose try launches is added to
+    /// `launched` at once.
     ///
     /// # Errors
     ///
     /// As [`launch_tries_down`](Net::launch_tries_down)'s.
-    pub(crate) fn launch_tries_due(&mut self) -> Result<Vec<Firing>, NetError> {
+    pub(crate) fn launch_tries_due(
+        &mut self,
+        launched: &mut Vec<Firing>,
+    ) -> Result<Vec<Firing>, NetError> {
         let thread_limit = self.thread_limit(self.limit_in_force());
         let wake = self.wake_in_force();
-        self.launch_tries_down(thread_limit, wake.as_ref(), &mut Vec::new())
+        self.launch_tries_down(thread_limit, wake.as_ref(), launched)
             .map(|(_, tried)| tried)
     }
 
@@ -1595,13 +1616,21 @@ impl Net {
     /// where a thread can be had. So too, with [`NetError::NoSpawner`], when
     /// no executor takes the task of an async one. What has returned has
     /// landed, and what is out of time has failed, all the same, each told
-    /// to the nets' observers and logs and by its own [`Firing::outcome`].
+    /// to the nets' observers and logs and by its own [`Firing::outcome`],
+    /// and a firing whose later try this launched and that failed also by
+    /// [`failed_beside_call_error`](Net::failed_beside_call_error).
     pub fn catch_up(&mut self) -> Result<Vec<Firing>, NetError> {
-        self.one_call(Result::is_err, Net::land_and_launch_due)
+        self.one_call(Result::is_err, |net| {
+            net.landing_where_it_fails(Net::land_and_launch_due)
+        })
     }
 
-    /// [`catch_up`](Net::catch_up), within its call.
-    fn land_and_launch_due(&mut self) -> Result<Vec<Firing>, NetError> {
+    /// [`catch_up`](Net::catch_up), within its call, each firing whose later
+    /// try it launches added to `launched`.
+    pub(super) fn land_and_launch_due(
+        &mut self,
+        launched: &mut Vec<Firing>,
+    ) -> Result<Vec<Firing>, NetError> {
         let mut ended: Vec<Firing> = self
             .land_down()
             .into_iter()
@@ -1610,7 +1639,7 @@ impl Net {
             .collect();
         // The tries due launch then; an inline one here has ended.
         ended.extend(
-            self.launch_tries_due()?
+            self.launch_tries_due(launched)?
                 .into_iter()
                 .filter(|firing| firing.path.is_empty() && firing.outcome().is_some()),
         );

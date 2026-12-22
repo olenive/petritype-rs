@@ -674,11 +674,18 @@ impl Net {
     }
 
     /// Keeps, and logs, each of `launched` that failed, told from this net,
-    /// the call that launched them having failed itself.
+    /// the call that launched them having failed itself: once, though it
+    /// launched several tries of one firing.
     fn keep_failed_beside(&mut self, launched: &[Firing]) {
         let failed: Vec<crate::FiringFailed> = launched
             .iter()
-            .filter_map(|firing| {
+            .enumerate()
+            .filter(|(at, firing)| {
+                !launched[..*at]
+                    .iter()
+                    .any(|before| (before.net, before.id) == (firing.net, firing.id))
+            })
+            .filter_map(|(_, firing)| {
                 let mut failed = firing.outcome()?.failure()?.clone();
                 if !firing.path.is_empty() {
                     failed.path.clone_from(&firing.path);

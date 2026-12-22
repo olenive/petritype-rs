@@ -1006,3 +1006,123 @@ fn a_try_in_a_net_inside_that_a_fire_launched_lands_before_the_error_goes_on() {
         assert_eq!(till.observer_failures(), u64::from(fails));
     }
 }
+
+/// An inline later try has ended as it launches, so nothing else tells the
+/// caller, who gets no handle, that its firing failed for good: it is told
+/// beside the call's own failure, once, also where two of its tries fail in
+/// the one call. One that lands is not.
+#[test]
+fn an_inline_later_try_that_fails_for_good_is_told_beside_the_call_s_failure_once() {
+    for act in ["step", "fire", "named fire", "launch"] {
+        // How many tries `Charge` has, and how many of them are declined.
+        for (tries, declined) in [(2, 1), (2, 2), (3, 3)] {
+            let case = format!("{act}, {declined} of {tries} declined");
+            let asked = Asked::default();
+            let hand = ManualTime::new(SystemTime::UNIX_EPOCH);
+            let mut b = NetBuilder::new();
+            b.clock(Clock::real().source(hand.clone()));
+            let with = (&asked, &First::default());
+            let at = shipping(&mut b, Fails::Guard, &[2], Runs::Inline, with);
+            let (charge, paid) = charging_inline(&mut b, tries, declined, Duration::from_secs(5));
+            let mut net = made(b);
+            let first = net.fire(charge).expect("Charge launches").expect("named");
+            assert!(first.is_between_tries(), "{case}");
+            kinds(&mut net);
+            hand.move_on(Duration::from_secs(5));
+            failed_with(|| match act {
+                "step" => net.step().map(drop),
+                "fire" => net.fire(None).map(drop),
+                "named fire" => net.fire(at.ship).map(drop),
+                _ => net.launch(FiringId::new(99), Value::None).map(drop),
+            });
+            let ended = first.outcome().expect("its last try ran in the call");
+            assert_eq!(ended.landed(), declined < tries, "{case}");
+            let told = beside(&net);
+            if declined < tries {
+                assert_eq!(told, [""; 0], "{case}");
+                assert_eq!(values(&net, paid), [7], "{case}");
+            } else {
+                assert_eq!(
+                    told,
+                    [format!(
+                        "transition \"Charge\" ({charge:?}) failed: declined"
+                    )],
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// `Orders -(Charge)-> Paid`, `Charge` inline, one order, the first
+/// `declined` of its `tries` declined: the second is due `after` its first
+/// failed, and each later one at once.
+fn charging_inline(
+    b: &mut NetBuilder,
+    tries: u32,
+    declined: u32,
+    after: Duration,
+) -> (TransitionId, PlaceRef<u32>) {
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [7]);
+    let made = Mutex::new(0);
+    let wait = Timing::wait_function("first_only", (), move |failed: SystemTime, tried: u32| {
+        Some(if tried == 1 { failed + after } else { failed })
+    });
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            move |order: Lent<u32>| {
+                let mut made = made.lock().unwrap_or_else(PoisonError::into_inner);
+                *made += 1;
+                if *made <= declined {
+                    return Err(std::io::Error::other("declined"));
+                }
+                Ok((*order,))
+            },
+        )
+        .inline()
+        .tries(tries)
+        .wait_between_tries(wait)
+        .id();
+    (charge, paid)
+}
+
+/// So is one in a net inside, whose try the unnamed fire of the net around
+/// launches and which an observer that ends the call hears fail: told once,
+/// with its way.
+#[test]
+fn an_inline_later_try_in_a_net_inside_is_told_with_its_way_once() {
+    for act in ["step", "fire"] {
+        let hand = ManualTime::new(SystemTime::UNIX_EPOCH);
+        let mut inner = NetBuilder::new();
+        let (charge, _) = charging_inline(&mut inner, 2, 2, Duration::from_secs(5));
+        let till = made(inner);
+        let mut b = NetBuilder::new();
+        b.clock(Clock::real().source(hand.clone()));
+        let place = b.subnet_place("Till", till);
+        let mut net = made(b);
+        net.subnet_scope(place.id(), |till| {
+            till.fire(charge).expect("Charge launches");
+            till.observe_with(
+                |event, _, _| assert!(!matches!(event, Event::Failed { .. }), "seen Failed"),
+                STOPS,
+            );
+        })
+        .expect("the subnet is there");
+        hand.move_on(Duration::from_secs(5));
+        let words = failed_with(|| match act {
+            "step" => net.step().map(drop),
+            _ => net.fire(None).map(drop),
+        });
+        assert_eq!(words, "seen Failed", "{act}");
+        let [failed] = net.failed_beside_call_error() else {
+            panic!("{act}, once: {:?}", beside(&net));
+        };
+        assert_eq!(failed.path, [PathStep::Subnet { place: place.id() }]);
+        assert_eq!(failed.error.to_string(), "declined", "{act}");
+    }
+}

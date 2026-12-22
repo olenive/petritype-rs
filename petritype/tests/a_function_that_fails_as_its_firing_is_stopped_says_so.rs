@@ -277,7 +277,7 @@ impl Cooling {
                 );
             }
         }
-        self.net.catch_up();
+        self.net.catch_up().unwrap();
         firing
     }
 
@@ -393,7 +393,7 @@ fn a_function_on_a_thread_that_raises_past_its_limit_is_told_alike_whenever_a_ca
         c.hand.move_on(Limit::TimedOut.past());
         c.gate.open();
         returns.take(2);
-        c.net.catch_up();
+        c.net.catch_up().unwrap();
         let told: Vec<(petritype::FiringId, FailureKind, String)> = c
             .net
             .drain_events()
@@ -442,7 +442,7 @@ fn a_function_on_a_thread_that_raises_past_its_limit_is_told_alike_whenever_a_ca
         } else {
             // The next tries, in time, end as the gate lets them.
             returns.take(2);
-            c.net.catch_up();
+            c.net.catch_up().unwrap();
         }
         assert_eq!(c.net.count(c.rack.id()), 2, "tries {tries}");
     }
@@ -458,7 +458,7 @@ fn a_try_that_raises_past_its_limit_tells_both() {
     });
     let firing = c.net.fire(c.dry).unwrap().expect("named");
     assert!(firing.is_between_tries());
-    c.net.catch_up();
+    c.net.catch_up().unwrap();
     let failed = failure(&firing);
     let both = format!(
         "{}; then its transition function failed: {CRACKED}",
@@ -553,16 +553,16 @@ fn an_async_function_whose_future_panics_as_it_is_stopped_is_told_after_the_stop
             let ended = match stop {
                 Stop::TimedOut => {
                     hand.move_on(LIMIT + secs(1));
-                    net.catch_up()
+                    net.catch_up().unwrap()
                 }
                 Stop::DeadlinePassed => {
                     hand.move_on(DEADLINE);
-                    net.catch_up()
+                    net.catch_up().unwrap()
                 }
                 Stop::Cancelled => net.cancel_in_flight(),
                 Stop::LetGo => {
                     by_hand.let_go_of_all();
-                    net.catch_up()
+                    net.catch_up().unwrap()
                 }
             };
             assert_eq!(ended, std::slice::from_ref(&firing), "{case}");
@@ -781,7 +781,7 @@ fn a_function_a_cancel_reaches_as_it_returns_is_returned_or_abandoned_and_loses_
                 .recv_timeout(PATIENCE)
                 .expect("the function returns");
         }
-        f.net.catch_up();
+        f.net.catch_up().unwrap();
         let told: Vec<(&str, Option<String>, bool)> = f
             .net
             .drain_events()
@@ -920,7 +920,7 @@ fn a_write_judged_as_its_function_is_abandoned_is_told_by_the_moment_its_refusal
             "{case}: the function is answered its own refusal: {refusal}"
         );
         returns.next();
-        net.catch_up();
+        net.catch_up().unwrap();
         let told: Vec<(&str, Option<String>, bool)> = net
             .drain_events()
             .filter_map(|event| match event {
@@ -998,7 +998,7 @@ fn a_refusal_met_after_a_try_has_ended_is_not_the_next_tries() {
     let firing = net.fire(file).unwrap().expect("named");
     judged.arrivals(1);
     hand.move_on(LIMIT);
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(firing.is_between_tries(), "the first try ended, abandoned");
     assert_eq!(net.abandoned().len(), 1, "its function runs on");
     judged.open();
@@ -1009,7 +1009,7 @@ fn a_refusal_met_after_a_try_has_ended_is_not_the_next_tries() {
     );
     returns.next();
     // The call tells the return, and the second try, due at once, launches.
-    net.catch_up();
+    net.catch_up().unwrap();
     net.wait(std::slice::from_ref(&firing)).unwrap();
     assert!(
         firing.outcome().is_some_and(Outcome::landed),

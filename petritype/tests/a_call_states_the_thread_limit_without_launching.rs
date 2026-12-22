@@ -264,7 +264,7 @@ fn a_limit_below_the_threads_in_use_is_in_force_and_stops_nothing() {
 
         first_gate.open();
         returns.next();
-        net.catch_up();
+        net.catch_up().unwrap();
         assert_eq!(
             waiting(net.fire(own)),
             (1, vec![1]),

@@ -74,7 +74,7 @@ fn threads_is_the_limit_the_last_call_that_stated_one_stated() {
     let firing = net.fire_with(work, limited(3)).unwrap().expect("named");
     assert_eq!(net.threads().get(), 3);
     net.put(inbox, 4);
-    net.catch_up();
+    net.catch_up().unwrap();
     assert_eq!(
         net.threads().get(),
         3,

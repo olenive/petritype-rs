@@ -1483,7 +1483,7 @@ fn a_refused_write_after_a_deadline_or_a_cancel_ends_the_firing_whatever_tries_r
             o.net.cancel_in_flight();
             o.gate.open();
             returns.next();
-            o.net.catch_up();
+            o.net.catch_up().unwrap();
             firing
         };
         let kind = if deadline {
@@ -1628,7 +1628,7 @@ fn a_try_that_failed_twice_is_told_whole_after_a_cancel_or_a_deadline_between_tr
             assert!(matches!(waited[..], [Waited::BetweenTries(_)]), "{case}");
             if deadline {
                 net.advance().unwrap();
-                net.catch_up();
+                net.catch_up().unwrap();
             } else {
                 net.cancel(firing.id()).unwrap();
             }
@@ -1732,11 +1732,11 @@ fn an_abandoned_function_s_refusal_passed_on_is_told_in_the_caller_s_words() {
                 o.net.cancel_in_flight();
             } else {
                 o.hand.move_on(Limit::TimedOut.past());
-                o.net.catch_up();
+                o.net.catch_up().unwrap();
             }
             o.gate.open();
             returns.next();
-            o.net.catch_up();
+            o.net.catch_up().unwrap();
             let events: Vec<Event> = if naming {
                 o.net
                     .drain_events_naming(|mention| {
@@ -1873,7 +1873,7 @@ impl Overrun {
         self.hand.move_on(self.limit.past());
         self.gate.open();
         returns.next();
-        self.net.catch_up();
+        self.net.catch_up().unwrap();
         firing
     }
 
@@ -1979,7 +1979,7 @@ fn a_try_past_its_limit_after_a_refused_write_tells_both() {
     let mut o = overrun(Runs::Inline, Limit::TimedOut, Then::Files, 2);
     let firing = o.net.fire(o.file).unwrap().expect("named");
     assert!(firing.is_between_tries());
-    o.net.catch_up();
+    o.net.catch_up().unwrap();
     let failed = firing
         .outcome()
         .and_then(petritype::Outcome::failure)
@@ -2011,7 +2011,7 @@ fn a_refused_write_is_told_after_the_limit_or_cancel_that_abandons_its_function(
         let ended = match ending {
             Some(limit) => {
                 o.hand.move_on(limit.past());
-                o.net.catch_up()
+                o.net.catch_up().unwrap()
             }
             None => o.net.cancel_in_flight(),
         };
@@ -2029,7 +2029,7 @@ fn a_refused_write_is_told_after_the_limit_or_cancel_that_abandons_its_function(
 
         o.gate.open();
         returns.next();
-        o.net.catch_up();
+        o.net.catch_up().unwrap();
         let returned: Vec<Option<String>> = o
             .net
             .drain_events()
@@ -2060,7 +2060,7 @@ fn a_refused_write_after_the_limit_is_told_in_the_caller_s_words() {
         if found_running {
             o.begun();
             o.hand.move_on(Limit::TimedOut.past());
-            o.net.catch_up();
+            o.net.catch_up().unwrap();
             o.gate.open();
         } else {
             o.ended_late(runs);

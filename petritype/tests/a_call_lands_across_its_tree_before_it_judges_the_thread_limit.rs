@@ -435,7 +435,7 @@ fn a_catch_up_a_cancel_and_a_wait_land_inside_before_they_launch_a_try_due() {
 
         match call {
             Landing::CatchUp => {
-                net.catch_up();
+                net.catch_up().unwrap();
             }
             Landing::Cancel => {
                 net.cancel(reserved.id()).unwrap();

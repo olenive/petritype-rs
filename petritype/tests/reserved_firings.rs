@@ -997,7 +997,7 @@ fn a_reservation_is_never_timed_out() {
         .id();
     let mut net = b.build().unwrap();
     let reserved = net.fire(approve).unwrap().expect("named");
-    assert_eq!(net.catch_up(), []);
+    assert_eq!(net.catch_up().unwrap(), []);
     assert_eq!(net.cancel_in_flight().len(), 1);
     assert!(
         matches!(reserved.outcome(), Some(Outcome::Failed(failed)) if failed.kind == FailureKind::Cancelled),

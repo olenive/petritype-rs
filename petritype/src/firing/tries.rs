@@ -11,7 +11,10 @@ use std::sync::{Arc, Weak};
 
 use crate::clock::{DueKind, SystemTime};
 use crate::encapsulated::{Hold, RefusedNets};
-use crate::error::{FiringFailed, LaterFailure, Panicked, WaitFailed, failure_text};
+use crate::error::{
+    FiringFailed, LaterFailure, NetError, Panicked, Stays, ThreadUnavailable, WaitFailed,
+    failure_text,
+};
 use crate::event::{Event, FailureKind, InputToken};
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::limits::{LeftBehind, RoomReserved};
@@ -20,7 +23,7 @@ use crate::observe::resume;
 use crate::transition::{BetweenTries, Flight, FlightMark, Stage};
 
 use super::hand_over::SharedError;
-use super::{Arg, Firing, FunctionWatch, Holding, Launched, Seats};
+use super::{Arg, Firing, FunctionWatch, Holding, Launched, Seats, Unseated};
 
 /// When a firing's next try is due: the instant its last try was found
 /// failed, the start its wait counts from, and the instant its wait
@@ -322,25 +325,32 @@ impl Net {
     /// room for more; none while a function the engine abandoned runs in
     /// its net or a net around holds it still, as a scope lent it. Returns
     /// how many it launched.
-    pub(crate) fn launch_due_tries(&mut self, seats: &mut dyn Seats) -> usize {
+    ///
+    /// # Errors
+    ///
+    /// As [`launch_due_try`](Net::launch_due_try)'s, none launched after.
+    pub(crate) fn launch_due_tries(
+        &mut self,
+        seats: &mut dyn Seats,
+    ) -> Result<usize, ThreadUnavailable> {
         if !self.has_between_tries() {
-            return 0;
+            return Ok(0);
         }
         let due = self.due_tries();
         if due.is_empty()
             || self.refuse_while_abandoned().is_err()
             || self.refuse_while_held().is_err()
         {
-            return 0;
+            return Ok(0);
         }
         let mut launched = 0;
         for (_, id, transition) in due {
             if !seats.more() {
                 break;
             }
-            launched += usize::from(self.launch_due_try(id, transition, seats));
+            launched += usize::from(self.launch_due_try(id, transition, seats)?);
         }
-        launched
+        Ok(launched)
     }
 
     /// Launches the next try of firing `id` of `transition`, of this net,
@@ -353,17 +363,24 @@ impl Net {
     /// tries remain, of kind [`ParameterCopy`](FailureKind::ParameterCopy),
     /// its tokens back, no seat taken and nothing launched; the firing,
     /// ended, is handed to `seats` ([`Seats::ended`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ThreadUnavailable`] when the system refuses it a thread with no
+    /// call on a thread counted in the tree, so that no landing could give
+    /// one back (`firing.md` 27): the firing stays between tries, its try
+    /// due.
     pub(crate) fn launch_due_try(
         &mut self,
         id: FiringId,
         transition: TransitionId,
         seats: &mut dyn Seats,
-    ) -> bool {
+    ) -> Result<bool, ThreadUnavailable> {
         let between = self.transitions[transition.0 as usize]
             .flight(id)
             .is_some_and(|flight| flight.is_between_tries());
         if !between || !seats.can_start(self, transition) {
-            return false;
+            return Ok(false);
         }
         // The parameters the try is handed, copied before a seat is
         // taken: a copy that panics fails the firing, and an observer
@@ -375,11 +392,15 @@ impl Net {
                     self.keeping_panics(|net| net.fail_try_unlaunched(id, transition, panicked));
                 seats.ended(self, firing);
                 resume(told);
-                return false;
+                return Ok(false);
             }
         };
-        let Ok(Some(seat)) = seats.seat(self, transition) else {
-            return false;
+        let seat = match seats.seat(self, transition) {
+            Ok(Some(seat)) => seat,
+            Err(Unseated::Thread(refused)) => {
+                return Err(refused.staying(Stays::BetweenTries(id)));
+            }
+            Ok(None) | Err(Unseated::Spawner(_)) => return Ok(false),
         };
         let wake = seats.wake().cloned();
         // An observer that panics at the launch does so once the try is
@@ -391,7 +412,7 @@ impl Net {
         });
         seats.tried(self, firing);
         resume(told);
-        true
+        Ok(true)
     }
 
     /// Every try due in this net and in every net inside it, at any depth,
@@ -710,15 +731,19 @@ impl Net {
     /// without a call on that net. Hands back every firing it ended, each
     /// net's in the order of their ids and a net's before those inside it,
     /// those of a net inside with the way down to it ([`Firing::path`]).
-    pub fn catch_up_deep(&mut self) -> Vec<Firing> {
-        self.one_call(|_| false, Net::land_and_launch_due_deep)
+    ///
+    /// # Errors
+    ///
+    /// As [`catch_up`](Net::catch_up)'s.
+    pub fn catch_up_deep(&mut self) -> Result<Vec<Firing>, NetError> {
+        self.one_call(Result::is_err, Net::land_and_launch_due_deep)
     }
 
     /// [`catch_up_deep`](Net::catch_up_deep), within its call.
-    fn land_and_launch_due_deep(&mut self) -> Vec<Firing> {
+    fn land_and_launch_due_deep(&mut self) -> Result<Vec<Firing>, NetError> {
         let mut ended = self.land_down();
         for firing in self
-            .launch_tries_due()
+            .launch_tries_due()?
             .into_iter()
             .filter(|firing| firing.outcome().is_some())
         {
@@ -727,14 +752,14 @@ impl Net {
                 None => ended.push((firing.nested_ids.clone(), vec![firing])),
             }
         }
-        ended
+        Ok(ended
             .into_iter()
             .flat_map(|(_, mut own)| {
                 own.sort_by_key(|firing| firing.id.0);
                 own.dedup();
                 own
             })
-            .collect()
+            .collect())
     }
 
     /// What every call that can launch does first (`firing.md` 2), before

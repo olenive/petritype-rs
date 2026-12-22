@@ -1433,7 +1433,7 @@ fn run_subnet_case(ops: Vec<SubnetOp>) -> Result<(), TestCaseError> {
                 );
             }
             SubnetOp::CatchUpDeep => {
-                let ended = f.outer.catch_up_deep();
+                let ended = f.outer.catch_up_deep().unwrap();
                 for firing in &ended {
                     if firing.net() == f.inner_id {
                         prop_assert_eq!(
@@ -1511,7 +1511,7 @@ fn run_subnet_case(ops: Vec<SubnetOp>) -> Result<(), TestCaseError> {
             }
             SubnetOp::SweepInner => {
                 let _ = f.outer.subnet_scope(f.sub.id(), |inner| {
-                    let _ = inner.catch_up();
+                    let _ = inner.catch_up().unwrap();
                 });
             }
         }
@@ -1538,7 +1538,7 @@ fn run_subnet_case(ops: Vec<SubnetOp>) -> Result<(), TestCaseError> {
     )?;
     let released = hub.release_all(FunctionAction::Succeed);
     returns.wait_n(released);
-    let caught = f.outer.catch_up_deep();
+    let caught = f.outer.catch_up_deep().unwrap();
     check_subnet_invariants(
         &mut f,
         &hub,
@@ -1549,7 +1549,7 @@ fn run_subnet_case(ops: Vec<SubnetOp>) -> Result<(), TestCaseError> {
     )?;
     f.outer
         .subnet_scope(f.sub.id(), |inner| {
-            let _ = inner.catch_up();
+            let _ = inner.catch_up().unwrap();
         })
         .expect("subnet no longer held after cancel");
     check_subnet_invariants(
@@ -2682,7 +2682,7 @@ fn run_carried_case(ops: Vec<CarriedOp>) -> Result<(), TestCaseError> {
                 }
             }
             CarriedOp::CatchUpDeep => {
-                let ended = f.outer.catch_up_deep();
+                let ended = f.outer.catch_up_deep().unwrap();
                 for firing in &ended {
                     if firing.net() == f.outer.id() {
                         prop_assert!(firing.path().is_empty());
@@ -2756,7 +2756,7 @@ fn run_carried_case(ops: Vec<CarriedOp>) -> Result<(), TestCaseError> {
             CarriedOp::SweepInner { slot } => {
                 if let Some((tok, _)) = pick_yard_token(&f.outer, f.yard.id(), slot) {
                     let _ = f.outer.nested_scope(f.yard.id(), tok, |nets| {
-                        let _ = nets[0].1.catch_up();
+                        let _ = nets[0].1.catch_up().unwrap();
                     });
                 }
             }
@@ -2797,7 +2797,7 @@ fn run_carried_case(ops: Vec<CarriedOp>) -> Result<(), TestCaseError> {
         Some(&cancelled_after),
         "final cancel_in_flight after release",
     )?;
-    let caught = f.outer.catch_up_deep();
+    let caught = f.outer.catch_up_deep().unwrap();
     check_carried_invariants(
         &mut f,
         &hub,
@@ -2810,7 +2810,7 @@ fn run_carried_case(ops: Vec<CarriedOp>) -> Result<(), TestCaseError> {
     for tok in tokens {
         f.outer
             .nested_scope(f.yard.id(), tok, |nets| {
-                let _ = nets[0].1.catch_up();
+                let _ = nets[0].1.catch_up().unwrap();
             })
             .expect("carrier no longer read after cancel");
     }

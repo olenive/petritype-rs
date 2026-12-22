@@ -1133,7 +1133,7 @@ fn run_indefinitely_names_only_the_abandoned_functions_it_does_not_wait_for() {
         gate.arrivals(3);
         hand.move_on(Duration::from_secs(6));
         // Failed before the run, which a failure then does not end.
-        net.catch_up();
+        net.catch_up().unwrap();
         assert_eq!(net.abandoned().len(), 3, "{mode:?}");
         let bell = RunSignal::new();
         let (run, net) = within_patience("the run", move || {
@@ -1513,7 +1513,7 @@ fn a_run_until_stopped_launches_a_try_due_as_a_run_to_its_end_does() {
         let returns = Returns::of(&mut net);
         net.fire(charge).unwrap().unwrap();
         returns.next();
-        net.catch_up();
+        net.catch_up().unwrap();
         net.clear_wake_on_return();
         assert_eq!(net.firings_between_tries().len(), 1, "its first try failed");
         assert_eq!(net.advance().unwrap(), eight() + Duration::from_secs(1));
@@ -1603,7 +1603,7 @@ fn a_run_until_stopped_lands_a_try_its_fire_launched_as_a_run_to_its_end_does() 
         let returns = Returns::of(&mut net);
         net.fire(audit).unwrap().unwrap();
         returns.next();
-        net.catch_up();
+        net.catch_up().unwrap();
         net.clear_wake_on_return();
         assert_eq!(
             net.firings_between_tries().len(),
@@ -1672,7 +1672,7 @@ fn charge_due_and_pack(gate: &Gate) -> (Net, PlaceRef<u32>, PlaceRef<u32>) {
     let returns = Returns::of(&mut net);
     net.fire(charge).unwrap().unwrap();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     net.clear_wake_on_return();
     assert_eq!(net.firings_between_tries().len(), 1, "its first try failed");
     assert_eq!(net.advance().unwrap(), eight() + Duration::from_secs(1));
@@ -2407,7 +2407,7 @@ fn a_firing_each_round_ends_itself_that_fails_ends_the_run() {
                     }
                     EndedBy::CatchUp => {
                         returns.next();
-                        assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+                        assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
                     }
                     EndedBy::Waited | EndedBy::Inline => {}
                 }
@@ -2918,7 +2918,7 @@ fn the_first_failure_told_is_the_run_s_error() {
             }
             gate.open();
             returns.next();
-            assert_eq!(net.catch_up().len(), 1, "Work, failed");
+            assert_eq!(net.catch_up().unwrap().len(), 1, "Work, failed");
             if !ring_first {
                 rings(net);
             }

@@ -158,7 +158,7 @@ fn an_async_function_runs_as_a_task_on_the_executor_given() {
         "begun at the task's first step"
     );
     by_hand.run_until_stalled();
-    assert_eq!(net.catch_up(), firings);
+    assert_eq!(net.catch_up().unwrap(), firings);
     assert_eq!(values(&net, out), [10, 20, 30]);
     assert_eq!(*ran_on.lock().unwrap(), [here, here, here]);
 }
@@ -191,7 +191,7 @@ fn async_firings_count_against_auto_concurrency_alone() {
     assert_eq!(signal.arrived(), 3);
     signal.give();
     by_hand.run_until_stalled();
-    assert_eq!(k.net.catch_up(), firings);
+    assert_eq!(k.net.catch_up().unwrap(), firings);
     assert_eq!(values(&k.net, k.out), [2, 3, 4]);
 }
 
@@ -359,7 +359,7 @@ fn a_reservation_needs_no_spawner_until_its_launch() {
     assert_eq!(launched, reserved);
     signal.give();
     by_hand.run_until_stalled();
-    assert_eq!(k.net.catch_up(), [reserved]);
+    assert_eq!(k.net.catch_up().unwrap(), [reserved]);
     assert_eq!(values(&k.net, k.out), [8]);
 }
 
@@ -401,7 +401,7 @@ fn a_firing_that_ends_before_its_first_step_never_runs_its_function() {
     by_hand.run_until_stalled();
     assert_eq!(by_hand.tasks(), 0, "each task ended at its first step");
     assert_eq!(called.load(Ordering::SeqCst), 0, "no function was called");
-    assert_eq!(net.catch_up(), std::slice::from_ref(&late));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&late));
     let failed = failure(&late);
     assert_eq!(failed.kind, FailureKind::TimedOut);
     let timed_out = failed.error.downcast_ref::<TimedOut>().unwrap();
@@ -456,7 +456,7 @@ fn past_its_limit_a_waiting_function_is_stopped_at_the_next_call() {
     );
     assert!(!dropped.load(Ordering::SeqCst));
 
-    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
     let failed = failure(&firing);
     assert_eq!(failed.kind, FailureKind::TimedOut);
     let timed_out = failed.error.downcast_ref::<TimedOut>().unwrap();
@@ -533,7 +533,7 @@ fn a_function_stopped_inside_a_step_is_abandoned_until_the_step_returns() {
     let firing = net.fire(slow).unwrap().unwrap();
     gate.arrivals(1);
     hand.move_on(secs(6));
-    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
     let failed = failure(&firing);
     let timed_out = failed.error.downcast_ref::<TimedOut>().unwrap();
     assert!(timed_out.abandoned, "inside its step: abandoned");
@@ -547,7 +547,7 @@ fn a_function_stopped_inside_a_step_is_abandoned_until_the_step_returns() {
     net.record_events(true);
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     let events: Vec<Event> = net.drain_events().collect();
     assert!(
         events
@@ -602,7 +602,7 @@ fn past_its_deadline_the_next_call_stops_the_function() {
     );
     assert!(firing.outcome().is_none(), "advance fails nothing");
     assert!(!dropped.load(Ordering::SeqCst));
-    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
     let failed = failure(&firing);
     assert_eq!(failed.kind, FailureKind::DeadlinePassed);
     let passed = failed.error.downcast_ref::<DeadlinePassed>().unwrap();
@@ -658,7 +658,7 @@ fn a_task_its_executor_lets_go_of_fails_its_firing_as_cancelled() {
     let firing = k.net.fire(k.fetch).unwrap().unwrap();
     by_hand.run_until_stalled();
     by_hand.let_go_of_all();
-    assert_eq!(k.net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(k.net.catch_up().unwrap(), std::slice::from_ref(&firing));
     let failed = failure(&firing);
     assert_eq!(failed.kind, FailureKind::Cancelled);
     assert_eq!(failed.error.to_string(), LET_GO);
@@ -999,7 +999,7 @@ fn each_try_is_a_new_task_and_a_try_stopped_at_its_limit_tries_again() {
     hand.move_on(secs(6));
     // The call stops the first try, which goes between tries, and launches
     // the next, a new task.
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(firing.outcome().is_none());
     assert_eq!(
         by_hand.tasks(),
@@ -1008,7 +1008,7 @@ fn each_try_is_a_new_task_and_a_try_stopped_at_its_limit_tries_again() {
     );
     by_hand.run_until_stalled();
     assert_eq!(by_hand.tasks(), 0);
-    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
     assert!(firing.outcome().unwrap().landed());
     assert_eq!(
         *handed.lock().unwrap(),
@@ -1057,7 +1057,7 @@ fn a_try_stopped_in_its_step_and_gone_between_tries_keeps_its_tokens_in_use() {
     let firing = net.fire(slow).unwrap().unwrap();
     gate.arrivals(1);
     hand.move_on(secs(6));
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(firing.is_between_tries());
     assert_eq!(net.abandoned().len(), 1, "its try runs on in its step");
     // Cancelled between tries, the firing puts its tokens back, which the
@@ -1070,7 +1070,7 @@ fn a_try_stopped_in_its_step_and_gone_between_tries_keeps_its_tokens_in_use() {
     assert!(status.waiting_for_free_token);
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty());
     assert_eq!(
         net.transition_status(slow).unwrap().enabling_degree,
@@ -1233,7 +1233,7 @@ fn a_function_that_blocks_its_executor_past_its_limit_ends_late() {
     net.set_spawner(by_hand.spawner()).unwrap();
     let firing = net.fire(fetch).unwrap().unwrap();
     by_hand.run_until_stalled();
-    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
     let failed = failure(&firing);
     let timed_out = failed.error.downcast_ref::<TimedOut>().unwrap();
     assert!(timed_out.begun && !timed_out.abandoned);
@@ -1376,7 +1376,7 @@ fn an_async_batch_firing_is_one_task_handed_lists_of_loans() {
     let firing = net.fire(pack).unwrap().unwrap();
     assert_eq!(by_hand.tasks(), 1, "one task");
     by_hand.run_until_stalled();
-    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
     assert!(firing.outcome().unwrap().landed(), "{:?}", firing.outcome());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(values(&net, boxes), [1, 2, 3, 4]);
@@ -1470,7 +1470,7 @@ fn a_wait_that_would_block_a_calling_thread_executor_is_refused() {
     by_hand.run_until_stalled();
     let waited = k.net.wait(std::slice::from_ref(&firing)).unwrap();
     assert!(matches!(&waited[..], [Waited::Ended(outcome)] if outcome.landed()));
-    k.net.catch_up();
+    k.net.catch_up().unwrap();
     assert_eq!(k.net.count(k.out.id()), 1);
 
     // A run comes to it: the sequential one at the fire it would wait for,
@@ -1497,7 +1497,7 @@ fn a_wait_that_would_block_a_calling_thread_executor_is_refused() {
     );
     blocked.give();
     by_hand.run_until_stalled();
-    assert_eq!(k2.net.catch_up().len(), 1);
+    assert_eq!(k2.net.catch_up().unwrap().len(), 1);
     let _ = &mut k;
 }
 
@@ -1971,7 +1971,7 @@ fn a_wait_for_a_try_not_yet_launched_is_refused_on_the_calling_thread() {
     let firing = k.net.fire(k.fetch).unwrap().unwrap();
     by_hand.run_until_stalled();
     k.hand.move_on(secs(6));
-    k.net.catch_up();
+    k.net.catch_up().unwrap();
     assert!(firing.is_between_tries());
     let refused = k.net.wait(std::slice::from_ref(&firing));
     assert!(
@@ -1994,7 +1994,7 @@ fn a_task_let_go_of_before_its_job_comes_fails_its_firing_as_cancelled() {
         }))
         .unwrap();
     let firing = k.net.fire(k.fetch).unwrap().unwrap();
-    assert_eq!(k.net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(k.net.catch_up().unwrap(), std::slice::from_ref(&firing));
     let failed = failure(&firing);
     assert_eq!(failed.kind, FailureKind::Cancelled);
     assert!(failed.error.to_string().contains("let go of its task"));

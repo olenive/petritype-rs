@@ -205,7 +205,7 @@ fn a_function_still_running_is_abandoned_until_it_returns() {
     gate.open();
     returns.next();
     net.drain_events().for_each(drop);
-    assert!(net.catch_up().is_empty(), "nothing to land");
+    assert!(net.catch_up().unwrap().is_empty(), "nothing to land");
     assert_eq!(
         net.drain_events().collect::<Vec<_>>(),
         [Event::FunctionReturned {
@@ -347,7 +347,7 @@ fn a_firing_inside_a_token_s_net_is_cancelled_with_the_way_down_to_it() {
     gate.open();
     returns.next();
     net.nested_scope(desk.id(), token, |nets| {
-        nets[0].1.catch_up();
+        nets[0].1.catch_up().unwrap();
     })
     .unwrap();
     assert_eq!(inside(&net), 0);
@@ -372,7 +372,7 @@ fn a_handle_kept_after_its_function_returned_holds_its_token() {
     net.cancel_in_flight();
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(
         net.abandoned().is_empty(),
         "it has returned, and the net knows"
@@ -443,7 +443,7 @@ fn a_new_net_takes_on_the_functions_of_firings_still_in_flight_in_the_old() {
 
     gate.open();
     returns.next();
-    after.catch_up();
+    after.catch_up().unwrap();
     assert!(after.abandoned().is_empty());
     assert!(
         matches!(
@@ -455,7 +455,7 @@ fn a_new_net_takes_on_the_functions_of_firings_still_in_flight_in_the_old() {
 
     inner_gate.open();
     returns.next();
-    after.catch_up();
+    after.catch_up().unwrap();
     after
         .fire_and_wait(after.transition_named("Work").unwrap())
         .expect("launches again");
@@ -560,7 +560,7 @@ fn cancel_in_flight_hands_back_a_firing_swept_while_landing_another() {
     gate_live.open();
     returns.next();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
 }
 
 /// `cancel_in_flight` descends into a nested net whose only active firing is

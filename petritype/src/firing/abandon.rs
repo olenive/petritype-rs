@@ -779,10 +779,12 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// Refused as a launch is for naming what it cancels, and for nothing
-    /// else, the first that applies, nothing changed:
+    /// Refused as a launch is for naming what it cancels, the first that
+    /// applies, nothing cancelled:
     /// [`NetError::UnknownTransition`], then [`NetError::NotReserved`] when
-    /// nothing named is reserved.
+    /// nothing named is reserved. Before either, and as any call that lands,
+    /// [`NetError::ThreadUnavailable`] for a try due anywhere in the tree
+    /// that the system refuses a thread ([`catch_up`](Net::catch_up)).
     pub fn cancel(&mut self, reserved: impl Into<Reservation>) -> Result<Firing, NetError> {
         let reserved = reserved.into();
         self.one_call(Result::is_err, |net| net.catch_up_and_cancel(reserved))
@@ -790,7 +792,7 @@ impl Net {
 
     /// [`cancel`](Net::cancel), within its call.
     fn catch_up_and_cancel(&mut self, reserved: Reservation) -> Result<Firing, NetError> {
-        self.catch_up();
+        self.catch_up()?;
         if let Reservation::Oldest(transition) = reserved
             && !self.knows(transition)
         {
@@ -1765,7 +1767,7 @@ mod tests {
 
         // The next call that lands ends it: the token is back where it was,
         // with its id, ahead of the new.
-        assert_eq!(net.catch_up().len(), 1);
+        assert_eq!(net.catch_up().unwrap().len(), 1);
         assert!(net.in_flight().is_empty());
         assert!(
             net.transition_status(copy).unwrap().enabled,
@@ -1883,7 +1885,7 @@ mod tests {
             .expect("enabled")
             .start(move |completed| done.send(completed).expect("the test listens"));
         drop(came.recv().expect("the function returns"));
-        net.catch_up();
+        net.catch_up().unwrap();
         let events: Vec<Event> = net.drain_events().collect();
         assert_eq!(
             failures(&events)
@@ -1938,7 +1940,7 @@ mod tests {
                 f.net.wait(&[ended]).expect("its own");
             }),
             ("catch_up", |f, _, _| {
-                f.net.catch_up();
+                f.net.catch_up().unwrap();
             }),
             ("cancel", |f, _, _| {
                 assert!(matches!(
@@ -2069,7 +2071,7 @@ mod tests {
             assert_eq!(f.net.in_flight(), [f.copy], "{name}: still in flight");
             assert_eq!(f.net.counts().failed, 0, "{name}");
 
-            f.net.catch_up();
+            f.net.catch_up().unwrap();
             let events: Vec<Event> = f.net.drain_events().collect();
             assert_eq!(
                 failures(&events)
@@ -2170,7 +2172,7 @@ mod tests {
         drop(second);
         drop(first);
         net.drain_events().for_each(drop);
-        net.catch_up();
+        net.catch_up().unwrap();
         let events: Vec<Event> = net.drain_events().collect();
         let ended: Vec<(FiringId, PlaceId)> = failures(&events)
             .into_iter()
@@ -2208,7 +2210,7 @@ mod tests {
         let dropped = net.launch_by_hand(cook).expect("a second cook");
         let dropped_id = dropped.id();
         drop(dropped);
-        let ended = net.catch_up();
+        let ended = net.catch_up().unwrap();
         assert_eq!(ended.len(), 1);
         assert_eq!(ended[0].id(), dropped_id);
         assert!(
@@ -2302,7 +2304,7 @@ mod tests {
             ),
             "a lend notices nothing: the token is still taken"
         );
-        net.catch_up();
+        net.catch_up().unwrap();
         net.nested_scope(desks.id(), token, |nets| {
             assert_eq!(nets.len(), 1, "back, and lent as any token is");
         })
@@ -2373,7 +2375,7 @@ mod tests {
         let completed = net.launch_by_hand(work).expect("enabled").run();
         assert!(!completed.succeeded());
         drop(completed);
-        let failed = net.catch_up();
+        let failed = net.catch_up().unwrap();
         assert_eq!(failed.len(), 1);
         let kinds: Vec<FailureKind> = failures(&net.drain_events().collect::<Vec<_>>())
             .into_iter()
@@ -2622,7 +2624,7 @@ mod tests {
             let _ = net.land(completed);
         } else {
             drop(completed);
-            net.catch_up();
+            net.catch_up().unwrap();
         }
         let events: Vec<(FailureKind, String)> = net
             .drain_events()
@@ -2719,7 +2721,7 @@ mod tests {
                 .expect("the function returns");
             hand.move_on(past);
             drop(completed);
-            net.catch_up();
+            net.catch_up().unwrap();
             let Some(Outcome::Failed(failed)) = firing.outcome() else {
                 panic!("{ends:?}: failed, not {:?}", firing.outcome());
             };
@@ -3011,7 +3013,7 @@ mod tests {
             if let Some(poller) = poller {
                 poller.join().unwrap();
             }
-            net.catch_up();
+            net.catch_up().unwrap();
             let told: Vec<bool> = net
                 .drain_events()
                 .filter_map(|event| match event {
@@ -3124,7 +3126,7 @@ mod tests {
                     hand.move_on(Duration::from_secs(6));
                 }
 
-                let ended = net.catch_up();
+                let ended = net.catch_up().unwrap();
                 assert!(net.abandoned().is_empty(), "{case}: nothing runs on");
                 if late {
                     assert_eq!(ended, std::slice::from_ref(&firing), "{case}");
@@ -3149,7 +3151,7 @@ mod tests {
                 if let Some(poller) = poller {
                     poller.join().unwrap();
                 }
-                net.catch_up();
+                net.catch_up().unwrap();
                 if !late {
                     let Some(Outcome::Failed(failed)) = firing.outcome() else {
                         panic!("{case}: failed, not {:?}", firing.outcome());
@@ -3327,7 +3329,7 @@ mod tests {
                     // what had returned and its cancel of the rest does.
                     let ended = match ended_by {
                         EndedBy::Cancel => net.cancel_own(),
-                        _ => net.catch_up(),
+                        _ => net.catch_up().unwrap(),
                     };
                     assert_eq!(ended, std::slice::from_ref(&firing), "{case}");
                     assert!(net.abandoned().is_empty(), "{case}: nothing runs on");
@@ -3374,7 +3376,7 @@ mod tests {
                     if let Some(poller) = poller {
                         poller.join().unwrap();
                     }
-                    net.catch_up();
+                    net.catch_up().unwrap();
                     let told: Vec<(FailureKind, String, bool)> = net
                         .drain_events()
                         .filter_map(|event| match event {
@@ -3413,7 +3415,7 @@ mod tests {
         assert!(polled.is_ready(), "the task ends");
         hand.move_on(Duration::from_secs(6));
 
-        assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+        assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
         let Some(Outcome::Failed(failed)) = firing.outcome() else {
             panic!("failed, not {:?}", firing.outcome());
         };
@@ -3516,7 +3518,7 @@ mod tests {
             came.recv_timeout(Duration::from_secs(20))
                 .expect("the function returns"),
         );
-        let ended = net.catch_up();
+        let ended = net.catch_up().unwrap();
         let Some(Outcome::Failed(failed)) = ended[0].outcome() else {
             panic!("dropped, not {:?}", ended[0].outcome());
         };
@@ -3605,7 +3607,7 @@ mod tests {
         ));
         assert_eq!(net.drain_events().count(), 0, "refused, nothing changed");
         assert_eq!(net.in_flight(), [copy]);
-        net.catch_up();
+        net.catch_up().unwrap();
         net.import_marking(&crate::Marking::new())
             .expect("nothing is in flight once the dropped firing is ended");
         let events: Vec<Event> = net.drain_events().collect();
@@ -3695,7 +3697,7 @@ mod tests {
 
             let ended = if timed_out {
                 hand.move_on(Duration::from_secs(61));
-                net.catch_up()
+                net.catch_up().unwrap()
             } else {
                 net.cancel_in_flight()
             };
@@ -3734,7 +3736,7 @@ mod tests {
                 run_parked();
             }
             net.drain_events().for_each(drop);
-            net.catch_up();
+            net.catch_up().unwrap();
             assert!(
                 matches!(
                     net.drain_events().collect::<Vec<_>>()[..],

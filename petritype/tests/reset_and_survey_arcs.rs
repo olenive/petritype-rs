@@ -772,7 +772,7 @@ fn a_failed_or_dropped_reader_gives_its_share_back() {
     );
     going.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty(), "its function returned");
     assert!(net.token_held_by(light.light.id(), lamp[0]).is_empty());
     net.fire_and_wait(light.change)

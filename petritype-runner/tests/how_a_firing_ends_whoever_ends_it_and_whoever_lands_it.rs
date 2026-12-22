@@ -889,7 +889,7 @@ impl Yard {
             .expect("named");
         if case.runs == Runs::Inline {
             // The fire has run it, and landed or failed it.
-            self.net.catch_up();
+            self.net.catch_up().unwrap();
             return (firing, None);
         }
         self.hooks.gate.arrivals(1);
@@ -911,7 +911,7 @@ impl Yard {
             self.heard.all(self.hooks.calls());
         }
         // Tells a return, and lands nothing more.
-        self.net.catch_up();
+        self.net.catch_up().unwrap();
         (firing, run)
     }
 
@@ -943,9 +943,9 @@ impl Yard {
                         self.heard.next();
                     }
                     if case.who == Who::Around {
-                        self.net.catch_up();
+                        self.net.catch_up().unwrap();
                     } else {
-                        self.on_park(|net, _| net.catch_up());
+                        self.on_park(|net, _| net.catch_up().unwrap());
                     }
                     if self.ended() {
                         return None;
@@ -1028,7 +1028,7 @@ impl Yard {
                     hooks.gate.open();
                     if catches_up {
                         heard.next();
-                        net.catch_up();
+                        net.catch_up().unwrap();
                     }
                 }
             },

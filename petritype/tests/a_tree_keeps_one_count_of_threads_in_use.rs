@@ -124,7 +124,7 @@ fn two_nets_of_one_token_lent_together_count_each_other_s_calls() {
 
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.threads_in_use().is_empty());
 }
 
@@ -185,7 +185,7 @@ fn a_net_inside_read_alone_reads_the_tree_s_count() {
 
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     let in_lot = net.subnet(lot.id()).unwrap();
     assert_eq!(
         (
@@ -283,7 +283,7 @@ fn a_net_takes_the_calls_it_counts_out_of_its_tree_and_into_another() {
 
         gate.open();
         returns.next();
-        second.catch_up();
+        second.catch_up().unwrap();
         assert!(
             second.threads_in_use().is_empty(),
             "deep {deep}: its return told"
@@ -304,7 +304,7 @@ fn a_net_removed_with_its_token_takes_its_calls_out_of_the_count() {
         assert!(net.threads_in_use().is_empty(), "deep {deep}");
         gate.open();
         returns.next();
-        net.catch_up();
+        net.catch_up().unwrap();
         assert!(net.threads_in_use().is_empty(), "deep {deep}");
     }
 }

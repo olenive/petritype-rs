@@ -81,7 +81,7 @@ fn a_current_thread_runtime_s_spawner_refuses_a_wait() {
             tokio::task::yield_now().await;
         }
     });
-    assert_eq!(net.catch_up(), [firing]);
+    assert_eq!(net.catch_up().unwrap(), [firing]);
     assert_eq!(net.count(out.id()), 1);
 }
 
@@ -98,7 +98,7 @@ fn a_runtime_shut_down_fails_the_firing_as_cancelled() {
     let firing = net.fire(None).unwrap().unwrap();
     signal.arrivals(1);
     runtime.shutdown_timeout(Duration::from_secs(20));
-    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
     let failed = firing.outcome().and_then(Outcome::failure).unwrap();
     assert_eq!(failed.kind, FailureKind::Cancelled);
     assert_eq!(net.count(inbox.id()), 1, "its token is back");

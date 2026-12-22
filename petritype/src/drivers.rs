@@ -1238,6 +1238,16 @@ fn run_sequential(
     tally: &mut Tally,
 ) -> Result<RunSummary, DriverError> {
     let crew = Crew::new(net, None, Box::new(hire), None);
+    run_sequential_with(net, limits, tally, crew)
+}
+
+/// [`run_sequential`] with `crew`.
+fn run_sequential_with(
+    net: &mut Net,
+    limits: Limits,
+    tally: &mut Tally,
+    crew: Crew,
+) -> Result<RunSummary, DriverError> {
     let (ended, ending) = with_crew(net, tally, crew, |net, crew, tally, ending| {
         loop {
             tally.begin_round(net);
@@ -1522,7 +1532,9 @@ impl Tries<'_> {
     /// way down to its net. Each net the walk comes to first fails what is
     /// out of time there ([`Net::sweep_firings`]), a firing between tries past its
     /// deadline among them, whose try is then not launched; a failure is
-    /// told to the run as any is. Returns how many it launched.
+    /// told to the run as any is. A thread the system refuses one with no
+    /// call on a thread counted ends the run ([`ThreadUnavailable`]), and
+    /// the launching with it. Returns how many it launched.
     fn launch(&mut self, net: &mut Net) -> usize {
         let held = net.refuse_while_held().is_err();
         let due = net.tries_due_down(held, &mut self.above, &mut |inner| {
@@ -1544,11 +1556,18 @@ impl Tries<'_> {
                 if !seats.more() {
                     return None;
                 }
-                inner.launch_due_try(each.firing, each.transition, &mut seats);
-                Some(seats.launched)
+                let tried = inner.launch_due_try(each.firing, each.transition, &mut seats);
+                Some((seats.launched, tried))
             });
             match seated {
-                Ok(Some(count)) => launched += count as usize,
+                Ok(Some((count, tried))) => {
+                    launched += count as usize;
+                    if let Err(mut refused) = tried {
+                        refused.path = each.way.iter().map(|level| level.step.clone()).collect();
+                        self.ending.fail(StepError::ThreadUnavailable(refused));
+                        break;
+                    }
+                }
                 // The limits, the fuse or a failure end the launching.
                 Ok(None) => break,
                 // A net no longer where the walk found it launches nothing.
@@ -2352,8 +2371,10 @@ impl Pass<'_> {
             launched: 0,
         };
         // The tries due launch before anything new is chosen.
-        net.launch_due_tries(&mut seats);
-        let stepped = net.maximal_step(&mut seats);
+        let stepped = match net.launch_due_tries(&mut seats) {
+            Ok(_) => net.maximal_step(&mut seats),
+            Err(refused) => Err(StepError::ThreadUnavailable(refused)),
+        };
         let launched = seats.launched;
         match stepped {
             Ok(_) => {}
@@ -2841,6 +2862,7 @@ impl Crew {
                 reason: error.to_string(),
                 path: Vec::new(),
                 names: None,
+                stays: None,
             })),
         }
     }
@@ -3637,6 +3659,84 @@ mod tests {
         assert!(net.in_flight().is_empty());
     }
 
+    /// A try due that gets no worker, with nothing in flight, ends a run
+    /// that would launch it, in either mode, in the net run or a net inside
+    /// (`firing.md` 27): the error leads down to its net and says that its
+    /// firing stays between tries, as it does, and the next run with a
+    /// worker to be had launches the try. The run came to rest, saying
+    /// nothing.
+    #[test]
+    fn a_try_due_that_gets_no_worker_ends_the_run() {
+        for concurrent in [false, true] {
+            for within in [false, true] {
+                let case = format!("concurrent {concurrent}, within {within}");
+                let mut b = NetBuilder::new();
+                b.exposed();
+                let jobs = b.place::<u32>("Jobs");
+                b.seed(jobs, [1]);
+                let tried = AtomicBool::new(false);
+                b.transition(
+                    "Work",
+                    (TakeArc::new(jobs).named("job"),),
+                    (),
+                    move |_: Lent<u32>| {
+                        if tried.swap(true, Ordering::SeqCst) {
+                            Ok(())
+                        } else {
+                            Err(std::io::Error::other("not yet"))
+                        }
+                    },
+                )
+                .tries(2)
+                .wait_between_tries(crate::Timing::after(Duration::from_secs(10)));
+                if within {
+                    let inner = std::mem::take(&mut b).build().unwrap();
+                    b.exposed();
+                    b.subnet_place("Till", inner);
+                }
+                b.clock(Clock::simulated(nine()));
+                let mut net = b.build().unwrap();
+                run(&mut net, Mode::Sequential, Limits::default()).unwrap();
+                net.advance().unwrap();
+                assert_eq!(net.in_flight_summary().between_tries, 1, "{case}");
+
+                let run_it = |net: &mut Net, hire: Hire| {
+                    let crew = Crew::new(net, None, hire, None);
+                    let mut tally = Tally::default();
+                    if concurrent {
+                        run_concurrent_with(net, Limits::default(), &mut tally, crew)
+                    } else {
+                        run_sequential_with(net, Limits::default(), &mut tally, crew)
+                    }
+                };
+                let error = run_it(&mut net, Box::new(no_worker)).expect_err("no worker");
+                let DriverError::ThreadUnavailable { summary, error } = error else {
+                    panic!("{case}: {error}");
+                };
+                assert_eq!(summary.counts, Counts::default(), "{case}");
+                assert_eq!(error.path.len(), usize::from(within), "{case}");
+                assert_eq!(
+                    error.names.is_some(),
+                    within,
+                    "{case}: named from the net run"
+                );
+                let words = error.to_string();
+                assert!(
+                    words.contains(
+                        "(no threads here), so its firing 1 stays between tries, its next try due; "
+                    ),
+                    "{case}: {words}"
+                );
+                assert_eq!(net.in_flight_summary().between_tries, 1, "{case}");
+                assert_eq!(net.next_due(), Some(net.now()), "{case}: due still");
+
+                let summary = run_it(&mut net, Box::new(hire)).unwrap();
+                assert!(summary.quiesced, "{case}");
+                assert_eq!(summary.counts.landed, 1, "{case}");
+            }
+        }
+    }
+
     /// A run takes over a firing in flight whose transition function the
     /// net started, and leaves to the protocol runner one it launched and
     /// runs itself: the run ends with that one still in flight, and the
@@ -4342,7 +4442,7 @@ mod tests {
         for life in std::mem::take(&mut *kept.lock().unwrap()) {
             life();
         }
-        net.catch_up();
+        net.catch_up().unwrap();
         assert!(
             net.drain_events()
                 .any(|event| matches!(event, Event::FunctionReturned { .. }))
@@ -4509,7 +4609,7 @@ mod tests {
         returned
             .recv_timeout(Duration::from_secs(20))
             .expect("the worker hands its result on");
-        net.catch_up();
+        net.catch_up().unwrap();
         let told: Vec<(String, bool)> = net
             .drain_events()
             .filter_map(|event| match event {

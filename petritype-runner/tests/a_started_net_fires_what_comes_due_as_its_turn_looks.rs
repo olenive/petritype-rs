@@ -17,7 +17,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use petritype::{Clock, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, TakeArc, Timing};
+use petritype::{
+    Clock, ExternalState, Guard, Lent, Loan, ManualTime, Net, NetBuilder, TakeArc, Timing,
+};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -26,7 +28,7 @@ use serde_json::{Value, json};
 #[allow(dead_code)]
 mod gate;
 
-use gate::{Wakes, settle};
+use gate::{Wakes, refusing_executor, settle};
 
 /// The start of the simulated clock.
 const START: &str = "2030-01-01T00:00:00.000Z";
@@ -124,44 +126,31 @@ fn charging(hand: &ManualTime, armed: &Arc<AtomicBool>) -> Result<Net, LoadError
     Ok(b.build()?)
 }
 
-/// Whether the system refuses the threads [`refused`]'s net asks for. Only
+/// Whether the executor refuses the tasks [`refused`]'s net asks for. Only
 /// [`a_turn_more_reads_where_the_clock_moves_and_never_twice_in_a_row`]
 /// loads that net.
 static REFUSING: AtomicBool = AtomicBool::new(false);
 
-/// Starts a thread for a transition function, unless [`REFUSING`] says the
-/// system refuses one.
-fn refusing_starter(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
-    if REFUSING.load(Ordering::SeqCst) {
-        return Err(std::io::Error::other("no threads here"));
-    }
-    std::thread::spawn(work);
-    Ok(())
-}
-
-/// `Jobs [1] -Work-> Worked`, `Work` on a thread that
-/// [`refusing_starter`] starts, failing each try and trying again `WAIT`
-/// later. A try due that the system refuses a thread, with nothing in
-/// flight, is not launched and stays due, and whether a turn more would
-/// launch something does not ask the system for a thread: a reading the
-/// turn does not bear out.
+/// `Jobs [1] -Work-> Worked`, `Work` async, run by [`refusing_executor`],
+/// failing each try and trying again `WAIT` later. A try due that the
+/// executor refuses is not launched and stays due, and whether a turn more
+/// would launch something does not ask the executor: a reading the turn
+/// does not bear out.
 fn refused(hand: &ManualTime) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     b.clock(Clock::real().source(hand.clone()));
     let jobs = b.place::<u32>("Jobs");
     let worked = b.place::<u32>("Worked");
     b.seed(jobs, [1]);
-    b.transition(
+    b.transition_async(
         "Work",
         (TakeArc::new(jobs).named("job"),),
         (worked.named("worked"),),
-        |_: Lent<u32>| -> Result<(u32,), Refused> { Err(Refused) },
+        |_: Loan<u32>| async { Err::<(u32,), _>(Refused) },
     )
     .tries(2)
     .wait_between_tries(Timing::after(WAIT));
-    let mut net = b.build()?;
-    net.set_thread_starter(refusing_starter);
-    Ok(net)
+    Ok(b.build()?)
 }
 
 struct H {
@@ -181,6 +170,7 @@ impl H {
         let (source, arming) = (hand.clone(), Arc::clone(&armed));
         let entry = NetEntry::new("net", move |_: &Params| make(&source, &arming));
         let mut owner = Owner::new(vec![entry], Default::default(), Duration::from_secs(30));
+        owner.set_spawner(refusing_executor(&REFUSING));
         let wakes = Wakes::of(&mut owner);
         let mut h = H {
             owner,
@@ -327,7 +317,7 @@ fn a_try_that_comes_due_as_the_turn_looks_launches_in_a_turn_more() {
     );
 }
 
-/// `Work`'s next try comes due with the system refusing its thread and
+/// `Work`'s next try comes due with the executor refusing its task and
 /// nothing in flight. On a clock that moves the run's first turn launches
 /// nothing and reads that a turn more would launch the try, so it takes
 /// one; that turn launches nothing either, and the run stops rather than

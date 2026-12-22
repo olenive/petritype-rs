@@ -337,7 +337,7 @@ fn an_abandoned_function_holds_what_its_firing_read_and_put_back_until_it_return
         (1, 1),
         "counted as listed, until its return is told"
     );
-    net.catch_up();
+    net.catch_up().unwrap();
     assert_eq!(
         (net.in_flight_summary().abandoned, net.abandoned().len()),
         (0, 0)
@@ -427,7 +427,7 @@ fn a_firing_out_of_time_says_whether_its_function_was_abandoned() {
     let returns = Returns::of(&mut net);
     let firing = net.fire_with(work, ROOM).unwrap().expect("named");
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     let failure = firing
         .outcome()
         .and_then(petritype::Outcome::failure)
@@ -773,7 +773,7 @@ fn an_abandoned_function_holds_the_nets_its_tokens_carry() {
 
     gate.open();
     returns.take(2);
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.net_held_by(towed_id).is_empty());
     assert!(net.net_held_by(watched_id).is_empty());
 }
@@ -1126,7 +1126,7 @@ fn a_function_of_a_replaced_net_is_listed_whatever_the_new_net_has() {
 
     gate.open();
     returns.next();
-    after.catch_up();
+    after.catch_up().unwrap();
     assert!(after.drain_events().any(|event| event
         == Event::FunctionReturned {
             firing: firing.id(),

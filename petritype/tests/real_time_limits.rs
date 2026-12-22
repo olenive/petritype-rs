@@ -363,7 +363,7 @@ fn a_firing_out_of_time_is_noticed_at_the_next_call_that_lands() {
             w.net.wait(std::slice::from_ref(firing)).unwrap();
         }),
         ("catch_up", |w, firing| {
-            assert_eq!(w.net.catch_up(), std::slice::from_ref(firing));
+            assert_eq!(w.net.catch_up().unwrap(), std::slice::from_ref(firing));
         }),
         ("fire", |w, _| {
             assert!(matches!(
@@ -425,7 +425,7 @@ fn a_firing_out_of_time_is_noticed_at_the_next_call_that_lands() {
 
         gate.open();
         returns.next();
-        w.net.catch_up();
+        w.net.catch_up().unwrap();
         assert!(
             w.net.abandoned().is_empty(),
             "{name}: its function returned"
@@ -450,7 +450,7 @@ fn a_result_waiting_to_be_landed_is_not_late() {
     let_limit_pass(limit);
     w.net.put(w.out, 1);
     assert_eq!(w.net.in_flight(), [w.work], "still in flight, not late");
-    assert_eq!(w.net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(w.net.catch_up().unwrap(), std::slice::from_ref(&firing));
     assert!(firing.outcome().is_some_and(Outcome::landed), "in time");
     assert_eq!(w.net.count(w.out.id()), 2);
 

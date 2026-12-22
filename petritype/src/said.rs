@@ -770,6 +770,7 @@ mod tests {
             reason: "no threads here".to_owned(),
             path: path.clone(),
             names: names.clone(),
+            stays: None,
         };
         let no_spawner = NoSpawner {
             transition: TransitionId::new(0),
@@ -1169,6 +1170,7 @@ mod tests {
                         reason: "no threads here".to_owned(),
                         path: path.clone(),
                         names: None,
+                        stays: None,
                     },
                 }),
                 "the run stopped: transition \"Turn\" in a net inside this one, did not launch: no thread could be had for its transition function (no threads here), so nothing was taken and no firing was recorded; a transition function runs on a thread of its own unless its transition is declared inline",

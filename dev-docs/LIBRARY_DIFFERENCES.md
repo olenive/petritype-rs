@@ -72,6 +72,7 @@ on 2026-12-22. Where they still differ, the reason is one of language.
 | What settles a room two arcs of all would share by default | `declare a binding function that decides them: BindingFunctions.declaration_order() or BindingFunctions.even_shares(), or BindingFunctions.as_much_as_fits('a') to decide one and leave the other the rest`. | `...: BindingFunction::declaration_order(&[]) or BindingFunction::even_shares(&[]), or BindingFunction::as_much_as_fits("a") to decide one and leave the other the rest`. | Each names its own library's calls. |
 | How a binding function's refusal says to write an argument | `Annotate it with the arc's own type`, `annotate it with the parameter's type`, `annotate it Candidates[T]`. | `Take it as a guard takes the arc`, `take it as &T, the parameter's type`, `take it as Candidates<'_, T>`. | Rust reads an argument's type, written in the signature, not an annotation. |
 | Why no thread could be had | The exception's type and words: `(RuntimeError: can't start new thread)`. | The `io::Error`'s words alone. | The error is always an `io::Error`. |
+| What a runner says before a thread that could not be had | Nothing: `transition 'Work' did not launch: …`. | What was refused, as before every refusal: `a firing is refused: transition "Work" did not launch: …`, and `the run's next firing is refused: …` where a net stops. | The library's refusal names no act, so the runner adds it to each. |
 
 ## DOT drawings
 
@@ -94,4 +95,5 @@ The rules' Drawn lines give only what both libraries write.
 
 | Defect | Confirmed in | The other library |
 |---|---|---|
+| A try due of an async function that no executor takes launches nothing, and a fire, a step, a catch-up, a wait or a started net says nothing of it: the net stops `no_enabled_transitions`. Its runs end with `NoSpawner` (2026-12-22). | Rust (`Net::launch_due_try`; `rs/tests/a_started_net_fires_what_comes_due_as_its_turn_looks.rs` of the runner goes by it). `firing.md` 14 says a fire, a step and a run end with that error. | Python: an async function runs in the loop the call is made in, so there is always one. |
 | A restored net is said to number its firings from 1. It counts on instead from any firings the template's factory made while building it (not checked again). | Python: restore is the factory plus a load, and neither resets the counter. | Rust the same. No test in either. `from-outside.md` 12 leaves the numbering out; 15 says a duplicate numbers from 1. |

@@ -189,13 +189,13 @@ fn abandoned(net: &mut Net, at: Where, due: Due, hand: &ManualTime, gate: &Gate)
     if due == Due::Try {
         let charge = named(net, "Charge");
         returns.next();
-        drop(net.catch_up());
+        drop(net.catch_up().unwrap());
         assert!(charge.is_between_tries());
     }
     let work = named(net, "Work");
     gate.arrivals(1);
     hand.move_on(secs(6));
-    drop(net.catch_up());
+    drop(net.catch_up().unwrap());
     let kind = work.outcome().and_then(Outcome::failure).map(|it| it.kind);
     assert_eq!(kind, Some(FailureKind::TimedOut));
     assert!(net.function_still_running().is_some());

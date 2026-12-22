@@ -3730,8 +3730,12 @@ impl std::fmt::Display for Outranked {
 }
 
 /// No thread could be had for the transition function of a transition that
-/// is not inline, so it did not launch: no token was taken, no firing made
-/// and no id spent. In a browser, which has no threads, only an
+/// is not inline, so it did not launch: for a firing not yet chosen no
+/// token was taken, no firing made and no id spent; a firing
+/// [reserved](crate::Firing::is_reserved) stays reserved; and one [between
+/// tries](crate::Firing::is_between_tries), whose next try is due, stays
+/// between tries, its try due still. The message says which. In a browser,
+/// which has no threads, only an
 /// [inline](crate::TransitionBuilder::inline) transition launches.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -3749,18 +3753,45 @@ pub struct ThreadUnavailable {
     /// The way's places and nets by name, for the message; `None` for the
     /// net's own.
     pub names: Option<Box<CarrierNames>>,
+    /// The firing it was to launch, for the message, where one had been
+    /// chosen: `None` for one not yet chosen.
+    pub(crate) stays: Option<Stays>,
+}
+
+/// A firing whose launch got no thread, as it stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stays {
+    Reserved(FiringId),
+    /// Between tries, its next try due.
+    BetweenTries(FiringId),
 }
 
 impl ThreadUnavailable {
+    /// The refusal of the launch of a firing chosen before, which stays as
+    /// `stays` says.
+    pub(crate) fn staying(self, stays: Stays) -> ThreadUnavailable {
+        ThreadUnavailable {
+            stays: Some(stays),
+            ..self
+        }
+    }
+
     /// The words of a [`ThreadUnavailable`], the net it names by its id.
     pub(crate) fn pieces(&self) -> Vec<Piece> {
+        let so = match self.stays {
+            None => "nothing was taken and no firing was recorded".to_owned(),
+            Some(Stays::Reserved(firing)) => format!("its firing {firing} stays reserved"),
+            Some(Stays::BetweenTries(firing)) => {
+                format!("its firing {firing} stays between tries, its next try due")
+            }
+        };
         launch_refused_pieces(
             &format!("transition {:?}", self.name),
             (&self.path, self.names.as_deref()),
             &format!(
                 " did not launch: no thread could be had for its transition function ({}), so \
-                 nothing was taken and no firing was recorded; a transition function runs on a \
-                 thread of its own unless its transition is declared inline",
+                 {so}; a transition function runs on a thread of its own unless its transition is \
+                 declared inline",
                 self.reason
             ),
         )

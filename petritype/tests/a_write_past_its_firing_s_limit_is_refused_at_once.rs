@@ -189,7 +189,7 @@ fn a_failure_after_a_write_refused_past_the_limit_is_told_after_the_limit() {
                 .expect_err("refused at once");
             returns.next();
             assert!(firing.outcome().is_none(), "{case}: no call has looked");
-            g.net.catch_up();
+            g.net.catch_up().unwrap();
 
             let failed = failure(&firing);
             let kind = match limit {
@@ -287,7 +287,7 @@ fn the_limit_a_write_finds_first_is_the_one_its_firing_fails_by() {
         hand.move_on(secs(10));
         at_return.open();
         returns.next();
-        g.net.catch_up();
+        g.net.catch_up().unwrap();
         let expected = if writes {
             FailureKind::DeadlinePassed
         } else {
@@ -358,7 +358,7 @@ fn the_limit_a_function_s_start_finds_first_is_the_one_its_firing_fails_by() {
             let_the_thread_through();
             returns.next();
         }
-        g.net.catch_up();
+        g.net.catch_up().unwrap();
         assert_eq!(
             failure(&firing).kind,
             expected,
@@ -403,7 +403,7 @@ fn a_later_try_is_not_refused_for_the_limit_an_earlier_try_ran_out_of() {
         "{first:?}"
     );
     returns.next();
-    g.net.catch_up();
+    g.net.catch_up().unwrap();
     assert!(firing.is_between_tries(), "its first try failed");
     let tried: Vec<(FailureKind, String)> = g
         .net
@@ -426,14 +426,14 @@ fn a_later_try_is_not_refused_for_the_limit_an_earlier_try_ran_out_of() {
     );
 
     g.net.advance().unwrap();
-    g.net.catch_up();
+    g.net.catch_up().unwrap();
     assert_eq!(
         heard.recv_timeout(PATIENCE).unwrap(),
         Ok(()),
         "the second try's write is taken"
     );
     returns.next();
-    g.net.catch_up();
+    g.net.catch_up().unwrap();
     assert!(firing.outcome().is_some_and(Outcome::landed));
     assert_eq!(g.cars(), 1, "its write landed, once");
 }

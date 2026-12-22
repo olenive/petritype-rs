@@ -233,7 +233,7 @@ fn the_kitchen_of_the_rule() {
             ));
         }),
         ("catch_up", |k, firing| {
-            assert_eq!(k.net.catch_up(), std::slice::from_ref(firing));
+            assert_eq!(k.net.catch_up().unwrap(), std::slice::from_ref(firing));
         }),
         ("fire", |k, _| {
             assert!(matches!(
@@ -400,7 +400,7 @@ fn no_write_notices_a_firing_out_of_time() {
             assert_eq!(values(&k.net, k.orders), *after, "{name}, {limit:?}");
             still_in_flight(&mut k, &firing, name);
 
-            assert_eq!(k.net.catch_up(), std::slice::from_ref(&firing));
+            assert_eq!(k.net.catch_up().unwrap(), std::slice::from_ref(&firing));
             failed_past(&k, &firing, limit, name);
             let events: Vec<Event> = k.net.drain_events().collect();
             assert_eq!(failures(&events), [limit.kind()], "{name}");
@@ -480,7 +480,7 @@ fn no_setting_notices_a_firing_out_of_time() {
             let (mut k, firing) = overdue(limit, &[1], 10, false);
             set(&mut k);
             still_in_flight(&mut k, &firing, name);
-            k.net.catch_up();
+            k.net.catch_up().unwrap();
             failed_past(&k, &firing, limit, name);
             k.gate.open();
         }
@@ -508,7 +508,7 @@ fn a_lend_notices_nothing() {
             })
             .expect("lends");
         still_in_flight(&mut k, &firing, "subnet_scope");
-        k.net.catch_up();
+        k.net.catch_up().unwrap();
         failed_past(&k, &firing, limit, "catch_up");
         k.gate.open();
     }

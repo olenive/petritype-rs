@@ -354,7 +354,7 @@ fn a_launch_and_a_landing_ask_only_the_transitions_on_their_places() {
 
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert_eq!(net.enabled(), [ids[1], ids[2]]);
     assert_eq!(each_asked(&counts), [0, 1, 0], "the landing reaches B");
 }
@@ -414,7 +414,7 @@ fn a_token_read_by_a_firing_asks_its_place_at_the_launch_and_the_landing() {
 
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert_eq!(
         net.transition_status(taker).unwrap().enabling_degree,
         1,
@@ -507,7 +507,7 @@ fn an_abandoned_function_frees_its_tokens_when_the_net_notices_it() {
     assert_eq!(status.enabling_degree, 0, "in use until the net notices");
     assert!(status.waiting_for_free_token);
 
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty());
     assert_eq!(
         net.transition_status(slow).unwrap().enabling_degree,

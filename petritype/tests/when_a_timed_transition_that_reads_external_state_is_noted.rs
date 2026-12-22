@@ -150,7 +150,7 @@ const NEXT_DUE: Act = |p| {
     assert!(p.net.next_due().is_some());
 };
 const CATCH_UP: Act = |p| {
-    p.net.catch_up();
+    p.net.catch_up().unwrap();
 };
 /// To the next thing due.
 const ADVANCE: Act = |p| {

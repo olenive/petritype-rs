@@ -1523,7 +1523,7 @@ impl TransitionBuilder<'_> {
     /// assert!(firing.is_between_tries(), "its first try failed");
     /// assert_eq!(net.next_due(), Some(nine + Duration::from_secs(1)));
     /// net.advance()?;
-    /// net.catch_up();
+    /// net.catch_up()?;
     /// assert!(firing.outcome().is_some_and(|outcome| outcome.failure().is_some()));
     /// assert_eq!(net.count(orders.id()), 1, "the order is back once the firing failed");
     /// # Ok::<(), Box<dyn std::error::Error>>(())

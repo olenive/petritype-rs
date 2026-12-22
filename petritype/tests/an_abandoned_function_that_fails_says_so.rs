@@ -332,7 +332,7 @@ impl Workshop {
         let ended = match ending {
             Ending::TimedOut => {
                 self.hand.move_on(LIMIT + secs(1));
-                self.net.catch_up()
+                self.net.catch_up().unwrap()
             }
             Ending::Cancelled => self.net.cancel_in_flight(),
         };
@@ -356,7 +356,7 @@ impl Workshop {
     fn returned(&mut self, returns: &Returns) -> Option<String> {
         self.gate.open();
         returns.next();
-        self.net.catch_up();
+        self.net.catch_up().unwrap();
         let told: Vec<Option<String>> = self
             .net
             .drain_events()
@@ -543,7 +543,7 @@ fn a_late_result_of_a_firing_inside_a_token_s_net_that_panics_as_it_is_let_go_of
     gate.open();
     returns.next();
     net.nested_scope(kilns.id(), token, |nets| {
-        nets[0].1.catch_up();
+        nets[0].1.catch_up().unwrap();
     })
     .unwrap();
     let told: Vec<Option<String>> = net
@@ -756,7 +756,7 @@ fn a_function_found_out_of_time_that_fails_before_the_call_ends_its_firing_is_to
                 }
             }
         });
-        let ended = p.net.catch_up();
+        let ended = p.net.catch_up().unwrap();
         assert_eq!(ended, firings, "held {held}: both ended in the one call");
         let abandoned: Vec<_> = p.net.abandoned().iter().map(|each| each.firing).collect();
         assert_eq!(
@@ -784,7 +784,7 @@ fn a_function_found_out_of_time_that_fails_before_the_call_ends_its_firing_is_to
         }
         p.hold_a.open();
         next(&heard);
-        p.net.catch_up();
+        p.net.catch_up().unwrap();
         let told: Vec<(petritype::FiringId, Option<String>)> = p
             .net
             .drain_events()

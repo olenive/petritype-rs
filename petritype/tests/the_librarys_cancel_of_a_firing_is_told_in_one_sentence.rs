@@ -131,7 +131,7 @@ fn cancelled(way: Way) -> (Net, Firing) {
             assert_eq!(net.cancel_in_flight(), std::slice::from_ref(&firing));
             gate.open();
             returns.next();
-            net.catch_up();
+            net.catch_up().unwrap();
             (net, firing)
         }
         Way::AsATask => {
@@ -160,7 +160,7 @@ fn cancelled(way: Way) -> (Net, Firing) {
             assert_eq!(net.cancel_in_flight(), std::slice::from_ref(&firing));
             signal.give();
             by_hand.run_until_stalled();
-            net.catch_up();
+            net.catch_up().unwrap();
             (net, firing)
         }
         Way::BetweenTriesById | Way::BetweenTries => {

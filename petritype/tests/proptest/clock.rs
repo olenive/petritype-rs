@@ -1040,7 +1040,7 @@ proptest! {
                     // What a step that meets Picky's failure launched before
                     // it lands as the net catches up.
                     if unless_picky_fails(|| fix.net.step()).is_none() {
-                        let _ = fix.net.catch_up();
+                        let _ = fix.net.catch_up().unwrap();
                     }
                     for ev in fix.net.drain_events() {
                         if let Event::Launched {
@@ -1059,7 +1059,7 @@ proptest! {
                     }
                 }
                 StillOp::CatchUp => {
-                    let ended = fix.net.catch_up();
+                    let ended = fix.net.catch_up().unwrap();
                     prop_assert!(ended.is_empty(), "{}: all transitions are inline", label);
                     let _ = fix.net.drain_events().count();
                 }
@@ -2068,7 +2068,7 @@ proptest! {
                     let _ = net.drain_events().count();
                 }
                 MovingOp::CatchUp => {
-                    prop_assert!(net.catch_up().is_empty());
+                    prop_assert!(net.catch_up().unwrap().is_empty());
                     let _ = net.drain_events().count();
                 }
                 MovingOp::SetDelayMs(ms) => {
@@ -3725,7 +3725,7 @@ proptest! {
                             returns.next();
                             if catch_up_after {
                                 let sweep = (net.now(), hand.elapsed());
-                                ended_returns = Some(net.catch_up());
+                                ended_returns = Some(net.catch_up().unwrap());
                                 swept_at = Some(sweep);
                             }
                         }
@@ -3741,14 +3741,14 @@ proptest! {
                         returns.take(released);
                         if catch_up_after {
                             let sweep = (net.now(), hand.elapsed());
-                            ended_returns = Some(net.catch_up());
+                            ended_returns = Some(net.catch_up().unwrap());
                             swept_at = Some(sweep);
                         }
                     }
                 }
                 DeadlineOp::CatchUp => {
                     let sweep = (net.now(), hand.elapsed());
-                    ended_returns = Some(net.catch_up());
+                    ended_returns = Some(net.catch_up().unwrap());
                     swept_at = Some(sweep);
                 }
                 DeadlineOp::CancelInFlight => {
@@ -3806,7 +3806,7 @@ proptest! {
             "deadline teardown cancel",
         )?;
         let sweep = (net.now(), hand.elapsed());
-        let final_catch = net.catch_up();
+        let final_catch = net.catch_up().unwrap();
         audit.check(
             &mut net,
             &hand,

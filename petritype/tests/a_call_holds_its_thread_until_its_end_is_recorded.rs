@@ -367,7 +367,7 @@ fn a_failed_try_holds_its_thread_until_its_failure_is_recorded() {
     assert!(net.is_waiting_for_thread(other));
     assert_eq!(told(&mut net), [("launched", charge)]);
 
-    net.catch_up();
+    net.catch_up().unwrap();
     assert_eq!(told(&mut net), [("try_failed", charge)]);
     assert!(charging.is_between_tries());
     assert!(
@@ -759,7 +759,7 @@ fn a_deep_catch_up_launches_a_try_inside_only_within_the_tree_s_thread_limit() {
     net.advance().unwrap();
     told(&mut net);
 
-    assert_eq!(net.catch_up_deep(), []);
+    assert_eq!(net.catch_up_deep().unwrap(), []);
     assert_eq!(
         net.threads_in_use(),
         one_at(1),
@@ -770,7 +770,7 @@ fn a_deep_catch_up_launches_a_try_inside_only_within_the_tree_s_thread_limit() {
 
     gate.open();
     returns.next();
-    let ended = net.catch_up_deep();
+    let ended = net.catch_up_deep().unwrap();
     assert_eq!(ended, std::slice::from_ref(&working));
     assert!(landed(&working));
     assert!(
@@ -780,7 +780,7 @@ fn a_deep_catch_up_launches_a_try_inside_only_within_the_tree_s_thread_limit() {
     );
     assert!(!charging.is_between_tries(), "its try launched");
     returns.next();
-    net.catch_up_deep();
+    net.catch_up_deep().unwrap();
     assert!(landed(&charging), "its second call charged");
     assert!(net.threads_in_use().is_empty());
 }
@@ -911,13 +911,13 @@ fn a_deep_catch_up_lands_every_net_before_it_launches_a_try_due() {
     let mut retrying = retrying(Clock::simulated(nine()), true);
     let (again, working, returns) = a_try_due_behind_work(&mut retrying);
     let net = &mut retrying.net;
-    assert_eq!(net.catch_up_deep(), [], "nothing has returned");
+    assert_eq!(net.catch_up_deep().unwrap(), [], "nothing has returned");
     assert!(again.is_between_tries(), "the thread is Work's");
     assert_eq!(ends_and_tries(net), Vec::<String>::new());
 
     retrying.gate.open();
     returns.next();
-    let ended = net.catch_up_deep();
+    let ended = net.catch_up_deep().unwrap();
     assert_eq!(ended, std::slice::from_ref(&working));
     assert!(landed(&working));
     assert!(
@@ -927,7 +927,7 @@ fn a_deep_catch_up_lands_every_net_before_it_launches_a_try_due() {
     assert_eq!(ends_and_tries(net), ["landed Work", "try Again"]);
     assert_eq!(net.threads_in_use(), one_at(1), "the try's call alone");
     returns.next();
-    net.catch_up_deep();
+    net.catch_up_deep().unwrap();
     assert!(landed(&again), "its second call went through");
     assert_eq!(net.count(retrying.out.id()), 1);
 }
@@ -1092,7 +1092,7 @@ fn a_run_s_last_round_launches_a_try_its_landing_gave_a_thread_back() {
         .unwrap()
         .expect("named");
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(again.is_between_tries(), "its first call declined");
     let working = net
         .fire_with(retrying.work, limited(1))
@@ -1203,7 +1203,7 @@ fn a_deep_catch_up_tells_the_return_of_a_function_abandoned_inside() {
     assert_eq!(net.in_flight_summary().abandoned, 1);
     assert!(net.is_waiting_for_thread(other));
 
-    assert_eq!(net.catch_up_deep(), [], "no firing ended");
+    assert_eq!(net.catch_up_deep().unwrap(), [], "no firing ended");
     assert_eq!(returns_told_inside(&mut net), 1, "the return, told inside");
     assert!(net.threads_in_use().is_empty());
     assert_eq!(net.in_flight_summary().abandoned, 0);
@@ -1390,7 +1390,11 @@ fn a_scope_s_call_counts_every_call_on_a_thread_in_the_tree() {
         let working = net.fire_with(work, limited(1)).unwrap().expect("named");
         net.advance().unwrap();
 
-        assert_eq!(down(&mut net, levels, Net::catch_up), [], "{levels}");
+        assert_eq!(
+            down(&mut net, levels, Net::catch_up).unwrap(),
+            [],
+            "{levels}"
+        );
         assert!(
             charging.is_between_tries(),
             "{levels}: the catch-up leaves the try waiting for the tree's one thread"
@@ -1413,7 +1417,7 @@ fn a_scope_s_call_counts_every_call_on_a_thread_in_the_tree() {
 
         gate.open();
         net.wait(&[working]).unwrap();
-        down(&mut net, levels, Net::catch_up);
+        down(&mut net, levels, Net::catch_up).unwrap();
         assert!(
             !charging.is_between_tries(),
             "{levels}: the try launches on the thread Work gave back"
@@ -1956,7 +1960,7 @@ fn a_return_told_lifts_a_thread_the_system_refused() {
     assert_eq!(refused, (true, true));
     assert!(net.thread_refused());
 
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.threads_in_use().is_empty(), "the return told");
     assert!(!net.thread_refused());
     let launched = inside(&mut net, desk, |inner| {

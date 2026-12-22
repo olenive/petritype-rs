@@ -101,12 +101,12 @@ fn a_fire_returns_at_launch_and_the_result_waits_for_a_call() {
     assert_eq!((net.count(out.id()), net.in_flight()), (0, vec![work]));
     assert!(firing.outcome().is_none(), "its result waits with the net");
 
-    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
     assert!(
         matches!(firing.outcome(), Some(Outcome::Landed { produced, .. }) if produced.len() == 1)
     );
     assert_eq!(net.count(out.id()), 1);
-    assert!(net.catch_up().is_empty(), "nothing more to land");
+    assert!(net.catch_up().unwrap().is_empty(), "nothing more to land");
 }
 
 /// Each `fire` and `step` first lands what has returned, in the order it
@@ -263,7 +263,7 @@ fn a_dropped_firing_still_lands() {
     drop(firing);
     gate.open();
     returns.next();
-    let ended = net.catch_up();
+    let ended = net.catch_up().unwrap();
     assert_eq!(ended.len(), 1);
     assert!(
         ended[0].outcome().unwrap().landed(),

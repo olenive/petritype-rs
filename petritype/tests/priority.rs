@@ -845,7 +845,7 @@ fn firable_is_worked_out_as_usual_while_the_net_refuses_every_launch() {
 
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty(), "its function has returned");
 }
 

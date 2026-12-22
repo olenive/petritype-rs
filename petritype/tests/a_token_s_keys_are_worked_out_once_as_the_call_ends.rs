@@ -311,8 +311,10 @@ fn words(all: &[(&str, &str)]) -> Vec<(String, String)> {
 fn a_call_that_lands_several_firings_asks_each_carrier_once() {
     type Call = fn(&mut Port, &Firing);
     let calls: [(&str, usize, Call); 9] = [
-        ("catch_up", 0, |f, _| drop(f.net.catch_up())),
-        ("catch_up_deep", 0, |f, _| drop(f.net.catch_up_deep())),
+        ("catch_up", 0, |f, _| drop(f.net.catch_up().unwrap())),
+        ("catch_up_deep", 0, |f, _| {
+            drop(f.net.catch_up_deep().unwrap())
+        }),
         ("a named fire", 1, |f, _| drop(f.net.fire(f.sail).unwrap())),
         ("an unnamed fire", 1, |f, _| {
             drop(f.net.fire(None).unwrap());
@@ -425,7 +427,7 @@ fn several_carriers_are_asked_in_the_order_the_changes_reached_them() {
         let mut f = port(vec![bay(3, false), bay(5, false)], Act::Move, false);
         f.loads_returned(1);
         f.keys.fail(fails);
-        let came = met(|| drop(f.net.catch_up()));
+        let came = met(|| drop(f.net.catch_up().unwrap()));
         assert_eq!(
             f.keys.asked(),
             ["Bays(2)", "Yards(6)", "Bays(4)"],

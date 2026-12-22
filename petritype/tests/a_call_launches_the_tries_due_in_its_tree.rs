@@ -146,7 +146,7 @@ impl Tills {
             inner.fire_with(charge, limited(1)).unwrap().expect("named")
         });
         self.returns.next();
-        inside(&mut self.net, Net::catch_up);
+        inside(&mut self.net, Net::catch_up).unwrap();
         assert!(charging.is_between_tries());
         charging
     }
@@ -160,7 +160,7 @@ impl Tills {
             .unwrap()
             .expect("named");
         self.returns.next();
-        self.net.catch_up();
+        self.net.catch_up().unwrap();
         assert!(again.is_between_tries());
         again
     }
@@ -204,7 +204,7 @@ fn a_call_launches_a_try_due_in_a_net_inside_before_anything_new() {
             ),
             Call::Unnamed => assert_eq!(net.fire_with(None, limited(1)).unwrap(), None),
             Call::Step => assert_eq!(net.step_with(limited(1)).unwrap(), []),
-            Call::CatchUp => assert_eq!(net.catch_up(), []),
+            Call::CatchUp => assert_eq!(net.catch_up().unwrap(), []),
             Call::Wait => assert!(net.wait(&[]).unwrap().is_empty()),
         }
         assert!(
@@ -243,10 +243,10 @@ fn the_tries_due_across_a_tree_launch_the_earliest_due_first() {
         tills.hand.move_on(Duration::from_secs(1));
         match call {
             "catch_up" => {
-                tills.net.catch_up();
+                tills.net.catch_up().unwrap();
             }
             _ => {
-                tills.net.catch_up_deep();
+                tills.net.catch_up_deep().unwrap();
             }
         }
         assert_eq!(
@@ -398,7 +398,7 @@ fn a_call_tries_an_inline_firing_again_while_its_next_try_is_due_at_once() {
         inner.fire(charge).unwrap().expect("named")
     });
     assert!(charging.is_between_tries(), "its first call declined");
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(
         charging.outcome().is_some_and(petritype::Outcome::landed),
         "its third call landed: {charging:?}"

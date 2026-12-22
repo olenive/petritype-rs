@@ -682,11 +682,11 @@ impl crate::net::Net {
     /// }))?;
     ///
     /// let firing = net.fire(None)?.expect("Double launches");
-    /// assert_eq!(net.catch_up(), [], "nothing has run its task yet");
+    /// assert_eq!(net.catch_up()?, [], "nothing has run its task yet");
     /// for mut task in queue.lock().unwrap().drain(..) {
     ///     let _ = Pin::new(&mut task).poll(&mut Context::from_waker(Waker::noop()));
     /// }
-    /// assert_eq!(net.catch_up(), [firing]);
+    /// assert_eq!(net.catch_up()?, [firing]);
     /// assert_eq!(net.count(out.id()), 1);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```

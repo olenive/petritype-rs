@@ -338,7 +338,7 @@ fn run(tokens: u32, auto_concurrency: u32, tries: u32, ops: Vec<Op>) -> Result<(
             Op::Decide(pick, act) => s.hub.decide(pick, act),
             Op::MoveOn(secs) => s.hand.move_on(Duration::from_secs(secs)),
             Op::CatchUp => {
-                for firing in s.net.catch_up() {
+                for firing in s.net.catch_up().unwrap() {
                     prop_assert!(firing.outcome().is_some(), "{firing:?} ended");
                 }
             }
@@ -372,7 +372,7 @@ fn run(tokens: u32, auto_concurrency: u32, tries: u32, ops: Vec<Op>) -> Result<(
         s.hub.decide_all(Act::Land);
         s.by_hand.run_until_stalled();
         s.hub.drop_leaked();
-        s.net.catch_up();
+        s.net.catch_up().unwrap();
         check(&s, total)?;
         if s.net.counts().unended() == 0 && s.by_hand.tasks() == 0 {
             break;
@@ -412,7 +412,7 @@ fn a_loan_moved_out_frees_its_token_at_the_net_s_next_call() {
     s.by_hand.run_until_stalled();
     s.hub.decide(0, Act::Leak);
     s.by_hand.run_until_stalled();
-    s.net.catch_up();
+    s.net.catch_up().unwrap();
     assert_eq!(s.net.count(s.out.id()), 1);
     assert_eq!(
         s.net.transition_status(s.swap).unwrap().enabling_degree,
@@ -425,7 +425,7 @@ fn a_loan_moved_out_frees_its_token_at_the_net_s_next_call() {
         0,
         "not before a call"
     );
-    s.net.catch_up();
+    s.net.catch_up().unwrap();
     assert_eq!(
         s.net.transition_status(s.swap).unwrap().enabling_degree,
         1,

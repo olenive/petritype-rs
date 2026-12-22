@@ -244,6 +244,7 @@ impl Net {
                 reason: error.to_string(),
                 path: Vec::new(),
                 names: None,
+                stays: None,
             })
         })
     }

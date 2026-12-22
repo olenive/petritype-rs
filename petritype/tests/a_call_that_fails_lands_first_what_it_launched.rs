@@ -479,7 +479,7 @@ fn a_step_waits_for_no_function_still_running() {
     assert_eq!(kinds(&mut net), ["launched"]);
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert_eq!(values(&net, at.shipped), [1], "the next call lands it");
 }
 
@@ -518,7 +518,7 @@ fn a_step_that_fails_leaves_what_an_earlier_call_launched() {
     assert_eq!(values(&net, at.shipped), [1]);
     assert_eq!(net.in_flight(), [slow]);
     assert_eq!(kinds(&mut net), ["launched", "launched", "landed"]);
-    net.catch_up();
+    net.catch_up().unwrap();
     assert_eq!(kinds(&mut net), ["failed"], "out of time");
     gate.open();
 }

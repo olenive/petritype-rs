@@ -280,7 +280,7 @@ impl Shop {
         self.pass_time(ending);
         match ending {
             Ending::Cancel => self.net.cancel_in_flight(),
-            Ending::RealTime | Ending::Deadline => self.net.catch_up(),
+            Ending::RealTime | Ending::Deadline => self.net.catch_up().unwrap(),
         }
     }
 
@@ -523,7 +523,7 @@ fn a_function_whose_thread_reaches_it_once_its_firing_is_out_of_time_is_abandone
         shop.pass_time(ending);
         let_one_through(lot);
         assert_eq!(function.called(), [], "the function was never called");
-        let ended = shop.net.catch_up();
+        let ended = shop.net.catch_up().unwrap();
         assert_eq!(ended, std::slice::from_ref(&firing), "{ending:?}");
         let failed = failure(&firing);
         assert_eq!(failed.kind, ending.kind());
@@ -698,7 +698,7 @@ fn ended_called_or_not(
         open(lot);
     }
     returns.next();
-    assert_eq!(shop.net.catch_up(), [], "nothing more ended");
+    assert_eq!(shop.net.catch_up().unwrap(), [], "nothing more ended");
     // A net-wide cancel ended the reservation too.
     if ending == Ending::Cancel {
         let again = shop.net.fire(shop.sign).unwrap().expect("named");
@@ -801,7 +801,7 @@ fn a_try_out_of_time(called: bool) -> (Vec<String>, Vec<Event>, Function, Firing
         gate.arrivals(1);
     }
     shop.hand.move_on(secs(31));
-    assert_eq!(shop.net.catch_up(), [], "between tries");
+    assert_eq!(shop.net.catch_up().unwrap(), [], "between tries");
     let between = shop.net.firings_between_tries();
     assert_eq!(between.len(), 1);
     assert_eq!(between[0].firing, id);
@@ -1044,7 +1044,7 @@ fn a_cancel_abandons_a_function_on_a_thread_whether_or_not_its_thread_had_called
         );
         gate.lock().unwrap().open();
         returns.next();
-        net.catch_up();
+        net.catch_up().unwrap();
         assert!(net.abandoned().is_empty());
         *gate.lock().unwrap() = Gate::new();
         assert_eq!(net.count(jobs.id()), 1);

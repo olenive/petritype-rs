@@ -63,11 +63,11 @@ fn a_fired_firing_comes_home_at_a_catch_up_once_its_transition_function_has_retu
     let returns = Returns::of(&mut net);
     let firing = net.fire(work).unwrap().expect("named");
     assert_eq!(net.in_flight(), [work], "in flight while its function runs");
-    assert!(net.catch_up().is_empty(), "nothing has returned");
+    assert!(net.catch_up().unwrap().is_empty(), "nothing has returned");
 
     gate.open();
     returns.next();
-    let ended = net.catch_up();
+    let ended = net.catch_up().unwrap();
     assert_eq!(ended, std::slice::from_ref(&firing));
     assert_eq!(ended[0].id(), firing.id());
     assert!(firing.outcome().is_some_and(Outcome::landed));
@@ -91,7 +91,7 @@ fn a_late_result_is_refused_and_its_return_told() {
     thread::sleep(limit * 2);
     assert_eq!(net.in_flight(), [work], "a read notices nothing");
 
-    let failed = net.catch_up();
+    let failed = net.catch_up().unwrap();
     assert_eq!(failed, std::slice::from_ref(&firing), "noticed out of time");
     assert_eq!(failed_kind(&firing), Some(FailureKind::TimedOut));
     assert_eq!(ends(&mut net), ["failed TimedOut"]);
@@ -100,7 +100,7 @@ fn a_late_result_is_refused_and_its_return_told() {
 
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty(), "it returned");
     assert_eq!(ends(&mut net), ["returned"]);
     assert_eq!(net.count(out.id()), 0, "the late result was refused");

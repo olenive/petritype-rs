@@ -189,7 +189,11 @@ fn an_async_function_that_returns_as_its_limit_is_reached_ends_late() {
         by_hand.run_until_stalled();
         assert_eq!(by_hand.tasks(), 0, "its task returned");
 
-        assert_eq!(net.catch_up(), std::slice::from_ref(&firing), "{at:?}");
+        assert_eq!(
+            net.catch_up().unwrap(),
+            std::slice::from_ref(&firing),
+            "{at:?}"
+        );
         if at == At::InstantBefore {
             assert!(landed(&firing));
             assert_eq!(net.count(out.id()), 1);
@@ -255,7 +259,7 @@ fn a_later_try_reaches_its_limit_as_the_real_time_since_its_own_launch_does() {
                 returns.next();
             }
             // The first try's failure recorded, the second launches, due at once.
-            net.catch_up();
+            net.catch_up().unwrap();
             let case = format!("inline {inline}, {at:?}");
             if inline {
                 if at == At::InstantBefore {
@@ -270,13 +274,13 @@ fn a_later_try_reaches_its_limit_as_the_real_time_since_its_own_launch_does() {
             gate.arrivals(1);
             assert!(!firing.is_between_tries(), "{case}: its second try runs");
             hand.move_on(at.of(TRY_LIMIT));
-            let ended = net.catch_up();
+            let ended = net.catch_up().unwrap();
             if at == At::InstantBefore {
                 assert_eq!(ended, [], "{case}: in time");
                 assert!(net.abandoned().is_empty(), "{case}");
                 gate.open();
                 returns.next();
-                net.catch_up();
+                net.catch_up().unwrap();
                 assert!(landed(&firing), "{case}");
                 continue;
             }
@@ -286,7 +290,7 @@ fn a_later_try_reaches_its_limit_as_the_real_time_since_its_own_launch_does() {
             assert_eq!(net.abandoned().len(), 1, "{case}: its function runs on");
             gate.open();
             returns.next();
-            net.catch_up();
+            net.catch_up().unwrap();
             assert!(net.abandoned().is_empty(), "{case}: its return told");
             assert_eq!(net.count(inbox.id()), 1, "{case}: its token is back");
         }
@@ -350,7 +354,7 @@ fn a_firing_reads_no_time_left_and_abandoned_once_its_limit_is_reached() {
             if at == At::InstantBefore {
                 assert_eq!(info.real_time_left(), INSTANT, "{case}");
                 assert!(!info.abandoned(), "{case}");
-                assert_eq!(net.catch_up(), [], "{case}: in time");
+                assert_eq!(net.catch_up().unwrap(), [], "{case}: in time");
                 assert!(net.abandoned().is_empty(), "{case}");
                 if on_thread {
                     gate.open();
@@ -359,13 +363,17 @@ fn a_firing_reads_no_time_left_and_abandoned_once_its_limit_is_reached() {
                     signal.give();
                     by_hand.run_until_stalled();
                 }
-                net.catch_up();
+                net.catch_up().unwrap();
                 assert!(landed(&firing), "{case}");
                 continue;
             }
             assert_eq!(info.real_time_left(), Duration::ZERO, "{case}");
             assert!(info.abandoned(), "{case}: before any call has noticed");
-            assert_eq!(net.catch_up(), std::slice::from_ref(&firing), "{case}");
+            assert_eq!(
+                net.catch_up().unwrap(),
+                std::slice::from_ref(&firing),
+                "{case}"
+            );
             let (timed_out, words) = timed_out(&firing);
             assert!(timed_out.begun, "{case}");
             assert_eq!(timed_out.abandoned, on_thread, "{case}");
@@ -384,7 +392,7 @@ fn a_firing_reads_no_time_left_and_abandoned_once_its_limit_is_reached() {
             if on_thread {
                 gate.open();
                 returns.next();
-                net.catch_up();
+                net.catch_up().unwrap();
                 assert!(net.abandoned().is_empty(), "{case}: its return told");
             }
         }
@@ -488,7 +496,7 @@ fn an_async_function_that_would_start_as_its_limit_is_reached_never_runs() {
         hand.move_on(at.of(LIMIT));
         by_hand.run_until_stalled();
         assert_eq!(by_hand.tasks(), 0, "{at:?}: its task ended");
-        assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+        assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
         if at == At::InstantBefore {
             assert!(called.load(Ordering::SeqCst));
             assert!(landed(&firing));

@@ -81,7 +81,7 @@ fn a_return_wakes_the_program_and_the_catch_up_that_follows_lands_it() {
     // The result is with the net by the time the function is called: the
     // catch-up that follows finds it, and nothing landed before it.
     assert!(firing.outcome().is_none(), "nothing lands outside a call");
-    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
     assert!(firing.outcome().is_some_and(Outcome::landed));
     assert_eq!(net.count(out.id()), 1);
 }
@@ -151,7 +151,7 @@ fn an_abandoned_function_wakes_the_program_when_it_returns() {
 
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty());
     let own = net.id();
     assert!(
@@ -203,7 +203,7 @@ fn a_firing_inside_that_runs_out_of_time_wakes_the_outer_net_as_its_function_ret
     gate.open();
     returns.next();
     net.nested_scope(desk.id(), token, |nets| {
-        nets[0].1.catch_up();
+        nets[0].1.catch_up().unwrap();
     })
     .unwrap();
     assert_eq!(abandoned(&net), 0, "its return noticed in the inner net");
@@ -276,9 +276,9 @@ fn a_function_launched_through_a_scope_wakes_the_tree_s_function_when_it_returns
         returns.next();
         let landed = match level {
             Some(level) => net
-                .subnet_scope(level.id(), |inner| inner.catch_up().len())
+                .subnet_scope(level.id(), |inner| inner.catch_up().unwrap().len())
                 .unwrap(),
-            None => down(&mut net, levels, |inner| inner.catch_up().len()),
+            None => down(&mut net, levels, |inner| inner.catch_up().unwrap().len()),
         };
         assert_eq!(landed, 1, "{levels} {subnet}");
         assert!(firing.outcome().is_some_and(Outcome::landed));
@@ -391,9 +391,9 @@ fn every_launch_through_a_scope_wakes_the_tree_s_function() {
                 // The first call declines, and wakes the tree as it returns.
                 returns.next();
                 if levels == 1 {
-                    down(&mut net, 1, Net::catch_up);
+                    down(&mut net, 1, Net::catch_up).unwrap();
                 } else {
-                    down(&mut net, 1, Net::catch_up_deep);
+                    down(&mut net, 1, Net::catch_up_deep).unwrap();
                 }
                 let between = down(&mut net, levels, |till| till.firings_between_tries().len());
                 assert_eq!(between, 0, "{act}: the try launched");
@@ -417,7 +417,7 @@ fn every_launch_through_a_scope_wakes_the_tree_s_function() {
         }
         returns.next();
         down(&mut net, levels, |till| {
-            till.catch_up();
+            till.catch_up().unwrap();
             assert_eq!(till.firings_in_flight().len(), 0, "{act}: landed");
         });
     }

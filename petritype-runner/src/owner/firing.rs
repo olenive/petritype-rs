@@ -408,15 +408,21 @@ impl Owner {
     /// net does first, for a request that then reaches a net inside: a key
     /// that fails there, as a net a token carries changes, is the request's
     /// and handed back, held for its answer; any other panic of the net's
-    /// own code is its answer, after what it told.
+    /// own code is its answer, after what it told, and so is a try due that
+    /// the system refuses a thread.
     fn catch_up_first(
         &mut self,
         act: &str,
         out: &mut Vec<Outgoing>,
     ) -> Result<Option<petritype::KeyRefused>, RpcError> {
         let net = &mut self.loaded_mut().net;
-        let Err(panic) = catch_unwind(AssertUnwindSafe(|| net.catch_up_deep())) else {
-            return Ok(None);
+        let panic = match catch_unwind(AssertUnwindSafe(|| net.catch_up_deep())) {
+            Ok(Ok(_)) => return Ok(None),
+            Ok(Err(refused)) => {
+                self.tell_now(None, None, out);
+                return Err(self.refusal(act, &[], &refused).answer);
+            }
+            Err(panic) => panic,
         };
         match panic.downcast::<petritype::KeyRefused>() {
             Ok(refused) => Ok(Some(*refused)),
@@ -698,7 +704,10 @@ impl Owner {
     /// it with a firing in flight or between tries, then launches the tries
     /// due there, on whatever those gave back, and tells what that changed
     /// ([`Net::catch_up_deep`]): a function the engine abandoned that
-    /// returned among it.
+    /// returned among it. A try due that the system refuses a thread is
+    /// written to stderr, its firing between tries still: the next call
+    /// that would launch it, a request's or a run's turn, meets it and
+    /// tells it.
     pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) {
         if self.hosted || self.loaded.is_none() {
             return;
@@ -706,6 +715,9 @@ impl Owner {
         let net = &mut self.loaded_mut().net;
         let caught = catch_unwind(AssertUnwindSafe(|| net.catch_up_deep()));
         self.tell_now(None, None, out);
+        if let Ok(Err(refused)) = &caught {
+            eprintln!("petritype-runner: catching up a net met a refusal: {refused}");
+        }
         if let Err(panic) = caught {
             eprintln!(
                 "petritype-runner: the net's own code panicked landing a firing: {}",

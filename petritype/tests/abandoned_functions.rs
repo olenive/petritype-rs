@@ -83,7 +83,7 @@ fn shop() -> (Shop, Gate) {
 /// and has the net notice it.
 fn until_returned(net: &mut Net, returns: &Returns) {
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty(), "the function has returned");
 }
 
@@ -705,7 +705,7 @@ fn a_write_by_an_abandoned_transition_function_says_why_it_was_abandoned() {
             let ended = if how == "cancel" {
                 net.cancel_in_flight()
             } else {
-                net.catch_up()
+                net.catch_up().unwrap()
             };
             assert_eq!(ended, std::slice::from_ref(&firing), "{how}");
         }
@@ -741,7 +741,7 @@ fn a_write_by_an_abandoned_transition_function_says_why_it_was_abandoned() {
             assert!(firing.outcome().is_none(), "{how}: no call has looked yet");
         }
         returns.next();
-        net.catch_up();
+        net.catch_up().unwrap();
         let failed = firing.outcome().and_then(Outcome::failure).expect("failed");
         assert_eq!(
             failed.kind, kind,
@@ -954,7 +954,7 @@ fn an_abandoned_function_reads_the_net_as_it_was_handed_and_changes_one_it_built
             net.cancel_in_flight()
         } else {
             hand.move_on(Duration::from_secs(5));
-            net.catch_up()
+            net.catch_up().unwrap()
         };
         assert_eq!(ended, std::slice::from_ref(&firing), "{how}");
         assert_eq!(net.abandoned().len(), 1, "{how}: its function runs on");

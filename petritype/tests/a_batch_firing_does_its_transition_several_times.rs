@@ -896,7 +896,7 @@ fn a_second_try_is_handed_the_same_tokens_and_times() {
     assert!(firing.is_between_tries());
     assert_eq!(net.firings_between_tries()[0].times, Some(2));
     net.advance().unwrap();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(matches!(firing.outcome(), Some(Outcome::Landed { .. })));
     let tries = tries.lock().unwrap();
     assert_eq!(tries.len(), 2);

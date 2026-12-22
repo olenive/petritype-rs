@@ -925,11 +925,11 @@ mod tests {
                     }
                     Holds::TimedOut => {
                         hand.move_on(std::time::Duration::from_secs(2));
-                        net.catch_up();
+                        net.catch_up().unwrap();
                     }
                     Holds::DeadlinePassed => {
                         net.advance().unwrap();
-                        net.catch_up();
+                        net.catch_up().unwrap();
                     }
                 }
                 let kind = match holds {

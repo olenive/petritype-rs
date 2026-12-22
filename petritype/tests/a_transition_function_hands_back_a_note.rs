@@ -351,7 +351,7 @@ fn a_note_set_by_an_abandoned_function_is_dropped_without_an_error() {
         "the note was set on an abandoned firing"
     );
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
 
     assert_eq!(failure_of(&firing), FailureKind::Cancelled);
     assert_eq!(landed_notes(&mut net), [], "nothing landed");

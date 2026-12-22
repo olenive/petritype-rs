@@ -956,7 +956,7 @@ impl WorkbenchHarness {
             }
             WorkbenchOp::TickCatchUp => {
                 let _ = self.owner.handle(Input::Tick);
-                let _ = self.shadow.catch_up();
+                let _ = self.shadow.catch_up().unwrap();
             }
             WorkbenchOp::ReleaseSlowOne => {
                 if !self.held_slow.is_empty() {
@@ -969,7 +969,7 @@ impl WorkbenchHarness {
                     self.shadow_wakes
                         .recv_timeout(PATIENCE)
                         .expect("shadow function returns");
-                    let _ = self.shadow.catch_up();
+                    let _ = self.shadow.catch_up().unwrap();
                 }
             }
             WorkbenchOp::Reset => {
@@ -994,7 +994,7 @@ impl WorkbenchHarness {
 
                 // Mirror `Owner::reset` on shadow: catch_up, cancel_in_flight,
                 // rebuild fresh net at START_ISO, continue firing ids & abandoned.
-                let _ = self.shadow.catch_up();
+                let _ = self.shadow.catch_up().unwrap();
                 let _ = self.shadow.cancel_in_flight();
                 let mut rebuilt =
                     build_workbench_net(&self.hand, new_shadow_gate).expect("shadow rebuilds");
@@ -1180,7 +1180,7 @@ impl WorkbenchHarness {
             WorkbenchOp::MoveRealTimeMs(ms) => {
                 self.hand.move_on(Duration::from_millis(ms));
                 let _ = self.owner.handle(Input::Tick);
-                let _ = self.shadow.catch_up();
+                let _ = self.shadow.catch_up().unwrap();
             }
             WorkbenchOp::SetParamDelay(secs) => {
                 let resp = self.send("set_param", json!({"param": "delay", "value": secs}))?;
@@ -1941,12 +1941,12 @@ impl NestedHarness {
             }
             NestedOp::TickCatchUp => {
                 let _ = self.owner.handle(Input::Tick);
-                let _ = self.shadow.catch_up();
+                let _ = self.shadow.catch_up().unwrap();
             }
             NestedOp::Reset => {
                 let resp = self.send("reset", json!({}))?;
                 prop_assert_eq!(resp["result"]["status"].as_str(), Some("reset"));
-                let _ = self.shadow.catch_up();
+                let _ = self.shadow.catch_up().unwrap();
                 let _ = self.shadow.cancel_in_flight();
                 let mut rebuilt = build_nested_net(&self.hand).expect("rebuilt nested net");
                 rebuilt

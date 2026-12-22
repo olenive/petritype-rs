@@ -755,7 +755,7 @@ fn an_abandoned_function_launched_first_is_named_before_a_firing_that_reads() {
     let peeking = net.fire(readers.peek).unwrap().expect("named");
     readers.gate.arrivals(2);
     readers.hand.move_on(secs(2));
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(looking.outcome().is_some(), "Look ran out of time");
     // Its ticket back, Look is switched off, so that nothing can launch.
     net.switch_off(readers.look).unwrap();
@@ -972,7 +972,7 @@ fn a_carrier_whose_net_has_a_firing_in_flight_is_told_with_that_firing() {
                 "{case}"
             );
             harbour.gate.open();
-            placed.within(|net| net.catch_up_deep());
+            placed.within(|net| net.catch_up_deep().unwrap());
         }
     }
 }
@@ -1043,7 +1043,7 @@ fn a_carrier_s_holder_is_the_firing_in_flight() {
         (second.id(), HolderState::InFlight)
     );
     gate.open();
-    net.catch_up_deep();
+    net.catch_up_deep().unwrap();
 }
 
 /// A carrier at a port of a subnet place, whose net has a firing in flight,
@@ -1136,7 +1136,7 @@ fn a_carrier_at_a_port_is_told_with_the_way_through_the_subnet() {
         )
     );
     gate.open();
-    net.catch_up_deep();
+    net.catch_up_deep().unwrap();
 }
 
 /// A token at a port two subnets down, at the window a subnet has for a

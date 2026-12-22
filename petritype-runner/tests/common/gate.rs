@@ -7,10 +7,14 @@
 //! None of them sleeps or polls, and each gives up after [`PATIENCE`], so
 //! that a test that fails does so rather than hang.
 
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Wake};
 use std::time::Duration;
 
+use petritype::{SpawnRefused, Spawner};
 use petritype_runner::{Input, Outgoing, Owner};
 
 /// How long a transition function waits at a gate, or a test for a
@@ -168,6 +172,39 @@ impl Wakes {
     fn within(&self, wait: Duration) -> bool {
         self.0.recv_timeout(wait).is_ok()
     }
+}
+
+/// Wakes the thread that polls a task.
+struct Unpark(std::thread::Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// An executor that runs each task handed it on a thread of its own, to its
+/// end, and takes none while `refusing` says so.
+pub fn refusing_executor(refusing: &'static AtomicBool) -> Spawner {
+    Spawner::on_own_threads(move |task| {
+        if refusing.load(Ordering::SeqCst) {
+            return Err(SpawnRefused {
+                reason: "it takes no task here".to_owned(),
+            });
+        }
+        std::thread::spawn(move || {
+            let mut task = std::pin::pin!(task);
+            let waker = Arc::new(Unpark(std::thread::current())).into();
+            while task
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+            {
+                std::thread::park();
+            }
+        });
+        Ok(())
+    })
 }
 
 /// What `input` makes `owner` do, and what follows it: a tick

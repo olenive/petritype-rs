@@ -99,7 +99,7 @@ fn a_firing_a_run_keeps_inside_lands_once_when_a_call_around_lands_it() {
                     returns.next();
                     match lander {
                         Lander::CatchUp => {
-                            net.catch_up();
+                            net.catch_up().unwrap();
                         }
                         Lander::Wait => {
                             net.wait(&[]).unwrap();

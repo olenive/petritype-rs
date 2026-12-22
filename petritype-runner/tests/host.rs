@@ -561,7 +561,7 @@ fn a_firing_the_program_cancels_is_told_as_cancelled_and_its_return_later() {
     returns
         .recv_timeout(PATIENCE)
         .expect("the abandoned function returned");
-    let (_, lines) = changed(&mut host, |net| net.catch_up());
+    let (_, lines) = changed(&mut host, |net| net.catch_up().unwrap());
     assert_eq!(methods(&lines), ["function_returned", "enabled"]);
     assert_eq!(
         lines[0]["params"],

@@ -1868,7 +1868,7 @@ proptest! {
                     {
                         returns.next();
                         if catch_up_after {
-                            ended_returns = Some(net.catch_up());
+                            ended_returns = Some(net.catch_up().unwrap());
                         }
                     }
                 }
@@ -1881,12 +1881,12 @@ proptest! {
                     if released > 0 {
                         returns.take(released);
                         if catch_up_after {
-                            ended_returns = Some(net.catch_up());
+                            ended_returns = Some(net.catch_up().unwrap());
                         }
                     }
                 }
                 CoreOp::CatchUp => {
-                    ended_returns = Some(net.catch_up());
+                    ended_returns = Some(net.catch_up().unwrap());
                 }
                 CoreOp::CancelInFlight => {
                     let ended = net.cancel_in_flight();
@@ -1989,7 +1989,7 @@ proptest! {
         }
         let final_ended = net.cancel_in_flight();
         audit.check(&mut net, Some(&hub), Some(&final_ended), "teardown cancel")?;
-        let final_catch = net.catch_up();
+        let final_catch = net.catch_up().unwrap();
         audit.check(&mut net, Some(&hub), Some(&final_catch), "teardown catch_up")?;
         prop_assert!(net.abandoned().is_empty());
         prop_assert_eq!(net.in_flight_summary().in_flight, 0);
@@ -2396,7 +2396,7 @@ proptest! {
                     {
                         returns.next();
                         if catch_up_after {
-                            ended_returns = Some(net.catch_up());
+                            ended_returns = Some(net.catch_up().unwrap());
                         }
                     }
                 }
@@ -2409,7 +2409,7 @@ proptest! {
                     if released > 0 {
                         returns.take(released);
                         if catch_up_after {
-                            ended_returns = Some(net.catch_up());
+                            ended_returns = Some(net.catch_up().unwrap());
                         }
                     }
                 }
@@ -2423,7 +2423,7 @@ proptest! {
                     hand.move_on(Duration::from_secs(secs));
                 }
                 TriesOp::CatchUp => {
-                    ended_returns = Some(net.catch_up());
+                    ended_returns = Some(net.catch_up().unwrap());
                 }
                 TriesOp::CancelInFlight => {
                     let ended = net.cancel_in_flight();
@@ -2504,7 +2504,7 @@ proptest! {
         }
         let final_ended = net.cancel_in_flight();
         audit.check(&mut net, Some(&hub), Some(&final_ended), "tries teardown cancel")?;
-        let final_catch = net.catch_up();
+        let final_catch = net.catch_up().unwrap();
         audit.check(&mut net, Some(&hub), Some(&final_catch), "tries teardown catch_up")?;
         prop_assert!(net.abandoned().is_empty());
     }

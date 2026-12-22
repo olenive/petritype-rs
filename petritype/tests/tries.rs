@@ -416,7 +416,7 @@ fn a_try_past_its_real_time_limit_has_the_whole_limit_once_its_function_returned
     let firing = net.fire(charge).unwrap().unwrap();
     meet("the first try's start", &started);
     hand.move_on(millis(60));
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(firing.is_between_tries());
     let words = told(&mut net);
     assert_eq!(words.len(), 2, "{words:?}");
@@ -429,7 +429,7 @@ fn a_try_past_its_real_time_limit_has_the_whole_limit_once_its_function_returned
 
     // Due, the try waits for the abandoned function's return.
     net.advance().unwrap();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(
         firing.is_between_tries(),
         "not launched while its function runs"
@@ -572,9 +572,9 @@ fn a_wait_for_a_due_try_follows_the_declaration() {
         let firing = net.fire(charge).unwrap().unwrap();
         meet("the first try's start", &started);
         hand.move_on(millis(60));
-        net.catch_up();
+        net.catch_up().unwrap();
         net.advance().unwrap();
-        net.catch_up();
+        net.catch_up().unwrap();
         assert!(firing.is_between_tries(), "{declared}: the try is left due");
         if declared {
             let opener = std::thread::spawn(move || gate.wait());
@@ -825,7 +825,7 @@ fn a_run_names_only_the_functions_it_does_not_wait_for() {
         assert_eq!(firings.len(), 3, "{mode:?}");
         meet("the three starts", &started);
         hand.move_on(millis(60));
-        net.catch_up();
+        net.catch_up().unwrap();
         assert_eq!(net.abandoned().len(), 3, "{mode:?}");
         let error = drivers::run(&mut net, mode, Limits::default()).unwrap_err();
         let refused = still_running(&error);
@@ -871,7 +871,7 @@ fn a_deadline_before_the_next_try_fails_the_firing() {
         "past the deadline"
     );
     till.net.advance().unwrap();
-    till.net.catch_up();
+    till.net.catch_up().unwrap();
     assert_eq!(
         firing
             .outcome()
@@ -911,7 +911,7 @@ fn a_deadline_between_tries_leads_and_the_try_it_ended_is_told_after_it() {
         }
         assert_eq!(firing.is_between_tries(), inline);
         till.net.advance_to(nine() + millis(1)).unwrap();
-        assert_eq!(till.net.catch_up(), std::slice::from_ref(&firing));
+        assert_eq!(till.net.catch_up().unwrap(), std::slice::from_ref(&firing));
         let failed = firing.outcome().and_then(Outcome::failure).unwrap();
         assert_eq!(failed.kind, FailureKind::DeadlinePassed, "inline {inline}");
         let deadline = "firing 1 of transition \"Charge\" had not landed by its net-time \
@@ -1420,7 +1420,7 @@ fn a_try_that_comes_due_as_the_wait_looks_is_launched_and_waited_for() {
         let firing = net.fire(charge).unwrap().unwrap();
         if !inline {
             returns.next();
-            net.catch_up();
+            net.catch_up().unwrap();
         }
         let next: Vec<(TransitionId, SystemTime)> = net
             .firings_between_tries()
@@ -1486,7 +1486,7 @@ fn a_try_waits_while_its_transition_is_switched_off() {
         wait(&mut till.net, &firing),
         Waited::BetweenTries(_)
     ));
-    till.net.catch_up();
+    till.net.catch_up().unwrap();
     assert!(firing.is_between_tries(), "not launched while switched off");
     till.net.switch_on(till.charge).unwrap();
     assert!(wait(&mut till.net, &firing).landed());
@@ -1505,7 +1505,7 @@ fn an_inline_try_runs_inside_the_call_that_finds_it_due() {
     let firing = till.net.fire(till.charge).unwrap().unwrap();
     assert!(firing.is_between_tries(), "the fire answers between tries");
     till.net.advance().unwrap();
-    let ended = till.net.catch_up();
+    let ended = till.net.catch_up().unwrap();
     assert_eq!(ended, std::slice::from_ref(&firing));
     assert!(firing.outcome().is_some_and(Outcome::landed));
     assert_eq!(
@@ -2051,7 +2051,7 @@ fn a_wait_that_fails_after_a_try_found_out_of_time_fails_the_firing_of_a_net_fun
     let firing = net.fire(charge).unwrap().unwrap();
     meet("the first try's start", &started);
     hand.move_on(millis(60));
-    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
     let failed = firing.outcome().and_then(Outcome::failure).expect("failed");
     let (both, tried, words) = after_the_wait(failed);
     assert_eq!(tried, FailureKind::TimedOut, "the try that wait followed");
@@ -2212,7 +2212,7 @@ fn a_try_held_by_its_switch_is_what_a_run_waits_for() {
     till.net.set_param("pause", Duration::MAX).unwrap();
     assert_eq!(till.net.next_due(), Some(nine()), "due at once");
     assert!(firing.is_between_tries(), "a setting fails nothing");
-    till.net.catch_up();
+    till.net.catch_up().unwrap();
     let failed = firing.outcome().and_then(Outcome::failure).expect("failed");
     assert_eq!(failed.kind, FailureKind::NetFunction);
     assert!(failed.error.is::<petritype::WaitFailed>(), "{failed}");
@@ -2297,7 +2297,7 @@ fn every_try_is_told_the_firings_first_launch() {
     net.record_events(true);
     let firing = net.fire(charge).unwrap().unwrap();
     net.advance().unwrap();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(firing.outcome().is_some_and(Outcome::landed));
     assert_eq!(*seen.lock().unwrap(), [nine(), nine()]);
     assert!(told(&mut net).contains(&"try_launched 2 at 1000".to_owned()));
@@ -3332,7 +3332,7 @@ fn from_the_top(net: &mut Net, how: Option<Mode>) {
             drivers::run(net, mode, Limits::default()).unwrap();
         }
         None => {
-            net.catch_up_deep();
+            net.catch_up_deep().unwrap();
         }
     }
 }
@@ -3515,7 +3515,7 @@ fn a_try_due_in_a_net_held_for_a_waiting_transition_waits_until_the_hold_ends() 
         net.advance_to(nine() + secs(1)).unwrap();
 
         if how.is_none() {
-            net.catch_up_deep();
+            net.catch_up_deep().unwrap();
             assert_eq!(calls.load(Ordering::SeqCst), 1, "{case}: the try waits");
             assert!(firing.is_between_tries(), "{case}");
             gate.open();
@@ -3629,7 +3629,7 @@ fn a_try_due_waits_while_a_function_is_abandoned_elsewhere_in_the_tree() {
                 gate.arrivals(1);
                 hand.move_on(millis(60));
                 if slow == Slow::Around {
-                    net.catch_up();
+                    net.catch_up().unwrap();
                 }
             }
             if slow != Slow::AroundFoundThere {
@@ -3651,7 +3651,7 @@ fn a_try_due_waits_while_a_function_is_abandoned_elsewhere_in_the_tree() {
                     );
                 }
                 None => {
-                    net.catch_up_deep();
+                    net.catch_up_deep().unwrap();
                 }
             }
             assert_eq!(calls.load(Ordering::SeqCst), 1, "{case}: the try waits");
@@ -3723,7 +3723,7 @@ fn catch_up_hands_back_firings_swept_while_landing_another() {
     gate.open();
     returns.next();
     net.advance_by(millis(1)).unwrap();
-    let ended = net.catch_up();
+    let ended = net.catch_up().unwrap();
     assert_eq!(ended, [f1.clone(), f2.clone()]);
     assert!(f1.outcome().is_some_and(Outcome::landed));
     assert_eq!(
@@ -3776,7 +3776,7 @@ fn catch_up_hands_back_firings_swept_while_landing_another() {
     gate.open();
     returns.next();
     net.set_param("pause", Duration::MAX).unwrap();
-    let ended = net.catch_up();
+    let ended = net.catch_up().unwrap();
     assert_eq!(ended, std::slice::from_ref(&f2));
     assert!(f1.is_between_tries());
     assert!(f1.outcome().is_none());
@@ -3830,7 +3830,7 @@ fn catch_up_hands_back_firings_swept_while_landing_another() {
     gate2.open();
     returns.next();
     returns.next();
-    let ended = net.catch_up();
+    let ended = net.catch_up().unwrap();
     assert_eq!(ended, [f1.clone(), f2.clone()]);
     assert!(f1.outcome().is_some_and(Outcome::landed));
     assert_eq!(
@@ -3890,7 +3890,7 @@ fn catch_up_hands_back_firings_swept_while_landing_another() {
     let f2 = net.fire(slow).unwrap().unwrap();
     gate.arrivals(1);
     hand.move_on(millis(1));
-    let ended = net.catch_up();
+    let ended = net.catch_up().unwrap();
     assert_eq!(ended, [f1.clone(), f2.clone()]);
     assert!(f1.outcome().is_some_and(Outcome::landed));
     assert_eq!(
@@ -3899,7 +3899,7 @@ fn catch_up_hands_back_firings_swept_while_landing_another() {
     );
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
 
     // 5. `catch_up_deep` returns swept firings in a nested net alongside a
     //    returned firing.
@@ -3951,7 +3951,7 @@ fn catch_up_hands_back_firings_swept_while_landing_another() {
     gate.open();
     returns.next();
     outer.advance_by(millis(1)).unwrap();
-    let ended = outer.catch_up_deep();
+    let ended = outer.catch_up_deep().unwrap();
     assert_eq!(ended.len(), 2);
     assert_eq!(ended[0].id(), f1.id());
     assert_eq!(ended[1].id(), f2.id());
@@ -4028,7 +4028,7 @@ fn a_firing_cancelled_between_tries_while_its_timed_out_try_runs_keeps_its_put_b
         1,
         "still held until a call on the net notices the return"
     );
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty());
     assert!(net.token_held_by(orders.id(), first_token).is_empty());
     assert_eq!(net.transition_status(charge).unwrap().enabling_degree, 2);
@@ -4077,7 +4077,7 @@ fn a_try_past_both_real_time_limit_and_net_time_deadline_ends_in_one_sweep() {
     assert_eq!(net.advance().unwrap(), nine() + secs(3));
     hand.move_on(millis(2_500));
 
-    let ended = net.catch_up();
+    let ended = net.catch_up().unwrap();
     assert_eq!(ended, std::slice::from_ref(&firing));
     assert!(net.firings_in_flight().is_empty());
     assert!(net.firings_between_tries().is_empty());
@@ -4108,7 +4108,7 @@ fn a_try_past_both_real_time_limit_and_net_time_deadline_ends_in_one_sweep() {
 
     gate.open();
     returns.next();
-    assert!(net.catch_up().is_empty());
+    assert!(net.catch_up().unwrap().is_empty());
     assert!(net.abandoned().is_empty());
 
     // 2. Inline transition function that runs out of both limits on a moving
@@ -4270,7 +4270,7 @@ fn a_parameter_copy_that_panics_as_a_try_launches_fails_the_firing() {
         let ended: Vec<petritype::Firing> = match how {
             "fire" => vec![till.net.fire(till.charge).unwrap().expect("named")],
             "step" => till.net.step().unwrap(),
-            "catch_up" => till.net.catch_up(),
+            "catch_up" => till.net.catch_up().unwrap(),
             _ => till
                 .net
                 .wait(std::slice::from_ref(&firing))

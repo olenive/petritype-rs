@@ -765,7 +765,7 @@ fn a_firing_that_lands_in_a_later_call_meets_the_failure_in_that_call() {
     );
     f.fails.add("Bays");
     returns.next();
-    let caught = catch_unwind(AssertUnwindSafe(|| drop(f.net.catch_up())));
+    let caught = catch_unwind(AssertUnwindSafe(|| drop(f.net.catch_up().unwrap())));
     let refused = refused(caught);
     assert!(firing.outcome().is_some_and(petritype::Outcome::landed));
     assert_eq!(

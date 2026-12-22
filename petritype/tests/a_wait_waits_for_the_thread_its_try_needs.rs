@@ -193,7 +193,7 @@ fn a_wait_whose_due_try_waits_for_a_thread_held_inside_waits_until_it_is_given_b
         let returns = Returns::of(&mut net);
         let again = net.fire_with(again, limited(1)).unwrap().expect("named");
         returns.next();
-        net.catch_up();
+        net.catch_up().unwrap();
         let small = net.fire_with(small, limited(1)).unwrap().expect("named");
         assert!(again.is_between_tries() && small.is_between_tries());
         let working = inside(&mut net, |inner| {
@@ -372,7 +372,7 @@ fn a_wait_on_a_lent_net_whose_try_waits_for_a_thread_held_around_answers_at_once
             inner.fire_with(charge, limited(1)).unwrap().expect("named")
         });
         returns.next();
-        inside(&mut net, Net::catch_up);
+        inside(&mut net, Net::catch_up).unwrap();
         assert!(charging.is_between_tries(), "{clocked:?}");
         let working = net.fire_with(work, limited(1)).unwrap().expect("named");
         match clocked {
@@ -448,7 +448,7 @@ fn a_wait_on_a_net_held_still_whose_try_is_due_answers_at_once() {
         inner.fire_with(charge, limited(2)).unwrap().expect("named")
     });
     returns.next();
-    inside(&mut net, Net::catch_up);
+    inside(&mut net, Net::catch_up).unwrap();
     assert!(charging.is_between_tries(), "its first call declined");
     let working = inside(&mut net, |inner| {
         inner.fire_with(work, limited(2)).unwrap().expect("named")
@@ -466,6 +466,6 @@ fn a_wait_on_a_net_held_still_whose_try_is_due_answers_at_once() {
     );
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(landed(&working));
 }

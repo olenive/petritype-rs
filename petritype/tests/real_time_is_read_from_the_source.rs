@@ -68,9 +68,9 @@ fn a_limit_counts_on_the_source() {
     let firing = net.fire_with(work, ROOM).unwrap().expect("named");
     gate.arrivals(1);
     hand.move_on(HOUR - Duration::from_millis(1));
-    assert!(net.catch_up().is_empty(), "a millisecond left");
+    assert!(net.catch_up().unwrap().is_empty(), "a millisecond left");
     hand.move_on(Duration::from_millis(1));
-    let ended = net.catch_up();
+    let ended = net.catch_up().unwrap();
     assert_eq!(ended.len(), 1);
     assert!(matches!(
         firing.outcome(),

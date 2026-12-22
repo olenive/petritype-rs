@@ -464,7 +464,7 @@ fn a_firing_held_open_past_its_deadline_fails_once_the_net_looks() {
     assert_eq!(net.advance().unwrap(), deadline, "advance goes to it");
     assert!(info.abandoned(), "the function learns it");
     assert!(firing.outcome().is_none(), "the net has not looked");
-    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
     let failed = failure(firing.outcome());
     assert_eq!(failed.kind, FailureKind::DeadlinePassed);
     let passed = failed
@@ -498,7 +498,7 @@ fn a_firing_held_open_past_its_deadline_fails_once_the_net_looks() {
     assert_eq!(net.next_due(), None, "it happened as its firing ended");
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty());
     let told: Vec<FailureKind> = net
         .drain_events()
@@ -536,7 +536,7 @@ fn a_firing_whose_function_returned_before_its_deadline_lands() {
         if !late {
             assert_eq!(net.advance().unwrap(), nine() + secs(300));
         }
-        net.catch_up();
+        net.catch_up().unwrap();
         match firing.outcome() {
             Some(Outcome::Landed { .. }) => assert!(!late, "it lands"),
             outcome => {
@@ -622,7 +622,7 @@ fn a_transition_function_that_ends_at_its_deadline_fails_however_it_ends() {
                 gate.open();
                 returns.next();
                 assert!(firing.outcome().is_none(), "the net has not looked");
-                net.catch_up();
+                net.catch_up().unwrap();
             }
             let failed = failure(firing.outcome());
             let case = format!("inline {inline}, {ends:?}");
@@ -856,12 +856,12 @@ fn a_firing_with_both_limits_is_ended_by_the_first_found_passed() {
                     net.advance_to(nine() + secs(60)).unwrap();
                 }
                 Step::Look => {
-                    net.catch_up();
+                    net.catch_up().unwrap();
                 }
                 Step::Asks => assert!(info.abandoned(), "{steps:?}"),
             }
         }
-        net.catch_up();
+        net.catch_up().unwrap();
         let failed = failure(firing.outcome());
         assert_eq!(failed.kind, kind, "{steps:?}");
         match kind {
@@ -901,7 +901,7 @@ fn on_a_moving_clock_the_limit_found_passed_first_ends_the_firing() {
         if change_rate {
             net.set_clock_rate(2.0).unwrap();
         }
-        net.catch_up();
+        net.catch_up().unwrap();
         let failed = failure(firing.outcome());
         assert_eq!(
             failed.kind, kind,
@@ -1077,7 +1077,7 @@ fn on_a_still_clock_a_deadline_is_due() {
         other => panic!("due first, not {other:?}"),
     }
     assert!(matches!(net.advance(), Err(NetError::DueFirst(_))));
-    assert_eq!(net.catch_up(), [firing]);
+    assert_eq!(net.catch_up().unwrap(), [firing]);
     assert_eq!(net.next_due(), None, "it has happened");
     assert!(matches!(net.advance(), Err(NetError::NothingDue)));
     assert_eq!(net.advance_by(secs(1)).unwrap(), deadline + secs(1));

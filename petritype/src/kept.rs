@@ -705,7 +705,13 @@ fn names_params(slot: &TransitionSlot) -> Vec<&str> {
         .filter_map(|input| match input {
             crate::binding_function::Asked::Param(name) => Some(name.as_str()),
             _ => None,
-        });
+        })
+        .chain(
+            slot.binding
+                .iter()
+                .filter_map(|binding| binding.standard.as_ref())
+                .flat_map(crate::binding_function::Standard::parameters),
+        );
     let filtered = slot
         .filters
         .iter()

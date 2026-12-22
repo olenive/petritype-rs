@@ -1233,23 +1233,26 @@ impl TransitionBuilder<'_> {
     }
 
     /// Gives the transition its binding function, which says what a firing
-    /// takes before it starts: it decides each input arc that takes all it
-    /// is handed as [`Candidates`](crate::Candidates), and the engine picks
-    /// the tokens of every other arc. See the
-    /// [module](crate::binding_function) for what it is handed and answers.
-    /// A second call replaces the first.
+    /// takes before it starts: a designer's decides each input arc that
+    /// takes it is handed as [`Candidates`](crate::Candidates), a standard
+    /// one the arcs of all it names, and the engine picks the tokens of
+    /// every other arc. See the [module](crate::binding_function) for what
+    /// it is handed and answers. A second call replaces the first.
     ///
     /// # Errors
     ///
     /// [`BuildError::BindingFunctionRefused`](crate::BuildError::BindingFunctionRefused)
     /// from [`build`](crate::NetBuilder::build) for a binding function
     /// that cannot be asked as it asks of the transition's arcs and the
-    /// net's parameters, or whose `gives` is not the arcs it decides.
+    /// net's parameters, or whose `gives` is not the arcs it decides; and
+    /// for a standard one that names what is no input arc of all, or whose
+    /// bounds cannot be.
     pub fn binding_function(
         &mut self,
-        binding_function: crate::binding_function::BindingFunction,
+        binding_function: impl Into<crate::binding_function::BindingFunction>,
     ) -> &mut Self {
-        self.builder.transition_slot(self.id).binding_function = Some(Box::new(binding_function));
+        self.builder.transition_slot(self.id).binding_function =
+            Some(Box::new(binding_function.into()));
         self
     }
 

@@ -38,6 +38,7 @@ use crate::error::{NetError, PathStep};
 use crate::ids::{NetId, PlaceId, TokenId};
 use crate::nested::NestedVtable;
 use crate::net::{Net, slot_of};
+use crate::param::ParamSlot;
 use crate::place::{PlaceSlot, count_u32};
 use crate::search::Chosen;
 use crate::transition::{Amount, OutputRule, TransitionSlot};
@@ -780,13 +781,14 @@ impl Net {
 /// in batches, its numbers judged for the whole firing.
 pub(crate) fn held_back(
     places: &[PlaceSlot],
+    params: &[ParamSlot],
     transition: &TransitionSlot,
     found: &[Chosen],
     reserved: &[(PlaceId, u32)],
     times: u32,
 ) -> Option<Unfit> {
     if transition.binding.is_some() {
-        return held_back_deciding(places, transition, found, reserved);
+        return held_back_deciding(places, params, transition, found, reserved);
     }
     if let Err(unfit) = minimum_kept(places, transition, |_| 0, times) {
         return Some(unfit);
@@ -1117,18 +1119,38 @@ fn minimum_kept_counting(
 /// arc order; then an arc of all left to the default whose least the
 /// limits hold it below, its bound worked out once the other arcs chose
 /// ([`take_all_limit_after`]); then a place it produces into without the
-/// room, in output order. `None` where none does.
+/// room, in output order. `None` where none does. A standard binding
+/// function takes what fits, so only its leasts can fail to: each arc it
+/// decides counts at its least, `as_much_as_fits`'s read from `params`.
 fn held_back_deciding(
     places: &[PlaceSlot],
+    params: &[ParamSlot],
     transition: &TransitionSlot,
     found: &[Chosen],
     reserved: &[(PlaceId, u32)],
 ) -> Option<Unfit> {
-    let decides = transition
-        .binding
-        .as_ref()
-        .map_or(&[][..], |binding| &binding.decides[..]);
+    let binding = transition.binding.as_ref()?;
+    let decides = &binding.decides[..];
     let mut counts: Vec<u32> = found.iter().map(chosen_count).collect();
+    if let Some(standard) = &binding.standard {
+        for &arc in decides {
+            if let Count::All { at_least } = transition.inputs[arc].1.count {
+                counts[arc] = at_least;
+            }
+        }
+        if standard.kind == crate::binding_function::StandardKind::AsMuchAsFits
+            && let Some(&arc) = decides.first()
+        {
+            match standard.bounds(counts[arc], params) {
+                Ok((least, _)) => counts[arc] = least,
+                Err(refusal) => {
+                    std::panic::resume_unwind(Box::new(crate::binding_function::Failed(Box::new(
+                        refusal.sentence(Some(&transition.name)),
+                    ))))
+                }
+            }
+        }
+    }
     // The takes known before the arcs of all left to the default choose.
     let known: Vec<Option<u32>> = transition
         .inputs

@@ -660,70 +660,78 @@ impl NetBuilder {
             .selector
             .iter()
             .map(|selector| (selector.name(), Designed::Selector(selector.function)));
-        let functions = self
-            .transitions
-            .iter()
-            .flat_map(|slot| {
-                let filters = slot
-                    .filters
-                    .iter()
-                    .flatten()
-                    .flat_map(|filter| filter.designers())
-                    .map(|(name, function)| (name, Designed::Filter(function)));
-                let guards = slot
-                    .guard
-                    .iter()
-                    .flat_map(|guard| guard.designers())
-                    .map(|(name, (function, asks))| (name, Designed::Guard(function, asks)));
-                let priority = slot.priority.function().map(|function| {
-                    (
-                        function.name(),
-                        Designed::Priority(function.function, function.asks()),
-                    )
-                });
-                // A net-time deadline is a timing function as a timing is,
-                // and so is a wait between tries.
-                let timing = slot
-                    .timing
-                    .iter()
-                    .chain(&slot.net_time_deadline)
-                    .chain(&slot.wait_between_tries)
-                    .filter_map(crate::timing::Timing::function_info)
-                    .map(|function| {
+        let functions =
+            self.transitions
+                .iter()
+                .flat_map(|slot| {
+                    let filters = slot
+                        .filters
+                        .iter()
+                        .flatten()
+                        .flat_map(|filter| filter.designers())
+                        .map(|(name, function)| (name, Designed::Filter(function)));
+                    let guards =
+                        slot.guard.iter().flat_map(|guard| guard.designers()).map(
+                            |(name, (function, asks))| (name, Designed::Guard(function, asks)),
+                        );
+                    let priority = slot.priority.function().map(|function| {
                         (
                             function.name(),
-                            Designed::Timing(function.function, function.asks()),
+                            Designed::Priority(function.function, function.asks()),
                         )
                     });
-                let placement = slot
-                    .placement_function
-                    .iter()
-                    .map(|(name, function)| (name.as_str(), Designed::Placement(*function)));
-                let binding = slot.binding_function.iter().map(|function| {
-                    (
-                        function.name(),
-                        Designed::Binding(function.type_id(), function.asks(), function.gives()),
-                    )
-                });
-                filters
-                    .chain(guards)
-                    .chain(placement)
-                    .chain(binding)
-                    .chain(priority)
-                    .chain(timing)
-            })
-            .chain(selector)
-            .chain(
-                self.wait_between_tries
-                    .iter()
-                    .filter_map(crate::timing::Timing::function_info)
-                    .map(|function| {
-                        (
-                            function.name(),
-                            Designed::Timing(function.function, function.asks()),
-                        )
-                    }),
-            );
+                    // A net-time deadline is a timing function as a timing is,
+                    // and so is a wait between tries.
+                    let timing = slot
+                        .timing
+                        .iter()
+                        .chain(&slot.net_time_deadline)
+                        .chain(&slot.wait_between_tries)
+                        .filter_map(crate::timing::Timing::function_info)
+                        .map(|function| {
+                            (
+                                function.name(),
+                                Designed::Timing(function.function, function.asks()),
+                            )
+                        });
+                    let placement = slot
+                        .placement_function
+                        .iter()
+                        .map(|(name, function)| (name.as_str(), Designed::Placement(*function)));
+                    // A standard binding function has no function of its own.
+                    let binding = slot
+                        .binding_function
+                        .iter()
+                        .filter(|function| !function.is_standard())
+                        .map(|function| {
+                            (
+                                function.name(),
+                                Designed::Binding(
+                                    function.type_id(),
+                                    function.asks(),
+                                    function.gives(),
+                                ),
+                            )
+                        });
+                    filters
+                        .chain(guards)
+                        .chain(placement)
+                        .chain(binding)
+                        .chain(priority)
+                        .chain(timing)
+                })
+                .chain(selector)
+                .chain(
+                    self.wait_between_tries
+                        .iter()
+                        .filter_map(crate::timing::Timing::function_info)
+                        .map(|function| {
+                            (
+                                function.name(),
+                                Designed::Timing(function.function, function.asks()),
+                            )
+                        }),
+                );
         for (name, function) in functions {
             let timing = matches!(function, Designed::Timing(..));
             let binding = matches!(function, Designed::Binding(..));

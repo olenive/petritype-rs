@@ -1379,6 +1379,7 @@ impl Net {
         Some(
             match held_back(
                 &self.places,
+                &self.params,
                 slot,
                 &found,
                 &self.held_room(),

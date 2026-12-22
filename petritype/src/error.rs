@@ -1431,7 +1431,12 @@ pub enum GuardRefusal {
 /// is not what the name hands it; then an arc it decides that a `same_key`
 /// pairs; and last, what it gives: a name given twice, one that is no arc
 /// it decides, tokens of another type than the arc's, and an arc it decides
-/// that it does not give.
+/// that it does not give. A standard one is refused for an arc it names
+/// twice, a name that is no input arc of its transition or one that does
+/// not take all, no arc of all to decide, an arc it decides with a filter
+/// over all or whose number a reach entry follows, and, for
+/// `as_much_as_fits`, a bound that reads a parameter the net lacks or of
+/// another type than `u32`, a most of 0, and a least above the most.
 ///
 /// Its `Display` names the function; the [`BuildError`] names its
 /// transition too.
@@ -1635,6 +1640,80 @@ pub enum BindingFunctionRefusal {
         arc: String,
         /// The arcs it decides, in the order it asks for them.
         decides: Vec<String>,
+    },
+    /// A standard one names one arc twice.
+    NamedTwice {
+        /// The function's name.
+        function: String,
+        /// The arc.
+        arc: String,
+    },
+    /// A standard one names what is no input arc of its transition.
+    NoSuchArc {
+        /// The function's name.
+        function: String,
+        /// The name.
+        name: String,
+    },
+    /// A standard one names an input arc that does not take all: it decides
+    /// only input arcs that take all.
+    NotAnArcOfAll {
+        /// The function's name.
+        function: String,
+        /// The arc.
+        arc: String,
+        /// What the arc is.
+        kind: crate::arc::ArcKind,
+    },
+    /// A standard one names no arc, so it decides every input arc of its
+    /// transition that takes all, and its transition has none.
+    NoArcOfAll {
+        /// The function's name.
+        function: String,
+    },
+    /// A bound of `as_much_as_fits` reads a parameter the net does not
+    /// have.
+    NoSuchBoundParameter {
+        /// The function's name.
+        function: String,
+        /// Which bound: `"least"` or `"most"`.
+        bound: &'static str,
+        /// The parameter.
+        parameter: String,
+    },
+    /// A bound of `as_much_as_fits` reads a parameter of another type than
+    /// `u32`.
+    BoundParameterType {
+        /// The function's name.
+        function: String,
+        /// Which bound: `"least"` or `"most"`.
+        bound: &'static str,
+        /// The parameter.
+        parameter: String,
+        /// The parameter's type.
+        has: &'static str,
+    },
+    /// A bound of `as_much_as_fits` below what it may be: a most of 0,
+    /// given or held by a parameter.
+    BoundOutOfRange {
+        /// The function's name.
+        function: String,
+        /// Which bound: `"least"` or `"most"`.
+        bound: &'static str,
+        /// The parameter it reads, `None` for a number given.
+        parameter: Option<String>,
+        /// The number.
+        holds: u32,
+    },
+    /// The least of `as_much_as_fits`, the arc's `at least` where that is
+    /// larger, is above its most, so nothing could ever move.
+    LeastAboveMost {
+        /// The function's name.
+        function: String,
+        /// The least.
+        least: u32,
+        /// The most.
+        most: u32,
     },
 }
 
@@ -1853,8 +1932,97 @@ impl BindingFunctionRefusal {
                 said(function),
                 listed(decides)
             ),
+            R::NamedTwice { function, arc } => format!(
+                "{} names the arc {arc:?} twice; it names each arc it decides once",
+                said(function)
+            ),
+            R::NoSuchArc { function, name } => format!(
+                "{} names {name:?}, which is no input arc of the transition",
+                said(function)
+            ),
+            R::NotAnArcOfAll {
+                function,
+                arc,
+                kind,
+            } => format!(
+                "{} names {} {arc:?}, which does not take all; a standard binding function \
+                 decides only input arcs that take all",
+                said(function),
+                arc_words(*kind)
+            ),
+            R::NoArcOfAll { function } => format!(
+                "{} names no arc, so it decides every input arc of the transition that takes \
+                 all, and it has none",
+                said(function)
+            ),
+            R::NoSuchBoundParameter {
+                function,
+                bound,
+                parameter,
+            } => format!(
+                "{} reads its {bound} from parameter {parameter:?}, which is no parameter of the \
+                 net",
+                said(function)
+            ),
+            R::BoundParameterType {
+                function,
+                bound,
+                parameter,
+                has,
+            } => format!(
+                "{} reads its {bound} from parameter {parameter:?}, of type `{has}`; a {bound} is \
+                 a whole number, {} or more, of type `u32`",
+                said(function),
+                lowest_bound(bound)
+            ),
+            R::BoundOutOfRange {
+                function,
+                bound,
+                parameter,
+                holds,
+            } => match parameter {
+                Some(parameter) => format!(
+                    "{} reads its {bound} from parameter {parameter:?}, which holds {holds}; a \
+                     {bound} is a whole number, {} or more",
+                    said(function),
+                    lowest_bound(bound)
+                ),
+                None => format!(
+                    "{} has a {bound} of {holds}; a {bound} is a whole number, {} or more",
+                    said(function),
+                    lowest_bound(bound)
+                ),
+            },
+            R::LeastAboveMost {
+                function,
+                least,
+                most,
+            } => format!(
+                "{} has a least of {least} above its most of {most}, so nothing could ever move",
+                said(function)
+            ),
         }
     }
+}
+
+/// An input arc for a message, by the literature's name for what it does:
+/// a reset arc takes all, an input arc a number, a survey arc reads all, a
+/// read arc a number, and an inhibitor arc counts.
+fn arc_words(kind: crate::arc::ArcKind) -> &'static str {
+    use crate::arc::{Count, Does};
+    match (kind.does, kind.count) {
+        (Does::Inhibit, _) => "inhibitor arc",
+        (Does::Take, Count::All { .. }) => "reset arc",
+        (Does::Take, _) => "input arc",
+        (Does::Read, Count::All { .. }) => "survey arc",
+        (_, _) => "read arc",
+    }
+}
+
+/// The lowest a bound of `as_much_as_fits` may be: 0 for its least, 1 for
+/// its most.
+fn lowest_bound(bound: &str) -> u32 {
+    u32::from(bound == "most")
 }
 
 impl std::fmt::Display for BindingFunctionRefusal {

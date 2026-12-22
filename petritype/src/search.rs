@@ -1430,9 +1430,208 @@ impl<'s> Search<'s> {
         if waits {
             return self.waiting(&handed, chosen);
         }
+        if let Some(standard) = &binding.standard {
+            return self.standard(standard, &handed, chosen);
+        }
         let mut answer = self.answered(chosen, &handed)?;
         answer.sort_unstable_by_key(|&(arc, _)| arc);
         Some(answer)
+    }
+
+    /// What the standard binding function `standard` answers once the
+    /// engine chose `chosen`: for each arc it decides, in declaration order,
+    /// the positions of the tokens it takes, the oldest of its candidates,
+    /// `handed` in declaration order; `None` where nothing can move. A token
+    /// goes to one arc.
+    ///
+    /// What fits an arc is what the default would let it take
+    /// ([`take_all_limit_after`](crate::limits::take_all_limit_after)),
+    /// beside what the engine's arcs take, the takes given the arcs before
+    /// it, the leasts of those it has not, and the `at least` of each arc of
+    /// all left to the default; every candidate where the limits are not
+    /// looked at. A bound of `as_much_as_fits` that cannot be, a parameter
+    /// set since the net was built, is its failure, marked as a binding
+    /// function's ([`Failed`](crate::binding_function::Failed)).
+    fn standard(
+        &self,
+        standard: &crate::binding_function::Standard,
+        handed: &[Vec<(usize, TokenId)>],
+        chosen: &[Option<Chosen>],
+    ) -> Option<Vec<(usize, Vec<usize>)>> {
+        use crate::binding_function::StandardKind;
+        let transition = self.transition;
+        let binding = transition
+            .binding
+            .as_ref()
+            .expect("the build checked a binding function");
+        let decides = &binding.decides;
+        let at_least = |arc: usize| match transition.inputs[arc].1.count {
+            Count::All { at_least } => at_least,
+            _ => 0,
+        };
+        let mut leasts: Vec<u32> = decides.iter().map(|&arc| at_least(arc)).collect();
+        let mut most = None;
+        if standard.kind == StandardKind::AsMuchAsFits {
+            match standard.bounds(leasts[0], self.params) {
+                Ok((least, bound)) => (leasts[0], most) = (least, bound),
+                Err(refusal) => resume_unwind(Box::new(crate::binding_function::Failed(Box::new(
+                    refusal.sentence(Some(&transition.name)),
+                )))),
+            }
+        }
+        // What each arc takes, where known: the engine's picks, each arc of
+        // all left to the default at its least, and each it decides at what
+        // it is given so far.
+        let mut counts: Vec<Option<u32>> = chosen
+            .iter()
+            .map(|chosen| chosen.as_ref().map(crate::limits::chosen_count))
+            .collect();
+        for (arc, &(_, kind)) in transition.inputs.iter().enumerate() {
+            if kind.takes_every() && !decides.contains(&arc) {
+                counts[arc] = Some(at_least(arc));
+            }
+        }
+        let mut taking = leasts.clone();
+        let fits = |at: usize, taking: &[u32]| -> Option<u32> {
+            if !self.limited {
+                return None;
+            }
+            let mut counts = counts.clone();
+            for (&arc, &count) in decides.iter().zip(taking) {
+                counts[arc] = Some(count);
+            }
+            let arc = decides[at];
+            crate::limits::take_all_limit_after(
+                self.places,
+                transition,
+                arc,
+                self.aside_in(transition.inputs[arc].0).len(),
+                self.reserved,
+                &counts,
+            )
+            .map(|(most, _, _)| most)
+        };
+        let place_of = |at: usize| transition.inputs[decides[at]].0;
+        // The positions given each place so far, and what each arc is given.
+        let mut given: Vec<(PlaceId, usize)> = Vec::new();
+        let mut answer: Vec<Vec<usize>> = vec![Vec::new(); decides.len()];
+        let pool = |at: usize, given: &[(PlaceId, usize)]| -> Vec<usize> {
+            handed[at]
+                .iter()
+                .map(|&(position, _)| position)
+                .filter(|&position| !given.contains(&(place_of(at), position)))
+                .collect()
+        };
+        if standard.kind == StandardKind::EvenShares {
+            for at in 0..decides.len() {
+                let free = pool(at, &given);
+                let least = leasts[at] as usize;
+                if free.len() < least {
+                    return None;
+                }
+                answer[at] = free[..least].to_vec();
+                given.extend(answer[at].iter().map(|&position| (place_of(at), position)));
+            }
+            for at in 0..decides.len() {
+                if fits(at, &taking).is_some_and(|bound| bound < taking[at]) {
+                    return None;
+                }
+            }
+            let mut moved = true;
+            while moved {
+                moved = false;
+                for at in 0..decides.len() {
+                    if fits(at, &taking).is_some_and(|bound| taking[at] >= bound) {
+                        continue;
+                    }
+                    let Some(&next) = pool(at, &given).first() else {
+                        continue;
+                    };
+                    answer[at].push(next);
+                    given.push((place_of(at), next));
+                    taking[at] += 1;
+                    moved = true;
+                }
+            }
+        } else {
+            for at in 0..decides.len() {
+                let free = pool(at, &given);
+                let mut count = fits(at, &taking).map_or(free.len(), |bound| {
+                    free.len().min(usize::try_from(bound).unwrap_or(usize::MAX))
+                });
+                if let Some(most) = most {
+                    count = count.min(most as usize);
+                }
+                // Each later arc it decides on a place this one shares is
+                // left its least of their candidates.
+                loop {
+                    if count < leasts[at] as usize {
+                        return None;
+                    }
+                    if self.leaves_leasts(at, &free[..count], handed, &given, &leasts) {
+                        break;
+                    }
+                    if count == 0 {
+                        return None;
+                    }
+                    count -= 1;
+                }
+                answer[at] = free[..count].to_vec();
+                given.extend(answer[at].iter().map(|&position| (place_of(at), position)));
+                taking[at] = u32::try_from(count).unwrap_or(u32::MAX);
+            }
+        }
+        Some(
+            decides
+                .iter()
+                .zip(answer)
+                .map(|(&arc, mut positions)| {
+                    positions.sort_unstable();
+                    (arc, positions)
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether, once the arc at `at` among those the standard binding
+    /// function decides takes `taking` beside what `given` holds, each
+    /// later one it decides on a place it shares can still take its least
+    /// of the candidates it was `handed`, the oldest first.
+    fn leaves_leasts(
+        &self,
+        at: usize,
+        taking: &[usize],
+        handed: &[Vec<(usize, TokenId)>],
+        given: &[(PlaceId, usize)],
+        leasts: &[u32],
+    ) -> bool {
+        let transition = self.transition;
+        let decides = &transition
+            .binding
+            .as_ref()
+            .expect("the build checked a binding function")
+            .decides;
+        let place_of = |at: usize| transition.inputs[decides[at]].0;
+        let place = place_of(at);
+        if !(at + 1..decides.len()).any(|later| place_of(later) == place) {
+            return true;
+        }
+        let mut used: Vec<(PlaceId, usize)> = given.to_vec();
+        used.extend(taking.iter().map(|&position| (place, position)));
+        for later in at + 1..decides.len() {
+            let least = leasts[later] as usize;
+            let free: Vec<usize> = handed[later]
+                .iter()
+                .map(|&(position, _)| position)
+                .filter(|&position| !used.contains(&(place_of(later), position)))
+                .take(least)
+                .collect();
+            if free.len() < least {
+                return false;
+            }
+            used.extend(free.into_iter().map(|position| (place_of(later), position)));
+        }
+        true
     }
 
     /// The binding a transition waits with, in the search that counts the

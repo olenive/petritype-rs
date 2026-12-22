@@ -1228,31 +1228,12 @@ impl Net {
             let mut sooner = |time_left: Duration| {
                 left = Some(left.map_or(time_left, |left: Duration| left.min(time_left)));
             };
-            for slot in &self.transitions {
-                for flight in slot.flights.iter().filter(|flight| !flight.is_reserved()) {
-                    if flight.end.arm(&tell) || flight.let_go() {
-                        returned = true;
-                    } else if let Some(next_try_at) = flight.next_try_at() {
-                        // A try due by the look's reading and not launched
-                        // waits for a thread or a function's return, which
-                        // tell the wait; one due since wakes it at once.
-                        if slot.switched_on
-                            && next_try_at > now
-                            && let Some(until) = clock.real_time_until(next_try_at)
-                        {
-                            sooner(until);
-                        }
-                        if let Some(until) = flight
-                            .watch
-                            .deadline_at()
-                            .and_then(|deadline| clock.real_time_until(deadline))
-                        {
-                            sooner(until);
-                        }
-                    } else if !flight.watch.returned() && flight.watch.is_launched() {
-                        sooner(flight.watch.ends_in());
-                    }
-                }
+            returned |= self.arm_flights(&tell, now, &mut sooner);
+            // A run lands every firing in flight in its tree, and launches
+            // the tries due there, as they come, also while it waits for a
+            // firing of its own (`firing.md` 4, 27).
+            if !tries {
+                returned |= self.arm_flights_within(&tell, now, &mut sooner);
             }
             for watch in &functions {
                 returned |= watch.arm_return(&tell);
@@ -1314,6 +1295,73 @@ impl Net {
                 None => Waited::Reserved(firing.clone()),
             })
             .collect())
+    }
+
+    /// Has each firing of this net's own in flight tell `tell` as its
+    /// function returns, and hands `sooner` the real time until each comes
+    /// to the first limit it runs out of, or, between tries, until its next
+    /// try is due, or its deadline, the look before this having read the
+    /// clock at `now`: true where one has returned already.
+    fn arm_flights(
+        &self,
+        tell: &mpsc::Sender<Ping>,
+        now: SystemTime,
+        sooner: &mut dyn FnMut(Duration),
+    ) -> bool {
+        let clock = self.clock.shared();
+        let mut returned = false;
+        for slot in &self.transitions {
+            for flight in slot.flights.iter().filter(|flight| !flight.is_reserved()) {
+                if flight.end.arm(tell) || flight.let_go() {
+                    returned = true;
+                } else if let Some(next_try_at) = flight.next_try_at() {
+                    // A try due by the look's reading and not launched
+                    // waits for a thread or a function's return, which
+                    // tell the wait; one due since wakes it at once.
+                    if slot.switched_on
+                        && next_try_at > now
+                        && let Some(until) = clock.real_time_until(next_try_at)
+                    {
+                        sooner(until);
+                    }
+                    if let Some(until) = flight
+                        .watch
+                        .deadline_at()
+                        .and_then(|deadline| clock.real_time_until(deadline))
+                    {
+                        sooner(until);
+                    }
+                } else if !flight.watch.returned() && flight.watch.is_launched() {
+                    sooner(flight.watch.ends_in());
+                }
+            }
+        }
+        returned
+    }
+
+    /// [`arm_flights`](Net::arm_flights) of every net inside this one that a
+    /// look lands in, at any depth: at rest, a passive place's included, and
+    /// carried by no token a firing reads.
+    fn arm_flights_within(
+        &self,
+        tell: &mpsc::Sender<Ping>,
+        now: SystemTime,
+        sooner: &mut dyn FnMut(Duration),
+    ) -> bool {
+        let mut returned = false;
+        self.each_inside(&mut |inside| {
+            let by_token = matches!(inside.step, PathStep::Token { .. });
+            let summary = inside.net.summary();
+            if summary.flights + summary.between_tries == 0
+                || !inside.at_rest
+                || (by_token && inside.held)
+            {
+                return;
+            }
+            returned |= inside.net.arm_flights(tell, now, sooner);
+            returned |= inside.net.arm_flights_within(tell, now, sooner);
+        });
+        returned
     }
 
     /// The watch of the try in flight of `firing`, of a net inside this
@@ -2365,5 +2413,88 @@ impl Net {
                     )
                 })
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::{Duration, SystemTime};
+
+    use crate::{Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, Stepping, TakeArc, Timing};
+
+    fn secs(seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
+    /// A net whose `Charge`, declined once, is tried again 5 seconds on, its
+    /// deadline 7 seconds on.
+    fn till() -> Net {
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let orders = b.place::<u32>("Orders");
+        b.seed(orders, [1]);
+        b.transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (),
+            |_: Lent<u32>| Err::<(), _>(std::io::Error::other("declined")),
+        )
+        .inline()
+        .tries(2)
+        .wait_between_tries(Timing::after(secs(5)))
+        .net_time_deadline(Timing::after(secs(7)));
+        b.build().unwrap()
+    }
+
+    /// The shortest time a run that waits for a firing of its own sleeps for
+    /// the nets inside `net`: `None` for good.
+    fn sleeps(net: &Net) -> Option<Duration> {
+        let (tell, _heard) = mpsc::channel();
+        let mut earliest: Option<Duration> = None;
+        let returned = net.arm_flights_within(&tell, net.now(), &mut |left| {
+            earliest = Some(earliest.map_or(left, |earliest| earliest.min(left)));
+        });
+        assert!(!returned, "nothing has returned");
+        earliest
+    }
+
+    /// The next try of a firing inside, at any depth, in a passive place too,
+    /// wakes such a run, and then its deadline; but neither in a net a firing
+    /// reads, where nothing launches or fails, so that the run does not go
+    /// round for it.
+    #[test]
+    fn a_run_that_waits_for_its_own_firing_wakes_for_what_is_due_inside() {
+        let hand = ManualTime::new(SystemTime::UNIX_EPOCH);
+        let mut middle = NetBuilder::new();
+        middle.exposed();
+        middle.subnet_place("Till", till());
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.clock(Clock::real().source(hand.clone()));
+        let bay = b.place_nested::<Net>("Bay");
+        b.stepping(bay, Stepping::Passive);
+        b.seed(bay, [middle.build().unwrap()]);
+        let look = b
+            .transition("Look", (ReadArc::new(bay).named("net"),), (), |_: &Net| {})
+            .waits_for_launch()
+            .id();
+        let mut net = b.build().unwrap();
+        assert_eq!(sleeps(&net), None);
+        let token = net.tokens(bay.id()).next().unwrap().0;
+        net.nested_scope(bay.id(), token, |nets| {
+            let middle = &mut *nets[0].1;
+            let seat = middle.place_named("Till").unwrap();
+            middle.subnet_scope(seat, |till| till.fire(None).unwrap())
+        })
+        .unwrap()
+        .unwrap()
+        .expect("Charge");
+        assert_eq!(sleeps(&net), Some(secs(5)), "the next try");
+        net.fire(look).unwrap().expect("named");
+        assert_eq!(sleeps(&net), None, "Look holds the net");
+        net.cancel(crate::Reservation::Oldest(look)).unwrap();
+        hand.move_on(secs(6));
+        assert_eq!(sleeps(&net), Some(secs(1)), "the deadline");
     }
 }

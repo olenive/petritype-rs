@@ -160,7 +160,6 @@ fn calls(stops: Stops) -> usize {
 
 struct H {
     owner: Owner,
-    returned: Arc<Mutex<Receiver<()>>>,
     next: u64,
 }
 
@@ -198,8 +197,8 @@ fn an_answer_a_landing_completes_comes_before_the_stop_that_follows() {
             let case = format!("{landed_by:?}, {stops:?}");
             let (gate, hand) = (Gate::new(), ManualTime::new(UNIX_EPOCH));
             let (tell, returned) = mpsc::channel();
-            let returned = Arc::new(Mutex::new(returned));
-            let (held, source, hears) = (gate.clone(), hand.clone(), Arc::clone(&returned));
+            let hears = Arc::new(Mutex::new(returned));
+            let (held, source) = (gate.clone(), hand.clone());
             let entry = NetEntry::new("shop", move |_: &Params| -> Result<Net, LoadError> {
                 let mut b = NetBuilder::new();
                 b.clock(Clock::real().source(source.clone()));
@@ -210,11 +209,7 @@ fn an_answer_a_landing_completes_comes_before_the_stop_that_follows() {
             owner.wake_on_return(move || {
                 let _ = tell.send(());
             });
-            let mut h = H {
-                owner,
-                returned,
-                next: 0,
-            };
+            let mut h = H { owner, next: 0 };
             let clock =
                 json!({"kind": "simulated", "start": "2026-12-12T09:00:00.000Z", "rate": 1});
             h.send("load", json!({"net": "shop", "threads": 4, "clock": clock}));

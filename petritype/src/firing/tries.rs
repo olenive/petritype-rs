@@ -814,15 +814,25 @@ impl Net {
     /// transition is switched off, or that is due already, wakes nothing.
     /// `None` when there is none.
     pub fn next_try_wake(&self) -> Option<SystemTime> {
-        let now = self.now();
+        self.next_try_wake_since(self.now())
+    }
+
+    /// [`next_try_wake`](Net::next_try_wake) for a program that last
+    /// launched the tries due at the clock's reading `since`: the earliest
+    /// such instant after `since`, which may be past, so that a try that
+    /// came due meanwhile is not lost.
+    ///
+    /// Hidden: for the runner crate.
+    #[doc(hidden)]
+    pub fn next_try_wake_since(&self, since: SystemTime) -> Option<SystemTime> {
         let mut earliest: Option<SystemTime> = None;
-        self.try_wakes(now, &mut earliest);
+        self.try_wakes(since, &mut earliest);
         earliest
     }
 
-    /// [`next_try_wake`](Net::next_try_wake) of this net and those inside
-    /// it, into `earliest`.
-    fn try_wakes(&self, now: SystemTime, earliest: &mut Option<SystemTime>) {
+    /// [`next_try_wake_since`](Net::next_try_wake_since) `since` of this net
+    /// and those inside it, into `earliest`.
+    fn try_wakes(&self, since: SystemTime, earliest: &mut Option<SystemTime>) {
         if self.summary().between_tries == 0 {
             return;
         }
@@ -833,12 +843,12 @@ impl Net {
                 };
                 let next = slot.switched_on.then_some(between.next_try_at);
                 for at in next.into_iter().chain(flight.watch.deadline_at()) {
-                    if at > now && earliest.is_none_or(|earliest| at < earliest) {
+                    if at > since && earliest.is_none_or(|earliest| at < earliest) {
                         *earliest = Some(at);
                     }
                 }
             }
         }
-        self.each_net_within(&mut |_, inner| inner.try_wakes(now, earliest));
+        self.each_net_within(&mut |_, inner| inner.try_wakes(since, earliest));
     }
 }

@@ -788,7 +788,9 @@ impl Owner {
         if self.hosted || self.loaded.is_none() {
             return 0;
         }
-        let net = &mut self.loaded_mut().net;
+        let loaded = self.loaded_mut();
+        loaded.tried_at = loaded.net.now();
+        let net = &mut loaded.net;
         let caught = catch_unwind(AssertUnwindSafe(|| net.catch_up_deep()));
         // Keys that failed as what landed changed a net a token carries: they
         // stop a running net, or are told (PROTOCOL.md §13.1). A panic of the

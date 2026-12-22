@@ -297,6 +297,13 @@ struct Loaded {
     /// ([`Net::last_piece_of_work`]), on whose answers the run's stop is
     /// read once the turn has ended.
     until_turn: Option<u64>,
+    /// The clock's reading as the owner last began to launch the tries due
+    /// ([`catch_up`](Owner::catch_up)), and as it last gave a run its turn:
+    /// an instant counts as woken at once the clock read it then, so that
+    /// what comes due after is woken for though the clock has passed it by
+    /// the time the wait is worked out ([`Owner::wake_in`]).
+    tried_at: SystemTime,
+    looked_at: SystemTime,
     /// Whether the run's last turn fired nothing and went on to a turn
     /// more ([`a_turn_more`](Owner::a_turn_more)): the next turn does not.
     went_on: bool,
@@ -741,8 +748,10 @@ impl Owner {
     /// the owner to fail it; or, while a run goes, until the next thing due
     /// in the tree: the instant the net asks again what reads outside it or
     /// a timed transition comes due
-    /// ([`Net::recheck_in`](petritype::Net::recheck_in)), and the run's
-    /// `until` on a clock that moves. `None` while none is. Not running, the
+    /// ([`Net::recheck_in`]), and the run's
+    /// `until` on a clock that moves. One that the clock came to since the
+    /// owner last looked for what was due, while a request was served say,
+    /// is waited for no longer: zero. `None` while none is. Not running, the
     /// owner sets no timer for a timed transition, a recheck or `until`. A
     /// transition function's return is told by
     /// [`wake_on_return`](Owner::wake_on_return).
@@ -772,11 +781,15 @@ impl Owner {
             )
             .min()
             .and_then(|at| clock::real_time_until(net, at));
+        // An instant is woken for until a look has found the clock at it;
+        // on a clock that stands still, no time brings it.
+        let still = net.clock_rate() == Some(0.0);
+        let since = |looked_at: SystemTime| if still { net.now() } else { looked_at };
         // A firing between tries anywhere in the tree wakes the runner,
         // running or not, on a clock that moves, when its next try is due,
         // to launch it, and at its deadline, to fail it (PROTOCOL.md §6.3).
         let tried = net
-            .next_try_wake()
+            .next_try_wake_since(since(loaded.tried_at))
             .and_then(|at| clock::real_time_until(net, at));
         let out = [out, deadline, tried].into_iter().flatten().min();
         if !loaded.running {
@@ -787,9 +800,11 @@ impl Owner {
         // a firing of its own between tries once the clock reads its
         // deadline; and on a clock that moves, the run ends once it reads
         // `until`.
-        let recheck = catch_unwind(AssertUnwindSafe(|| net.recheck_in()))
+        let looked_at = since(loaded.looked_at);
+        let recheck = catch_unwind(AssertUnwindSafe(|| net.run_wake_since(looked_at)))
             .ok()
-            .flatten();
+            .flatten()
+            .and_then(|at| clock::real_time_until(net, at));
         let between = loaded
             .flights
             .iter()
@@ -799,7 +814,7 @@ impl Owner {
             .and_then(|at| clock::real_time_until(net, at));
         let until = loaded
             .until
-            .filter(|until| *until > net.now())
+            .filter(|until| *until > looked_at)
             .and_then(|until| clock::real_time_until(net, until));
         [out, recheck, between, until].into_iter().flatten().min()
     }
@@ -839,6 +854,9 @@ impl Owner {
         match input {
             Input::Request(request) => self.request(request, &mut out),
             Input::Returned | Input::Tick => {}
+        }
+        if let Some(loaded) = &mut self.loaded {
+            loaded.looked_at = loaded.net.now();
         }
         self.drive(&mut out);
         self.read_in_flight();

@@ -590,6 +590,18 @@ impl Net {
         }
     }
 
+    /// When a run that last looked at the clock's reading `since` looks
+    /// again ([`waking`](Net::waking)): what [`recheck_in`](Net::recheck_in)
+    /// answers, as an instant, and one that came due after `since`, which
+    /// may be past, so that what comes due once the run has looked is not
+    /// lost.
+    ///
+    /// Hidden: for the runner crate, whose started net wakes for it.
+    #[doc(hidden)]
+    pub fn run_wake_since(&self, since: SystemTime) -> Option<SystemTime> {
+        self.waking(since).at
+    }
+
     /// The earliest instant after the clock's reading that a run at rest
     /// wakes for ([`Summary::dues`]): a timed transition here or in a net a
     /// step enters, enabled and not yet due, or the next try or the deadline

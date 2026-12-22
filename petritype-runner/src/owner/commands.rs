@@ -627,6 +627,7 @@ impl Owner {
         let last_enabled = enablings(&net, &names, &room);
         let seats = seats_of(&net);
         self.generation += 1;
+        let now = net.now();
         let mut loaded = Loaded {
             holding: holding(&topology),
             comes_due: comes_due(&net),
@@ -659,6 +660,8 @@ impl Owner {
             idle: false,
             until: None,
             until_turn: None,
+            tried_at: now,
+            looked_at: now,
             went_on: false,
             inner: HashMap::new(),
             touched: Vec::new(),

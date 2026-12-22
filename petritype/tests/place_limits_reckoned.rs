@@ -1658,6 +1658,8 @@ impl BusStop {
             from_name: "Stop".into(),
             token,
             net: oldest,
+            // A bus built by no template is named by its id.
+            net_name: format!("{oldest:?}"),
             place: seats(self.bus_at(token)),
             name: "Seats".into(),
             room: self

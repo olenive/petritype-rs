@@ -804,7 +804,9 @@ mod tests {
                 Box::new(NetError::TokensBeingRead {
                     transition: TransitionId::new(1),
                     name: "Grab".to_owned(),
-                    reader: Some((TransitionId::new(0), "Peek".to_owned())),
+                    reader: Some((TransitionId::new(0), "Peek".into())),
+                    firing: Some(crate::FiringId::new(1)),
+                    abandoned: None,
                     path: path.clone(),
                     names: names.clone(),
                     takes: false,
@@ -1021,6 +1023,7 @@ mod tests {
                     name: shelf(),
                     capacity: 1,
                     held: 1,
+                    present: 1,
                     adding: 1,
                 }),
                 "place \"Shelf\" has a capacity of 1 and holds 1, so it has room for 0 and not for 1",

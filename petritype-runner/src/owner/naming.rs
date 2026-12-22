@@ -10,7 +10,8 @@
 use std::collections::HashMap;
 
 use petritype::{
-    Event, Holder, Net, NetError, NetId, NetMention, NotReserved, PathStep, SelectionFailed,
+    Event, Holder, Net, NetError, NetId, NetMention, NotEnabledReason, NotReserved, PathStep,
+    SelectionFailed,
 };
 
 use crate::errors::{CoreError, Named, WireNet, code_of, renamed};
@@ -316,9 +317,10 @@ fn wire_of(
 /// those of a way down from `asked` ([`way_nets`]), to the firing that holds
 /// or reads a token, to a firing reserved or in flight, to a transition that
 /// found no thread or executor, or to each abandoned function the refusal
-/// names; those of the way down from `outer` to a transition due; and the
-/// net around `asked` whose transition holds it still. None for a refusal
-/// whose words name no net.
+/// names; those of the way down from `outer` to a transition due; the
+/// net around `asked` whose transition holds it still; and the carried net
+/// with too little room for a reach. None for a refusal whose words name no
+/// net.
 pub(super) fn said_nets<'a>(
     outer: &'a Net,
     asked: &'a Net,
@@ -334,6 +336,15 @@ pub(super) fn said_nets<'a>(
             .chain(&refused.also)
             .flat_map(|each| way_nets(asked, &each.path))
             .collect(),
+        // A carried net with too little room for a reach, by its id.
+        NetError::NotEnabled { reason, .. } => match &**reason {
+            NotEnabledReason::NoRoomInCarriedNet { net, .. } => {
+                find(asked, |inner| inner.id() == *net)
+                    .map(|(_, inner)| vec![("of ", inner)])
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        },
         NetError::ThreadUnavailable(refused) => way_nets(asked, &refused.path),
         NetError::NoSpawner(refused) => way_nets(asked, &refused.path),
         NetError::WaitWouldBlock(refused) => way_nets(asked, &refused.path),

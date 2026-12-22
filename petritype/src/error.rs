@@ -2093,8 +2093,9 @@ pub enum NetError {
     /// inject, or a transition function's write into a net its token
     /// carries. Refused whole; the net is unchanged.
     #[error(
-        "place {name:?} ({place:?}) has a capacity of {capacity} and holds {held}, so it has room \
-         for {} and not for {adding}",
+        "place {name:?} ({place:?}) has a capacity of {capacity} and holds {held}{}, so it has \
+         room for {} and not for {adding}",
+        held_by_firings(*held, *present),
         capacity.saturating_sub(*held)
     )]
     PlaceFull {
@@ -2104,8 +2105,13 @@ pub enum NetError {
         name: String,
         /// Its capacity.
         capacity: u32,
-        /// What it holds against it, before the write.
+        /// What it holds against it, before the write: the tokens present,
+        /// and what firings reserved or in flight hold there
+        /// ([`Holding`](crate::Holding)).
         held: u32,
+        /// The tokens present: of `held`, the rest are held by firings
+        /// reserved or in flight.
+        present: u32,
         /// How many tokens the write would add, beyond those it takes
         /// away.
         adding: u32,
@@ -2280,22 +2286,35 @@ pub enum NetError {
         names: Option<Box<CarrierNames>>,
     },
     /// A transition that is enabled and cannot launch now: every binding it
-    /// has takes a token that a firing in flight reads, or, for a reset
-    /// arc, one of the tokens it would take is being read, or, where its
+    /// has takes a token that a firing in flight reads, or that the
+    /// function of a firing, abandoned, was handed, or, for a reset
+    /// arc, one of the tokens it would take is so held, or, where its
     /// filter is handed the tokens, any token the other arcs leave. A taker
     /// passes over a token being read for the
     /// oldest free token, so it waits only when no free token fits. It
     /// stays [enabled](crate::Net::enabled), and launches once a reader
-    /// lands; nothing holds the readers back for it. The net is untouched.
+    /// lands, or the function returns; nothing holds the readers back for
+    /// it. The net is untouched.
     #[error("{}", own_words(&tokens_being_read_pieces(self)))]
     TokensBeingRead {
         /// The transition asked to launch or fire.
         transition: TransitionId,
         /// Its name, for the message.
         name: String,
-        /// As for [`BeingRead`](NetError::BeingRead): the transition of the
-        /// firing that reads the token launched first.
-        reader: Option<(TransitionId, String)>,
+        /// The transition of the firing that holds the token, the one
+        /// launched first where several do
+        /// ([`token_held_by`](crate::Net::token_held_by)'s order): one that
+        /// reads it, or whose abandoned function keeps it, with its name,
+        /// boxed to keep the error small, as for
+        /// [`BeingRead`](NetError::BeingRead); `None` for a firing of a net
+        /// around the one asked, which it cannot name.
+        reader: Option<(TransitionId, Box<str>)>,
+        /// That firing, in its net; `None` where `reader` is.
+        firing: Option<FiringId>,
+        /// Why that firing's function was abandoned, where its abandoned
+        /// function keeps the token, until it returns; `None` for a firing
+        /// that reads it, until it lands.
+        abandoned: Option<crate::event::FailureKind>,
         /// As for [`BeingRead`](NetError::BeingRead).
         path: Vec<PathStep>,
         /// The way's places and nets by name, for the message; `None` for
@@ -2840,14 +2859,7 @@ impl FunctionStillRunning {
             }
             pieces
         };
-        let why = |each: &FunctionStillRunning| {
-            use crate::event::FailureKind;
-            match each.kind {
-                FailureKind::TimedOut => "ran out of time",
-                FailureKind::DeadlinePassed => "passed its deadline",
-                _ => "was cancelled",
-            }
-        };
+        let why = |each: &FunctionStillRunning| abandoned_how(each.kind);
         if self.also.is_empty() {
             let mut pieces = vec![Piece::text("the function of ")];
             pieces.extend(named(self));
@@ -3159,6 +3171,9 @@ pub enum NotEnabledReason {
         token: TokenId,
         /// The net it carries that has too little room.
         net: NetId,
+        /// That net, by the template that built it or its id, for the
+        /// message.
+        net_name: String,
         /// The place of that net.
         place: PlaceId,
         /// Its name, for the message.
@@ -3202,14 +3217,15 @@ impl std::fmt::Display for NotEnabledReason {
             NotEnabledReason::NoRoomInCarriedNet {
                 from_name,
                 token,
+                net_name,
                 name,
                 room,
                 needs,
                 ..
             } => write!(
                 f,
-                "no room in place {name:?} of the net that token {} of place {from_name:?} \
-                 carries: it has room for {room} and the firing needs {needs}",
+                "no room in place {name:?} of net {net_name:?}, which token {} of place \
+                 {from_name:?} carries: it has room for {room} and the firing needs {needs}",
                 token.0
             ),
         }
@@ -5994,6 +6010,34 @@ pub(crate) const TAKER_WHY: &str = "a firing that takes a token needs it alone, 
 pub(crate) const HANDED_WHY: &str =
     "its filter is handed every token the other arcs leave, none in use, so it waits while one is";
 
+/// Why a firing that would take a token an abandoned function keeps waits.
+pub(crate) const ABANDONED_TOKEN_WHY: &str = "a firing that ran out of time, passed its deadline or \
+                                              was cancelled keeps every token it was handed in \
+                                              use, those put back included, while its function, \
+                                              abandoned, has not returned. Make the change once \
+                                              the function has returned";
+
+/// How a firing whose function was abandoned for `kind` ended: `ran out of
+/// time`, `passed its deadline`, `was cancelled`.
+pub(crate) fn abandoned_how(kind: crate::event::FailureKind) -> &'static str {
+    use crate::event::FailureKind;
+    match kind {
+        FailureKind::TimedOut => "ran out of time",
+        FailureKind::DeadlinePassed => "passed its deadline",
+        _ => "was cancelled",
+    }
+}
+
+/// What of a full place's tokens firings hold, for a [`NetError::PlaceFull`]:
+/// `, 1 of them held by firings reserved or in flight`, or nothing where
+/// they hold none.
+fn held_by_firings(held: u32, present: u32) -> String {
+    match held.saturating_sub(present) {
+        0 => String::new(),
+        firings => format!(", {firings} of them held by firings reserved or in flight"),
+    }
+}
+
 /// [`BuildError::InFlight`]'s message: the place, and the transition, by
 /// its name and its id, reserved or in flight, and where it is.
 pub(crate) fn build_in_flight_pieces(error: &BuildError) -> Vec<Piece> {
@@ -6077,12 +6121,14 @@ pub(crate) fn being_read_pieces(error: &NetError) -> Vec<Piece> {
 
 /// [`NetError::TokensBeingRead`]'s message, in the words of a wait for a
 /// free token: the transition, the firing that reads the token it would
-/// take or its filter be handed, and why it waits, with when to fire it
-/// again.
+/// take or its filter be handed, or whose abandoned function keeps it, and
+/// why it waits, with when to fire it again.
 pub(crate) fn tokens_being_read_pieces(error: &NetError) -> Vec<Piece> {
     let NetError::TokensBeingRead {
         name,
         reader,
+        firing,
+        abandoned,
         path,
         names,
         takes,
@@ -6091,31 +6137,44 @@ pub(crate) fn tokens_being_read_pieces(error: &NetError) -> Vec<Piece> {
     else {
         unreachable!("the words of a TokensBeingRead");
     };
-    let (what, why) = if *takes {
-        ("a token it would take", TAKER_WHY.to_owned())
+    let what = if *takes {
+        "a token it would take"
     } else {
-        (
-            "a token its filter would be handed",
-            format!("{HANDED_WHY}. Fire it again once that firing has landed"),
-        )
+        "a token its filter would be handed"
+    };
+    let why = match (*takes, abandoned) {
+        (true, None) => TAKER_WHY.to_owned(),
+        (true, Some(_)) => ABANDONED_TOKEN_WHY.to_owned(),
+        (false, None) => format!("{HANDED_WHY}. Fire it again once that firing has landed"),
+        (false, Some(_)) => format!("{HANDED_WHY}. Fire it again once the function has returned"),
     };
     let mut pieces = vec![Piece::text(format!(
         "transition {name:?} waits for a free token: "
     ))];
-    pieces.extend(reader_pieces(
-        reader.as_ref().map(|(_, name)| name.as_str()),
-        path,
-        names.as_deref(),
-    ));
-    // The way to the reader's net ends in a clause of its own.
-    let after_way = if reader.is_some() && !path.is_empty() {
-        ","
-    } else {
-        ""
+    let Some((_, reader)) = reader else {
+        pieces.push(Piece::text(format!(
+            "a firing of a net around this one reads {what}, until it lands, and {why}"
+        )));
+        return pieces;
     };
-    pieces.push(Piece::text(format!(
-        "{after_way} reads {what}, until it lands, and {why}"
-    )));
+    let holder = match firing {
+        Some(firing) => firing_of(*firing, reader),
+        None => format!("the firing of transition {reader:?}"),
+    };
+    if abandoned.is_some() {
+        pieces.push(Piece::text("the function of "));
+    }
+    pieces.push(Piece::text(holder));
+    pieces.extend(way_pieces(path, names.as_deref()));
+    // The way to the holder's net ends in a clause of its own.
+    let after_way = if path.is_empty() { "" } else { "," };
+    pieces.push(Piece::text(match abandoned {
+        Some(kind) => format!(
+            ", abandoned when its firing {}, was handed {what}, until it returns, and {why}",
+            abandoned_how(*kind)
+        ),
+        None => format!("{after_way} reads {what}, until it lands, and {why}"),
+    }));
     pieces
 }
 

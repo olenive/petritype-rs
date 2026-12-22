@@ -604,10 +604,25 @@ fn room_in_a_carried_net_is_named_by_its_nested_id() {
     );
     h.send("launch", json!({"transition": "Hand Over"}));
     let state = h.state();
-    let unit = state["marking"]["places"]["Field"]["tokens"][0]["nets"][0]["nested_id"].clone();
+    let carrier = &state["marking"]["places"]["Field"]["tokens"][0];
+    let unit = carrier["nets"][0]["nested_id"].clone();
     assert_eq!(
         state["transitions"]["Hand Over"]["held_back"],
         json!({"limit": "room", "arc": "unit", "place": "Orders In", "nested_id": unit})
+    );
+    let refused = h.error("fire", json!({"transition": "Hand Over"}));
+    assert_eq!(refused["code"], "not_enabled");
+    assert_eq!(
+        refused["message"],
+        format!(
+            "firing \"Hand Over\" by name is refused: transition \"Hand Over\" is not enabled: \
+             no room in place \
+             \"Orders In\" of net \"Unit\" (nested_id {}), which token {} of place \
+             \"Field\" carries: it has room for 0 and the firing needs 1",
+            unit.as_str().unwrap(),
+            carrier["id"].as_str().unwrap()
+        ),
+        "the carried net named as the wire names it"
     );
 }
 

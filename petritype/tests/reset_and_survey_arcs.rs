@@ -691,10 +691,13 @@ fn change_waits_for_go_to_land_and_then_launches() {
         );
         assert_eq!(
             error.to_string(),
-            "transition \"Change\" waits for a free token: the firing of transition \"Go\" reads \
-             a token it would take, until it lands, and a firing that takes a token needs it \
-             alone, and one being read is held, shared, until its firing lands. Fire it again \
-             once that firing has landed"
+            format!(
+                "transition \"Change\" waits for a free token: firing {} of transition \"Go\" \
+                 reads a token it would take, until it lands, and a firing that takes a token \
+                 needs it alone, and one being read is held, shared, until its firing lands. Fire \
+                 it again once that firing has landed",
+                go.id()
+            )
         );
     }
     assert!(net.step().unwrap().is_empty(), "nothing that can launch");

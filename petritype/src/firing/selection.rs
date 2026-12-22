@@ -1084,11 +1084,21 @@ impl Net {
         let name = self.transitions[transition.0 as usize].name.clone();
         match self.token_in_use(transition) {
             Some(Held::Read(place, token, takes)) => {
-                let (reader, path) = self.reader_of(place, token);
+                // A firing that reads it, or whose abandoned function keeps
+                // it, here or, at a port, in the subnet.
+                let found = self.token_holder(place, token);
+                let path = found
+                    .as_ref()
+                    .map(|found| found.holder.path.clone())
+                    .unwrap_or_default();
                 NetError::TokensBeingRead {
                     transition,
                     name,
-                    reader,
+                    reader: found
+                        .as_ref()
+                        .map(|found| (found.holder.transition, found.holder.name.as_str().into())),
+                    firing: found.as_ref().map(|found| found.holder.firing),
+                    abandoned: found.as_ref().and_then(|found| found.abandoned),
                     names: self.way_names(&path),
                     path,
                     takes,
@@ -1321,6 +1331,14 @@ impl Net {
                     from_name: self.place_name(from),
                     token,
                     net,
+                    net_name: self
+                        .nested(from, token)
+                        .and_then(|nets| {
+                            nets.into_iter()
+                                .find(|(_, inner)| inner.id() == net)
+                                .map(|(_, inner)| inner.display_name())
+                        })
+                        .unwrap_or_else(|| format!("{net:?}")),
                     place,
                     name,
                     room,
@@ -2013,6 +2031,81 @@ mod tests {
             }
             drop(firing);
         }
+    }
+
+    /// The refusal for a token an abandoned function keeps names that
+    /// firing by its number, why its function was abandoned, and why the
+    /// transition waits, as what the net waits for does: `Look`, cancelled,
+    /// keeps the token `Change` would take, until its function returns. A
+    /// named fire meets the abandoned function first.
+    #[test]
+    fn a_refusal_for_a_token_an_abandoned_function_keeps_says_so() {
+        use std::sync::{Arc, Barrier};
+
+        use crate::event::FailureKind;
+        use crate::{Launch, ReadArc};
+
+        let (started, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
+        let mut b = NetBuilder::new();
+        let bay = b.place::<u32>("Bay");
+        b.seed(bay, [1]);
+        let change = b
+            .transition(
+                "Change",
+                (TakeArc::new(bay).named("n"),),
+                (),
+                |_: Lent<u32>| (),
+            )
+            .id();
+        let look = b
+            .transition(
+                "Look",
+                (ReadArc::new(bay).named("n"),),
+                (),
+                move |_: &u32| {
+                    starts.wait();
+                    held.wait();
+                },
+            )
+            .id();
+        let mut net = b.build().expect("a bay");
+        let firing = net.fire_with(look, Launch::default()).unwrap().unwrap();
+        started.wait();
+        net.cancel_in_flight();
+        assert_eq!(net.abandoned().len(), 1);
+
+        let refused = net.cannot_launch(change);
+        assert!(
+            matches!(
+                &refused,
+                NetError::TokensBeingRead {
+                    reader: Some((reader, _)),
+                    firing: Some(id),
+                    abandoned: Some(FailureKind::Cancelled),
+                    takes: true,
+                    ..
+                } if *reader == look && *id == firing.id()
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "transition \"Change\" waits for a free token: the function of firing {} of \
+                 transition \"Look\", abandoned when its firing was cancelled, was handed a \
+                 token it would take, until it returns, and a firing that ran out of time, \
+                 passed its deadline or was cancelled keeps every token it was handed in use, \
+                 those put back included, while its function, abandoned, has not returned. \
+                 Make the change once the function has returned",
+                firing.id()
+            )
+        );
+        assert!(matches!(
+            net.fire(change),
+            Err(NetError::FunctionStillRunning(_))
+        ));
+        gate.wait();
     }
 
     /// [`Net::select`] asks the net's selector, so a rule that no caller

@@ -177,7 +177,7 @@ fn a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_token_is_i
             let mut net = b.build().unwrap();
             // Recorded, so not checked: the check asks every function again.
             net.check_kept_answers(false);
-            let _reserved = net.fire(hold).unwrap().expect("reserved");
+            let reserved = net.fire(hold).unwrap().expect("reserved");
             handed.lock().unwrap().clear();
             let status = net.transition_status(t).unwrap();
             assert!(status.enabled, "{case}");
@@ -201,8 +201,10 @@ fn a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_token_is_i
             assert!(
                 matches!(
                     &refused,
-                    NetError::TokensBeingRead { transition, reader: Some((reader, _)), takes, .. }
-                        if *transition == t && *reader == hold && *takes == (read == 1)
+                    NetError::TokensBeingRead {
+                        transition, reader: Some((reader, _)), firing: Some(firing), takes, ..
+                    } if *transition == t && *reader == hold && *firing == reserved.id()
+                        && *takes == (read == 1)
                 ),
                 "{case}: {refused:?}"
             );
@@ -222,9 +224,10 @@ fn a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_token_is_i
             assert_eq!(
                 refused.to_string(),
                 format!(
-                    "transition \"T\" waits for a free token: the firing of transition \"Hold\" \
+                    "transition \"T\" waits for a free token: firing {} of transition \"Hold\" \
                      reads {what}, until it lands, and {why}. Fire it again once that firing has \
-                     landed"
+                     landed",
+                    reserved.id()
                 ),
                 "{case}"
             );
@@ -294,7 +297,7 @@ fn a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_handed_is_
         }
         .id();
         let mut net = b.build().unwrap();
-        let _reserved = net.fire(hold).unwrap().expect("reserved");
+        let reserved = net.fire(hold).unwrap().expect("reserved");
         let status = net.transition_status(t).unwrap();
         assert!(status.enabled, "beside {beside}");
         assert!(status.waiting_for_free_token, "beside {beside}");
@@ -309,10 +312,13 @@ fn a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_handed_is_
         );
         assert_eq!(
             refused.to_string(),
-            "transition \"T\" waits for a free token: the firing of transition \"Hold\" reads a \
-             token its filter would be handed, until it lands, and its filter is handed every \
-             token the other arcs leave, none in use, so it waits while one is. Fire it again \
-             once that firing has landed",
+            format!(
+                "transition \"T\" waits for a free token: firing {} of transition \"Hold\" reads \
+                 a token its filter would be handed, until it lands, and its filter is handed \
+                 every token the other arcs leave, none in use, so it waits while one is. Fire it \
+                 again once that firing has landed",
+                reserved.id()
+            ),
             "beside {beside}"
         );
         assert_eq!(values(&net, p), [1, 2, 3, 5], "beside {beside}");

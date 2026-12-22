@@ -1177,6 +1177,7 @@ fn a_token_whose_net_has_not_the_room_is_passed_over() {
         from_name: "Stop".into(),
         token: oldest,
         net: full_id,
+        net_name: format!("{full_id:?}"),
         place: seats,
         name: "Seats".into(),
         room: 0,
@@ -1188,9 +1189,9 @@ fn a_token_whose_net_has_not_the_room_is_passed_over() {
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "transition \"Board\" is not enabled: no room in place \"Seats\" of the net \
-                     that token {} of place \"Stop\" carries: it has room for 0 and the firing \
-                     needs 1",
+                    "transition \"Board\" is not enabled: no room in place \"Seats\" of net \
+                     \"{full_id:?}\", which token {} of place \"Stop\" carries: it has room for 0 \
+                     and the firing needs 1",
                     oldest.get()
                 )
             );

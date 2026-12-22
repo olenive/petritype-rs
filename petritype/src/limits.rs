@@ -687,6 +687,7 @@ impl Net {
                 name: self.place_name(place),
                 capacity,
                 held: holding.held,
+                present: holding.present,
                 adding,
             });
         }

@@ -246,12 +246,6 @@ impl fmt::Display for Waiting {
     }
 }
 
-/// Why a firing that would take a token an abandoned function keeps waits.
-const ABANDONED_TOKEN_WHY: &str = "a firing that ran out of time, passed its deadline or was \
-                                   cancelled keeps every token it was handed in use, those put \
-                                   back included, while its function, abandoned, has not \
-                                   returned. Make the change once the function has returned";
-
 /// Something due at an instant in the net that found it, as a
 /// [`ClockWaiting`] tells it, its words not yet said where.
 struct DueHere {
@@ -265,10 +259,10 @@ struct DueHere {
 
 /// The firing that holds a token of a net, as
 /// [`token_holder`](Net::token_holder) finds it.
-struct TokenHolder {
-    holder: WaitingHolder,
+pub(crate) struct TokenHolder {
+    pub(crate) holder: WaitingHolder,
     /// Why its function was abandoned, for one that keeps the token.
-    abandoned: Option<FailureKind>,
+    pub(crate) abandoned: Option<FailureKind>,
     /// The net it is a firing of, named for its words where that is
     /// another net than the token's: ` of net "Level"`.
     of: String,
@@ -768,7 +762,7 @@ impl Net {
                         crate::error::HANDED_WHY
                     ),
                     (true, false) => crate::error::TAKER_WHY.to_owned(),
-                    (true, true) => ABANDONED_TOKEN_WHY.to_owned(),
+                    (true, true) => crate::error::ABANDONED_TOKEN_WHY.to_owned(),
                 };
                 let holder = found.map(|found| WaitingHolder {
                     path: below(&found.holder.path),
@@ -897,7 +891,7 @@ impl Net {
     /// them; else, for the place this net has for a port of one of its
     /// subnet places, the subnet's, with the way down to it. `None` for a
     /// firing of a net around this one, which no net sees.
-    fn token_holder(&self, place: PlaceId, token: TokenId) -> Option<TokenHolder> {
+    pub(crate) fn token_holder(&self, place: PlaceId, token: TokenId) -> Option<TokenHolder> {
         let wanted = (place, token);
         let own = |firing, index: usize, abandoned: Option<FailureKind>| TokenHolder {
             holder: WaitingHolder {
@@ -1044,11 +1038,7 @@ impl TokenHolder {
         let of = &self.of;
         match self.abandoned {
             Some(kind) => {
-                let how = match kind {
-                    FailureKind::TimedOut => "ran out of time",
-                    FailureKind::DeadlinePassed => "passed its deadline",
-                    _ => "was cancelled",
-                };
+                let how = crate::error::abandoned_how(kind);
                 format!(
                     "the function of {firing}{of}, abandoned when its firing {how}, was handed \
                      {what}, until it returns"

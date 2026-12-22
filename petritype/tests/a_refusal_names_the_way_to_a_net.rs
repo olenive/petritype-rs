@@ -100,14 +100,19 @@ fn a_take_of_a_token_a_subnet_s_firing_reads_names_the_subnet() {
         .unwrap()
         .expect("named");
     let refused = net.fire(leave).unwrap_err();
-    assert!(matches!(&refused, NetError::TokensBeingRead { path, .. } if path.len() == 1));
+    assert!(matches!(
+        &refused,
+        NetError::TokensBeingRead { path, firing: Some(firing), abandoned: None, .. }
+            if path.len() == 1 && *firing == looking.id()
+    ));
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Leave\" waits for a free token: the firing of transition \"Look\" in \
+            "transition \"Leave\" waits for a free token: firing {} of transition \"Look\" in \
              net \"{:?}\", the subnet of place \"Level 1\", reads a token it would take, until it \
              lands, and a firing that takes a token needs it alone, and one being read is held, \
              shared, until its firing lands. Fire it again once that firing has landed",
+            looking.id(),
             net.subnet(level_1.id()).unwrap().id()
         )
     );

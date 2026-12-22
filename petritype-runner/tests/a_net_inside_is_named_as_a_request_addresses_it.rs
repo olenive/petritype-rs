@@ -703,7 +703,7 @@ fn a_reader_across_a_port_is_named_with_its_net() {
                 "tokens_being_read".to_owned(),
                 format!(
                     "firing \"Grab\" by name is refused: transition \"Grab\" waits for a free \
-                     token: the firing of transition \"Peek\" in {desk}, the subnet of place \
+                     token: firing 1 of transition \"Peek\" in {desk}, the subnet of place \
                      \"Desk\", reads a token it would take, until it lands, and a firing that \
                      takes a token needs it alone, and one being read is held, shared, until its \
                      firing lands. Fire it again once that firing has landed"

@@ -665,9 +665,12 @@ fn a_firing_reserves_only_the_room_beyond_its_own_tokens_out() {
 
 /// The second of two transitions that fill one place waits while the first
 /// is in flight, and is told why; the place refuses a token while it looks
-/// empty.
+/// empty, saying the firing holds what it holds. `First`'s function waits
+/// at a gate, so that no call lands it before the test opens it.
 #[test]
 fn two_transitions_fill_one_place_in_turn() {
+    let gate = Gate::new();
+    let passes = gate.clone();
     let mut b = NetBuilder::new();
     b.exposed();
     let left = b.place::<u32>("Left");
@@ -676,7 +679,17 @@ fn two_transitions_fill_one_place_in_turn() {
     b.capacity(shelf, 1);
     b.seed(left, [1]);
     b.seed(right, [2]);
-    let first = mover(&mut b, "First", left, shelf);
+    let first = b
+        .transition(
+            "First",
+            (TakeArc::new(left).named("n"),),
+            (shelf.named("out").passing_on("n"),),
+            move |n: Lent<u32>| {
+                passes.pass();
+                (n.pass_on(),)
+            },
+        )
+        .id();
     let second = mover(&mut b, "Second", right, shelf);
     let mut net = b.build().unwrap();
     assert!(
@@ -710,7 +723,8 @@ fn two_transitions_fill_one_place_in_turn() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "place \"Shelf\" ({:?}) has a capacity of 1 and holds 1, so it has room for 0 and not for 1",
+            "place \"Shelf\" ({:?}) has a capacity of 1 and holds 1, 1 of them held by firings \
+             reserved or in flight, so it has room for 0 and not for 1",
             shelf.id()
         )
     );
@@ -719,10 +733,12 @@ fn two_transitions_fill_one_place_in_turn() {
         NetError::PlaceFull {
             capacity: 1,
             held: 1,
+            present: 0,
             adding: 1,
             ..
         }
     ));
+    gate.open();
     assert!(net.wait(&[firing]).unwrap()[0].landed());
     assert_eq!(held(&net, shelf), (1, 0, 0, 1, Some(0)));
     assert!(!net.transition_status(second).unwrap().enabled, "full now");

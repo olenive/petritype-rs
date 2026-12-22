@@ -5,11 +5,13 @@
 
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use crate::clock::SystemTime;
 use crate::control::Value;
+use crate::deep::Level;
 use crate::error::{
     NetError, NetHeld, NoSpawner, NotEnabledReason, NotReserved, PathStep, ThreadUnavailable,
     WaitWouldBlock, WaitingForThread,
@@ -293,7 +295,13 @@ impl Net {
     /// [`Nested::nets_mut`](crate::Nested::nets_mut)), goes on to the
     /// caller, and a panic before the firing takes its tokens moves
     /// nothing. A panic of an observer attached to stop goes on once the
-    /// launch is whole, its firing in flight, and an inline one landed.
+    /// launch is whole, and an inline firing landed.
+    ///
+    /// A fire that fails, with an error or a panic, lands first what it
+    /// launched whose function has returned, a try due among them, waits for
+    /// none still running, which stays in flight, and launches nothing more.
+    /// What an observer or a key fails with at such a landing is logged, the
+    /// call's own failure going on.
     pub fn fire(
         &mut self,
         transition: impl Into<Option<TransitionId>>,
@@ -327,11 +335,15 @@ impl Net {
     ) -> Result<Option<Firing>, NetError> {
         // One piece of work, the choice and the launch alike.
         let _work = self.begin_need();
-        let thread_limit = self.begin_launching(launch.threads);
-        let fired = match transition {
-            Some(transition) => Some(self.fire_named(transition, &thread_limit, launch.wait)?),
-            None => self.fire_choice(thread_limit, launch.wait, None, None)?,
-        };
+        let fired = self.landing_where_it_fails(|net, launched| {
+            let thread_limit = net.begin_launching(launch.threads, launched);
+            Ok(match transition {
+                Some(transition) => {
+                    Some(net.fire_named(transition, &thread_limit, launch.wait, launched)?)
+                }
+                None => net.fire_choice(thread_limit, launch.wait, None, None, launched)?,
+            })
+        })?;
         if launch.wait
             && let Some(firing) = &fired
         {
@@ -353,8 +365,10 @@ impl Net {
         blown: &mut Option<crate::nested::Blown>,
     ) -> Result<Option<Firing>, NetError> {
         let _work = self.begin_need();
-        let thread_limit = self.begin_launching(launch.threads);
-        let fired = self.fire_choice(thread_limit, launch.wait, None, Some(blown))?;
+        // The run lands what is in flight, whatever ends it.
+        let launched = &mut Vec::new();
+        let thread_limit = self.begin_launching(launch.threads, launched);
+        let fired = self.fire_choice(thread_limit, launch.wait, None, Some(blown), launched)?;
         if launch.wait
             && let Some(firing) = &fired
         {
@@ -420,9 +434,11 @@ impl Net {
     ) -> Result<Option<Firing>, NetError> {
         self.one_call(Result::is_err, |net| {
             let _work = net.begin_need();
-            let thread_limit = net.begin_launching(launch.threads);
-            let fired =
-                net.fire_choice(thread_limit, launch.wait, Some(&mut at_inner_launch), None)?;
+            let fired = net.landing_where_it_fails(|net, launched| {
+                let thread_limit = net.begin_launching(launch.threads, launched);
+                let hook = Some(&mut at_inner_launch as &mut dyn FnMut(&Firing, &Net));
+                net.fire_choice(thread_limit, launch.wait, hook, None, launched)
+            })?;
             if launch.wait
                 && let Some(firing) = &fired
             {
@@ -492,7 +508,7 @@ impl Net {
     ///
     /// [`NetError::FunctionStillRunning`] and [`NetError::NetHeld`], which
     /// stop the whole net; [`NetError::SelectionFailed`] for a choice that
-    /// cannot be made, the firings launched before it in flight;
+    /// cannot be made;
     /// [`NetError::ThreadUnavailable`] when the step launched nothing;
     /// [`NetError::NoSpawner`] for an async function no executor takes;
     /// and, with `launch.wait`, [`NetError::WaitWouldBlock`] before its
@@ -500,12 +516,16 @@ impl Net {
     /// and any of this net's firable transitions is async, one the step
     /// would not have launched included: which of them it launches is
     /// known only as it launches. A transition function that fails is its
-    /// firing's [`Outcome`](super::Outcome).
+    /// firing's [`Outcome`](super::Outcome). A step that fails, with an
+    /// error or a panic, launches nothing more and lands first, in launch
+    /// order, what it launched whose function has returned, waiting for
+    /// none still running, which stays in flight.
     ///
     /// # Panics
     ///
-    /// As [`fire`](Net::fire)'s: a panic of an observer attached to stop goes
-    /// on once the step is whole.
+    /// As [`fire`](Net::fire)'s: a panic of an observer attached to stop ends
+    /// the step at the launch it was told of, and one as an inline firing
+    /// lands goes on once each of them has landed.
     pub fn step(&mut self) -> Result<Vec<Firing>, NetError> {
         self.step_with(Launch::default())
     }
@@ -525,7 +545,27 @@ impl Net {
     fn catch_up_and_step(&mut self, launch: Launch) -> Result<Vec<Firing>, NetError> {
         // One piece of work, its launches included.
         let _work = self.begin_need();
-        let thread_limit = self.begin_launching(launch.threads);
+        let launched = self.landing_where_it_fails(|net, launched| {
+            let thread_limit = net.begin_launching(launch.threads, launched);
+            net.launch_step(thread_limit, launch.wait, launched)
+        })?;
+        if launch.wait {
+            self.wait(&launched)?;
+        }
+        Ok(launched)
+    }
+
+    /// What a [`step`](Net::step) launches, the net caught up, each firing
+    /// added to `launched`: a maximal step, its inline firings landed in
+    /// launch order after its last launch. An error or a panic that ends
+    /// it, an observer's as it is told of a launch among them, ends it
+    /// there, nothing more launched, and lands none here.
+    fn launch_step(
+        &mut self,
+        thread_limit: ThreadLimit,
+        wait: bool,
+        launched: &mut Vec<Firing>,
+    ) -> Result<Vec<Firing>, NetError> {
         self.refuse_while_abandoned()?;
         self.refuse_while_held()?;
         let mut seats = OwnSeats {
@@ -534,29 +574,82 @@ impl Net {
             tried: Vec::new(),
             ended: Vec::new(),
             wake: None,
-            wait: launch.wait,
+            wait,
         };
-        // An observer's panic goes on once the step is whole.
-        let (stepped, told) = self.keeping_panics(|net| {
-            let stepped = net.maximal_step(&mut seats);
-            for firing in &seats.launched {
+        let stepped = catch_unwind(AssertUnwindSafe(|| self.maximal_step(&mut seats)));
+        let own = seats.launched;
+        launched.extend(own.iter().cloned());
+        match stepped.unwrap_or_else(|panic| resume_unwind(panic)) {
+            Ok(()) => {}
+            Err(crate::error::StepError::ThreadUnavailable(_)) if !own.is_empty() => {}
+            Err(error) => return Err(error.into()),
+        }
+        // An observer's panic goes on once each of them has landed.
+        let ((), told) = self.keeping_panics(|net| {
+            for firing in &own {
                 if net.lands_at_launch(firing.transition, firing.id) {
                     net.land_firing(firing.id);
                 }
             }
-            stepped
         });
         resume(told);
-        let launched = seats.launched;
-        match stepped {
-            Ok(_) => {}
-            Err(crate::error::StepError::ThreadUnavailable(_)) if !launched.is_empty() => {}
-            Err(error) => return Err(error.into()),
+        Ok(own)
+    }
+
+    /// `call`, the part of a fire, a step or a launch that launches, handed
+    /// a list to which it adds each firing it launches, a try due among
+    /// them. Where it fails, with an error or a panic, those of them whose
+    /// functions have returned land first
+    /// ([`land_launched`](Net::land_launched)), and then it goes on
+    /// (`firing.md` 2).
+    fn landing_where_it_fails<R>(
+        &mut self,
+        call: impl FnOnce(&mut Net, &mut Vec<Firing>) -> Result<R, NetError>,
+    ) -> Result<R, NetError> {
+        let mut launched = Vec::new();
+        let made = catch_unwind(AssertUnwindSafe(|| call(&mut *self, &mut launched)));
+        if !matches!(made, Ok(Ok(_))) {
+            self.land_launched(&launched);
         }
-        if launch.wait {
-            self.wait(&launched)?;
-        }
-        Ok(launched)
+        made.unwrap_or_else(|panic| resume_unwind(panic))
+    }
+
+    /// Lands each firing of `launched`, which a call that failed launched
+    /// here or in a net inside, in launch order, whose transition function
+    /// has returned and that no call has landed. It waits for no function
+    /// still running, launches nothing and ends no other firing. The call's
+    /// own failure goes on: an observer's as one lands is logged and
+    /// counted, as every one is, and any other panic as one lands is
+    /// logged; a key that a landing's change fails is met as the call ends
+    /// ([`one_call`](Net::one_call)).
+    fn land_launched(&mut self, launched: &[Firing]) {
+        // What the observers let go of is logged, and goes no further.
+        let ((), _) = self.keeping_panics(|net| {
+            for firing in launched {
+                let way: Vec<Level> = firing
+                    .path
+                    .iter()
+                    .cloned()
+                    .zip(&firing.nested_ids)
+                    .map(|(step, &id)| Level { step, id })
+                    .collect();
+                // A net no longer where it was, or one a firing reads, is
+                // passed over.
+                let landed = catch_unwind(AssertUnwindSafe(|| {
+                    let _ = net.within_way(&way, |inner: &mut Net, _: &[_]| {
+                        inner.keeping_panics(|inner| inner.land_alone(firing.id))
+                    });
+                }));
+                if let Err(panic) = landed {
+                    log::warn!(
+                        "firing {} of a call that failed panicked as it landed, beside the \
+                         call's own failure, which goes on: {}",
+                        firing.id,
+                        crate::error::Panicked::of_payload(&*panic)
+                    );
+                }
+            }
+        });
     }
 
     /// Launches a reserved firing now and returns at once with it, its
@@ -630,6 +723,8 @@ impl Net {
     /// Not for a panicking transition function, which fails its firing. A
     /// panic of a parameter's `Clone` goes on to the caller, the firing
     /// still reserved; one of an observer goes on once the launch is whole.
+    /// A launch that fails lands first what it launched whose function has
+    /// returned, as [`fire`](Net::fire) does.
     pub fn launch(
         &mut self,
         reserved: impl Into<Reservation>,
@@ -658,8 +753,10 @@ impl Net {
         }
         let reserved = reserved.into();
         self.one_call(Result::is_err, |net| {
-            let thread_limit = net.begin_launching(launch.threads);
-            let firing = net.launch_named(reserved, value, &thread_limit, launch.wait)?;
+            let firing = net.landing_where_it_fails(|net, launched| {
+                let thread_limit = net.begin_launching(launch.threads, launched);
+                net.launch_named(reserved, value, &thread_limit, launch.wait, launched)
+            })?;
             if launch.wait {
                 net.wait(std::slice::from_ref(&firing))?;
             }
@@ -671,13 +768,15 @@ impl Net {
     /// transition function started, an inline one landed, or refused with
     /// the first reason that applies, the reservation standing. One the
     /// caller would `wait` for, of an async function whose executor runs on
-    /// the calling thread, is refused last of all.
+    /// the calling thread, is refused last of all. The firing is added to
+    /// `called`, what the call launched, before an observer's panic goes on.
     pub(crate) fn launch_named(
         &mut self,
         reserved: Reservation,
         value: Value,
         thread_limit: &ThreadLimit,
         wait: bool,
+        called: &mut Vec<Firing>,
     ) -> Result<Firing, NetError> {
         if let Reservation::Oldest(transition) = reserved
             && !self.knows(transition)
@@ -713,6 +812,7 @@ impl Net {
             }
             firing
         });
+        called.push(firing.clone());
         resume(told);
         Ok(firing)
     }
@@ -1149,7 +1249,8 @@ impl Net {
     pub(crate) fn launch_tries_due(&mut self) -> Vec<Firing> {
         let thread_limit = self.thread_limit(self.limit_in_force());
         let wake = self.wake_in_force();
-        self.launch_tries_down(thread_limit, wake.as_ref()).1
+        self.launch_tries_down(thread_limit, wake.as_ref(), &mut Vec::new())
+            .1
     }
 
     /// [`launch_tries_due`](Net::launch_tries_due) within `thread_limit`,
@@ -1158,11 +1259,14 @@ impl Net {
     /// `wake`. Again until a pass launches none, so that an inline try that
     /// fails with its next due at once tries again. None launches while a
     /// function the engine abandoned runs in the tree, or in a net around
-    /// it that lent it (`firing.md` 19).
+    /// it that lent it (`firing.md` 19). Each firing whose try launches is
+    /// added to `into` at once, so that a caller has it where a panic ends
+    /// the launching.
     pub(super) fn launch_tries_down(
         &mut self,
         thread_limit: ThreadLimit,
         wake: Option<&Wake>,
+        into: &mut Vec<Firing>,
     ) -> (ThreadLimit, Vec<Firing>) {
         let mut seats = OwnSeats {
             thread_limit,
@@ -1181,17 +1285,16 @@ impl Net {
             let mut above = self.held_from_around();
             let mut now: Vec<(crate::deep::Way, Firing)> = Vec::new();
             for due in self.tries_due_down(held, &mut above, &mut |_| {}) {
-                let launched = self.within_way(&due.way, |inner: &mut Net, _: &[_]| {
-                    inner.launch_due_try(due.firing, due.transition, &mut seats);
-                    (
-                        std::mem::take(&mut seats.tried),
-                        std::mem::take(&mut seats.ended),
-                    )
-                });
                 // A net no longer where the walk found it launches nothing.
-                let Ok((launched, ended)) = launched else {
-                    continue;
-                };
+                let launching = catch_unwind(AssertUnwindSafe(|| {
+                    let _ = self.within_way(&due.way, |inner: &mut Net, _: &[_]| {
+                        inner.launch_due_try(due.firing, due.transition, &mut seats);
+                    });
+                }));
+                let launched = std::mem::take(&mut seats.tried);
+                let ended = std::mem::take(&mut seats.ended);
+                into.extend(launched.iter().map(|each| along(&due.way, each.clone())));
+                launching.unwrap_or_else(|panic| resume_unwind(panic));
                 // A firing failed as its try was to launch has ended.
                 tried.extend(ended.into_iter().map(|firing| along(&due.way, firing)));
                 now.extend(
@@ -1552,8 +1655,13 @@ impl Net {
     /// and in every net inside ([`land_down`](Net::land_down)), makes
     /// `threads`, where it states a number, the tree's thread limit in
     /// force, and hands back what it is judged by, the limit in force and
-    /// the tree's threads in use ([`thread_limit`](Net::thread_limit)).
-    pub(crate) fn begin_launching(&mut self, threads: Option<NonZeroUsize>) -> ThreadLimit {
+    /// the tree's threads in use ([`thread_limit`](Net::thread_limit)). Then
+    /// it launches the tries due, each added to `launched`.
+    pub(crate) fn begin_launching(
+        &mut self,
+        threads: Option<NonZeroUsize>,
+        launched: &mut Vec<Firing>,
+    ) -> ThreadLimit {
         self.land_down();
         if let Some(threads) = threads {
             self.state_threads(threads);
@@ -1561,19 +1669,22 @@ impl Net {
         let thread_limit = self.thread_limit(self.threads());
         // The tries due in the tree launch before anything new is chosen.
         let wake = self.wake_in_force();
-        self.launch_tries_down(thread_limit, wake.as_ref()).0
+        self.launch_tries_down(thread_limit, wake.as_ref(), launched)
+            .0
     }
 
     /// A named fire, the net caught up: launched with its transition
     /// function started, an inline one landed, or refused with the first
     /// reason that applies. One the caller would `wait` for, of an async
     /// function whose executor runs on the calling thread, is refused last
-    /// of all, before it launches.
+    /// of all, before it launches. The firing is added to `launched` before an
+    /// observer's panic goes on.
     pub(crate) fn fire_named(
         &mut self,
         transition: TransitionId,
         thread_limit: &ThreadLimit,
         wait: bool,
+        launched: &mut Vec<Firing>,
     ) -> Result<Firing, NetError> {
         let priority = self.may_fire(transition)?;
         if wait
@@ -1603,6 +1714,7 @@ impl Net {
             }
             firing
         });
+        launched.push(firing.clone());
         resume(told);
         Ok(firing)
     }

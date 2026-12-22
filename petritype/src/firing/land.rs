@@ -289,6 +289,20 @@ impl Net {
         Some(handle)
     }
 
+    /// Lands firing `firing` of this net where its transition function has
+    /// returned and its result waits here, as
+    /// [`land_firing`](Net::land_firing) does, but failing no other firing
+    /// that is out of time: within a call under way.
+    pub(super) fn land_alone(&mut self, firing: FiringId) {
+        let returned = self
+            .firing_in_flight(firing)
+            .and_then(|handle| handle.end.take());
+        if let Some(completed) = returned {
+            // Its failure is kept in its outcome.
+            let _ = self.land_completed(completed);
+        }
+    }
+
     // ----- the landing, written once --------------------------------------
 
     /// The landing, with the stamp and the in-flight slot already checked.

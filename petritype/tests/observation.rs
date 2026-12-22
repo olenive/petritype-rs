@@ -17,7 +17,7 @@ use petritype::{
 
 mod support;
 use support::Waiting;
-use support::gate::{Deadline, within_patience};
+use support::gate::{Deadline, Gate, within_patience};
 
 // ----- what an observer saw ---------------------------------------------------
 
@@ -724,12 +724,13 @@ fn the_record_is_kept_while_asked_and_holds_what_it_kept_until_read() {
 }
 
 /// `Inbox`, a port seeded with 1 and 2, and `Double`, inline if `inline`,
-/// putting each token doubled into `Out`, with an observer that counts its
+/// putting each token doubled into `Out` once it has passed `gate`, with an observer that counts its
 /// calls and panics at each launch, attached to stop if `stop`, and another
 /// after it that counts its own.
 fn doubling_watched_by_a_panic(
     inline: bool,
     stop: bool,
+    gate: &Gate,
 ) -> (
     Net,
     PlaceRef<u32>,
@@ -743,11 +744,15 @@ fn doubling_watched_by_a_panic(
     let out = b.place::<u32>("Out");
     b.port(inbox);
     b.seed(inbox, [1, 2]);
+    let gate = gate.clone();
     let mut double = b.transition(
         "Double",
         (TakeArc::new(inbox).named("inbox"),),
         (out.named("out"),),
-        |n: Lent<u32>| (*n * 2,),
+        move |n: Lent<u32>| {
+            gate.pass();
+            (*n * 2,)
+        },
     );
     if inline {
         double.inline();
@@ -778,14 +783,16 @@ fn doubling_watched_by_a_panic(
 }
 
 /// An observer's panic never disturbs the change it was told of: the firing
-/// is launched whole and stays in flight, the record holds
-/// the launch, the observer after it is still called, and the panic of one
+/// is launched whole and stays in flight while its function runs, the
+/// record holds the launch, the observer after it is still called, and the panic of one
 /// attached to stop goes on to the caller once the launch is whole. The
 /// firing lands at a later call, here a run, which lets the observer's next
 /// panic go on too, once what it launched has landed.
 #[test]
 fn an_observer_that_panics_at_a_launch_goes_on_once_the_launch_is_whole() {
-    let (mut net, inbox, out, double, calls, others) = doubling_watched_by_a_panic(false, true);
+    let gate = Gate::new();
+    let (mut net, inbox, out, double, calls, others) =
+        doubling_watched_by_a_panic(false, true, &gate);
 
     let fired = catch_unwind(AssertUnwindSafe(|| net.fire(None)));
     assert!(fired.is_err(), "the panic went on");
@@ -817,6 +824,7 @@ fn an_observer_that_panics_at_a_launch_goes_on_once_the_launch_is_whole() {
         "and called again at the next change"
     );
 
+    gate.open();
     let ran = catch_unwind(AssertUnwindSafe(|| {
         drivers::run(&mut net, Mode::Concurrent, Limits::default())
     }));
@@ -837,7 +845,8 @@ fn an_observer_that_panics_at_a_launch_goes_on_once_the_launch_is_whole() {
 /// landed.
 #[test]
 fn an_observer_that_panics_at_an_inline_launch_goes_on_once_the_firing_has_landed() {
-    let (mut net, inbox, out, double, calls, others) = doubling_watched_by_a_panic(true, true);
+    let (mut net, inbox, out, double, calls, others) =
+        doubling_watched_by_a_panic(true, true, &Gate::opened());
 
     let fired = catch_unwind(AssertUnwindSafe(|| net.fire(double)));
     assert!(fired.is_err(), "the panic went on");
@@ -865,7 +874,8 @@ fn an_observer_that_panics_at_an_inline_launch_goes_on_once_the_firing_has_lande
 /// again.
 #[test]
 fn by_default_the_net_carries_on_and_counts_an_observer_s_failure() {
-    let (mut net, inbox, _, double, calls, others) = doubling_watched_by_a_panic(false, false);
+    let (mut net, inbox, _, double, calls, others) =
+        doubling_watched_by_a_panic(false, false, &Gate::opened());
     assert_eq!(
         (net.observer_failures(), net.last_observer_failure()),
         (0, None)

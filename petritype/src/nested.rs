@@ -1186,15 +1186,20 @@ impl Net {
     /// be reserved blows it, once the selector has chosen it and before it
     /// launches. The step ends there, `Ok(None)`, nothing launched, no
     /// cursor moved and no hold set by that choice, and `blown` says which.
+    ///
+    /// A firing of this net's own is added to `launched`, what the call
+    /// launched, before an observer's panic goes on; one inside has landed
+    /// by then.
     pub(crate) fn fire_choice(
         &mut self,
         thread_limit: ThreadLimit,
         wait: bool,
         at_inner_launch: Option<AtInnerLaunch<'_>>,
         blown: Option<&mut Option<Blown>>,
+        launched: &mut Vec<Firing>,
     ) -> Result<Option<Firing>, NetError> {
         self.one_call(Result::is_err, |net| {
-            net.choose_and_fire(thread_limit, wait, at_inner_launch, blown)
+            net.choose_and_fire(thread_limit, wait, at_inner_launch, blown, launched)
         })
     }
 
@@ -1205,6 +1210,7 @@ impl Net {
         wait: bool,
         at_inner_launch: Option<AtInnerLaunch<'_>>,
         blown: Option<&mut Option<Blown>>,
+        called: &mut Vec<Firing>,
     ) -> Result<Option<Firing>, NetError> {
         self.refuse_while_abandoned()?;
         self.refuse_while_held()?;
@@ -1235,6 +1241,7 @@ impl Net {
                     }
                     firing
                 });
+                called.push(firing.clone());
                 resume(told);
                 Ok(Some(firing))
             }

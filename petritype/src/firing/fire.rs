@@ -1440,7 +1440,9 @@ impl Net {
     /// take the tree past its thread limit, [`threads`](Net::threads), with
     /// what is [in use](Net::threads_in_use). A named [`fire`](Net::fire) of
     /// it is refused [`NetError::WaitingForThread`], and a `step` passes
-    /// over it.
+    /// over it. Of the other transitions it asks only those whose priority
+    /// could be above its own, as
+    /// [`transition_status`](Net::transition_status) does.
     pub fn is_waiting_for_thread(&self, transition: TransitionId) -> bool {
         let _work = self.begin_need();
         let thread_limit = self.thread_limit(self.limit_in_force());
@@ -1715,8 +1717,7 @@ impl Net {
         if self.uniform_priority().is_some() {
             return self.kept_can_launch(index);
         }
-        self.ranking()
-            .is_ok_and(|ranking| ranking.is_firable(index) && ranking.each[index].launch)
+        self.may_launch_now(index).unwrap_or(false)
     }
 
     /// The calls on threads found afresh in this net and every net inside

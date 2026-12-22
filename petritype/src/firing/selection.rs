@@ -757,16 +757,37 @@ impl Net {
         })
     }
 
+    /// Whether the transition at `index` is firable and able to launch as
+    /// far as its tokens go: asked first, and of the others only those whose
+    /// priority could be above its own ([`ranked_above`](Net::ranked_above)),
+    /// none where it could not launch anyway.
+    ///
+    /// # Errors
+    ///
+    /// A priority that is not finite or a timing that failed, of a
+    /// transition asked.
+    pub(super) fn may_launch_now(&self, index: usize) -> Result<bool, SelectionFailed> {
+        let now = self.timed_now();
+        let ranked = self.ranked_gated(index, now, true)?;
+        let Some(own) = ranked.priority.filter(|_| ranked.launch) else {
+            return Ok(false);
+        };
+        let mut each =
+            self.ranked_above(index, own, |other| self.ranked_gated(other, now, true))?;
+        each[index] = ranked;
+        Ok(self.ranked_all(each).is_firable(index))
+    }
+
     /// Every transition as the choice sees it, each asked by `ask`, but for
     /// the transitions that cannot hold the one at `index`, of priority
     /// `own`, back, nor change what outranks it, which are left unasked with
-    /// no binding, that one among them: what the status of one transition
-    /// and a fire by name ask of the others. Asked: each whose priority is a
-    /// function; then, of those that declare a number above `own`, highest
-    /// first and in declaration order among equals, each until one at or
-    /// above it is known, but one with a transition asked before it in
-    /// declaration order at that height. None is asked its enabling degree,
-    /// which holds nothing back.
+    /// no binding, that one among them: what the status of one transition,
+    /// whether it waits for a thread and a fire by name ask of the others.
+    /// Asked: each whose priority is a function; then, of those that declare
+    /// a number above `own`, highest first and in declaration order among
+    /// equals, each until one at or above it is known, but one with a
+    /// transition asked before it in declaration order at that height. None
+    /// is asked its enabling degree, which holds nothing back.
     ///
     /// # Errors
     ///

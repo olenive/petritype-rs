@@ -455,16 +455,25 @@ impl Net {
         if launches && self.abandoned_everywhere().is_empty() {
             return Ok((true, None));
         }
+        Ok((launches, self.due_by_now()))
+    }
+
+    /// The first thing due at or before the clock's reading that has not
+    /// launched ([`first_due_of`](Net::first_due_of)), whether or not a
+    /// round more would launch it: `None` where nothing is.
+    fn due_by_now(&self) -> Option<Due> {
         let now = self.now();
-        Ok((launches, self.first_due().filter(|due| due.at <= now)))
+        self.first_due_of(false).filter(|due| due.at <= now)
     }
 
     /// What a net whose run ends now, at its instant on a clock that moves,
-    /// with nothing in flight, waits for where it leaves something due by
-    /// then that a turn more would not bring about, an abandoned function
-    /// holding it up among the reasons: the clock, for the first such thing,
-    /// beside a reservation where one is, as the library's run says it.
-    /// `None` where it leaves nothing so. It is read in the piece of work
+    /// waits for where it leaves something due by then: the clock, for the
+    /// first such thing, beside a reservation where one is, as the library's
+    /// run says it. With nothing in flight, what a turn more would not bring
+    /// about, an abandoned function holding it up among the reasons; with a
+    /// firing in flight, whose landing may let what is due launch, whatever
+    /// is due and has not launched. `None` where it leaves nothing so. It is
+    /// read in the piece of work
     /// under way, or else on the answers of the one numbered `since`
     /// ([`last_piece_of_work`](Net::last_piece_of_work)) and those after
     /// it, asking again nothing they asked: the last turn's.
@@ -477,7 +486,13 @@ impl Net {
     #[doc(hidden)]
     pub fn waiting_left_due(&self, since: u64) -> Result<Option<Waiting>, SelectionFailed> {
         let _work = crate::clock::Work::resume(&self.clock, since);
-        let (_, stuck) = self.left_due()?;
+        let stuck = if self.summary().flights > 0 {
+            // Read for the error it may meet.
+            self.would_launch()?;
+            self.due_by_now()
+        } else {
+            self.left_due()?.1
+        };
         Ok(stuck
             .and_then(|due| self.due_waiting(due))
             .and_then(|clock| self.first_waiting(Some(clock))))

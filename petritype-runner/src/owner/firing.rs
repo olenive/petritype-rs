@@ -1157,18 +1157,23 @@ impl Owner {
     /// where that is the clock; `no_enabled_transitions` where nothing
     /// waits.
     fn stop_waiting(&mut self, waiting: Option<petritype::Waiting>, out: &mut Vec<Outgoing>) {
-        let Some(waiting) = waiting else {
-            self.stop_for("no_enabled_transitions", None, None, out);
-            return;
-        };
+        match waiting {
+            Some(waiting) => self.stop_naming("waiting", &waiting, out),
+            None => self.stop_for("no_enabled_transitions", None, None, out),
+        }
+    }
+
+    /// Stops a run with `reason`, naming `waiting`, what the loaded net
+    /// waits for, and `next_due` where that is the clock.
+    fn stop_naming(&mut self, reason: &str, waiting: &petritype::Waiting, out: &mut Vec<Outgoing>) {
         let net = &self.loaded_ref().net;
         let next_due = match waiting {
             petritype::Waiting::Clock(_) => next_due_of(net),
             _ => None,
         };
         let loaded = (net.id(), self.loaded_ref().name);
-        let said = super::waiting::wire(net, &[], None, loaded, &waiting);
-        self.stop_for("waiting", next_due, Some(said), out);
+        let said = super::waiting::wire(net, &[], None, loaded, waiting);
+        self.stop_for(reason, next_due, Some(said), out);
     }
 
     /// A run on a clock that moves stops as its turn at `until` has ended
@@ -1178,25 +1183,28 @@ impl Owner {
     /// among the reasons ([`Net::waiting_left_due`]), `waiting`, with what
     /// it waits for and `next_due`, as on a clock that stands still
     /// ([`stop_waiting`](Owner::stop_waiting)); else `until_reached`. With a
-    /// firing in flight it stops at once, naming nothing: what lands may let
-    /// what is due launch. Read on the answers of the turn's piece of work,
+    /// firing in flight that the run did not launch it stops at once,
+    /// `until_reached`, since what lands may let what is due launch, and
+    /// names in the same fields what was due by then and did not launch.
+    /// Read on the answers of the turn's piece of work,
     /// `turn`, and what was asked since, asking none of it again; a choice
     /// that cannot be made there, or a guard, a filter or a priority that
     /// panics, stops it as one of a turn's does.
     fn ends_at_until(&mut self, turn: u64, out: &mut Vec<Outgoing>) {
         let net = &self.loaded_ref().net;
-        if net.in_flight_summary().in_flight > 0 {
-            self.stop_for("until_reached", None, None, out);
-            return;
-        }
+        let reason = if net.in_flight_summary().in_flight > 0 {
+            "until_reached"
+        } else {
+            "waiting"
+        };
         let act = "the run's next firing";
         let refusal = match catch_unwind(AssertUnwindSafe(|| net.waiting_left_due(turn))) {
             Ok(Ok(None)) => {
                 self.stop_for("until_reached", None, None, out);
                 return;
             }
-            Ok(Ok(left)) => {
-                self.stop_waiting(left, out);
+            Ok(Ok(Some(left))) => {
+                self.stop_naming(reason, &left, out);
                 return;
             }
             // A reading, which launches nothing.

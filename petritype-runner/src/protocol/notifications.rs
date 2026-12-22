@@ -482,8 +482,9 @@ pub enum Notification {
     ExecutionStopped {
         /// `"transition_failed"`, `"key_failed"`, `"waiting"`,
         /// `"no_enabled_transitions"`, nothing waiting, or
-        /// `"until_reached"`, a run at its `until` that names nothing it
-        /// left due (PROTOCOL.md §6.3).
+        /// `"until_reached"`, a run at its `until` that left nothing due, or
+        /// left it due with a firing in flight, which `waiting` then names
+        /// (PROTOCOL.md §6.3).
         reason: String,
         /// For a failure, the runtime's word for it (PROTOCOL.md §6.3). This
         /// runner's: `"error"` for a firing that failed, whatever it failed
@@ -500,11 +501,13 @@ pub enum Notification {
         /// error's `data` names it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data: Option<KeyFailure>,
-        /// For `"waiting"` for the clock, the earliest instant anything is
+        /// Where `waiting` is for the clock, the earliest instant anything is
         /// due in the loaded net's tree.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_due: Option<String>,
-        /// For `"waiting"`, what the net waits for (PROTOCOL.md §5).
+        /// For `"waiting"`, what the net waits for (PROTOCOL.md §5); for
+        /// `"until_reached"`, what was due by then and had not launched,
+        /// where a firing was in flight.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         waiting: Option<super::Waiting>,
         /// See the type's documentation.

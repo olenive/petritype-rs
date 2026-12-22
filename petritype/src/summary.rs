@@ -695,6 +695,13 @@ impl Net {
     /// the rechecks in that order, then the deadlines by firing id, then
     /// the tries by firing id.
     pub(crate) fn first_due(&self) -> Option<Due> {
+        self.first_due_of(true)
+    }
+
+    /// [`first_due`](Net::first_due), without `in_flight` leaving out the
+    /// deadline of every firing in flight: what is due that no firing has
+    /// launched for.
+    pub(crate) fn first_due_of(&self, in_flight: bool) -> Option<Due> {
         let fires = self
             .earliest_wait()
             .map(|(at, index)| (at, index, DueKind::Fire));
@@ -702,7 +709,7 @@ impl Net {
             .earliest_recheck()
             .map(|(at, index)| (at, index, DueKind::Recheck));
         let deadline = self
-            .earliest_deadline()
+            .earliest_deadline(in_flight)
             .map(|(at, index, firing)| (at, index, DueKind::Deadline(firing)));
         let tried = self
             .next_tries()
@@ -728,7 +735,7 @@ impl Net {
             kind,
         });
         self.each_inside(&mut |inside| {
-            if let Some(inner) = inside.net.first_due()
+            if let Some(inner) = inside.net.first_due_of(in_flight)
                 && due.as_ref().is_none_or(|due| inner.at < due.at)
             {
                 due = Some(Due {
@@ -783,16 +790,17 @@ impl Net {
             .collect()
     }
 
-    /// The earliest net-time deadline of a firing of this net's own in
-    /// flight, with its transition's index and its id: the lowest id among
-    /// those alike.
-    fn earliest_deadline(&self) -> Option<(SystemTime, usize, FiringId)> {
+    /// The earliest net-time deadline of a firing of this net's own between
+    /// tries, or with `in_flight` in flight too, with its transition's index
+    /// and its id: the lowest id among those alike.
+    fn earliest_deadline(&self, in_flight: bool) -> Option<(SystemTime, usize, FiringId)> {
         self.transitions
             .iter()
             .enumerate()
             .flat_map(|(index, slot)| {
                 slot.flights
                     .iter()
+                    .filter(move |flight| in_flight || flight.is_between_tries())
                     .filter_map(move |flight| Some((flight.watch.deadline_at()?, index, flight.id)))
             })
             .min_by_key(|&(at, _, firing)| (at, firing.0))

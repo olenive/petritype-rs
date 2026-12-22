@@ -399,13 +399,14 @@ impl Setup {
 
 /// A state request is one piece of work, its listing and what the net
 /// waits for: a guard or a priority function that panics is asked once in
-/// it, and afresh in the next request, where a priority's bindings stand.
-/// A step meets the panic, asked afresh, and is refused with its words.
+/// it, and again in the next request, where what answered before it
+/// stands. A step meets the panic, asked again, and is refused with its
+/// words.
 #[test]
 #[rustfmt::skip]
-fn a_function_that_panics_is_asked_once_in_a_state_and_afresh_in_the_next_request() {
+fn a_function_that_panics_is_asked_once_in_a_state_and_again_in_the_next_request() {
     for (fails, external, first, then) in [
-        ("guard", false, "filter(1) guard(1)", "filter(1) guard(1)"),
+        ("guard", false, "guard(1)", "guard(1)"),
         ("guard", true, "filter(1) guard(1)", "filter(1) guard(1)"),
         // The load worked the bindings out, and they stand.
         ("priority", false, "priority(1)", "priority(1)"),

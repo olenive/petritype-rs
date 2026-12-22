@@ -2,7 +2,7 @@
 //! function that panics or a priority that is not a finite number, is asked
 //! once in a piece of work: what it failed with is kept there, and fails
 //! again there without asking, a panic with its words, and the next piece
-//! of work asks afresh, whether or not its transition declares that it
+//! of work asks it again, whether or not its transition declares that it
 //! reads external state. A timing that fails is asked as its transition is
 //! noted enabled, and a key function that panics refuses its token as it
 //! would land; neither is asked again until a change reaches it. Each
@@ -37,7 +37,8 @@ fn panicked<R>(call: impl FnOnce() -> R) -> Option<String> {
 /// state.
 fn expected(fails: &str, external: bool) -> (&'static str, &'static str) {
     match (fails, external) {
-        ("guard", _) => ("filter(1) guard(1)", "filter(1) guard(1)"),
+        ("guard", false) => ("filter(1) guard(1)", "guard(1)"),
+        ("guard", true) => ("filter(1) guard(1)", "filter(1) guard(1)"),
         ("filter", _) => ("filter(1)", "filter(1)"),
         // The bindings stand, and the priority is asked afresh.
         ("priority" | "nan", false) => ("filter(1) guard(1) priority(1)", "priority(1)"),
@@ -109,13 +110,12 @@ fn what_a_function_failed_with_stands_for_its_piece_of_work() {
 /// unnamed fire of the net around: the fire looks whether the net inside
 /// can go and then chooses there, one piece of work, so the function is
 /// asked once and its panic reaches the caller with its words. The next
-/// fire asks afresh; a guard's bindings are searched for again, a
-/// priority's stand.
+/// fire asks again the call that failed; what answered before it stands.
 #[test]
 #[rustfmt::skip]
 fn a_net_inside_whose_function_panics_is_asked_once_by_each_fire_of_the_net_around() {
     for (fails, first, second) in [
-        ("guard", "filter(1) guard(1)", "filter(1) guard(1)"),
+        ("guard", "filter(1) guard(1)", "guard(1)"),
         ("priority", "filter(1) guard(1) priority(1)", "priority(1)"),
     ] {
         let calls = Calls::new();

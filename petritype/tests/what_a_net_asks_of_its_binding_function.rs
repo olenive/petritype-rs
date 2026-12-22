@@ -146,8 +146,8 @@ const ASKED: [(&str, &str, &str); 20] = [
     (
         FAILS,
         LISTING,
-        "filter(1) guard(1) bind(1, [10, 20], room=2) | filter(1) guard(1) bind(1, [10, 20], \
-         room=2) | filter(1) guard(1) bind(1, [10, 20], room=2)",
+        "filter(1) guard(1) bind(1, [10, 20], room=2) | bind(1, [10, 20], room=2) | bind(1, \
+         [10, 20], room=2)",
     ),
     (FAILS, FIRE, "filter(1) guard(1) bind(1, [10, 20], room=2)"),
     (FAILS, STEP, "filter(1) guard(1) bind(1, [10, 20], room=2)"),

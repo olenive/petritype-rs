@@ -383,15 +383,14 @@ fn a_fire_a_step_and_a_run_still_fail_with_the_function_s_words() {
 
 /// Within the piece of work of a listing that met the failure, a choice
 /// fails with the same words and asks nothing: the failure stands there,
-/// at whichever stage it was met. The next piece of work asks afresh what
-/// failed, and no more: a failed search for a binding is made again, while
-/// bindings found before a later stage failed stand, so that only that
-/// stage's question is asked again.
+/// at whichever stage it was met. The next piece of work asks again what
+/// failed, and no more: what answered before it stands, at whichever stage
+/// it failed.
 #[test]
 #[rustfmt::skip]
 fn a_choice_in_the_piece_of_work_of_the_status_fails_with_what_it_kept_without_asking() {
     for (stage, next) in [
-        (Stage::Search, "inhibitor_filter(9) filter(1) guard(1) -- the search for a binding, afresh"),
+        (Stage::Search, "guard(1) -- the search for a binding, from the answers that stand"),
         (Stage::Degree, "guard(2) -- the enabling degree, afresh; the bindings stand"),
         (Stage::HeldBack, "guard(1) -- what P's minimum holds it back by, afresh"),
     ] {

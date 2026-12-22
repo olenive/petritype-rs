@@ -143,13 +143,9 @@ const ASKED: [(&str, &str, &str); 20] = [
         "function(2, [10]) filter(1) guard(1) bind_on_b([20], room=1) after(1, [20])",
     ),
     (FAILS, LOAD, "filter(1) guard(1) bind(1, [10, 20], room=2)"),
-    (
-        FAILS,
-        GET_STATE,
-        "filter(1) guard(1) bind(1, [10, 20], room=2)",
-    ),
-    (FAILS, STEP, "filter(1) guard(1) bind(1, [10, 20], room=2)"),
-    (FAILS, START, "filter(1) guard(1) bind(1, [10, 20], room=2)"),
+    (FAILS, GET_STATE, "bind(1, [10, 20], room=2)"),
+    (FAILS, STEP, "bind(1, [10, 20], room=2)"),
+    (FAILS, START, "bind(1, [10, 20], room=2)"),
     (
         DECLARED,
         LOAD,

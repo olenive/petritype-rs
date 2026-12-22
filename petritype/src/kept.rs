@@ -42,9 +42,14 @@
 //! An answer of a transition that reads external state holds for the piece
 //! of work it was asked in ([`Work`](crate::clock::Work)): a call into the
 //! net's tree begins one, and every call it makes joins it; a fire, a
-//! step, a round of a run and a reading are each one. What a guard, filter
-//! or priority function fails with holds for its piece of work alone,
-//! whatever its transition declares ([`Raised`]).
+//! step, a round of a run and a reading are each one. What a guard, filter,
+//! binding or priority function fails with holds for its piece of work
+//! alone, whatever its transition declares ([`Raised`]). What the calls
+//! before it answered stands in the notes, at whichever stage it failed: a
+//! search for bindings that failed is made again from them
+//! ([`Answer::failed`]), so the next piece of work asks again the call that
+//! failed alone, but of a transition that reads external state, which it
+//! asks afresh.
 //!
 //! Whether a firing holds the net, beyond that room, the thread limit, the
 //! refusal while an abandoned function runs and the selector's turn are
@@ -85,7 +90,9 @@ pub(crate) struct Answer {
     pub(crate) launch: Option<Found>,
     /// The binding that makes it enabled, every token counted whether busy
     /// or not: worked out with the answer when it cannot launch, and when
-    /// first asked when it can (`None` until then).
+    /// first asked when it can (`None` until then). `None` with no launch
+    /// binding where the search for its bindings failed: they are not
+    /// known ([`Answer::failed`]).
     pub(crate) enabling: Option<Option<Found>>,
     /// The priority of the launch binding, else of the enabling one, `None`
     /// inside for a transition with neither: `None` until first asked.
@@ -105,9 +112,8 @@ pub(crate) struct Answer {
     pub(crate) until: Option<SystemTime>,
     /// For a transition that reads external state, the piece of work it
     /// was worked out in, the only one it holds for
-    /// ([`Work`](crate::clock::Work)); and for one whose bindings a
-    /// designer's function failed as they were searched for, whatever it
-    /// declares.
+    /// ([`Work`](crate::clock::Work)); and for one whose search for
+    /// bindings failed, whatever it declares ([`Answer::failed`]).
     pub(crate) work: Option<u64>,
     /// What its designer's functions failed with as parts of it were
     /// worked out in the piece of work under way ([`Raised`]), `None`
@@ -117,11 +123,11 @@ pub(crate) struct Answer {
 
 /// What a transition's designer's functions failed with in one piece of
 /// work, by the part of its answer each was asked for: failed again there
-/// without asking, and asked afresh in the next. A guard, filter or key
-/// function that failed, at whichever stage, leaves its enabling unknown,
-/// so every part fails there; a priority function that failed fails the
-/// priority alone. A failure as its bindings were searched for leaves it
-/// no part.
+/// without asking, and asked again in the next, where what answered before
+/// it stands ([`Notes`]). A guard, filter, key or binding function that
+/// failed, at whichever stage, leaves its enabling unknown, so every part
+/// fails there; a priority function that failed fails the priority alone.
+/// A failure as its bindings were searched for leaves it no part.
 #[derive(Debug, Clone)]
 pub(crate) struct Raised {
     /// The piece of work they failed in.
@@ -191,30 +197,37 @@ impl Answer {
     }
 
     /// The answer of a transition whose bindings failed with `fault` as
-    /// they were searched for in the piece of work `work`: it holds there
-    /// alone, and fails every part.
-    fn failed(work: u64, fault: Fault) -> Answer {
+    /// they were searched for: not known, and searched for again from
+    /// `notes`, what the calls before the failure answered, which stand as
+    /// they would had nothing failed. In the piece of work under way,
+    /// `under_way`, it fails every part again; met outside any, it keeps no
+    /// failure. It is marked with the piece of work `work`, that one or the
+    /// last, so that a net that goes by another clock forgets it
+    /// ([`Net::forget_timed`]).
+    fn failed(fault: Fault, under_way: Option<u64>, work: u64, notes: Notes) -> Answer {
         Answer {
             launch: None,
             enabling: None,
             priority: None,
             degree: None,
             held_back: None,
-            notes: None,
+            notes: boxed(notes),
             until: None,
             work: Some(work),
-            raised: Some(Box::new(Raised {
-                work,
-                parts: vec![(Part::Bindings, fault)],
-            })),
+            raised: under_way.map(|work| {
+                Box::new(Raised {
+                    work,
+                    parts: vec![(Part::Bindings, fault)],
+                })
+            }),
         }
     }
 
-    /// Whether its bindings failed as they were searched for: it has none.
-    fn bindings_failed(&self) -> bool {
-        self.raised
-            .as_deref()
-            .is_some_and(|raised| raised.parts.iter().any(|(part, _)| *part == Part::Bindings))
+    /// Whether its bindings are not known, their search having failed
+    /// ([`Answer::failed`]): a search that answers finds a launch binding
+    /// or the enabling one.
+    fn bindings_unknown(&self) -> bool {
+        self.launch.is_none() && self.enabling.is_none()
     }
 
     /// What `part` failed with in the piece of work `work`, if it did:
@@ -863,11 +876,12 @@ impl Net {
 
     /// `f` of the answer of the transition at `index`, with at least `part`
     /// worked out: the kept one, else worked out now and kept. A guard,
-    /// filter or priority function that fails, a panic or a priority that
-    /// is not finite, fails the call; what it failed with is kept for the
-    /// piece of work under way, so that `part`, and for a guard or a filter
-    /// every part ([`Raised`]), fails again there as it did without asking
-    /// it, and is asked afresh in the next.
+    /// filter, binding or priority function that fails, a panic or a
+    /// priority that is not finite, fails the call; what it failed with is
+    /// kept for the piece of work under way, so that `part`, and for any
+    /// but a priority function every part ([`Raised`]), fails again there
+    /// as it did without asking it. In the next, it is asked again, and
+    /// what answered before it stands, at whichever stage it failed.
     pub(crate) fn answer<R>(
         &self,
         index: usize,
@@ -878,25 +892,33 @@ impl Net {
         // nothing of its own first: a hold that started or lapsed is looked
         // at here.
         self.forget_held();
-        let kept = {
+        let (kept, noted) = {
             let mut answers = self.kept.lock();
-            let mut stale = false;
             match answers[index].as_ref() {
-                Some(answer) if self.holds(answer) => {
-                    if answer.raised.is_some() {
-                        let work = self.clock.work_under_way();
-                        if let Some(fault) = answer.raised_for(part, work) {
-                            let fault = fault.clone();
-                            drop(answers);
-                            return fault.again();
-                        }
-                        // Bindings that failed in another piece of work
-                        // are searched for afresh.
-                        stale = answer.bindings_failed();
+                Some(answer) if answer.bindings_unknown() => {
+                    if let Some(fault) = answer.raised_for(part, self.clock.work_under_way()) {
+                        let fault = fault.clone();
+                        drop(answers);
+                        return fault.again();
                     }
-                    if stale {
-                        None
-                    } else if has(answer, part) {
+                    // Searched for again from what answered before the
+                    // failure, unless it reads external state, which is
+                    // asked afresh.
+                    let notes = answers[index].take().and_then(|failed| failed.notes);
+                    (
+                        None,
+                        notes.filter(|_| self.transitions[index].external.is_none()),
+                    )
+                }
+                Some(answer) if self.holds(answer) => {
+                    if answer.raised.is_some()
+                        && let Some(fault) = answer.raised_for(part, self.clock.work_under_way())
+                    {
+                        let fault = fault.clone();
+                        drop(answers);
+                        return fault.again();
+                    }
+                    if has(answer, part) {
                         if self.kept.check {
                             let answer = answer.clone();
                             drop(answers);
@@ -904,14 +926,13 @@ impl Net {
                             return Ok(f(&answer));
                         }
                         return Ok(f(answer));
-                    } else {
-                        // Taken out while it is worked further, its notes
-                        // with it, and put back after: a reading meanwhile
-                        // works its own out.
-                        answers[index].take()
                     }
+                    // Taken out while it is worked further, its notes with
+                    // it, and put back after: a reading meanwhile works its
+                    // own out.
+                    (answers[index].take(), None)
                 }
-                _ => None,
+                _ => (None, None),
             }
         };
         let mut answer = match kept {
@@ -921,20 +942,27 @@ impl Net {
                 }
                 answer
             }
-            None => match catch_unwind(AssertUnwindSafe(|| self.bindings_now(index))) {
-                Ok(answer) => {
-                    // Asked: what reads external state is due again from now.
-                    self.kept.rechecks()[index] = answer.until;
-                    answer
-                }
-                Err(payload) => {
-                    let (fault, payload) = Fault::of_payload(payload);
-                    if let Some(work) = self.clock.work_under_way() {
-                        self.kept.lock()[index] = Some(Answer::failed(work, fault));
+            None => {
+                let notes = RefCell::new(unboxed(noted));
+                match catch_unwind(AssertUnwindSafe(|| self.bindings_from(index, &notes))) {
+                    Ok(answer) => {
+                        // Asked: what reads external state is due again from now.
+                        self.kept.rechecks()[index] = answer.until;
+                        answer
                     }
-                    resume_unwind(payload);
+                    Err(payload) => {
+                        let (fault, payload) = Fault::of_payload(payload);
+                        let failed = Answer::failed(
+                            fault,
+                            self.clock.work_under_way(),
+                            self.clock.work(),
+                            notes.into_inner(),
+                        );
+                        self.kept.lock()[index] = Some(failed);
+                        resume_unwind(payload);
+                    }
                 }
-            },
+            }
         };
         let failed = self.complete(index, &mut answer, part).err();
         if answer.until.is_some() {
@@ -1084,6 +1112,14 @@ impl Net {
     /// launch would take, and when there is none, the one that makes it
     /// enabled.
     pub(crate) fn bindings_now(&self, index: usize) -> Answer {
+        self.bindings_from(index, &RefCell::new(Notes::default()))
+    }
+
+    /// [`bindings_now`](Net::bindings_now), a stage that asks nothing
+    /// `notes` hold, and adds to them what it asks: those of a search that
+    /// failed ([`Answer::failed`]), and on a panic what answered before it.
+    /// The answer takes them.
+    fn bindings_from(&self, index: usize, notes: &RefCell<Notes>) -> Answer {
         let slot = &self.transitions[index];
         let mut answer = Answer {
             launch: None,
@@ -1112,7 +1148,6 @@ impl Net {
         // The room a firing of a net around holds here is taken, as the
         // places count it (PROTOCOL.md §12.3).
         let held = self.held_room();
-        let notes = RefCell::new(Notes::default());
         answer.launch = search_setting_aside(
             &self.places,
             &self.params,
@@ -1123,16 +1158,16 @@ impl Net {
                 reserved: &held,
                 ..Aside::default()
             },
-            &notes,
+            notes,
         );
         // Where it cannot launch, the search counting the tokens in use:
         // where none is in use, it walks the same choices, and reads every
         // answer from the notes.
         answer.enabling = match answer.launch {
             Some(_) => None,
-            None => Some(self.enabling_now(index, &notes)),
+            None => Some(self.enabling_now(index, notes)),
         };
-        answer.notes = boxed(notes.into_inner());
+        answer.notes = boxed(notes.take());
         // An answer read from outside the net holds as long as it says, on
         // the net's clock, until a whole millisecond; for good past the
         // last instant a clock keeps.
@@ -1481,8 +1516,12 @@ impl Net {
     /// panics where they differ.
     fn check_answer(&self, index: usize, answer: &Answer) {
         // Asked again in each piece of work, and free to answer otherwise
-        // each time; and what failed is asked again in the next.
-        if self.transitions[index].external.is_some() || answer.raised.is_some() {
+        // each time; and what failed is asked again in the next, as are
+        // bindings whose search failed outside any piece of work.
+        if self.transitions[index].external.is_some()
+            || answer.raised.is_some()
+            || answer.bindings_unknown()
+        {
             return;
         }
         let mut fresh = self.bindings_now(index);

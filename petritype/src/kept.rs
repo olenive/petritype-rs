@@ -133,11 +133,12 @@ pub(crate) struct Answer {
 /// work, by the part of its answer each was asked for: failed again there
 /// without asking, and asked again in the next, where what answered before
 /// it stands ([`Notes`]). A guard, filter, key or binding function that
-/// failed as its bindings, or what a place's limit holds it back by, were
-/// searched for leaves its enabling unknown, so every part fails there; a
-/// priority function that failed fails the priority alone. A failure as
-/// its bindings were searched for leaves it no part. One that stops the
-/// count of its enabling degree is no part of this ([`Stopped`]).
+/// failed as its bindings were searched for leaves them unknown, so every
+/// part fails there. One that failed as what a place's limit holds it back
+/// by was worked out fails that part alone, for whoever asks why, and no
+/// choice, which had its answer before; and a priority function that failed
+/// fails the priority alone. One that stops the count of its enabling
+/// degree is no part of this ([`Stopped`]).
 #[derive(Debug, Clone)]
 pub(crate) struct Raised {
     /// The piece of work they failed in.
@@ -259,7 +260,7 @@ impl Answer {
 
     /// What `part` failed with in the pieces of work `works`, those whose
     /// failures hold now, if it did: every part, where any part but the
-    /// priority did ([`Raised`]).
+    /// priority and what holds it back did ([`Raised`]).
     fn raised_for(&self, part: Part, works: Option<&RangeInclusive<u64>>) -> Option<&Fault> {
         let raised = self.raised.as_deref()?;
         if !works.is_some_and(|works| works.contains(&raised.work)) {
@@ -268,7 +269,9 @@ impl Answer {
         raised
             .parts
             .iter()
-            .find(|(failed, _)| *failed != Part::Priority || *failed == part)
+            .find(|(failed, _)| {
+                !matches!(failed, Part::Priority | Part::HeldBack) || *failed == part
+            })
             .map(|(_, fault)| fault)
     }
 
@@ -939,9 +942,9 @@ impl Net {
     /// worked out: the kept one, else worked out now and kept. A guard,
     /// filter, binding or priority function that fails, a panic or a
     /// priority that is not finite, fails the call; what it failed with is
-    /// kept for the piece of work under way, so that `part`, and for any
-    /// but a priority function every part ([`Raised`]), fails again there
-    /// as it did without asking it. In the next, it is asked again, and
+    /// kept for the piece of work under way, so that `part`, and where the
+    /// bindings failed every part ([`Raised`]), fails again there as it did
+    /// without asking it. In the next, it is asked again, and
     /// what answered before it stands, at whichever stage it failed. One
     /// that fails as the enabling degree is counted fails no call: the
     /// degree is the firings counted before it ([`Stopped`]).

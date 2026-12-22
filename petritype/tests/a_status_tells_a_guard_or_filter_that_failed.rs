@@ -5,11 +5,14 @@
 //! transition back by were searched for, the transition is not enabled,
 //! not firable, holds nothing back and is held back by nothing, and a
 //! fire, a step and a run still panic with the function's words; where it
-//! panicked as the enabling degree was counted, the transition is enabled
-//! with the firings counted before it, firable as for its binding
+//! panicked as why a place's limit holds the transition back was worked
+//! out, the status and a named fire's refusal, which ask why, tell it, and
+//! a choice, which does not, goes on; where it panicked as the enabling
+//! degree was counted, the transition is enabled with the firings counted
+//! before it, firable as for its binding
 //! (`a_transition_with_a_lawful_binding_is_enabled_though_its_enabling_degree_failed.rs`).
 //! A status keeps what the function failed with for its piece of work, so
-//! a choice in that piece of work fails with the same words without asking
+//! what needs that answer there fails with the same words without asking
 //! again, or takes the binding found, asking nothing, and the next piece
 //! of work asks again the call that failed alone (`rules/enabling.md` 7,
 //! `rules/nets-and-tokens.md` 13, 14). Each function records its call.
@@ -23,8 +26,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    Filter, Guard, InhibitorArc, Lent, Net, NetBuilder, PlaceRef, ResetArc, TakeArc, TransitionId,
-    TransitionStatus,
+    Filter, Guard, InhibitorArc, Lent, Net, NetBuilder, PlaceRef, Reach, ResetArc, TakeArc,
+    TransitionId, TransitionStatus,
 };
 
 use call_counts::{Calls, check};
@@ -446,9 +449,10 @@ fn a_fire_a_step_and_a_run_still_fail_with_the_function_s_words() {
 }
 
 /// Within the piece of work of a listing that met the failure, a choice
-/// asks nothing: it fails with the same words where the failure was met
-/// before a binding was found, and where the count of the enabling degree
-/// met it, `High` is firable with its binding. The next piece of work asks
+/// asks nothing: it fails with the same words where the failure was met as
+/// a binding was searched for; where the count of the enabling degree met
+/// it, `High` is firable with its binding; and where why a limit holds
+/// `High` back met it, which no choice asks, `Low` is. The next piece of work asks
 /// again what failed, and no more: what answered before it stands, at
 /// whichever stage it failed.
 #[test]
@@ -466,12 +470,18 @@ fn a_choice_in_the_piece_of_work_of_the_status_asks_nothing_again() {
             let statuses = bench.net.transition_statuses();
             assert!(statuses[bench.high.index() as usize].enabling_failed, "{case}");
             bench.calls.take();
-            if stage == Stage::Degree {
-                // What the choice offers, read without launching it.
-                assert_eq!(bench.net.firable().expect("a choice"), [bench.high], "{case}");
-            } else {
-                let words = panicked(|| bench.net.fire(None));
-                assert_eq!(words, Some("the guard fails".to_owned()), "{case}");
+            // What the choice offers, read without launching it.
+            match stage {
+                Stage::Degree => {
+                    assert_eq!(bench.net.firable().expect("a choice"), [bench.high], "{case}");
+                }
+                Stage::HeldBack => {
+                    assert_eq!(bench.net.firable().expect("a choice"), [bench.low], "{case}");
+                }
+                Stage::Search => {
+                    let words = panicked(|| bench.net.fire(None));
+                    assert_eq!(words, Some("the guard fails".to_owned()), "{case}");
+                }
             }
             check(&format!("{case}, the choice"), &bench.calls.take(), "");
         }
@@ -539,6 +549,172 @@ fn after_a_later_stage_failed_the_next_piece_of_work_asks_again_only_what_failed
         assert_eq!(bench.net.transition_statuses()[high], answered, "{case}: kept");
         check(&format!("{case}, kept"), &bench.calls.take(), "");
     }
+}
+
+/// `High`, of priority 5, takes a box whose `Slot` is full, to put a token
+/// there, with a filter that accepts it and a guard that fails; `Low`
+/// takes from `R`, holding 7. The search for a launch asks the filter and
+/// passes the box over for the room it lacks, so that the guard is asked
+/// only by the search that looks at no limit, for why `High` is held back.
+/// Hands back the net, `High`, `Low` and the record of the calls.
+fn packing() -> (Net, TransitionId, TransitionId, Calls) {
+    let calls = Calls::new();
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let slot = b.place::<u32>("Slot");
+    b.capacity(slot, 1);
+    b.seed(slot, [1]);
+    let packed = b.build().expect("a box builds");
+    let mut b = NetBuilder::new();
+    let boxes = b.place_nested::<Net>("Boxes");
+    let r = b.place::<u32>("R");
+    b.seed(boxes, [packed]);
+    b.seed(r, [7]);
+    let held = |of: &Net| {
+        let slot = of.place_ref::<u32>("Slot").expect("a slot");
+        of.count(slot.id())
+    };
+    let (filter, guard) = (calls.clone(), calls.clone());
+    let mut high = b.transition(
+        "High",
+        (TakeArc::new(boxes)
+            .reaching([Reach::new("Slot").count(1)])
+            .filter(Filter::function("wanted", move |packed: &Net| {
+                filter.record("filter", held(packed));
+                true
+            }))
+            .named("box"),),
+        (),
+        |_: Lent<Net>| (),
+    );
+    high.guard(Guard::function(
+        "fits",
+        ("box",),
+        move |packed: &Net| -> bool {
+            guard.record("guard", held(packed));
+            panic!("the guard fails")
+        },
+    ))
+    .priority(5.0)
+    .inline();
+    let high = high.id();
+    let low = b
+        .transition("Low", (TakeArc::new(r).named("y"),), (), |_: Lent<u32>| ())
+        .inline()
+        .id();
+    let mut net = b.build().expect("the net builds");
+    net.check_kept_answers(false);
+    (net, high, low, calls)
+}
+
+/// What a listing that asks why first asks: the search for a launch, then
+/// the search that says why.
+const WHY: &str = "filter(1) guard(1) -- the search, then why the full slot holds High back";
+/// What the search for a launch asks alone.
+const SEARCH: &str = "filter(1) -- the search for a launch";
+/// What a reader that asks why asks again in its own piece of work.
+const WHY_AGAIN: &str = "guard(1) -- why, the call that failed alone";
+
+/// Checks that a listing of [`packing`] tells `High` failed and `Low`
+/// firable.
+fn assert_listed(net: &Net, high: TransitionId, low: TransitionId) {
+    let statuses = net.transition_statuses();
+    assert_failed(&statuses[high.index() as usize], "High");
+    assert_free(&statuses[low.index() as usize], "Low");
+}
+
+type Choice = fn(&mut Net);
+
+/// The acts that choose, each firing `Low` of [`packing`].
+const CHOICES: [(&str, Choice); 4] = [
+    ("an unnamed fire", |net| {
+        drop(net.fire(None).expect("a choice").expect("Low"));
+    }),
+    ("a step", |net| {
+        assert_eq!(net.step().expect("a choice").len(), 1);
+    }),
+    ("a sequential run", |net| {
+        drivers::run(net, Mode::Sequential, Limits::default()).expect("the run rests");
+    }),
+    ("a concurrent run", |net| {
+        drivers::run(net, Mode::Concurrent, Limits::default()).expect("the run rests");
+    }),
+];
+
+/// A choice never asks why a limit holds `High` back: whether it can fire
+/// was answered before the guard failed. In the listing's own piece of
+/// work each choice fires `Low`, asking nothing, while whoever asks why
+/// there again meets the failure, which is not asked again.
+#[test]
+fn a_choice_in_the_piece_of_work_of_a_listing_is_not_ended_by_a_failure_of_why() {
+    for (act, choose) in CHOICES {
+        let (mut net, high, low, calls) = packing();
+        let _work = net.piece_of_work();
+        assert_listed(&net, high, low);
+        check(&format!("{act}, the listing"), &calls.take(), WHY);
+        let words = panicked(|| net.why_held_back(high));
+        assert_eq!(words, Some("the guard fails".to_owned()), "{act}");
+        choose(&mut net);
+        assert_eq!(net.transition_counts(low).landed, 1, "{act}");
+        let words = panicked(|| net.fire(high));
+        assert_eq!(words, Some("the guard fails".to_owned()), "{act}");
+        check(&format!("{act}, nothing asked again"), &calls.take(), "");
+    }
+}
+
+/// In one piece of work, a choice before the listing asks the search
+/// alone, and the listing after it the guard alone.
+#[test]
+fn a_listing_in_the_piece_of_work_of_a_choice_asks_why_alone() {
+    for (act, choose) in CHOICES {
+        let (mut net, high, low, calls) = packing();
+        let _work = net.piece_of_work();
+        choose(&mut net);
+        assert_eq!(net.transition_counts(low).landed, 1, "{act}");
+        check(&format!("{act}, the choice"), &calls.take(), SEARCH);
+        assert_failed(
+            &net.transition_statuses()[high.index() as usize],
+            &format!("{act}, the listing"),
+        );
+        check(&format!("{act}, the listing"), &calls.take(), WHY_AGAIN);
+    }
+}
+
+/// Each a piece of work of its own, in either order: the choice asks the
+/// filter alone, and a listing the guard too.
+#[test]
+fn a_choice_and_a_listing_in_turn_ask_only_what_each_needs() {
+    for (act, choose) in CHOICES {
+        let (mut net, high, low, calls) = packing();
+        assert_listed(&net, high, low);
+        check(&format!("{act}, a listing first"), &calls.take(), WHY);
+        choose(&mut net);
+        check(&format!("{act}, then the choice"), &calls.take(), "");
+        assert_failed(&net.transition_statuses()[high.index() as usize], act);
+        check(&format!("{act}, a listing again"), &calls.take(), WHY_AGAIN);
+
+        let (mut net, high, _, calls) = packing();
+        choose(&mut net);
+        check(&format!("{act}, first"), &calls.take(), SEARCH);
+        assert_failed(&net.transition_statuses()[high.index() as usize], act);
+        check(&format!("{act}, then a listing"), &calls.take(), WHY_AGAIN);
+    }
+}
+
+/// A fire of `High` by name asks why it is refused, and so fails with the
+/// guard's words, the next as well, asking that call alone; a fire of
+/// `Low` by name meets nothing of it.
+#[test]
+fn a_named_fire_s_refusal_that_says_why_meets_the_failure() {
+    let (mut net, high, low, calls) = packing();
+    for asked in [WHY, WHY_AGAIN] {
+        let words = panicked(|| net.fire(high));
+        assert_eq!(words, Some("the guard fails".to_owned()));
+        check("a fire of High", &calls.take(), asked);
+    }
+    net.fire(low).expect("Low is firable").expect("named");
+    assert_eq!(net.transition_counts(low).landed, 1);
+    check("a fire of Low", &calls.take(), "");
 }
 
 #[test]

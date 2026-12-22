@@ -29,7 +29,24 @@
 //!
 //! Its answer borrows what it was handed, so it is a function defined with
 //! `fn`, whose signature ties the two together: a closure cannot say that
-//! what it returns borrows its arguments.
+//! what it returns borrows its arguments, unless it is passed through a
+//! function whose bound says so, such as
+//! `fn deciding<F: for<'a> Fn(Candidates<'a, u32>) -> Option<(Vec<&'a u32>,)>>(f: F) -> F { f }`.
+//!
+//! It is asked within the search for a binding, once the engine has picked
+//! the tokens of the arcs of a number, and its answer is judged there: an
+//! arc given fewer than its `at least` is no binding, and an answer past a
+//! place's minimum or room holds the transition back by that limit. Then
+//! each arc of all it leaves to the default takes what fits beside its
+//! answer, each survey arc reads what is left, the whole firing is judged
+//! against its places' limits, and the guards that name an arc the engine
+//! does not pick are asked; where anything refuses, the engine's next
+//! choice is tried. It is asked once of what it is handed in one
+//! working-out of its transition's answer. A panic in
+//! it, or an answer of a token it was not handed or of one token twice, is
+//! its failure: a status tells it as
+//! [`binding_failed`](crate::TransitionStatus::binding_failed), and a
+//! fire, a step or a run panics with it, as with a guard's.
 //!
 //! ```
 //! use petritype::{BindingFunction, Candidates, NetBuilder, Lent, ResetArc};
@@ -52,15 +69,20 @@
 //!     (van.named("van").passing_on("parcels"),),
 //!     |parcels: Vec<Lent<u32>>| (parcels.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),),
 //! )
+//! .inline()
 //! .binding_function(BindingFunction::function(
 //!     "heaviest_two",
 //!     ("parcels",),
 //!     ("parcels",),
 //!     heaviest_two,
 //! ));
-//! let net = b.build()?;
-//! # let _ = net;
-//! # Ok::<(), petritype::BuildError>(())
+//! let mut net = b.build()?;
+//!
+//! net.fire(None)?;
+//! let loaded: Vec<u32> = net.tokens(van.id()).map(|(_, v)| *v.downcast_ref::<u32>().unwrap()).collect();
+//! assert_eq!(loaded, [9, 9], "handed to the transition function oldest first");
+//! assert_eq!(net.count(shelf.id()), 3);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 use std::any::{Any, TypeId};
@@ -184,10 +206,6 @@ impl<T: fmt::Debug> fmt::Debug for Candidates<'_, T> {
 /// See the [module](crate::binding_function) for what it is handed and
 /// answers.
 #[derive(Clone)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the search asks it, as a later commit builds")
-)]
 pub struct BindingFunction {
     name: String,
     /// The names it asks for, in the order of the function's arguments.
@@ -281,7 +299,6 @@ impl BindingFunction {
     /// Asks it of these inputs, one per name it asks for, in that order:
     /// `None` where it says nothing can move, else where each token it
     /// answered stands, arc by arc in the order of its gives.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read as later commits build"))]
     pub(crate) fn ask(&self, inputs: &[BindingInput<'_>]) -> Option<Vec<Vec<*const ()>>> {
         (self.call)(inputs)
     }
@@ -329,10 +346,6 @@ pub(crate) enum Asked {
 /// The binding function of a transition with each name it asks for found
 /// when the net was built: what the search asks.
 #[derive(Clone, Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the search asks it, as a later commit builds")
-)]
 pub(crate) struct Checked {
     /// What each name it asks for is, in the order of its names.
     pub(crate) inputs: Vec<Asked>,
@@ -645,6 +658,22 @@ fn written(handed: &BindingHanded) -> String {
         format!("&[&{name}]")
     } else {
         format!("&{name}")
+    }
+}
+
+/// What a binding function failed with, as it goes on through the search:
+/// its panic, or the panic of an answer it should not have given, marked as
+/// its own, so that the net tells it apart from a guard's and a filter's
+/// failure (`TransitionStatus::binding_failed`). The net takes the mark off
+/// before the panic goes on to the caller.
+pub(crate) struct Failed(pub(crate) Box<dyn Any + Send>);
+
+/// `payload` with a binding function's mark taken off, and whether it had
+/// it.
+pub(crate) fn unmarked(payload: Box<dyn Any + Send>) -> (Box<dyn Any + Send>, bool) {
+    match payload.downcast::<Failed>() {
+        Ok(failed) => (failed.0, true),
+        Err(payload) => (payload, false),
     }
 }
 

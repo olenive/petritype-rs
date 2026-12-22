@@ -814,13 +814,33 @@ fn left_behind(
     found: &Found,
     counts: &[u32],
 ) -> Vec<crate::limits::LeftBehind> {
+    // With a binding function, what an arc of all left to the default may
+    // take is worked out once the others chose, its answer among them, and
+    // an arc it decides is never held to fewer tokens.
+    let decides = transition
+        .binding
+        .as_ref()
+        .map_or(&[][..], |binding| &binding.decides[..]);
+    let known: Vec<Option<u32>> = transition
+        .inputs
+        .iter()
+        .zip(counts)
+        .enumerate()
+        .map(|(arc, ((_, kind), &count))| {
+            (kind.count.weight().is_some() || decides.contains(&arc)).then_some(count)
+        })
+        .collect();
     transition
         .inputs
         .iter()
         .enumerate()
-        .filter(|(_, (_, kind))| kind.takes_every())
+        .filter(|&(arc, (_, kind))| kind.takes_every() && !decides.contains(&arc))
         .filter_map(|(arc, &(place, _))| {
-            let own = crate::limits::take_all_limit(places, transition, arc, 0, &[]);
+            let own = if transition.binding.is_some() {
+                crate::limits::take_all_limit_after(places, transition, arc, 0, &[], &known)
+            } else {
+                crate::limits::take_all_limit(places, transition, arc, 0, &[])
+            };
             // The room in the nets of the token an arc that reaches took,
             // where its reach puts as many as this arc takes.
             let reach =

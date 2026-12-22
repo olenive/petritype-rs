@@ -164,6 +164,12 @@ pub struct TransitionStatus {
     /// nothing else is told of it. A key function that panics as the
     /// search reads a token's key is told so too.
     pub enabling_failed: bool,
+    /// Whether its [binding function](crate::binding_function) failed as
+    /// its enabling was worked out: it panicked, or answered a token it was
+    /// not handed or one token twice. Such a transition is told as one whose
+    /// guard failed is, but with this in place of
+    /// [`enabling_failed`](TransitionStatus::enabling_failed).
+    pub binding_failed: bool,
     /// Whether its priority function failed, asked of the binding a launch
     /// would take: it answered what is not a finite number, or panicked.
     /// Such a transition is not firable, holds nothing back and is
@@ -184,9 +190,10 @@ pub struct TransitionStatus {
 }
 
 impl TransitionStatus {
-    /// The status of a transition whose guard or one of its filters
-    /// panicked as its enabling was worked out: that alone is told.
-    fn failed_enabling() -> TransitionStatus {
+    /// The status of a transition whose guard, one of its filters or, where
+    /// `binding`, its binding function failed as its enabling was worked
+    /// out: that alone is told.
+    fn failed_enabling(binding: bool) -> TransitionStatus {
         TransitionStatus {
             enabled: false,
             enabling_degree: 0,
@@ -195,7 +202,8 @@ impl TransitionStatus {
             priority: None,
             firable: false,
             outranked_by: None,
-            enabling_failed: true,
+            enabling_failed: !binding,
+            binding_failed: binding,
             priority_failed: false,
             enabled_since: None,
             due: None,
@@ -622,7 +630,7 @@ impl Net {
             .map(
                 |(index, ((_, priority, priority_failed, timing_failed), described))| {
                     let (Some((enabled, enabling_degree, held_back)), wait) = described else {
-                        return TransitionStatus::failed_enabling();
+                        return TransitionStatus::failed_enabling(self.binding_failed(index));
                     };
                     // By the priority it is told, so that a timed transition not
                     // yet due is held back as it will be once due.
@@ -639,6 +647,7 @@ impl Net {
                         firable: ranking.is_firable(index),
                         outranked_by: outranker.filter(|_| outranked),
                         enabling_failed: false,
+                        binding_failed: false,
                         priority_failed,
                         enabled_since: wait.map(|wait| wait.start),
                         due: wait.and_then(|wait| wait.due?.ok()),
@@ -695,7 +704,9 @@ impl Net {
         let Some((enabled, enabling_degree, held_back)) = self.described(index) else {
             // Noted as any reading notes it, though no wait is told.
             self.wait_alone(index);
-            return Some(TransitionStatus::failed_enabling());
+            return Some(TransitionStatus::failed_enabling(
+                self.binding_failed(index),
+            ));
         };
         let (firable, outranked_by) = match priority {
             None => (false, None),
@@ -722,6 +733,7 @@ impl Net {
             firable,
             outranked_by,
             enabling_failed: false,
+            binding_failed: false,
             priority_failed,
             enabled_since: wait.map(|wait| wait.start),
             due: wait.and_then(|wait| wait.due?.ok()),

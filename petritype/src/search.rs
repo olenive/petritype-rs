@@ -79,6 +79,7 @@
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use crate::arc::Count;
 use crate::deep::Busy;
@@ -90,7 +91,7 @@ use crate::keys::{key_at, keys_at};
 use crate::net::slot_of;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
-use crate::sealed::GuardInput;
+use crate::sealed::{BindingInput, GuardInput};
 use crate::transition::TransitionSlot;
 
 /// What one input arc chose, by position in its place's queue (its port's,
@@ -162,13 +163,20 @@ pub(crate) struct Notes {
     /// and the positions each arc it names chose, each arc's after their
     /// count.
     said: HashMap<(usize, Vec<usize>), bool>,
+    /// What the binding function answered, by what it was handed: the
+    /// positions each arc it names chose or is handed as candidates, each
+    /// after their count, and the figures of each level ([`Search::answered`]).
+    bound: HashMap<Vec<u64>, Option<Vec<Vec<usize>>>>,
 }
 
 impl Notes {
     /// Whether they say nothing: no filter, filter over all or guard was
     /// asked.
     pub(crate) fn is_empty(&self) -> bool {
-        self.filtered.is_empty() && self.chose.is_empty() && self.said.is_empty()
+        self.filtered.is_empty()
+            && self.chose.is_empty()
+            && self.said.is_empty()
+            && self.bound.is_empty()
     }
 }
 
@@ -757,6 +765,9 @@ impl<'s> Search<'s> {
     }
 
     fn run(&self) -> Option<Found> {
+        if self.transition.binding.is_some() {
+            return self.run_deciding();
+        }
         let transition = self.transition;
         let arcs = transition.inputs.len();
         // A place an arc takes a number from keeps its minimum.
@@ -962,6 +973,19 @@ impl<'s> Search<'s> {
     /// The candidates of one arc, given what the arcs before it chose:
     /// the first alone with `first`, else every one in the search's order.
     fn candidates(&self, arc: usize, chosen: &[Option<Chosen>], first: bool) -> Candidates<'_> {
+        self.candidates_bounded(arc, chosen, first, self.take_all_limit(arc))
+    }
+
+    /// [`candidates`](Search::candidates), where `own_limit` is the most a
+    /// place's limit lets an arc of every token that takes take, `None` for
+    /// no such limit.
+    fn candidates_bounded(
+        &self,
+        arc: usize,
+        chosen: &[Option<Chosen>],
+        first: bool,
+        own_limit: Option<u32>,
+    ) -> Candidates<'_> {
         let transition = self.transition;
         let (place, kind) = transition.inputs[arc];
         let filter = transition.filters[arc].as_ref();
@@ -1018,7 +1042,7 @@ impl<'s> Search<'s> {
                     })
                     .flatten()
                     .map(|(most, ..)| most);
-                let limit = match (self.take_all_limit(arc), reach) {
+                let limit = match (own_limit, reach) {
                     (Some(own), Some(reach)) => Some(own.min(reach)),
                     (own, reach) => own.or(reach),
                 };
@@ -1134,6 +1158,496 @@ impl<'s> Search<'s> {
             return Candidates::sets(Box::new(free.take(n)), n);
         }
         Candidates::sets(Box::new(free), n)
+    }
+
+    // ----- a transition with a binding function --------------------------------
+
+    /// The search of a transition with a binding function
+    /// ([`binding_function`](crate::binding_function)). The inhibitor arcs
+    /// first, and a guard that names parameters alone; then the engine
+    /// picks the tokens of the arcs of a number, takes and reads, in
+    /// declaration order, each arc's tokens oldest first, with their
+    /// filters, `same_key`s and the guards that name them alone, each guard
+    /// asked as the last arc it names has chosen. Once a choice of them is
+    /// whole, what follows it is settled ([`settled`](Search::settled)):
+    /// where anything refuses, the engine's next choice is tried, every
+    /// choice in order, and the binding is the first that every part
+    /// accepts.
+    fn run_deciding(&self) -> Option<Found> {
+        let transition = self.transition;
+        let binding = transition
+            .binding
+            .as_ref()
+            .expect("the build checked a binding function");
+        if !self.inhibitors_pass() {
+            return None;
+        }
+        let mut chosen: Vec<Option<Chosen>> = vec![None; transition.inputs.len()];
+        for (arc, &(_, kind)) in transition.inputs.iter().enumerate() {
+            if kind.inhibits() {
+                chosen[arc] = Some(Chosen::Nothing);
+            }
+        }
+        for (at, asked) in transition.asked.iter().enumerate() {
+            if asked.arcs().next().is_none() && !self.passes(at, &chosen) {
+                return None;
+            }
+        }
+        let engine: Vec<usize> = transition
+            .inputs
+            .iter()
+            .enumerate()
+            .filter(|&(arc, &(_, kind))| {
+                !kind.inhibits() && kind.count.weight().is_some() && !binding.decides.contains(&arc)
+            })
+            .map(|(arc, _)| arc)
+            .collect();
+        // Each guard that names only arcs the engine picks is asked as the
+        // last of them has chosen; every other one once the binding is
+        // whole.
+        let mut asked_at: Vec<Vec<usize>> = vec![Vec::new(); engine.len()];
+        let mut after = Vec::new();
+        for (guard, asked) in transition.asked.iter().enumerate() {
+            if asked.arcs().next().is_none() {
+                continue;
+            }
+            let at: Option<Vec<usize>> = asked
+                .arcs()
+                .map(|arc| engine.iter().position(|&member| member == arc))
+                .collect();
+            match at.and_then(|at| at.into_iter().max()) {
+                Some(at) => asked_at[at].push(guard),
+                None => after.push(guard),
+            }
+        }
+        if !self.dfs_deciding(&engine, 0, &mut chosen, &asked_at, &after) {
+            return None;
+        }
+        Some(
+            chosen
+                .into_iter()
+                .map(|chosen| chosen.expect("the search chose for every arc"))
+                .collect(),
+        )
+    }
+
+    /// Whether each inhibitor arc finds fewer than its count: it counts
+    /// every token there is that its filter accepts, busy or not.
+    fn inhibitors_pass(&self) -> bool {
+        self.transition
+            .inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, kind))| kind.inhibits())
+            .all(|(arc, &(place, kind))| {
+                let needed = match kind.count {
+                    Count::One => 1,
+                    Count::Number(count) => count as usize,
+                    Count::All { at_least } => at_least as usize,
+                };
+                self.free_matches(arc, place, None, &self.aside_in(place), needed)
+                    .len()
+                    < needed
+            })
+    }
+
+    /// [`dfs`](Search::dfs) of the arcs the engine picks, `group`, settling
+    /// what follows each whole choice of them: true with the first choice
+    /// every part accepts in `chosen`.
+    fn dfs_deciding(
+        &self,
+        group: &[usize],
+        depth: usize,
+        chosen: &mut [Option<Chosen>],
+        asked_at: &[Vec<usize>],
+        after: &[usize],
+    ) -> bool {
+        let Some(&arc) = group.get(depth) else {
+            if self.settled(chosen, after) {
+                return true;
+            }
+            // Nothing of what followed the engine's choice stands.
+            for (arc, slot) in chosen.iter_mut().enumerate() {
+                let kind = self.transition.inputs[arc].1;
+                if !kind.inhibits() && !group.contains(&arc) {
+                    *slot = None;
+                }
+            }
+            return false;
+        };
+        for candidate in self.candidates(arc, chosen, false) {
+            chosen[arc] = Some(candidate);
+            if asked_at[depth]
+                .iter()
+                .all(|&asked| self.passes(asked, chosen))
+                && self.dfs_deciding(group, depth + 1, chosen, asked_at, after)
+            {
+                return true;
+            }
+        }
+        chosen[arc] = None;
+        false
+    }
+
+    /// What follows a whole choice of the arcs the engine picks, in
+    /// `chosen`, in order: the binding function asked of what it is handed
+    /// ([`answered`](Search::answered)), and the `at least` of each arc it
+    /// decides judged; each arc of all it leaves to the default takes what
+    /// fits, its bound worked out again counting the answer, and each
+    /// survey arc reads what is left; the whole binding judged against the
+    /// places' limits; and the guards named in `after`, which name an arc
+    /// the engine does not pick, asked. True with the binding in `chosen`
+    /// where every part accepts it.
+    fn settled(&self, chosen: &mut [Option<Chosen>], after: &[usize]) -> bool {
+        let transition = self.transition;
+        let Some(answer) = self.answered(chosen) else {
+            return false;
+        };
+        let binding = transition
+            .binding
+            .as_ref()
+            .expect("the build checked a binding function");
+        for (positions, &asked) in answer.into_iter().zip(&binding.gives) {
+            let crate::binding_function::Asked::Decided(arc) = binding.inputs[asked] else {
+                unreachable!("the build checked it gives the arcs it decides");
+            };
+            let (place, kind) = transition.inputs[arc];
+            if let Count::All { at_least } = kind.count
+                && positions.len() < at_least as usize
+            {
+                return false;
+            }
+            let Some(slot) = slot_of(self.places, place) else {
+                return false;
+            };
+            chosen[arc] = Some(Chosen::Many(
+                positions
+                    .into_iter()
+                    .map(|at| (at, slot.tokens[at].0))
+                    .collect(),
+            ));
+        }
+        // The takes known before an arc of all left to the default
+        // chooses: the engine's and the function's.
+        let known: Vec<Option<u32>> = chosen
+            .iter()
+            .map(|chosen| chosen.as_ref().map(crate::limits::chosen_count))
+            .collect();
+        let mut following: Vec<usize> = (0..transition.inputs.len())
+            .filter(|&arc| chosen[arc].is_none() && transition.inputs[arc].1.consumes())
+            .collect();
+        following.extend(
+            (0..transition.inputs.len())
+                .filter(|&arc| chosen[arc].is_none() && !transition.inputs[arc].1.consumes()),
+        );
+        for arc in following {
+            let (place, kind) = transition.inputs[arc];
+            let limit = (self.limited && kind.takes_every())
+                .then(|| {
+                    crate::limits::take_all_limit_after(
+                        self.places,
+                        transition,
+                        arc,
+                        self.aside_in(place).len(),
+                        self.reserved,
+                        &known,
+                    )
+                })
+                .flatten()
+                .map(|(most, _, _)| most);
+            // A reset arc alone on its place, no limit bounding it, waits
+            // while a token it would take is busy.
+            if kind.takes_every()
+                && limit.is_none()
+                && !self.follows(arc)
+                && !self.shared(arc)
+                && self.busy_match(
+                    arc,
+                    place,
+                    self.busy
+                        .for_arc(transition, arc, slot_of(self.places, place)),
+                )
+            {
+                return false;
+            }
+            let Some(choice) = self.candidates_bounded(arc, chosen, false, limit).next() else {
+                return false;
+            };
+            chosen[arc] = Some(choice);
+        }
+        if self.limited {
+            let counts: Vec<u32> = chosen
+                .iter()
+                .map(|chosen| chosen.as_ref().map_or(0, crate::limits::chosen_count))
+                .collect();
+            if crate::limits::whole_binding_fits(
+                self.places,
+                transition,
+                &counts,
+                |place| self.aside_in(place).len(),
+                self.reserved,
+            )
+            .is_err()
+            {
+                return false;
+            }
+        }
+        after.iter().all(|&guard| self.passes(guard, chosen))
+    }
+
+    /// The free tokens the filter of the arc at `arc`, which the binding
+    /// function decides, accepts, as `(position, token)` oldest first: none
+    /// an arc the engine picks chose in `chosen`, none set aside, none in
+    /// use to an arc that takes, whatever the search counts, and on an arc
+    /// that reaches, none whose nets lack what its reach needs.
+    fn candidates_decided(&self, arc: usize, chosen: &[Option<Chosen>]) -> Vec<(usize, TokenId)> {
+        let transition = self.transition;
+        let (place, _) = transition.inputs[arc];
+        let Some(slot) = slot_of(self.places, place) else {
+            return Vec::new();
+        };
+        let busy = Busy::launching().for_arc(transition, arc, Some(slot));
+        let aside = self.aside_in(place);
+        let read = self.read_in(place);
+        let taken: Vec<usize> = chosen
+            .iter()
+            .enumerate()
+            .filter(|&(other, _)| other != arc && transition.inputs[other].0 == place)
+            .filter_map(|(_, chosen)| chosen.as_ref())
+            .flat_map(Chosen::positions)
+            .collect();
+        let nets_matter = self.nets_matter(arc);
+        self.tokens(arc, place, self.plain(arc))
+            .filter(|&(at, _)| {
+                !taken.contains(&at)
+                    && !aside.contains(&at)
+                    && !read.contains(&at)
+                    && busy.is_none_or(|busy| !busy.holds(slot, at))
+                    && (!nets_matter || self.fits(arc, slot, at))
+            })
+            .collect()
+    }
+
+    /// What the binding function answers once the engine chose `chosen`:
+    /// for each arc it gives, in the order of its gives, the positions of
+    /// the tokens it answered there, oldest first; `None` where it says
+    /// nothing can move, or where a survey it reads is short of its least.
+    ///
+    /// It is handed what it names: each arc the engine picks as a guard is
+    /// handed it, the candidates of each arc it decides with its place's
+    /// level ([`candidates_decided`](Search::candidates_decided),
+    /// [`level`](crate::limits::level)), what a survey it names reads of
+    /// what the engine's picks leave, the level of each output arc's place
+    /// and each parameter's value. Asked once of what it is handed in the
+    /// working-out, and read from its notes after; what it fails with, a
+    /// panic or an answer of a token it was not handed, goes on marked as
+    /// its failure ([`Failed`](crate::binding_function::Failed)).
+    fn answered(&self, chosen: &[Option<Chosen>]) -> Option<Vec<Vec<usize>>> {
+        use crate::binding_function::Asked;
+        let transition = self.transition;
+        let binding = transition
+            .binding
+            .as_ref()
+            .expect("the build checked a binding function");
+        let function = transition
+            .binding_function
+            .as_ref()
+            .expect("the build checked a binding function");
+        let level_of = |place: PlaceId| {
+            let took = transition
+                .inputs
+                .iter()
+                .zip(chosen)
+                .filter(|((at, kind), _)| *at == place && kind.consumes())
+                .filter_map(|(_, chosen)| chosen.as_ref())
+                .map(crate::limits::chosen_count)
+                .sum::<u32>();
+            crate::limits::level(
+                self.places,
+                transition,
+                place,
+                took as usize,
+                self.aside_in(place).len(),
+                self.reserved,
+            )
+        };
+        // What each name hands, before it is lent: an arc's tokens by
+        // position, and a level.
+        let mut key: Vec<u64> = Vec::new();
+        let mut handed: Vec<(Option<Chosen>, Option<crate::Level<i64>>)> =
+            Vec::with_capacity(binding.inputs.len());
+        let figures = |key: &mut Vec<u64>, level: &crate::Level<i64>| {
+            let figure = |value: Option<i64>| value.map_or(u64::MAX, |value| value.unsigned_abs());
+            key.extend([
+                figure(Some(level.amount)),
+                figure(Some(level.out)),
+                figure(Some(level.coming)),
+                figure(Some(level.minimum)),
+                figure(level.capacity),
+                figure(Some(level.available)),
+                figure(level.room),
+            ]);
+        };
+        let positions = |key: &mut Vec<u64>, chosen: &Chosen| {
+            let at = chosen.positions();
+            key.push(at.len() as u64);
+            key.extend(at.into_iter().map(|at| at as u64));
+        };
+        for input in &binding.inputs {
+            match input {
+                Asked::Arc(arc) => {
+                    let read = match &chosen[*arc] {
+                        Some(read) => read.clone(),
+                        // A survey reads what the engine's picks leave.
+                        None => self.candidates(*arc, chosen, false).next()?,
+                    };
+                    positions(&mut key, &read);
+                    handed.push((Some(read), None));
+                }
+                Asked::Decided(arc) => {
+                    let free = Chosen::Many(self.candidates_decided(*arc, chosen));
+                    let level = level_of(transition.inputs[*arc].0);
+                    positions(&mut key, &free);
+                    figures(&mut key, &level);
+                    handed.push((Some(free), Some(level)));
+                }
+                Asked::Level(output) => {
+                    let level = level_of(transition.outputs[*output]);
+                    figures(&mut key, &level);
+                    handed.push((None, Some(level)));
+                }
+                Asked::Param(_) => handed.push((None, None)),
+            }
+        }
+        if let Some(answer) = self.notes.borrow().bound.get(&key) {
+            return answer.clone();
+        }
+        let token = |arc: usize, at: usize| -> &dyn Any {
+            let slot = slot_of(self.places, transition.inputs[arc].0)
+                .expect("a chosen token's place is in the net");
+            &*slot.tokens[at].1
+        };
+        let inputs: Vec<BindingInput<'_>> = binding
+            .inputs
+            .iter()
+            .zip(&handed)
+            .map(|(input, (tokens, level))| match (input, tokens, level) {
+                (Asked::Arc(arc), Some(Chosen::One(at, _)), _)
+                    if transition.inputs[*arc].1.gives_one() =>
+                {
+                    BindingInput::One(token(*arc, *at))
+                }
+                (Asked::Arc(arc) | Asked::Decided(arc), Some(chosen), _) => {
+                    let tokens = chosen
+                        .positions()
+                        .into_iter()
+                        .map(|at| token(*arc, at))
+                        .collect();
+                    match level {
+                        Some(level) => BindingInput::Candidates(tokens, *level),
+                        None => BindingInput::Many(tokens),
+                    }
+                }
+                (Asked::Level(_), _, Some(level)) => BindingInput::One(level),
+                (Asked::Param(name), _, _) => BindingInput::One(
+                    &*param_slot(self.params, name)
+                        .expect("the build checked the net has the parameter")
+                        .value,
+                ),
+                _ => unreachable!("each name hands what the build found it is"),
+            })
+            .collect();
+        let asked = catch_unwind(AssertUnwindSafe(|| {
+            function
+                .ask(&inputs)
+                .map(|answer| self.judged(&handed, answer))
+        }));
+        let answer = match asked {
+            Ok(answer) => answer,
+            Err(payload) => resume_unwind(Box::new(crate::binding_function::Failed(payload))),
+        };
+        self.notes.borrow_mut().bound.insert(key, answer.clone());
+        answer
+    }
+
+    /// Where each token the binding function answered stands, `answer`
+    /// giving each token's address, arc by arc in the order of its gives:
+    /// found among the candidates `handed` for that arc, as a filter over
+    /// all's tokens are, each once, and ascending.
+    ///
+    /// # Panics
+    ///
+    /// Where it answered a token it was not handed for that arc, or one
+    /// token twice, or one token for two arcs: its error, which goes on to
+    /// the caller as its panic does.
+    fn judged(
+        &self,
+        handed: &[(Option<Chosen>, Option<crate::Level<i64>>)],
+        answer: Vec<Vec<*const ()>>,
+    ) -> Vec<Vec<usize>> {
+        use crate::binding_function::Asked;
+        let transition = self.transition;
+        let binding = transition
+            .binding
+            .as_ref()
+            .expect("the build checked a binding function");
+        let said = || {
+            format!(
+                "the binding function {:?} of transition {:?}",
+                transition
+                    .binding_function
+                    .as_ref()
+                    .map_or("", |function| function.name()),
+                transition.name
+            )
+        };
+        let mut taken: Vec<(PlaceId, usize)> = Vec::new();
+        let mut judged = Vec::with_capacity(answer.len());
+        for (addresses, &asked) in answer.into_iter().zip(&binding.gives) {
+            let Asked::Decided(arc) = binding.inputs[asked] else {
+                unreachable!("the build checked it gives the arcs it decides");
+            };
+            let place = transition.inputs[arc].0;
+            let slot = slot_of(self.places, place).expect("an arc's place is in the net");
+            let free = handed[asked]
+                .0
+                .as_ref()
+                .map(Chosen::positions)
+                .unwrap_or_default();
+            let address =
+                |at: usize| std::ptr::from_ref::<dyn Any>(&*slot.tokens[at].1).cast::<()>();
+            let mut used = vec![false; free.len()];
+            let mut positions = Vec::with_capacity(addresses.len());
+            for wanted in addresses {
+                // A token of a type of no size shares its address with
+                // every other: any one not used yet is as good.
+                let Some(found) =
+                    (0..free.len()).find(|&j| !used[j] && std::ptr::eq(address(free[j]), wanted))
+                else {
+                    panic!(
+                        "{} answered for input arc {:?} a token it was not handed for that arc, \
+                         or one token twice; it answers some of the tokens it was handed, each \
+                         once",
+                        said(),
+                        transition.input_names[arc]
+                    );
+                };
+                used[found] = true;
+                if taken.contains(&(place, free[found])) {
+                    panic!(
+                        "{} answered one token for two arcs on place {:?}; a token is taken along \
+                         one arc",
+                        said(),
+                        slot.meta.name
+                    );
+                }
+                taken.push((place, free[found]));
+                positions.push(free[found]);
+            }
+            positions.sort_unstable();
+            judged.push(positions);
+        }
+        judged
     }
 
     /// The positions in `place` in use to an arc that takes, as if read.

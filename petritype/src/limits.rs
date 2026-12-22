@@ -785,6 +785,9 @@ pub(crate) fn held_back(
     reserved: &[(PlaceId, u32)],
     times: u32,
 ) -> Option<Unfit> {
+    if transition.binding.is_some() {
+        return held_back_deciding(places, transition, found, reserved);
+    }
     if let Err(unfit) = minimum_kept(places, transition, |_| 0, times) {
         return Some(unfit);
     }
@@ -867,4 +870,338 @@ pub(crate) fn held_back(
         }
     }
     None
+}
+
+// ----- a transition with a binding function -----------------------------------
+
+/// The level of `place` a binding function of `transition` is handed
+/// ([`Level`](crate::Level)), as the arcs the engine picks leave it:
+/// `took` is what they take from it, gone from what is present; `aside` the
+/// tokens set aside there for an earlier firing in the enabling degree,
+/// which are out; and `reserved` the room set aside, by place, which is
+/// coming, as the room a firing of a net around reserved here is. At a
+/// place with a capacity the room the transition's output arcs of a fixed
+/// number reserve there is coming too ([`fixed_mosts`]); at one without,
+/// nothing is. `out` counts what firings reserved, in flight or between
+/// tries took from the place. No figure is below 0.
+pub(crate) fn level(
+    places: &[PlaceSlot],
+    transition: &TransitionSlot,
+    place: PlaceId,
+    took: usize,
+    aside: usize,
+    reserved: &[(PlaceId, u32)],
+) -> crate::Level<i64> {
+    let Some(slot) = slot_of(places, place) else {
+        return crate::Level {
+            amount: 0,
+            out: 0,
+            coming: 0,
+            minimum: 0,
+            capacity: None,
+            available: 0,
+            room: None,
+        };
+    };
+    let whole = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
+    let amount = whole(slot.tokens.len())
+        .saturating_sub(whole(aside))
+        .saturating_sub(whole(took))
+        .max(0);
+    let out = whole(slot.taken.len()).saturating_add(whole(aside));
+    let minimum = i64::from(slot.meta.minimum);
+    let capacity = slot.meta.capacity.map(i64::from);
+    let coming = if capacity.is_some() {
+        let held: u32 = reserved
+            .iter()
+            .filter(|(at, _)| *at == place)
+            .map(|(_, room)| *room)
+            .sum();
+        i64::from(slot.coming)
+            .saturating_add(i64::from(held))
+            .saturating_add(i64::from(fixed_mosts(transition, place)))
+    } else {
+        0
+    };
+    crate::Level {
+        amount,
+        out,
+        coming,
+        minimum,
+        capacity,
+        available: amount.saturating_sub(minimum).max(0),
+        room: capacity.map(|capacity| {
+            capacity
+                .saturating_sub(amount)
+                .saturating_sub(out)
+                .saturating_sub(coming)
+                .max(0)
+        }),
+    }
+}
+
+/// The sum of the mosts of `transition`'s output arcs into `place` whose
+/// number is fixed: a number, or as many as an arc of a number takes. An
+/// arc whose number follows an arc of all is not counted: that arc's take
+/// is not known before the binding function answers.
+fn fixed_mosts(transition: &TransitionSlot, place: PlaceId) -> u32 {
+    transition
+        .output_rules
+        .iter()
+        .zip(&transition.outputs)
+        .filter(|&(_, &to)| to == place)
+        .filter_map(|(rule, _)| match rule.at_most? {
+            Amount::Number(most) => Some(most),
+            Amount::Took(arc) => transition.inputs[arc].1.count.weight(),
+        })
+        .fold(0u32, u32::saturating_add)
+}
+
+/// [`take_all_limit`] of an arc of all a binding function leaves to the
+/// default, worked out once the other arcs chose: `counts` gives, per input
+/// arc, how many it takes where that is known, an arc the engine picks or
+/// one the function decides, its answer counted as an arc of a number's
+/// take; `None` for an arc of all left to the default, counted at its
+/// least. What such an arc takes counts as taken from its place, and an
+/// output arc whose number follows it as what it took.
+pub(crate) fn take_all_limit_after(
+    places: &[PlaceSlot],
+    transition: &TransitionSlot,
+    arc: usize,
+    aside: usize,
+    reserved: &[(PlaceId, u32)],
+    counts: &[Option<u32>],
+) -> Option<(u32, PlaceId, Limit)> {
+    let (own, _) = transition.inputs[arc];
+    // What the other arcs whose take is known take from `place`.
+    let taken_at = |place: PlaceId| -> u32 {
+        transition
+            .inputs
+            .iter()
+            .zip(counts)
+            .enumerate()
+            .filter(|&(other, ((at, kind), _))| other != arc && *at == place && kind.consumes())
+            .map(|(_, (_, count))| count.unwrap_or(0))
+            .fold(0u32, u32::saturating_add)
+    };
+    let mut limit: Option<(u32, PlaceId, Limit)> = None;
+    let mut bound = |most: u32, place: PlaceId, why: Limit| {
+        if limit.is_none_or(|(least, _, _)| most < least) {
+            limit = Some((most, place, why));
+        }
+    };
+    if let Some(slot) = slot_of(places, own)
+        && slot.meta.minimum > 0
+    {
+        bound(
+            present(slot, aside)
+                .saturating_sub(slot.meta.minimum)
+                .saturating_sub(taken_at(own)),
+            own,
+            Limit::Minimum,
+        );
+    }
+    for (first, &place) in transition.outputs.iter().enumerate() {
+        if place == own || transition.outputs[..first].contains(&place) {
+            continue;
+        }
+        let (mut along, mut beside) = (0u32, 0u32);
+        for (rule, _) in transition
+            .output_rules
+            .iter()
+            .zip(&transition.outputs)
+            .filter(|&(_, &to)| to == place)
+        {
+            let most = match rule.at_most {
+                Some(Amount::Took(other)) if other == arc => {
+                    along += 1;
+                    continue;
+                }
+                Some(Amount::Number(most)) => most,
+                Some(Amount::Took(other)) => {
+                    match (counts[other], transition.inputs[other].1.count) {
+                        (Some(count), _) => count,
+                        (None, Count::All { at_least }) => at_least,
+                        (None, count) => count.weight().unwrap_or(1),
+                    }
+                }
+                None => 0,
+            };
+            beside = beside.saturating_add(most);
+        }
+        if along == 0 {
+            continue;
+        }
+        let Some(room) = room(places, place, reserved) else {
+            continue;
+        };
+        bound(
+            room.saturating_add(taken_at(place)).saturating_sub(beside) / along,
+            place,
+            Limit::Room,
+        );
+    }
+    limit
+}
+
+/// Whether a firing of `transition` with a binding function, whose arcs
+/// take `counts`, fits its places' limits: each place it takes from keeps
+/// its minimum ([`minimum_kept_counting`]); then each place with a capacity
+/// it produces into has the room ([`reservation`]). `aside` gives, by
+/// place, the tokens set aside, and `reserved` the room set aside. The
+/// room it reserves, or the first limit it breaks.
+pub(crate) fn whole_binding_fits(
+    places: &[PlaceSlot],
+    transition: &TransitionSlot,
+    counts: &[u32],
+    aside: impl Fn(PlaceId) -> usize,
+    reserved: &[(PlaceId, u32)],
+) -> Result<Vec<(PlaceId, u32)>, Unfit> {
+    minimum_kept_counting(places, transition, counts, aside)?;
+    reservation(places, transition, counts, reserved, 1)
+}
+
+/// Whether each place `transition`'s arcs take `counts` from keeps its
+/// minimum once everything the firing takes there has left: the first that
+/// does not, in arc order, named by the first arc that takes there.
+/// `aside` gives, by place, the tokens set aside.
+fn minimum_kept_counting(
+    places: &[PlaceSlot],
+    transition: &TransitionSlot,
+    counts: &[u32],
+    aside: impl Fn(PlaceId) -> usize,
+) -> Result<(), Unfit> {
+    for (arc, &(place, kind)) in transition.inputs.iter().enumerate() {
+        // Once per place, at its first arc that takes something.
+        if !kind.consumes()
+            || counts[arc] == 0
+            || transition.inputs[..arc]
+                .iter()
+                .zip(counts)
+                .any(|(&(other, kind), &count)| other == place && kind.consumes() && count > 0)
+        {
+            continue;
+        }
+        let Some(slot) = slot_of(places, place) else {
+            continue;
+        };
+        let minimum = slot.meta.minimum;
+        if minimum == 0 {
+            continue;
+        }
+        let taking = transition
+            .inputs
+            .iter()
+            .zip(counts)
+            .filter(|((other, kind), _)| *other == place && kind.consumes())
+            .map(|(_, &count)| count)
+            .fold(0u32, u32::saturating_add);
+        let present = present(slot, aside(place));
+        if present < minimum.saturating_add(taking) {
+            return Err(Unfit::Keeps {
+                arc,
+                place,
+                minimum,
+                present,
+                taking,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// [`held_back`] for a transition with a binding function: the first limit
+/// that holds it back, which `found`, a binding found with no limit looked
+/// at, its function's answer in it, would fire. A place an arc takes a
+/// number from, or one its function decides, that keeps its minimum, in
+/// arc order; then an arc of all left to the default whose least the
+/// limits hold it below, its bound worked out once the other arcs chose
+/// ([`take_all_limit_after`]); then a place it produces into without the
+/// room, in output order. `None` where none does.
+fn held_back_deciding(
+    places: &[PlaceSlot],
+    transition: &TransitionSlot,
+    found: &[Chosen],
+    reserved: &[(PlaceId, u32)],
+) -> Option<Unfit> {
+    let decides = transition
+        .binding
+        .as_ref()
+        .map_or(&[][..], |binding| &binding.decides[..]);
+    let mut counts: Vec<u32> = found.iter().map(chosen_count).collect();
+    // The takes known before the arcs of all left to the default choose.
+    let known: Vec<Option<u32>> = transition
+        .inputs
+        .iter()
+        .zip(&counts)
+        .enumerate()
+        .map(|(arc, ((_, kind), &count))| {
+            (kind.count.weight().is_some() || decides.contains(&arc)).then_some(count)
+        })
+        .collect();
+    let fixed: Vec<u32> = known.iter().map(|count| count.unwrap_or(0)).collect();
+    if let Err(unfit) = minimum_kept_counting(places, transition, &fixed, |_| 0) {
+        return Some(unfit);
+    }
+    for (arc, &(own, kind)) in transition.inputs.iter().enumerate() {
+        let (true, Count::All { at_least }) = (kind.takes_every(), kind.count) else {
+            continue;
+        };
+        if decides.contains(&arc) {
+            continue;
+        }
+        let Some((most, place, limit)) =
+            take_all_limit_after(places, transition, arc, 0, reserved, &known)
+        else {
+            continue;
+        };
+        counts[arc] = counts[arc].min(most);
+        if most >= at_least {
+            continue;
+        }
+        let slot = slot_of(places, place)?;
+        return Some(match limit {
+            Limit::Minimum => Unfit::Keeps {
+                arc,
+                place: own,
+                minimum: slot.meta.minimum,
+                present: count_u32(slot.tokens.len()),
+                taking: at_least.saturating_add(fixed_taken(transition, own)),
+            },
+            Limit::Room => {
+                let output = transition.outputs.iter().position(|&to| to == place)?;
+                let needs = transition
+                    .output_rules
+                    .iter()
+                    .zip(&transition.outputs)
+                    .filter(|&(_, &to)| to == place)
+                    .filter_map(|(rule, _)| rule.at_most)
+                    .map(|most| match most {
+                        Amount::Number(most) => most,
+                        Amount::Took(other) if other == arc => at_least,
+                        Amount::Took(other) => {
+                            known[other].unwrap_or(match transition.inputs[other].1.count {
+                                Count::All { at_least } => at_least,
+                                count => count.weight().unwrap_or(1),
+                            })
+                        }
+                    })
+                    .fold(0u32, u32::saturating_add);
+                let taken: u32 = transition
+                    .inputs
+                    .iter()
+                    .zip(&known)
+                    .filter(|((at, kind), _)| *at == place && kind.consumes())
+                    .map(|(_, count)| count.unwrap_or(0))
+                    .sum();
+                Unfit::NoRoom {
+                    arc: output,
+                    place,
+                    room: room(places, place, reserved).unwrap_or(0),
+                    needs: needs.saturating_sub(taken),
+                }
+            }
+        });
+    }
+    reservation(places, transition, &counts, reserved, 1).err()
 }

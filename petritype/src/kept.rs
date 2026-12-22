@@ -130,6 +130,10 @@ pub(crate) struct Raised {
 #[derive(Debug, Clone)]
 pub(crate) enum Fault {
     Panic(String),
+    /// A binding function's failure, a panic of its own or of an answer it
+    /// should not have given ([`Failed`](crate::binding_function::Failed)),
+    /// by its words.
+    Binding(String),
     Choice(SelectionFailed),
 }
 
@@ -137,9 +141,25 @@ impl Fault {
     /// Fails again as it failed: a panic with its words, or the choice.
     fn again<R>(&self) -> Result<R, SelectionFailed> {
         match self {
-            Fault::Panic(words) => resume_unwind(Box::new(words.clone())),
+            Fault::Panic(words) | Fault::Binding(words) => resume_unwind(Box::new(words.clone())),
             Fault::Choice(failed) => Err(failed.clone()),
         }
+    }
+
+    /// What a designer's function failed with as it went on as `payload`,
+    /// a binding function's mark taken off: the fault kept, and the payload
+    /// that goes on.
+    fn of_payload(
+        payload: Box<dyn std::any::Any + Send>,
+    ) -> (Fault, Box<dyn std::any::Any + Send>) {
+        let (payload, binding) = crate::binding_function::unmarked(payload);
+        let words = crate::error::Panicked::of_payload(&*payload).message;
+        let fault = if binding {
+            Fault::Binding(words)
+        } else {
+            Fault::Panic(words)
+        };
+        (fault, payload)
     }
 }
 
@@ -771,9 +791,9 @@ impl Net {
                     answer
                 }
                 Err(payload) => {
+                    let (fault, payload) = Fault::of_payload(payload);
                     if let Some(work) = self.clock.work_under_way() {
-                        let words = crate::error::Panicked::of_payload(&*payload).message;
-                        self.kept.lock()[index] = Some(Answer::failed(work, Fault::Panic(words)));
+                        self.kept.lock()[index] = Some(Answer::failed(work, fault));
                     }
                     resume_unwind(payload);
                 }
@@ -798,9 +818,9 @@ impl Net {
                 Err(failed)
             }
             Some(Failed::Panic(payload)) => {
+                let (fault, payload) = Fault::of_payload(payload);
                 if let Some(work) = work {
-                    let words = crate::error::Panicked::of_payload(&*payload).message;
-                    answer.keep_raised(part, Fault::Panic(words), work);
+                    answer.keep_raised(part, fault, work);
                 }
                 self.kept.lock()[index] = Some(answer);
                 resume_unwind(payload);
@@ -808,6 +828,23 @@ impl Net {
         };
         self.kept.lock()[index] = Some(answer);
         result
+    }
+
+    /// Whether the binding function of the transition at `index` failed as
+    /// its answer was worked out in the piece of work under way, as the
+    /// net keeps it: what a status tells as `binding_failed`.
+    pub(crate) fn binding_failed(&self, index: usize) -> bool {
+        let work = self.clock.work_under_way();
+        self.kept.lock()[index]
+            .as_ref()
+            .and_then(|answer| answer.raised.as_deref())
+            .is_some_and(|raised| {
+                Some(raised.work) == work
+                    && raised
+                        .parts
+                        .iter()
+                        .any(|(_, fault)| matches!(fault, Fault::Binding(_)))
+            })
     }
 
     /// The earliest instant a recheck of this net's own is due, with the
@@ -1217,8 +1254,8 @@ impl Net {
     /// choice and every reading works each answer it uses out afresh as
     /// well, and the keys kept beside every token, compares the two, and
     /// panics naming the net, the transition or the place and token, and
-    /// what differed. For tests: it finds a guard, filter, key or priority
-    /// function that reads something the net does not hold. Off unless
+    /// what differed. For tests: it finds a guard, filter, key, priority or
+    /// binding function that reads something the net does not hold. Off unless
     /// asked, and then it costs nothing.
     pub fn check_kept_answers(&mut self, on: bool) {
         self.kept.check = on;

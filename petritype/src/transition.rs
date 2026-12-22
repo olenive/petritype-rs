@@ -1036,8 +1036,8 @@ pub struct TransitionInfo<'a> {
     pub switched_off_when_failed: bool,
 }
 
-/// What a transition declares when its guard, a filter or its priority reads
-/// something the net does not hold, a clock for one
+/// What a transition declares when its guard, a filter, its priority or its
+/// binding function reads something the net does not hold, a clock for one
 /// ([`TransitionBuilder::reads_external_state`]): the net then asks it again
 /// in each piece of work, a choice, a step, a round of a run or a reading,
 /// rather than keep its answer, and once only within one (the crate docs
@@ -1546,8 +1546,8 @@ impl TransitionBuilder<'_> {
         self
     }
 
-    /// Declares that its guard, a filter of one of its arcs or its priority
-    /// reads something the net does not hold ([`ExternalState`]): the net
+    /// Declares that its guard, a filter of one of its arcs, its priority or
+    /// its binding function reads something the net does not hold ([`ExternalState`]): the net
     /// asks it again in each piece of work, a choice, a step, a round of a
     /// run or a reading, rather than keep its answer, and the drawing shows
     /// it. A second call replaces the first.

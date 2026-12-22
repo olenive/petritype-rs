@@ -243,9 +243,11 @@
 //!   Call again to continue; nothing resumes by itself, because everything
 //!   that survives the call is in the net.
 //! - [`error_after_n_firings`](Limits::error_after_n_firings) is a *fuse*:
-//!   the driver returns [`DriverError::TooManyFirings`] **before** the
-//!   offending launch consumes anything. It is the guard against a net that
-//!   will not stop.
+//!   once spent, it blows only as the run is about to launch one firing
+//!   more, in its net or a net inside it, the selector having chosen it,
+//!   and the driver returns [`DriverError::TooManyFirings`] **before** that
+//!   launch consumes anything, naming its transition and where its net is.
+//!   It is the guard against a net that will not stop.
 //!
 //! Both are **per call**. This is a deliberate difference from Python
 //! petritype, where the fuse lived on a `RunContext` shared between calls:
@@ -365,8 +367,8 @@ use std::time::Duration;
 use crate::clock::{RealTime, SharedClock, SystemTime};
 use crate::deep::{Level, Turn, Way};
 use crate::error::{
-    FiringFailed, FunctionStillRunning, NetError, NetHeld, NoSpawner, SelectionFailed, StepError,
-    ThreadUnavailable, WaitWouldBlock,
+    FiringFailed, FunctionStillRunning, NetError, NetHeld, NoSpawner, PathStep, SelectionFailed,
+    StepError, ThreadUnavailable, WaitWouldBlock,
 };
 use crate::firing::{
     Done, Firing, FunctionWatch, Job, Launch, Outcome, Ping, Seat, Seats, Unseated,
@@ -460,12 +462,16 @@ pub struct Limits {
     /// call returns.
     pub stop_after_n_firings: Option<u64>,
     /// The fuse: once this many firings have been launched in this call, the
-    /// next launch is [`DriverError::TooManyFirings`] instead, raised before
-    /// it consumes anything. A reservation is neither counted nor stopped.
+    /// next launch, in the net or a net inside it, is
+    /// [`DriverError::TooManyFirings`] instead, raised once the selector
+    /// has chosen it and before it consumes anything. A reservation is
+    /// neither counted nor stopped, and nothing else blows it: a transition
+    /// that waits for a free token or a thread, is outranked, is held still
+    /// or is not due never launches.
     ///
-    /// `Some(0)` trips on the first enabled transition that would launch. A
+    /// `Some(0)` trips at the first firing the run is about to launch. A
     /// net that quiesces at exactly the limit does not trip at all, because
-    /// nothing attempted to fire past it.
+    /// nothing was about to launch past it.
     pub error_after_n_firings: Option<u64>,
     /// An instant on the net's clock to run to. On a clock that stands
     /// still, whenever the net is at rest and something is due at or before
@@ -586,14 +592,19 @@ pub struct RunSummary {
 #[non_exhaustive]
 pub enum DriverError {
     /// [`error_after_n_firings`](Limits::error_after_n_firings) was spent and
-    /// a transition attempted another firing.
+    /// the run was about to launch one firing more, in its net or a net
+    /// inside it, which the selector had chosen: the error names its
+    /// transition and where its net is.
     ///
     /// Raised *before* that launch consumes anything, so the named transition
     /// did not fire and the marking still holds its inputs. The net is
-    /// otherwise exactly as the firings that did happen left it.
+    /// otherwise exactly as the firings that did happen left it. A
+    /// transition that waits for a free token or a thread, is outranked, is
+    /// held still or is not due, and a firing reserved, blow no fuse.
     #[error(
-        "the fuse of {limit} firings is spent, and transition {name:?} ({transition:?}) \
-         attempted another"
+        "error_after_n_firings={limit} spent after {} firings, and transition {name:?} \
+         ({transition:?}){within} was about to launch",
+        .summary.counts.launched
     )]
     TooManyFirings {
         /// The limit that was set.
@@ -603,6 +614,13 @@ pub enum DriverError {
         /// That transition's name, for the message; the id is the field to
         /// match on.
         name: String,
+        /// The way down from the net run to the transition's net, as
+        /// [`FiringFailed::path`] names it; empty for the net run's own.
+        path: Vec<PathStep>,
+        /// Where that net is, for the message, as what a net waits for says
+        /// it ([`Waiting::words`](crate::Waiting::words)): ` (in the net of
+        /// the subnet place "Till")`; empty for the net run's own.
+        within: String,
         /// What the interrupted call had done by then.
         summary: Box<RunSummary>,
     },
@@ -767,8 +785,9 @@ pub enum DriverError {
 ///
 /// # Errors
 ///
-/// [`DriverError::TooManyFirings`] when the fuse is spent and something still
-/// wants to fire, [`DriverError::FiringFailed`] when a firing fails,
+/// [`DriverError::TooManyFirings`] when the fuse is spent and the run is
+/// about to launch one firing more, [`DriverError::FiringFailed`] when a
+/// firing fails,
 /// [`DriverError::SelectionFailed`] when a net whose turn it was could not
 /// choose, and [`DriverError::FunctionStillRunning`] and
 /// [`DriverError::ThreadUnavailable`] when it could not launch. Each carries
@@ -1221,13 +1240,8 @@ fn run_sequential(
             }
         }
     });
-    if let Some((limit, transition, name)) = ending.fuse {
-        return Err(DriverError::TooManyFirings {
-            limit,
-            transition,
-            name,
-            summary: Box::new(tally.summary(false)),
-        });
+    if let Some(fuse) = ending.fuse {
+        return Err(fuse.error(net, tally.summary(false)));
     }
     if let Some(error) = ending.first_failure {
         return Err(stopped_by(net, error, tally.summary(false)));
@@ -1261,11 +1275,12 @@ enum Fired {
 /// A round of a sequential run, whether it runs to its end or until
 /// stopped, up to and with its fire: the first landing
 /// ([`Crew::land_tree`]); then,
-/// unless a failure, the fuse or a function the engine abandoned stops it,
+/// unless a failure or a function the engine abandoned stops it,
 /// the tries due in every net of the tree not held still launched, kept by
 /// the run, or, with none, and none of the net run in flight
 /// ([`Crew::in_flight_in`]), one unnamed [`fire`](Net::fire), waited for,
-/// what it launched and did not wait for kept by the run as well. Returns
+/// what it launched and did not wait for kept by the run as well; a spent
+/// fuse blows at that fire's choice of a firing that would launch. Returns
 /// how many firings it landed or failed, and how it went.
 ///
 /// # Errors
@@ -1285,24 +1300,10 @@ fn sequential_round(
     if !ending.is_clear() {
         return Ok((landed, Fired::Stop));
     }
-    // Before the fuse looks at what is enabled, as the step would; and a
-    // function found returned, here or in any net inside, is told and left
-    // out.
+    // A function found returned, here or in any net inside, is told and
+    // left out.
     net.sweep_firings();
     net.tell_returned_within();
-    // The selector is deliberately not consulted: an enabled net with a
-    // spent fuse counts as attempting to fire, as in Python's `_check_fuse`,
-    // and so does an inner net with something enabled, but for a transition
-    // that waits for its launch, whose firing would be reserved, not
-    // launched. Nothing else enabled anywhere falls through to the fire
-    // below, which reserves or reports the quiescence.
-    if let Some(limit) = limits.error_after_n_firings
-        && tally.launched >= limit
-        && let Some((transition, name)) = net.first_enabled_deep()
-    {
-        ending.fuse = Some((limit, transition, name));
-        return Ok((landed, Fired::Stop));
-    }
     // A function the engine abandoned whose transition is switched off when
     // its firing fails is waited for; another ends the run, naming each
     // such.
@@ -1336,7 +1337,12 @@ fn sequential_round(
         return Ok((landed, Fired::InFlight));
     }
     let since = net.now();
-    let fired = one_firing(net, tally, ending, &crew.airborne);
+    // A spent fuse blows at the fire's choice of a firing that would
+    // launch, in whichever net of the tree, and nowhere else.
+    let fuse = limits
+        .error_after_n_firings
+        .filter(|&limit| tally.launched >= limit);
+    let fired = one_firing(net, tally, ending, &crew.airborne, fuse);
     // What the fire launched and did not wait for, the tries that came due
     // as it went, is the run's to land.
     crew.take_over(net);
@@ -1522,7 +1528,9 @@ impl Tries<'_> {
 
 /// One round of a sequential run: an unnamed [`fire`](Net::fire), waited
 /// for. True when something fired; a failure, unless a cancel, is kept in
-/// `ending` to stop the run, after any told before it.
+/// `ending` to stop the run, after any told before it. With `fuse`, the
+/// limit on launches, spent: the fire's choice of a firing that would
+/// launch, in whichever net, blows it, kept in `ending`, nothing fired.
 ///
 /// Every landing in the tree within the fire is counted, whoever made it, as
 /// [`each_round_counted`] counts one: the firing's own, and a try that a
@@ -1533,6 +1541,7 @@ fn one_firing(
     tally: &mut Tally,
     ending: &mut Ending,
     airborne: &HashMap<(NetId, FiringId), Airborne>,
+    fuse: Option<u64>,
 ) -> Result<bool, StepError> {
     let mut before = HashMap::new();
     counts_by_net(net, &mut before);
@@ -1541,7 +1550,12 @@ fn one_firing(
         .filter(|(_, each)| each.firing.outcome().is_none())
         .map(|(&(id, _), each)| (id, &each.firing))
         .collect();
-    let fired = net.fire_with(None, Launch::WAIT).map_err(step_error);
+    let mut blown = None;
+    let fired = match fuse {
+        Some(_) => net.fire_fused(Launch::WAIT, &mut blown),
+        None => net.fire_with(None, Launch::WAIT),
+    }
+    .map_err(step_error);
     let mut after = HashMap::new();
     counts_by_net(net, &mut after);
     let mut landed = 0;
@@ -1559,7 +1573,17 @@ fn one_firing(
         }
     }
     tally.landed += landed;
-    let Some(firing) = fired? else {
+    let fired = fired?;
+    if let (Some(limit), Some(blown)) = (fuse, blown) {
+        ending.fuse = Some(Fuse {
+            limit,
+            transition: blown.transition,
+            name: blown.name,
+            path: blown.path,
+        });
+        return Ok(true);
+    }
+    let Some(firing) = fired else {
         return Ok(false);
     };
     tally.reserved += 1;
@@ -1634,13 +1658,8 @@ fn run_concurrent_with(
         run_rounds(net, crew, limits, tally, ending)
     });
 
-    if let Some((limit, transition, name)) = ending.fuse {
-        return Err(DriverError::TooManyFirings {
-            limit,
-            transition,
-            name,
-            summary: Box::new(tally.summary(false)),
-        });
+    if let Some(fuse) = ending.fuse {
+        return Err(fuse.error(net, tally.summary(false)));
     }
     if let Some(error) = ending.first_failure {
         return Err(stopped_by(net, error, tally.summary(false)));
@@ -2371,13 +2390,19 @@ impl Seats for CrewSeats<'_> {
         true
     }
 
-    /// The fuse, asked before a launch: a reservation is no launch.
+    /// The fuse, asked of a choice before it launches, in whichever net:
+    /// a reservation is no launch.
     fn may_launch(&mut self, net: &Net, chosen: TransitionId) -> bool {
         if let Some(limit) = self.limits.error_after_n_firings
             && self.tally.launched >= limit
             && !net.needs_no_seat(chosen)
         {
-            self.ending.fuse = Some((limit, chosen, net.transition_name(chosen)));
+            self.ending.fuse = Some(Fuse {
+                limit,
+                transition: TransitionId::of(net.id(), chosen.0 as usize),
+                name: net.transition_name(chosen),
+                path: self.way.iter().map(|level| level.step.clone()).collect(),
+            });
             return false;
         }
         true
@@ -2415,6 +2440,31 @@ impl Seats for CrewSeats<'_> {
     }
 }
 
+/// A spent fuse that blew: the limit, and the transition about to launch,
+/// with the way down to its net from the net run.
+#[derive(Debug)]
+struct Fuse {
+    limit: u64,
+    transition: TransitionId,
+    name: String,
+    path: Vec<PathStep>,
+}
+
+impl Fuse {
+    /// The error a run returns for it, `net` the net run, which names the
+    /// way down to the transition's net, and `summary` what the run did.
+    fn error(self, net: &Net, summary: RunSummary) -> DriverError {
+        DriverError::TooManyFirings {
+            limit: self.limit,
+            transition: self.transition,
+            name: self.name,
+            within: net.where_said(&self.path),
+            path: self.path,
+            summary: Box::new(summary),
+        }
+    }
+}
+
 /// What has told a loop to stop launching, as far as it has got: the firing
 /// limit, the fuse, and the first failure or the first choice that could not
 /// be made. A failure is heard from the run's listener, which every net of
@@ -2423,7 +2473,7 @@ impl Seats for CrewSeats<'_> {
 #[derive(Debug, Default)]
 struct Ending {
     capped: bool,
-    fuse: Option<(u64, TransitionId, String)>,
+    fuse: Option<Fuse>,
     first_failure: Option<StepError>,
     /// What the run listens for failures with, set on its net for the run's
     /// time ([`with_crew`]).

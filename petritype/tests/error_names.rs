@@ -265,8 +265,8 @@ fn a_spent_fuse_names_the_transition_it_refused() {
     assert_eq!(
         error.to_string(),
         format!(
-            "the fuse of 0 firings is spent, and transition \"Double\" ({double:?}) \
-             attempted another"
+            "error_after_n_firings=0 spent after 0 firings, and transition \"Double\" \
+             ({double:?}) was about to launch"
         ),
     );
 }

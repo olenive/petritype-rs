@@ -289,25 +289,33 @@ fn fuse_trips_mid_run() {
     );
 }
 
+/// A spent fuse blows only once the selector has chosen a firing to
+/// launch: a selector that declines ends the run with the choice it could
+/// not make, in either mode, and the fuse never blows. One firing at a
+/// time, the fuse blew for the first enabled transition, unasked of the
+/// selector.
 #[test]
-fn fuse_trips_even_though_the_selector_would_decline() {
-    let (mut net, _inbox, _out, double) = straight_with([1, 2, 3], Some(declining()));
-    let limits = Limits {
-        error_after_n_firings: Some(0),
-        ..Limits::default()
-    };
+fn a_selector_that_declines_ends_the_run_before_a_spent_fuse_blows() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let (mut net, inbox, _out, _double) = straight_with([1, 2, 3], Some(declining()));
+        let limits = Limits {
+            error_after_n_firings: Some(0),
+            ..Limits::default()
+        };
 
-    let error = drivers::run(&mut net, Mode::Sequential, limits)
-        .expect_err("an enabled net with a spent fuse counts as attempting");
+        let error = drivers::run(&mut net, mode, limits).expect_err("the selector declines");
 
-    let DriverError::TooManyFirings { transition, .. } = error else {
-        panic!("expected TooManyFirings");
-    };
-    assert_eq!(
-        transition, double,
-        "the fuse reports the first enabled transition, unasked of the selector"
-    );
-    assert_eq!(net.counts().landed, 0);
+        assert!(
+            matches!(
+                &error,
+                DriverError::SelectionFailed { error, .. }
+                    if matches!(error.why, SelectionFault::Declined { .. })
+            ),
+            "{mode:?}: {error:?}"
+        );
+        assert_eq!(net.counts().landed, 0, "{mode:?}");
+        assert_eq!(net.count(inbox.id()), 3, "{mode:?}: nothing taken");
+    }
 }
 
 // ----- sequential: what a failure means for the loop -----------------------

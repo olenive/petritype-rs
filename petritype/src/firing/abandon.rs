@@ -2068,7 +2068,8 @@ mod tests {
 
     /// A run changes the net: a firing dropped before it is ended as the
     /// run begins, in every way of running, so the run fires its
-    /// transition, the fuse sees it enabled, and nothing is left in flight
+    /// transition, a spent fuse blows as it is about to launch it, and
+    /// nothing is left in flight
     /// when the run returns, one dropped by `each_round` included. A
     /// dropped firing fails as cancelled, which stops no run; ended as the
     /// run begins, its failure is told while the run goes, and the run's
@@ -2117,7 +2118,7 @@ mod tests {
                     drivers::run(&mut net, mode, fuse),
                     Err(DriverError::TooManyFirings { transition, .. }) if transition == copy
                 ),
-                "{mode:?}: the fuse sees Copy enabled once its dropped firing is ended"
+                "{mode:?}: the fuse blows at Copy once its dropped firing is ended"
             );
             assert_eq!(net.count(inbox.id()), 2, "{mode:?}: nothing consumed");
 

@@ -512,9 +512,10 @@ enum Staged {
 /// What a deep step carries down the levels: the way down to the net whose
 /// turn it is, a level added as a member's turn goes in and taken off as it
 /// comes out; the thread limit every launch of it is judged against;
-/// whether the choice of the net stepped is seated here; and, once the
-/// step has launched a firing down there, that firing, which the step runs
-/// and lands back at the top.
+/// whether the choice of the net stepped is seated here; a run's spent
+/// limit on launches, its fuse, which blows at the choice of a firing that
+/// would launch; and, once the step has launched a firing down there, that
+/// firing, which the step runs and lands back at the top.
 struct Watch {
     path: Vec<PathStep>,
     nested_ids: Vec<NetId>,
@@ -532,6 +533,21 @@ struct Watch {
     /// What the net stepped calls when a transition function returns, for a
     /// firing it launches inside.
     wake: Option<crate::firing::Wake>,
+    /// Whether the run's fuse is spent: a choice of a firing that would
+    /// launch, rather than be reserved, blows it, and the step ends there.
+    fuse: bool,
+    /// The choice that blew the fuse, if one did.
+    blown: Option<Blown>,
+}
+
+/// The choice that blew a run's spent fuse ([`Net::fire_choice`]): the
+/// transition about to launch, its name, and the way down to its net from
+/// the net stepped, empty for that net.
+#[derive(Debug, Clone)]
+pub(crate) struct Blown {
+    pub(crate) transition: TransitionId,
+    pub(crate) name: String,
+    pub(crate) path: Vec<PathStep>,
 }
 
 /// What an unnamed `fire` calls once a firing inside has launched, before
@@ -561,6 +577,8 @@ impl Watch {
             launched: None,
             reserved: None,
             wake: net.wake_in_force(),
+            fuse: false,
+            blown: None,
         }
     }
 
@@ -636,8 +654,8 @@ fn fits(net: &Net, transition: TransitionId, thread_limit: &ThreadLimit) -> bool
 }
 
 /// One of the two parts of a net's round on either side of its own turn
-/// ([`Stepping`]): what the deep steps, the drivers and the fuse take in
-/// turn around the net's own choice.
+/// ([`Stepping`]): what the deep steps and the drivers take in turn around
+/// the net's own choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {
     /// The turns before the net's own: its inner-first places, then the
@@ -1141,16 +1159,27 @@ impl Net {
     /// With `wait`, a choice of this net's own whose async function's
     /// executor runs on the calling thread is refused before it launches,
     /// as one inside always is.
+    ///
+    /// Given `blown`, a run's spent fuse: the first choice, in whichever net
+    /// of the step, of a transition whose firing would launch rather than
+    /// be reserved blows it, once the selector has chosen it and before it
+    /// launches. The step ends there, `Ok(None)`, nothing launched, no
+    /// cursor moved and no hold set by that choice, and `blown` says which.
     pub(crate) fn fire_choice(
         &mut self,
         thread_limit: ThreadLimit,
         wait: bool,
         at_inner_launch: Option<AtInnerLaunch<'_>>,
+        blown: Option<&mut Option<Blown>>,
     ) -> Result<Option<Firing>, NetError> {
         self.refuse_while_abandoned()?;
         self.refuse_while_held()?;
         let mut watch = Watch::new(self, thread_limit, true, wait);
+        watch.fuse = blown.is_some();
         let stepped = catch_unwind(AssertUnwindSafe(|| self.step_deep_or_choose(&mut watch)));
+        if let Some(blown) = blown {
+            *blown = watch.blown.take();
+        }
         if let Some(launched) = watch.launched.take() {
             return Ok(Some(self.run_inside(launched, stepped, at_inner_launch)?));
         }
@@ -1344,8 +1373,14 @@ impl Net {
         if let Some(step) = self.take_turn_among(&members, Part::Ahead, watch)? {
             return Ok(Some(Staged::Inside(step)));
         }
+        if watch.blown.is_some() {
+            return Ok(None);
+        }
         if let Some((chosen, seat)) = self.own_choice(watch)? {
             return Ok(Some(Staged::Chosen(chosen, seat)));
+        }
+        if watch.blown.is_some() {
+            return Ok(None);
         }
         Ok(self
             .take_turn_among(&members, Part::Behind, watch)?
@@ -1382,6 +1417,17 @@ impl Net {
             let Some(chosen) = chosen else {
                 break None;
             };
+            // A run's spent fuse blows at a choice that would launch: the
+            // choice is undone, and nothing is launched or held.
+            if watch.fuse && !self.needs_no_seat(chosen.transition) {
+                (self.last_pick, self.ring_cursor) = before;
+                watch.blown = Some(Blown {
+                    transition: TransitionId::of(self.id, chosen.transition.0 as usize),
+                    name: self.transition_name(chosen.transition),
+                    path: watch.path.clone(),
+                });
+                return Ok(None);
+            }
             self.took_own_turn();
             // A transition that waits for its launch is reserved, with no
             // seat.
@@ -1594,6 +1640,10 @@ impl Net {
                 continue;
             }
             let Some(result) = self.member_turn(member, watch) else {
+                // A fuse a choice down there blew ends the step.
+                if watch.blown.is_some() {
+                    return Ok(None);
+                }
                 continue;
             };
             let fired = !matches!(result, Err(StepError::SelectionFailed(_)));
@@ -1986,40 +2036,6 @@ impl Net {
                 .one_level_out(PathStep::Subnet { place }, nested_id)
                 .named_from(self)),
         })
-    }
-
-    /// The first transition anywhere in the nesting that is enabled and
-    /// would launch, with its name, in the order the next unnamed
-    /// [`fire`](Net::fire) would try the nets: the turns ahead of this
-    /// net's own, each member's own first in the same order one level down,
-    /// then this net's, then the turns behind it. Selectors are not
-    /// consulted, and a transition that waits for its launch is passed
-    /// over: its firing would be reserved, which is no launch.
-    ///
-    /// What the drivers' fuse blames when it trips: the transition that
-    /// would have been attempted next.
-    pub(crate) fn first_enabled_deep(&self) -> Option<(TransitionId, String)> {
-        self.first_enabled_in(Part::Ahead)
-            .or_else(|| {
-                // Firable: a timed transition waiting out its delay is not
-                // runaway.
-                self.firable()
-                    .unwrap_or_else(|_| self.enabled())
-                    .into_iter()
-                    .find(|&transition| !self.needs_no_seat(transition))
-                    .map(|transition| (transition, self.transition_name(transition)))
-            })
-            .or_else(|| self.first_enabled_in(Part::Behind))
-    }
-
-    /// [`first_enabled_deep`](Net::first_enabled_deep) of the members
-    /// whose turn is in one part of this net's round, in the order they are
-    /// tried, this net's own transitions left out: the parts on either side
-    /// of this net's own in what the sequential driver's fuse blames.
-    fn first_enabled_in(&self, part: Part) -> Option<(TransitionId, String)> {
-        self.turns(part)
-            .into_iter()
-            .find_map(|member| self.member(member)?.first_enabled_deep())
     }
 
     /// Lifts whatever the inner nets of one token had to tell into this net,

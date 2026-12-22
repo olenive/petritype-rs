@@ -314,8 +314,28 @@ impl Net {
         let thread_limit = self.begin_launching(launch.threads);
         let fired = match transition.into() {
             Some(transition) => Some(self.fire_named(transition, &thread_limit, launch.wait)?),
-            None => self.fire_choice(thread_limit, launch.wait, None)?,
+            None => self.fire_choice(thread_limit, launch.wait, None, None)?,
         };
+        if launch.wait
+            && let Some(firing) = &fired
+        {
+            self.wait(std::slice::from_ref(firing))?;
+        }
+        Ok(fired)
+    }
+
+    /// An unnamed [`fire_with`](Net::fire_with) of a sequential run whose
+    /// limit on launches is spent: the first choice of a firing that would
+    /// launch blows it, nothing launched, and `blown` says which
+    /// ([`fire_choice`](Net::fire_choice)); a firing reserved is made.
+    pub(crate) fn fire_fused(
+        &mut self,
+        launch: Launch,
+        blown: &mut Option<crate::nested::Blown>,
+    ) -> Result<Option<Firing>, NetError> {
+        let _work = self.begin_need();
+        let thread_limit = self.begin_launching(launch.threads);
+        let fired = self.fire_choice(thread_limit, launch.wait, None, Some(blown))?;
         if launch.wait
             && let Some(firing) = &fired
         {
@@ -381,7 +401,8 @@ impl Net {
     ) -> Result<Option<Firing>, NetError> {
         let _work = self.begin_need();
         let thread_limit = self.begin_launching(launch.threads);
-        let fired = self.fire_choice(thread_limit, launch.wait, Some(&mut at_inner_launch))?;
+        let fired =
+            self.fire_choice(thread_limit, launch.wait, Some(&mut at_inner_launch), None)?;
         if launch.wait
             && let Some(firing) = &fired
         {

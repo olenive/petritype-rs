@@ -1546,7 +1546,9 @@ impl Net {
             let launched = std::mem::take(&mut seats.tried);
             let ended = std::mem::take(&mut seats.ended);
             into.extend(launched.iter().map(|each| along(&due.way, each.clone())));
-            // A firing failed as its try was to launch has ended.
+            // A firing failed as its try was to launch has ended, in this
+            // call as much as one whose try launched.
+            into.extend(ended.iter().map(|each| along(&due.way, each.clone())));
             let failed = !ended.is_empty();
             // Once, though several of its tries ran.
             tried.extend(

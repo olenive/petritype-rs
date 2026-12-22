@@ -1228,3 +1228,95 @@ fn a_wait_that_fails_lands_first_a_try_it_launched_that_has_returned() {
         )]
     );
 }
+
+/// A net parameter whose copy panics once it is `armed`.
+struct Rate {
+    armed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Clone for Rate {
+    fn clone(&self) -> Rate {
+        assert!(
+            !self.armed.load(std::sync::atomic::Ordering::SeqCst),
+            "no copy of the rate"
+        );
+        Rate {
+            armed: Arc::clone(&self.armed),
+        }
+    }
+}
+
+/// A firing between tries that the call fails, a copy of a net parameter
+/// panicking as its next try is to launch, is told beside the call's own
+/// failure too, though no try of it launched.
+#[test]
+fn a_firing_failed_as_its_try_was_to_launch_is_told_beside_the_call_s_failure() {
+    for act in ["step", "fire", "named fire", "launch", "cancel"] {
+        for inside in [false, true] {
+            let case = format!("{act}, inside {inside}");
+            let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let rate = Rate {
+                armed: Arc::clone(&armed),
+            };
+            let pricing = |b: &mut NetBuilder| {
+                let orders = b.place::<u32>("Orders");
+                b.seed(orders, [7]);
+                b.param("rate", rate.clone());
+                let price = b
+                    .transition(
+                        "Price",
+                        (
+                            TakeArc::new(orders).named("order"),
+                            petritype::Param::<Rate>::named("rate"),
+                        ),
+                        (),
+                        |_: Lent<u32>, _: Rate| Err::<(), _>(std::io::Error::other("declined")),
+                    )
+                    .inline()
+                    .tries(2)
+                    .wait_between_tries(Timing::after(Duration::from_secs(5)))
+                    .id();
+                b.clock(petritype::Clock::simulated(
+                    std::time::SystemTime::UNIX_EPOCH,
+                ));
+                price
+            };
+            let asked = Asked::default();
+            let mut b = NetBuilder::new();
+            let with = (&asked, &First::default());
+            let at = shipping(&mut b, Fails::Guard, &[2], Runs::Inline, with);
+            let mut net = if inside {
+                let mut till = NetBuilder::new();
+                let price = pricing(&mut till);
+                b.clock(petritype::Clock::simulated(
+                    std::time::SystemTime::UNIX_EPOCH,
+                ));
+                let till = b.subnet_place("Till", made(till));
+                let mut net = made(b);
+                net.subnet_scope(till.id(), |till| till.fire(price))
+                    .unwrap()
+                    .unwrap();
+                net
+            } else {
+                let price = pricing(&mut b);
+                let mut net = made(b);
+                net.fire(price).unwrap();
+                net
+            };
+            assert_eq!(net.in_flight_summary().between_tries, 1, "{case}");
+            armed.store(true, std::sync::atomic::Ordering::SeqCst);
+            net.advance_by(Duration::from_secs(5)).unwrap();
+            failed_with(|| match act {
+                "step" => net.step().map(drop),
+                "fire" => net.fire(None).map(drop),
+                "named fire" => net.fire(at.ship).map(drop),
+                "launch" => net.launch(FiringId::new(99), Value::None).map(drop),
+                _ => net.cancel(FiringId::new(99)).map(drop),
+            });
+            let told = beside(&net);
+            assert_eq!(told.len(), 1, "{case}: {told:?}");
+            assert!(told[0].contains("\"Price\""), "{case}: {told:?}");
+            assert!(told[0].contains("no copy of the rate"), "{case}: {told:?}");
+        }
+    }
+}

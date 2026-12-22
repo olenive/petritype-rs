@@ -226,7 +226,7 @@ impl Owner {
         };
         // A command's every change of a token is in the log, so the nets a
         // token it wrote carries are found as an inject's are.
-        self.tell_now(None, None, out);
+        let launched = self.tell_now(None, None, out).launches();
         let act = format!("a press of {control:?}");
         let pressed = match pressed {
             Ok(Ok(pressed)) => pressed,
@@ -235,7 +235,7 @@ impl Owner {
                 // control as a `launch` is and a cancel control as a
                 // `cancel` is, each naming the press.
                 PressError::Fire(error) | PressError::Launch(error) | PressError::Cancel(error) => {
-                    return Err(self.refusal(&act, &[], &error).answer);
+                    return Err(self.refusal(&act, &[], (&error, launched)).answer);
                 }
                 // A write at a port of a subnet a firing holds at its ports.
                 PressError::Write(NetError::SubnetHeld {
@@ -266,7 +266,7 @@ impl Owner {
             // The net's own code its fire, launch or cancel met, as the
             // request's would be answered, naming the press.
             Err(panic) if launches => {
-                return Err(panicked(self.loaded_ref(), &act, panic.as_ref()).answer);
+                return Err(panicked(self.loaded_ref(), &act, (panic.as_ref(), launched)).answer);
             }
             Err(panic) => {
                 return Err(RpcError::new(

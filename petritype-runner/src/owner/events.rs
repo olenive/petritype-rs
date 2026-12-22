@@ -180,6 +180,18 @@ pub(super) struct Flushed {
     pub(super) events: Vec<Event>,
 }
 
+impl Flushed {
+    /// How many launches the events tell, in the loaded net and the nets
+    /// inside it: each firing's, and each later try's.
+    pub(super) fn launches(&self) -> usize {
+        self.events
+            .iter()
+            .map(|event| Lifted::of(event).map_or(event, |lifted| lifted.event))
+            .filter(|event| matches!(event, Event::Launched { .. } | Event::TryLaunched { .. }))
+            .count()
+    }
+}
+
 /// Whether a net's own event is told as a state notification, one that
 /// raises that net's marking version: a firing's, its reservation
 /// included, an abandoned function's return, a token's, a `switched` or a
@@ -1273,13 +1285,14 @@ impl Owner {
     /// net they stop the run, unless another failure does: the call's own,
     /// `stopped`, or that of a firing told while the net runs. True where
     /// they do, for the caller to stop it. Where they do not, those no
-    /// answer tells are told by a `key_failed` notification.
+    /// answer tells are told by a `key_failed` notification. Beside it, how
+    /// many launches the change made.
     pub(super) fn tell_unasked(
         &mut self,
         (after, started): (Option<&AfterLaunch>, InnerStart),
         (keys, stopped): (Option<&petritype::KeyRefused>, bool),
         out: &mut Vec<Outgoing>,
-    ) -> bool {
+    ) -> (bool, usize) {
         let flushed = self.tell_change(after, started, out);
         let loaded = self.loaded_mut();
         let untold = keys.and_then(|keys| loaded.keys_to_answers(keys, &flushed.events));
@@ -1289,7 +1302,7 @@ impl Owner {
             self.tell_key_failed(&untold, out);
         }
         self.answer_waits(out);
-        stop
+        (stop, flushed.launches())
     }
 
     /// [`tell_now`](Owner::tell_now), but for the answers.

@@ -295,16 +295,16 @@ impl Owner {
         let firing = match called {
             Ok(Some(Ok(firing))) => firing,
             Ok(Some(Err(error))) => {
-                self.tell_now(None, None, out);
-                return Err(self.refusal(act, &found.levels, &error).answer);
+                let launches = self.tell_now(None, None, out).launches();
+                return Err(self.refusal(act, &found.levels, (&error, launches)).answer);
             }
             Ok(None) => {
                 self.tell_now(None, None, out);
                 return Err(no_net());
             }
             Err(panic) => {
-                self.tell_now(None, None, out);
-                return Err(panicked(self.loaded_ref(), act, panic.as_ref()).answer);
+                let launches = self.tell_now(None, None, out).launches();
+                return Err(panicked(self.loaded_ref(), act, (panic.as_ref(), launches)).answer);
             }
         };
         let key = (firing.net(), firing.id());
@@ -338,8 +338,9 @@ impl Owner {
                 })
             }));
             if let Err(panic) = landed {
-                self.tell_now(after.as_ref(), Some((key, began)), out);
-                return Err(panicked(self.loaded_ref(), act, panic.as_ref()).answer);
+                let flushed = self.tell_now(after.as_ref(), Some((key, began)), out);
+                let met = (panic.as_ref(), flushed.launches());
+                return Err(panicked(self.loaded_ref(), act, met).answer);
             }
         }
         self.tell_now(after.as_ref(), Some((key, began)), out);
@@ -384,17 +385,21 @@ impl Owner {
         let called = catch_unwind(AssertUnwindSafe(|| {
             descend_mut(net, &found.levels, |inner| inner.cancel(reservation))
         }));
-        self.tell_now(None, None, out);
+        let launches = self.tell_now(None, None, out).launches();
         let firing = match called {
             Ok(Some(Ok(firing))) => firing,
-            Ok(Some(Err(error))) => return Err(self.refusal(act, &found.levels, &error).answer),
+            Ok(Some(Err(error))) => {
+                return Err(self.refusal(act, &found.levels, (&error, launches)).answer);
+            }
             Ok(None) => {
                 return Err(RpcError::new(
                     ErrorCode::UnknownNet,
                     format!("no live inner net at {}", path_text(&found.path)),
                 ));
             }
-            Err(panic) => return Err(panicked(self.loaded_ref(), act, panic.as_ref()).answer),
+            Err(panic) => {
+                return Err(panicked(self.loaded_ref(), act, (panic.as_ref(), launches)).answer);
+            }
         };
         let loaded = self.loaded_ref();
         let name = loaded.inner.get(&firing.net()).map_or_else(
@@ -434,16 +439,16 @@ impl Owner {
         let panic = match catch_unwind(AssertUnwindSafe(|| net.catch_up_deep())) {
             Ok(Ok(_)) => return Ok(None),
             Ok(Err(refused)) => {
-                self.tell_now(None, None, out);
-                return Err(self.refusal(act, &[], &refused).answer);
+                let launches = self.tell_now(None, None, out).launches();
+                return Err(self.refusal(act, &[], (&refused, launches)).answer);
             }
             Err(panic) => panic,
         };
         match panic.downcast::<petritype::KeyRefused>() {
             Ok(refused) => Ok(Some(*refused)),
             Err(panic) => {
-                self.tell_now(None, None, out);
-                Err(panicked(self.loaded_ref(), act, panic.as_ref()).answer)
+                let launches = self.tell_now(None, None, out).launches();
+                Err(panicked(self.loaded_ref(), act, (panic.as_ref(), launches)).answer)
             }
         }
     }
@@ -473,38 +478,37 @@ impl Owner {
 
     /// Calls the loaded net with `call`, a call that may launch, and tells
     /// what it did, what it landed first included, whatever it came to. A
-    /// panic of the net's own code is caught and handed back.
+    /// panic of the net's own code is caught and handed back, and beside
+    /// what the call came to, how many launches it told.
     pub(super) fn call<R>(
         &mut self,
         out: &mut Vec<Outgoing>,
         call: impl FnOnce(&mut Net) -> R,
-    ) -> std::thread::Result<R> {
+    ) -> (std::thread::Result<R>, usize) {
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| call(net)));
-        self.tell_now(None, None, out);
-        called
+        (called, self.tell_now(None, None, out).launches())
     }
 
-    /// What a launching call came to, as a request is answered: what it
-    /// launched, or the refusal, `act` naming what was refused.
-    fn launched<R>(
-        &self,
-        act: &str,
-        called: std::thread::Result<Result<R, NetError>>,
-    ) -> Result<R, RpcError> {
-        match called {
-            Ok(Ok(made)) => Ok(made),
-            Ok(Err(error)) => Err(self.refusal(act, &[], &error).answer),
-            Err(panic) => Err(panicked(self.loaded_ref(), act, panic.as_ref()).answer),
-        }
+    /// What a launching call came to, with its launches, as a request is
+    /// answered: what it launched, or the refusal, `act` naming what was
+    /// refused.
+    fn launched<R>(&self, act: &str, called: (Called<R>, usize)) -> Result<R, RpcError> {
+        self.came_to(act, called).map_err(|refusal| refusal.answer)
     }
 
     /// The answer to a launch `act` that the net `levels` lead to refused
     /// with `error` (PROTOCOL.md §6.3): its code, and the library's words
     /// after what was refused, each net inside named as the wire names it
-    /// ([`said`](Loaded::said)); a failure before any launch is
-    /// `net_function_failed`.
-    pub(super) fn refusal(&self, act: &str, levels: &[Level], error: &NetError) -> Refusal {
+    /// ([`said`](Loaded::said)); a failure of the net's own code is
+    /// `net_function_failed`, saying after how many `launches` of the
+    /// request or the turn it was met.
+    pub(super) fn refusal(
+        &self,
+        act: &str,
+        levels: &[Level],
+        (error, launches): (&NetError, usize),
+    ) -> Refusal {
         let code = code_of(CoreError::Net(error));
         let (text, error_type) = match error {
             NetError::SelectionFailed(failed) => {
@@ -519,7 +523,7 @@ impl Owner {
             other => (self.loaded_ref().said(levels, other), "error"),
         };
         let message = if code == ErrorCode::NetFunctionFailed {
-            format!("{act} met an error before any launch: {text}")
+            met_an_error(act, launches, &text)
         } else {
             format!("{act} is refused: {text}")
         };
@@ -538,25 +542,28 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) -> Result<Option<Firing>, Refusal> {
         let (called, after, started) = self.choose();
-        self.tell_now(after.as_ref(), started, out);
-        self.chosen(act, called)
+        let launches = self.tell_now(after.as_ref(), started, out).launches();
+        self.came_to(act, (called, launches))
     }
 
     /// The choice of a run's turn, an unnamed `fire` as
     /// [`fire_choice`](Owner::fire_choice) makes, whose change no request
     /// made: a key that fails in it is told as
     /// [`tell_unasked`](Owner::tell_unasked) says, and is the turn's
-    /// refusal, `key_failed`, where the call met nothing else.
+    /// refusal, `key_failed`, where the call met nothing else. `before` is
+    /// how many launches the turn made before it.
     fn turn_choice(
         &mut self,
         act: &str,
+        before: usize,
         out: &mut Vec<Outgoing>,
     ) -> Result<Option<Firing>, Refusal> {
         let (called, after, started) = self.choose();
         let keys = self.keys_of(&called);
         let stopped = failed_of_its_own(&called);
-        self.tell_unasked((after.as_ref(), started), (keys.as_ref(), stopped), out);
-        self.chosen(act, called)
+        let (_, launches) =
+            self.tell_unasked((after.as_ref(), started), (keys.as_ref(), stopped), out);
+        self.came_to(act, (called, before + launches))
     }
 
     /// The call of an unnamed `fire`, with what is told of it. Where the
@@ -597,12 +604,12 @@ impl Owner {
         (called, after, started)
     }
 
-    /// What an unnamed `fire` came to, its refusal naming `act`.
-    fn chosen(&self, act: &str, called: Called<Option<Firing>>) -> Result<Option<Firing>, Refusal> {
+    /// What a call that made `launches` came to, its refusal naming `act`.
+    fn came_to<R>(&self, act: &str, (called, launches): (Called<R>, usize)) -> Result<R, Refusal> {
         match called {
-            Ok(Ok(fired)) => Ok(fired),
-            Ok(Err(error)) => Err(self.refusal(act, &[], &error)),
-            Err(panic) => Err(panicked(self.loaded_ref(), act, panic.as_ref())),
+            Ok(Ok(made)) => Ok(made),
+            Ok(Err(error)) => Err(self.refusal(act, &[], (&error, launches))),
+            Err(panic) => Err(panicked(self.loaded_ref(), act, (panic.as_ref(), launches))),
         }
     }
 
@@ -776,10 +783,10 @@ impl Owner {
     /// returned among it. A try due that the system refuses a thread is
     /// written to stderr, its firing between tries still: the next call
     /// that would launch it, a request's or a run's turn, meets it and
-    /// tells it.
-    pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) {
+    /// tells it. Gives how many tries it launched.
+    pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) -> usize {
         if self.hosted || self.loaded.is_none() {
-            return;
+            return 0;
         }
         let net = &mut self.loaded_mut().net;
         let caught = catch_unwind(AssertUnwindSafe(|| net.catch_up_deep()));
@@ -789,7 +796,7 @@ impl Owner {
         // does not: the turn after meets that.
         let keys = self.keys_of(&caught);
         let own_panic = matches!(&caught, Err(panic) if !panic.is::<petritype::KeyRefused>());
-        let stops = self.tell_unasked((None, None), (keys.as_ref(), own_panic), out);
+        let (stops, launches) = self.tell_unasked((None, None), (keys.as_ref(), own_panic), out);
         if let Ok(Err(refused)) = &caught {
             eprintln!("petritype-runner: catching up a net met a refusal: {refused}");
         }
@@ -818,6 +825,7 @@ impl Owner {
                 out,
             );
         }
+        launches
     }
 
     /// Keeps a running net going (PROTOCOL.md §6.3): once the run's own
@@ -880,8 +888,9 @@ impl Owner {
         // A turn launches the tries due in every net of the tree first, as
         // a wake does, whatever place holds the net and whether a step
         // enters it.
+        let mut launches = 0;
         if loaded.net.in_flight_summary().between_tries > 0 {
-            self.catch_up(out);
+            launches = self.catch_up(out);
             // A key that failed in it stopped the run, or a firing does.
             if !self.loaded_ref().running || self.stop_on_told(None, out) {
                 return;
@@ -916,7 +925,7 @@ impl Owner {
             let refusal = self.refusal(
                 "the run's next firing",
                 &[],
-                &petritype::NetError::FunctionStillRunning(refused),
+                (&NetError::FunctionStillRunning(refused), launches),
             );
             self.stop_refused(refusal, out);
             return;
@@ -927,7 +936,7 @@ impl Owner {
             }
             return;
         }
-        let chosen = self.turn_choice("the run's next firing", out);
+        let chosen = self.turn_choice("the run's next firing", launches, out);
         // Whether the last turn went on to this one with nothing fired: if
         // so, this one does not go on so again ([`a_turn_more`]).
         //
@@ -1190,8 +1199,9 @@ impl Owner {
                 self.stop_waiting(left, out);
                 return;
             }
-            Ok(Err(failed)) => self.refusal(act, &[], &NetError::SelectionFailed(failed)),
-            Err(panic) => panicked(self.loaded_ref(), act, panic.as_ref()),
+            // A reading, which launches nothing.
+            Ok(Err(failed)) => self.refusal(act, &[], (&NetError::SelectionFailed(failed), 0)),
+            Err(panic) => panicked(self.loaded_ref(), act, (panic.as_ref(), 0)),
         };
         self.stop_refused(refusal, out);
     }
@@ -1228,8 +1238,9 @@ impl Owner {
         let act = "the run's next firing";
         match catch_unwind(AssertUnwindSafe(|| net.would_launch())) {
             Ok(Ok(launches)) => Ok(launches),
-            Ok(Err(failed)) => Err(self.refusal(act, &[], &NetError::SelectionFailed(failed))),
-            Err(panic) => Err(panicked(self.loaded_ref(), act, panic.as_ref())),
+            // A reading, which launches nothing.
+            Ok(Err(failed)) => Err(self.refusal(act, &[], (&NetError::SelectionFailed(failed), 0))),
+            Err(panic) => Err(panicked(self.loaded_ref(), act, (panic.as_ref(), 0))),
         }
     }
 
@@ -1549,13 +1560,26 @@ fn failed_net(failed: &petritype::FiringFailed, loaded: &Loaded) -> NetId {
         .unwrap_or_else(|| loaded.net.id())
 }
 
+/// The words of an error of the net's own code, `text`, that `act` met
+/// (PROTOCOL.md §6.3): before any launch, or after how many `launches`, a
+/// later try's counted, those in the nets inside among them.
+fn met_an_error(act: &str, launches: usize, text: &str) -> String {
+    let when = match launches {
+        0 => "before any launch".to_owned(),
+        1 => "after 1 launch".to_owned(),
+        many => format!("after {many} launches"),
+    };
+    format!("{act} met an error {when}: {text}")
+}
+
 /// The refusal of a launch `act` whose net's own code panicked: a guard, a
-/// filter, a priority, a selector, a token's copy, before any launch; or,
-/// for a key that failed as the change was made, [`Refusal::key_failed`].
+/// filter, a priority, a selector, a token's copy or an observer, after
+/// `launches`; or, for a key that failed as the change was made,
+/// [`Refusal::key_failed`].
 pub(super) fn panicked(
     loaded: &Loaded,
     act: &str,
-    payload: &(dyn std::any::Any + Send),
+    (payload, launches): (&(dyn std::any::Any + Send), usize),
 ) -> Refusal {
     if let Some(refused) = payload.downcast_ref::<petritype::KeyRefused>() {
         return Refusal::key_failed(loaded, refused);
@@ -1563,9 +1587,10 @@ pub(super) fn panicked(
     Refusal {
         answer: RpcError::new(
             ErrorCode::NetFunctionFailed,
-            format!(
-                "{act} met an error before any launch: the net's own code panicked: {}",
-                panic_message(payload)
+            met_an_error(
+                act,
+                launches,
+                &format!("the net's own code panicked: {}", panic_message(payload)),
             ),
         ),
         error_type: "panic",

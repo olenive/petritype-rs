@@ -195,8 +195,9 @@ pub enum ErrorCode {
     /// token a firing reads or an abandoned function keeps. The message
     /// names each firing that holds it. Nothing changed.
     HeldByFiring,
-    /// A guard, filter, priority or selector, or a copy of a token, failed
-    /// before any launch.
+    /// A guard, filter, binding function, priority, timing or selector, or a
+    /// copy of a token, failed: the message says before any launch, or after
+    /// how many, each told before the answer.
     NetFunctionFailed,
     /// A `launch`, or a press of a launch control, that named nothing
     /// reserved: a transition with no firing reserved, one that does not

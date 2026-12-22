@@ -38,7 +38,7 @@
 //! [`Mode::Sequential`] is an unnamed [`fire`](Net::fire), waited for, in a
 //! loop: one transition at a time, chosen by the net's
 //! [selector](crate::NetBuilder::selector) among
-//! the [firable](Net::is_firable) ones, each firing complete before the next
+//! the [firable](crate::TransitionStatus::firable) ones, each firing complete before the next
 //! begins, and, if its tokens carry nets of their own
 //! ([`Nested`](crate::Nested)), the inner nets' firings in the order their
 //! places' [`Stepping`](crate::Stepping) rules give. The tries due launch
@@ -58,7 +58,7 @@
 //!
 //! - **A sweep is the literature's maximal step**, the one [`Net::step`]
 //!   launches: the transitions that may launch in it are those
-//!   [firable](Net::is_firable) when it starts, which share one
+//!   [firable](crate::TransitionStatus::firable) when it starts, which share one
 //!   [priority](crate::priority), and a launch never lets another into it.
 //!   Each launch is the net's own choice among them, made as an unnamed
 //!   `fire` makes it: its [selector](crate::NetBuilder::selector) if it has

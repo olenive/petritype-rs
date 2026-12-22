@@ -1223,7 +1223,7 @@ impl TransitionBuilder<'_> {
     /// [`Priority::function`]. One that declares none has the number 0.
     ///
     /// A priority holds lower transitions back: a transition is
-    /// [firable](crate::Net::is_firable) only while no transition of higher
+    /// [firable](crate::TransitionStatus::firable) only while no transition of higher
     /// priority in its net is firable or has a firing in flight, in every
     /// way of running, and the selector is offered only firable ones. A
     /// second call replaces the first.

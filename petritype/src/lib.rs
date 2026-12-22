@@ -462,7 +462,7 @@
 //!   [`Guard::all_of`]), decides what is enabled. A [`Priority`]
 //!   ([`TransitionBuilder::priority`], a number or a function of the same
 //!   inputs) holds lower transitions back: a transition is
-//!   [firable](Net::is_firable) while no transition of higher priority is
+//!   [firable](crate::TransitionStatus::firable) while no transition of higher priority is
 //!   firable or in flight. Of the firable transitions that can launch, the
 //!   net's [`Selector`] ([`NetBuilder::selector`]) picks one, or its
 //!   [`TieBreak`] (first declared, last declared for flow order, or round

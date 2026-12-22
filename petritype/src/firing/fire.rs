@@ -395,7 +395,7 @@ impl Net {
     /// which is not an error.
     ///
     /// It is one step of a run's launch phase in this net: the transitions
-    /// that may launch in it are those [firable](Net::is_firable) when it
+    /// that may launch in it are those [firable](crate::TransitionStatus::firable) when it
     /// starts, which share one priority, and a launch never lets another
     /// in. Each launch is the net's own choice among those of them that can
     /// launch now, within their auto-concurrency, whose transition function

@@ -71,13 +71,16 @@ fn a_timed_transition_is_firable_from_its_due_instant() {
         .id();
     let mut net = b.build().unwrap();
     assert!(net.transition_status(send).unwrap().enabled);
-    assert!(!net.is_firable(send).unwrap());
+    assert!(!net.transition_status(send).unwrap().firable);
     assert!(net.firable().unwrap().is_empty());
     assert!(!net.transition_statuses()[0].firable);
     net.advance_to(nine() + secs(29)).unwrap();
-    assert!(!net.is_firable(send).unwrap(), "a second early");
+    assert!(
+        !net.transition_status(send).unwrap().firable,
+        "a second early"
+    );
     assert_eq!(net.advance().unwrap(), nine() + secs(30));
-    assert!(net.is_firable(send).unwrap());
+    assert!(net.transition_status(send).unwrap().firable);
     assert!(net.transition_statuses()[0].firable);
     let firing = net.fire(None).unwrap().expect("due");
     assert_eq!(firing.transition(), send);
@@ -375,7 +378,10 @@ fn one_due_later_waits_behind_the_earliest_that_cannot_launch() {
     let mut net = b.build().unwrap();
     let reading = net.fire(read).unwrap().unwrap();
     hand.move_on(secs(25));
-    assert!(net.is_firable(early).unwrap() && net.is_firable(later).unwrap());
+    assert!(
+        net.transition_status(early).unwrap().firable
+            && net.transition_status(later).unwrap().firable
+    );
     assert_eq!(net.fire(None).unwrap(), None, "Later waits behind Early");
     assert!(
         matches!(net.waiting(), Some(petritype::Waiting::FreeToken(free)) if free.transition == early),

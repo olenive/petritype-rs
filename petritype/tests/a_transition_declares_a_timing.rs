@@ -813,7 +813,7 @@ fn a_timing_that_fails_is_treated_as_a_failing_priority() {
             matches!(why, SelectionFault::TimingFailed { transition, name: said }
                 if *transition == failing && said == name)
         };
-        match net.is_firable(failing) {
+        match net.firable() {
             Err(failed) => assert!(is_timing_failed(&failed.why), "{name}: {failed}"),
             other => panic!("{name}: the choice cannot be made, not {other:?}"),
         }

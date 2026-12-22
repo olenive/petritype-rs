@@ -7,7 +7,7 @@
 //! ([`Priority::function`]). It holds lower transitions back, the
 //! literature's meaning: a transition is **firable** when it is enabled and
 //! no transition of higher priority in its own net is firable or has a
-//! firing in flight ([`Net::is_firable`](crate::Net::is_firable)). It is
+//! firing in flight ([`TransitionStatus::firable`](crate::TransitionStatus::firable)). It is
 //! asked of the binding a launch would take, the oldest; of a transition
 //! that waits for a free token, of the oldest binding counting the tokens in
 //! use, the one that makes it enabled. A transition with no binding has no

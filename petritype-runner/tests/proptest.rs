@@ -384,10 +384,9 @@ fn assert_state_agrees_with_core(
             context,
             info.name
         );
-        let core_firable = net.is_firable(tid).unwrap_or(false);
         prop_assert_eq!(
             entry["firable"].as_bool(),
-            Some(core_firable),
+            Some(status.firable),
             "{}: {}.firable mismatch",
             context,
             info.name

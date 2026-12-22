@@ -54,7 +54,7 @@ fn a_higher_priority_that_is_firable_holds_a_lower_one_back() {
     gate.open();
     assert_eq!(net.enabled(), [low, high], "both are enabled");
     assert_eq!(net.firable().unwrap(), [high], "only the higher is firable");
-    assert!(!net.is_firable(low).unwrap());
+    assert!(!net.transition_status(low).unwrap().firable);
     assert_eq!(net.priority_of(low).unwrap(), Some(0.0));
     assert_eq!(net.priority_of(high).unwrap(), Some(1.0));
 
@@ -97,7 +97,7 @@ fn a_firing_keeps_the_priority_of_its_launch_and_holds_lower_ones_back_in_flight
     );
     assert!(net.transition_status(low).unwrap().enabled);
     assert!(
-        !net.is_firable(low).unwrap(),
+        !net.transition_status(low).unwrap().firable,
         "held back by the firing in flight"
     );
     assert_eq!(net.fire(None).unwrap(), None, "nothing firable can launch");
@@ -777,7 +777,10 @@ fn an_outranked_transition_is_refused_so_before_it_waits_for_a_free_token() {
     let mut net = b.build().unwrap();
     let reading = net.fire(read).unwrap().expect("Read is firable");
     assert!(net.transition_status(take).unwrap().waiting_for_free_token);
-    assert!(!net.is_firable(take).unwrap(), "held back by Read's firing");
+    assert!(
+        !net.transition_status(take).unwrap().firable,
+        "held back by Read's firing"
+    );
 
     for refused in [net.fire(take).map(|_| ()), net.fire_and_wait(take)] {
         assert!(
@@ -834,7 +837,7 @@ fn firable_is_worked_out_as_usual_while_the_net_refuses_every_launch() {
     // for it, firable, and holds After back.
     assert!(net.transition_status(late).unwrap().waiting_for_free_token);
     assert_eq!(net.firable().unwrap(), [late]);
-    assert!(!net.is_firable(after).unwrap());
+    assert!(!net.transition_status(after).unwrap().firable);
     assert!(matches!(
         net.fire(after),
         Err(NetError::FunctionStillRunning(_))

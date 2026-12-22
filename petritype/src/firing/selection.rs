@@ -510,32 +510,21 @@ impl Net {
         Ok(self.kept_ranked(transition.0 as usize)?.priority)
     }
 
-    /// Whether this transition is firable: it is [enabled](Net::enabled),
-    /// and no transition of higher [priority](crate::priority) in this
-    /// net is firable or has a firing in flight, whose priority is the
-    /// one worked out at its launch. A transition that waits for a free
-    /// token is firable too, and holds lower ones back, though it cannot
-    /// launch until a token is free. False for an unknown id.
+    /// Every firable transition, in declaration order: each
+    /// [enabled](Net::enabled) with no transition of higher
+    /// [priority](crate::priority) in this net firable or with a firing in
+    /// flight, whose priority is the one worked out at its launch. A
+    /// transition that waits for a free token is firable too, and holds
+    /// lower ones back, though it cannot launch until a token is free. They
+    /// share one priority. One transition's is its
+    /// [status](Net::transition_status)'s `firable`.
     ///
     /// # Errors
     ///
     /// [`SelectionFailed`] for the first enabled transition, in declaration
-    /// order, whose priority function answers what is not a finite number:
-    /// which transitions are firable needs every priority.
-    pub fn is_firable(&self, transition: TransitionId) -> Result<bool, SelectionFailed> {
-        if transition.0 as usize >= self.transitions.len() {
-            return Ok(false);
-        }
-        let _work = self.begin_need();
-        Ok(self.ranking()?.is_firable(transition.0 as usize))
-    }
-
-    /// Every firable transition, in declaration order, as
-    /// [`is_firable`](Net::is_firable) says. They share one priority.
-    ///
-    /// # Errors
-    ///
-    /// As [`is_firable`](Net::is_firable).
+    /// order, whose priority function answers what is not a finite number,
+    /// or whose timing failed: which transitions are firable needs every
+    /// priority. A [status](Net::transition_status) reads on.
     pub fn firable(&self) -> Result<Vec<TransitionId>, SelectionFailed> {
         let _work = self.begin_need();
         Ok(self
@@ -550,7 +539,7 @@ impl Net {
     /// such as a viewer or a runner tells it: its priority and whether
     /// it is firable.
     ///
-    /// Where [`is_firable`](Net::is_firable) fails, this reads on: a
+    /// Where [`firable`](Net::firable) fails, this reads on: a
     /// transition whose priority function answers what is not a finite
     /// number, or whose guard, filters or priority function panic, is told
     /// with no priority and not firable, and holds nothing back in this

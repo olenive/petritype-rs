@@ -764,7 +764,11 @@ mod tests {
             Some(0.0),
             "1500 is not above 2000"
         );
-        assert!(net.is_firable(wildlife.migrate_forest).unwrap());
+        assert!(
+            net.transition_status(wildlife.migrate_forest)
+                .unwrap()
+                .firable
+        );
 
         net.set_param("spread_threshold", 100_u32)
             .expect("a parameter of the net");

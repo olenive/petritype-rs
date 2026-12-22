@@ -1260,6 +1260,45 @@ impl Owner {
         started: InnerStart,
         out: &mut Vec<Outgoing>,
     ) -> Flushed {
+        let flushed = self.tell_change(after, started, out);
+        self.answer_waits(out);
+        flushed
+    }
+
+    /// What [`tell_now`](Owner::tell_now) does for a change no request made,
+    /// a wake's or a run's turn, in which `keys` failed (PROTOCOL.md §13.1):
+    /// the change's own lines, then the keys, then the answers. Each key is
+    /// told by the answer that waits for the firing whose end failed it
+    /// ([`keys_to_answers`](super::Loaded::keys_to_answers)). In a running
+    /// net they stop the run, unless another failure does: the call's own,
+    /// `stopped`, or that of a firing told while the net runs. True where
+    /// they do, for the caller to stop it. Where they do not, those no
+    /// answer tells are told by a `key_failed` notification.
+    pub(super) fn tell_unasked(
+        &mut self,
+        (after, started): (Option<&AfterLaunch>, InnerStart),
+        (keys, stopped): (Option<&petritype::KeyRefused>, bool),
+        out: &mut Vec<Outgoing>,
+    ) -> bool {
+        let flushed = self.tell_change(after, started, out);
+        let loaded = self.loaded_mut();
+        let untold = keys.and_then(|keys| loaded.keys_to_answers(keys, &flushed.events));
+        let stop =
+            keys.is_some() && loaded.running && !stopped && loaded.failed_while_running.is_none();
+        if !stop && let Some(untold) = untold {
+            self.tell_key_failed(&untold, out);
+        }
+        self.answer_waits(out);
+        stop
+    }
+
+    /// [`tell_now`](Owner::tell_now), but for the answers.
+    fn tell_change(
+        &mut self,
+        after: Option<&AfterLaunch>,
+        started: InnerStart,
+        out: &mut Vec<Outgoing>,
+    ) -> Flushed {
         let loaded = self.loaded_mut();
         let (events, placed) = loaded.drain_named();
         // A token the batch put into a nested place may carry nets nobody
@@ -1278,7 +1317,6 @@ impl Owner {
         {
             loaded.prune(live);
         }
-        self.answer_waits(out);
         flushed
     }
 

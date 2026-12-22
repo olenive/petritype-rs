@@ -88,6 +88,10 @@ pub(crate) struct KeysDue {
     /// is under way, and works out what is due as it ends.
     open: bool,
     noted: Noted,
+    /// The keys that failed beside the last call's own failure, which went
+    /// on in their place, until taken or the next call
+    /// ([`Net::take_keys_failed_beside`]).
+    beside: Vec<KeyRefused>,
 }
 
 impl KeysDue {
@@ -121,6 +125,7 @@ impl Net {
             return call(self);
         }
         self.keys_due.open = true;
+        self.keys_due.beside.clear();
         let made = catch_unwind(AssertUnwindSafe(|| call(&mut *self)));
         self.keys_due.open = false;
         let refused = self.keys_failed();
@@ -128,11 +133,38 @@ impl Net {
             Ok(made) if refused.is_empty() => made,
             Ok(made) if failed(&made) => {
                 refused.iter().for_each(crate::deep::logged_beside);
+                self.keys_due.beside = refused;
                 made
             }
             Ok(_) => meet(None, refused),
-            Err(panic) => meet(Some(panic), refused),
+            Err(panic) => {
+                self.keep_beside(&panic, &refused);
+                meet(Some(panic), refused)
+            }
         }
+    }
+
+    /// Keeps `refused`, the keys that failed as a call that fails with
+    /// `panic` ended, where `panic` is no key's failure and so goes on
+    /// without them.
+    fn keep_beside(&mut self, panic: &Panic, refused: &[KeyRefused]) {
+        if !panic.is::<KeyRefused>() {
+            self.keys_due.beside = refused.to_vec();
+        }
+    }
+
+    /// The keys that failed as the last call on this net ended, where the
+    /// call failed of its own, a refusal or a panic that went on in their
+    /// place: the first, each other in its
+    /// [`also`](KeyRefused::also), taken. `None` where there is none. Each
+    /// was logged; what a program that tells its failures, such as the
+    /// runner, tells beside that failure.
+    #[doc(hidden)]
+    pub fn take_keys_failed_beside(&mut self) -> Option<KeyRefused> {
+        let mut beside = std::mem::take(&mut self.keys_due.beside).into_iter();
+        let mut first = beside.next()?;
+        beside.for_each(|each| first.beside(each));
+        Some(first)
     }
 
     /// `f`, the library's own work on this net for a call on a net around
@@ -160,12 +192,16 @@ impl Net {
         let refused = if self.keys_due.open {
             Vec::new()
         } else {
+            self.keys_due.beside.clear();
             self.keys_failed()
         };
         match result {
             Ok(result) if refused.is_empty() => result,
             Ok(_) => meet(None, refused),
-            Err(panic) => meet(Some(one_level_out(panic, into, self.id)), refused),
+            Err(panic) => {
+                self.keep_beside(&panic, &refused);
+                meet(Some(one_level_out(panic, into, self.id)), refused)
+            }
         }
     }
 

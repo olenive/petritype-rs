@@ -595,6 +595,10 @@ struct Waiting {
     /// Whether it waits for them to end; one that does not is answered as
     /// soon as what its call told is told.
     wait: bool,
+    /// The keys that failed as one of `firings` ended in a net their token
+    /// carries, where no request made that change: the answer is
+    /// `key_failed` once each has ended (PROTOCOL.md §13.1).
+    keys_failed: Vec<petritype::KeyRefused>,
 }
 
 /// One net's progress (PROTOCOL.md §5.4) besides its `counts`, which are
@@ -918,6 +922,46 @@ impl Loaded {
         }
     }
 
+    /// Keeps each key that failed in a change no request made, `refused` and
+    /// those beside it, that an answer that waits tells: on the first
+    /// answer, in the order asked, that waits for a firing whose end
+    /// `events` tell in a net the key's token carries, at any depth, since
+    /// that end changed the net (PROTOCOL.md §13.1). Gives the others.
+    fn keys_to_answers(
+        &mut self,
+        refused: &petritype::KeyRefused,
+        events: &[petritype::Event],
+    ) -> Option<petritype::KeyRefused> {
+        let ended: Vec<(NetId, FiringId)> = events
+            .iter()
+            .filter_map(|event| {
+                let (net, event) = match lifted::Lifted::of(event) {
+                    Some(lifted) => (lifted.nested_id(), lifted.event),
+                    None => (self.net.id(), event),
+                };
+                match event {
+                    petritype::Event::Landed { firing, .. }
+                    | petritype::Event::Failed { firing, .. } => Some((net, *firing)),
+                    _ => None,
+                }
+            })
+            .collect();
+        let Loaded { net, waits, .. } = self;
+        let mut untold = Vec::new();
+        for key in keys_apart(refused) {
+            let answer = waits.iter_mut().find(|each| {
+                each.firings
+                    .iter()
+                    .any(|(firing, _)| ended.contains(firing) && carries(net, &key, firing.0))
+            });
+            match answer {
+                Some(answer) => answer.keys_failed.push(key),
+                None => untold.push(key),
+            }
+        }
+        keys_together(untold)
+    }
+
     /// Forgets how each firing ended that no request waits for any more:
     /// an end is kept from its line until the answer that names it.
     fn forget_ends(&mut self) {
@@ -936,6 +980,51 @@ impl Loaded {
         }
         self.log.push_back(Logged { entry, chain });
     }
+}
+
+/// `refused` and each key beside it, apart, in order.
+fn keys_apart(refused: &petritype::KeyRefused) -> Vec<petritype::KeyRefused> {
+    let mut first = refused.clone();
+    let others = std::mem::take(&mut first.also);
+    std::iter::once(first).chain(others).collect()
+}
+
+/// `keys` as one error: the first, each other beside it; `None` for none.
+fn keys_together(keys: Vec<petritype::KeyRefused>) -> Option<petritype::KeyRefused> {
+    let mut keys = keys.into_iter();
+    let mut first = keys.next()?;
+    first.also.extend(keys);
+    Some(first)
+}
+
+/// Whether the token whose key `refused` names, resting in its place,
+/// carries the net `id`, or a net that net is inside, at any depth, so that
+/// a change in it changed a net the token carries. `outer` is the loaded
+/// net, which the key's way leads down from.
+fn carries(outer: &Net, refused: &petritype::KeyRefused, id: NetId) -> bool {
+    use address::Level;
+    use petritype::PathStep;
+    let Some((found, _)) = address::find(outer, |net| net.id() == id) else {
+        return false;
+    };
+    let Some((above, [at, ..])) = found.levels.split_at_checked(refused.path.len()) else {
+        return false;
+    };
+    let same = |(level, step): (&Level, &PathStep)| match (level, step) {
+        (
+            Level::Token { place, token, .. },
+            PathStep::Token {
+                place: to,
+                token: of,
+                ..
+            },
+        ) => (place, token) == (to, of),
+        (Level::Subnet { place }, PathStep::Subnet { place: to }) => place == to,
+        _ => false,
+    };
+    above.iter().zip(&refused.path).all(same)
+        && matches!(at, Level::Token { place, token, .. }
+            if *place == refused.place && Some(*token) == refused.token)
 }
 
 /// An error answer to a request (PROTOCOL.md §3): one of the protocol's

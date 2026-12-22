@@ -314,6 +314,7 @@ impl Owner {
             Method::Reset => self.reset(&id, out),
             _ => {
                 if let Err(error) = self.serve_loaded(&id, known, &args, out) {
+                    self.tell_keys_beside(out);
                     respond_error(out, &id, error);
                 }
             }

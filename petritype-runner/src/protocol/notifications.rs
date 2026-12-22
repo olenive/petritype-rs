@@ -512,11 +512,13 @@ pub enum Notification {
         /// See the type's documentation.
         running: bool,
     },
-    /// A key of a token whose net a change made where no request is
-    /// answered with it, a landing at a wake of a net that does not run or a
-    /// request answered with an error of its own, could not be worked out
-    /// again: the change stands, and the token rests without keys
-    /// (PROTOCOL.md §13.1). Written after the change's own notifications.
+    /// A key of a token whose net a change made could not be worked out
+    /// again, and neither an answer nor a stop tells it: the change stands,
+    /// and the token rests without keys (PROTOCOL.md §13.1). Written after
+    /// the change's own notifications: at a landing in a net that does not
+    /// run, before the answer of a request answered with an error of its
+    /// own, or, `running`, before the `execution_stopped` of a run another
+    /// failure stops.
     KeyFailed {
         /// The key, its place and its token, as the `key_failed` error's
         /// `data` names them.

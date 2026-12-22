@@ -23,6 +23,7 @@ use super::events::AfterLaunch;
 use super::room::Room;
 use super::{
     Loaded, Outgoing, Owner, RpcError, Waiting, lock, panic_message, path_text, push, respond,
+    respond_error,
 };
 
 /// A launching call that launched nothing: the answer that says why, and,
@@ -47,6 +48,20 @@ impl Refusal {
 /// launched, and the real time the loaded net's source had passed then:
 /// how long it took is counted from here.
 pub(super) type InnerStart = Option<((NetId, FiringId), Duration)>;
+
+/// What a call that may launch came to: what it gave, its refusal, or the
+/// panic of the net's own code, a key's failure among them.
+type Called<R> = std::thread::Result<Result<R, NetError>>;
+
+/// Whether a call that came to `called` failed of its own, rather than of a
+/// key alone.
+fn failed_of_its_own<R>(called: &Called<R>) -> bool {
+    match called {
+        Ok(Ok(_)) => false,
+        Ok(Err(_)) => true,
+        Err(panic) => !panic.is::<petritype::KeyRefused>(),
+    }
+}
 
 /// How every launch on the loaded net is made: no thread limit stated, so
 /// that it is judged against the one in force in the net's tree, which
@@ -516,15 +531,40 @@ impl Owner {
 
     /// An unnamed `fire` of the loaded net, one deep step (PROTOCOL.md
     /// §12.3), `act` naming it in a refusal: the firing launched, or `None`
-    /// when nothing could launch. Where the turn falls to a net inside, the
-    /// sets the launch left are taken just before that transition function
-    /// runs, to be told after its `launched`, and the heartbeat reads the
-    /// tree as that launch left it while the function runs within the call.
+    /// when nothing could launch, once what it did is told.
     pub(super) fn fire_choice(
         &mut self,
         act: &str,
         out: &mut Vec<Outgoing>,
     ) -> Result<Option<Firing>, Refusal> {
+        let (called, after, started) = self.choose();
+        self.tell_now(after.as_ref(), started, out);
+        self.chosen(act, called)
+    }
+
+    /// The choice of a run's turn, an unnamed `fire` as
+    /// [`fire_choice`](Owner::fire_choice) makes, whose change no request
+    /// made: a key that fails in it is told as
+    /// [`tell_unasked`](Owner::tell_unasked) says, and is the turn's
+    /// refusal, `key_failed`, where the call met nothing else.
+    fn turn_choice(
+        &mut self,
+        act: &str,
+        out: &mut Vec<Outgoing>,
+    ) -> Result<Option<Firing>, Refusal> {
+        let (called, after, started) = self.choose();
+        let keys = self.keys_of(&called);
+        let stopped = failed_of_its_own(&called);
+        self.tell_unasked((after.as_ref(), started), (keys.as_ref(), stopped), out);
+        self.chosen(act, called)
+    }
+
+    /// The call of an unnamed `fire`, with what is told of it. Where the
+    /// turn falls to a net inside, the sets the launch left are taken just
+    /// before that transition function runs, to be told after its
+    /// `launched`, and the heartbeat reads the tree as that launch left it
+    /// while the function runs within the call.
+    fn choose(&mut self) -> (Called<Option<Firing>>, Option<AfterLaunch>, InnerStart) {
         self.mirror_running();
         let status = &self.status;
         let Loaded {
@@ -554,11 +594,34 @@ impl Owner {
                 started = Some((key, outer.real_time().elapsed()));
             })
         }));
-        self.tell_now(after.as_ref(), started, out);
+        (called, after, started)
+    }
+
+    /// What an unnamed `fire` came to, its refusal naming `act`.
+    fn chosen(&self, act: &str, called: Called<Option<Firing>>) -> Result<Option<Firing>, Refusal> {
         match called {
             Ok(Ok(fired)) => Ok(fired),
             Ok(Err(error)) => Err(self.refusal(act, &[], &error)),
             Err(panic) => Err(panicked(self.loaded_ref(), act, panic.as_ref())),
+        }
+    }
+
+    /// The keys that failed in a call of the loaded net's that came to
+    /// `called`: what the call went on with, or, where it failed of its own,
+    /// what the library kept beside that failure.
+    fn keys_of<R>(&mut self, called: &Called<R>) -> Option<petritype::KeyRefused> {
+        match called {
+            Err(panic) if panic.is::<petritype::KeyRefused>() => panic.downcast_ref().cloned(),
+            _ => self.loaded_mut().net.take_keys_failed_beside(),
+        }
+    }
+
+    /// Tells, before the answer of a request answered with an error of its
+    /// own, the keys that failed in its change beside that error: a
+    /// `key_failed` notification (PROTOCOL.md §13.1).
+    pub(super) fn tell_keys_beside(&mut self, out: &mut Vec<Outgoing>) {
+        if let Some(refused) = self.loaded_mut().net.take_keys_failed_beside() {
+            self.tell_key_failed(&refused, out);
         }
     }
 
@@ -613,6 +676,7 @@ impl Owner {
             firings: launched,
             reserved,
             wait,
+            keys_failed: Vec::new(),
         });
         self.answer_waits(out);
     }
@@ -674,6 +738,11 @@ impl Owner {
             return;
         };
         for each in ready {
+            // A key failed as one of its firings ended (PROTOCOL.md §13.1).
+            if let Some(refused) = super::keys_together(each.keys_failed) {
+                respond_error(out, &each.id, loaded.key_failed(&refused));
+                continue;
+            }
             let firings = each
                 .firings
                 .iter()
@@ -714,7 +783,13 @@ impl Owner {
         }
         let net = &mut self.loaded_mut().net;
         let caught = catch_unwind(AssertUnwindSafe(|| net.catch_up_deep()));
-        self.tell_now(None, None, out);
+        // Keys that failed as what landed changed a net a token carries: they
+        // stop a running net, or are told (PROTOCOL.md §13.1). A panic of the
+        // net's own code stops one before them, and a try refused a thread
+        // does not: the turn after meets that.
+        let keys = self.keys_of(&caught);
+        let own_panic = matches!(&caught, Err(panic) if !panic.is::<petritype::KeyRefused>());
+        let stops = self.tell_unasked((None, None), (keys.as_ref(), own_panic), out);
         if let Ok(Err(refused)) = &caught {
             eprintln!("petritype-runner: catching up a net met a refusal: {refused}");
         }
@@ -723,25 +798,7 @@ impl Owner {
                 "petritype-runner: the net's own code panicked landing a firing: {}",
                 panic_message(panic.as_ref())
             );
-            // A key that failed as what landed changed a net a token
-            // carries: a running net stops on it, and else no request has
-            // it to answer, and it is told (PROTOCOL.md §13.1).
-            if let Some(refused) = panic.downcast_ref::<petritype::KeyRefused>() {
-                let data = self.loaded_ref().key_failure(refused);
-                let error_type = super::KEY_FAILED;
-                if self.loaded_ref().running {
-                    self.stop_failing(
-                        "key_failed",
-                        (error_type, refused.to_string()),
-                        Some(data),
-                        out,
-                    );
-                } else {
-                    self.tell_key_failed(refused, out);
-                }
-                return;
-            }
-            if self.loaded_ref().running {
+            if own_panic && self.loaded_ref().running {
                 self.stop_on(
                     "panic",
                     format!(
@@ -751,6 +808,15 @@ impl Owner {
                     out,
                 );
             }
+        }
+        if stops && let Some(refused) = keys {
+            let data = self.loaded_ref().key_failure(&refused);
+            self.stop_failing(
+                "key_failed",
+                (super::KEY_FAILED, refused.to_string()),
+                Some(data),
+                out,
+            );
         }
     }
 
@@ -816,7 +882,8 @@ impl Owner {
         // enters it.
         if loaded.net.in_flight_summary().between_tries > 0 {
             self.catch_up(out);
-            if self.stop_on_told(None, out) {
+            // A key that failed in it stopped the run, or a firing does.
+            if !self.loaded_ref().running || self.stop_on_told(None, out) {
                 return;
             }
         }
@@ -860,7 +927,7 @@ impl Owner {
             }
             return;
         }
-        let chosen = self.fire_choice("the run's next firing", out);
+        let chosen = self.turn_choice("the run's next firing", out);
         // Whether the last turn went on to this one with nothing fired: if
         // so, this one does not go on so again ([`a_turn_more`]).
         //
@@ -912,7 +979,16 @@ impl Owner {
                     Err(refusal) => self.stop_refused(refusal, out),
                 }
             }
-            Err(refusal) => self.stop_refused(refusal, out),
+            // A firing that failed in the call that failed a key stops the
+            // run, the key told first ([`tell_unasked`]).
+            //
+            // [`tell_unasked`]: Owner::tell_unasked
+            Err(refusal) => {
+                let key = refusal.answer.code == ErrorCode::KeyFailed;
+                if !(key && self.stop_on_told(None, out)) {
+                    self.stop_refused(refusal, out);
+                }
+            }
         }
     }
 

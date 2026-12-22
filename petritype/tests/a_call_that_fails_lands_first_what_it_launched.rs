@@ -774,6 +774,10 @@ fn where_the_landing_fails_a_key_the_step_s_own_failure_goes_on() {
     let depot = net.token::<Net>(depots.id(), token).expect("the depot");
     assert_eq!(values(depot, at.shipped), [1], "the landing stands");
     assert!(!keyed(&net), "it rests without keys");
+    // Kept beside the call's own failure, for a program that tells it.
+    let beside = net.take_keys_failed_beside().expect("the key's failure");
+    assert_eq!((beside.key, beside.token), ("shipped", Some(token)));
+    assert_eq!(net.take_keys_failed_beside(), None, "taken");
 }
 
 // ----- an observer that ends the call at a launch ---------------------------------

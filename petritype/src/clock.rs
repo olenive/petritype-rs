@@ -455,6 +455,18 @@ impl Work {
         shared.work.fetch_add(1, Ordering::SeqCst);
         (Work(Some(Arc::clone(shared))), true)
     }
+
+    /// Goes on with the last piece of work in the tree this net's clock is
+    /// in, or joins the one under way: what was answered in it holds.
+    pub(crate) fn resume(clock: &NetClock) -> Work {
+        let link = clock.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let shared = &link.shared;
+        if shared.open.load(Ordering::SeqCst) > 0 {
+            return Work(None);
+        }
+        shared.open.fetch_add(1, Ordering::SeqCst);
+        Work(Some(Arc::clone(shared)))
+    }
 }
 
 impl SharedClock {

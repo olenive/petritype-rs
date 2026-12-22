@@ -335,7 +335,8 @@
 //! engine abandoned has not returned, in the net or in a net inside it,
 //! which ends a run that would launch there
 //! ([`DriverError::FunctionStillRunning`]), but for one whose transition is
-//! switched off when its firing fails, whose return the run waits for; nor
+//! switched off when its firing fails, whose return the run waits for, on
+//! a clock that moves until [`Limits::until`] at the latest; nor
 //! a run of a net held still, refused as it starts ([`DriverError::NetHeld`]).
 //!
 //! The driver emits no events of its own. Everything an observer sees comes
@@ -499,7 +500,8 @@ pub struct Limits {
     /// `until` or later is its last. That round does what a round does at
     /// any wake: it lands what has come home, fails what is out of time and
     /// launches the tries due and what else can launch. The run then lands
-    /// what is in flight and ends as a limit ends it where a round more
+    /// what is in flight, waiting for the return of no function the engine
+    /// abandoned, and ends as a limit ends it where a round more
     /// would launch or reserve something, counting priority, the order
     /// timed transitions came due, a hold the next step of the net around
     /// would end and a try due then in any net of the tree, a passive
@@ -510,8 +512,9 @@ pub struct Limits {
     /// On either clock, a run at rest at `until`, or short of it on a clock
     /// that stands still, with something due by then that it could not
     /// bring about, a timed transition outranked, waiting for a free token
-    /// or in a net no step enters, or a try that waits, as in a net held
-    /// still, says it waits for the clock, for that, its instant at or
+    /// or in a net no step enters, a try that waits, as in a net held
+    /// still, or anything an abandoned function that still runs holds up,
+    /// says it waits for the clock, for that, its instant at or
     /// before the clock's reading, beside a reservation where one is
     /// ([`RunSummary::waiting`]).
     /// A run that ends for another reason leaves the clock where it got to.
@@ -1256,10 +1259,8 @@ fn run_sequential(
             }
             match fired {
                 Fired::Stop => return Ok(None),
-                Fired::WaitsFor(watches) if crew.airborne() == 0 => {
-                    crew.wait_for_returns(net, &watches, None);
-                }
-                Fired::WaitsFor(_) | Fired::InFlight => crew.wait_for_change(None),
+                Fired::WaitsFor(watches) => crew.wait_blocked(net, &watches, limits.until),
+                Fired::InFlight => crew.wait_for_change(None),
                 Fired::Moved => {}
                 // Nothing could fire: what it took over may still free
                 // something when it lands.
@@ -1407,9 +1408,12 @@ fn until_reached(net: &Net, limits: Limits) -> bool {
 /// How a run on a clock that moves ends once the round that began at
 /// [`Limits::until`] is done: what is airborne lands, or runs out of time,
 /// as at the end of any run; then, its firing limit not spent and a round
-/// more launching nothing ([`Net::would_launch`]), the run is at rest,
+/// more launching nothing ([`Net::left_due`]), the run is at rest,
 /// `Some(true)`, and says what it waits for as on a clock that stands still
 /// ([`summary_at_rest`]); else it ends as a limit ends it, `Some(false)`.
+/// It waits for no function the engine abandoned: while one runs a round
+/// more would launch nothing, so it names what is due, and with nothing due
+/// ends as a limit ends it where that function alone holds a launch back.
 /// `None` where a failure, a wait that would block or a choice that a round
 /// more could not make ends it. A panic of the net's own code as a firing
 /// lands goes on once every firing has landed, and so does one of a guard,
@@ -1430,8 +1434,8 @@ fn end_at_until(
     if tally.capped(limits) {
         return Some(false);
     }
-    match net.would_launch() {
-        Ok(launches) => Some(!launches),
+    match net.left_due() {
+        Ok((launches, due)) => Some(!launches || due.is_some()),
         Err(failed) => {
             ending.fail(StepError::SelectionFailed(failed));
             None
@@ -1774,13 +1778,13 @@ fn run_rounds(
         if first > 0 && !ends_with_its_round(net, crew) {
             continue;
         }
+        // A function the engine abandoned whose transition is switched off
+        // when its firing fails is waited for.
+        if let Some(Ok(watches)) = net.run_blocked() {
+            crew.wait_blocked(net, &watches, limits.until);
+            continue;
+        }
         if crew.airborne() == 0 {
-            // A function the engine abandoned whose transition is switched
-            // off when its firing fails is waited for.
-            if let Some(Ok(watches)) = net.run_blocked() {
-                crew.wait_for_returns(net, &watches, None);
-                continue;
-            }
             // Every net had its turn, and none had a firing.
             if go_on_at_rest(net, limits, crew, tally, since) {
                 continue;
@@ -2888,7 +2892,10 @@ impl Crew {
     /// nothing airborne does while such functions keep its net from
     /// launching and their transitions are switched off when their firings
     /// fail ([`Net::run_blocked`]). Not once `signal` is stopped: a look
-    /// at the run's channel since may have taken what the stop told it.
+    /// at the run's channel since may have taken what the stop told it. Nor
+    /// past `until`, once the net's clock reads it: a run given an instant
+    /// waits for no return past it (`time.md` 21). A clock that stands still
+    /// never comes to it meanwhile.
     ///
     /// One whose executor runs on the calling thread is not waited for: the
     /// run is blocked, and ends.
@@ -2897,6 +2904,7 @@ impl Crew {
         net: &Net,
         watches: &[Arc<FunctionWatch>],
         signal: Option<&RunSignal>,
+        until: Option<SystemTime>,
     ) {
         if signal.is_some_and(RunSignal::is_stopped) {
             return;
@@ -2919,7 +2927,28 @@ impl Crew {
             returned |= watch.arm_return(&self.ears.to);
         }
         if !returned {
-            self.ears.hear_by(None);
+            let left = until.and_then(|until| self.clock.real_time_until(until));
+            self.ears.hear_by(left);
+        }
+    }
+
+    /// What a run that ends does while the functions the engine abandoned
+    /// that `watches` watch keep its net from launching: with nothing
+    /// airborne it waits for the return of one
+    /// ([`wait_for_returns`](Crew::wait_for_returns)), and else for a change
+    /// ([`wait_for_change_or`](Crew::wait_for_change_or)); either way until
+    /// the net's clock reads `until` at the latest, on a clock that moves,
+    /// where its last round begins ([`end_at_until`]).
+    fn wait_blocked(
+        &mut self,
+        net: &Net,
+        watches: &[Arc<FunctionWatch>],
+        until: Option<SystemTime>,
+    ) {
+        if self.airborne() == 0 {
+            self.wait_for_returns(net, watches, None, until);
+        } else {
+            self.wait_for_change_or(None, until);
         }
     }
 
@@ -3044,7 +3073,7 @@ impl Crew {
         if self.airborne() == 0
             && let Some(Ok(watches)) = net.run_blocked()
         {
-            self.wait_for_returns(net, &watches, Some(signal));
+            self.wait_for_returns(net, &watches, Some(signal), None);
             return;
         }
         let waking = net.waking(since);
@@ -3759,6 +3788,21 @@ mod tests {
         go_second.send(()).unwrap();
         let firing = net.fire_with(second, two).unwrap().expect("named");
         net.wait(&[firing]).unwrap();
+    }
+
+    /// A run that functions the engine abandoned hold up waits no longer
+    /// than its instant, once the clock reads it, also with a firing still
+    /// in flight, `First` here, which its end then waits for.
+    #[test]
+    fn a_run_held_up_with_a_firing_in_flight_waits_no_longer_than_its_instant() {
+        let (mut net, [first, _], [go_first, _]) = gated();
+        let mut crew = Crew::new(&mut net, None, Box::new(hire), None);
+        launch(&mut net, &mut crew, first);
+        crew.wait_blocked(&net, &[], Some(net.now()));
+        assert!(crew.home.is_empty(), "First's function runs still");
+        go_first.send(()).unwrap();
+        crew.wait_blocked(&net, &[], None);
+        assert_eq!(crew.home.len(), 1, "with no instant it waits for First");
     }
 
     /// The land phase lands what has come home in the order the firings

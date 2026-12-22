@@ -1414,6 +1414,15 @@ impl Net {
         work
     }
 
+    /// The last piece of work of this net's tree gone on with, or the one
+    /// under way joined, held while the returned value is: what a function
+    /// that reads external state answered in it holds still, and is not
+    /// asked again. For a run's end, which is told on what its last turn
+    /// asked.
+    pub(crate) fn resume_need(&self) -> crate::clock::Work {
+        crate::clock::Work::resume(&self.clock)
+    }
+
     /// One piece of work of this net's tree, begun, or the one under way
     /// joined, held while the value returned is: every call into a net of
     /// the tree meanwhile joins it, so that a designer's function that

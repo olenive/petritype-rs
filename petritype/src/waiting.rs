@@ -409,7 +409,9 @@ impl Net {
     ///   or its deadline has passed.
     ///
     /// The thread limit and a function abandoned in the tree, which refuse
-    /// a launch where it is tried, are not asked.
+    /// a launch where it is tried, are not asked: a run that ends at its
+    /// instant asks of the second beside this one
+    /// ([`left_due`](Net::left_due)).
     ///
     /// # Errors
     ///
@@ -430,6 +432,54 @@ impl Net {
         }
         let held = self.refuse_while_held().is_err();
         Ok(self.try_due_within(held, &above, &holds))
+    }
+
+    /// How a run that ends at its instant on a clock that moves leaves this
+    /// net, nothing of it in flight (`time.md` 21): whether a round more
+    /// would launch something once nothing holds it up
+    /// ([`would_launch`](Net::would_launch)), and the first thing due at or
+    /// before the clock's reading that a round more would not bring about,
+    /// `None` where a round more would launch something or nothing is due by
+    /// then. While a function the engine abandoned runs, a round more
+    /// launches nothing, whatever the first says and whatever the thread
+    /// limit (`firing.md` 19), so what is due by then is named; one that has
+    /// returned, its return not told yet, holds nothing, since a round more
+    /// tells it first.
+    ///
+    /// # Errors
+    ///
+    /// As [`would_launch`](Net::would_launch)'s, its panics among them.
+    pub(crate) fn left_due(&self) -> Result<(bool, Option<Due>), SelectionFailed> {
+        let _work = self.begin_need();
+        let launches = self.would_launch()?;
+        if launches && self.abandoned_everywhere().is_empty() {
+            return Ok((true, None));
+        }
+        let now = self.now();
+        Ok((launches, self.first_due().filter(|due| due.at <= now)))
+    }
+
+    /// What a net whose run ends now, at its instant on a clock that moves,
+    /// with nothing in flight, waits for where it leaves something due by
+    /// then that a turn more would not bring about, an abandoned function
+    /// holding it up among the reasons: the clock, for the first such thing,
+    /// beside a reservation where one is, as the library's run says it.
+    /// `None` where it leaves nothing so. It is read on the answers of the
+    /// piece of work under way, or of the last one, asking again nothing
+    /// that one asked.
+    ///
+    /// # Errors
+    ///
+    /// As [`would_launch`](Net::would_launch)'s, its panics among them.
+    ///
+    /// Hidden: for the runner crate, whose started net stops there.
+    #[doc(hidden)]
+    pub fn waiting_left_due(&self) -> Result<Option<Waiting>, SelectionFailed> {
+        let _work = self.resume_need();
+        let (_, stuck) = self.left_due()?;
+        Ok(stuck
+            .and_then(|due| self.due_waiting(due))
+            .and_then(|clock| self.first_waiting(Some(clock))))
     }
 
     /// Whether the choice of this net, at `way` from the net a run runs, or

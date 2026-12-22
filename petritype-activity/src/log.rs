@@ -1,5 +1,5 @@
 //! The event log: what a net's model took, entry by entry and in order,
-//! for a reader who wants the order in which things happened rather than
+//! for a reader who wants the order in whi        while self.entry_limit.is_some_and(|limit| self.entries.len() > limit) {h things happened rather than
 //! how long they took. [`Entry`] is one thing the model acts on, [`EventLog`]
 //! keeps the entries in a ring with the [`Standing`] state its oldest kept
 //! entry starts from, and the [`Roster`] of the tokens it can name there,
@@ -1056,7 +1056,7 @@ impl Logged {
 }
 
 /// The entries a net's model took, in order, each with the host's position
-/// and its time: a ring of the last `capacity` entries, or every one.
+/// and its time: a ring of the last `entry_limit` entries, or every one.
 ///
 /// When the ring drops its oldest entry, the [`base`](EventLog::base)
 /// advances by it, so the base is always the standing state the oldest
@@ -1075,8 +1075,8 @@ impl Logged {
 /// what a log holds, labels included, for a host that bounds its logs by
 /// memory. With the `serde` feature the log is written as JSON by
 /// `write_json` and read back by `read_json`. Reading refuses a log that no
-/// log could have become: a capacity of 0, more entries kept than its
-/// capacity, positions that go down from one entry to the next, a base or
+/// log could have become: an entry limit of 0, more entries kept than its
+/// entry limit, positions that go down from one entry to the next, a base or
 /// a roster out of the order of its ids, or more than
 /// [`MAX_COUNTED`](EventLog::MAX_COUNTED) entries counted.
 ///
@@ -1121,7 +1121,7 @@ impl Logged {
 )]
 pub struct EventLog {
     /// How many entries the ring keeps, or `None` for every one.
-    capacity: Option<usize>,
+    entry_limit: Option<usize>,
     /// When the log began, in milliseconds since the Unix epoch.
     start_unix_ms: Option<u64>,
     /// The standing state the oldest kept entry starts from.
@@ -1146,7 +1146,10 @@ pub struct EventLog {
 #[cfg(feature = "serde")]
 #[derive(serde::Deserialize)]
 struct EventLogData {
-    capacity: Option<usize>,
+    /// Required, `null` for none: a log written with the `capacity` it
+    /// had before is not read.
+    #[serde(deserialize_with = "Option::deserialize")]
+    entry_limit: Option<usize>,
     start_unix_ms: Option<u64>,
     base: Standing,
     #[serde(default)]
@@ -1160,13 +1163,13 @@ impl TryFrom<EventLogData> for EventLog {
     type Error = String;
 
     fn try_from(data: EventLogData) -> Result<Self, Self::Error> {
-        if let Some(capacity) = data.capacity {
-            if capacity == 0 {
+        if let Some(limit) = data.entry_limit {
+            if limit == 0 {
                 return Err("an event log keeps at least one entry, not 0".to_owned());
             }
-            if data.entries.len() > capacity {
+            if data.entries.len() > limit {
                 return Err(format!(
-                    "an event log of capacity {capacity} keeps {} entries",
+                    "an event log with an entry limit of {limit} keeps {} entries",
                     data.entries.len()
                 ));
             }
@@ -1198,7 +1201,7 @@ impl TryFrom<EventLogData> for EventLog {
         }
         Ok(EventLog {
             held: data.entries.iter().map(Logged::bytes).sum(),
-            capacity: data.capacity,
+            entry_limit: data.entry_limit,
             start_unix_ms: data.start_unix_ms,
             base: data.base,
             tokens: data.tokens,
@@ -1215,15 +1218,15 @@ impl EventLog {
     /// absolute indices room to grow without overflow.
     pub const MAX_COUNTED: u64 = 1 << 63;
 
-    /// A log keeping the last `capacity` entries (at least one), or every
+    /// A log keeping the last `entry_limit` entries (at least one), or every
     /// entry for `None`, begun at `start`, for its file name and the
     /// entries' times (`None` leaves it undated), on `base`, the counts and
     /// flights standing when it began: a model's
     /// [`standing_state`](Activity::standing_state). It names no token at
     /// its start until [`with_tokens`](EventLog::with_tokens) says.
-    pub fn new(capacity: Option<usize>, start: Option<SystemTime>, base: Standing) -> Self {
+    pub fn new(entry_limit: Option<usize>, start: Option<SystemTime>, base: Standing) -> Self {
         Self {
-            capacity: capacity.map(|n| n.max(1)),
+            entry_limit: entry_limit.map(|n| n.max(1)),
             start_unix_ms: start.map(unix_ms),
             base,
             tokens: Roster::default(),
@@ -1242,7 +1245,7 @@ impl EventLog {
     }
 
     /// Adds an entry at the host's position `seq`, `at` after the log's
-    /// start, with no look. Past the capacity the oldest entry is dropped
+    /// start, with no look. Past the entry limit the oldest entry is dropped
     /// and the base advanced by it.
     ///
     /// The positions are the host's to give, and must not go down from one
@@ -1268,7 +1271,10 @@ impl EventLog {
         };
         self.held += logged.bytes();
         self.entries.push_back(logged);
-        while self.capacity.is_some_and(|c| self.entries.len() > c) {
+        while self
+            .entry_limit
+            .is_some_and(|limit| self.entries.len() > limit)
+        {
             let Some(oldest) = self.entries.pop_front() else {
                 break;
             };
@@ -1299,7 +1305,7 @@ impl EventLog {
         index_at(&self.entries, self.dropped, seq)
     }
 
-    /// How many entries are no longer kept, dropped past the capacity or
+    /// How many entries are no longer kept, dropped past the entry limit or
     /// cleared.
     pub fn dropped(&self) -> u64 {
         self.dropped
@@ -1322,9 +1328,10 @@ impl EventLog {
         self.entries.is_empty()
     }
 
-    /// How many entries the ring keeps, or `None` for every one.
-    pub fn capacity(&self) -> Option<usize> {
-        self.capacity
+    /// How many entries the ring keeps, its entry limit, or `None` for every
+    /// one.
+    pub fn entry_limit(&self) -> Option<usize> {
+        self.entry_limit
     }
 
     /// A kept entry by its absolute index.
@@ -1346,7 +1353,7 @@ impl EventLog {
     }
 
     /// Drops every entry kept and sets the base to `standing`, the counts
-    /// and flights that stand now, naming no token. The capacity and the
+    /// and flights that stand now, naming no token. The entry limit and the
     /// start stay, and the entries cleared count as dropped, so that an
     /// absolute index is never used twice. An [`EventPlayer`] following the
     /// log starts afresh from the new base at its next
@@ -1385,7 +1392,7 @@ impl EventLog {
 
 #[cfg(feature = "serde")]
 impl EventLog {
-    /// Writes the log as JSON, one value in one line holding the capacity,
+    /// Writes the log as JSON, one value in one line holding the entry limit,
     /// the start, the base, how many entries were dropped and the entries:
     /// a log is large, so it is not pretty printed. The writer is buffered
     /// here.
@@ -2283,7 +2290,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_drops_past_its_capacity_and_a_player_on_it_starts_from_the_base() {
+    fn the_ring_drops_past_its_entry_limit_and_a_player_on_it_starts_from_the_base() {
         let run = parcel_run();
         let entries = entries_of(&run);
         let mut live = run.start.clone();
@@ -2295,7 +2302,7 @@ mod tests {
             log.push(entry.clone(), seq as u64, ms(10 * seq as u64));
         }
         assert_eq!((log.len(), log.dropped(), log.first()), (4, 6, 6));
-        assert_eq!(log.capacity(), Some(4));
+        assert_eq!(log.entry_limit(), Some(4));
         assert!(log.get(5).is_none() && log.get(10).is_none());
         assert_eq!(log.get(6).map(|l| l.seq), Some(6));
         assert_eq!(log.iter().map(|l| l.seq).collect::<Vec<_>>(), [6, 7, 8, 9]);
@@ -2325,7 +2332,7 @@ mod tests {
         assert_eq!(player.at(0).standing_state(), after[6], "clamped");
         // A ring of one keeps one, and an empty log plays its base.
         let empty = EventLog::new(Some(0), None, after[3].clone());
-        assert_eq!(empty.capacity(), Some(1));
+        assert_eq!(empty.entry_limit(), Some(1));
         let mut player = EventPlayer::new(&empty, &run.grid, ActivitySettings::default(), ms(1), 1);
         assert_eq!(player.at(5).standing_state(), after[3]);
     }

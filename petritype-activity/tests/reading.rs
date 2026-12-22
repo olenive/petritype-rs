@@ -400,8 +400,8 @@ fn a_roster_out_of_order_is_refused_and_a_look_for_no_token_is_left_out() {
 }
 
 /// A log of `entries` mutations at positions 0, 1, 2 and so on, written.
-fn log_value(capacity: Option<usize>, entries: u64) -> Value {
-    let mut log = EventLog::new(capacity, None, Standing::default());
+fn log_value(entry_limit: Option<usize>, entries: u64) -> Value {
+    let mut log = EventLog::new(entry_limit, None, Standing::default());
     for seq in 0..entries {
         log.push(
             Entry::Mutated {
@@ -428,11 +428,11 @@ fn a_log_no_log_could_have_become_is_refused() {
     assert_eq!((log.first(), log.len()), (2, 4));
 
     let mut no_room = good.clone();
-    no_room["capacity"] = json!(0);
-    assert!(read_log(&no_room).is_err(), "a capacity of 0");
+    no_room["entry_limit"] = json!(0);
+    assert!(read_log(&no_room).is_err(), "an entry limit of 0");
 
     let mut overfull = good.clone();
-    overfull["capacity"] = json!(3);
+    overfull["entry_limit"] = json!(3);
     assert!(read_log(&overfull).is_err(), "four kept in a ring of three");
 
     let mut back_in_time = good.clone();
@@ -479,7 +479,7 @@ const STORED_RECORD: &str = r##"{"grid":{"columns":1,"rows":3,"cells":[{"column"
 /// A stored event log of the same run, pinned the same way (the form with
 /// firing ids): a ring of five entries naming its tokens with their looks
 /// and colours, a step's launch and landing at one position.
-const STORED_LOG: &str = r##"{"capacity":5,"start_unix_ms":1792499696789,"base":{"counts":[[0,2]],"in_flight":[0]},"tokens":{"places":[[0,[2]]],"looks":[[0,{"label":"n0","fill":"#c81e28"}],[2,{"label":"n2","fill":"#c81e28"}]],"flying":[[0,[[0,0]]]]},"dropped":1,"entries":[{"seq":1,"at_ms":7,"entry":{"event":"landed","firing":1,"transition":0,"produced":[{"arc":0,"place":1,"id":3}]},"looks":[[3,{"label":"landed"}]]},{"seq":2,"at_ms":14,"entry":{"event":"launched","firing":2,"transition":0,"tokens":[{"arc":0,"place":0,"id":1,"does":"take"}]}},{"seq":2,"at_ms":14,"entry":{"event":"landed","firing":2,"transition":0,"produced":[{"arc":0,"place":1,"id":4}]},"looks":[[4,{"label":"landed"}]]},{"seq":3,"at_ms":21,"entry":{"event":"launched","firing":3,"transition":0,"tokens":[{"arc":0,"place":0,"id":2,"does":"take"}]}},{"seq":4,"at_ms":28,"entry":{"event":"landed","firing":3,"transition":0,"produced":[{"arc":0,"place":1,"id":5}]},"looks":[[5,{"label":"landed"}]]}]}"##;
+const STORED_LOG: &str = r##"{"entry_limit":5,"start_unix_ms":1792499696789,"base":{"counts":[[0,2]],"in_flight":[0]},"tokens":{"places":[[0,[2]]],"looks":[[0,{"label":"n0","fill":"#c81e28"}],[2,{"label":"n2","fill":"#c81e28"}]],"flying":[[0,[[0,0]]]]},"dropped":1,"entries":[{"seq":1,"at_ms":7,"entry":{"event":"landed","firing":1,"transition":0,"produced":[{"arc":0,"place":1,"id":3}]},"looks":[[3,{"label":"landed"}]]},{"seq":2,"at_ms":14,"entry":{"event":"launched","firing":2,"transition":0,"tokens":[{"arc":0,"place":0,"id":1,"does":"take"}]}},{"seq":2,"at_ms":14,"entry":{"event":"landed","firing":2,"transition":0,"produced":[{"arc":0,"place":1,"id":4}]},"looks":[[4,{"label":"landed"}]]},{"seq":3,"at_ms":21,"entry":{"event":"launched","firing":3,"transition":0,"tokens":[{"arc":0,"place":0,"id":2,"does":"take"}]}},{"seq":4,"at_ms":28,"entry":{"event":"landed","firing":3,"transition":0,"produced":[{"arc":0,"place":1,"id":5}]},"looks":[[5,{"label":"landed"}]]}]}"##;
 
 #[test]
 fn a_stored_record_and_a_stored_log_read_back_and_write_the_same() {
@@ -494,7 +494,7 @@ fn a_stored_record_and_a_stored_log_read_back_and_write_the_same() {
     );
 
     let log = EventLog::read_json(STORED_LOG.as_bytes()).expect("the log reads");
-    assert_eq!((log.capacity(), log.len()), (Some(5), 5));
+    assert_eq!((log.entry_limit(), log.len()), (Some(5), 5));
     assert!(log.dropped() > 0);
     assert_eq!(
         log.base_tokens()
@@ -505,4 +505,17 @@ fn a_stored_record_and_a_stored_log_read_back_and_write_the_same() {
     let mut text = Vec::new();
     log.write_json(&mut text).expect("it writes");
     assert_eq!(String::from_utf8(text).expect("JSON is text"), STORED_LOG);
+}
+
+/// A log saved with the `capacity` it had before its `entry_limit` is not
+/// read, with or without a limit.
+#[test]
+fn a_log_saved_with_a_capacity_is_not_read() {
+    for old in [
+        STORED_LOG.replacen("\"entry_limit\":5", "\"capacity\":5", 1),
+        STORED_LOG.replacen("\"entry_limit\":5", "\"capacity\":null", 1),
+    ] {
+        let refused = EventLog::read_json(old.as_bytes()).expect_err("the key it had before");
+        assert!(refused.to_string().contains("entry_limit"), "{refused}");
+    }
 }

@@ -502,6 +502,29 @@ impl Net {
         Ok(self.try_due_within(can_start, held, &above, &holds, (&mut way, kept_back)))
     }
 
+    /// Whether a call that lands would launch a try due by the clock's
+    /// reading, in this net or in a net inside it, a passive place's
+    /// included: its transition switched on, its net held still by nothing,
+    /// no function abandoned in the tree running, and its function within
+    /// the thread limit.
+    ///
+    /// Hidden: for the runner crate, which wakes for one that a request's
+    /// own firing had held back.
+    #[doc(hidden)]
+    pub fn a_due_try_would_launch(&self) -> bool {
+        if self.summary().between_tries == 0 || self.refuse_while_abandoned().is_err() {
+            return false;
+        }
+        let limit = self.thread_limit(self.limit_in_force());
+        let fits = |net: &Net, transition: TransitionId| {
+            let slot = &net.transitions[transition.0 as usize];
+            !slot.needs_thread() || limit.fits(slot.share())
+        };
+        let held = self.refuse_while_held().is_err();
+        let above = self.held_from_around();
+        self.try_due_within(&fits, held, &above, &[], (&mut Vec::new(), &mut Vec::new()))
+    }
+
     /// Whether a round more of a run on this net would launch something
     /// beside the calls on threads of firings outside it, in a net around
     /// it: no call on this net or a net inside it lands such a firing, one

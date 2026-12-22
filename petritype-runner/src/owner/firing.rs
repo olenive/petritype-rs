@@ -292,6 +292,7 @@ impl Owner {
                 format!("no live inner net at {}", path_text(&found.path)),
             )
         };
+        self.loaded_mut().let_go |= matches!(called, Ok(Some(Ok(_))));
         let firing = match called {
             Ok(Some(Ok(firing))) => firing,
             Ok(Some(Err(error))) => {
@@ -385,6 +386,7 @@ impl Owner {
         let called = catch_unwind(AssertUnwindSafe(|| {
             descend_mut(net, &found.levels, |inner| inner.cancel(reservation))
         }));
+        self.loaded_mut().let_go |= matches!(called, Ok(Some(Ok(_))));
         let launches = self.tell_now(None, None, out).launches();
         let firing = match called {
             Ok(Some(Ok(firing))) => firing,
@@ -483,10 +485,12 @@ impl Owner {
     pub(super) fn call<R>(
         &mut self,
         out: &mut Vec<Outgoing>,
-        call: impl FnOnce(&mut Net) -> R,
-    ) -> (std::thread::Result<R>, usize) {
-        let net = &mut self.loaded_mut().net;
+        call: impl FnOnce(&mut Net) -> Result<R, NetError>,
+    ) -> (Called<R>, usize) {
+        let loaded = self.loaded_mut();
+        let net = &mut loaded.net;
         let called = catch_unwind(AssertUnwindSafe(|| call(net)));
+        loaded.let_go |= matches!(called, Ok(Ok(_)));
         (called, self.tell_now(None, None, out).launches())
     }
 
@@ -635,7 +639,9 @@ impl Owner {
                 (None, _) => catch_unwind(AssertUnwindSafe(|| net.fire_choice_with(LAUNCH, hook))),
             }
         };
-        self.loaded_mut().keep_past(past);
+        let loaded = self.loaded_mut();
+        loaded.keep_past(past);
+        loaded.let_go |= matches!(called, Ok(Ok(Some(_))));
         (called, after, started)
     }
 
@@ -856,6 +862,7 @@ impl Owner {
         }
         let loaded = self.loaded_mut();
         loaded.tried_at = loaded.net.now();
+        loaded.let_go = false;
         let net = &mut loaded.net;
         let caught = match loaded.until.filter(|_| loaded.running) {
             Some(until) => {

@@ -292,6 +292,7 @@ impl Owner {
             // firing has failed, and is listed with its end, as a
             // `cancel`'s is.
             Pressed::Fired(firing) | Pressed::Launched(firing) | Pressed::Cancelled(firing) => {
+                self.loaded_mut().let_go = true;
                 let loaded = self.loaded_ref();
                 let name = loaded.names.transition(firing.transition());
                 let fired = loaded.fired((firing.net(), firing.id()), &name);
@@ -664,6 +665,7 @@ impl Owner {
             tries_held: false,
             tried_at: now,
             looked_at: now,
+            let_go: false,
             recheck_at: None,
             went_on: false,
             inner: HashMap::new(),

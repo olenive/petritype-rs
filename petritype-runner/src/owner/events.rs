@@ -1332,12 +1332,10 @@ impl Owner {
         let flushed = self.tell_events(events, placed, started, after, out);
         let loaded = self.loaded_mut();
         // A token a firing consumed and did not put back took its inner
-        // nets with it (§12.6); while a firing holds a token, the nets in it
-        // keep their records, a reservation's, here or in a net inside,
-        // among them.
+        // nets with it (§12.6); while a firing holds a token, here or in a
+        // net inside, the nets in it keep their records.
         if let Some(live) = &live
-            && loaded.flights.is_empty()
-            && loaded.net.in_flight_summary().reserved == 0
+            && loaded.holds_no_token()
         {
             loaded.prune(live);
         }

@@ -5,9 +5,10 @@
 //! its own holds in turn too. No test sleeps: the clock stands still, and
 //! a function on a thread waits at a gate.
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 
-use petritype::{Lent, Net, NetBuilder, TakeArc, Timing};
+use petritype::{Lent, ManualTime, Net, NetBuilder, TakeArc, Timing};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, NetEntry, Outgoing, Owner, Params, StatusCell};
 use serde_json::{Value, json};
@@ -133,21 +134,27 @@ struct H {
 }
 
 impl H {
-    fn send(&mut self, method: &str, params: Value) -> Value {
-        self.next += 1;
-        let input = Input::Request(Request {
-            id: self.next.to_string(),
-            method: method.into(),
-            params,
-        });
+    fn input(&mut self, input: Input) -> Vec<Value> {
         settle(&mut self.owner, &self.wakes, input, false)
             .into_iter()
             .filter_map(|outgoing| match outgoing {
                 Outgoing::Line(line) => Some(serde_json::from_str::<Value>(&line).unwrap()),
                 Outgoing::Exit => None,
             })
-            .next_back()
-            .expect("an answer")
+            .collect()
+    }
+
+    fn lines(&mut self, method: &str, params: Value) -> Vec<Value> {
+        self.next += 1;
+        self.input(Input::Request(Request {
+            id: self.next.to_string(),
+            method: method.into(),
+            params,
+        }))
+    }
+
+    fn send(&mut self, method: &str, params: Value) -> Value {
+        self.lines(method, params).pop().expect("an answer")
     }
 
     fn result(&mut self, method: &str, params: Value) -> Value {
@@ -240,6 +247,150 @@ fn a_net_a_firing_holds_is_counted_due_and_read_as_one_at_rest() {
             let reached = h.result("advance", json!({}));
             assert_eq!(reached["now"], clock["next_due"], "{case}");
             gate.open();
+        }
+    }
+}
+
+/// `Yards -(Move)-> Moved`, `Move` inline or on a thread, whose first try
+/// jams and whose next, 5 seconds later, passes the yard on, a net with a
+/// `Box` of [`papers`]; and `Tick`, inline, which moves a chip, a landing
+/// beside it.
+fn quay(on_a_thread: bool, gate: &Gate) -> NetBuilder {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let mut yard = NetBuilder::new();
+    yard.exposed();
+    bay(&mut yard, "Box", papers(), false);
+    let yards = bay(&mut b, "Yards", yard.build().unwrap(), false);
+    b.stepping(yards, petritype::Stepping::Passive);
+    let moved = b.place_nested::<Net>("Moved");
+    b.stepping(moved, petritype::Stepping::Passive);
+    let (held, tried) = (gate.clone(), AtomicBool::new(false));
+    let mut mover = b.transition(
+        "Move",
+        (TakeArc::new(yards).named("yard"),),
+        (moved.named("moved").passing_on("yard"),),
+        move |yard: Lent<Net>| {
+            if !tried.swap(true, Ordering::SeqCst) {
+                return Err(std::io::Error::other("the crane jammed"));
+            }
+            if on_a_thread {
+                held.pass();
+            }
+            Ok((yard.pass_on(),))
+        },
+    );
+    mover
+        .tries(2)
+        .wait_between_tries(Timing::after(Duration::from_secs(5)))
+        .real_time_limit(Duration::from_secs(600));
+    if !on_a_thread {
+        mover.inline();
+    }
+    b
+}
+
+/// The version of a net a firing holds goes on from its launch across its
+/// wait between tries to its landing, one at each `held` line, whether the
+/// firing is the loaded net's or a net inside's, and whether its later try
+/// lands within the call or is in flight as another firing lands: its
+/// record is kept meanwhile.
+#[test]
+fn the_version_of_a_net_held_between_tries_goes_on() {
+    for inside in [false, true] {
+        for on_a_thread in [false, true] {
+            let case = format!("inside {inside}, on a thread {on_a_thread}");
+            let (gate, hand) = (Gate::new(), ManualTime::new(UNIX_EPOCH));
+            let (held, source) = (gate.clone(), hand.clone());
+            let entry = NetEntry::new("quay", move |_: &Params| {
+                let own = quay(on_a_thread, &held);
+                let mut b = if inside {
+                    let mut b = NetBuilder::new();
+                    b.exposed();
+                    b.subnet_place("Port", own.build().unwrap());
+                    b
+                } else {
+                    own
+                };
+                b.clock(petritype::Clock::real().source(source.clone()));
+                let (chips, tray) = (
+                    b.place_nested::<Net>("Chips"),
+                    b.place_nested::<Net>("Tray"),
+                );
+                b.stepping(chips, petritype::Stepping::Passive);
+                b.stepping(tray, petritype::Stepping::Passive);
+                b.seed(chips, [papers(), papers()]);
+                b.transition(
+                    "Tick",
+                    (TakeArc::new(chips).named("chip"),),
+                    (tray.named("chip").passing_on("chip"),),
+                    |chip: Lent<Net>| (chip.pass_on(),),
+                )
+                .inline();
+                Ok(b.build().unwrap())
+            });
+            let status = StatusCell::default();
+            let mut owner = Owner::new(vec![entry], status.clone(), Duration::from_secs(30));
+            let wakes = Wakes::of(&mut owner);
+            let mut h = H {
+                owner,
+                status,
+                wakes,
+                next: 0,
+            };
+            let clock =
+                json!({"kind": "simulated", "start": "2026-12-12T09:00:00.000Z", "rate": 1});
+            h.result("load", json!({"net": "quay", "clock": clock}));
+            let mut way = if inside {
+                vec![json!({"place": "Port"})]
+            } else {
+                vec![]
+            };
+            way.push(json!({"place": "Yards", "token": "0", "net": ""}));
+            let yard = h.result("get_state", json!({"path": way}));
+            let the_yard = yard["nested_id"].as_str().unwrap().to_owned();
+            let version = |h: &mut H, id: &str| {
+                h.result("get_state", json!({"nested_id": id}))["marking_version"]
+                    .as_u64()
+                    .unwrap()
+            };
+            let before = version(&mut h, &the_yard);
+            let mut told = Vec::new();
+            let mut hears = |lines: Vec<Value>| {
+                for line in lines {
+                    let event = &line["params"]["event"];
+                    if line["params"]["nested_id"] == json!(the_yard) && event["method"] == "held" {
+                        told.push(event["params"]["marking_version"].as_u64().unwrap());
+                    }
+                }
+            };
+            let named = if inside {
+                json!({})
+            } else {
+                json!({"transition": "Move"})
+            };
+            hears(h.lines("fire", named));
+            if on_a_thread {
+                h.wakes.take(1);
+                hears(h.input(Input::Returned));
+            }
+            // A landing beside it, which takes a token that carries a net.
+            hears(h.lines("fire", json!({"transition": "Tick"})));
+            let between = version(&mut h, &the_yard);
+            hand.move_on(Duration::from_secs(5));
+            hears(h.input(Input::Tick));
+            if on_a_thread {
+                gate.arrivals(1);
+                hears(h.lines("fire", json!({"transition": "Tick"})));
+                gate.open();
+                h.wakes.take(1);
+                hears(h.input(Input::Returned));
+            }
+            assert!(told.len() >= 4, "{case}: {told:?}");
+            let expected: Vec<u64> = (before + 1..).take(told.len()).collect();
+            assert_eq!(told, expected, "{case}: before {before}, between {between}");
+            assert_eq!(between, before + 2, "{case}");
+            assert_eq!(version(&mut h, &the_yard), *told.last().unwrap(), "{case}");
         }
     }
 }

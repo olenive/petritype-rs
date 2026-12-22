@@ -127,10 +127,9 @@ impl Owner {
             self.note_events(&events);
         }
         let loaded = self.loaded.as_mut().expect(HOSTED);
-        // While the transition function of a firing the host launched holds
-        // tokens, or a reservation does, the nets inside them keep their
-        // records.
-        if loaded.flights.is_empty() && loaded.net.in_flight_summary().reserved == 0 {
+        // While a firing the host launched or reserved holds tokens, the
+        // nets inside them keep their records.
+        if loaded.holds_no_token() {
             loaded.prune(&live);
         }
         self.mirror_gauges();

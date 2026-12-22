@@ -1126,7 +1126,7 @@ impl Net {
     /// is under way, each firing whose later try it launches added to
     /// `launched`; without `tries`, a firing between tries is waited for
     /// no longer, and handed back so.
-    fn wait_through(
+    pub(crate) fn wait_through(
         &mut self,
         firings: &[Firing],
         tries: bool,

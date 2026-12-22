@@ -791,3 +791,48 @@ fn the_notification_comes_after_what_landed_and_before_the_answers_that_complete
     );
     h.tries_again();
 }
+
+/// `Ring`'s try, inline and due by then too, waits behind the one refused a
+/// thread at the runner's wake, a net running or not (`rules/firing.md` 27):
+/// the next call launches both, `Charge`'s first.
+#[test]
+fn a_try_due_after_one_refused_a_thread_waits_behind_it_at_a_wake() {
+    for running in [false, true] {
+        let mut h = H::load(|b| {
+            charging(b);
+            let bells = b.place::<u32>("Bells");
+            b.seed(bells, [1]);
+            let rings = declined_first();
+            b.transition(
+                "Ring",
+                (TakeArc::new(bells).named("bell"),),
+                (),
+                move |_: Lent<u32>| rings(),
+            )
+            .inline()
+            .tries(2)
+            .wait_between_tries(Timing::after(secs(5)));
+        });
+        h.charged(false);
+        h.send("fire", json!({"transition": "Ring"}));
+        if running {
+            h.send("start", json!({}));
+        }
+        let lines = h.due_with_no_thread();
+        let expected = if running {
+            "execution_stopped"
+        } else {
+            "thread_unavailable"
+        };
+        assert_eq!(told(&lines), [expected], "{lines:#?}");
+        let lines = h.send("step", json!({}));
+        let tried: Vec<&Value> = lines
+            .iter()
+            .filter(|line| line["method"] == "try_launched")
+            .map(|line| &line["params"]["transition"])
+            .collect();
+        assert_eq!(tried, ["Charge", "Ring"], "{running}");
+        h.wakes.take(1);
+        h.input(Input::Returned);
+    }
+}

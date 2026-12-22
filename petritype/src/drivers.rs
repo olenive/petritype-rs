@@ -4180,6 +4180,71 @@ mod tests {
         assert_eq!(summary.counts.landed, 3);
     }
 
+    /// With no call counting, a try due that gets no worker ends the run in
+    /// either mode, as often as it is made, and `Ring`'s, inline and due
+    /// after it, waits behind it (`firing.md` 27). With a worker to be had
+    /// both launch, the earliest due first.
+    #[test]
+    fn a_try_refused_a_worker_with_no_call_counting_holds_back_those_due_after_it() {
+        for concurrent in [false, true] {
+            let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let mut b = NetBuilder::new();
+            b.clock(crate::Clock::real().source(hand.clone()));
+            for (name, after) in [("Charge", 1), ("Ring", 2)] {
+                let from = b.place::<u32>(format!("{name} in"));
+                b.seed(from, [1]);
+                let calls = std::sync::atomic::AtomicUsize::new(0);
+                let mut made = b.transition(
+                    name,
+                    (TakeArc::new(from).named("n"),),
+                    (),
+                    move |_: Lent<u32>| match calls.fetch_add(1, Ordering::SeqCst) {
+                        0 => Err(std::io::Error::other("failed at first")),
+                        _ => Ok(()),
+                    },
+                );
+                made.tries(2)
+                    .wait_between_tries(crate::Timing::after(Duration::from_secs(after)));
+                if name == "Ring" {
+                    made.inline();
+                }
+            }
+            let mut net = b.build().unwrap();
+            let once = net.step().unwrap();
+            net.wait_through(&once, false, &mut Vec::new()).unwrap();
+            assert!(once.iter().all(Firing::is_between_tries), "{concurrent}");
+            hand.move_on(Duration::from_secs(5));
+            let tells = Arc::clone(&told);
+            net.observe(move |event, _, _| {
+                if let crate::Event::TryLaunched { transition, .. } = event {
+                    tells.lock().unwrap().push(transition.0);
+                }
+            });
+
+            let run_it = |net: &mut Net, hire: Hire| {
+                let crew = Crew::new(net, None, hire, None);
+                let mut tally = Tally::default();
+                if concurrent {
+                    run_concurrent_with(net, Limits::default(), &mut tally, crew)
+                } else {
+                    run_sequential_with(net, Limits::default(), &mut tally, crew)
+                }
+            };
+            for _ in 0..2 {
+                let error = run_it(&mut net, Box::new(no_worker)).expect_err("no worker");
+                let DriverError::ThreadUnavailable { error, .. } = error else {
+                    panic!("{concurrent}: {error}");
+                };
+                assert_eq!(error.name, "Charge", "{concurrent}");
+                assert!(told.lock().unwrap().is_empty(), "{concurrent}");
+                assert_eq!(net.in_flight_summary().between_tries, 2, "{concurrent}");
+            }
+            run_it(&mut net, Box::new(hire)).unwrap();
+            assert_eq!(*told.lock().unwrap(), [0, 1], "{concurrent}");
+        }
+    }
+
     /// Two transitions on threads, `First` and `Second`, one token each,
     /// each transition function waiting for its own channel to say go.
     fn gated() -> (Net, [TransitionId; 2], [mpsc::Sender<()>; 2]) {

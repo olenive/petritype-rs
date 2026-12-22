@@ -1,15 +1,22 @@
 //! Where the system gives no thread for a due try while a call on a thread
 //! counts, that try waits, and so does every other whose function needs a
 //! thread; a try due after it whose function needs none, inline or async,
-//! launches in the same call (`rules/firing.md` 15, 27). The clock reads a
-//! source moved by hand, and the function that counts waits at a gate.
+//! launches in the same call (`rules/firing.md` 15, 27). With no call
+//! counting, the call ends with the refusal, and every try due after the one
+//! refused waits behind it, one that needs no thread included. The clock
+//! reads a source moved by hand, and the function that counts waits at a
+//! gate.
 
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use petritype::control::Value;
 use petritype::drivers::{self, Limits, Mode, RunSignal};
-use petritype::{Clock, Lent, Loan, ManualTime, Net, NetBuilder, PlaceRef, TakeArc, Timing};
+use petritype::{
+    Clock, Event, Firing, Launch, Lent, Loan, ManualTime, Net, NetBuilder, NetError, PlaceRef,
+    TakeArc, Timing,
+};
 
 mod support;
 use support::executors::ByHand;
@@ -30,7 +37,8 @@ fn refusing_starter(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
 
 /// `Slow`, on a thread, at `gate`; and, each failing its first try and
 /// passing its second, due a second apart in this order: `Charge` on a
-/// thread, `Ring`, inline or async, and `Print` on a thread.
+/// thread, `Ring`, inline or async, and `Print` on a thread; and `Book`,
+/// inline, which waits for its launch, with no token.
 struct Desk {
     net: Net,
     rang: PlaceRef<u32>,
@@ -94,6 +102,16 @@ fn desk(ring_async: bool) -> Desk {
             }
         }
     }
+    let bookings = b.place::<u32>("Bookings");
+    b.transition(
+        "Book",
+        (TakeArc::new(bookings).named("booking"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline()
+    .waits_for_launch();
+    b.exposed();
     let mut net = b.build().unwrap();
     net.set_thread_starter(refusing_starter);
     let by_hand = ByHand::new();
@@ -110,7 +128,16 @@ fn desk(ring_async: bool) -> Desk {
 impl Desk {
     /// Every try failed once, each next one due, and `Slow` in flight.
     fn all_due_beside_slow(&mut self, ring_async: bool) {
-        for name in TRIED {
+        self.all_fail_once(ring_async);
+        let slow = self.net.transition_named("Slow").unwrap();
+        self.net.fire(slow).unwrap();
+        self.gate.arrivals(1);
+        self.hand.move_on(Duration::from_secs(5));
+    }
+
+    /// Every try failed once, the first due next in a second: the firings.
+    fn all_fail_once(&mut self, ring_async: bool) -> [Firing; 3] {
+        TRIED.map(|name| {
             let returns = Returns::of(&mut self.net);
             let transition = self.net.transition_named(name).unwrap();
             let firing = self.net.fire(transition).unwrap().expect("named");
@@ -122,11 +149,8 @@ impl Desk {
             }
             self.net.catch_up().unwrap();
             assert!(firing.is_between_tries(), "{name}");
-        }
-        let slow = self.net.transition_named("Slow").unwrap();
-        self.net.fire(slow).unwrap();
-        self.gate.arrivals(1);
-        self.hand.move_on(Duration::from_secs(5));
+            firing
+        })
     }
 
     /// The transitions with a firing between tries.
@@ -194,5 +218,72 @@ fn a_run_launches_a_due_try_that_needs_no_thread_after_one_refused_a_thread() {
     for name in TRIED {
         let out = desk.net.place_named(&format!("{name} out")).unwrap();
         assert_eq!(desk.net.count(out), 1, "{name}");
+    }
+}
+
+/// With no call counting, each call that would launch the tries due ends
+/// with the refusal of `Charge`, due first, as often as it is made, and
+/// launches nothing: neither `Ring`, which needs no thread, nor `Print`, nor
+/// anything of its own. Once a thread can be had, the next call launches all
+/// three, the earliest due first. The drivers' own tests hold a run.
+#[test]
+fn with_no_call_counting_the_tries_due_after_one_refused_a_thread_wait_behind_it() {
+    for ring_async in [false, true] {
+        for call in [
+            "catch_up",
+            "catch_up_deep",
+            "step",
+            "fire",
+            "fire by name",
+            "fire of a turn",
+            "launch",
+            "cancel",
+            "wait",
+        ] {
+            let case = format!("{call}, async {ring_async}");
+            let mut desk = desk(ring_async);
+            let bookings = desk.net.place_ref::<u32>("Bookings").unwrap();
+            desk.net.put(bookings, 1);
+            let named = |net: &Net, name: &str| net.transition_named(name).unwrap();
+            let (slow, book) = (named(&desk.net, "Slow"), named(&desk.net, "Book"));
+            let booked = desk.net.fire(book).unwrap().expect("reserved");
+            let [charge, ..] = desk.all_fail_once(ring_async);
+            desk.hand.move_on(Duration::from_secs(5));
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let tells = Arc::clone(&told);
+            desk.net.observe(move |event, _, _| match event {
+                Event::TryLaunched { transition, .. } | Event::Launched { transition, .. } => {
+                    tells.lock().unwrap().push(*transition);
+                }
+                _ => {}
+            });
+
+            let net = &mut desk.net;
+            REFUSING.set(true);
+            for _ in 0..2 {
+                let refused = match call {
+                    "catch_up" => net.catch_up().map(drop),
+                    "catch_up_deep" => net.catch_up_deep().map(drop),
+                    "step" => net.step().map(drop),
+                    "fire" => net.fire(None).map(drop),
+                    "fire by name" => net.fire(slow).map(drop),
+                    "fire of a turn" => net.fire_turn_with(Launch::default(), |_, _| {}).map(drop),
+                    "launch" => net.launch(book, Value::None).map(drop),
+                    "cancel" => net.cancel(book).map(drop),
+                    _ => net.wait(std::slice::from_ref(&charge)).map(drop),
+                };
+                let Err(NetError::ThreadUnavailable(refused)) = refused else {
+                    panic!("{case}: {refused:?}");
+                };
+                assert_eq!(refused.name, "Charge", "{case}");
+                assert!(booked.is_reserved(), "{case}");
+                assert!(told.lock().unwrap().is_empty(), "{case}");
+                assert_eq!(net.firings_between_tries().len(), 3, "{case}");
+            }
+            REFUSING.set(false);
+            net.catch_up().unwrap();
+            let order = TRIED.map(|name| named(net, name));
+            assert_eq!(*told.lock().unwrap(), order, "{case}");
+        }
     }
 }

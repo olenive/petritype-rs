@@ -631,7 +631,11 @@ impl Net {
     /// of a firing between tries in any net of the tree no firing holds
     /// still. While there is one and nothing is in flight, the net waits for
     /// the clock. `None` when there is none.
-    pub(crate) fn due_later(&self) -> Option<SystemTime> {
+    ///
+    /// Hidden: for the runner crate, whose started net sleeps while there is
+    /// one.
+    #[doc(hidden)]
+    pub fn due_later(&self) -> Option<SystemTime> {
         self.readiness().first_due_after(self.now())
     }
 
@@ -738,10 +742,31 @@ impl Net {
     /// launched for; and without `rechecks` every recheck, which launches
     /// nothing itself.
     pub(crate) fn first_due_of(&self, in_flight: bool, rechecks: bool) -> Option<Due> {
+        let wanted = |kind| rechecks || kind != DueKind::Recheck;
+        let mut due = self.own_due(in_flight, &wanted);
+        self.each_inside(&mut |inside| {
+            if let Some(inner) = inside.net.first_due_of(in_flight, rechecks)
+                && due.as_ref().is_none_or(|due| inner.at < due.at)
+            {
+                due = Some(Due {
+                    path: std::iter::once(inside.step.clone())
+                        .chain(inner.path)
+                        .collect(),
+                    ..inner
+                });
+            }
+        });
+        due
+    }
+
+    /// The earliest thing due of this net's own, of a kind `wanted`: among
+    /// instants alike, in the order [`first_due`](Net::first_due) gives.
+    /// Without `in_flight`, no deadline of a firing in flight.
+    pub(crate) fn own_due(&self, in_flight: bool, wanted: &dyn Fn(DueKind) -> bool) -> Option<Due> {
         let fires = self
             .earliest_wait()
             .map(|(at, index)| (at, index, DueKind::Fire));
-        let rechecked = rechecks
+        let rechecked = wanted(DueKind::Recheck)
             .then(|| self.earliest_recheck())
             .flatten()
             .map(|(at, index)| (at, index, DueKind::Recheck));
@@ -759,31 +784,19 @@ impl Net {
             DueKind::Deadline(firing) => (2, firing.0),
             DueKind::Try(firing) => (3, firing.0),
         };
-        let own = [fires, rechecked, deadline, tried]
+        [fires, rechecked, deadline, tried]
             .into_iter()
             .flatten()
-            .min_by_key(|&(at, index, kind)| (at, order(index, kind)));
-        let mut due = own.map(|(at, index, kind)| Due {
-            at,
-            transition: TransitionId::of(self.id, index),
-            name: self.transitions[index].name.clone(),
-            net: self.id,
-            path: Vec::new(),
-            kind,
-        });
-        self.each_inside(&mut |inside| {
-            if let Some(inner) = inside.net.first_due_of(in_flight, rechecks)
-                && due.as_ref().is_none_or(|due| inner.at < due.at)
-            {
-                due = Some(Due {
-                    path: std::iter::once(inside.step.clone())
-                        .chain(inner.path)
-                        .collect(),
-                    ..inner
-                });
-            }
-        });
-        due
+            .filter(|&(_, _, kind)| wanted(kind))
+            .min_by_key(|&(at, index, kind)| (at, order(index, kind)))
+            .map(|(at, index, kind)| Due {
+                at,
+                transition: TransitionId::of(self.id, index),
+                name: self.transitions[index].name.clone(),
+                net: self.id,
+                path: Vec::new(),
+                kind,
+            })
     }
 
     /// The instant the next try of each firing of this net's own between

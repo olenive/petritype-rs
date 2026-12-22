@@ -7,7 +7,9 @@
 //! firing of the net around a subnet that holds one of its port's tokens,
 //! the subnet the net asked or one below it, the runner names it from that
 //! net, as a field and in the words; and it finds from the loaded net the
-//! firing that has the thread a net inside waits for.
+//! firing that has the thread a net inside waits for, and names the net of
+//! one that holds the net asked, or a net around it, where something is
+//! due there.
 
 use petritype::{Net, NetId, PlaceId};
 
@@ -26,6 +28,33 @@ pub(super) type Around<'a> = Option<(&'a Net, &'a [(PlaceId, PlaceId)])>;
 /// `(port, window)` pairs, and its address from the loaded net.
 type Windowed<'a> = (&'a Net, Vec<(PlaceId, PlaceId)>, Address);
 
+/// The net of a firing that holds the net asked, or a net around it, which
+/// no way down from the net asked leads to: its address from the loaded net,
+/// and its name in the library's words and on the wire.
+pub(super) struct HolderAround {
+    address: Address,
+    named: Named,
+}
+
+impl HolderAround {
+    /// The net `id` of the tree of `outer`, the loaded net, `loaded` its id
+    /// and the name `load` gave it: `None` for one that is not there.
+    pub(super) fn find(outer: &Net, id: NetId, loaded: (NetId, &'static str)) -> Option<Self> {
+        if outer.id() == id {
+            return Some(HolderAround {
+                address: (None, None),
+                named: Named::in_tree(outer, loaded),
+            });
+        }
+        let found = super::address::find_live(outer, id)?;
+        let net = *super::address::along_path(outer, &found.path).last()?;
+        Some(HolderAround {
+            named: Named::in_tree(net, loaded),
+            address: (Some(found.path), Some(id.to_string())),
+        })
+    }
+}
+
 /// `found`, what the net `asked` waits for, as the wire carries it,
 /// `prefix` the path from the loaded net to `asked`, empty for the loaded
 /// net itself, `around` the net around `asked` where it is a subnet, and
@@ -36,6 +65,18 @@ pub(super) fn wire(
     around: Around<'_>,
     loaded: (NetId, &'static str),
     found: &petritype::Waiting,
+) -> protocol::Waiting {
+    wire_held(asked, prefix, around, loaded, (found, None))
+}
+
+/// [`wire`], `whose` the net of the firing that holds the net something is
+/// due in, where that is around `asked`.
+pub(super) fn wire_held(
+    asked: &Net,
+    prefix: &[PathStep],
+    around: Around<'_>,
+    loaded: (NetId, &'static str),
+    (found, whose): (&petritype::Waiting, Option<&HolderAround>),
 ) -> protocol::Waiting {
     let way = |steps: &[petritype::PathStep]| way(asked, prefix, steps);
     let named = |net: &Net| Named::in_tree(net, loaded);
@@ -60,13 +101,8 @@ pub(super) fn wire(
             said.firing = Some(launch.firing.get());
             said.transition = Some(launch.name.clone());
             said.clock = launch.clock.as_ref().map(|clock| {
-                Box::new(wire(
-                    asked,
-                    prefix,
-                    around,
-                    loaded,
-                    &petritype::Waiting::Clock(clock.clone()),
-                ))
+                let clock = petritype::Waiting::Clock(clock.clone());
+                Box::new(wire_held(asked, prefix, around, loaded, (&clock, whose)))
             });
         }
         petritype::Waiting::Thread(thread) => {
@@ -87,6 +123,19 @@ pub(super) fn wire(
                 _ => WaitingDue::Fire,
             });
             said.switched_off = Some(clock.switched_off);
+            said.holder = clock.holder.as_ref().map(|held| {
+                let (holder, named) = match whose {
+                    Some(HolderAround { address, named }) => {
+                        (holder(held, &|_| address.clone()), Some(named))
+                    }
+                    None => (holder(held, &way), None),
+                };
+                let inside = || named_at(asked, &held.path, loaded);
+                if let Some(named) = named.cloned().or_else(inside) {
+                    said.words = renamed(&said.words, &[("of ", named)]);
+                }
+                holder
+            });
         }
         petritype::Waiting::Switch(switch) => {
             said.kind = WaitingKind::Switch;
@@ -176,6 +225,22 @@ pub(super) fn with_thread_holder(
         state: WaitingHolderState::InFlight,
     });
     said
+}
+
+/// The net `path` leads down to from `asked`, that net for an empty one, as
+/// the library and the wire name it.
+fn named_at(
+    asked: &Net,
+    path: &[petritype::PathStep],
+    loaded: (NetId, &'static str),
+) -> Option<Named> {
+    let nets = along(asked, path);
+    let net = match path {
+        [] => asked,
+        _ if nets.len() == path.len() => nets.last()?,
+        _ => return None,
+    };
+    Some(Named::in_tree(net, loaded))
 }
 
 /// What the library's words say before the firing that has a thread, and

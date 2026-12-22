@@ -105,7 +105,8 @@ pub struct Waiting {
     #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
     pub token_use: Option<WaitingUse>,
     /// For a free token or a net held still, the firing that holds it; for a
-    /// thread, the firing that has one.
+    /// thread, the firing that has one; for the clock, the firing that holds
+    /// the net what is due is in, absent where none does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<WaitingHolder>,
 }
@@ -171,8 +172,9 @@ pub struct WaitingToken {
     pub id: String,
 }
 
-/// The firing that holds a token a [`Waiting`] names, or has the thread one
-/// waits for.
+/// The firing that holds a token a [`Waiting`] names, has the thread one
+/// waits for, or holds the net something one of kind `clock` names is due
+/// in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingHolder {
     /// The firing, in its net.
@@ -186,11 +188,11 @@ pub struct WaitingHolder {
     /// That net's nested id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested_id: Option<String>,
-    /// What holds the token.
+    /// How it holds the token, the thread or the net.
     pub state: WaitingHolderState,
 }
 
-/// What holds a token a [`Waiting`] names.
+/// How a firing holds what a [`Waiting`] names it for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitingHolderState {
@@ -198,9 +200,12 @@ pub enum WaitingHolderState {
     Reads,
     /// The firing's function, abandoned, keeps it.
     Keeps,
-    /// A firing in flight in a net the token carries, or with the thread.
+    /// A firing in flight in a net the token carries, or with the thread;
+    /// or, of a net something is due in, one that has taken the token that
+    /// carries it or has an arc on a port of its subnet.
     InFlight,
-    /// A firing reserved, or between tries, in a net the token carries.
+    /// A firing reserved, or between tries, in a net the token carries; or,
+    /// of a net something is due in, holding it as one in flight does.
     Reserved,
 }
 

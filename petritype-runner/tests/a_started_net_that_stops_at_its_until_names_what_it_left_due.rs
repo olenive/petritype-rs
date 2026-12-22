@@ -509,8 +509,8 @@ fn pinging() -> Net {
 
 /// `Mix`, in flight at the instant, took the token whose net has `Ping`
 /// due: the stop says where that token was taken from, a place of the net's
-/// own or a port of its subnet `Hall`, and the net's nested id, whether or
-/// not the net it was taken from has something timed of its own.
+/// own or a port of its subnet `Hall`, the net's nested id and who holds it,
+/// whether or not the net it was taken from has something timed of its own.
 #[test]
 fn a_started_net_names_what_is_due_in_a_net_its_firing_in_flight_took() {
     for (port, beside) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -589,9 +589,11 @@ fn a_started_net_names_what_is_due_in_a_net_its_firing_in_flight_took() {
                     "switched_off": false,
                     "path": path,
                     "nested_id": taken,
+                    "holder": {"firing": 1, "transition": "Mix", "state": "in_flight"},
                     "words": format!(
                         "waits for the clock: transition \"Ping\" has been due to fire since \
-                         {} (in the net of token 0 of place \"Jobs\"){within}",
+                         {}, its net held by firing 1 of transition \"Mix\" of net \"net\", until \
+                         it lands (in the net of token 0 of place \"Jobs\"){within}",
                         at(4)
                     ),
                 })

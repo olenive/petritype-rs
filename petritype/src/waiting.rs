@@ -32,11 +32,12 @@ pub enum Waiting {
     /// In a net inside another, with nothing in flight in it or a net inside
     /// it: all that would launch waits for a thread that a firing outside
     /// it has. A [`Clock`](Waiting::Clock) that names what was due by a
-    /// run's instant ([`Limits::until`](crate::drivers::Limits::until)) goes
-    /// before it.
+    /// run's instant ([`Limits::until`](crate::drivers::Limits::until)), or
+    /// what is due in a net a firing holds, goes before it.
     Thread(ThreadWaiting),
-    /// The clock: nothing is in flight in the tree, and something a run
-    /// wakes for is due later.
+    /// The clock: something is due in a net a firing holds, whatever is in
+    /// flight, and waits until that firing lets go; or nothing is in flight
+    /// in the tree, and something a run wakes for is due later.
     Clock(ClockWaiting),
     /// A firing between tries waits for its transition to be switched on,
     /// with no deadline that comes first.
@@ -104,7 +105,10 @@ pub struct ThreadWaiting {
 
 /// The net waits for the clock ([`Waiting::Clock`]): the first thing due
 /// later that a run wakes for, or a recheck that comes sooner, and of
-/// things due at one instant the one a run does first.
+/// things due at one instant the one a run does first. Or, before any of
+/// those, the first timed transition, try or deadline between tries that
+/// has come due in a net a firing holds, and waits until that firing,
+/// [`holder`](ClockWaiting::holder), lets go (`rules/time.md` 20).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ClockWaiting {
@@ -112,12 +116,15 @@ pub struct ClockWaiting {
     /// 2027-01-15T08:00:10.000Z`, said where; for an instant at or before
     /// the clock's reading, `has been due to fire since ...`, `has been due
     /// to be asked again since ...`, `the next try of ... has been due since
-    /// ...` and `reached its net_time_deadline at ...`.
+    /// ...` and `reached its net_time_deadline at ...`; and where a firing
+    /// holds its net, `..., its net held by firing 1 of transition "Look" of
+    /// net "yard", until it lands or is cancelled`.
     pub words: String,
     /// The instant, on the tree's clock. At or before the clock's reading
     /// where a run given an instant, on either clock, ended at something
     /// due it could not bring about
-    /// ([`RunSummary::waiting`](crate::drivers::RunSummary::waiting)).
+    /// ([`RunSummary::waiting`](crate::drivers::RunSummary::waiting)), and
+    /// where [`holder`](ClockWaiting::holder) says who holds its net.
     pub at: SystemTime,
     /// What is due then, with the firing for a deadline or a try.
     pub what: DueKind,
@@ -130,6 +137,15 @@ pub struct ClockWaiting {
     /// Whether it is the deadline of a firing between tries whose
     /// transition is switched off.
     pub switched_off: bool,
+    /// The firing that holds the net it is due in, for what has come due and
+    /// waits until that firing lets go: a timed transition or a try in a net
+    /// whose token a firing has taken or reads, or an abandoned function
+    /// keeps, or in a subnet a firing holds at one of its ports, at any
+    /// depth inside; and the deadline of a firing between tries in the
+    /// first alone, since at a port it fails its firing at the next call.
+    /// Where several hold it, the first of [`Net::net_held_by`]. `None` for
+    /// anything else.
+    pub holder: Option<WaitingHolder>,
 }
 
 /// A firing between tries waits for its transition to be switched on
@@ -217,8 +233,9 @@ pub struct WaitingToken {
     pub id: TokenId,
 }
 
-/// The firing that holds a token a [`Waiting`] names, or has the thread a
-/// [`ThreadWaiting`] waits for.
+/// The firing that holds a token a [`Waiting`] names, has the thread a
+/// [`ThreadWaiting`] waits for, or holds the net something a
+/// [`ClockWaiting`] names is due in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WaitingHolder {
@@ -231,11 +248,11 @@ pub struct WaitingHolder {
     /// The way down to its net from the net asked, empty for that net, and
     /// for a [`ThreadWaiting`]'s, whose net no way down leads to.
     pub path: Vec<PathStep>,
-    /// What holds the token.
+    /// How it holds the token, the thread or the net.
     pub state: HolderState,
 }
 
-/// What holds a token a [`Waiting`] names.
+/// How a firing holds what a [`Waiting`] names it for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum HolderState {
@@ -243,11 +260,14 @@ pub enum HolderState {
     Reads,
     /// The firing's function, abandoned, was handed it, until it returns.
     Keeps,
-    /// The firing is in flight: in a net the token carries, at any depth, or
-    /// with the thread waited for.
+    /// The firing is in flight: in a net the token carries, at any depth,
+    /// or with the thread waited for; or, holding a net something is due in,
+    /// it has taken the token that carries the net or has an arc on a port
+    /// of its subnet.
     InFlight,
     /// The firing is reserved, or between tries, in a net the token
-    /// carries, at any depth.
+    /// carries, at any depth; or, holding a net something is due in, as one
+    /// in flight does.
     Reserved,
 }
 
@@ -310,9 +330,58 @@ pub(crate) struct TokenHolder {
     of: String,
 }
 
+/// How a net is held as something due in it is judged: by nothing; at a port
+/// of a subnet it is, or is inside, where a firing has an arc on one; or by
+/// the token that carries it, or a net it is inside, which a firing has
+/// taken or reads or whose abandoned function keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum HeldAs {
+    Free,
+    AtPort,
+    ByToken,
+}
+
+/// Where a net asked what it waits for is looked at from: the net itself,
+/// or a net around it, which sees the firings that hold it, and how those
+/// hold it.
+#[derive(Clone, Copy)]
+struct Seen<'a> {
+    from: &'a Net,
+    held: HeldAs,
+}
+
+/// What a net waits for on the clock, and the net of the firing that holds
+/// what is due, where no way down from the net asked leads to it.
+struct OnClock {
+    clock: ClockWaiting,
+    around: Option<NetId>,
+}
+
 /// Whether the function of a transition of a net can start now, as far as
 /// the thread limit goes.
 type CanStart<'a> = &'a dyn Fn(&Net, TransitionId) -> bool;
+
+/// The firing that holds a net, as [`net_holder`](Net::net_holder) finds it:
+/// its net; it, its path not yet worked out; and who that is in words, until
+/// when it holds the net included.
+struct NetHolder {
+    net: NetId,
+    holder: WaitingHolder,
+    who: String,
+}
+
+/// Whether something of `kind`, once due in a net `held` so, waits until the
+/// firing that holds the net lets go: a timed transition and a try do
+/// (`nets-inside-nets.md` 5, 20), and the deadline of a firing between tries
+/// in a net held by its token, where one held at a port fails its firing at
+/// the next call. A recheck is made as the net is read.
+fn waits_until_let_go(kind: DueKind, held: HeldAs) -> bool {
+    match kind {
+        DueKind::Fire | DueKind::Try(_) => held != HeldAs::Free,
+        DueKind::Deadline(_) => held == HeldAs::ByToken,
+        DueKind::Recheck => false,
+    }
+}
 
 /// A launch a round would make but for its function, which cannot start
 /// ([`Net::would_launch_with`]): its transition, with its name, for a due
@@ -339,6 +408,13 @@ impl Net {
     /// - a firing reserved, here or in a net inside, waits for its
     ///   [launch](Net::launch) ([`LaunchWaiting`]), with what the net waits
     ///   for on the clock beside it;
+    /// - what is due in a net a firing holds, taken or read with its token
+    ///   or held at a port of its subnet, or that its abandoned function
+    ///   keeps ([`ClockWaiting`], its [`holder`](ClockWaiting::holder) that
+    ///   firing), whatever is in flight: a timed transition, a try or, but
+    ///   at a port, the deadline of a firing between tries, which waits until
+    ///   that firing lets go. A firing of a net around this one that holds
+    ///   it is not seen from here: ask the net around;
     /// - in a net inside another, all that would launch, a due try among it,
     ///   waits for a thread that a firing outside it, in a net around it, has
     ///   ([`ThreadWaiting`]), nothing being in flight in it or a net inside
@@ -408,12 +484,58 @@ impl Net {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn waiting(&self) -> Option<Waiting> {
-        let _work = self.begin_need();
-        match self.would_launch() {
-            Err(_) => None,
-            Ok(true) if self.thread_waiting().is_none() => None,
-            Ok(_) => self.first_waiting(None),
+        self.waiting_seen(self.seen()).map(|(waiting, _)| waiting)
+    }
+
+    /// What `asked`, this net or a net inside it at any depth, taken by a
+    /// firing or not, waits for, as [`waiting`](Net::waiting) of it says,
+    /// but that a firing of a net around it, up to this one, that holds it
+    /// is seen: what is due there and waits until that firing lets go is
+    /// then the clock's answer, with that firing as its
+    /// [`holder`](ClockWaiting::holder). Such a holder's
+    /// [`path`](WaitingHolder::path) is empty, no way down from `asked`
+    /// leading to its net, whose id comes beside the answer.
+    ///
+    /// Hidden: for the runner crate, which tells what each net of a tree
+    /// waits for.
+    #[doc(hidden)]
+    pub fn waiting_inside(&self, asked: &Net) -> Option<(Waiting, Option<NetId>)> {
+        let mut seen = asked.seen();
+        if self.id != asked.id
+            && self.holds_anything()
+            && let Some(way) = self.find_way_in_hold(asked.id)
+        {
+            let path: Vec<PathStep> = way.into_iter().map(|level| level.step).collect();
+            seen = Seen {
+                from: self,
+                held: self.held_along(HeldAs::Free, &path),
+            };
         }
+        asked.waiting_seen(seen)
+    }
+
+    /// This net asked, looked at from itself.
+    fn seen(&self) -> Seen<'_> {
+        Seen {
+            from: self,
+            held: HeldAs::Free,
+        }
+    }
+
+    /// [`waiting`](Net::waiting), this net looked at from `seen`, with the
+    /// net of a holder no way down from this one leads to. A net itself held
+    /// launches nothing, so that where something due in it waits, that is
+    /// its answer.
+    fn waiting_seen(&self, seen: Seen<'_>) -> Option<(Waiting, Option<NetId>)> {
+        let _work = self.begin_need();
+        if seen.held == HeldAs::Free || self.due_and_held(seen).is_none() {
+            match self.would_launch() {
+                Err(_) => return None,
+                Ok(true) if self.thread_waiting().is_none() => return None,
+                Ok(_) => {}
+            }
+        }
+        self.first_waiting(None, seen)
     }
 
     /// What a run that has come to rest says it waits for
@@ -438,8 +560,9 @@ impl Net {
             .filter(|due| due.at <= now);
         match stuck {
             Some(due) => {
-                let stuck = self.due_waiting(due);
-                self.first_waiting(stuck)
+                let stuck = self.due_waiting(due, self.seen());
+                self.first_waiting(stuck, self.seen())
+                    .map(|(waiting, _)| waiting)
             }
             None => self.waiting(),
         }
@@ -712,7 +835,10 @@ impl Net {
         if more && left.is_none() && (capped || self.thread_waiting().is_none()) {
             return Ok((false, None));
         }
-        let waiting = self.first_waiting(left.and_then(|due| self.due_waiting(due)));
+        let left = left.and_then(|due| self.due_waiting(due, self.seen()));
+        let waiting = self
+            .first_waiting(left, self.seen())
+            .map(|(waiting, _)| waiting);
         Ok((waiting.is_none(), waiting))
     }
 
@@ -744,9 +870,9 @@ impl Net {
         let left = self.left_due_by(until, launches || in_flight);
         let more = in_flight || self.a_round_more(launches)?;
         Ok(left
-            .and_then(|due| self.due_waiting(due))
-            .and_then(|clock| self.first_waiting(Some(clock)))
-            .map(|waiting| (waiting, more)))
+            .and_then(|due| self.due_waiting(due, self.seen()))
+            .and_then(|clock| self.first_waiting(Some(clock), self.seen()))
+            .map(|(waiting, _)| (waiting, more)))
     }
 
     /// Whether the choice of this net, at `way` from the net a run runs, or
@@ -882,10 +1008,28 @@ impl Net {
 
     /// The first kind of [`Waiting`] that holds, nothing able to launch but
     /// for a thread a firing outside has;
-    /// `stuck`, where given, what the net waits for on the clock.
-    fn first_waiting(&self, stuck: Option<ClockWaiting>) -> Option<Waiting> {
+    /// `stuck`, where given, what the net waits for on the clock, and else
+    /// what is due in a net a firing holds, `seen` where this net is looked
+    /// at from ([`due_and_held`](Net::due_and_held)). With the net of a
+    /// holder no way down from this one leads to.
+    fn first_waiting(
+        &self,
+        stuck: Option<OnClock>,
+        seen: Seen<'_>,
+    ) -> Option<(Waiting, Option<NetId>)> {
+        let stuck = stuck.or_else(|| self.due_waiting(self.due_and_held(seen)?, seen));
         let left_due = stuck.is_some();
-        let clock = stuck.or_else(|| self.clock_waiting());
+        let (clock, around) = match stuck {
+            Some(OnClock { clock, around }) => (Some(clock), around),
+            None => (self.clock_waiting(), None),
+        };
+        self.first_beside(clock, left_due)
+            .map(|waiting| (waiting, around))
+    }
+
+    /// [`first_waiting`](Net::first_waiting), the net waiting for `clock` on
+    /// the clock, for something due already where `left_due`.
+    fn first_beside(&self, clock: Option<ClockWaiting>, left_due: bool) -> Option<Waiting> {
         if let Some((path, (firing, transition, name))) = self.first_reserved() {
             return Some(Waiting::Launch(LaunchWaiting {
                 words: format!(
@@ -1003,14 +1147,225 @@ impl Net {
         Some(self.clock_said(path, here))
     }
 
-    /// `due`, found down its path from this net, as a [`ClockWaiting`].
-    fn due_waiting(&self, due: Due) -> Option<ClockWaiting> {
+    /// `due`, found down its path from this net, looked at from `seen`, as a
+    /// [`ClockWaiting`], with the firing that holds its net where it has
+    /// come due and waits until that lets go.
+    fn due_waiting(&self, due: Due, seen: Seen<'_>) -> Option<OnClock> {
         let net = due
             .path
             .iter()
             .try_fold(self, |net, step| net.step_into(step))?;
-        let here = net.due_here(due.transition.0 as usize, due.at, due.kind);
-        Some(self.clock_said(due.path, here))
+        let mut here = net.due_here(due.transition.0 as usize, due.at, due.kind);
+        let held = self.held_along(seen.held, &due.path);
+        let holder = (due.at <= self.now() && waits_until_let_go(due.kind, held))
+            .then(|| seen.from.net_holder(net.id, held))
+            .flatten();
+        let Some(NetHolder {
+            net: whose,
+            mut holder,
+            who,
+        }) = holder
+        else {
+            let clock = self.clock_said(due.path, here);
+            return Some(OnClock {
+                clock,
+                around: None,
+            });
+        };
+        here.words = format!("{}, its net held by {who}", here.words);
+        let way = match whose == self.id {
+            true => Some(Vec::new()),
+            false => self.find_way_in_hold(whose),
+        };
+        let around = way.is_none().then_some(whose);
+        holder.path = way.into_iter().flatten().map(|level| level.step).collect();
+        Some(OnClock {
+            clock: ClockWaiting {
+                holder: Some(holder),
+                ..self.clock_said(due.path, here)
+            },
+            around,
+        })
+    }
+
+    /// The first thing due at or before the clock's reading, in this net,
+    /// looked at from `seen`, or in a net inside it, at any depth, that waits
+    /// until a firing lets go of its net
+    /// ([`waits_until_let_go`]), whatever is in flight; among instants alike
+    /// the one met first in walk order. `None` where nothing does.
+    fn due_and_held(&self, seen: Seen<'_>) -> Option<Due> {
+        if seen.held == HeldAs::Free && !self.holds_anything() {
+            return None;
+        }
+        let mut found = Vec::new();
+        self.held_dues(seen.held, self.now(), &mut Vec::new(), &mut found);
+        found.sort_by_key(|(due, _)| due.at);
+        found
+            .into_iter()
+            .find(|(due, held)| seen.from.net_holder(due.net, *held).is_some())
+            .map(|(due, _)| due)
+    }
+
+    /// Whether a firing of this net, or of a net inside it, or an abandoned
+    /// function there, may hold a net.
+    fn holds_anything(&self) -> bool {
+        let summary = self.summary();
+        self.holds_nets
+            && (summary.flights + summary.waiting() > 0 || !summary.abandoned.is_empty())
+    }
+
+    /// The first thing due by `now` that waits until a firing lets go, of
+    /// this net, at `path` and `held` so, and of each net inside it, in walk
+    /// order, with how its net is held, into `found`.
+    fn held_dues(
+        &self,
+        held: HeldAs,
+        now: SystemTime,
+        path: &mut Vec<PathStep>,
+        found: &mut Vec<(Due, HeldAs)>,
+    ) {
+        if held != HeldAs::Free
+            && let Some(due) = self
+                .own_due(false, &|kind| waits_until_let_go(kind, held))
+                .filter(|due| due.at <= now)
+        {
+            let path = path.clone();
+            found.push((Due { path, ..due }, held));
+        }
+        self.each_inside(&mut |inside| {
+            let by_token = matches!(inside.step, PathStep::Token { .. });
+            let held = held.max(match (by_token, inside.held || !inside.at_rest) {
+                (_, false) => HeldAs::Free,
+                (true, true) => HeldAs::ByToken,
+                (false, true) => HeldAs::AtPort,
+            });
+            if held == HeldAs::Free && !inside.net.holds_anything() {
+                return;
+            }
+            path.push(inside.step.clone());
+            inside.net.held_dues(held, now, path, found);
+            path.pop();
+        });
+    }
+
+    /// How the net `path` leads down to from this one is held, this one
+    /// `held` so.
+    fn held_along(&self, held: HeldAs, path: &[PathStep]) -> HeldAs {
+        let mut held = held;
+        let mut at = Some(self);
+        for step in path {
+            let Some(net) = at else {
+                break;
+            };
+            held = held.max(match step {
+                PathStep::Subnet { place } if net.subnet_held_by(*place).is_some() => {
+                    HeldAs::AtPort
+                }
+                PathStep::Token { place, token, .. } if net.in_use_or_taken(*place, *token) => {
+                    HeldAs::ByToken
+                }
+                _ => HeldAs::Free,
+            });
+            at = net.step_into(step);
+        }
+        held
+    }
+
+    /// Whether the token `token` of `place` is out of its place, taken by a
+    /// firing, or read there.
+    fn in_use_or_taken(&self, place: PlaceId, token: TokenId) -> bool {
+        crate::net::slot_of(&self.places, place).is_some_and(|slot| {
+            slot.position(token)
+                .is_none_or(|at| crate::place::is_read(&slot.tokens[at].1))
+        })
+    }
+
+    /// The firing of this net, or of a net inside it, that holds the net
+    /// `held` so, a net inside this one: the first
+    /// [`net_held_by`](Net::net_held_by) lists, for one held by a token; for
+    /// one held at a port, the first firing of the transition that holds the
+    /// nearest subnet around it so ([`subnet_held_by`](Net::subnet_held_by)),
+    /// one in flight before one reserved. `None` where none is listed, as
+    /// while the thread of a firing that has ended still has its tokens.
+    fn net_holder(&self, net: NetId, held: HeldAs) -> Option<NetHolder> {
+        let (side, firing, index) = match held {
+            HeldAs::Free => return None,
+            HeldAs::ByToken => {
+                let first = *self.net_held_by(net).first()?;
+                let side = self.net_in_tree(first.net)?;
+                (side, first.firing, first.transition.0 as usize)
+            }
+            HeldAs::AtPort => {
+                let mut nearest = None;
+                let mut at = self;
+                for level in self.find_way_in_hold(net)? {
+                    if let PathStep::Subnet { place } = level.step
+                        && let Some(transition) = at.subnet_held_by(place)
+                    {
+                        nearest = Some((at, transition.0 as usize));
+                    }
+                    at = at.step_into(&level.step)?;
+                }
+                let (side, index) = nearest?;
+                let first = side.transitions[index]
+                    .flights
+                    .iter()
+                    .min_by_key(|flight| (flight.is_waiting(), flight.id.0))?;
+                (side, first.id, index)
+            }
+        };
+        let slot = &side.transitions[index];
+        let flight = slot.flight(firing);
+        let took = held == HeldAs::AtPort
+            || flight.is_some_and(|flight| side.any_carries(&flight.consumed, net));
+        let waits = flight.is_some_and(crate::transition::Flight::is_waiting);
+        let state = match flight {
+            None => HolderState::Keeps,
+            Some(_) if !took => HolderState::Reads,
+            Some(_) if waits => HolderState::Reserved,
+            Some(_) => HolderState::InFlight,
+        };
+        let whose = format!(
+            "{} of net {:?}",
+            crate::error::firing_of(firing, &slot.name),
+            side.display_name()
+        );
+        let who = match flight {
+            Some(_) if waits => format!("{whose}, until it lands or is cancelled"),
+            Some(_) => format!("{whose}, until it lands"),
+            None => {
+                let kept = side
+                    .abandoned
+                    .iter()
+                    .find(|each| each.net == side.id && each.firing == firing)?;
+                format!(
+                    "the function of {whose}, abandoned when its firing {}, until it returns",
+                    crate::error::abandoned_how(kept.kind)
+                )
+            }
+        };
+        Some(NetHolder {
+            net: side.id,
+            holder: WaitingHolder {
+                firing,
+                transition: TransitionId::of(side.id, index),
+                name: slot.name.clone(),
+                path: Vec::new(),
+                state,
+            },
+            who,
+        })
+    }
+
+    /// The net `id`: this one, or one inside it at any depth, in a token a
+    /// firing took too.
+    fn net_in_tree(&self, id: NetId) -> Option<&Net> {
+        if self.id == id {
+            return Some(self);
+        }
+        self.find_way_in_hold(id)?
+            .iter()
+            .try_fold(self, |net, level| net.step_into(&level.step))
     }
 
     /// `what`, due at `at`, of this net's transition at `index`.
@@ -1042,6 +1397,7 @@ impl Net {
             name: here.name,
             path,
             switched_off: here.switched_off,
+            holder: None,
         }
     }
 

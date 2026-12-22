@@ -1502,13 +1502,18 @@ impl Owner {
                 .ok()
                 .flatten()
         };
+        // Something due later, whatever the net says it waits for: what is
+        // due already in a net a firing holds goes before it there.
+        let sleeps = !still
+            && catch_unwind(AssertUnwindSafe(|| net.due_later())).is_ok_and(|due| due.is_some());
+        if sleeps {
+            return;
+        }
         if let Some(until) = loaded.until {
             if !still {
                 if continuous {
                     let waiting = waiting();
-                    if !waits_for_clock(waiting.as_ref()) {
-                        self.idle(next_due, waiting, out);
-                    }
+                    self.idle(next_due, waiting, out);
                 }
                 return;
             }
@@ -1541,9 +1546,6 @@ impl Owner {
             return;
         }
         let waiting = waiting();
-        if waits_for_clock(waiting.as_ref()) && !still {
-            return;
-        }
         if continuous {
             self.idle(next_due, waiting, out);
             return;
@@ -1625,19 +1627,6 @@ fn try_waits_for_a_thread(
         && !held
         && Room::of(outer).waits(false, info.per_thread, true, 1)
         && outer.in_flight_summary().in_flight > 0
-}
-
-/// Whether a net that waits for `waiting` waits for the clock: for it, or
-/// beside a reservation, where a run on a clock that moves sleeps.
-fn waits_for_clock(waiting: Option<&petritype::Waiting>) -> bool {
-    matches!(
-        waiting,
-        Some(petritype::Waiting::Clock(_))
-            | Some(petritype::Waiting::Launch(petritype::LaunchWaiting {
-                clock: Some(_),
-                ..
-            }))
-    )
 }
 
 /// What is in flight in the tree of the loaded net `outer`, as the library

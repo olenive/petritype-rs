@@ -255,7 +255,7 @@ pub(crate) fn load_words(error: &LoadError) -> String {
 /// a transition function built itself, say, `net "Cabin" (not loaded)`, or
 /// `a net that is not loaded`. The core names a net with no template by
 /// its id's `Debug` form, `NetId(17)`, which the wire spells nowhere else.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum WireNet {
     /// The loaded net, by its name in `describe`.
     Loaded(&'static str),
@@ -321,7 +321,7 @@ impl fmt::Display for WireNet {
 }
 
 /// One net, as a refusal of the core's names it and as the wire does.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Named {
     /// The core's name for it: its template, or its id's `Debug` form.
     core: String,

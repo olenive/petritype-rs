@@ -490,11 +490,7 @@ impl Net {
         }
         let here = *walked;
         *walked += 1;
-        let carries = |tokens: &[(PlaceId, TokenId)]| {
-            tokens
-                .iter()
-                .any(|&(place, token)| self.token_carries(place, token, wanted))
-        };
+        let carries = |tokens: &[(PlaceId, TokenId)]| self.any_carries(tokens, wanted);
         for (index, slot) in self.transitions.iter().enumerate() {
             for flight in &slot.flights {
                 if carries(&flight.consumed) || carries(&flight.reading) {
@@ -534,6 +530,14 @@ impl Net {
         self.transitions
             .iter()
             .any(|slot| slot.flight(firing).is_some())
+    }
+
+    /// Whether one of `tokens`, in its place or taken, carries the net
+    /// `wanted` at any depth.
+    pub(crate) fn any_carries(&self, tokens: &[(PlaceId, TokenId)], wanted: NetId) -> bool {
+        tokens
+            .iter()
+            .any(|&(place, token)| self.token_carries(place, token, wanted))
     }
 
     /// Whether the token `token` of `place`, in its place or taken, carries

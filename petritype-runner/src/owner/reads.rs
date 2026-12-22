@@ -756,25 +756,30 @@ impl Owner {
             },
             nested_id,
             // A reading, worked out as the state is read (§4).
-            waiting: std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.waiting()))
-                .ok()
-                .flatten()
-                // A function abandoned anywhere in the tree keeps every
-                // launch back whatever thread is free; read so, a net inside
-                // does not see one of a net around it.
-                .filter(|waiting| {
-                    !matches!(waiting, petritype::Waiting::Thread(_))
-                        || loaded.net.function_still_running().is_none()
-                })
-                .map(|waiting| {
-                    let around = view
-                        .around
-                        .as_ref()
-                        .map(|(around, windows)| (*around, windows.as_slice()));
-                    let named = (loaded.net.id(), loaded.name);
-                    let said = super::waiting::wire(net, &view.path, around, named, &waiting);
-                    super::waiting::with_thread_holder(said, &loaded.net, named)
-                }),
+            waiting: std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                loaded.net.waiting_inside(net)
+            }))
+            .ok()
+            .flatten()
+            // A function abandoned anywhere in the tree keeps every
+            // launch back whatever thread is free; read so, a net inside
+            // does not see one of a net around it.
+            .filter(|(waiting, _)| {
+                !matches!(waiting, petritype::Waiting::Thread(_))
+                    || loaded.net.function_still_running().is_none()
+            })
+            .map(|(waiting, whose)| {
+                let around = view
+                    .around
+                    .as_ref()
+                    .map(|(around, windows)| (*around, windows.as_slice()));
+                let named = (loaded.net.id(), loaded.name);
+                let whose =
+                    whose.and_then(|id| super::waiting::HolderAround::find(&loaded.net, id, named));
+                let held = (&waiting, whose.as_ref());
+                let said = super::waiting::wire_held(net, &view.path, around, named, held);
+                super::waiting::with_thread_holder(said, &loaded.net, named)
+            }),
         })
     }
 

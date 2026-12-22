@@ -116,16 +116,21 @@ parameter in angle brackets: `lands by after <grace>`.
     timing or binding function raises as a run reaches its instant is
     raised by the run, on either clock. Beside a firing reserved, a run
     does with what is due as with a waiting net's, on either clock, and
-    leaves the firing reserved. Where a round more of a run would launch
-    nothing, counted as rule 21 counts it but for the threads firings
-    outside the net have, what a net waits for is one answer, saying
-    where from the net asked down, the first that holds of: a firing
-    reserved (`firing.md` 9), with the clock beside it; what was due by
-    a run's instant; in a net inside another, a due try or a transition
-    for a thread, and the firing outside that net that has it; the
-    clock; a firing between tries whose transition is switched off; a
-    transition for a token in use, and what holds it; a net a firing
-    holds still with something enabled.
+    leaves the firing reserved. A timed transition, a try or a deadline
+    due in a net a firing holds waits until that firing lets go
+    (`nets-inside-nets.md` 5, 20): what a net waits for on the clock,
+    the held net itself included and whatever is in flight, is then the
+    first such thing, its instant and that firing. Where a round more of
+    a run would launch nothing, counted as rule 21 counts it but for the
+    threads firings outside the net have, what a net waits for is one
+    answer, saying where from the net asked down, the first that holds
+    of: a firing reserved (`firing.md` 9), with the clock beside it;
+    what was due by a run's instant, or is due in a net held; in a net
+    inside another, a due try or a transition for a thread, and the
+    firing outside that net that has it; the clock; a firing between
+    tries whose transition is switched off; a transition for a token in
+    use, and what holds it; a net a firing holds still with something
+    enabled.
 21. On a clock that moves, a waiting net is not at rest: a run sleeps
     until the next instant due in a net it fires in, the deadline of a
     firing between tries there, or a recheck there, whichever is first.

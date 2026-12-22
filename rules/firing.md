@@ -14,14 +14,15 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    landed by then, or wait between tries. A fire, a step, a launch, a
    wait, a catch-up or a cancel that fails first lands what it launched,
    a later try among it, whose function has returned, waits for none
-   still running and launches nothing more, and its error tells beside it
-   each firing it launched so that failed. A net changes
-   only inside a call on a net of its tree, or a run. A fire, a step, a
-   launch, a wait, a catch-up and a cancel first land what has returned
-   and fail what is out of time in every net of their tree, from the
-   outermost down, then launch the tries due there (rule 27); a run's
-   round lands and fails so before anything else. A write, a load and a
-   setting land, fail and launch nothing.
+   still running and launches nothing more, and its error tells beside
+   it each firing it launched so that failed. A net changes only inside
+   a call on a net of its tree, or a run. A fire, a step, a launch, a
+   wait, a catch-up and a cancel first land what has returned and fail
+   what is out of time in every net of their tree, from the outermost
+   down, but in a net whose token a firing has (`nets-inside-nets.md`
+   20), then launch the tries due there (rule 27); a run's round lands
+   and fails so before anything else. A write, a load and a setting
+   land, fail and launch nothing.
 3. A firing by name asks of the other transitions only those whose
    priority could be above its own. One that cannot launch is refused
    with the reason, and nothing is launched or reserved.

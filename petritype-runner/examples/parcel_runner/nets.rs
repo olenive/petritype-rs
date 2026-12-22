@@ -2297,11 +2297,14 @@ pub mod kitchen {
 
 /// The `depot` conformance net of PROTOCOL.md §11: filters as functions,
 /// standard, a designer's and over all, a key with a fraction and a key
-/// that may be absent, net parameters a filter compares with, and a place's
-/// capacity. The Python twin is `tests/protocol_nets/depot.py`.
+/// that may be absent, net parameters a filter compares with, a place's
+/// capacity, and binding functions, a designer's and `even_shares`, with a
+/// binding function and a guard that fail. The Python twin is
+/// `tests/protocol_nets/depot.py`.
 pub mod depot {
     use petritype::{
-        Filter, InhibitorArc, Lent, Net, NetBuilder, Parameter, ResetArc, TakeArc, TieBreak,
+        BindingFunction, Candidates, Filter, Guard, InhibitorArc, Lent, Net, NetBuilder, Parameter,
+        ReadArc, ResetArc, TakeArc, TieBreak,
     };
     use petritype_runner::LoadError;
     use serde::{Deserialize, Serialize};
@@ -2313,6 +2316,15 @@ pub mod depot {
         pub weight: f64,
         pub zone: i64,
         pub courier: Option<String>,
+    }
+
+    /// A pallet: its id, the zone it goes to and the most weight it
+    /// carries.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Pallet {
+        pub id: String,
+        pub zone: i64,
+        pub carries: f64,
     }
 
     /// The two heaviest parcels handed, or every one if there are fewer,
@@ -2330,8 +2342,52 @@ pub mod depot {
         parcel.zone % 2 == 0
     }
 
-    /// The net as loaded, with no tokens: the transcript injects
-    /// them at `Dock`, its port. Parameters `limit` (20.0) and `home` (1).
+    /// The zone on a parcel's label. Zone 0 marks a label never read, and
+    /// asking for it panics, which is how a designer's function fails.
+    pub fn zone_of(parcel: &Parcel) -> i64 {
+        assert!(
+            parcel.zone != 0,
+            "the label of parcel {} was never read",
+            parcel.id
+        );
+        parcel.zone
+    }
+
+    /// The binding function of `pick`: of the parcels on the shelf, the
+    /// heaviest two of the pallet's zone, ties going to the older, or
+    /// nothing where fewer than two are of its zone. It reads every
+    /// parcel's zone, so a parcel whose label was never read makes it fail.
+    pub fn heaviest_pair<'a>(
+        parcels: Candidates<'a, Parcel>,
+        pallet: &Pallet,
+    ) -> Option<(Vec<&'a Parcel>,)> {
+        let mut ours: Vec<&Parcel> = parcels
+            .into_iter()
+            .filter(|parcel| zone_of(parcel) == pallet.zone)
+            .collect();
+        if ours.len() < 2 {
+            return None;
+        }
+        // A stable sort keeps the older of two of one weight first.
+        ours.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        ours.truncate(2);
+        Some((ours,))
+    }
+
+    /// The guard of `pick`: the parcels weigh no more together than the
+    /// pallet carries.
+    pub fn light_enough(parcels: &[&Parcel], pallet: &Pallet) -> bool {
+        parcels.iter().map(|parcel| parcel.weight).sum::<f64>() <= pallet.carries
+    }
+
+    /// The guard of `send_back`: a returned parcel goes back to the dock
+    /// once its label is read, which fails for a label never read.
+    pub fn labelled(parcel: &Parcel) -> bool {
+        zone_of(parcel) > 0
+    }
+
+    /// The net as loaded, with no tokens: the transcripts inject them at
+    /// its ports. Parameters `limit` (20.0) and `home` (1).
     /// A parcel over the limit goes to `Heavy`; one within it to `Light`
     /// if a courier has it and to `Held` if none has; `lift` takes the two
     /// heaviest of `Heavy` to `Crane`, which holds five at most, so that
@@ -2343,22 +2399,54 @@ pub mod depot {
     /// could work, the one declared last goes first
     /// ([`TieBreak::LastDeclared`]), so that a parcel goes as far as it can
     /// before the next is weighed.
+    ///
+    /// The transitions declared after them show binding functions, and
+    /// functions that fail, each on places empty at load. `pick`
+    /// takes a pallet from `Pallets`, which the engine picks, and the two
+    /// parcels of `Shelf` that [`heaviest_pair`] picks for it, and passes
+    /// them on to `Picked`; its guard [`light_enough`] turns down a pair
+    /// heavier than the pallet carries, and the search goes on to the next
+    /// pallet. `scan` reads a parcel of `Shelf`, waits for its launch and
+    /// puts nothing anywhere; meanwhile that parcel is no candidate for
+    /// `pick`. `consolidate` takes a booking from `Bookings` and passes the
+    /// parcels of `North Bay` and `South Bay` on to `Trailer`, which holds
+    /// four, sharing its room evenly between the two bays
+    /// ([`BindingFunction::even_shares`]). `send_back` passes a parcel from
+    /// `Returns` back to `Dock` once its guard [`labelled`] has read its
+    /// label. Zone 0 marks a label never read: `heaviest_pair` and
+    /// `labelled` panic for such a parcel ([`zone_of`]).
     pub fn depot(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let mut b = NetBuilder::new();
         let [dock, heavy, light, held, crane, van, truck, claimed] = [
             "Dock", "Heavy", "Light", "Held", "Crane", "Van", "Truck", "Claimed",
         ]
         .map(|name| b.place::<Parcel>(name));
-        for place in [dock, heavy, light, held, crane, van, truck, claimed] {
+        let shelf = b.place::<Parcel>("Shelf");
+        let pallets = b.place::<Pallet>("Pallets");
+        let [picked, north_bay, south_bay] =
+            ["Picked", "North Bay", "South Bay"].map(|name| b.place::<Parcel>(name));
+        let bookings = b.place::<String>("Bookings");
+        let [trailer, returns] = ["Trailer", "Returns"].map(|name| b.place::<Parcel>(name));
+        for place in [
+            dock, heavy, light, held, crane, van, truck, claimed, shelf, picked, north_bay,
+            south_bay, trailer, returns,
+        ] {
             b.serializable(place);
         }
+        b.serializable(pallets);
+        b.serializable(bookings);
         for place in [dock, heavy, light, held] {
             b.key(place, "weight", |p: &Parcel| p.weight);
             b.key(place, "zone", |p: &Parcel| p.zone);
             b.key(place, "courier", |p: &Parcel| p.courier.clone());
         }
-        b.port(dock);
+        for place in [dock, shelf, north_bay, south_bay, returns] {
+            b.port(place);
+        }
+        b.port(pallets);
+        b.port(bookings);
         b.capacity(crane, 5);
+        b.capacity(trailer, 4);
         b.serializable_param("limit", 20.0_f64);
         b.serializable_param("home", 1_i64);
         b.tie_break(TieBreak::LastDeclared);
@@ -2430,6 +2518,58 @@ pub mod depot {
             (claimed.named("claimed").passing_on("parcel"),),
             |parcel: Lent<Parcel>| (parcel.pass_on(),),
         );
+        let pass_on_each =
+            |parcels: Vec<Lent<Parcel>>| parcels.into_iter().map(Lent::pass_on).collect::<Vec<_>>();
+        b.transition(
+            "pick",
+            (
+                TakeArc::new(shelf).list_of(2).named("parcels"),
+                TakeArc::new(pallets).named("pallet"),
+            ),
+            (picked.named("picked").passing_on("parcels"),),
+            move |parcels: Vec<Lent<Parcel>>, _pallet: Lent<Pallet>| (pass_on_each(parcels),),
+        )
+        .binding_function(BindingFunction::function(
+            "heaviest_pair",
+            ("parcels", "pallet"),
+            ("parcels",),
+            heaviest_pair,
+        ))
+        .guard(Guard::function(
+            "light_enough",
+            ("parcels", "pallet"),
+            light_enough,
+        ));
+        b.transition(
+            "scan",
+            (ReadArc::new(shelf).named("parcel"),),
+            (),
+            |_: &Parcel| {},
+        )
+        .waits_for_launch();
+        b.transition(
+            "consolidate",
+            (
+                TakeArc::new(bookings).named("booking"),
+                ResetArc::new(north_bay).named("north"),
+                ResetArc::new(south_bay).named("south"),
+            ),
+            (
+                trailer.named("from_north").passing_on("north"),
+                trailer.named("from_south").passing_on("south"),
+            ),
+            move |_booking: Lent<String>, north: Vec<Lent<Parcel>>, south: Vec<Lent<Parcel>>| {
+                (pass_on_each(north), pass_on_each(south))
+            },
+        )
+        .binding_function(BindingFunction::even_shares(&[]));
+        b.transition(
+            "send_back",
+            (TakeArc::new(returns).named("parcel"),),
+            (dock.named("back").passing_on("parcel"),),
+            |parcel: Lent<Parcel>| (parcel.pass_on(),),
+        )
+        .guard(Guard::function("labelled", ("parcel",), labelled));
         Ok(b.build()?)
     }
 }

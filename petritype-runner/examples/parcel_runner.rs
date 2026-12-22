@@ -42,8 +42,9 @@
 //! one place, and whose `Line Up` puts two soups and a salad on the
 //! counter in the order its placement function gives), `depot` (whose
 //! parcels are weighed against a parameter, held while no courier has
-//! them, and lifted two at a time by a filter over all), `crew` (whose search for a binding goes back
-//! over two arcs on one place and past a guard's refusal), `bakery`
+//! them, lifted two at a time by a filter over all and picked for a
+//! pallet by a binding function), `crew` (whose search for a binding goes
+//! back over two arcs on one place and past a guard's refusal), `bakery`
 //! (whose transitions are timed, and whose buns proof until a bell lets
 //! them go) and `kiln` (whose pots are loaded, fired, shelved and packed
 //! within their places' limits). This file is the whole of what an author

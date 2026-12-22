@@ -119,7 +119,8 @@ what; `in-python.md` is its twin.
     (`firing.md` 18): at once if it is waiting, else as soon as the step
     it is in returns, the function abandoned until then. None of its code
     runs after that but its `Drop`, a panic of which is its failure
-    (`firing.md` 19, 20).
+    (`firing.md` 19, 20). A task its executor lets go of is judged by
+    the time as it is dropped (`firing.md` 18).
 18. Where the net's executor runs work only on the calling thread, a
     call that would block on an async function is refused, nothing
     changed, saying why: a wait for a firing in flight, for a try not yet

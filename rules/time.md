@@ -135,16 +135,18 @@ parameter in angle brackets: `lands by after <grace>`.
     instant has passed, a due try included, and names what was due by
     then and did not launch (rule 20), its limit on launches spent or
     not. Its last round is the one that begins once the clock reads the
-    instant, whatever is in flight; it goes as at any wake, and what it
-    launches is the last. Where the instant passes while a firing holds
-    the run, its round waiting for the function, or where a function in
-    flight as it passed has returned before that round begins, there is
-    no such round. Either way the run then lands what is in flight and
-    waits for no abandoned function's return (`firing.md` 19). With
-    nothing left due by its instant it ends as a limit ends it where a
-    round more would launch something, were no abandoned function running,
-    counting as ended a hold the next step ends (`nets-inside-nets.md`
-    21); and else as rule 20 says.
+    instant, whatever is in flight; it goes as at any wake, except that
+    a timed transition or a try due after the instant neither launches
+    nor is named, however late the round begins, and what it launches is
+    the last. Where the instant passes while a firing holds the run, its
+    round waiting for the function, or where a function in flight as it
+    passed has returned before that round begins, there is no such
+    round. Either way the run then lands what is in flight and waits for
+    no abandoned function's return (`firing.md` 19). With nothing left
+    due by its instant it ends as a limit ends it where a round more
+    would launch something, were no abandoned function running, counting
+    as ended a hold the next step ends (`nets-inside-nets.md` 21); and
+    else as rule 20 says.
 22. A save holds no clock. A restored or duplicated net starts every wait
     over at its clock's reading then. A load is one change: a transition
     enabled before it and after it keeps its wait (rule 11).

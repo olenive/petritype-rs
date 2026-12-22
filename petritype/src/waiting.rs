@@ -526,6 +526,29 @@ impl Net {
         self.try_due_within(&fits, held, &above, &[], (&mut Vec::new(), &mut Vec::new()))
     }
 
+    /// Whether a call that lands would fail a firing between tries whose
+    /// net-time deadline the clock reads or has passed, in this net or in a
+    /// net inside it, whatever holds that still but a firing, or its
+    /// abandoned function, that has the token it is carried by: there the
+    /// deadline waits until that lets go (`nets-inside-nets.md` 20).
+    ///
+    /// Hidden: for the runner crate, which wakes for one that a request's
+    /// own firing had held back.
+    #[doc(hidden)]
+    pub fn a_passed_deadline_would_fail(&self) -> bool {
+        if self.summary().between_tries == 0 {
+            return false;
+        }
+        let mut found = !self.deadlines_passed_by(self.now()).is_empty();
+        self.each_inside(&mut |inside| {
+            let by_token = matches!(inside.step, PathStep::Token { .. });
+            if !found && inside.at_rest && !(by_token && inside.held) {
+                found = inside.net.a_passed_deadline_would_fail();
+            }
+        });
+        found
+    }
+
     /// Whether a round more of a run on this net would launch something
     /// beside the calls on threads of firings outside it, in a net around
     /// it: no call on this net or a net inside it lands such a firing, one

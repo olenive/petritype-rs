@@ -314,8 +314,8 @@ struct Loaded {
     looked_at: SystemTime,
     /// Whether a call since then, a request's or a turn's, launched or
     /// cancelled a firing: what it let go of may have held back a try due
-    /// before, which the call, looking for tries due first, left
-    /// ([`Owner::wake_in`]).
+    /// before, or a deadline passed in a net it held, which the call,
+    /// looking for those first, left ([`Owner::wake_in`]).
     let_go: bool,
     /// Once a run's turn has fired nothing, when an answer of what reads
     /// outside the net that the turn went by is to be asked again
@@ -789,8 +789,9 @@ impl Owner {
     /// ([`Net::recheck_in`](petritype::Net::recheck_in)), and the run's
     /// `until` on a clock that moves. Zero for one that the clock came to
     /// since the owner last looked for what was due, while it served a
-    /// request say, and for a try due that a request's own firing held back
-    /// until it was launched or cancelled. `None` while none is. Not running, the owner sets no
+    /// request say, and for a try due, or a deadline passed between tries,
+    /// that a request's own firing held back until it was launched or
+    /// cancelled. `None` while none is. Not running, the owner sets no
     /// timer for a timed transition, a recheck or `until`. A transition
     /// function's return is told by
     /// [`wake_on_return`](Owner::wake_on_return).
@@ -844,8 +845,12 @@ impl Owner {
         // A firing between tries anywhere in the tree wakes the runner,
         // running or not, on a clock that moves, when its next try is due,
         // to launch it, and at its deadline, to fail it (PROTOCOL.md §6.3).
-        // One due that a call since let go of is launched at once.
-        if !still && loaded.let_go && net.a_due_try_would_launch() {
+        // One due that a call since let go of is launched at once, and one
+        // past its deadline in a net a call since let go of fails.
+        if !still
+            && loaded.let_go
+            && (net.a_due_try_would_launch() || net.a_passed_deadline_would_fail())
+        {
             return Some(Duration::ZERO);
         }
         let tried = net

@@ -383,6 +383,31 @@ impl Net {
         due
     }
 
+    /// Each firing of this net's own between tries whose net-time deadline
+    /// is at or before `by`, whatever its transition's switch says, by firing
+    /// id, with that instant and its transition.
+    pub(crate) fn deadlines_passed_by(
+        &self,
+        by: SystemTime,
+    ) -> Vec<(SystemTime, FiringId, TransitionId)> {
+        if !self.has_between_tries() {
+            return Vec::new();
+        }
+        let mut passed: Vec<(SystemTime, FiringId, TransitionId)> = self
+            .transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| slot.flights.iter().map(move |flight| (index, flight)))
+            .filter(|(_, flight)| flight.is_between_tries())
+            .filter_map(|(index, flight)| {
+                let at = flight.watch.deadline_at().filter(|at| *at <= by)?;
+                Some((at, flight.id, TransitionId::new(index as u32)))
+            })
+            .collect();
+        passed.sort_unstable_by_key(|&(_, id, _)| id.0);
+        passed
+    }
+
     /// Launches the next try of firing `id` of `transition`, of this net,
     /// between tries and due: what every call that lands and fails firings
     /// does once it has, before anything new is chosen. It needs a seat
@@ -543,8 +568,11 @@ impl Net {
     /// meanwhile, the clock going on, is not looked for: the next call that
     /// lands finds it. Nor does a deadline that passed meanwhile fail a
     /// firing here, but one whose try was due as the look began, whose try
-    /// then does not launch. Hands back those firings, ended, each with the
-    /// way down to its net; `launch` is handed those ended so far.
+    /// then does not launch. One that had passed as the look began, in a net
+    /// a firing then held with its token, fails its firing once a try has
+    /// let that net go (`nets-inside-nets.md` 20). Hands back those firings,
+    /// ended, each with the way down to its net; `launch` is handed those
+    /// ended so far.
     pub(crate) fn each_try_due(
         &mut self,
         above: &mut Vec<NetId>,
@@ -561,10 +589,10 @@ impl Net {
                     sweep(net);
                 }
             };
-            let due = self.tries_due_down(held, above, &mut sweeps, looked);
+            let (due, past) = self.tries_due_down(held, above, &mut sweeps, looked);
             first = false;
             let mut late = false;
-            for each in due.iter().filter(|each| each.late) {
+            for each in past.iter().chain(due.iter().filter(|each| each.late)) {
                 let failed = self.within_way(&each.way, |inner: &mut Net, _: &[_]| {
                     inner.end_if_past_deadline(each.firing, each.transition)
                 });
@@ -590,40 +618,54 @@ impl Net {
 
     /// Every try due by `looked` that [`each_try_due`](Net::each_try_due)
     /// comes to, in the order it hands them over: `held` says whether this
-    /// net is held still.
+    /// net is held still. Then every firing between tries it comes to whose
+    /// deadline had passed by `looked`, whatever holds its net still, but
+    /// for a firing that has its token, whose net the walk passes over.
     fn tries_due_down(
         &mut self,
         held: bool,
         above: &mut Vec<NetId>,
         sweep: &mut dyn FnMut(&mut Net),
         looked: SystemTime,
-    ) -> Vec<DueTry> {
+    ) -> (Vec<DueTry>, Vec<DueTry>) {
         let mut due = Vec::new();
+        let mut past = Vec::new();
         let mut order = 0;
         self.due_down_from(
             &mut crate::deep::Way::new(),
             held,
             above,
             (sweep, looked),
-            (&mut order, &mut due),
+            (&mut order, &mut due, &mut past),
         );
         due.sort_by_key(|each| (each.at, each.order, each.firing.0));
-        due
+        (due, past)
     }
 
     /// [`tries_due_down`](Net::tries_due_down) from this net, `way` the way
-    /// down to it, into `due`, `order` counting the nets the walk came to.
+    /// down to it, into `due` and `past`, `order` counting the nets the walk
+    /// came to.
     fn due_down_from(
         &mut self,
         way: &mut crate::deep::Way,
         held: bool,
         above: &mut Vec<NetId>,
         (sweep, looked): (&mut dyn FnMut(&mut Net), SystemTime),
-        (order, due): (&mut usize, &mut Vec<DueTry>),
+        (order, due, past): (&mut usize, &mut Vec<DueTry>, &mut Vec<DueTry>),
     ) {
         let here = *order;
         *order += 1;
         sweep(self);
+        past.extend(self.deadlines_passed_by(looked).into_iter().map(
+            |(at, firing, transition)| DueTry {
+                at,
+                order: here,
+                late: true,
+                firing,
+                transition,
+                way: way.clone(),
+            },
+        ));
         if !held
             && self.has_between_tries()
             && self.refuse_while_abandoned().is_ok()
@@ -661,7 +703,7 @@ impl Net {
                     still,
                     above,
                     (&mut *sweep, looked),
-                    (&mut *order, &mut *due),
+                    (&mut *order, &mut *due, &mut *past),
                 );
             });
             way.pop();

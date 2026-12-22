@@ -226,17 +226,30 @@ fn a_started_net_runs_every_try_due_at_once_in_the_turn_that_launches_the_firing
 }
 
 /// Two firings of `Peek`, reserved, read the token that carries `Other`'s
-/// net, whose try has come due. The request that launches one, or cancels
-/// it, by name or by a press, looks for tries due before that lets go of the
+/// net, whose try has come due, or whose firing's deadline has passed. The
+/// request that launches one, or cancels it, by name or by a press, looks
+/// for tries due, and fails what is out of time, before that lets go of the
 /// net: once the second has let go, the runner wakes at once for the try,
-/// and neither after the first nor after that wake.
+/// or to fail the firing (`rules/nets-inside-nets.md` 20), and neither after
+/// the first nor after that wake.
 #[test]
-fn a_due_try_that_a_request_s_own_firing_held_back_launches_at_a_wake_at_once() {
-    for ends in ["launch", "cancel", "press"] {
-        let mut h = H::load(|b, _| {
+fn what_a_request_s_own_firing_held_back_in_a_net_happens_at_a_wake_at_once() {
+    for (ends, deadline) in ["launch", "cancel", "press"]
+        .into_iter()
+        .flat_map(|ends| [(ends, false), (ends, true)])
+    {
+        let case = format!("{ends}, a deadline {deadline}");
+        let mut h = H::load(move |b, _| {
             let mut inner = NetBuilder::new();
             inner.exposed();
-            other(&mut inner);
+            if deadline {
+                doing(&mut inner, "Other", |call| call > 1)
+                    .tries(2)
+                    .wait_between_tries(Timing::after(secs(60)))
+                    .net_time_deadline(Timing::after(secs(5)));
+            } else {
+                other(&mut inner);
+            }
             let lot = b.place_nested::<Net>("Lot");
             b.seed(lot, [inner.build().unwrap()]);
             b.stepping(lot, Stepping::OuterFirst);
@@ -268,8 +281,10 @@ fn a_due_try_that_a_request_s_own_firing_held_back_launches_at_a_wake_at_once() 
             h.send("fire", json!({"transition": "Peek"}));
         }
         h.hand.move_on(secs(6));
-        assert!(h.woken().is_empty(), "{ends}: Peek holds the net");
-        assert_eq!(h.owner.wake_in(), None, "{ends}: held up");
+        assert!(h.woken().is_empty(), "{case}: Peek holds the net");
+        // The next try of the firing past its deadline.
+        let later = deadline.then_some(secs(54));
+        assert_eq!(h.owner.wake_in(), later, "{case}: held up");
         for left in [1, 0] {
             if ends == "press" {
                 h.send("press", json!({"control": "look"}));
@@ -277,10 +292,16 @@ fn a_due_try_that_a_request_s_own_firing_held_back_launches_at_a_wake_at_once() 
                 h.send(ends, json!({"transition": "Peek"}));
             }
             if left == 1 {
-                assert_eq!(h.owner.wake_in(), None, "{ends}: the other holds it still");
+                let wake = h.owner.wake_in();
+                assert_eq!(wake, later, "{case}: the other holds it still");
             }
         }
-        assert_eq!(h.woken(), OTHER, "{ends}");
-        assert_eq!(h.owner.wake_in(), None, "{ends}");
+        let expected = if deadline {
+            &["Other failed"][..]
+        } else {
+            &OTHER
+        };
+        assert_eq!(h.woken(), expected, "{case}");
+        assert_eq!(h.owner.wake_in(), None, "{case}");
     }
 }

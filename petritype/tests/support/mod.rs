@@ -2,12 +2,14 @@
 //! the error, built on `fire` and `wait`; events with their launch times
 //! masked, to compare whole; a gate that holds a transition function, with
 //! the returns of functions heard ([`gate`]); and two small executors for
-//! async functions ([`executors`]).
+//! async functions ([`executors`]); and a till a firing holds, something
+//! due in it ([`held`]).
 
 #![allow(dead_code, reason = "each test binary uses the helpers it needs")]
 
 pub mod executors;
 pub mod gate;
+pub mod held;
 
 use std::time::SystemTime;
 

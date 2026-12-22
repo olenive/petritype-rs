@@ -6,11 +6,13 @@
 //! still being served. No test sleeps or polls: the clock reads a source
 //! moved by hand, and transition functions wait at gates.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, TakeArc, Timing};
+use petritype::{Clock, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, TakeArc, Timing};
 use petritype_runner::protocol::Request;
-use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
+use petritype_runner::{Hosting, Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
 
 #[path = "common/gate.rs"]
@@ -49,6 +51,15 @@ impl H {
         threads: u32,
         make: impl Fn(&mut NetBuilder, &ManualTime) + Send + Sync + 'static,
     ) -> H {
+        H::hosted(Hosting::Manual, threads, make)
+    }
+
+    /// [`load`](H::load), hosted so.
+    fn hosted(
+        hosting: Hosting,
+        threads: u32,
+        make: impl Fn(&mut NetBuilder, &ManualTime) + Send + Sync + 'static,
+    ) -> H {
         let (hand, gate) = (ManualTime::new(nine()), Gate::new());
         let (source, held) = (hand.clone(), gate.clone());
         let entry = NetEntry::new("net", move |_: &Params| -> Result<Net, LoadError> {
@@ -64,7 +75,8 @@ impl H {
             .real_time_limit(secs(600));
             make(&mut b, &source);
             Ok(b.build()?)
-        });
+        })
+        .hosting(hosting);
         let mut owner = Owner::new(vec![entry], Default::default(), secs(30));
         let wakes = Wakes::of(&mut owner);
         let mut h = H {
@@ -374,4 +386,99 @@ fn a_try_due_that_waits_for_a_thread_is_woken_for_once() {
     }
     assert_eq!(launched(&h.landed()), ["Charge"]);
     h.wakes.take(1);
+}
+
+/// `Look`, inline, whose guard reads `clear`, outside the net, and is asked
+/// again every 5 seconds, each asking noted in `asked`; in the subnet
+/// `Tower` where `inside`.
+fn looking(b: &mut NetBuilder, inside: bool, clear: &Arc<AtomicBool>, asked: &Arc<AtomicUsize>) {
+    fn look(b: &mut NetBuilder, clear: &Arc<AtomicBool>, asked: &Arc<AtomicUsize>) {
+        let sky = b.place::<u32>("Sky");
+        b.seed(sky, [1]);
+        let (clear, asked) = (Arc::clone(clear), Arc::clone(asked));
+        b.transition(
+            "Look",
+            (TakeArc::new(sky).named("sky"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .inline()
+        .guard(Guard::function("clear", ("sky",), move |_: &u32| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            clear.load(Ordering::SeqCst)
+        }))
+        .reads_external_state(ExternalState::new().recheck_every(secs(5)));
+    }
+    if inside {
+        let mut tower = NetBuilder::new();
+        look(&mut tower, clear, asked);
+        b.subnet_place("Tower", tower.build().unwrap());
+    } else {
+        look(b, clear, asked);
+    }
+}
+
+/// The time comes to a recheck once the owner has looked and before its
+/// wait is worked out: it looks again at once and acts on the answer, a yes
+/// then, where that was asked for the wait alone and acted on only at the
+/// next recheck. In a `"24/7"` net, which idles meanwhile: in the net loaded, with a request's firing in flight or
+/// none, and in a net inside.
+#[test]
+fn a_recheck_that_comes_due_before_the_wait_is_worked_out_is_acted_on_at_once() {
+    for (inside, mixing) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("inside {inside}, a firing in flight {mixing}");
+        let (clear, asked) = (Arc::new(AtomicBool::new(false)), Arc::default());
+        let (reads, counts) = (Arc::clone(&clear), Arc::clone(&asked));
+        let mut h = H::hosted(Hosting::Continuous, 2, move |b, _| {
+            looking(b, inside, &reads, &counts)
+        });
+        if mixing {
+            h.mixing();
+        } else {
+            h.send("switch_off", json!({"transition": "Mix"}));
+        }
+        let lines = h.send("start", json!({}));
+        assert!(!launched(&lines).contains(&"Look"), "{case}: {lines:#?}");
+        h.hand.move_on(secs(5));
+        clear.store(true, Ordering::SeqCst);
+        assert_eq!(h.owner.wake_in(), Some(Duration::ZERO), "{case}");
+        let lines = h.input(Input::Tick);
+        let told = serde_json::to_string(&lines).unwrap();
+        assert!(
+            told.contains("\"Look\"") && told.contains("landed"),
+            "{case}: {lines:#?}"
+        );
+        if mixing {
+            h.landed();
+        }
+    }
+}
+
+/// Answered no again, it waits for the next recheck, and does not spin; nor
+/// while the run's own firing is in flight, when no turn could ask it.
+#[test]
+fn a_recheck_acted_on_is_waited_for_afresh() {
+    for turn_in_flight in [false, true] {
+        let case = format!("the run's firing in flight {turn_in_flight}");
+        let clear = Arc::new(AtomicBool::new(false));
+        let mut h = H::hosted(Hosting::Continuous, 2, move |b, _| {
+            looking(b, false, &clear, &Arc::default())
+        });
+        h.send("switch_off", json!({"transition": "Mix"}));
+        h.send("start", json!({}));
+        if turn_in_flight {
+            // The run looked with nothing in flight before it.
+            h.send("switch_on", json!({"transition": "Mix"}));
+            h.gate.arrivals(1);
+        }
+        for _ in 0..2 {
+            h.hand.move_on(secs(5));
+            h.input(Input::Tick);
+            let wait = h.owner.wake_in().expect("a recheck to come");
+            assert!(wait > Duration::ZERO && wait <= secs(5), "{case}: {wait:?}");
+        }
+        if turn_in_flight {
+            h.landed();
+        }
+    }
 }

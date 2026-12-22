@@ -573,6 +573,29 @@ impl Net {
         self.readiness().until
     }
 
+    /// The earliest time an answer that this net, or a net inside it that
+    /// its step enters, last gave of what reads external state holds until,
+    /// as it is kept, asking nothing: when a program that has just looked
+    /// for something to launch looks again, though the time has passed
+    /// before it works out its wait, for which
+    /// [`run_wake_since`](Net::run_wake_since) asks afresh.
+    ///
+    /// Hidden: for the runner crate.
+    #[doc(hidden)]
+    pub fn recheck_kept(&self) -> Option<SystemTime> {
+        let mut earliest = self.earliest_recheck().map(|(at, _)| at);
+        self.each_inside(&mut |inside| {
+            if inside.at_rest
+                && inside.stepped
+                && !inside.held
+                && let Some(at) = inside.net.recheck_kept()
+            {
+                earliest = Some(earliest.map_or(at, |earliest| earliest.min(at)));
+            }
+        });
+        earliest
+    }
+
     /// What a run that last looked at the clock's reading `since`, and
     /// found nothing to do, works out as it is about to end or sleep, in
     /// the piece of work of its round ([`Waking`]).

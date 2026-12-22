@@ -304,6 +304,12 @@ struct Loaded {
     /// the time the wait is worked out ([`Owner::wake_in`]).
     tried_at: SystemTime,
     looked_at: SystemTime,
+    /// Once a run's turn has fired nothing, when an answer of what reads
+    /// outside the net that the turn went by is to be asked again
+    /// ([`Net::recheck_kept`]): the next look, though the clock passes it
+    /// before the wait is worked out ([`Owner::wake_in`]). `None` where a
+    /// look now would ask nothing, the run's own firing in flight say.
+    recheck_at: Option<SystemTime>,
     /// Whether the run's last turn fired nothing and went on to a turn
     /// more ([`a_turn_more`](Owner::a_turn_more)): the next turn does not.
     went_on: bool,
@@ -820,6 +826,15 @@ impl Owner {
         // deadline; and on a clock that moves, the run ends once it reads
         // `until`.
         let looked_at = since(loaded.looked_at);
+        // One the turn's answers held until is looked at by a turn, which
+        // acts on the answer; worked out here, it would be asked for the
+        // wait alone.
+        let kept = loaded
+            .recheck_at
+            .and_then(|at| clock::real_time_until(net, at));
+        if kept.is_some_and(|kept| kept.is_zero()) {
+            return kept;
+        }
         let recheck = catch_unwind(AssertUnwindSafe(|| net.run_wake_since(looked_at)))
             .ok()
             .flatten()
@@ -835,7 +850,10 @@ impl Owner {
             .until
             .filter(|until| *until > looked_at)
             .and_then(|until| clock::real_time_until(net, until));
-        [out, recheck, between, until].into_iter().flatten().min()
+        [out, kept, recheck, between, until]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Whether a firing is in flight in the loaded net or in any net inside

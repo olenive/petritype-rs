@@ -569,3 +569,45 @@ fn a_moving_clock_advances_past_what_is_due() {
         "late already"
     );
 }
+
+/// The recheck comes due in the round that asked, before the run works out
+/// its wait, as the function asked takes longer than the interval: the run
+/// looks again at once and fires on the yes it is then given, with no other
+/// move of the time to wake it.
+#[test]
+fn a_run_acts_at_once_on_a_recheck_that_comes_due_before_it_waits() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let hand = ManualTime::new(start());
+        let mut b = NetBuilder::new();
+        b.clock(Clock::real().source(hand.clone()));
+        let lamp = b.place::<u32>("Lamp");
+        let seen = b.place::<u32>("Seen");
+        b.seed(lamp, [1]);
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        b.transition(
+            "Look",
+            (TakeArc::new(lamp).named("lamp"),),
+            (seen.named("lamp").passing_on("lamp"),),
+            |lamp: Lent<u32>| (lamp.pass_on(),),
+        )
+        .inline()
+        .guard(Guard::function("clear", ("lamp",), move |_: &u32| {
+            if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                hand.move_on(secs(6));
+                return false;
+            }
+            true
+        }))
+        .reads_external_state(ExternalState::new().recheck_every(secs(5)));
+        let mut net = b.build().unwrap();
+        let signal = RunSignal::new();
+        let _deadline = Deadline::on(&signal);
+        drivers::run_indefinitely(&mut net, mode, None, &signal, |net| {
+            if net.count(seen.id()) == 1 {
+                signal.stop();
+            }
+        })
+        .unwrap();
+        assert_eq!(net.count(seen.id()), 1, "{mode:?}");
+    }
+}

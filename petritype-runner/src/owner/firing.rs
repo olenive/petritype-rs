@@ -907,6 +907,7 @@ impl Owner {
         if self.hosted || !loaded.running {
             return;
         }
+        loaded.recheck_at = None;
         if self.stop_on_told(None, out) {
             return;
         }
@@ -996,6 +997,13 @@ impl Owner {
         //
         // [`a_turn_more`]: Owner::a_turn_more
         let went_on = std::mem::take(&mut self.loaded_mut().went_on);
+        if matches!(chosen, Ok(None)) {
+            // One due by the turn's reading was not asked by it, and would
+            // not be by the next.
+            let loaded = self.loaded_mut();
+            let looked_at = loaded.looked_at;
+            loaded.recheck_at = loaded.net.recheck_kept().filter(|at| *at > looked_at);
+        }
         match chosen {
             Ok(Some(firing)) => {
                 let loaded = self.loaded_mut();

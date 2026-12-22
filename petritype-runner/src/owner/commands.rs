@@ -662,6 +662,7 @@ impl Owner {
             until_turn: None,
             tried_at: now,
             looked_at: now,
+            recheck_at: None,
             went_on: false,
             inner: HashMap::new(),
             touched: Vec::new(),

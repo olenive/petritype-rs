@@ -389,16 +389,19 @@ fn a_started_net_whose_inline_firing_passes_until_launches_nothing_more() {
 }
 
 /// `Charge`'s second try, due at 5, takes until 15, launched by a wake or by
-/// the run's first turn: `Bake`, due at 7, is left.
+/// the run's first turn: `Later`'s, due at 6, is left, and launches after the
+/// stop, and `Bake`, due at 7.
 #[test]
 fn a_started_net_whose_inline_try_passes_until_launches_nothing_more() {
     for by_a_wake in [true, false] {
         let mut h = H::load(1, |b, hand| {
             let moves = hand.clone();
             tried(b, "Charge", 5, move || move_to(&moves, 15));
+            tried(b, "Later", 6, || {});
             timed(b, "Bake", 7).inline();
         });
         h.send("fire", json!({"transition": "Charge"}));
+        h.send("fire", json!({"transition": "Later"}));
         let lines = if by_a_wake {
             assert!(h.start().is_empty());
             h.wake(8)
@@ -408,10 +411,16 @@ fn a_started_net_whose_inline_try_passes_until_launches_nothing_more() {
         };
         assert_eq!(
             told(&lines),
-            ["try_launched Charge", "landed", "execution_stopped"],
+            [
+                "try_launched Charge",
+                "landed",
+                "execution_stopped",
+                "try_launched Later",
+                "landed",
+            ],
             "{by_a_wake}"
         );
-        assert_eq!(stopped(&lines)["waiting"]["transition"], "Bake");
+        assert_eq!(stopped(&lines)["waiting"]["transition"], "Later");
     }
 }
 

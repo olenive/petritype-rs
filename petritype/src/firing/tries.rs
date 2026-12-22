@@ -820,30 +820,6 @@ impl Net {
         }
     }
 
-    /// Whether a firing in flight in this net or a net inside it, at any
-    /// depth, whose result has not landed yet, has a transition function
-    /// that returned once the clock read later than `instant`: it was in
-    /// flight as the clock came to it. What a run given an instant asks as
-    /// its last round would begin (`time.md` 21).
-    ///
-    /// Hidden: for the runner crate.
-    #[doc(hidden)]
-    pub fn returned_past(&self, instant: SystemTime) -> bool {
-        if self.summary().flights == 0 {
-            return false;
-        }
-        let own = self
-            .transitions
-            .iter()
-            .flat_map(|slot| &slot.flights)
-            .any(|flight| !flight.is_waiting() && flight.watch.returned_past(instant));
-        let mut found = own;
-        self.each_net_within(&mut |_, inner| {
-            found = found || inner.returned_past(instant);
-        });
-        found
-    }
-
     /// `act`, a call of a run of this net given an instant to go `until`,
     /// a turn of it or a catch-up between them: on a clock that moves it
     /// launches nothing once that instant has passed, but where `last`, the

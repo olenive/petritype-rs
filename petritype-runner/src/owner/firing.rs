@@ -846,21 +846,19 @@ impl Owner {
     /// request that waits for that firing, and stops a running net, as it
     /// ends the library's run; where neither tells it, a notification does
     /// ([`tell_unasked`](Owner::tell_unasked)). A running net past its
-    /// `until` launches none, and holds back those due (`rules/time.md` 21);
-    /// a wake or a turn that begins once the clock reads it, the run's last,
-    /// launches those due by it. Gives how many tries it
-    /// launched.
+    /// `until` launches none, and holds back those due (`rules/time.md` 21):
+    /// its last turn's own fire launches those due by it. Gives how many
+    /// tries it launched.
     pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) -> usize {
         if self.hosted || self.loaded.is_none() {
             return 0;
         }
-        let last = self.until_reached() && !self.loaded_ref().over;
         let loaded = self.loaded_mut();
         loaded.tried_at = loaded.net.now();
         let net = &mut loaded.net;
         let caught = match loaded.until.filter(|_| loaded.running) {
             Some(until) => {
-                let (caught, past) = net.in_a_run_until(until, last, Net::catch_up_deep);
+                let (caught, past) = net.in_a_run_until(until, false, Net::catch_up_deep);
                 loaded.keep_past(past);
                 caught
             }
@@ -1338,20 +1336,18 @@ impl Owner {
     }
 
     /// As an input begins, before anything lands: a run whose clock has
-    /// passed its `until` with its own firing in flight, or with a firing
-    /// whose function returned only then and has not landed, launches
-    /// nothing more, as the library's run does that a firing held past its
-    /// instant (`rules/time.md` 21).
+    /// passed its `until` with its own firing in flight launches nothing
+    /// more, as the library's run does that a firing held past its instant
+    /// (`rules/time.md` 21). Any other in flight then says so as it lands
+    /// ([`Net::in_a_run_until`]).
     pub(super) fn look_at_until(&mut self) {
-        let Some((until, _)) = self.run_clock().filter(|(until, now)| now > until) else {
-            return;
-        };
-        let loaded = self.loaded_mut();
-        loaded.over |= loaded
-            .turn
-            .as_ref()
-            .is_some_and(|turn| turn.outcome().is_none() && !turn.is_between_tries())
-            || loaded.net.returned_past(until);
+        let passed = self.run_clock().is_some_and(|(until, now)| now > until);
+        let loaded = self.loaded.as_mut().filter(|_| passed);
+        if let Some(loaded) = loaded
+            && let Some(turn) = &loaded.turn
+        {
+            loaded.over |= turn.outcome().is_none() && !turn.is_between_tries();
+        }
     }
 
     /// [`ends_at_until`](Owner::ends_at_until) for a run a firing held past

@@ -178,15 +178,24 @@ fn a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_token_is_i
             // Recorded, so not checked: the check asks every function again.
             net.check_kept_answers(false);
             let _reserved = net.fire(hold).unwrap().expect("reserved");
-            assert!(net.transition_status(t).unwrap().enabled, "{case}");
             handed.lock().unwrap().clear();
             let status = net.transition_status(t).unwrap();
+            assert!(status.enabled, "{case}");
             assert_eq!(status.enabling_degree, 0, "{case}");
             assert!(status.waiting_for_free_token, "{case}");
-            let in_launch = std::mem::take(&mut *handed.lock().unwrap());
+            // The search for a launch comes first and hands the filter no
+            // token in use; the search that counts tokens in use, last, hands
+            // it the token read, with every other.
+            let asked = std::mem::take(&mut *handed.lock().unwrap());
+            let (counting, launch) = asked.split_last().expect("the filter was asked");
+            assert_eq!(
+                counting,
+                &[1, 2, 3, 5],
+                "{case}: the filter was handed {asked:?}"
+            );
             assert!(
-                in_launch.iter().all(|tokens| !tokens.contains(&read)),
-                "{case}: the search for a launch handed {in_launch:?}"
+                launch.iter().all(|tokens| !tokens.contains(&read)),
+                "{case}: the search for a launch handed {launch:?}"
             );
             let refused = net.fire_and_wait(t).unwrap_err();
             assert!(

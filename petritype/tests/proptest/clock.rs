@@ -427,7 +427,16 @@ fn assert_still_invariants(
     // Trigger full kept-answer + readiness verification.
     let firable_res = fix.net.firable();
     let enabled: BTreeSet<TransitionId> = fix.net.enabled().into_iter().collect();
-    let _ = fix.net.transition_statuses();
+    let statuses = fix.net.transition_statuses();
+    for &t in &fix.all_transitions {
+        let alone = fix.net.transition_status(t);
+        prop_assert_eq!(
+            alone.as_ref(),
+            statuses.get(t.index() as usize),
+            "{}: the status of one transition is its entry in the listing",
+            label
+        );
+    }
     let next_due = fix.net.next_due();
 
     // Check timed transitions: enabled_since, due, timing_failed, firable, and next_due agreement.

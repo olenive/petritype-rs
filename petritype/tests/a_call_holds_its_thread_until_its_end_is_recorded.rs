@@ -1542,7 +1542,7 @@ fn home() -> Home {
 /// stated at the outermost net, `Work` holds it: the net inside reads one
 /// thread, `Work`'s call in use and `Rest` waiting for a thread; a fire of
 /// `Rest` there that states one thread is refused, and a run there of one
-/// thread comes to rest with `Rest` not launched. A fire there that states
+/// thread ends with `Rest` not launched, not at rest. A fire there that states
 /// two launches `Rest`, and two is then the limit in force at the
 /// outermost net, where `Other` no longer waits for a thread.
 #[test]
@@ -1575,7 +1575,7 @@ fn a_thread_limit_stated_inside_is_the_tree_s() {
         };
         drivers::run(inner, one, drivers::Limits::default())
     });
-    assert!(ran.unwrap().quiesced, "nothing it can launch or land");
+    assert!(!ran.unwrap().quiesced, "`Rest` waits for a thread");
     let left = inside(&mut net, desk, |inner| inner.count(sofa.id()));
     assert_eq!(left, 1, "the run launched nothing on the thread Work holds");
 
@@ -1638,8 +1638,8 @@ fn a_net_carries_no_thread_limit_into_or_out_of_its_tree() {
 /// `Work` holds it: a `fire` of `Other`, a launch of `Book`'s reservation,
 /// and a `fire` of `Rest` in the net inside, each stating none, are refused
 /// for want of a thread, judged by one; a `step` and an unnamed `fire`
-/// launch nothing; and a run in either mode in the net inside comes to rest
-/// with `Rest` not launched. The limit is one throughout, and once `Work`
+/// launch nothing; and a run in either mode in the net inside ends with
+/// `Rest` not launched, not at rest (`firing.md` 4). The limit is one throughout, and once `Work`
 /// lands, `Other` launches on the thread it gave back.
 #[test]
 fn a_call_that_states_no_thread_limit_judges_by_the_one_in_force() {
@@ -1677,7 +1677,10 @@ fn a_call_that_states_no_thread_limit_judges_by_the_one_in_force() {
         let ran = inside(&mut net, desk, |inner| {
             drivers::run(inner, mode, drivers::Limits::default())
         });
-        assert!(ran.unwrap().quiesced, "{mode:?}");
+        assert!(
+            !ran.unwrap().quiesced,
+            "{mode:?}: `Rest` waits for a thread"
+        );
         let left = inside(&mut net, desk, |inner| inner.count(sofa.id()));
         assert_eq!(left, 1, "{mode:?}: the run launched nothing");
     }

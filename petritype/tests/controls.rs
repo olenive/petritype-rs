@@ -1251,3 +1251,56 @@ fn press_with_judges_a_function_s_fire_against_its_launch() {
     assert_eq!((firing.id(), firing.transition()), (reserved.id(), ship));
     assert!(firing.outcome().is_some_and(Outcome::landed), "waited for");
 }
+
+/// A press is two moments, as the runner calls them apart: asking the
+/// control checks its value and asks its function, applying nothing, and
+/// applying its command does what `press_with` does with it; no command is
+/// nothing to do. A control's own panic is met in the first.
+#[test]
+fn a_press_is_the_control_asked_then_its_command_applied() {
+    let mut p = panel();
+    p.net
+        .press("inject", Value::None)
+        .expect("the inject control puts a token");
+    let version = p.net.state_counter();
+    let command = p
+        .net
+        .press_asked("fire", Value::None)
+        .expect("the fire control gives its fire");
+    assert!(matches!(command, Some(Command::Fire { .. })), "{command:?}");
+    assert_eq!(p.net.state_counter(), version, "asking applies nothing");
+    assert_eq!(p.net.count(p.inbox.id()), 1);
+    let pressed = p
+        .net
+        .press_applied("fire", command, Launch::WAIT)
+        .expect("the fire applies");
+    assert!(matches!(pressed, Pressed::Fired(_)), "{pressed:?}");
+    assert_eq!(p.net.count(p.out.id()), 1, "as press_with fires");
+
+    let nothing = p.net.press_asked("button", Value::None).expect("a button");
+    assert!(nothing.is_none());
+    assert!(matches!(
+        p.net.press_applied("button", nothing, Launch::default()),
+        Ok(Pressed::Nothing(reason)) if reason == "button has nothing to do"
+    ));
+    assert!(matches!(
+        p.net.press_asked("nowhere", Value::None),
+        Err(PressError::UnknownControl { .. })
+    ));
+    assert!(matches!(
+        p.net.press_asked("toggle", Value::None),
+        Err(PressError::WrongKind { .. })
+    ));
+
+    let mut b = NetBuilder::new();
+    b.control(Control::button(
+        "jam",
+        "Jam",
+        |_, _| -> Result<Option<Command>, String> { panic!("the button jammed") },
+    ));
+    let net = b.build().unwrap();
+    let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        net.press_asked("jam", Value::None).is_ok()
+    }));
+    assert!(asked.is_err(), "the control's panic is met as it is asked");
+}

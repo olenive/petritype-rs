@@ -18,7 +18,7 @@ use super::address::{Level, Target, descend_mut};
 use super::args::{Args, optional, port_arg, string_arg, threads_arg};
 use super::clock::clock_arg;
 use super::events::enablings;
-use super::firing::LAUNCH;
+use super::firing::{LAUNCH, panicked};
 use super::lifted::Lifted;
 use super::placed::{self, Placed};
 use super::reads::resolve_place;
@@ -170,16 +170,19 @@ impl Owner {
     }
 
     /// `press {control, value?}` (PROTOCOL.md §6.6): the value read as the
-    /// core's ([`translate::press_value`]), the control's command applied by
-    /// `Net::press_with`, which checks the value against its kind, and its
-    /// events told as `inject`'s are. A fire is judged against the thread
-    /// limit: answered at launch, `pressed` with its firing, or refused
-    /// as a named `fire` is, the press named as what was refused; a launch
-    /// or a cancel likewise, as a `launch` or a `cancel`. Any other command
-    /// answers `pressed`, or is refused by the refusal's own code, and no
-    /// command `nothing` with its reason. An unknown control is
+    /// core's ([`translate::press_value`]), the control asked for its command
+    /// by `Net::press_asked`, which checks the value against its kind, the
+    /// command applied by `Net::press_applied`, as `Net::press_with` does,
+    /// and its events told as `inject`'s are. A fire is judged against the
+    /// thread limit: answered at launch, `pressed` with its firing, or
+    /// refused as a named `fire` is, the press named as what was refused; a
+    /// launch or a cancel likewise, as a `launch` or a `cancel`, a panic of
+    /// the net's own code they meet included, `net_function_failed`. Any
+    /// other command answers `pressed`, or is refused by the refusal's own
+    /// code, and no command `nothing` with its reason. An unknown control is
     /// `unknown_control`, a value its kind cannot take `invalid_params`, and
-    /// a function that refuses or panics `internal`. Outer-level only, as
+    /// a function that refuses or panics `internal`, as does a panic while
+    /// a command that launches nothing is applied. Outer-level only, as
     /// `Method::is_outer_only` has it.
     pub(super) fn press(
         &mut self,
@@ -191,11 +194,30 @@ impl Owner {
         let value = translate::press_value(optional(args, "value"))
             .map_err(|message| RpcError::new(ErrorCode::InvalidParams, message))?;
         let net = &mut self.loaded_mut().net;
-        // The refusal boxed: it carries a net's, more than a closure's result
+        // The control asked, then its command applied, each caught apart, so
+        // that a panic of the control's own function is told apart from one
+        // of the net's own code that its fire, launch or cancel meets. The
+        // refusal boxed: it carries a net's, more than a closure's result
         // should hold.
-        let pressed = catch_unwind(AssertUnwindSafe(|| {
-            net.press_with(&control, value, LAUNCH).map_err(Box::new)
+        let asked = catch_unwind(AssertUnwindSafe(|| {
+            net.press_asked(&control, value).map_err(Box::new)
         }));
+        let (pressed, launches) = match asked {
+            Ok(Ok(command)) => {
+                let launches = matches!(
+                    command,
+                    Some(Command::Fire { .. } | Command::Launch { .. } | Command::Cancel { .. })
+                );
+                let net = &mut self.loaded_mut().net;
+                let applied = catch_unwind(AssertUnwindSafe(|| {
+                    net.press_applied(&control, command, LAUNCH)
+                        .map_err(Box::new)
+                }));
+                (applied, launches)
+            }
+            Ok(Err(error)) => (Ok(Err(error)), false),
+            Err(panic) => (Err(panic), false),
+        };
         // A command's every change of a token is in the log, so the nets a
         // token it wrote carries are found as an inject's are.
         self.tell_now(None, None, out);
@@ -235,6 +257,9 @@ impl Owner {
                     return Err(RpcError::new(code_of(CoreError::Press(&error)), message));
                 }
             },
+            // The net's own code its fire, launch or cancel met, as the
+            // request's would be answered, naming the press.
+            Err(panic) if launches => return Err(panicked(&act, panic.as_ref()).answer),
             Err(panic) => {
                 return Err(RpcError::new(
                     ErrorCode::Internal,

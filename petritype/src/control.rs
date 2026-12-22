@@ -895,6 +895,28 @@ impl Net {
         value: Value,
         launch: crate::Launch,
     ) -> Result<Pressed, PressError> {
+        let command = self.press_asked(name, value)?;
+        self.press_applied(name, command, launch)
+    }
+
+    /// The first moment of [`press_with`](Net::press_with): checks `value`
+    /// against the kind of the control called `name` and asks its function
+    /// for its command, applying nothing. `None` where it gives none.
+    ///
+    /// Hidden: for the runner crate, which answers a panic here as the
+    /// control's own and a panic in [`press_applied`](Net::press_applied)
+    /// as the panic of what its command runs, a fire's or a launch's.
+    ///
+    /// # Errors
+    ///
+    /// [`PressError::UnknownControl`], [`PressError::WrongKind`] and
+    /// [`PressError::Refused`], as [`press`](Net::press) refuses them.
+    ///
+    /// # Panics
+    ///
+    /// If the control's function panics.
+    #[doc(hidden)]
+    pub fn press_asked(&self, name: &str, value: Value) -> Result<Option<Command>, PressError> {
         let control = self
             .controls
             .iter()
@@ -910,7 +932,34 @@ impl Net {
                 reason,
             })?;
         // The function reads the net, and changes nothing of it.
-        let Some(command) = (control.function)(value, self)? else {
+        (control.function)(value, self)
+    }
+
+    /// The second moment of [`press_with`](Net::press_with): applies the
+    /// `command` the control called `name` gave, from inside the net, as
+    /// [`press_with`](Net::press_with) does, `launch` judging a
+    /// [`Fire`](Command::Fire) or a [`Launch`](Command::Launch); for no
+    /// command, [`Pressed::Nothing`], `<name> has nothing to do`.
+    ///
+    /// Hidden: for the runner crate, as [`press_asked`](Net::press_asked)
+    /// is.
+    ///
+    /// # Errors
+    ///
+    /// The net's refusal of the command, under what it was, as
+    /// [`press`](Net::press) refuses it.
+    ///
+    /// # Panics
+    ///
+    /// If what the command runs does, as [`apply`](Net::apply) would.
+    #[doc(hidden)]
+    pub fn press_applied(
+        &mut self,
+        name: &str,
+        command: Option<Command>,
+        launch: crate::Launch,
+    ) -> Result<Pressed, PressError> {
+        let Some(command) = command else {
             return Ok(Pressed::Nothing(format!("{name} has nothing to do")));
         };
         let what = What::of(&command);

@@ -1,16 +1,18 @@
 //! A press whose command meets the net's own code failing is answered as
 //! the same command from a request is (PROTOCOL.md §5.2, §6.6): a fire
-//! control's fire that meets a priority that is not a number or a timing
-//! that fails, as a named `fire` is, `net_function_failed` in the words of
-//! the fire with the press named as what was refused, and nothing fires. A
-//! command that writes a place is answered `pressed`, the guard it wakes
-//! told failing in the `enabled` that follows, as for an `inject`; and a
-//! control whose own function panics is `internal`.
+//! control's fire that meets a priority that is not a number, a timing
+//! that fails, or a guard, a filter or a priority function that panics, as
+//! a named `fire` is, `net_function_failed` in the words of the fire with
+//! the press named as what was refused, and nothing fires; a launch
+//! control's launch that meets a parameter whose copy panics as a `launch`
+//! is. A command that writes a place is answered `pressed`, the guard it
+//! wakes told failing in the `enabled` that follows, as for an `inject`;
+//! and a control whose own function panics is `internal`.
 
 use std::time::{Duration, SystemTime};
 
 use petritype::control::{Control, ControlKind, Value as Pressing};
-use petritype::{Command, Guard, Lent, Net, NetBuilder, Priority, TakeArc, Timing};
+use petritype::{Command, Filter, Guard, Lent, Net, NetBuilder, Param, Priority, TakeArc, Timing};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -92,9 +94,19 @@ enum How {
     NoInstant,
     /// Its timing panics.
     TimingPanics,
+    /// Its guard panics.
+    GuardPanics,
+    /// Its arc's filter panics.
+    FilterPanics,
+    /// Its priority function panics.
+    PriorityPanics,
 }
 
 const HOWS: [How; 3] = [How::NanPriority, How::NoInstant, How::TimingPanics];
+
+/// The ways the net's own code panics as it is asked, which a press's
+/// command, and not the control, meets.
+const PANICS: [How; 3] = [How::GuardPanics, How::FilterPanics, How::PriorityPanics];
 
 impl How {
     fn net(self) -> &'static str {
@@ -102,6 +114,9 @@ impl How {
             How::NanPriority => "nan-priority",
             How::NoInstant => "no-instant",
             How::TimingPanics => "timing-panics",
+            How::GuardPanics => "guard-panics",
+            How::FilterPanics => "filter-panics",
+            How::PriorityPanics => "priority-panics",
         }
     }
 }
@@ -114,9 +129,15 @@ fn scales(how: How) -> Net {
     let parcels = b.place::<u32>("Parcels");
     let weighed = b.place::<u32>("Weighed");
     b.seed(parcels, [1]);
+    let mut arc = TakeArc::new(parcels);
+    if let How::FilterPanics = how {
+        arc = arc.filter(Filter::function("sieve", |_: &u32| -> bool {
+            panic!("the sieve is torn")
+        }));
+    }
     let mut weigh = b.transition(
         "Weigh",
-        (TakeArc::new(parcels).named("parcel"),),
+        (arc.named("parcel"),),
         (weighed.named("weighed").passing_on("parcel"),),
         |parcel: Lent<u32>| (parcel.pass_on(),),
     );
@@ -133,6 +154,17 @@ fn scales(how: How) -> Net {
                 (),
                 |_: SystemTime| -> Option<SystemTime> { panic!("no clock today") },
             ));
+        }
+        How::GuardPanics => {
+            weigh.guard(Guard::function("scale", ("parcel",), |_: &u32| -> bool {
+                panic!("the scale is broken")
+            }));
+        }
+        How::FilterPanics => {}
+        How::PriorityPanics => {
+            weigh.priority(Priority::function("rank", ("parcel",), |_: &u32| -> f64 {
+                panic!("no rank today")
+            }));
         }
     }
     let weigh = weigh.id();
@@ -185,15 +217,51 @@ fn intake(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
+/// A parameter whose copy panics, as a transition function is handed it.
+struct Brittle;
+
+impl Clone for Brittle {
+    fn clone(&self) -> Brittle {
+        panic!("brittle")
+    }
+}
+
+/// `Crates [1] -Ship-> Shipped`, `Ship` waiting for its launch and handed
+/// the parameter `glass`, whose copy panics; the launch control `ship`.
+fn shipping(_: &Params) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let crates = b.place::<u32>("Crates");
+    let shipped = b.place::<u32>("Shipped");
+    b.seed(crates, [1]);
+    b.param("glass", Brittle);
+    let ship = b
+        .transition(
+            "Ship",
+            (
+                TakeArc::new(crates).named("crate"),
+                Param::<Brittle>::named("glass"),
+            ),
+            (shipped.named("shipped").passing_on("crate"),),
+            |crate_: Lent<u32>, _: Brittle| (crate_.pass_on(),),
+        )
+        .inline()
+        .waits_for_launch()
+        .id();
+    b.control(Control::launch("ship", "Ship", ship));
+    Ok(b.build()?)
+}
+
 fn nets() -> Vec<NetEntry> {
     let mut nets: Vec<NetEntry> = HOWS
         .iter()
+        .chain(&PANICS)
         .map(|how| {
             let how = *how;
             NetEntry::new(how.net(), move |_: &Params| Ok(scales(how)))
         })
         .collect();
     nets.push(NetEntry::new("intake", intake));
+    nets.push(NetEntry::new("shipping", shipping));
     nets
 }
 
@@ -272,4 +340,85 @@ fn a_press_that_writes_is_pressed_and_a_control_that_panics_is_internal() {
         ("internal", "control \"jam\" panicked: the button jammed")
     );
     assert_eq!(h.state()["marking_version"], version, "nothing changed");
+}
+
+/// A fire control's press, and a button's whose own function gives the
+/// same fire, whose fire meets a guard, a filter or a priority function
+/// that panics, are answered as the named `fire` that meets it:
+/// `net_function_failed`, in its words with the press named as what was
+/// refused, and nothing fires. The control asked nothing of the net that
+/// panicked: its own function did not fail.
+#[test]
+fn a_press_that_fires_meets_a_panicking_guard_filter_or_priority_as_a_named_fire_does() {
+    for how in PANICS {
+        let mut h = H::loaded(how.net());
+        let (code, fired) = h.error("fire", json!({"transition": "Weigh"}));
+        assert_eq!(code, "net_function_failed", "{how:?}: {fired}");
+        let after = fired
+            .strip_prefix("firing \"Weigh\" by name met an error before any launch: ")
+            .unwrap_or_else(|| panic!("{how:?}: {fired}"));
+        assert!(
+            after.starts_with("the net's own code panicked: "),
+            "{how:?}: {after}"
+        );
+        for control in ["weigh", "weigh_by_hand"] {
+            let (code, message) = h.error("press", json!({"control": control}));
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (
+                    "net_function_failed",
+                    format!("a press of {control:?} met an error before any launch: {after}")
+                        .as_str()
+                ),
+                "{how:?}"
+            );
+        }
+        let state = h.state();
+        assert_eq!(
+            state["progress"]["counts"],
+            json!({"reserved": 0, "launched": 0, "landed": 0, "failed": 0}),
+            "{how:?}: nothing fired"
+        );
+        assert_eq!(state["marking"]["places"]["Parcels"]["count"], 1, "{how:?}");
+    }
+}
+
+/// A launch control's press whose launch meets a parameter whose copy
+/// panics is answered as the `launch` that meets it: `net_function_failed`,
+/// in its words with the press named as what was refused, and the
+/// reservation stands.
+#[test]
+fn a_press_that_launches_meets_a_panicking_copy_as_a_launch_does() {
+    let mut h = H::loaded("shipping");
+    let lines = h.send("fire", json!({"transition": "Ship"}));
+    assert!(
+        lines.last().unwrap().get("result").is_some(),
+        "reserved: {lines:#?}"
+    );
+    let (code, launched) = h.error("launch", json!({"transition": "Ship"}));
+    assert_eq!(
+        (code.as_str(), launched.as_str()),
+        (
+            "net_function_failed",
+            "launching \"Ship\" met an error before any launch: the net's own code panicked: \
+             brittle"
+        )
+    );
+    let (code, message) = h.error("press", json!({"control": "ship"}));
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (
+            "net_function_failed",
+            "a press of \"ship\" met an error before any launch: the net's own code panicked: \
+             brittle"
+        )
+    );
+    let state = h.state();
+    assert_eq!(
+        state["transitions"]["Ship"]["reserved"]
+            .as_array()
+            .map(Vec::len),
+        Some(1),
+        "the reservation stands: {state}"
+    );
 }

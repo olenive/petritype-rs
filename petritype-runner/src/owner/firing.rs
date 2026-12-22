@@ -1270,7 +1270,7 @@ fn failed_net(failed: &petritype::FiringFailed, loaded: &Loaded) -> NetId {
 
 /// The refusal of a launch `act` whose net's own code panicked: a guard, a
 /// filter, a priority, a selector, a token's copy, before any launch.
-fn panicked(act: &str, payload: &(dyn std::any::Any + Send)) -> Refusal {
+pub(super) fn panicked(act: &str, payload: &(dyn std::any::Any + Send)) -> Refusal {
     Refusal {
         answer: RpcError::new(
             ErrorCode::NetFunctionFailed,

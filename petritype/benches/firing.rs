@@ -6,23 +6,30 @@
 //! before its time counts, checks that it fired `4N` times and ended in the
 //! marking the document states.
 //!
+//! The small-net cases (`small-...`) time what a program that runs many
+//! small nets pays: runs of the echo net, each from as many tokens as it
+//! fires, 1 and 5, each checked as it ends. From the two sizes the report
+//! works out what a run costs and what a firing costs.
+//!
 //! `just bench` runs it in release mode and prints a table of nanoseconds
 //! per firing; `just bench --json PATH` also writes the figures as JSON, a
 //! relative path read from where `just` was started.
-//! `--case NAME` runs one case, `--tokens N` one number of tokens and
-//! `--repeats R` sets how many runs are timed: for a profile, the main case
-//! alone, repeated for long enough to sample.
+//! `--case NAME` runs one case, `--tokens N` one number of tokens of the
+//! benchmark net, `--runs R` sets the runs of a small net in each sample
+//! and `--repeats R` how many samples are timed: for a profile, the main
+//! case alone, repeated for long enough to sample.
 
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use petritype::drivers::{self, Limits, Mode};
+use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
-    Event, Guard, Lent, Net, NetBuilder, PlaceRef, ReadArc, TakeArc, TransitionBuilder,
-    TransitionId,
+    Event, FiringTask, Guard, Lent, Loan, Net, NetBuilder, PlaceRef, ReadArc, Spawner, TakeArc,
+    TransitionBuilder, TransitionId,
 };
 
 /// The one token of `Settings`, which `Scale` reads.
@@ -34,8 +41,15 @@ const FIRINGS_PER_TOKEN: u64 = 4;
 const TOKENS: [u64; 2] = [1_000, 10_000];
 /// Runs made and not timed before the timed ones, for each case and number.
 const WARM_UP: usize = 3;
-/// Runs timed for each case and number unless `--repeats` says otherwise.
+/// Samples timed for each case and number unless `--repeats` says
+/// otherwise.
 const REPEATS: usize = 11;
+/// The tokens, and so the firings, of each run of a small-net case: two
+/// sizes, from which what a run costs and what a firing costs are worked
+/// out.
+const SMALL_TOKENS: [u64; 2] = [1, 5];
+/// The runs of a small net in each sample unless `--runs` says otherwise.
+const RUNS: usize = 200;
 
 // The transition functions, which the net and the plain loop share.
 
@@ -70,7 +84,14 @@ fn halve(total: u64) -> u64 {
     (total - 1) / 2
 }
 
-/// The ways the benchmark drives the net, and the plain loop beside them.
+/// The echo net's transition function: the number it takes, given back as
+/// a list.
+fn echo(value: u64) -> Vec<u64> {
+    vec![value]
+}
+
+/// The ways the benchmark drives the net, the plain loop beside them, and
+/// the small-net cases, which run the echo net.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Case {
     /// The main figure.
@@ -82,10 +103,14 @@ enum Case {
     Recorded,
     Threads,
     Plain,
+    SmallInline,
+    SmallThread,
+    SmallAsync,
+    SmallObserved,
 }
 
 impl Case {
-    const ALL: [Case; 8] = [
+    const ALL: [Case; 12] = [
         Case::Run,
         Case::Step,
         Case::Fire,
@@ -94,6 +119,10 @@ impl Case {
         Case::Recorded,
         Case::Threads,
         Case::Plain,
+        Case::SmallInline,
+        Case::SmallThread,
+        Case::SmallAsync,
+        Case::SmallObserved,
     ];
 
     fn name(self) -> &'static str {
@@ -106,6 +135,10 @@ impl Case {
             Case::Recorded => "recorded",
             Case::Threads => "threads",
             Case::Plain => "plain",
+            Case::SmallInline => "small-inline",
+            Case::SmallThread => "small-thread",
+            Case::SmallAsync => "small-async",
+            Case::SmallObserved => "small-observed",
         }
     }
 
@@ -119,6 +152,27 @@ impl Case {
             Case::Recorded => "sequential run, inline, events recorded",
             Case::Threads => "sequential run, each function on a thread",
             Case::Plain => "the same arithmetic in a plain loop, no net",
+            Case::SmallInline => "runs of the echo net, inline",
+            Case::SmallThread => "runs of the echo net, the function on a thread",
+            Case::SmallAsync => "runs of the echo net, an async function",
+            Case::SmallObserved => "runs of the echo net, inline, an observer keeping events",
+        }
+    }
+
+    /// Whether it times runs of the echo net.
+    fn is_small(self) -> bool {
+        matches!(
+            self,
+            Case::SmallInline | Case::SmallThread | Case::SmallAsync | Case::SmallObserved
+        )
+    }
+
+    /// The firings of one run from `tokens` tokens.
+    fn firings(self, tokens: u64) -> u64 {
+        if self.is_small() {
+            tokens
+        } else {
+            tokens * FIRINGS_PER_TOKEN
         }
     }
 
@@ -236,6 +290,7 @@ fn drive(case: Case, bench: &mut Bench, tokens: u64) {
             }
         }
         Case::Plain => unreachable!("the plain loop has no net"),
+        _ => unreachable!("a small-net case drives the echo net"),
     }
 }
 
@@ -314,6 +369,148 @@ fn check(case: Case, bench: &Bench, tokens: u64, expected: &[u64]) {
     assert_eq!(values(net, bench.done), expected, "{name}: Done");
 }
 
+/// The echo net, the small net of the small-net cases.
+struct Echo {
+    net: Net,
+    inputs: PlaceRef<u64>,
+    outputs: PlaceRef<u64>,
+}
+
+/// `Inputs`, holding `0, 1, … tokens - 1`; `Outputs`; and `Echo`, which
+/// takes one number from `Inputs` and gives it back as a list along its arc
+/// to `Outputs`: inline, on a thread, or async on `spawner`'s executor, as
+/// `case` says.
+fn echo_net(tokens: u64, case: Case, spawner: Option<&Spawner>) -> Echo {
+    let mut b = NetBuilder::new();
+    let inputs = b.place::<u64>("Inputs");
+    let outputs = b.place::<u64>("Outputs");
+    b.seed(inputs, 0..tokens);
+    b.assert_acyclic();
+    let arcs = (TakeArc::new(inputs).named("value"),);
+    let along = (outputs.named("echoed").at_most_any(),);
+    match case {
+        Case::SmallAsync => {
+            b.transition_async("Echo", arcs, along, |value: Loan<u64>| async move {
+                (echo(*value),)
+            });
+        }
+        Case::SmallThread => {
+            b.transition("Echo", arcs, along, |value: Lent<u64>| (echo(*value),));
+        }
+        _ => {
+            b.transition("Echo", arcs, along, |value: Lent<u64>| (echo(*value),))
+                .inline();
+        }
+    }
+    let mut net = b.build().expect("the echo net builds");
+    if let Some(spawner) = spawner {
+        net.set_spawner(spawner.clone())
+            .expect("the echo net is outermost");
+    }
+    Echo {
+        net,
+        inputs,
+        outputs,
+    }
+}
+
+/// The spawner of a Tokio runtime with threads of its own, for the async
+/// functions of the `small-async` case.
+fn spawner_of(runtime: &tokio::runtime::Runtime) -> Spawner {
+    let handle = runtime.handle().clone();
+    Spawner::on_own_threads(move |task: FiringTask| {
+        drop(handle.spawn(task));
+        Ok(())
+    })
+}
+
+/// Panics unless a run of the echo net ended as it should: quiesced, having
+/// reserved, launched and landed `tokens` firings and failed none, nothing
+/// left reserved, in flight, between tries or abandoned, `Inputs` empty
+/// and `Outputs` holding `0, 1, …` in that order; and, for `events`
+/// observed, holding one launch and one landing for each firing.
+fn check_echo(
+    case: Case,
+    echo: &Echo,
+    summary: &RunSummary,
+    tokens: u64,
+    events: Option<&[Event]>,
+) {
+    let name = case.name();
+    assert!(summary.quiesced, "{name}: the run quiesced");
+    let counts = &summary.counts;
+    assert_eq!(
+        (
+            counts.reserved,
+            counts.launched,
+            counts.landed,
+            counts.failed
+        ),
+        (tokens, tokens, tokens, 0),
+        "{name}: firings reserved, launched, landed and failed"
+    );
+    let held = echo.net.in_flight_summary();
+    assert_eq!(
+        (
+            held.reserved,
+            held.in_flight,
+            held.between_tries,
+            held.abandoned
+        ),
+        (0, 0, 0, 0),
+        "{name}: firings reserved, in flight, between tries and abandoned"
+    );
+    assert_eq!(echo.net.count(echo.inputs.id()), 0, "{name}: Inputs");
+    let echoed: Vec<u64> = (0..tokens).collect();
+    assert_eq!(values(&echo.net, echo.outputs), echoed, "{name}: Outputs");
+    if let Some(events) = events {
+        let launched = events
+            .iter()
+            .filter(|event| matches!(event, Event::Launched { .. }))
+            .count();
+        let landed = events
+            .iter()
+            .filter(|event| matches!(event, Event::Landed { .. }))
+            .count();
+        let firings = tokens as usize;
+        assert_eq!(
+            (launched, landed),
+            (firings, firings),
+            "{name}: the launches and landings observed"
+        );
+    }
+}
+
+/// `runs` runs of the echo net, each a fresh net from `tokens` tokens,
+/// checked as it ends: how long they took together, each from just before
+/// its run to the end of it. Building the nets, attaching an observer and
+/// checking are not timed.
+fn time_small(case: Case, tokens: u64, runs: usize, spawner: Option<&Spawner>) -> Duration {
+    let mut echoes: Vec<Echo> = (0..runs).map(|_| echo_net(tokens, case, spawner)).collect();
+    let mut elapsed = Duration::ZERO;
+    for echo in &mut echoes {
+        let kept: Option<Arc<Mutex<Vec<Event>>>> = (case == Case::SmallObserved).then(|| {
+            let kept = Arc::new(Mutex::new(Vec::new()));
+            let keeping = Arc::clone(&kept);
+            echo.net.observe(move |event, _, _| {
+                keeping
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(event.clone());
+            });
+            kept
+        });
+        let started = Instant::now();
+        let summary = drivers::run(&mut echo.net, Mode::Sequential, Limits::default())
+            .expect("the run fails nothing");
+        elapsed += started.elapsed();
+        let events = kept
+            .map(|kept| std::mem::take(&mut *kept.lock().unwrap_or_else(PoisonError::into_inner)));
+        check_echo(case, echo, &summary, tokens, events.as_deref());
+    }
+    elapsed
+}
+
 /// One run of `case` from `tokens` tokens, checked: how long the drive took.
 /// Building the net, attaching an observer and checking are not timed.
 fn time_once(case: Case, tokens: u64, expected: &[u64]) -> Duration {
@@ -354,16 +551,18 @@ fn time_once(case: Case, tokens: u64, expected: &[u64]) -> Duration {
 }
 
 /// The figures of one case at one number of tokens, in nanoseconds per
-/// firing.
+/// firing: `runs` runs in each sample.
 struct Row {
     case: Case,
     tokens: u64,
+    runs: usize,
     samples: Vec<f64>,
 }
 
 impl Row {
+    /// The firings of each run.
     fn firings(&self) -> u64 {
-        self.tokens * FIRINGS_PER_TOKEN
+        self.case.firings(self.tokens)
     }
 
     fn sorted(&self) -> Vec<f64> {
@@ -391,21 +590,70 @@ impl Row {
     }
 }
 
-/// Warms up, then times `repeats` runs of `case` from `tokens` tokens.
-fn measure(case: Case, tokens: u64, repeats: usize) -> Row {
+/// Warms up, then times `repeats` samples of `case` from `tokens` tokens,
+/// each one run, or `runs` runs of a small net, its async functions on
+/// `spawner`'s executor.
+fn measure(case: Case, tokens: u64, repeats: usize, runs: usize, spawner: Option<&Spawner>) -> Row {
     let expected = expected_done(tokens);
-    let firings = (tokens * FIRINGS_PER_TOKEN) as f64;
+    let runs = if case.is_small() { runs } else { 1 };
+    let sample = || {
+        if case.is_small() {
+            time_small(case, tokens, runs, spawner)
+        } else {
+            time_once(case, tokens, &expected)
+        }
+    };
     for _ in 0..WARM_UP {
-        time_once(case, tokens, &expected);
+        sample();
     }
+    let firings = (case.firings(tokens) * runs as u64) as f64;
     let samples = (0..repeats)
-        .map(|_| time_once(case, tokens, &expected).as_nanos() as f64 / firings)
+        .map(|_| sample().as_nanos() as f64 / firings)
         .collect();
     Row {
         case,
         tokens,
+        runs,
         samples,
     }
+}
+
+/// What a run and a firing of a small-net case cost, in microseconds,
+/// worked out from the medians of its rows at two sizes: the time of a run
+/// at each, and the straight line through the two.
+struct SmallNetCost {
+    case: Case,
+    runs: usize,
+    tokens: (u64, u64),
+    per_run: f64,
+    per_firing: f64,
+}
+
+/// For each small-net case with rows at two sizes, what a run and a firing
+/// cost.
+fn small_net_costs(rows: &[Row]) -> Vec<SmallNetCost> {
+    let mut costs = Vec::new();
+    for case in Case::ALL.into_iter().filter(|case| case.is_small()) {
+        let sized: Vec<&Row> = rows.iter().filter(|row| row.case == case).collect();
+        let [one, other] = sized[..] else {
+            continue;
+        };
+        let (fewer, more) = if one.tokens < other.tokens {
+            (one, other)
+        } else {
+            (other, one)
+        };
+        let run_of = |row: &Row| row.median() * row.firings() as f64;
+        let per_firing = (run_of(more) - run_of(fewer)) / (more.firings() - fewer.firings()) as f64;
+        costs.push(SmallNetCost {
+            case,
+            runs: fewer.runs,
+            tokens: (fewer.tokens, more.tokens),
+            per_run: (run_of(fewer) - per_firing * fewer.firings() as f64) / 1000.0,
+            per_firing: per_firing / 1000.0,
+        });
+    }
+    costs
 }
 
 /// Where and with what the figures were made.
@@ -491,10 +739,10 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
-fn print_header(setting: &Setting, repeats: usize) {
+fn print_header(setting: &Setting, repeats: usize, runs: usize) {
     println!(
-        "petritype firing benchmark: nanoseconds per firing, the median of {repeats} runs \
-         after {WARM_UP} not timed"
+        "petritype firing benchmark: nanoseconds per firing, the median of {repeats} samples \
+         after {WARM_UP} not timed, each one run, or {runs} runs of a small net"
     );
     println!(
         "{} ({} {}, {} logical CPUs); {}; commit {}{}; {}",
@@ -513,22 +761,50 @@ fn print_header(setting: &Setting, repeats: usize) {
     );
     println!();
     println!(
-        "{:<11} {:<47} {:>7} {:>8} {:>9} {:>9} {:>9}",
-        "case", "how", "tokens", "firings", "median", "min", "max"
+        "{:<14} {:<56} {:>7} {:>8} {:>5} {:>9} {:>9} {:>9}",
+        "case", "how", "tokens", "firings", "runs", "median", "min", "max"
     );
 }
 
 fn print_row(row: &Row) {
     println!(
-        "{:<11} {:<47} {:>7} {:>8} {:>9.1} {:>9.1} {:>9.1}",
+        "{:<14} {:<56} {:>7} {:>8} {:>5} {:>9.1} {:>9.1} {:>9.1}",
         row.case.name(),
         row.case.what(),
         row.tokens,
         row.firings(),
+        row.runs,
         row.median(),
         row.min(),
         row.max()
     );
+}
+
+/// What a run and a firing of each small-net case cost; nothing for none.
+fn print_small_net_costs(costs: &[SmallNetCost]) {
+    let Some(first) = costs.first() else {
+        return;
+    };
+    println!();
+    println!(
+        "small nets: what a run and a firing cost, in microseconds, from the medians at {} and \
+         {} firings a run",
+        first.tokens.0, first.tokens.1
+    );
+    println!(
+        "{:<14} {:<56} {:>5} {:>9} {:>10}",
+        "case", "how", "runs", "per run", "per firing"
+    );
+    for cost in costs {
+        println!(
+            "{:<14} {:<56} {:>5} {:>9.1} {:>10.1}",
+            cost.case.name(),
+            cost.case.what(),
+            cost.runs,
+            cost.per_run,
+            cost.per_firing
+        );
+    }
 }
 
 /// A string as a JSON string.
@@ -582,18 +858,36 @@ fn json(setting: &Setting, repeats: usize, rows: &[Row]) -> String {
         let samples: Vec<String> = row.samples.iter().map(|ns| format!("{ns:.1}")).collect();
         let _ = write!(
             text,
-            "    {{\"case\": {}, \"how\": {}, \"tokens\": {}, \"firings\": {}, \
+            "    {{\"case\": {}, \"how\": {}, \"tokens\": {}, \"firings\": {}, \"runs\": {}, \
              \"median\": {:.1}, \"min\": {:.1}, \"max\": {:.1}, \"samples\": [{}]}}",
             quoted(row.case.name()),
             quoted(row.case.what()),
             row.tokens,
             row.firings(),
+            row.runs,
             row.median(),
             row.min(),
             row.max(),
             samples.join(", ")
         );
         text.push_str(if index + 1 < rows.len() { ",\n" } else { "\n" });
+    }
+    text.push_str("  ],\n  \"small_nets\": [\n");
+    let costs = small_net_costs(rows);
+    for (index, cost) in costs.iter().enumerate() {
+        let _ = write!(
+            text,
+            "    {{\"case\": {}, \"how\": {}, \"runs\": {}, \"tokens\": [{}, {}], \
+             \"us_per_run\": {:.2}, \"us_per_firing\": {:.2}}}",
+            quoted(cost.case.name()),
+            quoted(cost.case.what()),
+            cost.runs,
+            cost.tokens.0,
+            cost.tokens.1,
+            cost.per_run,
+            cost.per_firing
+        );
+        text.push_str(if index + 1 < costs.len() { ",\n" } else { "\n" });
     }
     text.push_str("  ]\n}\n");
     text
@@ -603,18 +897,21 @@ fn json(setting: &Setting, repeats: usize, rows: &[Row]) -> String {
 struct Asked {
     cases: Vec<Case>,
     tokens: Vec<u64>,
+    runs: usize,
     repeats: usize,
     json: Option<String>,
 }
 
-const USAGE: &str = "usage: firing [--case NAME] [--tokens N] [--repeats R] [--json PATH]\n\
-     cases: run, step, fire, concurrent, observed, recorded, threads, plain\n\
-     N is even and at least 2; R is at least 1";
+const USAGE: &str = "usage: firing [--case NAME] [--tokens N] [--runs R] [--repeats R] [--json PATH]\n\
+     cases: run, step, fire, concurrent, observed, recorded, threads, plain, small-inline,\n\
+     small-thread, small-async, small-observed\n\
+     N, the benchmark net's tokens, is even and at least 2; R is at least 1";
 
 fn asked(arguments: impl IntoIterator<Item = String>) -> Result<Asked, String> {
     let mut asked = Asked {
         cases: Case::ALL.to_vec(),
         tokens: TOKENS.to_vec(),
+        runs: RUNS,
         repeats: REPEATS,
         json: None,
     };
@@ -642,6 +939,13 @@ fn asked(arguments: impl IntoIterator<Item = String>) -> Result<Asked, String> {
                     _ => return Err(format!("--tokens {tokens}: an even number, 2 or more")),
                 }
             }
+            "--runs" => {
+                let runs = value()?;
+                match runs.parse::<usize>() {
+                    Ok(runs) if runs >= 1 => asked.runs = runs,
+                    _ => return Err(format!("--runs {runs}: a number, 1 or more")),
+                }
+            }
             "--repeats" => {
                 let repeats = value()?;
                 match repeats.parse::<usize>() {
@@ -665,15 +969,36 @@ fn main() -> ExitCode {
         }
     };
     let setting = Setting::here();
-    print_header(&setting, asked.repeats);
+    print_header(&setting, asked.repeats, asked.runs);
+    // The executor of the async functions, made once and not timed.
+    let runtime = asked
+        .cases
+        .contains(&Case::SmallAsync)
+        .then(|| tokio::runtime::Builder::new_multi_thread().build())
+        .transpose();
+    let runtime = match runtime {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("could not start a Tokio runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let spawner = runtime.as_ref().map(spawner_of);
     let mut rows = Vec::new();
     for &case in &asked.cases {
-        for &tokens in &asked.tokens {
-            let row = measure(case, tokens, asked.repeats);
+        let tokens: &[u64] = if case.is_small() {
+            &SMALL_TOKENS
+        } else {
+            &asked.tokens
+        };
+        for &tokens in tokens {
+            let spawner = spawner.as_ref().filter(|_| case == Case::SmallAsync);
+            let row = measure(case, tokens, asked.repeats, asked.runs, spawner);
             print_row(&row);
             rows.push(row);
         }
     }
+    print_small_net_costs(&small_net_costs(&rows));
     if let Some(path) = asked.json {
         let path = from_invocation(&path);
         if let Err(error) = std::fs::write(&path, json(&setting, asked.repeats, &rows)) {

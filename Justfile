@@ -62,8 +62,8 @@ rules:
 
 # The firing benchmark of `dev-docs/BENCHMARK.md`, in release mode, which no gate
 # runs: nanoseconds per firing as a table, and with `--json PATH` as JSON too, a
-# relative path read from where `just` was started; `--case`, `--tokens` and
-# `--repeats` narrow it
+# relative path read from where `just` was started; `--case`, `--tokens`, `--runs`
+# and `--repeats` narrow it
 bench *FLAGS:
     INVOCATION_DIRECTORY="{{invocation_directory()}}" cargo bench -p petritype --bench firing -- {{FLAGS}}
 

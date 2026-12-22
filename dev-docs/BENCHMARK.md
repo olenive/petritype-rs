@@ -2,8 +2,9 @@
 
 What one firing costs, measured alike in both libraries: one small net
 that uses what an ordinary net uses at every firing, run from N tokens to
-quiescence. Rust runs it with `just bench` (`petritype/benches/firing.rs`);
-the Python library builds the same net and cases from this description.
+quiescence; and what a run and a firing of a tiny net cost, from many short
+runs. Rust runs it with `just bench` (`petritype/benches/firing.rs`); the
+Python library builds the same nets and cases from this description.
 
 Decided 2026-12-21: a report only. Nothing in either library changes for
 it, and no gate runs it, since its figures depend on the machine and its
@@ -67,13 +68,13 @@ behind to be searched past, which is a cost of another kind.
 
 ## The cases
 
-For each case and for N = 1 000 and N = 10 000: three runs not timed, then
-at least nine timed (eleven in Rust), each on a fresh net. Building the net
-and attaching an observer are not timed. After each run, untimed, the case
-checks that 4N firings launched and landed, none failed, nothing is in
-flight or enabled, and the marking is the one above, and stops the
-benchmark if not. It reports the median, least and most nanoseconds per
-firing.
+For each case of this net and for N = 1 000 and N = 10 000: three samples
+not timed, then at least nine timed (eleven in Rust), each one run on a
+fresh net. Building the net and attaching an observer are not timed. After
+each run, untimed, the case checks that 4N firings launched and landed,
+none failed, nothing is in flight or enabled, and the marking is the one
+above, and stops the benchmark if not. It reports the median, least and
+most nanoseconds per firing.
 
 | Case | How the net is driven |
 |---|---|
@@ -87,12 +88,32 @@ firing.
 | `runner`, Python's alone | the net served by the protocol runner in the same process (`Process.serve`, stdin a pipe, stdout in memory), every function inline, timed from writing `start` until the runner writes `execution_stopped`, and checked through `get_state` and `get_place_tokens`, to show what the runner adds over the library |
 | `plain` | the same functions called directly, a list for each place, in the order of the sequential run, for scale; each call counts as a firing |
 
+## Small nets
+
+What a program that runs many small nets pays. The echo net, declared
+acyclic: Inputs, holding 0, 1, …; Outputs; and Echo, which takes one number
+from Inputs and gives it back as a list along its arc of any number to
+Outputs. A sample is R sequential runs (200 unless `--runs` says), each of
+a fresh net from 1 token, or from 5, timed from just before the run to its
+end and checked after it: quiesced, a firing landed for each token and none
+failed, nothing left in flight, and Outputs holding the tokens in order.
+The straight line through the medians at 1 and 5 firings gives what a run
+and what a firing cost, in microseconds.
+
+| Case | How Echo's function runs |
+|---|---|
+| `small-inline` | inline |
+| `small-thread` | on a thread |
+| `small-async` | async: in Rust on a Tokio runtime with threads of its own, made once and not timed; in Python on the run's own event loop |
+| `small-observed` | inline, with an observer that keeps each event (Rust keeps a clone), checked to hold one launch and one landing for each firing |
+
 ## Output
 
 A table on the terminal, and with `--json PATH` the same as JSON: the
 library, language and version, the machine (`cpu`, `os`, `arch`,
 `logical_cpus`), the `toolchain` (compiler or interpreter version), the
 `commit` and whether there were `uncommitted_changes`, the `date` in UTC,
-`warm_up`, `repeats`, the `unit` (nanoseconds per firing), and for each
-case and N its `case`, `how`, `tokens`, `firings`, `median`, `min`, `max`
-and `samples`.
+`warm_up`, `repeats`, the `unit` (nanoseconds per firing), for each case
+and N its `case`, `how`, `tokens`, `firings`, `runs`, `median`, `min`,
+`max` and `samples`, and under `small_nets` each small-net case's `case`,
+`how`, `runs`, `tokens`, `us_per_run` and `us_per_firing`.

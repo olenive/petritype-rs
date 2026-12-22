@@ -1190,10 +1190,11 @@ impl NetBuilder {
                 match net.insert_erased(place, token, "<seed>") {
                     Ok(_) => {}
                     Err(NetError::KeyRefused(refused)) => {
+                        let crate::KeyRefused { name, key, why, .. } = *refused;
                         return Err(BuildError::SeedKeyRefused {
-                            place: refused.name,
-                            key: refused.key.to_owned(),
-                            why: refused.why,
+                            place: name,
+                            key: key.to_owned(),
+                            why,
                         });
                     }
                     Err(refusal @ NetError::InFlight { .. }) => {

@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use crate::carried::{Act, Write};
+use crate::deep::{Level, one_level_out};
 use crate::encapsulated::{Hold, RefusedNets};
 use crate::erased::{ArcAddress, ErasedOutcome, ErasedOutput, OutputTarget};
 use crate::error::{
@@ -937,6 +938,7 @@ impl Net {
             .filter(|&arc| cancels[arc])
             .flat_map(|arc| (0..consumed.len()).filter(move |&at| arcs[at] == arc))
             .collect();
+        let outer = self.id;
         for carrier in taken {
             let (from, token) = consumed[carrier];
             let nested = self.nested_at(from);
@@ -964,6 +966,11 @@ impl Net {
                 inner.set_lent(lent);
                 let (kept, panicked) = inner.keeping_panics(Net::cancel_reserved_deep);
                 inner.set_lent(None);
+                let into = Level {
+                    step: step(from),
+                    id: inner.id(),
+                };
+                let kept = kept.map(|kept| one_level_out(kept, into.way_to(), outer));
                 first = first.or(kept).or(panicked);
                 lifted.push((name.to_owned(), inner.id(), inner.take_lifted()));
             }
@@ -1515,7 +1522,7 @@ impl Net {
         resolved: &[(PlaceId, Checked)],
         writes: &[Write],
     ) -> Result<(Vec<Option<KeyValues>>, Vec<Option<KeyValues>>), BoxedError> {
-        let boxed = |refused: KeyRefused| Box::new(refused) as BoxedError;
+        let boxed = |refused: Box<KeyRefused>| refused as BoxedError;
         let mut out = Vec::with_capacity(resolved.len());
         for (place, checked) in resolved {
             let (value, kept) = match checked {
@@ -1537,8 +1544,8 @@ impl Net {
             out.push(match kept {
                 Some(keys) => {
                     let meta = &self.places[place.0 as usize].meta;
-                    if let Some(refused) = refused_key(*place, meta, keys.as_deref()) {
-                        return Err(boxed(refused));
+                    if let Some(refused) = refused_key(self.id, *place, meta, keys.as_deref()) {
+                        return Err(boxed(Box::new(refused)));
                     }
                     keys.clone()
                 }

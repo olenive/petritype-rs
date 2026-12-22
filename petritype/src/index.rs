@@ -659,24 +659,26 @@ pub(crate) fn first_match_scan(
 /// Works the keys of the token at `at` of `slot` out again, a net it
 /// carries having changed (`rules/nets-and-tokens.md` 9), keeps them beside
 /// it and indexes it by them in `index`, under `place`, the place's id in
-/// the net that holds it. Nothing for a place that declares no keys.
+/// `net`, the net that holds it. Nothing for a place that declares no keys.
 ///
 /// A key that cannot be read, its function panicking or giving a number
 /// with a fraction that is not finite, fails there (rule 12): the token
 /// leaves the index and rests without keys, kept as none, until a later
 /// change gives it lawful ones, and the failure is handed back, naming the
-/// token, for the caller to raise once what it has to tell is told.
+/// token, for the caller to raise once what it has to tell is told
+/// ([`Net::leave_level`]); `None` where none fails.
 pub(crate) fn rework_keys(
     slot: &mut PlaceSlot,
     index: &mut KeyIndex,
+    net: crate::ids::NetId,
     place: PlaceId,
     at: usize,
-) -> Result<(), crate::KeyRefused> {
+) -> Option<crate::KeyRefused> {
     let Some(keys) = &slot.meta.keys else {
-        return Ok(());
+        return None;
     };
     let token = slot.tokens[at].0;
-    let worked = crate::net::checked_keys(place, &slot.meta, &*slot.tokens[at].1);
+    let worked = crate::net::checked_keys(net, place, &slot.meta, &*slot.tokens[at].1);
     let arrival = slot.tokens.arrival_at(at);
     let before = slot.tokens.keys_at(at);
     match worked {
@@ -687,17 +689,15 @@ pub(crate) fn rework_keys(
                 None => index.enter_values_of(keys.names.iter().copied(), &after, place, arrival),
             }
             slot.tokens.set_keys(at, Some(after));
-            Ok(())
+            None
         }
-        Err(refused) => {
+        Err(mut refused) => {
             if let Some(before) = before {
                 index.leave_values(keys.names.iter().copied(), before, place, arrival);
             }
             slot.tokens.set_keys(at, None);
-            Err(crate::KeyRefused {
-                token: Some(token),
-                ..refused
-            })
+            refused.token = Some(token);
+            Some(*refused)
         }
     }
 }

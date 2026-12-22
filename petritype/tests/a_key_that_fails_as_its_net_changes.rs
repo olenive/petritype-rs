@@ -7,16 +7,26 @@
 //! index, so a filter and a query by a key pass it over; and its keys read
 //! empty.
 //!
+//! Whoever made the change meets one kind of error, [`KeyRefused`], once the
+//! change is whole and its events are lifted: it names the key, the place,
+//! the token and the way down to the net the place is in, and keeps the
+//! function's own failure. Where several carriers fail in one change, the
+//! innermost goes on and the others are beside it; where the call fails of
+//! its own, that goes on.
+//!
 //! Each key function records its call and what it read, in order, so each
 //! test shows what the library asked and when. The nets check nothing they
 //! keep: that check asks the key functions too.
+
+mod support;
+use support::gate;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use petritype::{
-    Filter, KeyFault, KeyRefused, KeyValue, Lent, Net, NetBuilder, PlaceRef, Query, Stepping,
-    TakeArc, TokenId,
+    Event, Filter, KeyFault, KeyRefused, KeyValue, Lent, Net, NetBuilder, NetId, PathStep, PlaceId,
+    PlaceRef, Query, Stepping, TakeArc, TokenId,
 };
 
 /// What the key functions were asked, in order.
@@ -393,4 +403,501 @@ fn a_token_without_keys_passed_back_to_its_place_has_them_worked_out_as_it_lands
         net.keys(tanks.id(), token).expect("keys").get("level"),
         Some(&KeyValue::Int(11))
     );
+}
+
+// ----- whoever made the change meets the error ---------------------------------
+
+/// The crates in `net`'s `Crates` and in the nets in its `Bays`, at any
+/// depth.
+fn crates_in(net: &Net) -> usize {
+    let own = net
+        .place_named("Crates")
+        .map_or(0, |crates| net.count(crates));
+    let inside = net.place_named("Bays").map_or(0, |bays| {
+        net.tokens(bays)
+            .map(|(token, _)| net.nested(bays, token).expect("a bay")[0].1)
+            .map(crates_in)
+            .sum()
+    });
+    own + inside
+}
+
+/// The places whose key functions panic, by name.
+#[derive(Clone, Default)]
+struct Fails(Arc<Mutex<Vec<&'static str>>>);
+
+impl Fails {
+    fn add(&self, place: &'static str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(place);
+    }
+
+    fn has(&self, place: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&place)
+    }
+}
+
+/// A port whose `Yards` holds a yard whose `Bays` holds a bay, each place
+/// that holds nets keyed by `crates`, the crates inside at any depth, each
+/// key function recording `Bays(n)` or `Yards(n)` and panicking while its
+/// place is among `fails`. The bay's `Load` moves a crate from its
+/// `Crates`, which holds two, to `Loaded`, inline unless on a thread, and
+/// panics while `Load` is among `fails`; the nets inside take their turns
+/// inner first.
+struct Port {
+    net: Net,
+    yards: PlaceRef<Net>,
+    bays: PlaceRef<Net>,
+    crates: PlaceRef<u32>,
+    loaded: PlaceRef<u32>,
+    load: petritype::TransitionId,
+    yard: TokenId,
+    bay: TokenId,
+    yard_id: NetId,
+    asked: Asked,
+    fails: Fails,
+}
+
+fn port(on_a_thread: bool) -> Port {
+    let (asked, fails) = (Asked::default(), Fails::default());
+    let counted = |place: &'static str| {
+        let (asked, fails) = (asked.clone(), fails.clone());
+        move |net: &Net| {
+            let found = crates_in(net);
+            asked.note(format!("{place}({found})"));
+            assert!(!fails.has(place), "the {place} key broke");
+            i64::try_from(found).expect("a count")
+        }
+    };
+
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let crates = b.place::<u32>("Crates");
+    let loaded = b.place::<u32>("Loaded");
+    b.seed(crates, [1, 2]);
+    let breaks = fails.clone();
+    let mut load = b.transition(
+        "Load",
+        (TakeArc::new(crates).named("crate"),),
+        (loaded.named("out"),),
+        move |crate_: Lent<u32>| {
+            assert!(!breaks.has("Load"), "the crane broke");
+            (*crate_,)
+        },
+    );
+    if !on_a_thread {
+        load.inline();
+    }
+    let load = load.id();
+    let bay = b.build().expect("a bay");
+
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let bays = b.place_nested::<Net>("Bays");
+    b.place::<u32>("Crates");
+    b.key(bays, "crates", counted("Bays"));
+    b.seed(bays, [bay]);
+    let yard = b.build().expect("a yard");
+
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let yards = b.place_nested::<Net>("Yards");
+    b.key(yards, "crates", counted("Yards"));
+    b.seed(yards, [yard]);
+    let mut net = b.build().expect("a port");
+    net.check_kept_answers(false);
+    net.record_events(true);
+
+    let (yard, _) = net.tokens(yards.id()).next().expect("a yard");
+    let inside = net.nested(yards.id(), yard).expect("the yard")[0].1;
+    let (bay, _) = inside.tokens(bays.id()).next().expect("a bay");
+    let yard_id = inside.id();
+    assert_eq!(asked.take(), ["Bays(2)", "Yards(2)"], "each seed, once");
+    Port {
+        net,
+        yards,
+        bays,
+        crates,
+        loaded,
+        load,
+        yard,
+        bay,
+        yard_id,
+        asked,
+        fails,
+    }
+}
+
+impl Port {
+    /// Calls `f` with the bay's net, through a scope of the yard and one of
+    /// the bay, and gives what came of it.
+    fn in_the_bay<R>(&mut self, f: impl FnOnce(&mut Net) -> R) -> std::thread::Result<R> {
+        let (yards, bays, yard, bay) = (self.yards.id(), self.bays.id(), self.yard, self.bay);
+        catch_unwind(AssertUnwindSafe(|| {
+            self.net
+                .nested_scope(yards, yard, |nets| {
+                    nets[0]
+                        .1
+                        .nested_scope(bays, bay, |nets| f(&mut *nets[0].1))
+                        .expect("the bay is there")
+                })
+                .expect("the yard is there")
+        }))
+    }
+
+    /// The yard's net.
+    fn yard_net(&self) -> &Net {
+        self.net
+            .nested(self.yards.id(), self.yard)
+            .expect("the yard")[0]
+            .1
+    }
+
+    /// The bay's net.
+    fn bay_net(&self) -> &Net {
+        self.yard_net()
+            .nested(self.bays.id(), self.bay)
+            .expect("the bay")[0]
+            .1
+    }
+
+    /// The keys of the yard in `Yards` and of the bay in `Bays`.
+    fn keys(&self) -> [Vec<(&'static str, KeyValue)>; 2] {
+        let listed = |keys: petritype::Keys| {
+            keys.iter()
+                .map(|(name, value)| (name, value.clone()))
+                .collect::<Vec<_>>()
+        };
+        [
+            listed(self.net.keys(self.yards.id(), self.yard).expect("keys")),
+            listed(
+                self.yard_net()
+                    .keys(self.bays.id(), self.bay)
+                    .expect("keys"),
+            ),
+        ]
+    }
+
+    /// The step from the port into the yard.
+    fn step_into_the_yard(&self) -> PathStep {
+        PathStep::Token {
+            place: self.yards.id(),
+            token: self.yard,
+            net: String::new(),
+        }
+    }
+
+    /// What the port, the yard and the bay hold, as amounts.
+    fn bay_holds(&self) -> (usize, usize) {
+        let bay = self.bay_net();
+        (bay.count(self.crates.id()), bay.count(self.loaded.id()))
+    }
+}
+
+/// The words a key function's panic left in the error.
+fn broke(place: &str) -> KeyFault {
+    KeyFault::Panicked(format!("the {place} key broke"))
+}
+
+/// One change at depth two, a crate put in the bay through two scopes:
+/// each carrier's key is worked out once, the innermost first. The failure
+/// of the innermost that fails goes on, with the way down to the net its
+/// place is in from the net the call was made on, and each other that
+/// fails beside it; every carrier whose key failed rests without keys.
+#[test]
+fn a_change_at_depth_two_meets_the_innermost_failure_with_the_others_beside_it() {
+    let crates = |n: i64| vec![("crates", KeyValue::Int(n))];
+    for failing in [&["Bays"][..], &["Yards"], &["Bays", "Yards"]] {
+        let mut f = port(false);
+        for place in failing {
+            f.fails.add(place);
+        }
+        let crates_handle = f.crates;
+        let refused = refused(f.in_the_bay(|bay| {
+            bay.put(crates_handle, 3);
+        }));
+        assert_eq!(
+            f.asked.take(),
+            ["Bays(3)", "Yards(3)"],
+            "{failing:?}: each asked once, the innermost first"
+        );
+        let (bay_token, step_into_the_yard) = (f.bay, f.step_into_the_yard());
+        let expected: (&str, PlaceId, TokenId, Vec<PathStep>, Vec<NetId>) = match failing[0] {
+            "Bays" => (
+                "Bays",
+                f.bays.id(),
+                bay_token,
+                vec![step_into_the_yard],
+                vec![f.yard_id],
+            ),
+            _ => ("Yards", f.yards.id(), f.yard, vec![], vec![]),
+        };
+        assert_eq!(
+            (
+                refused.name.as_str(),
+                refused.place,
+                refused.token.expect("it rests in its place"),
+                refused.path.clone(),
+                refused.nested_ids.clone(),
+            ),
+            expected,
+            "{failing:?}"
+        );
+        assert_eq!((refused.key, &refused.why), ("crates", &broke(failing[0])));
+        let beside: Vec<(&str, Option<TokenId>, usize)> = refused
+            .also
+            .iter()
+            .map(|other| (other.name.as_str(), other.token, other.path.len()))
+            .collect();
+        if failing.len() == 2 {
+            assert_eq!(
+                beside,
+                [("Yards", Some(f.yard), 0)],
+                "the outer's beside it"
+            );
+            assert!(
+                refused.to_string().contains("; then the key \"crates\""),
+                "{refused}"
+            );
+        } else {
+            assert!(beside.is_empty(), "{failing:?}");
+        }
+        let [yard_keys, bay_keys] = f.keys();
+        assert_eq!(
+            yard_keys,
+            if failing.contains(&"Yards") {
+                vec![]
+            } else {
+                crates(3)
+            },
+            "{failing:?}"
+        );
+        assert_eq!(
+            bay_keys,
+            if failing.contains(&"Bays") {
+                vec![]
+            } else {
+                crates(3)
+            },
+            "{failing:?}"
+        );
+        assert_eq!(f.bay_holds(), (3, 0), "{failing:?}: the change stands");
+        assert_eq!(
+            f.asked.take(),
+            Vec::<String>::new(),
+            "{failing:?}: no read asks"
+        );
+    }
+}
+
+/// An unnamed fire of the port, a deep step, launches the bay's `Load`,
+/// which takes a crate, and lands it within the call: two changes of the
+/// bay's net, each asking each carrier once. The firing lands, its events
+/// are lifted into the port's record, and the call panics with the
+/// innermost failure at the launch, each other beside it, those of the
+/// landing after those of the launch.
+#[test]
+fn a_deep_step_that_lands_in_a_carried_net_meets_the_failure_once_it_has_landed() {
+    for failing in [&["Bays"][..], &["Bays", "Yards"]] {
+        let mut f = port(false);
+        for place in failing {
+            f.fails.add(place);
+        }
+        let caught = catch_unwind(AssertUnwindSafe(|| drop(f.net.fire(None))));
+        let refused = refused(caught);
+        assert_eq!(
+            f.asked.take(),
+            ["Bays(1)", "Yards(1)", "Bays(1)", "Yards(1)"],
+            "{failing:?}: at the launch, then at the landing"
+        );
+        assert_eq!(
+            (
+                refused.place,
+                refused.token,
+                refused.path.clone(),
+                refused.nested_ids.clone()
+            ),
+            (
+                f.bays.id(),
+                Some(f.bay),
+                vec![f.step_into_the_yard()],
+                vec![f.yard_id]
+            ),
+            "{failing:?}"
+        );
+        let beside: Vec<&str> = refused
+            .also
+            .iter()
+            .map(|other| other.name.as_str())
+            .collect();
+        assert_eq!(
+            beside,
+            if failing.len() == 2 {
+                vec!["Yards", "Bays", "Yards"]
+            } else {
+                vec!["Bays"]
+            },
+            "{failing:?}"
+        );
+        assert_eq!(f.bay_holds(), (1, 1), "{failing:?}: it landed");
+        let landed = f.net.drain_events().any(|event| {
+            matches!(&event, Event::Nested { event, .. }
+                if matches!(&**event, Event::Nested { event, .. }
+                    if matches!(**event, Event::Landed { .. })))
+        });
+        assert!(landed, "{failing:?}: its events are lifted");
+        assert_eq!(f.keys()[1], [], "{failing:?}: the bay rests without keys");
+    }
+}
+
+/// A firing on a thread launched in the bay lands in a later call of the
+/// port, its catch-up, which meets the failure there, once it has landed,
+/// with the way down through the levels it landed by.
+#[test]
+fn a_firing_that_lands_in_a_later_call_meets_the_failure_in_that_call() {
+    let mut f = port(true);
+    let returns = gate::Returns::of(&mut f.net);
+    let load = f.load;
+    let firing = f
+        .in_the_bay(|bay| bay.fire(load).expect("Load fires").expect("named"))
+        .expect("the launch fails no key");
+    assert_eq!(
+        f.asked.take(),
+        ["Bays(1)", "Yards(1)"],
+        "the launch took a crate"
+    );
+    f.fails.add("Bays");
+    returns.next();
+    let caught = catch_unwind(AssertUnwindSafe(|| drop(f.net.catch_up())));
+    let refused = refused(caught);
+    assert!(firing.outcome().is_some_and(petritype::Outcome::landed));
+    assert_eq!(
+        f.asked.take(),
+        ["Bays(1)", "Yards(1)"],
+        "the landing asked each once"
+    );
+    assert_eq!(
+        (
+            refused.place,
+            refused.token,
+            refused.path.clone(),
+            refused.nested_ids.clone()
+        ),
+        (
+            f.bays.id(),
+            Some(f.bay),
+            vec![f.step_into_the_yard()],
+            vec![f.yard_id]
+        )
+    );
+    assert_eq!(f.bay_holds(), (1, 1));
+    assert_eq!(f.keys()[1], []);
+}
+
+/// Where the call that made the change fails of its own, a scope whose
+/// closure panics after its change, that panic goes on, and the key's
+/// failure is logged. A firing inside that fails is no failure of the call:
+/// a deep step whose firing fails, its crate back, meets the key's.
+#[test]
+fn a_call_that_fails_of_its_own_goes_on_with_its_failure() {
+    let mut f = port(false);
+    f.fails.add("Bays");
+    let crates = f.crates;
+    let caught = f.in_the_bay(|bay| {
+        bay.put(crates, 3);
+        panic!("the closure broke");
+    });
+    let payload = caught.expect_err("the closure panicked");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"the closure broke"));
+    assert_eq!(f.asked.take(), ["Bays(3)", "Yards(3)"]);
+    assert_eq!(f.keys()[1], [], "the bay rests without keys");
+
+    let mut f = port(false);
+    f.fails.add("Bays");
+    f.fails.add("Load");
+    let caught = catch_unwind(AssertUnwindSafe(|| drop(f.net.fire(None))));
+    let refused = refused(caught);
+    assert_eq!((refused.place, refused.token), (f.bays.id(), Some(f.bay)));
+    assert_eq!(
+        f.asked.take(),
+        ["Bays(1)", "Yards(1)", "Bays(2)", "Yards(2)"],
+        "its launch took the crate, its failure put it back"
+    );
+    let failed = f.net.drain_events().any(|event| {
+        matches!(&event, Event::Nested { event, .. }
+            if matches!(&**event, Event::Nested { event, .. }
+                if matches!(**event, Event::Failed { .. })))
+    });
+    assert!(failed, "the firing failed, as its event tells");
+    assert_eq!(f.bay_holds(), (2, 0));
+    assert_eq!(f.keys()[1], [], "the bay rests without keys");
+}
+
+/// A token in a subnet's port, reached through the place the net around
+/// has for that port: its failure names the port in the subnet, the way
+/// leading into the subnet.
+#[test]
+fn a_token_in_a_port_names_its_place_in_the_subnet() {
+    let asked = Asked::default();
+    let mut room = NetBuilder::new();
+    let things = room.place::<u32>("Things");
+    room.port(things);
+    let room = room.build().expect("a room");
+
+    let mut floor = NetBuilder::new();
+    floor.exposed();
+    let rooms = floor.place_nested::<Net>("Rooms");
+    floor.port(rooms);
+    let noted = asked.clone();
+    floor.key(rooms, "things", move |room: &Net| {
+        let held = room.count(things.id());
+        noted.note(format!("Rooms({held})"));
+        assert!(held < 1, "the Rooms key broke");
+        i64::try_from(held).expect("a count")
+    });
+    floor.seed(rooms, [room]);
+    let floor = floor.build().expect("a floor");
+
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let level = b.subnet_place("Floor", floor);
+    let door = b.port_of::<Net>(level, "Rooms");
+    let mut world = b.build().expect("a world");
+    world.check_kept_answers(false);
+    let (token, _) = world.tokens(door.id()).next().expect("a room");
+    let subnet = world.subnet(level.id()).expect("the floor");
+    let (port, subnet_id) = (subnet.place_named("Rooms").expect("its port"), subnet.id());
+    asked.take();
+
+    let caught = catch_unwind(AssertUnwindSafe(|| {
+        world
+            .nested_scope(door.id(), token, |nets| {
+                nets[0].1.put(things, 1);
+            })
+            .expect("the room is there");
+    }));
+    let refused = refused(caught);
+    assert_eq!(asked.take(), ["Rooms(1)"]);
+    assert_eq!(
+        (
+            refused.place,
+            refused.name.as_str(),
+            refused.token,
+            refused.path.clone(),
+            refused.nested_ids.clone(),
+        ),
+        (
+            port,
+            "Rooms",
+            Some(token),
+            vec![PathStep::Subnet { place: level.id() }],
+            vec![subnet_id]
+        )
+    );
+    assert!(world.keys(door.id(), token).expect("keys").is_empty());
 }

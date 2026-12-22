@@ -3129,10 +3129,10 @@ pub enum NetError {
     /// [`SelectionFailed`]. Nothing changed.
     #[error(transparent)]
     SelectionFailed(#[from] SelectionFailed),
-    /// A token was refused for its keys: see
-    /// [`KeyRefused`].
+    /// A token was refused for its keys: see [`KeyRefused`]. Boxed, to
+    /// keep every `Result` with a `NetError` small.
     #[error(transparent)]
-    KeyRefused(#[from] KeyRefused),
+    KeyRefused(Box<KeyRefused>),
     /// A query's filter asks what cannot be asked of a place it covers:
     /// see [`FilterRefusal`], which says what. Nothing
     /// was read. Boxed, to keep every `Result` with a `NetError` small.
@@ -5285,13 +5285,17 @@ pub(crate) const TRIED: &str = "; its try had failed: ";
 ///
 /// As a net a token resting in its place carries changes, `token` names it:
 /// the change stands, and the token rests without keys until a later change
-/// gives it lawful ones. Whoever made the change meets this: a program's
-/// call panics with it as its payload once the change is whole and its
-/// events are lifted, as it goes on with the panic of a guard; a run ends
-/// with [`DriverError::KeyRefused`](crate::drivers::DriverError::KeyRefused).
+/// gives it lawful ones. Whoever made the change meets this, once the change
+/// is whole and its events are lifted: a program's call panics with it as
+/// its payload, as it goes on with the panic of a guard; a run ends with
+/// [`DriverError::KeyRefused`](crate::drivers::DriverError::KeyRefused).
+/// Where the keys of several tokens fail in one change, the innermost goes
+/// on, the others in [`also`](KeyRefused::also); where the call fails of
+/// its own, a closure's panic or a firing inside that failed, that goes on,
+/// and the key's failure is logged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("{}", key_refused_sentence(.name, .key, .token, .why))]
+#[error("{}", key_refused_words(self))]
 pub struct KeyRefused {
     /// The place the token was for, or rests in.
     pub place: PlaceId,
@@ -5304,6 +5308,88 @@ pub struct KeyRefused {
     /// The token whose key it is, once it rests in the place; `None` for a
     /// token refused as it would land, which never does.
     pub token: Option<TokenId>,
+    /// The way down from the net the call was made on, or the run ran, to
+    /// the net the place is in, outer to inner, as
+    /// [`FiringFailed::path`] names it; empty for a place of that net.
+    pub path: Vec<PathStep>,
+    /// The nested id of the net each step of [`path`](KeyRefused::path)
+    /// leads to, in the same order: the last is the net the place is in.
+    pub nested_ids: Vec<NetId>,
+    /// The keys of other tokens that could not be worked out again in the
+    /// same change, further out, each its own error, nearest first.
+    pub also: Vec<KeyRefused>,
+    /// The net `path` leads down from.
+    root: NetId,
+}
+
+impl KeyRefused {
+    /// A key of a token of `place`, a place of the net `net`, that cannot be
+    /// read, for `why`; `token` once it rests there.
+    pub(crate) fn new(
+        net: NetId,
+        place: PlaceId,
+        name: String,
+        key: &'static str,
+        why: KeyFault,
+        token: Option<TokenId>,
+    ) -> KeyRefused {
+        KeyRefused {
+            place,
+            name,
+            key,
+            why,
+            token,
+            path: Vec::new(),
+            nested_ids: Vec::new(),
+            also: Vec::new(),
+            root: net,
+        }
+    }
+
+    /// The net its way leads down from: where it is told from now.
+    pub(crate) fn root(&self) -> NetId {
+        self.root
+    }
+
+    /// The same error, and each beside it, one level further out: `step`,
+    /// which leads to the net its way leads down from, goes in front of
+    /// its path, and `from`, the net `step` is taken from, is where it now
+    /// leads down from.
+    pub(crate) fn one_level_out(mut self, step: PathStep, from: NetId) -> KeyRefused {
+        self.path.insert(0, step.clone());
+        self.nested_ids.insert(0, self.root);
+        self.root = from;
+        self.also = std::mem::take(&mut self.also)
+            .into_iter()
+            .map(|each| each.one_level_out(step.clone(), from))
+            .collect();
+        self
+    }
+
+    /// The same error told down `way`, from the net it starts at to the net
+    /// this error leads down from, outermost first.
+    pub(crate) fn along(self, way: &[crate::deep::Level], from: NetId) -> KeyRefused {
+        let mut refused = self;
+        let mut ids: Vec<NetId> = std::iter::once(from)
+            .chain(way.iter().map(|level| level.id))
+            .collect();
+        ids.pop();
+        for (level, outer) in way.iter().zip(ids).rev() {
+            refused = refused.one_level_out(level.step.clone(), outer);
+        }
+        refused
+    }
+
+    /// Notes `other`, a key of a token further out that failed in the same
+    /// change, beside this one.
+    pub(crate) fn beside(&mut self, other: KeyRefused) {
+        let others = std::iter::once(KeyRefused {
+            also: Vec::new(),
+            ..other.clone()
+        })
+        .chain(other.also);
+        self.also.extend(others);
+    }
 }
 
 /// Why a place refuses a token's key: [`KeyRefused::why`].
@@ -6024,6 +6110,13 @@ impl SelectionFailed {
     }
 }
 
+impl From<KeyRefused> for NetError {
+    /// A key that cannot be read as [`NetError::KeyRefused`].
+    fn from(refused: KeyRefused) -> NetError {
+        NetError::KeyRefused(Box::new(refused))
+    }
+}
+
 impl From<StepError> for NetError {
     /// A failed firing as [`NetError::FiringFailed`], and a selection as
     /// [`NetError::SelectionFailed`].
@@ -6495,8 +6588,24 @@ fn key_sentence(place: &str, key: &str, value: &KeyValue) -> String {
     )
 }
 
-/// The message of a [`KeyRefused`]: a token refused as it would land, or,
-/// with `token`, one resting in the place whose net changed.
+/// The message of a [`KeyRefused`], and of each beside it, joined by
+/// [`THEN`].
+fn key_refused_words(refused: &KeyRefused) -> String {
+    let mut words = key_refused_sentence(&refused.name, refused.key, &refused.token, &refused.why);
+    for other in &refused.also {
+        words.push_str(THEN);
+        words.push_str(&key_refused_sentence(
+            &other.name,
+            other.key,
+            &other.token,
+            &other.why,
+        ));
+    }
+    words
+}
+
+/// The words of a key that cannot be read: a token refused as it would
+/// land, or, with `token`, one resting in the place whose net changed.
 fn key_refused_sentence(place: &str, key: &str, token: &Option<TokenId>, why: &KeyFault) -> String {
     match (token, why) {
         (None, KeyFault::NotFinite(value)) => key_sentence(place, key, value),
@@ -7006,9 +7115,9 @@ fn inside(path: &[PathStep]) -> String {
 #[non_exhaustive]
 #[error("panicked: {message}")]
 pub struct Panicked {
-    /// The panic payload as text: the message a `panic!` carried, or
-    /// `"panic payload of unknown type"` for a payload that is neither a
-    /// `&str` nor a `String`, which only
+    /// The panic payload as text: the message a `panic!` carried, the
+    /// words of a [`KeyRefused`] a call panicked with, or `"panic payload
+    /// of unknown type"` for any other payload, which only
     /// [`panic_any`](std::panic::panic_any) can produce.
     pub message: String,
 }
@@ -7031,6 +7140,8 @@ impl Panicked {
             (*message).to_owned()
         } else if let Some(message) = payload.downcast_ref::<String>() {
             message.clone()
+        } else if let Some(refused) = payload.downcast_ref::<KeyRefused>() {
+            refused.to_string()
         } else {
             String::from("panic payload of unknown type")
         };

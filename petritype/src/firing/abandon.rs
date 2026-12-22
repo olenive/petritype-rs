@@ -8,7 +8,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 use crate::clock::SystemTime;
-use crate::deep::{Level, Way};
+use crate::deep::{Level, Way, keep_key, one_level_out};
 use crate::encapsulated::Hold;
 use crate::error::{
     FiringFailed, FunctionStillRunning, LaterFailure, NetError, NotReserved, PathStep,
@@ -859,8 +859,13 @@ impl Net {
                 subnet.set_lent(lent);
                 let (kept, panicked) = subnet.keeping_panics(Net::cancel_reserved_deep);
                 subnet.set_lent(None);
-                first = first.or(kept).or(panicked);
                 let (id, lifted) = (subnet.id, subnet.take_lifted());
+                let into = Level {
+                    step: PathStep::Subnet { place },
+                    id,
+                };
+                let kept = kept.map(|kept| one_level_out(kept, into.way_to(), self.id));
+                first = first.or(kept).or(panicked);
                 self.lift_subnet(place, id, lifted);
                 continue;
             }
@@ -869,6 +874,7 @@ impl Net {
             };
             for at in 0..self.places[index].tokens.len() {
                 let token = self.places[index].tokens[at].0;
+                let outer = self.id;
                 let mut lifted = Vec::new();
                 let slot = &mut self.places[index];
                 // A token a firing reads is not changed under it.
@@ -886,13 +892,25 @@ impl Net {
                     }));
                     let (kept, panicked) = inner.keeping_panics(Net::cancel_reserved_deep);
                     inner.set_lent(None);
+                    let into = Level {
+                        step: PathStep::Token {
+                            place,
+                            token,
+                            net: name.to_owned(),
+                        },
+                        id: inner.id,
+                    };
+                    let kept = kept.map(|kept| one_level_out(kept, into.way_to(), outer));
                     first = first.or(kept).or(panicked);
                     lifted.push((name.to_owned(), inner.id, inner.take_lifted()));
                 }
                 for (name, id, lifted) in lifted {
-                    let ((), panicked) = self
+                    let ((keyed, told), panicked) = self
                         .keeping_panics(|net| net.lift_token(place, token, at, &name, id, lifted));
-                    first = first.or(panicked);
+                    if let Some(refused) = keyed {
+                        keep_key(&mut first, refused);
+                    }
+                    first = first.or(told).or(panicked);
                 }
             }
         }

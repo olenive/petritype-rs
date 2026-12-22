@@ -796,17 +796,21 @@ impl Net {
     /// leaves its tree only with its token, taken out
     /// ([`take`](Net::take)).
     ///
+    /// A key that cannot be worked out again as the token is indexed, its
+    /// function panicking or giving a number that is not finite, leaves the
+    /// change standing and the token resting without keys, out of the
+    /// index, and the scope panics with the [`KeyRefused`](crate::KeyRefused)
+    /// as its payload once the events are in this net's record
+    /// (`rules/nets-and-tokens.md` 12). One that a call in `f` panicked with,
+    /// from a token deeper in, goes on instead, its way down from this net,
+    /// with this token's beside it.
+    ///
     /// A panic of `f` goes on to the caller after the scope has done what
     /// it does when `f` returns: the token is indexed again and its nets'
     /// events are lifted, so what `f` did before it panicked is in the key
-    /// index and in this net's record. The events are lifted first: a key
-    /// that cannot be worked out again as the token is indexed, its function
-    /// panicking or giving a number that is not finite, leaves the change
-    /// standing and the token resting without keys, out of the index, and
-    /// the scope panics with the [`KeyRefused`](crate::KeyRefused) as its
-    /// payload once the events are in this net's record
-    /// (`rules/nets-and-tokens.md` 12). An `f` that panicked after putting
-    /// another net in place panics with the message above instead.
+    /// index and in this net's record; a key's failure beside it is logged.
+    /// An `f` that panicked after putting another net in place panics with
+    /// the message above instead.
     ///
     /// ```
     /// use petritype::{Event, NetBuilder};
@@ -868,8 +872,9 @@ impl Net {
         // An encapsulated net shields the nets it lends, for the closure's
         // time (DESIGN §6.9).
         let lending = self.lending(window);
-        let (result, lifted, indexed) = {
+        let (result, lifted, indexed, (holder_id, at, handed)) = {
             let (holder, at) = self.holder_mut(place);
+            let holder_id = holder.id;
             let slot = &mut holder.places[at.0 as usize];
             let nested = slot.meta.nested.expect("a nested place, as just found");
             let index = slot.position(token).expect("its token, as just found");
@@ -911,18 +916,18 @@ impl Net {
             // What `f` did before a panic is done all the same, so its nets'
             // events are lifted and the token's keys worked out again on
             // that path too, and the panic goes on after them. The events
-            // are lifted first and told even when a key function panics as
-            // the keys are worked out, so that no inner net holds anything
-            // once this returns.
+            // are lifted first and told even when a key fails as the keys
+            // are worked out, so that no inner net holds anything once this
+            // returns.
             let lifted = lift_from(nested, slot.tokens.value_mut(index));
             // A key may read the inner nets: where they changed, the
             // token's keys are worked out again (DESIGN §8.3).
             let indexed = if lifted.iter().any(|(_, _, lifted)| lifted.changed()) {
-                rework_keys(slot, &mut holder.index, at, index)
+                rework_keys(slot, &mut holder.index, holder_id, at, index)
             } else {
-                Ok(())
+                None
             };
-            (result, lifted, indexed)
+            (result, lifted, indexed, (holder_id, at, handed))
         };
         drop(lending);
         // A guard, a filter or a key may read the token's nets.
@@ -930,10 +935,30 @@ impl Net {
             self.touch(place);
         }
         self.lift_all(place, token, lifted);
-        if let Err(refused) = indexed {
-            resume_unwind(Box::new(refused));
-        }
-        Ok(result.unwrap_or_else(|payload| resume_unwind(payload)))
+        // Through a window, the token is in its subnet's port.
+        let through = window.map(|window| Level {
+            step: PathStep::Subnet {
+                place: window.subnet,
+            },
+            id: holder_id,
+        });
+        let keyed = indexed.map(|refused| match &through {
+            Some(level) => refused.along(std::slice::from_ref(level), self.id),
+            None => refused,
+        });
+        let into = |root: NetId| {
+            let (name, id) = handed.iter().find(|(_, id)| *id == root)?;
+            let into = Level {
+                step: PathStep::Token {
+                    place: at,
+                    token,
+                    net: name.clone(),
+                },
+                id: *id,
+            };
+            Some(through.iter().cloned().chain([into]).collect())
+        };
+        Ok(self.leave_level(result, keyed, |_| false, into))
     }
 
     /// What this net lends each of the nets of the token `token` in `place`
@@ -1138,7 +1163,11 @@ impl Net {
         );
         let lifted = subnet.take_lifted();
         self.lift_subnet(place, nested_id, lifted);
-        Ok(result.unwrap_or_else(|payload| resume_unwind(payload)))
+        let into = Level {
+            step: PathStep::Subnet { place },
+            id: nested_id,
+        };
+        Ok(self.leave_level(result, None, |_| false, into.way_to()))
     }
 
     /// An unnamed [`fire`](Net::fire): one firing, here or in a net inside,
@@ -1274,9 +1303,19 @@ impl Net {
             (Ok(_), Some(hook)) => catch_unwind(AssertUnwindSafe(|| hook(&handle, self))),
             _ => Ok(()),
         };
-        // A panic after the launch, a key function's as the launch was
+        // A panic after the launch, a key's failure as the launch was
         // lifted, or an observer's, still runs and lands the firing first.
-        let landed = self.land_inside(launched);
+        // A key's failure as it lands is kept beside one at its launch.
+        let landed = catch_unwind(AssertUnwindSafe(|| self.land_inside(launched)));
+        let landed = match (stepped.is_err(), landed) {
+            (_, Ok(landed)) => landed,
+            (false, Err(panic)) => resume_unwind(panic),
+            (true, Err(later)) => {
+                let mut first = stepped.err();
+                crate::deep::keep_panic(&mut first, later);
+                resume_unwind(first.expect("the launch's panic, kept"))
+            }
+        };
         stepped.unwrap_or_else(|panic| resume_unwind(panic))?;
         hooked.unwrap_or_else(|panic| resume_unwind(panic));
         let outcome = match landed {
@@ -1956,18 +1995,28 @@ impl Net {
             net.lift_in(lifted, wrap_token(place, token, &name, nested_id));
         });
         // An inner net changed, and a key may read it: the token's keys are
-        // worked out again as it is now (DESIGN §8.3).
-        if changed
-            && let Err(refused) = rework_keys(
+        // worked out again as it is now (DESIGN §8.3). Where the step failed
+        // inside, that failure goes on.
+        let keyed = if changed {
+            rework_keys(
                 &mut self.places[member.place],
                 &mut self.index,
+                self.id,
                 place,
                 position,
             )
-        {
-            resume_unwind(Box::new(refused));
-        }
-        let result = result.unwrap_or_else(|panic| resume_unwind(panic));
+        } else {
+            None
+        };
+        let into = Level {
+            step: PathStep::Token {
+                place,
+                token,
+                net: name.clone(),
+            },
+            id: nested_id,
+        };
+        let result = self.leave_level(result, keyed, Result::is_err, into.way_to());
         if let Some(panic) = told {
             resume_unwind(panic);
         }
@@ -2028,7 +2077,11 @@ impl Net {
         let nested_id = subnet.id();
         let lifted = subnet.take_lifted();
         self.lift_subnet(place, nested_id, lifted);
-        let result = result.unwrap_or_else(|panic| resume_unwind(panic));
+        let into = Level {
+            step: PathStep::Subnet { place },
+            id: nested_id,
+        };
+        let result = self.leave_level(result, None, |_| false, into.way_to());
         Some(match result {
             Ok(step) => Ok(DeepStep::Subnet {
                 place,

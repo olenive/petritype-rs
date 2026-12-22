@@ -1638,7 +1638,8 @@ impl Net {
         // key function that panics, is not written, and the token id is not
         // spent. A window's keys are its port's, so the refusal names the
         // place the caller named.
-        let values = checked_keys(place, &slot.meta, &*value).map_err(NetError::KeyRefused)?;
+        let values =
+            checked_keys(self.id, place, &slot.meta, &*value).map_err(NetError::KeyRefused)?;
         Ok(self.insert_read(place, value, values))
     }
 
@@ -1803,11 +1804,11 @@ impl Net {
         &self,
         place: PlaceId,
         value: &ErasedToken,
-    ) -> Result<Option<crate::index::KeyValues>, crate::KeyRefused> {
+    ) -> Result<Option<crate::index::KeyValues>, Box<crate::KeyRefused>> {
         let Some(slot) = self.places.get(place.0 as usize) else {
             return Ok(None);
         };
-        checked_keys(place, &slot.meta, &**value)
+        checked_keys(self.id, place, &slot.meta, &**value)
     }
 
     /// The net that holds a place's tokens, and the place there: this net
@@ -1967,7 +1968,7 @@ impl Net {
         }
         let keys = tokens
             .iter()
-            .map(|token| self.read_keys(place, token))
+            .map(|token| self.read_keys(place, token).map_err(NetError::KeyRefused))
             .collect::<Result<Vec<_>, _>>()?;
         for token in tokens {
             self.admit_reach(place, token)?;
@@ -2110,9 +2111,11 @@ impl Net {
         // a firing reserved or in flight comes under this net's clock.
         self.admit_nets(place, &value)?;
         {
+            let id = self.id;
             let (holder, at) = self.holder_mut(place);
             let slot = &mut holder.places[at.0 as usize];
-            let values = checked_keys(place, &slot.meta, &*value).map_err(NetError::KeyRefused)?;
+            let values =
+                checked_keys(id, place, &slot.meta, &*value).map_err(NetError::KeyRefused)?;
             // Same token, same id, same place in the queue: only its keys
             // may have changed. The new value's are worked out, and the old
             // are those kept beside it; one that rested without keys is in
@@ -2377,22 +2380,25 @@ pub(crate) fn group_name(groups: &[String], group: Option<u32>) -> Option<&str> 
 }
 
 /// The first of a token's key values, read already, that the place's
-/// declaration refuses, as a [`KeyRefused`](crate::KeyRefused); `None` for
-/// a place without keys or values it takes.
+/// declaration refuses, as a [`KeyRefused`](crate::KeyRefused) of a token
+/// for `place`, a place of the net `net`; `None` for a place without keys
+/// or values it takes.
 pub(crate) fn refused_key(
+    net: NetId,
     place: PlaceId,
     meta: &crate::place::PlaceMeta,
     values: Option<&[Option<crate::KeyValue>]>,
 ) -> Option<crate::KeyRefused> {
     let (keys, values) = (meta.keys.as_ref()?, values?);
     let (key, value) = keys.refused(values)?;
-    Some(crate::KeyRefused {
+    Some(crate::KeyRefused::new(
+        net,
         place,
-        name: meta.name.clone(),
+        meta.name.clone(),
         key,
-        why: crate::KeyFault::NotFinite(value),
-        token: None,
-    })
+        crate::KeyFault::NotFinite(value),
+        None,
+    ))
 }
 
 /// A token's key values for a place, `None` for a place without keys, or
@@ -2402,10 +2408,11 @@ pub(crate) fn refused_key(
 /// read with first: an inject, a seed, an import, and a firing's outputs
 /// before any lands.
 pub(crate) fn checked_keys(
+    net: NetId,
     place: PlaceId,
     meta: &crate::place::PlaceMeta,
     value: &dyn std::any::Any,
-) -> Result<Option<crate::index::KeyValues>, crate::KeyRefused> {
+) -> Result<Option<crate::index::KeyValues>, Box<crate::KeyRefused>> {
     let Some(keys) = &meta.keys else {
         return Ok(None);
     };
@@ -2416,18 +2423,19 @@ pub(crate) fn checked_keys(
         match read {
             Ok(read) => values.push(read),
             Err(payload) => {
-                return Err(crate::KeyRefused {
+                return Err(Box::new(crate::KeyRefused::new(
+                    net,
                     place,
-                    name: meta.name.clone(),
-                    key: name,
-                    why: crate::KeyFault::Panicked(crate::Panicked::from_payload(payload).message),
-                    token: None,
-                });
+                    meta.name.clone(),
+                    name,
+                    crate::KeyFault::Panicked(crate::Panicked::from_payload(payload).message),
+                    None,
+                )));
             }
         }
     }
-    match refused_key(place, meta, Some(&values)) {
-        Some(refused) => Err(refused),
+    match refused_key(net, place, meta, Some(&values)) {
+        Some(refused) => Err(Box::new(refused)),
         None => Ok(Some(values)),
     }
 }

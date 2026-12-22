@@ -152,7 +152,8 @@ fn port(shared: &Shared, reserves: bool) -> Net {
     let bays = b.place_nested::<Net>("Bays");
     b.key(bays, "crates", counted("Bays"));
     b.seed(bays, [bay]);
-    let yard = b.build().expect("a yard");
+    let mut yard = b.build().expect("a yard");
+    yard.check_kept_answers(false);
     let mut b = NetBuilder::new();
     b.exposed();
     let yards = b.place_nested::<Net>("Yards");

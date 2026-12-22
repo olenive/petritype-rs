@@ -502,7 +502,8 @@ fn port(on_a_thread: bool) -> Port {
     b.place::<u32>("Crates");
     b.key(bays, "crates", counted("Bays"));
     b.seed(bays, [bay]);
-    let yard = b.build().expect("a yard");
+    let mut yard = b.build().expect("a yard");
+    yard.check_kept_answers(false);
 
     let mut b = NetBuilder::new();
     b.exposed();
@@ -861,7 +862,8 @@ fn a_token_in_a_port_names_its_place_in_the_subnet() {
         i64::try_from(held).expect("a count")
     });
     floor.seed(rooms, [room]);
-    let floor = floor.build().expect("a floor");
+    let mut floor = floor.build().expect("a floor");
+    floor.check_kept_answers(false);
 
     let mut b = NetBuilder::new();
     b.exposed();

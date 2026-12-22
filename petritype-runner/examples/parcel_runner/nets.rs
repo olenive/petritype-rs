@@ -2416,6 +2416,20 @@ pub mod depot {
     /// label. Zone 0 marks a label never read: `heaviest_pair` and
     /// `labelled` panic for such a parcel ([`zone_of`]).
     pub fn depot(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+        depot_with(heaviest_pair, light_enough)
+    }
+
+    /// The net of [`depot`], with `choose` as `pick`'s binding function
+    /// `heaviest_pair` and `weigh` as its guard `light_enough`, each asked
+    /// as they are: so that a test may see what each is handed.
+    pub fn depot_with<C, W>(choose: C, weigh: W) -> Result<Net, LoadError>
+    where
+        C: for<'a> Fn(Candidates<'a, Parcel>, &'a Pallet) -> Option<(Vec<&'a Parcel>,)>
+            + Send
+            + Sync
+            + 'static,
+        W: Fn(&[&Parcel], &Pallet) -> bool + Send + Sync + 'static,
+    {
         let mut b = NetBuilder::new();
         let [dock, heavy, light, held, crane, van, truck, claimed] = [
             "Dock", "Heavy", "Light", "Held", "Crane", "Van", "Truck", "Claimed",
@@ -2533,12 +2547,12 @@ pub mod depot {
             "heaviest_pair",
             ("parcels", "pallet"),
             ("parcels",),
-            heaviest_pair,
+            choose,
         ))
         .guard(Guard::function(
             "light_enough",
             ("parcels", "pallet"),
-            light_enough,
+            weigh,
         ));
         b.transition(
             "scan",

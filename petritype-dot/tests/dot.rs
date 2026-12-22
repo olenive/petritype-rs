@@ -2518,8 +2518,8 @@ fn reading_external_state_is_a_row_under_the_guard() {
     }
     let net = b.build().expect("the net builds");
     let text = dot(&net);
-    let what = "its guard, a filter or its priority reads what the net does not hold, \
-                so the net asks again rather than keeping the answer";
+    let what = "its guard, a filter, its priority or its binding function reads what the \
+                net does not hold, so the net asks again rather than keeping the answer";
     let node = |name: &str, row: Option<&str>| {
         let (label, tooltip) = match row {
             None => (String::new(), String::new()),
@@ -2584,8 +2584,9 @@ fn waiting_for_launch_is_a_row_after_reading_external_state() {
         format!(
             "label=\"{name}\\nreads external state: a clerk{row}\\n<rush>\", \
              tooltip=\"{name}: the transition's name\\n\
-             reads external state: a clerk: its guard, a filter or its priority reads what \
-             the net does not hold, so the net asks again rather than keeping the answer\
+             reads external state: a clerk: its guard, a filter, its priority or its binding \
+             function reads what the net does not hold, so the net asks again rather than \
+             keeping the answer\
              {tooltip}\\n<rush>: parameters the transition function reads\"];"
         )
     };

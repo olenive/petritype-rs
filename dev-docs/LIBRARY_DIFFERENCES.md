@@ -74,12 +74,11 @@ on 2026-12-22. Where they still differ, the reason is one of language.
 | Subnet place box title | Name, then `(template)`, then the subnet's caption (`gv`, `subnet_place`). | Name only. |
 | Port cell in a subnet place | Name and count, always. | Name, `capacity`/`keeps` lines, and the count only with tokens shown. |
 | Read or inhibitor arc with a filter | A dash-dot line, drawn with a colour list. | `style=dashed, color=dimgray`. |
-| Transition box, order of rows | After the priority, the timing and `lands by`, then the guard, `placement`, external state, `waits for launch`, the tries and `switched off when failed`, then the transition function's name in round brackets, `(load)` (`gv`, `transition_rows`). | After the priority, the guard, `placement`, external state, the timing, `lands by`, the tries, `switched off when failed`, `waits for launch`, then the net parameters its transition function reads as `<a, b>`. |
+| Transition box, order of rows | After the priority, the timing and `lands by`, then `binding`, the guard, `placement`, external state, `waits for launch`, the tries and `switched off when failed`, then the transition function's name in round brackets, `(load)` (`gv`, `transition_rows`). | After the priority, `binding`, the guard, `placement`, external state, the timing, `lands by`, the tries, `switched off when failed`, `waits for launch`, then the net parameters its transition function reads as `<a, b>`. |
 | Switched-off transition | Not drawn. | Grey fill, dashed. |
-| A timing or deadline that takes a net parameter | Bare name: `after grace`, `lands by after grace` (`Timing.words`). | Angle brackets: `after <wait>`, `lands by after <grace>`. |
 | Timing and deadline tooltips (not checked again) | Worded differently. | |
 | Priority number at the extremes (not checked again) | `1e+20`. | `100000000000000000000`. |
-| Drawn by one library only (not checked again) | A place's type line, a filtered-token view, held-by marks, the filter's words in an arc's tooltip, and tokens cut at 100 characters. | `… and N more` tokens, `rankdir` and font settings, `?` for an unknown kind, and a red outline for a failed firing. |
+| Drawn by one library only (not checked again) | A place's type line, a filtered-token view, held-by marks, the filter's words in an arc's tooltip, above the `chosen` line where there is one, and tokens cut at 100 characters. | `… and N more` tokens, `rankdir` and font settings, `?` for an unknown kind, and a red outline for a failed firing. |
 | Highlighting | The last landed transition and its places, magenta. Read arcs stay at width 1 and inhibitor arcs are never lit. | One event at a time; every lit arc gets width 2. |
 
 The rules' Drawn lines give only what both libraries write.

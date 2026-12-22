@@ -926,12 +926,16 @@ impl Owner {
     /// library's run takes a round more: where a turn more would launch, or
     /// reserve, something ([`Net::would_launch`]), as where the turn's
     /// choice ended a hold (`rules/nets-inside-nets.md` 21) that kept a net
-    /// from launching, so that the run stops only once nothing it can launch
-    /// remains (`rules/firing.md` 4). Read in the turn's piece of work,
-    /// asking nothing again, and only where the loaded net holds nets,
-    /// since only a net that holds nets holds one still. Never where the
-    /// turn before went on so (`went_on`): a reading the next choice did not
-    /// bear out ends the run rather than spins.
+    /// from launching, or where a timed transition or a try came due after
+    /// the choice read the clock, as its questions were asked, so that the
+    /// run stops only once nothing it can launch remains (`rules/firing.md`
+    /// 4). Read in the turn's piece of work, asking nothing again: where
+    /// the loaded net holds nets, since only a net that holds nets holds
+    /// one still; and in a net that holds none where its clock moves and
+    /// one of its transitions declares a timing or more than one try
+    /// (`comes_due`), since only then can something come due as a turn
+    /// looks. Never where the turn before went on so (`went_on`): a reading
+    /// the next choice did not bear out ends the run rather than spins.
     ///
     /// # Errors
     ///
@@ -940,10 +944,12 @@ impl Owner {
     /// panics.
     fn a_turn_more(&self, went_on: bool) -> Result<bool, Refusal> {
         let loaded = self.loaded_ref();
-        if went_on || loaded.holding.is_empty() {
+        let net = &loaded.net;
+        let reads =
+            !loaded.holding.is_empty() || (loaded.comes_due && net.clock_rate() != Some(0.0));
+        if went_on || !reads {
             return Ok(false);
         }
-        let net = &loaded.net;
         let act = "the run's next firing";
         match catch_unwind(AssertUnwindSafe(|| net.would_launch())) {
             Ok(Ok(launches)) => Ok(launches),

@@ -312,6 +312,11 @@ struct Loaded {
     /// The loaded net's places that hold nets ([`holding`]): empty for a
     /// flat net, which never holds an inner net.
     holding: Vec<PlaceId>,
+    /// Whether a transition of the loaded net declares a timing or more
+    /// than one try ([`comes_due`]): in a net that holds no nets, only then
+    /// can something come due as a turn looks
+    /// ([`a_turn_more`](Owner::a_turn_more)).
+    comes_due: bool,
     /// The tokens each `landed`, `added` and `mutated` names, as an
     /// observer of the net read them at each event, until the batch that
     /// tells them is drained.
@@ -460,6 +465,13 @@ fn holding(topology: &Topology) -> Vec<PlaceId> {
         .filter(|place| place.nested || place.subnet)
         .map(|place| place.id)
         .collect()
+}
+
+/// Whether a transition of `net` declares a timing or more than one try:
+/// what can come due on its clock with no event.
+fn comes_due(net: &Net) -> bool {
+    net.transitions()
+        .any(|(_, info)| info.timing.is_some() || info.tries > 1)
 }
 
 /// One log entry and, off the wire, the nested ids of the nets it happened

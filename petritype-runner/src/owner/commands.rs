@@ -24,8 +24,8 @@ use super::placed::{self, Placed};
 use super::reads::resolve_place;
 use super::room::Room;
 use super::{
-    Carried, Loaded, Outgoing, Owner, ProgressKept, RpcError, holding, panic_message, path_text,
-    push, respond, respond_error, seats_of,
+    Carried, Loaded, Outgoing, Owner, ProgressKept, RpcError, comes_due, holding, panic_message,
+    path_text, push, respond, respond_error, seats_of,
 };
 
 impl Owner {
@@ -621,6 +621,7 @@ impl Owner {
         self.generation += 1;
         let mut loaded = Loaded {
             holding: holding(&topology),
+            comes_due: comes_due(&net),
             seats,
             entry,
             name: self.nets[entry].name,

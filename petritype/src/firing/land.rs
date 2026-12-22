@@ -489,6 +489,7 @@ impl Net {
         let outcome = outcome.expect("a function that returned in time has an outcome");
         // Told only if the firing lands: `land_outcome` drops it otherwise.
         let note = watch.take_note();
+        self.landing_took = watch.took().map(|took| (id, took));
         // The transition function has returned, so the firing's hold on the
         // nets it lent ends here, its writes and its refusal taken out
         // first: a token used up below is held by nothing, and its `Drop`

@@ -1253,11 +1253,23 @@ impl Net {
     /// The source of real time the net's clock reads: what its real-time
     /// limits, the time its transition functions have left and its runs'
     /// pace read too. A program that times the net's firings itself reads
-    /// it here, as the runner does: it times each firing from the line that
-    /// tells its launch to the line that tells its end, and wakes for a
-    /// firing's real-time limit, both on this source.
+    /// it here, as the runner does, which wakes for a firing's real-time
+    /// limit on this source.
     pub fn real_time(&self) -> RealTime {
         self.clock.real_time()
+    }
+
+    /// The real time the transition function of firing `firing` of this net
+    /// took, on the net's [source](Net::real_time), from the launch of the
+    /// try that landed until the function returned, asked as its
+    /// [`Landed`](crate::Event::Landed) is told; `None` for any other
+    /// firing.
+    ///
+    /// Hidden: for the runner crate, which tells it with that line.
+    #[doc(hidden)]
+    pub fn function_took(&self, firing: crate::ids::FiringId) -> Option<Duration> {
+        let (landing, took) = self.landing_took?;
+        (landing == firing).then_some(took)
     }
 
     /// Moves a simulated clock forward to the next time anything in the

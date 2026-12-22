@@ -46,7 +46,7 @@ impl Refusal {
 
 /// A firing inside a net within the loaded one that an unnamed `fire`
 /// launched, and the real time the loaded net's source had passed then:
-/// how long it took is counted from here.
+/// how long it took, should it fail, is counted from here.
 pub(super) type InnerStart = Option<((NetId, FiringId), Duration)>;
 
 /// What a call that may launch came to: what it gave, its refusal, or the

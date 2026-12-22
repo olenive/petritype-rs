@@ -162,9 +162,9 @@ impl Loaded {
     /// with the full path and the loaded net's version, each token it tells
     /// as `placed` noted it at the event. An inner firing also
     /// gets its log entry and its net's progress here. `took` is how long
-    /// the firing this event ends took, when the owner timed it (one an
-    /// unnamed `fire` made inside); a firing it did not time, one of the
-    /// host program's, carries 0.
+    /// the firing this event ends took, when the owner timed it: one that
+    /// landed, or that an unnamed `fire` made inside; a firing it did not
+    /// time, one of the host program's, carries 0.
     ///
     /// A change of a port place (§12.7) moves the versions on its far side
     /// too ([`cross`](Loaded::cross)), which the inner notification

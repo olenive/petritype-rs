@@ -68,6 +68,11 @@ pub(crate) struct FunctionWatch {
     /// The clock the firing's net went by at its start, which its
     /// deadline is on.
     clock: Arc<SharedClock>,
+    /// The real time `source` had passed at the launch, set once with
+    /// `up_at`, and as the function returned: how long it took
+    /// ([`took`](FunctionWatch::took)).
+    began: OnceLock<Duration>,
+    ended: OnceLock<Duration>,
     /// When it was launched, on its net's clock: set once, with `up_at`.
     launched_at: OnceLock<SystemTime>,
     /// The clock's reading as the transition function returned, or as the
@@ -317,6 +322,8 @@ impl FunctionWatch {
             firing,
             try_number: 1,
             up_at: OnceLock::new(),
+            began: OnceLock::new(),
+            ended: OnceLock::new(),
             source: clock.real_time(),
             clock,
             launched_at: OnceLock::new(),
@@ -376,14 +383,21 @@ impl FunctionWatch {
     /// transition function is handed `value`. Once; a second call changes
     /// nothing.
     pub(crate) fn launch(&self, value: Value, at: SystemTime, deadline: Option<Deadline>) {
-        let _ = self
-            .up_at
-            .set(self.source.elapsed().saturating_add(self.limit));
+        let began = self.source.elapsed();
+        let _ = self.began.set(began);
+        let _ = self.up_at.set(began.saturating_add(self.limit));
         let _ = self.launched_at.set(at);
         let _ = self.launch_value.set(value);
         if let Some(deadline) = deadline {
             let _ = self.deadline.set(deadline);
         }
+    }
+
+    /// The real time from the launch of the try to its function's return, on
+    /// the source its limit is counted on; `None` before then.
+    pub(crate) fn took(&self) -> Option<Duration> {
+        let ended = *self.ended.get()?;
+        Some(ended.saturating_sub(*self.began.get()?))
     }
 
     /// Notes that `held`, letting go of its net now, held it as its deadline
@@ -759,6 +773,7 @@ impl FunctionWatch {
     /// A token it made is let go of with its result, outside the lock.
     pub(super) fn finish(&self, outcome: ErasedOutcome, hold: Option<&Hold>) -> ErasedOutcome {
         let late = self.ran_out();
+        let _ = self.ended.set(self.source.elapsed());
         let _ = self.returned_at.set(self.clock.now());
         let (outcome, refusal) = {
             let mut phase = self.phase();

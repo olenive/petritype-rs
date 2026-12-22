@@ -540,7 +540,8 @@ struct Flight {
     /// told them, for its log entry.
     times: Option<u32>,
     /// When its `launched` was told, as the real time the net's source had
-    /// passed: what its `duration_ms` counts from.
+    /// passed: what its log entry's `duration_ms` counts from, should it
+    /// fail.
     started: Duration,
     /// When its time is up, by the same source, a little after the core's
     /// own reckoning, so that the core finds it out of time then

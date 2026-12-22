@@ -1353,11 +1353,12 @@ impl Owner {
     /// began or ended a refusal of a thread
     /// ([`refusal_moved`](Loaded::refusal_moved)).
     ///
-    /// Each firing is kept from its `launched` for its log entry and
-    /// `duration_ms`, and its end kept for an answer that names it. A
-    /// firing of the loaded net lands with the time since its `launched`;
-    /// the inner firing `started` names, with the time since it began; any
-    /// other firing inside, the host program's, with 0.
+    /// Each firing is kept from its `launched` for its log entry, and its
+    /// end kept for an answer that names it. One that landed carries the
+    /// time its function took, as `placed` noted it, but the host program's,
+    /// which carries 0. One of the loaded net that failed is logged with the
+    /// time since its `launched`, the inner firing `started` names with the
+    /// time since it began, and any other inside with 0.
     ///
     /// A batch one core call logged in which an inner firing was launched
     /// and landed comes with `after_launch`, the entries as that launch
@@ -1416,7 +1417,8 @@ impl Owner {
                 }
                 let id = lifted.nested_id();
                 let took = match lifted.event {
-                    Event::Landed { firing, .. } | Event::Failed { firing, .. } => started
+                    Event::Landed { firing, .. } if !hosted => placed.took(id, *firing),
+                    Event::Failed { firing, .. } => started
                         .filter(|(key, _)| *key == (id, *firing))
                         .map(|(_, at)| loaded.net.real_time().elapsed().saturating_sub(at)),
                     _ => None,
@@ -1433,10 +1435,13 @@ impl Owner {
             // The connection's projection of the outer net, if it set one,
             // and of its subnets, for its windows: every token a line names
             // goes through the one that covers its place (§12.7, §13.4).
-            // A firing of the loaded net is timed from its `launched` line to
-            // this one; the host program's firings the owner does not time.
+            // A firing of the loaded net that landed took as long as its
+            // function did, and one that failed is timed from its `launched`
+            // line to this one; the host program's firings the owner does not
+            // time.
             let took = match event {
-                Event::Landed { firing, .. } | Event::Failed { firing, .. } if !hosted => loaded
+                Event::Landed { firing, .. } if !hosted => placed.took(loaded.net.id(), *firing),
+                Event::Failed { firing, .. } if !hosted => loaded
                     .flights
                     .iter()
                     .find(|flight| flight.firing == *firing)

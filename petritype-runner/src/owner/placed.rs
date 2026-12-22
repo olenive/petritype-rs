@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use petritype::{Event, FiringId, Net, NetId, PlaceId, Query, TokenId};
 
@@ -26,8 +27,9 @@ pub(super) struct Noted {
 /// What an observer of the loaded net and of every net inside it read at
 /// each event: each token a `Landed`, `Added` or `Mutated` names, by its
 /// net, place and id, oldest first, a token placed twice in a batch once
-/// for each time; and the nets the tokens a `Landed` or `Failed` placed
-/// carry directly, by the firing's net and its id.
+/// for each time; the nets the tokens a `Landed` or `Failed` placed carry
+/// directly, by the firing's net and its id; and how long the function of
+/// each firing that landed took.
 #[derive(Debug, Default)]
 pub(super) struct Placed {
     /// Whether anyone reads the lines: a hosted net nobody listens to
@@ -38,6 +40,9 @@ pub(super) struct Placed {
     queries: HashMap<NetId, Query>,
     tokens: HashMap<(NetId, PlaceId, TokenId), VecDeque<Noted>>,
     carried: HashMap<(NetId, FiringId), Vec<NetId>>,
+    /// The time the function of each firing that landed took, by the
+    /// firing's net and its id.
+    took: HashMap<(NetId, FiringId), Duration>,
 }
 
 impl Placed {
@@ -59,6 +64,9 @@ impl Placed {
             Event::Landed {
                 firing, produced, ..
             } => {
+                if let Some(took) = net.function_took(*firing) {
+                    self.took.insert((net.id(), *firing), took);
+                }
                 for token in produced {
                     self.note_token(net, token.place, token.id);
                 }
@@ -135,6 +143,12 @@ impl Placed {
         noted
     }
 
+    /// The time the function of the firing `firing` of the net `net` took,
+    /// which landed.
+    pub(super) fn took(&self, net: NetId, firing: FiringId) -> Option<Duration> {
+        self.took.get(&(net, firing)).copied()
+    }
+
     /// Whether the tokens the `Landed` or `Failed` of the firing `firing`
     /// of the net `net` placed carried the net `carried` directly as it
     /// happened.
@@ -153,6 +167,7 @@ pub(super) fn drain(placed: &Mutex<Placed>) -> Placed {
         queries: HashMap::new(),
         tokens: std::mem::take(&mut placed.tokens),
         carried: std::mem::take(&mut placed.carried),
+        took: std::mem::take(&mut placed.took),
     }
 }
 
@@ -164,6 +179,7 @@ pub(super) fn set_noting(placed: &Mutex<Placed>, noting: bool) {
     if !noting {
         placed.tokens.clear();
         placed.carried.clear();
+        placed.took.clear();
     }
 }
 

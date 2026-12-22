@@ -3836,6 +3836,96 @@ mod tests {
         assert_eq!(summary.counts.failed, 0, "no function was left waiting");
     }
 
+    /// A try due after one the system refuses a worker, while a function
+    /// counts, launches in the same round where its function needs no
+    /// thread (`firing.md` 15, 27): here `Ring`'s, inline, which lets
+    /// `Slow` go on and the system give workers again. Held back, the run
+    /// would wait for `Slow` for good.
+    #[test]
+    fn a_try_refused_a_worker_holds_back_no_try_due_that_needs_none() {
+        let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+        let (lets_go, goes_on) = mpsc::channel::<()>();
+        let goes_on = Mutex::new(goes_on);
+        let rang = Arc::new(AtomicBool::new(false));
+        let mut b = NetBuilder::new();
+        b.clock(crate::Clock::real().source(hand.clone()));
+        let slow = b.place::<u32>("Slow in");
+        b.seed(slow, [1]);
+        let slow = b
+            .transition(
+                "Slow",
+                (TakeArc::new(slow).named("n"),),
+                (),
+                move |_: Lent<u32>| {
+                    let _ = goes_on
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(20));
+                },
+            )
+            .id();
+        let mut tried = Vec::new();
+        for (name, after) in [("Charge", 1), ("Ring", 2)] {
+            let from = b.place::<u32>(format!("{name} in"));
+            b.seed(from, [1]);
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let (rings, lets_go) = (Arc::clone(&rang), lets_go.clone());
+            let mut made = b.transition(
+                name,
+                (TakeArc::new(from).named("n"),),
+                (),
+                move |_: Lent<u32>| {
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return Err(std::io::Error::other("failed at first"));
+                    }
+                    if name == "Ring" {
+                        rings.store(true, Ordering::SeqCst);
+                        lets_go.send(()).unwrap();
+                    }
+                    Ok(())
+                },
+            );
+            made.tries(2)
+                .wait_between_tries(crate::Timing::after(Duration::from_secs(after)));
+            if name == "Ring" {
+                made.inline();
+            }
+            tried.push(made.id());
+        }
+        let mut net = b.build().unwrap();
+        let (tells, returned) = mpsc::channel();
+        net.wake_on_return(move || {
+            let _ = tells.send(());
+        });
+        for transition in tried {
+            let firing = net.fire(transition).unwrap().expect("named");
+            if !firing.is_between_tries() {
+                returned
+                    .recv_timeout(Duration::from_secs(20))
+                    .expect("the first try returns");
+                net.catch_up().unwrap();
+            }
+            assert!(firing.is_between_tries());
+        }
+        net.fire(slow).unwrap();
+        hand.move_on(Duration::from_secs(5));
+
+        let gives = Arc::clone(&rang);
+        let hires: Hire = Box::new(move |work| {
+            if gives.load(Ordering::SeqCst) {
+                hire(work)
+            } else {
+                no_worker(work)
+            }
+        });
+        let mut tally = Tally::default();
+        let crew = Crew::new(&mut net, None, hires, None);
+        let summary =
+            run_concurrent_with(&mut net, Limits::default(), &mut tally, crew).expect("runs on");
+        assert!(summary.quiesced);
+        assert_eq!(summary.counts.landed, 3);
+    }
+
     /// Two transitions on threads, `First` and `Second`, one token each,
     /// each transition function waiting for its own channel to say go.
     fn gated() -> (Net, [TransitionId; 2], [mpsc::Sender<()>; 2]) {

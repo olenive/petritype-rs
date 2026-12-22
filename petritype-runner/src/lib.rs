@@ -97,7 +97,9 @@
 //!   transition at a time. A timed transition tells its timing and since
 //!   when it is enabled and when it is due; a run given `until` on a clock
 //!   that stands still advances it, and one with nothing left stops for the
-//!   clock, or on a clock that moves sleeps until what is next due.
+//!   clock, or on a clock that moves sleeps until what is next due; on
+//!   either clock a run that stops at `until` with something due by then
+//!   left undone, and nothing in flight, says what.
 //! - A firing inside an inner net, which an unnamed `fire`, a run's turn or
 //!   a `launch` addressed to that net makes, is launched, run and landed
 //!   within that request: the owner answers nothing else while its

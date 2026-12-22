@@ -481,7 +481,9 @@ pub enum Notification {
     /// The net stopped running on its own.
     ExecutionStopped {
         /// `"transition_failed"`, `"key_failed"`, `"waiting"`,
-        /// `"no_enabled_transitions"`, nothing waiting, or `"until_reached"`.
+        /// `"no_enabled_transitions"`, nothing waiting, or
+        /// `"until_reached"`, a run at its `until` that names nothing it
+        /// left due (PROTOCOL.md §6.3).
         reason: String,
         /// For a failure, the runtime's word for it (PROTOCOL.md §6.3). This
         /// runner's: `"error"` for a firing that failed, whatever it failed

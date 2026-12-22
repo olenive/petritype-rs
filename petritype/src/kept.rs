@@ -63,6 +63,7 @@
 //! half-stored and the lock unpoisoned.
 
 use std::cell::RefCell;
+use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -256,11 +257,12 @@ impl Answer {
         self.launch.is_none() && self.enabling.is_none()
     }
 
-    /// What `part` failed with in the piece of work `work`, if it did:
-    /// every part, where any part but the priority did ([`Raised`]).
-    fn raised_for(&self, part: Part, work: Option<u64>) -> Option<&Fault> {
+    /// What `part` failed with in the pieces of work `works`, those whose
+    /// failures hold now, if it did: every part, where any part but the
+    /// priority did ([`Raised`]).
+    fn raised_for(&self, part: Part, works: Option<&RangeInclusive<u64>>) -> Option<&Fault> {
         let raised = self.raised.as_deref()?;
-        if Some(raised.work) != work {
+        if !works.is_some_and(|works| works.contains(&raised.work)) {
             return None;
         }
         raised
@@ -283,14 +285,15 @@ impl Answer {
         }
     }
 
-    /// Whether its enabling degree is counted for the piece of work `work`:
-    /// counted whole, or stopped at a failure in that piece of work.
-    fn counted_in(&self, work: Option<u64>) -> bool {
+    /// Whether its enabling degree is counted for the pieces of work
+    /// `works`: counted whole, or stopped at a failure in one of them.
+    fn counted_in(&self, works: Option<&RangeInclusive<u64>>) -> bool {
         self.degree.is_some()
-            && self
-                .stopped
-                .as_deref()
-                .is_none_or(|stopped| stopped.work.is_some() && stopped.work == work)
+            && self.stopped.as_deref().is_none_or(|stopped| {
+                stopped
+                    .work
+                    .is_some_and(|work| works.is_some_and(|works| works.contains(&work)))
+            })
     }
 
     /// Where the count of its enabling degree stopped at a failure, whether
@@ -952,11 +955,13 @@ impl Net {
         // nothing of its own first: a hold that started or lapsed is looked
         // at here.
         self.forget_held();
+        let works = self.clock.works_under_way();
+        let works = works.as_ref();
         let (kept, noted) = {
             let mut answers = self.kept.lock();
             match answers[index].as_ref() {
                 Some(answer) if answer.bindings_unknown() => {
-                    if let Some(fault) = answer.raised_for(part, self.clock.work_under_way()) {
+                    if let Some(fault) = answer.raised_for(part, works) {
                         let fault = fault.clone();
                         drop(answers);
                         return fault.again();
@@ -972,13 +977,13 @@ impl Net {
                 }
                 Some(answer) if self.holds(answer) => {
                     if answer.raised.is_some()
-                        && let Some(fault) = answer.raised_for(part, self.clock.work_under_way())
+                        && let Some(fault) = answer.raised_for(part, works)
                     {
                         let fault = fault.clone();
                         drop(answers);
                         return fault.again();
                     }
-                    if has(answer, part, self.clock.work_under_way()) {
+                    if has(answer, part, works) {
                         if self.kept.check {
                             let answer = answer.clone();
                             drop(answers);
@@ -1059,12 +1064,14 @@ impl Net {
     /// its answer was worked out in the piece of work under way, as the
     /// net keeps it: what a status tells as `binding_failed`.
     pub(crate) fn binding_failed(&self, index: usize) -> bool {
-        let work = self.clock.work_under_way();
+        let works = self.clock.works_under_way();
         self.kept.lock()[index]
             .as_ref()
             .and_then(|answer| answer.raised.as_deref())
             .is_some_and(|raised| {
-                Some(raised.work) == work
+                works
+                    .as_ref()
+                    .is_some_and(|works| works.contains(&raised.work))
                     && raised
                         .parts
                         .iter()
@@ -1095,7 +1102,7 @@ impl Net {
     /// there whatever its time: its time says only when the next piece of
     /// work, which asks again, is due.
     fn holds(&self, answer: &Answer) -> bool {
-        answer.work.is_none_or(|work| work == self.clock.work())
+        answer.work.is_none_or(|work| self.clock.holds(work))
     }
 
     /// Works out what `part` needs of `answer` beyond what it has.
@@ -1103,7 +1110,7 @@ impl Net {
     /// before it, which it keeps whatever it comes to: a designer's
     /// function that panics is caught here, its payload handed back.
     fn complete(&self, index: usize, answer: &mut Answer, part: Part) -> Result<(), Failed> {
-        if has(answer, part, self.clock.work_under_way()) {
+        if has(answer, part, self.clock.works_under_way().as_ref()) {
             return Ok(());
         }
         let notes = RefCell::new(unboxed(answer.notes.take()));
@@ -1414,13 +1421,12 @@ impl Net {
         work
     }
 
-    /// The last piece of work of this net's tree gone on with, or the one
-    /// under way joined, held while the returned value is: what a function
-    /// that reads external state answered in it holds still, and is not
-    /// asked again. For a run's end, which is told on what its last turn
-    /// asked.
-    pub(crate) fn resume_need(&self) -> crate::clock::Work {
-        crate::clock::Work::resume(&self.clock)
+    /// The number of the piece of work under way in this net's tree, or of
+    /// the last one: what [`waiting_left_due`](Net::waiting_left_due) goes
+    /// on with.
+    #[doc(hidden)]
+    pub fn last_piece_of_work(&self) -> u64 {
+        self.clock.work()
     }
 
     /// One piece of work of this net's tree, begun, or the one under way
@@ -1715,12 +1721,12 @@ fn unboxed(notes: Option<Box<Notes>>) -> Notes {
 }
 
 /// Whether `answer` has what `part` needs in the piece of work `work`.
-fn has(answer: &Answer, part: Part, work: Option<u64>) -> bool {
+fn has(answer: &Answer, part: Part, works: Option<&RangeInclusive<u64>>) -> bool {
     match part {
         Part::Bindings => true,
         Part::Enabling => answer.enabling.is_some(),
         Part::Priority => answer.priority.is_some(),
-        Part::Degree => answer.counted_in(work),
+        Part::Degree => answer.counted_in(works),
         Part::HeldBack => answer.held_back.is_some(),
     }
 }

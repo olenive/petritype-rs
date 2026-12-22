@@ -4,13 +4,14 @@
 //! (`time.md` 20, 21; `firing.md` 19). No test sleeps or polls: the clock
 //! reads a source moved by hand, and transition functions wait at gates.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
-    Clock, ClockWaiting, DueKind, Event, FailureKind, Lent, ManualTime, Net, NetBuilder, Outcome,
-    Stepping, TakeArc, Timing, Waiting,
+    Clock, ClockWaiting, DueKind, Event, ExternalState, FailureKind, Guard, Lent, ManualTime, Net,
+    NetBuilder, Outcome, Stepping, TakeArc, Timing, Waiting,
 };
 
 mod support;
@@ -390,12 +391,58 @@ fn an_abandoned_function_that_has_returned_holds_nothing_up() {
     let mut net = placed(desk(&gate, Due::Try), Where::Own, moving(&hand));
     abandoned(&mut net, Where::Own, Due::Try, &hand, &gate);
     hand.move_on(secs(4));
-    let left = net.waiting_left_due().unwrap();
-    assert_eq!(clock_of(left).name, "Charge");
+    let left = |net: &Net| net.waiting_left_due(net.last_piece_of_work()).unwrap();
+    assert_eq!(clock_of(left(&net)).name, "Charge");
 
     let returns = Returns::of(&mut net);
     gate.open();
     returns.next();
     assert_eq!(net.abandoned().len(), 1, "not told yet");
-    assert_eq!(net.waiting_left_due().unwrap(), None);
+    assert_eq!(left(&net), None);
+}
+
+/// What a net leaves due is read on the answers of the piece of work it is
+/// handed and of those after it: `Look`'s guard, which reads external
+/// state, asked in it, is not asked again, though other pieces of work came
+/// between; and it is asked again once the clock was moved since.
+#[test]
+fn what_is_left_due_is_read_on_the_answers_of_the_last_turn() {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut b = desk(&Gate::new(), Due::Nothing);
+    let sky = b.place::<u32>("Sky");
+    b.seed(sky, [1]);
+    let count = Arc::clone(&asked);
+    let look = b
+        .transition(
+            "Look",
+            (TakeArc::new(sky).named("sky"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .inline()
+        .reads_external_state(ExternalState::new().what("the sky"))
+        .guard(Guard::function("clear", ("sky",), move |_: &u32| {
+            count.fetch_add(1, Ordering::SeqCst);
+            false
+        }))
+        .id();
+    let hand = ManualTime::new(nine());
+    let mut net = placed(b, Where::Own, moving(&hand));
+    let work = net.transition_named("Work").unwrap();
+    net.switch_off(work).unwrap();
+    let asks = || asked.swap(0, Ordering::SeqCst);
+
+    drop(net.transition_status(look));
+    let turn = net.last_piece_of_work();
+    assert_eq!(asks(), 1);
+    let _ = net.next_due();
+    assert!(!net.is_waiting_for_thread(work));
+    assert!(net.last_piece_of_work() > turn, "another since");
+    assert_eq!(asks(), 0);
+    assert_eq!(net.waiting_left_due(turn).unwrap(), None);
+    assert_eq!(asks(), 0, "on the answer it had");
+
+    net.set_clock_rate(2.0).unwrap();
+    assert_eq!(net.waiting_left_due(turn).unwrap(), None);
+    assert_eq!(asks(), 1, "the clock moved since");
 }

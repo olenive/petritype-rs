@@ -464,9 +464,10 @@ impl Net {
     /// then that a turn more would not bring about, an abandoned function
     /// holding it up among the reasons: the clock, for the first such thing,
     /// beside a reservation where one is, as the library's run says it.
-    /// `None` where it leaves nothing so. It is read on the answers of the
-    /// piece of work under way, or of the last one, asking again nothing
-    /// that one asked.
+    /// `None` where it leaves nothing so. It is read in the piece of work
+    /// under way, or else on the answers of the one numbered `since`
+    /// ([`last_piece_of_work`](Net::last_piece_of_work)) and those after
+    /// it, asking again nothing they asked: the last turn's.
     ///
     /// # Errors
     ///
@@ -474,8 +475,8 @@ impl Net {
     ///
     /// Hidden: for the runner crate, whose started net stops there.
     #[doc(hidden)]
-    pub fn waiting_left_due(&self) -> Result<Option<Waiting>, SelectionFailed> {
-        let _work = self.resume_need();
+    pub fn waiting_left_due(&self, since: u64) -> Result<Option<Waiting>, SelectionFailed> {
+        let _work = crate::clock::Work::resume(&self.clock, since);
         let (_, stuck) = self.left_due()?;
         Ok(stuck
             .and_then(|due| self.due_waiting(due))

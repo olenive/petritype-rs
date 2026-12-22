@@ -292,9 +292,11 @@ struct Loaded {
     /// loaded net's clock (PROTOCOL.md §6.3): `None` for a run with none,
     /// and while the net does not run.
     until: Option<SystemTime>,
-    /// On a clock that moves, whether the run has taken its turn at its
-    /// `until`, its last: the run stops once that turn has ended.
-    until_turn: bool,
+    /// On a clock that moves, once the run's turn at its `until`, its last,
+    /// launched something, that turn's piece of work
+    /// ([`Net::last_piece_of_work`]), on whose answers the run's stop is
+    /// read once the turn has ended.
+    until_turn: Option<u64>,
     /// Whether the run's last turn fired nothing and went on to a turn
     /// more ([`a_turn_more`](Owner::a_turn_more)): the next turn does not.
     went_on: bool,

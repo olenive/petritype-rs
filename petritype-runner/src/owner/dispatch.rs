@@ -522,7 +522,7 @@ impl Owner {
                 loaded.running = true;
                 loaded.idle = false;
                 loaded.until = until;
-                loaded.until_turn = false;
+                loaded.until_turn = None;
                 loaded.went_on = false;
                 // A failure told before the run started does not stop it,
                 // that of a turn of an earlier run included.
@@ -544,7 +544,7 @@ impl Owner {
                 let loaded = self.loaded_mut();
                 loaded.running = false;
                 loaded.until = None;
-                loaded.until_turn = false;
+                loaded.until_turn = None;
                 loaded.failed_while_running = None;
                 respond(
                     out,

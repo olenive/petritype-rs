@@ -658,7 +658,7 @@ impl Owner {
             progress: ProgressKept::default(),
             idle: false,
             until: None,
-            until_turn: false,
+            until_turn: None,
             went_on: false,
             inner: HashMap::new(),
             touched: Vec::new(),

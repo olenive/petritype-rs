@@ -14,6 +14,7 @@
 //! can read, the page's through `web-time`.
 
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -425,6 +426,12 @@ pub(crate) struct SharedClock {
     /// The piece of work under way in the tree, or the last one: what an
     /// answer read from outside a net holds for ([`Work`]).
     work: AtomicU64,
+    /// The piece of work since which answers hold, while an earlier one is
+    /// gone on with ([`Work::resume`]); `u64::MAX`, none, otherwise.
+    since: AtomicU64,
+    /// The number of the first piece of work after the clock last moved:
+    /// no answer of one before it holds.
+    moved: AtomicU64,
     /// How many calls into the tree are within the piece of work under
     /// way; none between pieces.
     open: AtomicUsize,
@@ -456,15 +463,19 @@ impl Work {
         (Work(Some(Arc::clone(shared))), true)
     }
 
-    /// Goes on with the last piece of work in the tree this net's clock is
-    /// in, or joins the one under way: what was answered in it holds.
-    pub(crate) fn resume(clock: &NetClock) -> Work {
+    /// Goes on with the piece of work numbered `since` in the tree this
+    /// net's clock is in, or joins the one under way: what was answered in
+    /// it, and in any after it, holds, but for a move of the clock since,
+    /// after which what reads external state is asked again.
+    pub(crate) fn resume(clock: &NetClock, since: u64) -> Work {
         let link = clock.0.lock().unwrap_or_else(PoisonError::into_inner);
         let shared = &link.shared;
         if shared.open.load(Ordering::SeqCst) > 0 {
             return Work(None);
         }
         shared.open.fetch_add(1, Ordering::SeqCst);
+        let since = since.max(shared.moved.load(Ordering::SeqCst));
+        shared.since.store(since, Ordering::SeqCst);
         Work(Some(Arc::clone(shared)))
     }
 }
@@ -473,7 +484,16 @@ impl SharedClock {
     /// What a move of the clock does beside: what reads external state
     /// answered before it no longer holds ([`Work`]).
     fn moved(&self) {
-        self.work.fetch_add(1, Ordering::SeqCst);
+        let work = self.work.fetch_add(1, Ordering::SeqCst) + 1;
+        self.moved.store(work, Ordering::SeqCst);
+        self.since.store(u64::MAX, Ordering::SeqCst);
+    }
+
+    /// The pieces of work whose answers hold now: the one under way, or the
+    /// last one, and, where an earlier one is gone on with, those since it.
+    fn works(&self) -> RangeInclusive<u64> {
+        let work = self.work.load(Ordering::SeqCst);
+        self.since.load(Ordering::SeqCst).min(work)..=work
     }
 }
 
@@ -493,6 +513,7 @@ impl std::fmt::Debug for Work {
 impl Drop for Work {
     fn drop(&mut self) {
         if let Some(shared) = &self.0 {
+            shared.since.store(u64::MAX, Ordering::SeqCst);
             shared.open.fetch_sub(1, Ordering::SeqCst);
         }
     }
@@ -546,9 +567,26 @@ impl NetClock {
     /// The piece of work under way in the tree this net is in, `None`
     /// where none is ([`Work`]).
     pub(crate) fn work_under_way(&self) -> Option<u64> {
+        self.works_under_way().map(|works| *works.end())
+    }
+
+    /// The pieces of work whose answers and failures hold in the one under
+    /// way in the tree this net is in: it alone, or, where it goes on with
+    /// an earlier one ([`Work::resume`]), those since that one. `None` where
+    /// none is under way.
+    pub(crate) fn works_under_way(&self) -> Option<RangeInclusive<u64>> {
         let link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        (link.shared.open.load(Ordering::SeqCst) > 0)
-            .then(|| link.shared.work.load(Ordering::SeqCst))
+        (link.shared.open.load(Ordering::SeqCst) > 0).then(|| link.shared.works())
+    }
+
+    /// Whether what was answered in the piece of work `work` holds now.
+    pub(crate) fn holds(&self, work: u64) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shared
+            .works()
+            .contains(&work)
     }
 
     /// The piece of work under way in the tree this net is in, or the
@@ -642,6 +680,8 @@ impl SharedClock {
             threads: AtomicUsize::new(crate::thread_limit::ThreadLimit::DEFAULT.get()),
             in_use: Mutex::new(InUse::new()),
             work: AtomicU64::new(0),
+            since: AtomicU64::new(u64::MAX),
+            moved: AtomicU64::new(0),
             open: AtomicUsize::new(0),
             thread_refused: AtomicBool::new(false),
         }

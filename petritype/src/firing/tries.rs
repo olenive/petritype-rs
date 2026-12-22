@@ -565,11 +565,13 @@ impl Net {
             first = false;
             let mut late = false;
             for each in due.iter().filter(|each| each.late) {
-                late = true;
                 let failed = self.within_way(&each.way, |inner: &mut Net, _: &[_]| {
                     inner.end_if_past_deadline(each.firing, each.transition)
                 });
-                ended.extend(failed.ok().flatten().map(|firing| along(&each.way, firing)));
+                if let Ok(Some(firing)) = failed {
+                    late = true;
+                    ended.push(along(&each.way, firing));
+                }
             }
             if late {
                 continue;

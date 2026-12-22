@@ -157,9 +157,11 @@
 //! [`run_indefinitely`] waits for
 //! those, or the signal's wake or stop. No wait is of a fixed time and none
 //! polls. In [`Mode::Sequential`] a round of either run makes the first
-//! landing, then launches the tries due in the tree, or else is one firing,
+//! landing, then launches the tries due in the tree, and then, with no
+//! firing of the net in flight, is one firing,
 //! launched and waited for until it has landed or failed, or its try has and
-//! another follows. So the order of events follows the net's logic, not
+//! another follows. In either mode the next try of an inline firing, due at
+//! the instant its last failed, runs straight away, before any other. So the order of events follows the net's logic, not
 //! the clock, but for which transition function comes home first, and a net
 //! runs as fast as the machine lets it unless a [`run_indefinitely`] is
 //! given a `pace`. A run on a net a scope lends reaches no net around it.
@@ -896,7 +898,7 @@ pub fn run(net: &mut Net, mode: Mode, limits: Limits) -> Result<RunSummary, Driv
 ///
 /// A round ([the module docs](self#rounds)) launches, lands what has come
 /// home and then calls `each_round`; in [`Mode::Sequential`] it launches the
-/// tries due, or else, with no firing of the net in flight, makes one unnamed
+/// tries due, and then, with no firing of the net in flight, makes one unnamed
 /// [`fire`](Net::fire), waited for, as a round of [`run`] does. A round
 /// that launched or landed anything, or took input, is followed by the next
 /// at once, unless `pace` asks for a least time from the start of one round

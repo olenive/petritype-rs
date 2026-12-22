@@ -560,6 +560,54 @@ fn a_try_a_call_s_own_firing_held_back_waits_for_the_next_call() {
     }
 }
 
+/// What a try the call found due held back goes with it, due by then too:
+/// `Hold`'s first try took from a port of `Lot`, so that `Other`'s, due in
+/// there before it, waits; once `Hold`'s second has landed, the same look
+/// launches it.
+#[test]
+fn a_look_goes_on_to_a_due_try_that_one_it_launched_had_held_back() {
+    let hand = ManualTime::new(nine());
+    let mut inner = NetBuilder::new();
+    inner.exposed();
+    let door = inner.place::<u32>("Door");
+    inner.seed(door, [1]);
+    inner.port(door);
+    doing(&mut inner, "Other", 1, |call| call > 1)
+        .tries(2)
+        .wait_between_tries(Timing::after(secs(4)));
+    let mut b = NetBuilder::new();
+    b.exposed();
+    b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+    let lot = b.subnet_place("Lot", inner.build().unwrap());
+    let door = b.port_of::<u32>(lot, "Door");
+    let calls = AtomicU32::new(0);
+    b.transition(
+        "Hold",
+        (TakeArc::new(door).named("x"),),
+        (),
+        move |_: Lent<u32>| match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => Err(std::io::Error::other("not yet")),
+            _ => Ok(()),
+        },
+    )
+    .inline()
+    .tries(2)
+    .wait_between_tries(Timing::after(secs(5)));
+    let mut net = b.build().unwrap();
+    net.subnet_scope(lot.id(), |lot| lot.fire(named(lot, "Other")))
+        .unwrap()
+        .unwrap();
+    let hold = named(&net, "Hold");
+    net.fire(hold).unwrap();
+    hand.move_on(secs(6));
+    let told = listen(&mut net);
+    net.catch_up().unwrap();
+    assert_eq!(
+        take(&told),
+        [&["Hold try", "Hold landed"][..], &OTHER].concat()
+    );
+}
+
 // ----- a run ----------------------------------------------------------------
 
 /// A run looks again as it goes on: `Other`'s try, which came due while

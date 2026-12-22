@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use petritype::{
-    AskFiring, Clock, Event, FailureKind, Firing, FiringId, FiringInfo, Inside, Launch, Lent, Net,
-    NetBuilder, NetError, Observing, Outcome, PathStep, PlaceRef, PlacedToken, SubnetRef, TakeArc,
-    Timing, TokenId, TransitionId,
+    AskFiring, Clock, Event, FailureKind, Firing, FiringId, FiringInfo, Inside, Launch, Lent,
+    ManualTime, Net, NetBuilder, NetError, Observing, Outcome, PathStep, PlaceRef, PlacedToken,
+    SubnetRef, TakeArc, Timing, TokenId, TransitionId,
 };
 
 mod support;
@@ -1075,4 +1075,62 @@ fn what_the_cancel_landed_comes_net_by_net_before_everything_it_cancelled() {
         ]
     );
     running.open();
+}
+
+/// `Work`'s two limits pass, both functions still running, as the cancel
+/// ends its first firing, which an observer hears of: the second, its cancel
+/// asked, ends as cancelled all the same, and the cancel hands both back,
+/// once, in the order launched. A call borrows the net, so no other can come
+/// between a firing's cancel being asked and its end, and none after it
+/// hands either back again.
+#[test]
+fn a_firing_whose_limit_passes_once_its_cancel_was_asked_is_handed_back_once() {
+    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let five = Duration::from_secs(5);
+    for deadline in [false, true] {
+        for second in ["cancel_in_flight", "catch_up", "catch_up_deep"] {
+            let case = format!("deadline {deadline}, {second}");
+            let (gate, hand) = (Gate::new(), ManualTime::new(start));
+            let held = gate.clone();
+            let mut b = NetBuilder::new();
+            b.clock(Clock::real().source(hand.clone()));
+            let inbox = b.place::<u32>("Inbox");
+            b.seed(inbox, [1, 2]);
+            let mut work = b.transition(
+                "Work",
+                (TakeArc::new(inbox).named("inbox"),),
+                (),
+                move |_: Lent<u32>| held.pass(),
+            );
+            work.auto_concurrency(2);
+            if deadline {
+                work.net_time_deadline(Timing::after(five));
+            } else {
+                work.real_time_limit(five);
+            }
+            let mut net = b.build().unwrap();
+            let returns = Returns::of(&mut net);
+            let launched = net.step().unwrap();
+            assert_eq!(launched.len(), 2, "{case}");
+            gate.arrivals(2);
+            net.observe(move |event, _, _| {
+                if matches!(event, Event::Failed { .. }) {
+                    hand.move_on(Duration::from_secs(6));
+                }
+            });
+
+            assert_eq!(net.cancel_in_flight(), launched, "{case}");
+            for firing in &launched {
+                assert_eq!(failure(firing).0, FailureKind::Cancelled, "{case}");
+            }
+            gate.open();
+            returns.take(2);
+            let again = match second {
+                "cancel_in_flight" => net.cancel_in_flight(),
+                "catch_up" => net.catch_up().unwrap(),
+                _ => net.catch_up_deep().unwrap(),
+            };
+            assert_eq!(again, [], "{case}");
+        }
+    }
 }

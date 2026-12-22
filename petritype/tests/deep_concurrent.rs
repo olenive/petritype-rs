@@ -2550,7 +2550,7 @@ fn a_panic_inside_a_deep_step_lifts_what_the_net_inside_had_logged() {
             },
         }));
         assert!(
-            matches!(ran, Err(_) if mode.is_none()) || matches!(ran, Ok(Err(()))),
+            (ran.is_err() && mode.is_none()) || matches!(ran, Ok(Err(()))),
             "{mode:?}: the fire's panic went on, or the run ended on the key"
         );
         let events: Vec<Event> = net.drain_events().collect();

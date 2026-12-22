@@ -14,6 +14,8 @@
 mod call_counts;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
@@ -62,6 +64,8 @@ struct Bench {
     low: TransitionId,
     outputs: [PlaceRef<u32>; 2],
     calls: Calls,
+    /// Whether the function that fails still does: cleared, it answers.
+    failing: Arc<AtomicBool>,
 }
 
 impl Bench {
@@ -98,18 +102,24 @@ fn bench(fails: &'static str, stage: Stage) -> Bench {
     if stage == Stage::HeldBack {
         b.minimum(p, 2);
     }
+    let failing = Arc::new(AtomicBool::new(true));
+    let still = Arc::clone(&failing);
     let fail = move |function: &str, token: u32| {
-        assert!(!(function == fails && token >= from), "the {fails} fails");
+        assert!(
+            !(function == fails && token >= from && still.load(Ordering::SeqCst)),
+            "the {fails} fails"
+        );
     };
     let (filter, guard, over_all, inhibitor) =
         (calls.clone(), calls.clone(), calls.clone(), calls.clone());
+    let (fails_filter, fails_over_all, fails_guard) = (fail.clone(), fail.clone(), fail.clone());
     let mut high = b.transition(
         "High",
         (
             TakeArc::new(p)
                 .filter(Filter::function("wanted", move |x: &u32| {
                     filter.record("filter", x);
-                    fail("filter", *x);
+                    fails_filter("filter", *x);
                     true
                 }))
                 .named("x"),
@@ -117,7 +127,7 @@ fn bench(fails: &'static str, stage: Stage) -> Bench {
                 .filter_all("binned", move |tokens: &[&u32]| {
                     let written: Vec<String> = tokens.iter().map(ToString::to_string).collect();
                     over_all.record("filter_over_all", written.join(","));
-                    fail("filter_over_all", 1);
+                    fails_over_all("filter_over_all", 1);
                     tokens.to_vec()
                 })
                 .named("bin"),
@@ -127,7 +137,7 @@ fn bench(fails: &'static str, stage: Stage) -> Bench {
     );
     high.guard(Guard::function("fits", ("x",), move |x: &u32| {
         guard.record("guard", x);
-        fail("guard", *x);
+        fails_guard("guard", *x);
         true
     }))
     .inhibitor(
@@ -160,6 +170,7 @@ fn bench(fails: &'static str, stage: Stage) -> Bench {
         low,
         outputs: [q, s],
         calls,
+        failing,
     }
 }
 
@@ -399,6 +410,65 @@ fn a_choice_in_the_piece_of_work_of_the_status_fails_with_what_it_kept_without_a
         let statuses = bench.net.transition_statuses();
         assert!(statuses[bench.high.index() as usize].enabling_failed, "{case}");
         check(&format!("{case}, the next listing"), &bench.calls.take(), next);
+    }
+}
+
+/// After a later stage failed, what the stages before it asked, and what
+/// that stage asked before the call that failed, stands: each next piece of
+/// work asks the call that failed alone, however often it fails, and once
+/// it answers goes on from there; the piece of work after asks nothing. A
+/// filter that failed has not said no: its token is asked again, not passed
+/// over. By stage and function: what the first piece of work asks, the call
+/// asked again, and what the next asks once that call answers, which for
+/// the enabling degree reaches the bin the first binding would empty.
+#[test]
+#[rustfmt::skip]
+fn after_a_later_stage_failed_the_next_piece_of_work_asks_again_only_what_failed() {
+    for (stage, fails, first, again, after) in [
+        (Stage::Degree, "guard", "
+            inhibitor_filter(9) filter(1) guard(1) filter_over_all(3) -- the search for a binding
+            filter(2) guard(2) -- the enabling degree; other: the second token of P
+        ", "
+            guard(2) -- the call that failed, its filter's answer standing
+        ", "
+            guard(2) filter_over_all() -- the degree goes on, to the bin the first binding empties
+        "),
+        (Stage::Degree, "filter", "
+            inhibitor_filter(9) filter(1) guard(1) filter_over_all(3) -- the search for a binding
+            filter(2) -- the enabling degree; other: the second token of P
+        ", "
+            filter(2) -- the call that failed
+        ", "
+            filter(2) guard(2) filter_over_all() -- the degree goes on, to the bin the first binding empties
+        "),
+        (Stage::HeldBack, "guard", "
+            inhibitor_filter(9) filter(1) guard(1) -- what P's minimum holds it back by: the search with no limit
+        ", "
+            guard(1) -- the call that failed, the filters' answers standing
+        ", "
+            guard(1) filter_over_all(3) -- the search with no limit goes on
+        "),
+    ] {
+        let case = format!("{fails} fails at {stage:?}");
+        let bench = bench(fails, stage);
+        let high = bench.high.index() as usize;
+        assert_failed(&bench.net.transition_statuses()[high], &case);
+        check(&format!("{case}, first"), &bench.calls.take(), first);
+        for time in 1..=2 {
+            assert_failed(&bench.net.transition_statuses()[high], &case);
+            check(&format!("{case}, again {time}"), &bench.calls.take(), again);
+        }
+        bench.failing.store(false, Ordering::SeqCst);
+        let answered = bench.net.transition_statuses()[high].clone();
+        check(&format!("{case}, once it answers"), &bench.calls.take(), after);
+        assert!(!answered.enabling_failed, "{case}: {answered:?}");
+        assert_eq!(
+            (answered.enabling_degree, answered.held_back.is_some()),
+            if stage == Stage::Degree { (2, false) } else { (0, true) },
+            "{case}: {answered:?}"
+        );
+        assert_eq!(bench.net.transition_statuses()[high], answered, "{case}: kept");
+        check(&format!("{case}, kept"), &bench.calls.take(), "");
     }
 }
 

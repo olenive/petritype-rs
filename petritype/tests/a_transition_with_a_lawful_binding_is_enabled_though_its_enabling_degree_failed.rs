@@ -368,8 +368,8 @@ fn a_fire_takes_the_lawful_binding_and_the_next_call_meets_the_failure() {
 
 /// A step after the listing launches `Ship` with parcel 1, asking nothing,
 /// then looks for the next firing its auto-concurrency allows, asks of
-/// parcel 2 and fails with its words; parcel 1 has landed, its function
-/// inline.
+/// parcel 2 and fails with its words, what it launched staying in flight
+/// until the next call lands it (`rules/firing.md` 22).
 #[test]
 fn a_step_launches_the_lawful_binding_and_meets_the_failure_at_the_next_firing() {
     for fails in FAILS {
@@ -380,6 +380,8 @@ fn a_step_launches_the_lawful_binding_and_meets_the_failure_at_the_next_firing()
         let words = panicked(|| harbour.net.step());
         assert_eq!(words.as_deref(), Some(fails.words()), "{case}");
         assert_eq!(harbour.asked.take(), fails.counted()[1], "{case}");
+        assert_eq!(harbour.net.in_flight(), [harbour.ship], "{case}");
+        assert_eq!(harbour.parcels(harbour.dock), [2], "{case}");
         harbour.net.catch_up();
         assert_eq!(
             (

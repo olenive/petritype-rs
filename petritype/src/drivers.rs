@@ -1290,13 +1290,7 @@ fn run_sequential_with(
                 Fired::WaitsFor(watches) => {
                     crew.wait_blocked(net, &watches, limits.until, since);
                 }
-                // Nothing new is chosen until the net's own firing lands, so
-                // only a try, or the deadline of a firing between tries,
-                // wakes the run meanwhile.
-                Fired::InFlight => {
-                    let wake = net.next_try_wake_since(since);
-                    crew.wait_for_change_or(None, wake, &[]);
-                }
+                Fired::InFlight => crew.wait_for_its_own(net, since),
                 Fired::Moved => {}
                 // Nothing could fire: what it took over may still free
                 // something when it lands.
@@ -3081,6 +3075,15 @@ impl Crew {
         self.wait_for_change_or(None, wake, &[]);
     }
 
+    /// What a sequential run does while a firing of its own net is in
+    /// flight, its round having looked at `since`: nothing new is chosen
+    /// until that lands, so that beside a change only a try, or the deadline
+    /// of a firing between tries, wakes it ([`Net::next_try_wake_since`]),
+    /// which asks no function of a designer's.
+    fn wait_for_its_own(&mut self, net: &Net, since: SystemTime) {
+        self.wait_for_change_or(None, net.next_try_wake_since(since), &[]);
+    }
+
     /// The first firing airborne, its function still out, that a wait of
     /// the run would block: its function is async, and its executor runs
     /// tasks only on the calling thread. Not one whose task the executor
@@ -4169,6 +4172,8 @@ mod tests {
             crew.wait_in_flight(&net, Some(two), looked);
             hand.move_on(Duration::from_secs(3));
             crew.wait_in_flight(&net, None, looked);
+            // `Slow` is the net's own: a sequential run chooses nothing.
+            crew.wait_for_its_own(&net, looked);
             assert!(crew.home.is_empty(), "Slow's function runs still");
             lets_go.send(()).unwrap();
             crew.wait_in_flight(&net, None, net.now());

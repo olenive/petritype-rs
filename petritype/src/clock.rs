@@ -1281,10 +1281,14 @@ impl Net {
     /// own, going by a copy of the clock it went by, which the old tree's
     /// clock moves no more. The copy reads the same instants, so every
     /// wait, and every answer kept until an instant, holds as it was. The
-    /// calls on threads it and the nets inside it count go with them, out
-    /// of the old tree's count and into the new one's.
+    /// copy counts its pieces of work afresh, so what a designer's function
+    /// failed with in one of the old tree's is forgotten
+    /// ([`forget_raised`](Net::forget_raised)). The calls on threads it and
+    /// the nets inside it count go with them, out of the old tree's count
+    /// and into the new one's.
     pub(crate) fn leave_tree(&self) {
         let copy = self.clock.leave();
+        self.forget_raised();
         self.count_calls_in(&copy);
         self.each_net_within(&mut |_, inner| inner.follow_clock(&copy));
     }
@@ -1293,6 +1297,7 @@ impl Net {
     /// [`leave_tree`](Net::leave_tree).
     fn follow_clock(&self, copy: &Arc<SharedClock>) {
         self.clock.follow(copy);
+        self.forget_raised();
         self.count_calls_in(copy);
         self.each_net_within(&mut |_, inner| inner.follow_clock(copy));
     }

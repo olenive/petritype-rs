@@ -12,8 +12,10 @@
 mod call_counts;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use petritype::{Clock, Lent, Net, NetBuilder, NetError, SelectionFault, TakeArc};
+use petritype::{Clock, Guard, Lent, Net, NetBuilder, NetError, PlaceRef, SelectionFault, TakeArc};
 
 use call_counts::{Calls, FAILS, check, failing, nine};
 
@@ -159,4 +161,102 @@ fn a_key_that_panics_is_asked_once_as_its_token_would_land() {
     let _ = net.transition_statuses();
     assert_eq!(net.count(jobs.id()), 0);
     check("a reading", &calls.take(), "");
+}
+
+/// A net whose transition `T` takes `x` from `P`, holding 1 and 2, its
+/// guard passing 1 and, while `failing` is set, failing of 2, else passing
+/// it; at an auto-concurrency of 2, only its enabling degree asks about 2.
+/// Its net does not check what it keeps.
+fn failing_at_the_degree(calls: &Calls, failing: &Arc<AtomicBool>) -> Net {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let p = b.place::<u32>("P");
+    b.seed(p, [1, 2]);
+    let (record, still) = (calls.clone(), Arc::clone(failing));
+    b.transition("T", (TakeArc::new(p).named("x"),), (), |_: Lent<u32>| ())
+        .guard(Guard::function("fits", ("x",), move |x: &u32| {
+            record.record("guard", x);
+            assert!(*x == 1 || !still.load(Ordering::SeqCst), "the guard fails");
+            true
+        }))
+        .auto_concurrency(2)
+        .inline();
+    let mut net = b.build().expect("the net builds");
+    net.check_kept_answers(false);
+    net
+}
+
+/// A net that carries nets in `Yard`, a port, and the place.
+fn a_yard() -> (Net, PlaceRef<Net>) {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let yard = b.place_nested::<Net>("Yard");
+    b.port(yard);
+    let mut net = b.build().expect("the yard builds");
+    net.check_kept_answers(false);
+    (net, yard)
+}
+
+/// Checks the status of `T`, the guard answering now: its enabling degree
+/// asks again about 2, which failed in a piece of work of another tree.
+fn assert_asked_again(net: &Net, calls: &Calls, case: &str) {
+    let status = net.transition_statuses()[0].clone();
+    check(
+        case,
+        &calls.take(),
+        "guard(2) -- the call that failed, in a piece of work of its own",
+    );
+    assert!(!status.enabling_failed, "{case}: {status:?}");
+    assert_eq!(status.enabling_degree, 2, "{case}: {status:?}");
+}
+
+/// What a later stage failed with holds for its piece of work in the tree
+/// it was asked in alone: a net that comes to go by another tree's clock,
+/// put into a net or taken out of one, asks the call that failed again in
+/// its first piece of work there, whatever that piece of work is numbered.
+/// Each number of pieces of work between the move and the reading is
+/// tried.
+#[test]
+fn a_failure_kept_for_its_piece_of_work_is_asked_again_once_its_net_moves() {
+    for between in 0..4 {
+        // Failed in a tree of its own, then read in the yard's.
+        let (calls, failing) = (Calls::new(), Arc::new(AtomicBool::new(true)));
+        let net = failing_at_the_degree(&calls, &failing);
+        assert!(net.transition_statuses()[0].enabling_failed);
+        calls.take();
+        let (mut outer, yard) = a_yard();
+        let carried = outer.put(yard, net);
+        for _ in 0..between {
+            drop(outer.piece_of_work());
+        }
+        failing.store(false, Ordering::SeqCst);
+        let inside = outer.nested(yard.id(), carried).expect("its nets")[0].1;
+        assert_asked_again(
+            inside,
+            &calls,
+            &format!("put into the yard, {between} between"),
+        );
+
+        // Failed in the yard's tree, after two pieces of work there, then
+        // read in a tree of its own.
+        let (calls, failing) = (Calls::new(), Arc::new(AtomicBool::new(true)));
+        let (mut outer, yard) = a_yard();
+        let carried = outer.put(yard, failing_at_the_degree(&calls, &failing));
+        for _ in 0..2 {
+            drop(outer.piece_of_work());
+        }
+        let inside = outer.nested(yard.id(), carried).expect("its nets")[0].1;
+        assert!(inside.transition_statuses()[0].enabling_failed);
+        calls.take();
+        let net = outer.take(yard, 1).pop().expect("the net put");
+        for _ in 0..between {
+            drop(net.piece_of_work());
+        }
+        failing.store(false, Ordering::SeqCst);
+        assert_asked_again(
+            &net,
+            &calls,
+            &format!("taken out of the yard, {between} between"),
+        );
+    }
 }

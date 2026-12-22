@@ -1384,7 +1384,9 @@ impl Net {
 
     /// Marks every answer that holds until a time, and the readiness that
     /// may hold one: what a net that goes by another clock waits for starts
-    /// over, since an instant of the clock it went by means nothing on it.
+    /// over, since an instant of the clock it went by means nothing on it;
+    /// and forgets what its functions failed with in a piece of work of
+    /// that clock's tree ([`forget_raised`](Net::forget_raised)).
     pub(crate) fn forget_timed(&self) {
         // An answer read from outside holds for a piece of work of the
         // tree it was asked in.
@@ -1396,6 +1398,7 @@ impl Net {
                 *answer = None;
             }
         }
+        self.forget_raised();
         self.kept.rechecks().fill(None);
         *self
             .kept
@@ -1405,6 +1408,17 @@ impl Net {
         // Every start over, at the reading now.
         self.kept.restart_waits();
         self.note_waits();
+    }
+
+    /// Forgets what this net's designer's functions failed with, kept for
+    /// a piece of work of the tree it went by ([`Raised`]): a net that comes
+    /// to go by another clock counts its pieces of work there, so the call
+    /// that failed is asked again in its next one there, whatever its
+    /// number, and what answered before it stands.
+    pub(crate) fn forget_raised(&self) {
+        for answer in self.kept.lock().iter_mut().flatten() {
+            answer.raised = None;
+        }
     }
 
     /// Notes again whether each timed transition that reads external state

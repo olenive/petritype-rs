@@ -1364,7 +1364,7 @@ enum Fired {
 /// ([`Crew::land_tree`]); then,
 /// unless a failure or a function the engine abandoned stops it,
 /// the tries due in every net of the tree not held still launched, kept by
-/// the run, or, with none, and none of the net run in flight
+/// the run, and then, with none of the net run in flight
 /// ([`Crew::in_flight_in`]), one unnamed [`fire`](Net::fire), waited for,
 /// what it launched and did not wait for kept by the run as well; a spent
 /// fuse blows at that fire's choice of a firing that would launch. `last`
@@ -1420,23 +1420,26 @@ fn sequential_round(
         ending: &mut *ending,
         above: net.held_from_around(),
     };
-    if tries.launch(net) > 0 {
-        return Ok((landed, Fired::Moved));
-    }
+    let tried = tries.launch(net) > 0;
     // A try the system gave no thread, or no executor took, ends the run.
     if !ending.is_clear() {
         return Ok((landed, Fired::Stop));
     }
     // A run whose instant has passed as the round went chooses nothing.
+    let nothing = |since| match tried {
+        true => Fired::Moved,
+        false => Fired::Nothing { since },
+    };
     if !crew.clock.run_launches() {
-        return Ok((landed, Fired::Nothing { since: net.now() }));
+        return Ok((landed, nothing(net.now())));
     }
     // Each firing complete before the next begins: a firing of the net run
     // in flight, whoever launched it, lands before anything new is chosen,
     // as in Python's `_sequential_rounds`, which chooses nothing while a
     // firing of its net is in flight.
     if crew.in_flight_in(net.id()) {
-        return Ok((landed, Fired::InFlight));
+        let waits = if tried { Fired::Moved } else { Fired::InFlight };
+        return Ok((landed, waits));
     }
     let since = net.now();
     // A spent fuse blows at the fire's choice of a firing that would
@@ -1452,7 +1455,7 @@ fn sequential_round(
         // A failure its landings met launches nothing after it.
         _ if !ending.is_clear() => (landed, Fired::Stop),
         true => (landed, Fired::Moved),
-        false => (landed, Fired::Nothing { since }),
+        false => (landed, nothing(since)),
     })
 }
 

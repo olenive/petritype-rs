@@ -487,3 +487,100 @@ fn the_last_turn_launches_only_what_was_due_by_until() {
         json!({"reason": "until_reached", "marking_version": 4, "running": false})
     );
 }
+
+/// The runner wakes at 5, or at 10, the clock then reading 15: `Bake`
+/// fires, and `Cake`, due at 12, neither fires nor is named.
+#[test]
+fn a_late_last_turn_fires_only_what_was_due_by_until() {
+    for bake in [false, true] {
+        let mut h = H::load(4, move |b, _| {
+            if bake {
+                timed(b, "Bake", 5).inline();
+            }
+            timed(b, "Cake", 12).inline();
+        });
+        assert!(told(&h.start()).is_empty());
+        let lines = h.wake(15);
+        let expected: &[&str] = if bake {
+            &["launched Bake", "landed", "execution_stopped"]
+        } else {
+            &["execution_stopped"]
+        };
+        assert_eq!(told(&lines), expected, "{bake}");
+        let stop = stopped(&lines);
+        assert_eq!(stop["reason"], "until_reached", "{bake}");
+        assert_eq!(stop["waiting"], Value::Null, "{bake}");
+    }
+}
+
+/// `Charge`'s try, due at 12, is not the run's: the runner launches it once
+/// the net has stopped after its late last turn, as in any net not running.
+#[test]
+fn a_try_due_after_until_launches_once_the_late_last_turn_has_ended() {
+    for beside in [false, true] {
+        let mut h = H::load(4, move |b, _| {
+            tried(b, "Charge", 12, || {});
+            if beside {
+                timed(b, "Bake", 5).inline();
+            }
+        });
+        h.send("fire", json!({"transition": "Charge"}));
+        assert!(told(&h.start()).is_empty());
+        let lines = h.wake(15);
+        let turn: &[&str] = if beside {
+            &["launched Bake", "landed"]
+        } else {
+            &[]
+        };
+        let after = ["execution_stopped", "try_launched Charge", "landed"];
+        assert_eq!(told(&lines), [turn, &after].concat(), "{beside}");
+        let stop = stopped(&lines);
+        assert_eq!(stop["reason"], "until_reached", "{beside}");
+        assert_eq!(stop["waiting"], Value::Null, "{beside}");
+    }
+}
+
+/// A request that fires `Cake`, due at 12, comes at 15, before the runner's
+/// wake: it launches, as the program's own launch, and the late last turn
+/// then ends the run.
+#[test]
+fn a_request_fires_what_came_due_after_until_as_the_run_s_last_turn_begins() {
+    let mut h = H::load(4, |b, _| {
+        timed(b, "Cake", 12).inline();
+    });
+    assert!(told(&h.start()).is_empty());
+    move_to(&h.hand, 15);
+    let lines = h.send("fire", json!({"transition": "Cake"}));
+    let told: Vec<String> = told(&lines);
+    assert!(told.contains(&"launched Cake".to_owned()), "{lines:#?}");
+    assert_eq!(told.last().unwrap(), "execution_stopped");
+    assert_eq!(stopped(&lines)["reason"], "until_reached");
+}
+
+/// The late last turn goes as any: `Charge`'s try, due at 5, takes longer
+/// still, and `Later`'s, due at 6, and `Bake`, due at 7, launch after it.
+#[test]
+fn a_try_that_takes_long_in_the_last_turn_keeps_nothing_due_by_until_from_it() {
+    let mut h = H::load(4, |b, hand| {
+        let moves = hand.clone();
+        tried(b, "Charge", 5, move || move_to(&moves, 20));
+        tried(b, "Later", 6, || {});
+        timed(b, "Bake", 7).inline();
+    });
+    for name in ["Charge", "Later"] {
+        h.send("fire", json!({"transition": name}));
+    }
+    assert!(told(&h.start()).is_empty());
+    let lines = h.wake(15);
+    let expected = [
+        "try_launched Charge",
+        "landed",
+        "try_launched Later",
+        "landed",
+        "launched Bake",
+        "landed",
+        "execution_stopped",
+    ];
+    assert_eq!(told(&lines), expected);
+    assert_eq!(stopped(&lines)["reason"], "until_reached");
+}

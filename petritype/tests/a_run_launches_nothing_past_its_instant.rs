@@ -15,8 +15,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
-    Clock, DueKind, Event, ExternalState, Firing, Guard, Lent, Loan, ManualTime, Net, NetBuilder,
-    Outcome, Stepping, TakeArc, Timing, TransitionBuilder, Waiting,
+    Clock, DueKind, Event, ExternalState, Firing, Guard, InhibitorArc, Lent, Loan, ManualTime, Net,
+    NetBuilder, Outcome, Stepping, TakeArc, Timing, TransitionBuilder, Waiting,
 };
 
 mod support;
@@ -753,5 +753,172 @@ fn a_firing_between_tries_does_not_hold_a_sequential_run() {
         assert_eq!(*told.lock().unwrap(), expected);
         let next = (wait == 60).then(|| ("Charge".to_owned(), 65));
         assert_eq!(ended(&summary), (next.is_none(), next));
+    }
+}
+
+/// Where the net with what is due is, for a last round that begins late.
+const WHERE: [Option<Stepping>; 3] = [None, Some(Stepping::InnerFirst), Some(Stepping::OuterFirst)];
+
+/// The net `make` declares, or one with that as its subnet, stepped as `at`
+/// says; the clock goes from nine to 15 seconds past as its first round
+/// looks, nothing in flight, so that the next is its last and begins late.
+fn slept_past(hand: &ManualTime, at: Option<Stepping>, make: impl FnOnce(&mut NetBuilder)) -> Net {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+    if let Some(stepping) = at {
+        let mut shop = NetBuilder::new();
+        shop.exposed();
+        make(&mut shop);
+        let shop = b.subnet_place("Shop", shop.build().unwrap());
+        b.stepping(shop, stepping);
+    } else {
+        make(&mut b);
+    }
+    let moves = hand.clone();
+    looks(&mut b, move || move_to(&moves, 15));
+    b.build().unwrap()
+}
+
+/// What came due at 11 or 12 waits for the next run, and is not named,
+/// inline or on a thread, here or in a subnet, and with nothing due by the
+/// instant either.
+#[test]
+fn a_late_last_round_leaves_what_came_due_after_the_instant_and_does_not_name_it() {
+    for mode in MODES {
+        for at in WHERE {
+            for inline in [false, true] {
+                for (due, launched) in [
+                    (&[("Bake", 12)][..], &[][..]),
+                    (&[("Bake", 5), ("Cake", 12)], &["Bake"]),
+                    (&[("Cake", 11), ("Bake", 10)], &["Bake"]),
+                ] {
+                    let case = format!("{mode:?}, {at:?}, inline {inline}, {due:?}");
+                    let hand = ManualTime::new(nine());
+                    let mut net = slept_past(&hand, at, |b| {
+                        for &(name, seconds) in due {
+                            if inline {
+                                timed(b, name, seconds);
+                            } else {
+                                timed_on_a_thread(b, name, seconds);
+                            }
+                        }
+                    });
+                    let told = launches(&mut net);
+                    let summary = run(&mut net, mode, 16);
+                    assert_eq!(*told.lock().unwrap(), launched, "{case}");
+                    assert_eq!(ended(&summary), (false, None), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// A concurrent round goes by steps: `Tick`, due at 5, fires in the first
+/// and takes what held `Bake` back, due at once then, as the clock reads
+/// 15: after the instant.
+#[test]
+fn a_later_step_of_a_late_last_round_launches_nothing_due_after_the_instant() {
+    let hand = ManualTime::new(nine());
+    let mut net = slept_past(&hand, None, |b| {
+        let shut = b.place::<u32>("Shut");
+        let tray = b.place::<u32>("Tray");
+        b.seed(shut, [1]);
+        b.seed(tray, [1]);
+        b.transition(
+            "Tick",
+            (TakeArc::new(shut).named("shut"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .inline()
+        .timing(Timing::after(secs(5)));
+        b.transition(
+            "Bake",
+            (TakeArc::new(tray).named("x"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .inhibitor(InhibitorArc::new(shut).named("shut"))
+        .inline()
+        .timing(Timing::after(secs(0)));
+    });
+    let told = launches(&mut net);
+    let summary = run(&mut net, Mode::Concurrent, 16);
+    assert_eq!(*told.lock().unwrap(), ["Tick"]);
+    assert_eq!(ended(&summary), (false, None));
+}
+
+/// `Charge`'s second try, due at 5 or 10, launches in the late last round;
+/// one due at 12 stays between tries. Where it fails there, its next, due at
+/// once, is due at 15, after the instant, and is neither launched nor named.
+#[test]
+fn a_late_last_round_launches_a_try_only_where_it_was_due_by_the_instant() {
+    for mode in MODES {
+        for at in WHERE {
+            for due in [5, 10, 12] {
+                for fails in [false, true] {
+                    let case = format!("{mode:?}, {at:?}, due {due}, fails {fails}");
+                    let hand = ManualTime::new(nine());
+                    let mut net = slept_past(&hand, at, |b| {
+                        let calls = AtomicUsize::new(0);
+                        doing(b, "Charge", move || {
+                            if fails || calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                                return Err(std::io::Error::other("declined"));
+                            }
+                            Ok(())
+                        })
+                        .inline()
+                        .tries(4)
+                        .wait_between_tries(Timing::wait_function(
+                            "pause",
+                            (),
+                            move |start: SystemTime, number: u32| {
+                                start.checked_add(secs(if number == 1 { due } else { 0 }))
+                            },
+                        ))
+                        .real_time_limit(secs(600));
+                    });
+                    match net.place_named("Shop") {
+                        Some(shop) => net
+                            .subnet_scope(shop, |shop| declined(shop, "Charge"))
+                            .unwrap(),
+                        None => declined(&mut net, "Charge"),
+                    }
+                    let told = launches(&mut net);
+                    let summary = run(&mut net, mode, 16);
+                    let launched = due <= 10;
+                    let expected = if launched { &["Charge again"][..] } else { &[] };
+                    assert_eq!(*told.lock().unwrap(), expected, "{case}");
+                    let quiesced = launched && !fails;
+                    assert_eq!(ended(&summary), (quiesced, None), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// The late last round goes as any: `Charge`'s try, due at 5, takes longer
+/// still, and `Later`'s, due at 6, and `Bake`, due at 7, launch after it.
+#[test]
+fn a_try_that_takes_long_in_the_last_round_keeps_nothing_due_by_the_instant_from_it() {
+    for mode in MODES {
+        let hand = ManualTime::new(nine());
+        let mut net = slept_past(&hand, None, |b| {
+            let moves = hand.clone();
+            tried(b, "Charge", 5, move || move_to(&moves, 20)).inline();
+            tried(b, "Later", 6, || {}).inline();
+            timed(b, "Bake", 7);
+        });
+        declined(&mut net, "Charge");
+        declined(&mut net, "Later");
+        let told = launches(&mut net);
+        let summary = run(&mut net, mode, 16);
+        assert_eq!(
+            *told.lock().unwrap(),
+            ["Charge again", "Later again", "Bake"],
+            "{mode:?}"
+        );
+        assert_eq!(ended(&summary), (true, None), "{mode:?}");
     }
 }

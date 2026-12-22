@@ -871,3 +871,66 @@ fn the_state_of_a_net_inside_says_which_firing_has_the_thread() {
         gate.open();
     }
 }
+
+/// `Slow`'s async function, of the loaded net, abandoned within a step of its
+/// task, keeps every launch in the tree back, whatever thread is free: the
+/// state of `Oven` says that it waits for no thread, though `Mix` has the one
+/// there is.
+#[test]
+fn the_state_of_a_net_inside_names_no_thread_while_an_abandoned_function_runs() {
+    static REFUSING: AtomicBool = AtomicBool::new(false);
+    let (gate, hand) = (Gate::new(), petritype::ManualTime::new(start()));
+    let (held, source) = (gate.clone(), hand.clone());
+    let make = move |_: &Params| -> Result<Net, LoadError> {
+        let mut oven = NetBuilder::new();
+        let bells = oven.place::<u32>("Bells");
+        oven.seed(bells, [7]);
+        oven.transition(
+            "Ring",
+            (TakeArc::new(bells).named("bell"),),
+            (),
+            |_: Lent<u32>| {},
+        );
+        let mut b = NetBuilder::new();
+        b.clock(petritype::Clock::real().source(source.clone()));
+        b.subnet_place("Oven", oven.build()?);
+        let (jobs, pages) = (b.place::<u32>("Jobs"), b.place::<u32>("Pages"));
+        b.seed(jobs, [1]);
+        b.seed(pages, [1]);
+        let waits = held.clone();
+        b.transition(
+            "Mix",
+            (TakeArc::new(jobs).named("job"),),
+            (),
+            move |_: Lent<u32>| waits.pass(),
+        );
+        let waits = held.clone();
+        b.transition_async(
+            "Slow",
+            (TakeArc::new(pages).named("page"),),
+            (),
+            move |_: petritype::Loan<u32>| {
+                let waits = waits.clone();
+                async move { waits.pass() }
+            },
+        )
+        .real_time_limit(secs(5));
+        Ok(b.build()?)
+    };
+    let mut h = H::of("house", make);
+    h.owner.set_spawner(gate::refusing_executor(&REFUSING));
+    h.result("load", json!({"net": "house", "threads": 1}));
+    h.result("fire", json!({"transition": "Mix"}));
+    h.result("fire", json!({"transition": "Slow"}));
+    gate.arrivals(2);
+    let oven = json!({"path": [{"place": "Oven"}]});
+    assert_eq!(
+        h.result("get_state", oven.clone())["waiting"]["kind"],
+        "thread"
+    );
+    hand.move_on(secs(6));
+    h.raw(Input::Tick);
+    assert_eq!(h.state()["abandoned"].as_array().unwrap().len(), 1);
+    assert_eq!(h.result("get_state", oven).get("waiting"), None);
+    gate.open();
+}

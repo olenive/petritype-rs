@@ -14,11 +14,12 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
-    Clock, DueKind, Firing, HolderState, Lent, ManualTime, Net, NetBuilder, PathStep, TakeArc,
-    Timing, TransitionBuilder, Waiting,
+    Clock, DueKind, Firing, HolderState, Lent, Loan, ManualTime, Net, NetBuilder, PathStep,
+    TakeArc, Timing, TransitionBuilder, Waiting,
 };
 
 mod support;
+use support::executors::Pool;
 use support::gate::{Gate, Returns, patiently};
 
 const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];
@@ -577,8 +578,9 @@ fn the_try_due_first_is_named_before_a_transition_in_a_net_deeper_inside() {
     house.land(&mix);
 }
 
-/// `Work`, of the subnet itself, has the thread: a run on the subnet would
-/// land it and go on, so that nothing waits for a thread of a net around.
+/// `Work`, of the subnet itself, has the thread, alone or beside `Mix`, the
+/// limit since lowered to one: a run on the subnet would land it and go on,
+/// so that the net waits for no thread of a net around.
 #[test]
 fn a_net_inside_whose_own_firing_has_the_thread_waits_for_none() {
     let gate = Gate::new();
@@ -593,9 +595,15 @@ fn a_net_inside_whose_own_firing_has_the_thread_waits_for_none() {
     house.fire_inside("Work");
     gate.arrivals(1);
     assert_eq!(house.inside(|oven| oven.waiting()), None);
+    house.net.set_thread_limit(NonZeroUsize::new(2).unwrap());
+    let mix = house.mixing(false, 0);
+    house.net.set_thread_limit(NonZeroUsize::MIN);
+    assert_eq!(house.inside(|oven| oven.waiting()), None);
     gate.open();
     house.returns.next();
     house.net.catch_up().unwrap();
+    house.for_the_thread(&mix);
+    house.land(&mix);
 }
 
 /// `Slow`'s function, of the net around, abandoned, keeps every launch in
@@ -635,6 +643,57 @@ fn a_net_inside_that_an_abandoned_function_holds_up_waits_for_no_thread() {
         assert_eq!(read, lent);
         lent
     };
+    assert!(matches!(waiting(&mut net), Some(Waiting::Thread(_))));
+    hand.move_on(secs(6));
+    net.catch_up().unwrap();
+    assert_eq!(net.abandoned().len(), 1, "Slow's");
+    assert_eq!(waiting(&mut net), None);
+    mix.open();
+    slow.open();
+}
+
+/// So does an async one, abandoned within a step of its task, which has no
+/// thread of the tree's.
+#[test]
+fn a_net_inside_that_an_abandoned_async_function_holds_up_waits_for_no_thread() {
+    let (hand, mix, slow) = (ManualTime::new(nine()), Gate::new(), Gate::new());
+    let pool = Pool::new(1);
+    let mut oven = NetBuilder::new();
+    oven.exposed();
+    doing(&mut oven, "Ring", || Ok(()));
+    let mut b = NetBuilder::new();
+    b.exposed();
+    b.clock(Clock::real().source(hand.clone()));
+    let place = b.subnet_place("Oven", oven.build().unwrap());
+    let held = mix.clone();
+    doing(&mut b, "Mix", move || {
+        held.pass();
+        Ok(())
+    })
+    .real_time_limit(secs(600));
+    let jobs = b.place::<u32>("Jobs");
+    b.seed(jobs, [1]);
+    let held = slow.clone();
+    b.transition_async(
+        "Slow",
+        (TakeArc::new(jobs).named("job"),),
+        (),
+        move |_: Loan<u32>| {
+            let held = held.clone();
+            async move { held.pass() }
+        },
+    )
+    .real_time_limit(secs(5));
+    let mut net = b.build().unwrap();
+    net.set_spawner(pool.spawner()).unwrap();
+    net.set_thread_limit(NonZeroUsize::MIN);
+    for name in ["Mix", "Slow"] {
+        let transition = net.transition_named(name).unwrap();
+        net.fire(transition).unwrap().expect("named");
+    }
+    mix.arrivals(1);
+    slow.arrivals(1);
+    let waiting = |net: &mut Net| net.subnet_scope(place.id(), |oven| oven.waiting()).unwrap();
     assert!(matches!(waiting(&mut net), Some(Waiting::Thread(_))));
     hand.move_on(secs(6));
     net.catch_up().unwrap();

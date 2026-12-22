@@ -759,6 +759,13 @@ impl Owner {
             waiting: std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.waiting()))
                 .ok()
                 .flatten()
+                // A function abandoned anywhere in the tree keeps every
+                // launch back whatever thread is free; read so, a net inside
+                // does not see one of a net around it.
+                .filter(|waiting| {
+                    !matches!(waiting, petritype::Waiting::Thread(_))
+                        || loaded.net.function_still_running().is_none()
+                })
                 .map(|waiting| {
                     let around = view
                         .around

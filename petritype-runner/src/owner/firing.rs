@@ -502,7 +502,9 @@ impl Owner {
     /// after what was refused, each net inside named as the wire names it
     /// ([`said`](Loaded::said)); a failure of the net's own code is
     /// `net_function_failed`, saying after how many `launches` of the
-    /// request or the turn it was met.
+    /// request or the turn it was met. A try due that did not launch goes
+    /// with it, for the requests that wait for its firing
+    /// ([`refused`](Owner::refused)).
     pub(super) fn refusal(
         &self,
         act: &str,
@@ -527,8 +529,12 @@ impl Owner {
         } else {
             format!("{act} is refused: {text}")
         };
+        let unlaunched = self.loaded_ref().unlaunched(levels, error).map(Box::new);
         Refusal {
-            answer: RpcError::new(code, message),
+            answer: RpcError {
+                unlaunched,
+                ..RpcError::new(code, message)
+            },
             error_type,
         }
     }
@@ -564,7 +570,7 @@ impl Owner {
         // A try due that did not launch stops the run, once each answer
         // that waits for its firing has said so.
         if let Ok(Err(error)) = &called
-            && let Some(unlaunched) = self.loaded_ref().unlaunched(error)
+            && let Some(unlaunched) = self.loaded_ref().unlaunched(&[], error)
         {
             self.loaded_mut().tell_waits(&unlaunched);
         }
@@ -636,6 +642,22 @@ impl Owner {
     pub(super) fn tell_keys_beside(&mut self, out: &mut Vec<Outgoing>) {
         if let Some(refused) = self.loaded_mut().net.take_keys_failed_beside() {
             self.tell_key_failed(&refused, out);
+        }
+    }
+
+    /// Answers request `id` with an error of its own: the keys that failed
+    /// in its change first ([`tell_keys_beside`](Owner::tell_keys_beside)),
+    /// the error, and, where that is a try due it could not launch, each
+    /// request that waits for that try's firing, answered with it too
+    /// (PROTOCOL.md §6.3). A running net runs on: the call that would launch
+    /// the try is the request's.
+    pub(super) fn refused(&mut self, id: &str, mut error: RpcError, out: &mut Vec<Outgoing>) {
+        self.tell_keys_beside(out);
+        let unlaunched = error.unlaunched.take();
+        respond_error(out, id, error);
+        if let Some(unlaunched) = unlaunched {
+            self.loaded_mut().tell_waits(&unlaunched);
+            self.answer_waits(out);
         }
     }
 
@@ -822,7 +844,7 @@ impl Owner {
             Ok(Err(refused)) => Some(refused),
             _ => None,
         };
-        let unlaunched = refused.and_then(|refused| self.loaded_ref().unlaunched(refused));
+        let unlaunched = refused.and_then(|refused| self.loaded_ref().unlaunched(&[], refused));
         let met = (keys.as_ref(), own_panic);
         let (stops, launches) = self.tell_unasked((None, None), met, unlaunched.as_ref(), out);
         if let Some(refused) = refused {
@@ -1098,6 +1120,7 @@ impl Owner {
                 code,
                 message,
                 data,
+                ..
             },
         ) = (refusal.error_type, refusal.answer);
         let data = data.map(|data| *data);
@@ -1799,5 +1822,60 @@ mod tests {
             lines[1],
             json!({"id": "7", "error": {"message": "no thread", "code": "thread_unavailable"}})
         );
+    }
+
+    thread_local! {
+        /// How many threads the net of the test on this thread still gets.
+        static THREADS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A try due that a call on a net inside could not launch is that
+    /// net's firing, named as its answer names it: by the levels to the net
+    /// asked, then the refusal's own way.
+    #[test]
+    fn a_try_refused_a_thread_in_a_call_on_a_net_inside_is_that_net_s() {
+        fn starter(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+            if THREADS.replace(THREADS.get().saturating_sub(1)) == 0 {
+                return Err(std::io::Error::other("no threads here"));
+            }
+            std::thread::spawn(work);
+            Ok(())
+        }
+        THREADS.set(1);
+        let mut till = NetBuilder::new();
+        let orders = till.place::<u32>("Orders");
+        till.seed(orders, [7]);
+        let charge = till
+            .transition(
+                "Charge",
+                (petritype::TakeArc::new(orders).named("order"),),
+                (),
+                |_: petritype::Lent<u32>| Err::<(), _>(std::io::Error::other("declined")),
+            )
+            .tries(2)
+            .wait_between_tries(petritype::Timing::after(Duration::ZERO))
+            .id();
+        let mut b = NetBuilder::new();
+        let place = b.subnet_place("Till", till.build().unwrap());
+        let mut net = b.build().unwrap();
+        let error = net
+            .subnet_scope(place.id(), |till| {
+                till.set_thread_starter(starter);
+                till.fire_with(charge, Launch::WAIT)
+            })
+            .expect("the subnet")
+            .expect_err("its second try gets no thread");
+        let id = net.subnet(place.id()).unwrap().id();
+
+        let mut owner = loaded();
+        owner.install(0, Params::default(), None, net);
+        let levels = [Level::Subnet { place: place.id() }];
+        let unlaunched = owner.loaded_ref().unlaunched(&levels, &error).unwrap();
+        assert_eq!(unlaunched.firing, (id, FiringId::new(1)));
+        assert_eq!(unlaunched.transition, "Charge");
+        let path = serde_json::to_value(unlaunched.address.0).unwrap();
+        assert_eq!(path, json!([{"place": "Till"}]));
+        assert_eq!(unlaunched.address.1, Some(id.to_string()));
+        assert_eq!(unlaunched.code, ErrorCode::ThreadUnavailable);
     }
 }

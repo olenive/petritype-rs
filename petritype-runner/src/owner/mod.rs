@@ -960,12 +960,17 @@ impl Loaded {
             code: ErrorCode::KeyFailed,
             message: format!("{KEY_FAILED}: {refused}"),
             data: Some(Box::new(self.key_failure(refused))),
+            unlaunched: None,
         }
     }
 
-    /// The try due that `error`, which a call of the runner's own met, says
-    /// did not launch: `None` for another error.
-    fn unlaunched(&self, error: &petritype::NetError) -> Option<Unlaunched> {
+    /// The try due that `error`, which a call on the net `levels` lead to
+    /// met, says did not launch: `None` for another error.
+    fn unlaunched(
+        &self,
+        levels: &[address::Level],
+        error: &petritype::NetError,
+    ) -> Option<Unlaunched> {
         let (firing, transition, path) = match error {
             petritype::NetError::ThreadUnavailable(refused) => {
                 (refused.firing_kept()?, &refused.name, &refused.path)
@@ -975,15 +980,18 @@ impl Loaded {
             }
             _ => return None,
         };
-        let net = address::along(&self.net, path)
+        let asked = address::descend(&self.net, levels)?;
+        let net = address::along(asked, path)
             .last()
-            .map_or_else(|| self.net.id(), |net| net.id());
+            .map_or_else(|| asked.id(), |net| net.id());
         Some(Unlaunched {
             firing: (net, firing),
             transition: transition.clone(),
-            address: waiting::way(&self.net, &[], path),
+            address: address::find_live(&self.net, net).map_or((None, None), |found| {
+                (Some(found.path), Some(found.nested_id.to_string()))
+            }),
             code: code_of(CoreError::Net(error)),
-            message: self.said(&[], error),
+            message: self.said(levels, error),
         })
     }
 
@@ -1120,6 +1128,10 @@ struct RpcError {
     /// `key_failed`. Boxed, to keep every `Result` with an `RpcError`
     /// small.
     data: Option<Box<protocol::KeyFailure>>,
+    /// The try due that the request found and could not launch, off the
+    /// wire: each request that waits for its firing is answered so too,
+    /// after this one (PROTOCOL.md §6.3).
+    unlaunched: Option<Box<Unlaunched>>,
 }
 
 impl RpcError {
@@ -1129,6 +1141,7 @@ impl RpcError {
             code,
             message: message.into(),
             data: None,
+            unlaunched: None,
         }
     }
 

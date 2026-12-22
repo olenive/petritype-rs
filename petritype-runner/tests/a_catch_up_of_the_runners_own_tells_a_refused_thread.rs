@@ -580,3 +580,130 @@ fn a_try_no_executor_takes_is_told_the_same_way_but_by_no_notification() {
         NO_TASKS.store(false, Ordering::SeqCst);
     }
 }
+
+/// The answer of request `id` as `Charge`'s try gets no thread: its own
+/// refusal, `act` naming what it asked, or, with none, one that waited.
+fn unavailable(id: &str, act: Option<&str>) -> Value {
+    let message = act.map_or_else(refused, |act| format!("{act} is refused: {}", refused()));
+    json!({"id": id, "error": {"message": message, "code": "thread_unavailable"}})
+}
+
+/// The try comes due as its transition is switched off, the runner's wake
+/// for it passed; switched on again, a request finds it due and gets no
+/// thread: the request that waits for the firing is answered so too, after
+/// it. It was left waiting until a later call landed.
+#[test]
+fn a_request_refused_a_thread_for_a_due_try_answers_the_one_that_waits_for_its_firing() {
+    for (method, params, act) in [
+        ("step", json!({}), "a step"),
+        ("fire", json!({}), "a firing"),
+        (
+            "fire",
+            json!({"transition": "Charge"}),
+            "firing \"Charge\" by name",
+        ),
+        ("cancel", json!({"firing": 9}), "cancelling firing 9"),
+        ("launch", json!({"firing": 9}), "launching firing 9"),
+    ] {
+        let case = format!("{method} {params}");
+        let mut h = H::load(charging);
+        h.charged(true);
+        h.send("switch_off", json!({"transition": "Charge"}));
+        h.hand.move_on(secs(5));
+        assert_eq!(h.input(Input::Tick), [Value::Null; 0], "{case}");
+        let lines = h.send("switch_on", json!({"transition": "Charge"}));
+        assert_eq!(told(&lines), ["switched", "answer"], "{case}");
+        REFUSING.set(true);
+        let lines = h.send(method, params);
+        REFUSING.set(false);
+        assert_eq!(
+            lines,
+            [unavailable("5", Some(act)), unavailable("2", None)],
+            "{case}"
+        );
+        h.tries_again();
+    }
+}
+
+/// So where the request is one to a net inside, which lands and launches in
+/// the whole tree first, and the firing waited for is in that net.
+#[test]
+fn a_request_to_a_net_inside_refused_a_thread_answers_the_one_that_waits() {
+    for method in ["cancel", "launch"] {
+        let mut h = H::load(till);
+        h.send("fire", json!({"wait": true}));
+        h.returned();
+        h.hand.move_on(secs(5));
+        REFUSING.set(true);
+        let lines = h.send(method, json!({"firing": 9, "path": [{"place": "Till"}]}));
+        REFUSING.set(false);
+        assert_eq!(told(&lines), ["error", "error"], "{method}: {lines:#?}");
+        assert_eq!(
+            (&lines[0]["id"], &lines[1]["id"]),
+            (&json!("3"), &json!("2"))
+        );
+        for line in &lines {
+            assert_eq!(line["error"]["code"], "thread_unavailable", "{method}");
+        }
+    }
+}
+
+/// The call that would launch the try ends with the error, not the run
+/// (`rules/firing.md` 27), which has an async firing of its own in flight
+/// and takes no turn meanwhile; no notification tells it either.
+#[test]
+fn a_request_refused_a_thread_for_a_due_try_stops_no_running_net() {
+    for waited in [true, false] {
+        let gate = Gate::new();
+        let held = gate.clone();
+        let mut h = H::load(move |b| {
+            charging(b);
+            pouring(b, &held);
+        });
+        h.charged(waited);
+        h.send("start", json!({}));
+        gate.arrivals(1);
+        h.hand.move_on(secs(5));
+        REFUSING.set(true);
+        let lines = h.send("step", json!({}));
+        REFUSING.set(false);
+        let mut expected = vec![unavailable("4", Some("a step"))];
+        if waited {
+            expected.push(unavailable("2", None));
+        }
+        assert_eq!(lines, expected, "waited {waited}");
+        let state = h.send("get_state", json!({}));
+        assert_eq!(state[0]["result"]["running"], true, "waited {waited}");
+        gate.open();
+        let lines = h.returned();
+        assert!(told(&lines).contains(&"try_launched"), "{lines:#?}");
+        h.returned();
+    }
+}
+
+/// The wake that finds `Charge`'s try due lands `Pour` first, whose request
+/// waits: what that changed, the notification, then the answer.
+#[test]
+fn the_notification_comes_after_what_landed_and_before_the_answers_that_completes() {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut h = H::load(move |b| {
+        charging(b);
+        pouring(b, &held);
+    });
+    h.charged(false);
+    h.send("fire", json!({"transition": "Pour", "wait": true}));
+    gate.arrivals(1);
+    gate.open();
+    h.wakes.take(1);
+    let lines = h.due_with_no_thread();
+    assert_eq!(
+        told(&lines)
+            .into_iter()
+            .filter(|told| *told != "enabled")
+            .collect::<Vec<_>>(),
+        ["landed", "thread_unavailable", "answer"],
+        "{lines:#?}"
+    );
+    h.tries_again();
+}

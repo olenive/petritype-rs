@@ -19,7 +19,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 ## How to read the matrix
 
 - **Conformance column:**
-  - `[n]` is a shared transcript (Python `tests/protocol/`) that exercises the mechanic over the wire. Rust replays all 31, from its verbatim copies in `petritype-runner/tests/protocol/` and from a sibling Python checkout.
+  - `[n]` is a shared transcript (Python `tests/protocol/`) that exercises the mechanic over the wire. Rust replays all 32, from its verbatim copies in `petritype-runner/tests/protocol/` and from a sibling Python checkout.
   - "Py" or "Rs" after a net's name marks a net that exists in one library only.
 - **Viewer column:**
   - A plain name is a viewer example.
@@ -123,6 +123,10 @@ nets that each show several mechanics, without losing any mechanic. So:
 | A guard passes over the oldest candidate and a later binding fires | couriers [16], crew [24] | | | |
 | A transition with no binding though each arc alone has a token it accepts | crew [24] | | | |
 | A filter passes over older tokens | ballroom [20], wildlife [06], depot [23] | wildlife | wildlife | |
+| A designer's binding function deciding an arc of a number beside an arc the engine picks; `binding_function` and `chosen_by` on the wire | depot [32] (`pick`, `heaviest_pair`) | | | |
+| A standard binding function, `even_shares` naming no arc, sharing a place's room between two arcs of all | depot [32] (`consolidate` into `Trailer`, capacity 4) | | | |
+| A token being read left out of a binding function's candidates, the transition not waiting for it | depot [32] (`scan` reads `p1`) | | | |
+| A guard after the binding function refuses, and the search goes on to the next pallet, the function asked again | depot [32] (`pick`, `C` then `D`) | | | |
 
 ### 1.6 Keys
 
@@ -182,7 +186,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | A failed firing's token back where it stood | workshop [12], couriers [16], post-office [19] (a token that carries a net), kitchen [30] (from three arcs on one place), [31] (a placement refused as it lands) | | | *post-office* |
 | An async function: a launch with no change of `threads`, a landing, and one stopped at its limit, `failed` with no `abandoned` | workshop [12] (`Ship`, `runs` `"async"`) | two-branch | | |
 | An inline transition function (any other runs on a thread, or as a task where it is async) | roll-call [17] | | | |
-| Waits for its launch: reserved, then launched on request | traffic-light [08] (`Hold`), cellar [13] (`Inspect`), harbour [14] (`Settle`), post-office [19] (`Audit`) | traffic-light | traffic-light | |
+| Waits for its launch: reserved, then launched on request | traffic-light [08] (`Hold`), cellar [13] (`Inspect`), harbour [14] (`Settle`), post-office [19] (`Audit`), depot [32] (`scan`) | traffic-light | traffic-light | |
 | A launch value read by the transition function | traffic-light [08] | traffic-light | traffic-light | |
 | A transition function's note, told with its landing | traffic-light [08] (`Hold`) | traffic-light | traffic-light | |
 | A reservation holding a read token, a taker waiting for it | traffic-light [08] | | | |
@@ -279,6 +283,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | A token that says who holds it; a `failed` whose function, abandoned, has not returned; why and since when a function is abandoned; the error an abandoned function ends with, as `function_returned`'s `error` | workshop [12] (`Dry`, and a cracked pot whose function panics once abandoned) | | | |
 | What outranks, an enabled transition or a firing in flight, in the state and in `enabled` | [06], roll-call [17] | | | |
 | A priority function that failed | roll-call [17] (`Muster`) | | | |
+| A binding function that failed, `binding_failed`, and a `fire` meeting it answered `net_function_failed`; a guard that failed, `enabling_failed` | depot [32] (`pick`, `send_back`) | | | |
 | A transition function's write into a carried net told with its firing's id | [05], [18], [19] | | | |
 | A `launched` with its time | every recording with a firing | | | |
 | A firing reserved in the state; a token's `held_by` with `reserved` | traffic-light [08], cellar [13] | | | |
@@ -289,7 +294,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | `launch` by transition; `launched` with no tokens, and with `launch_value` for a value | [08] (with a value), [13], [19], [28] (also by firing id) | | | |
 | `cancel` by firing id; its answer, the firing with its end | kiln [28] | | | |
 | `launch` by `nested_id` | harbour [14] | | | |
-| `inject` at a place | [02], [06]–[08], [12], [15]–[18], [22]–[26], [28]–[31] | | | test-server |
+| `inject` at a place | [02], [06]–[08], [12], [15]–[18], [22]–[26], [28]–[32] | | | test-server |
 | `inject` by a port pair, by path, by nested id | cellar [13] (pair), workshop [12] (path), post-office [19] (path and id), levels [09] and transit [05] (refused) | | | *post-office* |
 | `switch_on`, `switch_off`, `switched` | [02], [03], [05], [08], [12], [15], [28] (also by a switch control) | | | |
 | `set_param`, `param_changed` | [05], [06], [23], [25], [26] | | | |
@@ -304,7 +309,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 | `idle` | shop [07], workshop [12] | | | |
 | `enabled` telling only the degrees that changed | all with a firing; a degree above 1 in [17] | | | |
 | `heartbeat` | | | | *slow-function* |
-| Refusals | `not_loaded`, `unknown_net`, `unknown_place`, `unknown_method` [01]; `unknown_token`, `invalid_token` [02]; `unknown_transition` [02, 03]; `not_enabled` [02, 08, 18, 23, 28–30]; `not_due` [25]; `due_first` [12, 25]; `outranked` [17, 25]; `function_still_running` [12]; `encapsulated_net` [05, 09, 19]; `invalid_params` [05, 06, 08, 09, 15, 16, 23, 27]; `unknown_control` [08]; `not_reserved` [08, 28]; `held_by_firing` [19]; `place_full` [18, 28]; `below_minimum` [28]; in no recording, each runtime's own tests: `load_failed`, `not_serializable`, `tokens_being_read`, `carrier_busy`, `net_held`, `waiting_for_thread`, `thread_unavailable`, `no_spawner`, `wait_would_block`, `clock_not_simulated`, `net_function_failed`, `unsupported`, `internal`, a launched firing cancelled by `reset` or `load`, a request beside a running net's firing | | | |
+| Refusals | `not_loaded`, `unknown_net`, `unknown_place`, `unknown_method` [01]; `unknown_token`, `invalid_token` [02]; `unknown_transition` [02, 03]; `not_enabled` [02, 08, 18, 23, 28–30]; `not_due` [25]; `due_first` [12, 25]; `outranked` [17, 25]; `function_still_running` [12]; `encapsulated_net` [05, 09, 19]; `invalid_params` [05, 06, 08, 09, 15, 16, 23, 27]; `unknown_control` [08]; `not_reserved` [08, 28]; `held_by_firing` [19]; `place_full` [18, 28]; `below_minimum` [28]; `net_function_failed` [32]; in no recording, each runtime's own tests: `load_failed`, `not_serializable`, `tokens_being_read`, `carrier_busy`, `net_held`, `waiting_for_thread`, `thread_unavailable`, `no_spawner`, `wait_would_block`, `clock_not_simulated`, `unsupported`, `internal`, a launched firing cancelled by `reset` or `load`, a request beside a running net's firing | | | |
 
 ### 1.13 Drawing (Graphviz/dot and the viewer)
 
@@ -361,7 +366,7 @@ nets that each show several mechanics, without losing any mechanic. So:
 **Shown by exactly one net** (counting twins across libraries as one):
 
 - **kitchen:** survey arc with a least; inhibitor arc with a count above 1; inhibitor arc sharing a place; weight on a read; arcs of every kind on one place; output arcs sharing a place; a batch whose survey limits `times`; a placement interleaving two arcs into one place.
-- **depot:** `not_equal`, `at_most`, `absent`, `present`, a filter over all and `one_of` on an arc; a real-number key; a key that may be absent; an arc of every token that fills a place with a capacity and leaves the rest.
+- **depot:** `not_equal`, `at_most`, `absent`, `present`, a filter over all and `one_of` on an arc; a real-number key; a key that may be absent; an arc of every token that fills a place with a capacity and leaves the rest; a designer's binding function and `even_shares`; a binding function and a guard that fail.
 - **trays:** room reserved and `held_back` at a port of a carried net.
 - **kiln:** a minimum, filled by a firing, holding arcs back and leaving tokens behind; a second firing held back by a reservation's room; a token passed over for want of room in its net; `place_full` while a reservation holds tokens out; a control's remove, refused by a minimum, and replace; a reservation a switched-off transition does not launch, and one cancelled by `cancel` and by a press.
 - **crew:** a weight sharing a place; an `all_of` guard; a transition with no binding though each arc has a token.
@@ -429,7 +434,7 @@ Size is places/transitions, with inner nets and templates after a semicolon. "On
 | post-office | Py + Rs runner; also served by the viewer's test server | 3/3; Post 2/0, Exposed Post 2/0 | exposed and encapsulated carried nets, a transition function's refused write failing its firing, inject by nested id landing, take with reach, passed on to its own place, a held net read, `held_by_firing`, a reservation cancelled by `reset`; [19] | an exposed carried net; inject by nested id that lands; a held net read; `held_by_firing`; a reservation cancelled by `reset` |
 | ballroom | Py + Rs runner | 3/2 | two takes on one place (filtered, and plain), arcs in declared order, failure, run stopped by failure; [20], [21] | arcs listed in declared order; a failure stopping a run |
 | kitchen | Py + Rs runner | 17/13 | weights on take and read, inhibitors (count 2, filter, sharing a place), leasts 1 and 2, reset arcs with a filter, surveys with a least; a survey, a reset and a take on one place, the search going back for the survey, a failure putting them back; a take and a read on one place paired by `same_key`, auto-concurrency 3; a token passed on and a new one into `Pass`, capacity 3, held back for room; two passed back; a batch of 1 to 3 whose survey limits `times`; true/false keys; two soups and a salad passed on into `Counter` by a placement function, interleaved, one refused for a soup left out, and one failing as the placement function's for a dropped salad; [22], [30], [31] | weight on a read; inhibitor count and sharing; survey with a least; arcs of every kind on one place; output arcs sharing a place; a survey limiting a batch; a placement interleaving two arcs into one place |
-| depot | Py + Rs runner | 8/7 | eight standard filter forms, a parameter in a filter (changed while loaded), a designer's filter, a filter over all, real and optional keys, reset arcs with a filter, an inhibitor with `one_of`, a capacity of 5 on `Crane` that `lift` fills, leaving the rest, then is held back by; [23] | real key, optional key, `not_equal`, `at_most`, `absent`, `present`, over all; a take-all limited by room |
+| depot | Py + Rs runner | 16/11 | eight standard filter forms, a parameter in a filter (changed while loaded), a designer's filter, a filter over all, real and optional keys, reset arcs with a filter, an inhibitor with `one_of`, a capacity of 5 on `Crane` that `lift` fills, leaving the rest, then is held back by; `pick`'s binding function and guard, a parcel `scan` reads left out, `consolidate`'s even shares into `Trailer`, capacity 4, a binding function and a guard that fail; [23], [32] | real key, optional key, `not_equal`, `at_most`, `absent`, `present`, over all; a take-all limited by room; binding functions; a binding function and a guard that fail |
 | crew | Py + Rs runner | 4/2 | a weight and a take on one place with filters, the search going back, an `all_of` guard of `same_key` and a designer's guard, a guard passing over the oldest, true/false and text keys, a port; [24] | a weight sharing a place; `all_of` guard |
 | bakery | Py + Rs runner; also the viewer's example `bakery`, in process, and its stand-in server | 10/6 | the four timings, two length parameters, a priority over timed transitions, a timed transition that waits for its launch, a net-time deadline, a transition function on a thread held until an inline one lets it go, exposed; [25]–[27] | timed transitions; a net-time deadline; runs by the clock |
 | kiln | Py + Rs runner | 7/5; crate 1/0 | capacities 6 and 3, a minimum of 2 that a firing fills, a crate's capacity of 2, a weight of 2 that waits for its launch with auto-concurrency 2, reset arcs with a least of 1, a take with a reach that passes on, passed on to its own place, a full crate passed over, held back by its own reservation's room, by room in a crate and by a minimum, `left_behind` by a minimum, `place_full` while pots are out, a port, two button controls with functions of their own on `Shelf`, which remove and replace a pot, and a switch, a launch and a cancel control on `Load`, and a batch transition `Throw` that takes two lumps a time, reads the wheel once and throws a pot a time, 2 to 3 times; [28], [29] | batch firing; a minimum; a second firing held back by a reservation's room; a token passed over for want of room in its net; a control's remove and replace; a switched-off reservation not launched; one reservation cancelled |

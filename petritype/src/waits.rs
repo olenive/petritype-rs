@@ -15,7 +15,10 @@
 //! stops being enabled and is enabled again within one change keeps its
 //! start, and a reading made in the middle of a change, an observer's,
 //! tells what was last noted. A net with no timed transition notes nothing,
-//! and a timed net notes only the timed transitions a change reached.
+//! and a timed net notes only the timed transitions a change reached. A
+//! timed transition that reads external state, asked again in each piece
+//! of work, is noted again there as a wait is read, which the status of
+//! another transition and a fire by name do only for those they ask.
 //!
 //! A wait's start is set to the clock's reading when it is noted enabled
 //! with none, set again each time it is chosen to fire, and cleared when it
@@ -27,6 +30,20 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use crate::clock::SystemTime;
 use crate::kept::Wait;
 use crate::net::Net;
+
+/// Which pending timed transitions a noting notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Noting {
+    /// Every one: a reading outside a change.
+    Reading,
+    /// Those a change reached: once the change of an event is whole.
+    Change,
+    /// Every one but the others that read external state, left to be
+    /// noted when next read: what the status of the transition at this
+    /// index, or a fire of it by name, notes, asking nothing of those
+    /// ([`wait_alone`](Net::wait_alone)).
+    Alone(usize),
+}
 
 /// Where a timed transition stands against the clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +98,7 @@ impl Net {
                 }
             }
         }
-        self.note_waits();
+        self.note_changes();
     }
 
     /// `change`, a change of this net of several events, made whole: begun,
@@ -106,15 +123,20 @@ impl Net {
     /// filter or key function that panics leaves the transition not enabled
     /// here, as in a transition's status; a timing that panics fails.
     pub(crate) fn note_waits(&self) {
-        self.note_waits_leaving(None);
+        self.note_as(Noting::Reading);
     }
 
-    /// [`note_waits`](Net::note_waits), but where `alone` names a timed
-    /// transition, each other that reads external state is left to be noted
-    /// when next read: what the status of that one transition notes
-    /// ([`transition_status`](Net::transition_status)), which asks nothing
-    /// of those.
-    fn note_waits_leaving(&self, alone: Option<usize>) {
+    /// [`note_waits`](Net::note_waits) once the change of an event is whole:
+    /// each timed transition that reads external state and that only a new
+    /// piece of work reached is left to be noted when next read, so that an
+    /// event asks nothing of a transition its change did not reach.
+    pub(crate) fn note_changes(&self) {
+        self.note_as(Noting::Change);
+    }
+
+    /// The timed transitions pending, noted as `noting` says, the others
+    /// left pending.
+    fn note_as(&self, noting: Noting) {
         if self.changing() {
             return;
         }
@@ -124,7 +146,10 @@ impl Net {
         {
             for slot in &self.places {
                 if let Some(subnet) = &slot.subnet {
-                    subnet.net.note_waits();
+                    match noting {
+                        Noting::Change => subnet.net.note_changes(),
+                        Noting::Reading | Noting::Alone(_) => subnet.net.note_waits(),
+                    }
                 }
             }
         }
@@ -133,24 +158,23 @@ impl Net {
         }
         let pending = {
             let mut waits = self.kept.waits();
-            let pending = std::mem::take(&mut waits.pending);
-            match alone {
-                None => pending,
-                Some(alone) => {
-                    let (left, noted): (Vec<usize>, Vec<usize>) =
-                        pending.into_iter().partition(|&index| {
-                            index != alone && self.transitions[index].external.is_some()
-                        });
-                    waits.pending = left;
-                    noted
-                }
-            }
+            let (left, noted): (Vec<_>, Vec<_>) = std::mem::take(&mut waits.pending)
+                .into_iter()
+                .partition(|&(index, changed)| match noting {
+                    Noting::Reading => false,
+                    Noting::Change => !changed,
+                    Noting::Alone(alone) => {
+                        index != alone && self.transitions[index].external.is_some()
+                    }
+                });
+            waits.pending = left;
+            noted
         };
         if pending.is_empty() {
             return;
         }
         let now = self.now();
-        for index in pending {
+        for (index, _) in pending {
             let enabled =
                 catch_unwind(AssertUnwindSafe(|| self.kept_enabled(index))).unwrap_or(false);
             let wait = self.kept.waits().each[index];
@@ -199,7 +223,7 @@ impl Net {
         if !self.kept.is_timed(index) {
             return None;
         }
-        self.note_waits_leaving(Some(index));
+        self.note_as(Noting::Alone(index));
         self.kept.waits().each[index]
     }
 
@@ -228,9 +252,11 @@ impl Net {
     }
 
     /// The due instant the transition at `index` would be chosen for now:
-    /// `None` for an untimed transition.
+    /// `None` for an untimed transition. Its wait is read alone
+    /// ([`wait_alone`](Net::wait_alone)): a launch, by name or of a choice,
+    /// notes again no other timed transition that reads external state.
     pub(crate) fn due_at(&self, index: usize) -> Option<SystemTime> {
-        self.wait_of(index)?.due?.ok()
+        self.wait_alone(index)?.due?.ok()
     }
 
     /// The transition at `index` was chosen to fire: its start is set again,
@@ -242,9 +268,7 @@ impl Net {
         }
         let waits = self.kept.waits_mut();
         waits.each[index] = None;
-        if !waits.pending.contains(&index) {
-            waits.pending.push(index);
-        }
+        waits.pend_changed(index);
     }
 
     /// The earliest due instant of a timed transition of this net's own,

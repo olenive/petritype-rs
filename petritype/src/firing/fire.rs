@@ -206,7 +206,11 @@ impl Net {
     /// [`NetError::CarrierBusy`], while it waits for a free token; and
     /// [`NetError::WaitingForThread`], while its transition function would
     /// take its tree past the thread limit ([`Launch`]). The caller
-    /// may ask again.
+    /// may ask again. Of the other transitions it asks only those whose
+    /// priority could be above its own, as
+    /// [`transition_status`](Net::transition_status) does, so a guard,
+    /// filter, binding function, priority or timing of another that fails
+    /// ends it only where that one could outrank it.
     ///
     /// **Unnamed**, it fires one transition chosen as the stepping rules
     /// take turns across this net and the nets inside it

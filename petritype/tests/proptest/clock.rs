@@ -966,7 +966,6 @@ proptest! {
                 StillOp::FireNamed(idx) => {
                     let t = fix.all_transitions[idx % fix.all_transitions.len()];
                     let due_t = fix.net.transition_status(t).unwrap().due;
-                    let any_timing_failed = fix.timed.iter().any(|&ti| fix.net.transition_status(ti).unwrap().timing_failed);
                     let Some(res) = unless_picky_fails(|| fix.net.fire(t)) else {
                         prop_assert_eq!(fix.net.counts(), counts_before, "{}: Picky's failure fired nothing", label);
                         let _ = fix.net.drain_events().count();
@@ -975,28 +974,21 @@ proptest! {
                         prev_now = fix.net.now();
                         continue;
                     };
+                    // A fire by name asks its own transition first, and
+                    // another only where it could outrank it, so another's
+                    // timing that failed is not met before it is not due.
                     if let Some(d) = due_t
                         && d > now_before
                     {
-                        if any_timing_failed {
-                            prop_assert!(
-                                matches!(res, Err(NetError::SelectionFailed(_))),
-                                "{}: firing {:?} while another timing failed must return SelectionFailed, got {:?}",
-                                label,
-                                t,
-                                res
-                            );
-                        } else {
-                            prop_assert!(
-                                matches!(res, Err(NetError::NotDue(ref nd)) if nd.due == d && nd.transition == t),
-                                "{}: firing {:?} before due {:?} (now {:?}) must return NotDue, got {:?}",
-                                label,
-                                t,
-                                d,
-                                now_before,
-                                res
-                            );
-                        }
+                        prop_assert!(
+                            matches!(res, Err(NetError::NotDue(ref nd)) if nd.due == d && nd.transition == t),
+                            "{}: firing {:?} before due {:?} (now {:?}) must return NotDue, got {:?}",
+                            label,
+                            t,
+                            d,
+                            now_before,
+                            res
+                        );
                     }
                     for ev in fix.net.drain_events() {
                         if let Event::Launched {

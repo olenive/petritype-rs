@@ -801,7 +801,7 @@ impl Net {
         // An event outside a change of several is a whole change: what holds
         // after it is noted of its timed transitions before anyone hears of
         // it. Within one, nothing is noted until it is whole.
-        self.note_waits();
+        self.note_changes();
         if self.observation.is_observed() {
             let logged = make();
             self.tell(logged);
@@ -1033,7 +1033,7 @@ impl Net {
         {
             self.observation.told = self.state_counter;
         }
-        self.note_waits();
+        self.note_changes();
         if let Some(panic) = first {
             self.observer_panicked(panic);
         }

@@ -397,9 +397,22 @@ pub(crate) struct Wait {
 pub(crate) struct Waits {
     /// Per transition, by index: its wait while it is noted enabled.
     pub(crate) each: Vec<Option<Wait>>,
-    /// The timed transitions a change reached since they were last noted,
-    /// in the order reached.
-    pub(crate) pending: Vec<usize>,
+    /// The timed transitions to be noted again, in the order reached, each
+    /// with whether a change reached it; else only a new piece of work did,
+    /// which asks again one that reads external state
+    /// ([`Net::pend_external`]), and then only a reading notes it
+    /// ([`Net::note_waits`]), the change of an event not.
+    pub(crate) pending: Vec<(usize, bool)>,
+}
+
+impl Waits {
+    /// Pends the transition at `index`, which a change reached.
+    pub(crate) fn pend_changed(&mut self, index: usize) {
+        match self.pending.iter_mut().find(|(at, _)| *at == index) {
+            Some((_, changed)) => *changed = true,
+            None => self.pending.push((index, true)),
+        }
+    }
 }
 
 impl std::fmt::Debug for Kept {
@@ -488,7 +501,7 @@ impl Kept {
                     .iter()
                     .enumerate()
                     .filter(|(_, slot)| slot.timing.is_some())
-                    .map(|(index, _)| index)
+                    .map(|(index, _)| (index, true))
                     .collect(),
             }),
             subnets_to_note: std::sync::atomic::AtomicBool::new(false),
@@ -521,8 +534,8 @@ impl Kept {
     /// Notes that a change reached the transition at `index`, if it is
     /// timed: whether it is enabled is noted again.
     fn pend(timed: &[bool], waits: &mut Waits, index: usize) {
-        if timed.get(index).copied().unwrap_or(false) && !waits.pending.contains(&index) {
-            waits.pending.push(index);
+        if timed.get(index).copied().unwrap_or(false) {
+            waits.pend_changed(index);
         }
     }
 
@@ -1493,14 +1506,18 @@ impl Net {
     }
 
     /// Notes again whether each timed transition that reads external state
-    /// is enabled: in a new piece of work it is asked again, and may answer
-    /// otherwise. Its answer is not marked: it holds for the piece of work
-    /// it was asked in alone ([`Answer::work`]).
+    /// is enabled, at the next reading: in a new piece of work it is asked
+    /// again, and may answer otherwise. Its answer is not marked: it holds
+    /// for the piece of work it was asked in alone ([`Answer::work`]). The
+    /// change of an event, which does not reach it, notes it not, so that a
+    /// call asks it only where it reads it.
     pub(crate) fn pend_external(&self) {
         if !self.kept.external.is_empty() && self.kept.any_timed() {
             let mut waits = self.kept.waits();
             for &index in &self.kept.external {
-                Kept::pend(&self.kept.timed, &mut waits, index);
+                if self.kept.is_timed(index) && !waits.pending.iter().any(|(at, _)| *at == index) {
+                    waits.pending.push((index, false));
+                }
             }
         }
     }

@@ -723,7 +723,11 @@ impl Net {
         let (firable, outranked_by) = match priority {
             None => (false, None),
             Some(own) => {
-                let mut each = self.ranked_above(index, own, now);
+                // Each timed one that reads external state is noted alone
+                // ([`wait_alone`](Net::wait_alone)).
+                let Ok(mut each) = self.ranked_above(index, own, |other| {
+                    Ok::<_, std::convert::Infallible>(self.stands(other, now, true).0)
+                });
                 each[index] = ranked;
                 let ranking = self.ranked_all(each);
                 // As in the listing, by the priority it is told.
@@ -753,17 +757,26 @@ impl Net {
         })
     }
 
-    /// Every transition as the choice sees it ([`stands`](Net::stands)),
-    /// but for the transitions that cannot hold the one at `index`, of
-    /// priority `own`, back, nor change what outranks it, which are left
-    /// unasked with no binding, that one among them. Asked: each whose
-    /// priority is a function; then, of those that declare a number above
-    /// `own`, highest first and in declaration order among equals, each
-    /// until one at or above it is known, but one with a transition asked
-    /// before it in declaration order at that height. Each timed one that
-    /// reads external state is noted alone ([`wait_alone`](Net::wait_alone)).
-    /// None is asked its enabling degree, which holds nothing back.
-    fn ranked_above(&self, index: usize, own: f64, now: Option<crate::SystemTime>) -> Vec<Ranked> {
+    /// Every transition as the choice sees it, each asked by `ask`, but for
+    /// the transitions that cannot hold the one at `index`, of priority
+    /// `own`, back, nor change what outranks it, which are left unasked with
+    /// no binding, that one among them: what the status of one transition
+    /// and a fire by name ask of the others. Asked: each whose priority is a
+    /// function; then, of those that declare a number above `own`, highest
+    /// first and in declaration order among equals, each until one at or
+    /// above it is known, but one with a transition asked before it in
+    /// declaration order at that height. None is asked its enabling degree,
+    /// which holds nothing back.
+    ///
+    /// # Errors
+    ///
+    /// The first that `ask` answers.
+    fn ranked_above<E>(
+        &self,
+        index: usize,
+        own: f64,
+        mut ask: impl FnMut(usize) -> Result<Ranked, E>,
+    ) -> Result<Vec<Ranked>, E> {
         let mut each = vec![Ranked::NONE; self.transitions.len()];
         let mut declared: Vec<(f64, usize)> = Vec::new();
         for (other, slot) in self.transitions.iter().enumerate() {
@@ -771,7 +784,7 @@ impl Net {
                 continue;
             }
             match slot.priority.number() {
-                None => each[other] = self.stands(other, now, true).0,
+                None => each[other] = ask(other)?,
                 Some(number) if number > own => declared.push((number, other)),
                 Some(_) => {}
             }
@@ -797,9 +810,9 @@ impl Net {
                     continue;
                 }
             }
-            each[other] = self.stands(other, now, true).0;
+            each[other] = ask(other)?;
         }
-        each
+        Ok(each)
     }
 
     /// Whether the transition at `index` is enabled, its enabling degree,
@@ -920,11 +933,33 @@ impl Net {
         index: usize,
         now: Option<crate::SystemTime>,
     ) -> Result<Ranked, SelectionFailed> {
+        self.ranked_gated(index, now, false)
+    }
+
+    /// [`ranked_in_time`](Net::ranked_in_time), where `alone` its wait read
+    /// as [`wait_alone`](Net::wait_alone) reads it, each other timed
+    /// transition that reads external state left to be noted when next
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// As `ranked_in_time`'s.
+    fn ranked_gated(
+        &self,
+        index: usize,
+        now: Option<crate::SystemTime>,
+        alone: bool,
+    ) -> Result<Ranked, SelectionFailed> {
         let ranked = self.kept_ranked(index)?;
         let Some(now) = now.filter(|_| ranked.priority.is_some()) else {
             return Ok(ranked);
         };
-        match self.gate(index, now) {
+        let gate = if alone {
+            self.gate_alone(index, now)
+        } else {
+            self.gate(index, now)
+        };
+        match gate {
             Gate::Untimed => Ok(ranked),
             Gate::Due(due) => Ok(Ranked {
                 due: Some(due),
@@ -981,6 +1016,13 @@ impl Net {
     /// priority its firing keeps, or the refusal. Not enabled, then not
     /// due ([`NotDue`](crate::NotDue)), then [outranked](Outranked), then
     /// unable to launch for tokens in use.
+    ///
+    /// It asks the transition named, and of the others only those whose
+    /// priority could be above its own ([`ranked_above`](Net::ranked_above)),
+    /// as the status of one transition does, so that a designer's function
+    /// that fails elsewhere ends it only where it could outrank the one
+    /// named; of the [timed](crate::timing) ones that read external state
+    /// it notes only those it asks.
     pub(crate) fn may_launch(&self, transition: TransitionId) -> Result<f64, NetError> {
         let index = transition.0 as usize;
         if !self.knows(transition) {
@@ -997,11 +1039,11 @@ impl Net {
             }
             return Ok(priority);
         }
-        let ranking = self.ranking()?;
-        let ranked = ranking.each[index];
+        let now = self.timed_now();
+        let ranked = self.ranked_gated(index, now, true)?;
         let Some(priority) = ranked.priority else {
-            if let Some(now) = self.timed_now()
-                && let Gate::Later(due) = self.gate(index, now)
+            if let Some(now) = now
+                && let Gate::Later(due) = self.gate_alone(index, now)
             {
                 return Err(NetError::NotDue(crate::error::NotDue {
                     net: self.id,
@@ -1013,6 +1055,10 @@ impl Net {
             }
             return Err(not_enabled());
         };
+        let mut each =
+            self.ranked_above(index, priority, |other| self.ranked_gated(other, now, true))?;
+        each[index] = ranked;
+        let ranking = self.ranked_all(each);
         if !ranking.is_firable(index) {
             return Err(NetError::Outranked(self.outranked(transition, &ranking)));
         }

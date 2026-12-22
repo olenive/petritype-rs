@@ -6623,7 +6623,7 @@ fn key_refused_sentence(place: &str, key: &str, token: &Option<TokenId>, why: &K
                 }
             };
             format!(
-                "the key {key:?} of token {token:?} in place {place:?} {what}; the token's net \
+                "the key {key:?} of token {token} in place {place:?} {what}; the token's net \
                  changed, and it rests without keys"
             )
         }

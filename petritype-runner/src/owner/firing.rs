@@ -32,6 +32,17 @@ pub(super) struct Refusal {
     error_type: &'static str,
 }
 
+impl Refusal {
+    /// The refusal of a request whose change failed a key: answered
+    /// `key_failed`, and a run that meets it stops `key_failed`.
+    fn key_failed(loaded: &Loaded, refused: &petritype::KeyRefused) -> Refusal {
+        Refusal {
+            answer: loaded.key_failed(refused),
+            error_type: super::KEY_FAILED,
+        }
+    }
+}
+
 /// A firing inside a net within the loaded one that an unnamed `fire`
 /// launched, and the real time the loaded net's source had passed then:
 /// how long it took is counted from here.
@@ -124,7 +135,15 @@ impl Owner {
             self.answer(id, vec![fired], wait, out);
             return Ok(());
         };
-        self.launch_inside(id, &found, (reservation, value), &act, out)
+        let held = self.catch_up_first(&act, out)?;
+        let answered = self.launch_inside(
+            id,
+            &found,
+            (reservation, value),
+            (&act, held.is_some()),
+            out,
+        );
+        self.answer_beside(held, answered, out)
     }
 
     /// `cancel {transition | firing, path?, nested_id?}` (PROTOCOL.md
@@ -150,7 +169,9 @@ impl Owner {
             self.answer(id, vec![cancelled], false, out);
             return Ok(());
         };
-        self.cancel_inside(id, &found, reservation, &act, out)
+        let held = self.catch_up_first(&act, out)?;
+        let answered = self.cancel_inside(id, &found, reservation, (&act, held.is_some()), out);
+        self.answer_beside(held, answered, out)
     }
 
     /// The reservation a `launch` or a `cancel` names, `method` being
@@ -228,23 +249,24 @@ impl Owner {
     /// launches first, and those its wait launches as its firing lands,
     /// are judged against the calls on threads anywhere in the tree, and a
     /// launch that does not fit is refused as a named `fire` is, the
-    /// reservation standing. Before it reaches that net, what has returned
-    /// lands, and the tries due launch, in every net of the loaded tree
-    /// ([`Net::catch_up_deep`]), as a call on the loaded net does first: a
-    /// net a scope lends reaches no net around it.
+    /// reservation standing. What has returned lands, and the tries due
+    /// launch, in every net of the loaded tree first
+    /// ([`catch_up_first`](Owner::catch_up_first)): a net a scope lends
+    /// reaches no net around it. With `held`, a key failed there, and the
+    /// launch is answered for nothing but its own error
+    /// ([`answer_beside`](Owner::answer_beside)).
     fn launch_inside(
         &mut self,
         id: &str,
         found: &Found,
         (reservation, value): (Reservation, petritype::control::Value),
-        act: &str,
+        (act, held): (&str, bool),
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
         self.mirror_running();
         let began = self.loaded_ref().net.real_time().elapsed();
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
-            net.catch_up_deep();
             descend_mut(net, &found.levels, |inner| {
                 inner.launch_with(reservation, value, LAUNCH)
             })
@@ -267,7 +289,7 @@ impl Owner {
             }
             Err(panic) => {
                 self.tell_now(None, None, out);
-                return Err(panicked(act, panic.as_ref()).answer);
+                return Err(panicked(self.loaded_ref(), act, panic.as_ref()).answer);
             }
         };
         let key = (firing.net(), firing.id());
@@ -302,7 +324,7 @@ impl Owner {
             }));
             if let Err(panic) = landed {
                 self.tell_now(after.as_ref(), Some((key, began)), out);
-                return Err(panicked(act, panic.as_ref()).answer);
+                return Err(panicked(self.loaded_ref(), act, panic.as_ref()).answer);
             }
         }
         self.tell_now(after.as_ref(), Some((key, began)), out);
@@ -322,7 +344,9 @@ impl Owner {
             path: Some(found.path.clone()),
             nested_id: Some(found.nested_id.to_string()),
         };
-        respond(out, id, answer);
+        if !held {
+            respond(out, id, answer);
+        }
         Ok(())
     }
 
@@ -330,19 +354,19 @@ impl Owner {
     /// library's scopes as a `launch` there is (PROTOCOL.md §12.3): the
     /// firing's `failed` told inside `nested` lines, and the answer about
     /// that net, as a `launch`'s there is, the firing listed with its end.
-    /// It first lands what has returned, and launches the tries due, in
-    /// every net of the loaded tree, as a `launch` there does.
+    /// What has returned lands, and the tries due launch, in every net of
+    /// the loaded tree first, as for a `launch` there, and `held` says
+    /// whether a key failed there.
     fn cancel_inside(
         &mut self,
         id: &str,
         found: &Found,
         reservation: Reservation,
-        act: &str,
+        (act, held): (&str, bool),
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
-            net.catch_up_deep();
             descend_mut(net, &found.levels, |inner| inner.cancel(reservation))
         }));
         self.tell_now(None, None, out);
@@ -355,7 +379,7 @@ impl Owner {
                     format!("no live inner net at {}", path_text(&found.path)),
                 ));
             }
-            Err(panic) => return Err(panicked(act, panic.as_ref()).answer),
+            Err(panic) => return Err(panicked(self.loaded_ref(), act, panic.as_ref()).answer),
         };
         let loaded = self.loaded_ref();
         let name = loaded.inner.get(&firing.net()).map_or_else(
@@ -373,8 +397,57 @@ impl Owner {
             path: Some(found.path.clone()),
             nested_id: Some(found.nested_id.to_string()),
         };
-        respond(out, id, answer);
+        if !held {
+            respond(out, id, answer);
+        }
         Ok(())
+    }
+
+    /// Lands what has returned, and launches the tries due, in every net of
+    /// the loaded tree ([`Net::catch_up_deep`]), as a call on the loaded
+    /// net does first, for a request that then reaches a net inside: a key
+    /// that fails there, as a net a token carries changes, is the request's
+    /// and handed back, held for its answer; any other panic of the net's
+    /// own code is its answer, after what it told.
+    fn catch_up_first(
+        &mut self,
+        act: &str,
+        out: &mut Vec<Outgoing>,
+    ) -> Result<Option<petritype::KeyRefused>, RpcError> {
+        let net = &mut self.loaded_mut().net;
+        let Err(panic) = catch_unwind(AssertUnwindSafe(|| net.catch_up_deep())) else {
+            return Ok(None);
+        };
+        match panic.downcast::<petritype::KeyRefused>() {
+            Ok(refused) => Ok(Some(*refused)),
+            Err(panic) => {
+                self.tell_now(None, None, out);
+                Err(panicked(self.loaded_ref(), act, panic.as_ref()).answer)
+            }
+        }
+    }
+
+    /// A request's answer where its change failed a key, `held`, before it
+    /// was `answered` (PROTOCOL.md §13.1): one that made its change is
+    /// answered `key_failed` in place of its result, and one answered with
+    /// an error of its own has the key told beside it, after its
+    /// notifications, by a `key_failed` notification.
+    fn answer_beside(
+        &mut self,
+        held: Option<petritype::KeyRefused>,
+        answered: Result<(), RpcError>,
+        out: &mut Vec<Outgoing>,
+    ) -> Result<(), RpcError> {
+        let Some(held) = held else {
+            return answered;
+        };
+        match answered {
+            Ok(()) => Err(self.loaded_ref().key_failed(&held)),
+            Err(error) => {
+                self.tell_key_failed(&held, out);
+                Err(error)
+            }
+        }
     }
 
     /// Calls the loaded net with `call`, a call that may launch, and tells
@@ -401,7 +474,7 @@ impl Owner {
         match called {
             Ok(Ok(made)) => Ok(made),
             Ok(Err(error)) => Err(self.refusal(act, &[], &error).answer),
-            Err(panic) => Err(panicked(act, panic.as_ref()).answer),
+            Err(panic) => Err(panicked(self.loaded_ref(), act, panic.as_ref()).answer),
         }
     }
 
@@ -479,7 +552,7 @@ impl Owner {
         match called {
             Ok(Ok(fired)) => Ok(fired),
             Ok(Err(error)) => Err(self.refusal(act, &[], &error)),
-            Err(panic) => Err(panicked(act, panic.as_ref())),
+            Err(panic) => Err(panicked(self.loaded_ref(), act, panic.as_ref())),
         }
     }
 
@@ -638,6 +711,24 @@ impl Owner {
                 "petritype-runner: the net's own code panicked landing a firing: {}",
                 panic_message(panic.as_ref())
             );
+            // A key that failed as what landed changed a net a token
+            // carries: a running net stops on it, and else no request has
+            // it to answer, and it is told (PROTOCOL.md §13.1).
+            if let Some(refused) = panic.downcast_ref::<petritype::KeyRefused>() {
+                let data = self.loaded_ref().key_failure(refused);
+                let error_type = super::KEY_FAILED;
+                if self.loaded_ref().running {
+                    self.stop_failing(
+                        "key_failed",
+                        (error_type, refused.to_string()),
+                        Some(data),
+                        out,
+                    );
+                } else {
+                    self.tell_key_failed(refused, out);
+                }
+                return;
+            }
             if self.loaded_ref().running {
                 self.stop_on(
                     "panic",
@@ -746,7 +837,7 @@ impl Owner {
                 &[],
                 &petritype::NetError::FunctionStillRunning(refused),
             );
-            self.stop_on(refusal.error_type, refusal.answer.message, out);
+            self.stop_refused(refusal, out);
             return;
         }
         if net.function_still_running().is_some() {
@@ -804,10 +895,10 @@ impl Owner {
                         self.poke = true;
                     }
                     Ok(false) => self.at_rest(continuous, out),
-                    Err(refusal) => self.stop_on(refusal.error_type, refusal.answer.message, out),
+                    Err(refusal) => self.stop_refused(refusal, out),
                 }
             }
-            Err(refusal) => self.stop_on(refusal.error_type, refusal.answer.message, out),
+            Err(refusal) => self.stop_refused(refusal, out),
         }
     }
 
@@ -862,13 +953,72 @@ impl Owner {
     /// Stops a run that could not go on, with `execution_stopped`, reason
     /// `transition_failed`, and `error_type` and `message` saying why.
     pub(super) fn stop_on(&mut self, error_type: &str, message: String, out: &mut Vec<Outgoing>) {
+        self.stop_failing("transition_failed", (error_type, message), None, out);
+    }
+
+    /// Stops a run on what its turn was refused with: `key_failed`, with
+    /// the key as its `data`, for a key that failed as the turn changed a
+    /// net a token carries (PROTOCOL.md §13.1), and else as
+    /// [`stop_on`](Owner::stop_on) says.
+    pub(super) fn stop_refused(&mut self, refusal: Refusal, out: &mut Vec<Outgoing>) {
+        let (
+            error_type,
+            RpcError {
+                code,
+                message,
+                data,
+            },
+        ) = (refusal.error_type, refusal.answer);
+        let data = data.map(|data| *data);
+        if code != ErrorCode::KeyFailed {
+            self.stop_failing("transition_failed", (error_type, message), data, out);
+            return;
+        }
+        // The error's words, its type said apart.
+        let words = message
+            .strip_prefix(&format!("{error_type}: "))
+            .map_or_else(|| message.clone(), str::to_owned);
+        self.stop_failing("key_failed", (error_type, words), data, out);
+    }
+
+    /// Tells a key that failed as a net a token carries changed where no
+    /// request is answered with it (PROTOCOL.md §13.1): `key_failed`, after
+    /// the change's own notifications.
+    pub(super) fn tell_key_failed(
+        &mut self,
+        refused: &petritype::KeyRefused,
+        out: &mut Vec<Outgoing>,
+    ) {
+        let data = self.loaded_ref().key_failure(refused);
+        push(
+            out,
+            Notification::KeyFailed {
+                data,
+                error_type: super::KEY_FAILED.to_owned(),
+                message: refused.to_string(),
+                marking_version: self.marking_version,
+                running: self.loaded_ref().running,
+            },
+        );
+    }
+
+    /// Stops a run that could not go on, with `execution_stopped`,
+    /// `reason`, and the error's type and words, and its `data`.
+    fn stop_failing(
+        &mut self,
+        reason: &str,
+        (error_type, message): (&str, String),
+        data: Option<protocol::KeyFailure>,
+        out: &mut Vec<Outgoing>,
+    ) {
         self.halt();
         push(
             out,
             Notification::ExecutionStopped {
-                reason: "transition_failed".into(),
+                reason: reason.into(),
                 error_type: Some(error_type.into()),
                 message: Some(message),
+                data,
                 next_due: None,
                 waiting: None,
                 marking_version: self.marking_version,
@@ -894,6 +1044,7 @@ impl Owner {
                 reason: reason.into(),
                 error_type: None,
                 message: None,
+                data: None,
                 next_due,
                 waiting,
                 marking_version: self.marking_version,
@@ -954,7 +1105,7 @@ impl Owner {
         match catch_unwind(AssertUnwindSafe(|| net.would_launch())) {
             Ok(Ok(launches)) => Ok(launches),
             Ok(Err(failed)) => Err(self.refusal(act, &[], &NetError::SelectionFailed(failed))),
-            Err(panic) => Err(panicked(act, panic.as_ref())),
+            Err(panic) => Err(panicked(self.loaded_ref(), act, panic.as_ref())),
         }
     }
 
@@ -1275,8 +1426,16 @@ fn failed_net(failed: &petritype::FiringFailed, loaded: &Loaded) -> NetId {
 }
 
 /// The refusal of a launch `act` whose net's own code panicked: a guard, a
-/// filter, a priority, a selector, a token's copy, before any launch.
-pub(super) fn panicked(act: &str, payload: &(dyn std::any::Any + Send)) -> Refusal {
+/// filter, a priority, a selector, a token's copy, before any launch; or,
+/// for a key that failed as the change was made, [`Refusal::key_failed`].
+pub(super) fn panicked(
+    loaded: &Loaded,
+    act: &str,
+    payload: &(dyn std::any::Any + Send),
+) -> Refusal {
+    if let Some(refused) = payload.downcast_ref::<petritype::KeyRefused>() {
+        return Refusal::key_failed(loaded, refused);
+    }
     Refusal {
         answer: RpcError::new(
             ErrorCode::NetFunctionFailed,
@@ -1286,5 +1445,112 @@ pub(super) fn panicked(act: &str, payload: &(dyn std::any::Any + Send)) -> Refus
             ),
         ),
         error_type: "panic",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Input;
+    use super::*;
+    use crate::protocol::Request;
+    use crate::registry::{NetEntry, Params};
+    use petritype::{NetBuilder, Stepping};
+    use serde_json::{Value, json};
+
+    /// An owner with a place of tanks loaded, each a net with a `Level`,
+    /// keyed by its sum, a key function that panics below empty.
+    fn loaded() -> Owner {
+        let tanks = |_: &Params| {
+            let mut inner = NetBuilder::new();
+            let level = inner.place::<i64>("Level");
+            inner.port(level);
+            inner.seed(level, [1]);
+            let tank = inner.build().expect("a tank");
+            let mut b = NetBuilder::new();
+            b.exposed();
+            let tanks = b.place_nested::<Net>("Tanks");
+            b.stepping(tanks, Stepping::Passive);
+            b.key(tanks, "level", move |tank: &Net| {
+                let total: i64 = tank
+                    .tokens(level.id())
+                    .map(|(id, _)| *tank.token::<i64>(level.id(), id).expect("an amount"))
+                    .sum();
+                assert!(total >= 0, "a tank below empty");
+                total
+            });
+            b.seed(tanks, [tank]);
+            let mut net = b.build().expect("tanks");
+            net.check_kept_answers(false);
+            Ok(net)
+        };
+        let mut owner = Owner::new(
+            vec![NetEntry::new("tanks", tanks)],
+            Default::default(),
+            Duration::from_secs(30),
+        );
+        owner.handle(Input::Request(Request {
+            id: "1".into(),
+            method: "load".into(),
+            params: json!({"net": "tanks"}),
+        }));
+        owner
+    }
+
+    /// The key a change of the tank's net fails, made on the loaded net.
+    fn failed_key(owner: &mut Owner) -> petritype::KeyRefused {
+        let net = &mut owner.loaded_mut().net;
+        let tanks = net.place_named("Tanks").expect("Tanks");
+        let (tank, _) = net.tokens(tanks).next().expect("a tank");
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            net.nested_scope(tanks, tank, |nets| {
+                let level = nets[0].1.place_ref::<i64>("Level").expect("Level");
+                nets[0].1.put(level, -10);
+            })
+        }));
+        *caught
+            .expect_err("the key fails")
+            .downcast::<petritype::KeyRefused>()
+            .expect("a key's failure")
+    }
+
+    fn lines(out: Vec<Outgoing>) -> Vec<Value> {
+        out.into_iter()
+            .filter_map(|outgoing| match outgoing {
+                Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+                Outgoing::Exit => None,
+            })
+            .collect()
+    }
+
+    /// A request whose change failed a key before it was answered: one
+    /// that made its change is answered `key_failed`, telling nothing
+    /// more; one answered with an error of its own keeps that answer, and
+    /// the key is told by a `key_failed` notification.
+    #[test]
+    fn a_key_held_for_a_request_s_answer_is_told_once() {
+        let mut owner = loaded();
+        let refused = failed_key(&mut owner);
+        let data =
+            json!({"key": "level", "place": "Tanks", "token": refused.token.unwrap().to_string()});
+
+        let mut out = Vec::new();
+        let answered = owner.answer_beside(Some(refused.clone()), Ok(()), &mut out);
+        let answer = answered.expect_err("answered key_failed");
+        assert_eq!(answer.code, ErrorCode::KeyFailed);
+        assert_eq!(serde_json::to_value(answer.data).unwrap(), data);
+        assert!(lines(out).is_empty(), "told once, by the answer");
+
+        let mut out = Vec::new();
+        let own = RpcError::new(ErrorCode::NotReserved, "nothing is reserved");
+        let answered = owner.answer_beside(Some(refused), Err(own), &mut out);
+        assert_eq!(
+            answered.expect_err("its own error").code,
+            ErrorCode::NotReserved
+        );
+        let lines = lines(out);
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert_eq!(lines[0]["method"], "key_failed");
+        assert_eq!(lines[0]["params"]["data"], data);
+        assert_eq!(lines[0]["params"]["error_type"], "KeyRefused");
     }
 }

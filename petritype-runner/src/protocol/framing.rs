@@ -97,13 +97,18 @@ pub enum Outcome {
     Error(ErrorBody),
 }
 
-/// `{"message", "code"}` of an error response.
+/// `{"message", "code", "data"?}` of an error response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {
     /// Free text for a human.
     pub message: String,
     /// One of the closed set, for a program.
     pub code: ErrorCode,
+    /// What a program reads of the error beyond its code, written only
+    /// where the code has it: for `key_failed`, the key that failed
+    /// ([`KeyFailure`](super::KeyFailure)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 /// The error codes of PROTOCOL.md §3.
@@ -215,6 +220,11 @@ pub enum ErrorCode {
     /// A request's write that would leave fewer tokens present in a place
     /// than before and fewer than its minimum. Nothing changed.
     BelowMinimum,
+    /// The request's change was made, and told, but a key of a token whose
+    /// net it changed could not be worked out again, and the token rests
+    /// without keys (PROTOCOL.md §13.1): `data` names it
+    /// ([`KeyFailure`](super::KeyFailure)).
+    KeyFailed,
     /// Anything else.
     Internal,
     /// A code this version does not know, by the name it was written with,
@@ -258,6 +268,7 @@ impl ErrorCode {
             ErrorCode::DueFirst => "due_first",
             ErrorCode::PlaceFull => "place_full",
             ErrorCode::BelowMinimum => "below_minimum",
+            ErrorCode::KeyFailed => "key_failed",
             ErrorCode::Internal => "internal",
             ErrorCode::Other(code) => code,
         }
@@ -296,6 +307,7 @@ impl Response {
             outcome: Outcome::Error(ErrorBody {
                 message: message.into(),
                 code,
+                data: None,
             }),
         }
     }
@@ -419,10 +431,61 @@ mod tests {
             ErrorCode::DueFirst,
             ErrorCode::PlaceFull,
             ErrorCode::BelowMinimum,
+            ErrorCode::KeyFailed,
             ErrorCode::Internal,
         ] {
             assert_eq!(to_value(&code), json!(code.as_str()));
         }
+    }
+
+    /// A key that failed is told in one shape in three places (PROTOCOL.md
+    /// §13.1): the `data` of a `key_failed` answer, of a running net's
+    /// `execution_stopped` and of the `key_failed` notification, each read
+    /// back as it was written.
+    #[test]
+    fn a_key_that_failed_is_one_shape_in_an_answer_a_stop_and_a_notification() {
+        let data = json!({"key": "crates", "place": "Bays", "token": "3",
+                          "path": [{"place": "Yards", "token": "1", "net": ""}], "nested_id": "7"});
+        let line = json!({"id": "4", "error": {"message": "KeyRefused: words",
+                          "code": "key_failed", "data": data}});
+        let answer: Response = serde_json::from_value(line.clone()).unwrap();
+        assert_eq!(to_value(&answer), line);
+        let failure: super::super::KeyFailure = serde_json::from_value(data.clone()).unwrap();
+        for notification in [
+            Notification::ExecutionStopped {
+                reason: "key_failed".into(),
+                error_type: Some("KeyRefused".into()),
+                message: Some("words".into()),
+                data: Some(failure.clone()),
+                next_due: None,
+                waiting: None,
+                marking_version: 5,
+                running: false,
+            },
+            Notification::KeyFailed {
+                data: failure.clone(),
+                error_type: "KeyRefused".into(),
+                message: "words".into(),
+                marking_version: 5,
+                running: false,
+            },
+        ] {
+            let written = to_value(&notification);
+            assert_eq!(written["params"]["data"], data, "{written}");
+            let back: Notification = serde_json::from_value(written).unwrap();
+            assert_eq!(back, notification);
+        }
+        assert_eq!(
+            Notification::KeyFailed {
+                data: failure,
+                error_type: "KeyRefused".into(),
+                message: "words".into(),
+                marking_version: 5,
+                running: false,
+            }
+            .method(),
+            "key_failed"
+        );
     }
 
     /// An answer carrying a code this version does not know is read whole:

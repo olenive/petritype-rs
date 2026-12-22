@@ -148,10 +148,11 @@ impl Owner {
         }
     }
 
-    /// What an inject's put came to, a panic of the net's own code, a key
-    /// of the token brought, say, answered `internal` naming it, after what
-    /// the unwinding left in the log is told. A put whose keys panic puts
-    /// nothing, and a scope that panics has indexed and lifted what it did.
+    /// What an inject's put came to, after what the unwinding left in the
+    /// log is told: a key of a token whose net the put changed that failed
+    /// answered `key_failed`, the put standing (PROTOCOL.md §13.1), and any
+    /// other panic of the net's own code `internal`, naming it. A scope
+    /// that panics has indexed and lifted what it did.
     fn injected<R>(
         &mut self,
         put: std::thread::Result<R>,
@@ -159,6 +160,11 @@ impl Owner {
     ) -> Result<R, RpcError> {
         put.map_err(|payload| {
             self.tell_now(None, None, out);
+            // The token went in, and a key of a token whose net it changed
+            // failed: the change stands (PROTOCOL.md §13.1).
+            if let Some(refused) = payload.downcast_ref::<petritype::KeyRefused>() {
+                return self.loaded_ref().key_failed(refused);
+            }
             RpcError::new(
                 ErrorCode::Internal,
                 format!(
@@ -259,7 +265,9 @@ impl Owner {
             },
             // The net's own code its fire, launch or cancel met, as the
             // request's would be answered, naming the press.
-            Err(panic) if launches => return Err(panicked(&act, panic.as_ref()).answer),
+            Err(panic) if launches => {
+                return Err(panicked(self.loaded_ref(), &act, panic.as_ref()).answer);
+            }
             Err(panic) => {
                 return Err(RpcError::new(
                     ErrorCode::Internal,

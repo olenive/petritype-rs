@@ -875,7 +875,47 @@ impl Owner {
     }
 }
 
+/// The runtime's word for a key that failed, in a `key_failed` error, stop
+/// and notification: the library's type.
+const KEY_FAILED: &str = "KeyRefused";
+
 impl Loaded {
+    /// A key that failed as a net a token carries changed, as the wire
+    /// names it (PROTOCOL.md §13.1): the key, its place in the net it is
+    /// in, the token, and that net's address where it is inside the loaded
+    /// one.
+    fn key_failure(&self, refused: &petritype::KeyRefused) -> protocol::KeyFailure {
+        let address = (!refused.path.is_empty())
+            .then(|| {
+                address::inner_address(&self.names, &self.inner, &refused.path, &refused.nested_ids)
+            })
+            .flatten();
+        let (path, nested_id) = address.map_or((None, None), |address| {
+            (Some(address.path), Some(address.nested_id))
+        });
+        protocol::KeyFailure {
+            key: refused.key.to_owned(),
+            place: refused.name.clone(),
+            token: refused
+                .token
+                .map(|token| token.to_string())
+                .unwrap_or_default(),
+            path,
+            nested_id,
+        }
+    }
+
+    /// The answer to a request whose change failed a key, in place of its
+    /// result: `key_failed`, the error's type and words, each other key
+    /// that failed after it among them, and the key as `data`.
+    fn key_failed(&self, refused: &petritype::KeyRefused) -> RpcError {
+        RpcError {
+            code: ErrorCode::KeyFailed,
+            message: format!("{KEY_FAILED}: {refused}"),
+            data: Some(Box::new(self.key_failure(refused))),
+        }
+    }
+
     /// Forgets how each firing ended that no request waits for any more:
     /// an end is kept from its line until the answer that names it.
     fn forget_ends(&mut self) {
@@ -903,6 +943,10 @@ impl Loaded {
 struct RpcError {
     code: ErrorCode,
     message: String,
+    /// What a program reads beyond the code: the key that failed, for
+    /// `key_failed`. Boxed, to keep every `Result` with an `RpcError`
+    /// small.
+    data: Option<Box<protocol::KeyFailure>>,
 }
 
 impl RpcError {
@@ -911,6 +955,7 @@ impl RpcError {
         RpcError {
             code,
             message: message.into(),
+            data: None,
         }
     }
 
@@ -974,7 +1019,11 @@ fn respond(out: &mut Vec<Outgoing>, id: &str, result: impl serde::Serialize) {
 }
 
 fn respond_error(out: &mut Vec<Outgoing>, id: &str, error: RpcError) {
-    match Response::error(id, error.code, error.message).to_line() {
+    let mut response = Response::error(id, error.code, error.message);
+    if let (protocol::Outcome::Error(body), Some(data)) = (&mut response.outcome, error.data) {
+        body.data = serde_json::to_value(data).ok();
+    }
+    match response.to_line() {
         Ok(line) => out.push(Outgoing::Line(line)),
         Err(error) => {
             eprintln!(
@@ -1004,6 +1053,8 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         (*message).to_owned()
     } else if let Some(message) = payload.downcast_ref::<String>() {
         message.clone()
+    } else if let Some(refused) = payload.downcast_ref::<petritype::KeyRefused>() {
+        refused.to_string()
     } else {
         "panic payload of unknown type".to_owned()
     }

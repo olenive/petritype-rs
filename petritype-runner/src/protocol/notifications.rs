@@ -480,8 +480,8 @@ pub enum Notification {
     },
     /// The net stopped running on its own.
     ExecutionStopped {
-        /// `"transition_failed"`, `"waiting"`, `"no_enabled_transitions"`,
-        /// nothing waiting, or `"until_reached"`.
+        /// `"transition_failed"`, `"key_failed"`, `"waiting"`,
+        /// `"no_enabled_transitions"`, nothing waiting, or `"until_reached"`.
         reason: String,
         /// For a failure, the runtime's word for it (PROTOCOL.md §6.3). This
         /// runner's: `"error"` for a firing that failed, whatever it failed
@@ -494,6 +494,10 @@ pub enum Notification {
         /// The failure's text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+        /// For `"key_failed"`, the key that failed, as the `key_failed`
+        /// error's `data` names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data: Option<KeyFailure>,
         /// For `"waiting"` for the clock, the earliest instant anything is
         /// due in the loaded net's tree.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -501,6 +505,25 @@ pub enum Notification {
         /// For `"waiting"`, what the net waits for (PROTOCOL.md §5).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         waiting: Option<super::Waiting>,
+        /// See the type's documentation.
+        marking_version: u64,
+        /// See the type's documentation.
+        running: bool,
+    },
+    /// A key of a token whose net a change made where no request is
+    /// answered with it, a landing at a wake of a net that does not run or a
+    /// request answered with an error of its own, could not be worked out
+    /// again: the change stands, and the token rests without keys
+    /// (PROTOCOL.md §13.1). Written after the change's own notifications.
+    KeyFailed {
+        /// The key, its place and its token, as the `key_failed` error's
+        /// `data` names them.
+        data: KeyFailure,
+        /// The runtime's word for the error: this runner's is `KeyRefused`.
+        error_type: String,
+        /// The error's text, each other key that failed in the change after
+        /// it.
+        message: String,
         /// See the type's documentation.
         marking_version: u64,
         /// See the type's documentation.
@@ -918,6 +941,27 @@ impl<'de> Deserialize<'de> for EnabledTransitions {
     }
 }
 
+/// A key of a token whose net changed that could not be worked out again
+/// (PROTOCOL.md §13.1), as the `key_failed` error's `data`, a running
+/// net's `execution_stopped` and the `key_failed` notification carry it:
+/// the key, its place, the token's id, and, for a place of a net inside the
+/// loaded one, that net's address (§12.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyFailure {
+    /// The key's name.
+    pub key: String,
+    /// Its place's name, in the net the place is in.
+    pub place: String,
+    /// The token's id, as a path step names a token.
+    pub token: String,
+    /// The path to the net the place is in, for a net inside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<PathStep>>,
+    /// That net's nested id, for a net inside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_id: Option<String>,
+}
+
 /// A token's keys on the wire (PROTOCOL.md §13.1): `{name: value}`, written
 /// in the order its place declares them, each value a string, an integer or
 /// a boolean.
@@ -1022,6 +1066,7 @@ impl Notification {
             Notification::Clock { .. } => "clock",
             Notification::Idle { .. } => "idle",
             Notification::ExecutionStopped { .. } => "execution_stopped",
+            Notification::KeyFailed { .. } => "key_failed",
             Notification::Heartbeat { .. } => "heartbeat",
             Notification::LoadProgress { .. } => "load_progress",
             Notification::Nested { .. } => "nested",

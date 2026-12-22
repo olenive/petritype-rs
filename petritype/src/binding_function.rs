@@ -439,6 +439,51 @@ impl BindingFunction {
         &self.gives
     }
 
+    /// What the binding function is, with its members as declared: what a
+    /// reader of the net's definition, a wire or a drawing, writes it
+    /// from. A standard one with the arcs it names, as named, and the
+    /// least and most of `as_much_as_fits` where given, each a number or a
+    /// net parameter by its name; a designer's by its name. Which arcs of
+    /// its transition it decides, a net tells:
+    /// [`TransitionInfo::chosen_by_binding_function`](crate::TransitionInfo::chosen_by_binding_function).
+    ///
+    /// ```
+    /// use petritype::{BindingBound, BindingFunction, BindingFunctionInfo, Parameter};
+    ///
+    /// let fits = BindingFunction::from(
+    ///     BindingFunction::as_much_as_fits("parcels").least(1).most(Parameter::named("load")),
+    /// );
+    /// assert_eq!(
+    ///     fits.info(),
+    ///     BindingFunctionInfo::AsMuchAsFits {
+    ///         arc: "parcels",
+    ///         least: Some(&BindingBound::Number(1)),
+    ///         most: Some(&BindingBound::Parameter("load".into())),
+    ///     }
+    /// );
+    /// let shares = BindingFunction::even_shares(&[]);
+    /// assert_eq!(shares.info(), BindingFunctionInfo::EvenShares { arcs: &[] });
+    /// ```
+    pub fn info(&self) -> BindingFunctionInfo<'_> {
+        let Some(standard) = &self.standard else {
+            return BindingFunctionInfo::Function { name: &self.name };
+        };
+        match standard.kind {
+            // Made with its one arc (`From<AsMuchAsFits>`).
+            StandardKind::AsMuchAsFits => BindingFunctionInfo::AsMuchAsFits {
+                arc: &standard.arcs[0],
+                least: standard.least.as_ref(),
+                most: standard.most.as_ref(),
+            },
+            StandardKind::DeclarationOrder => BindingFunctionInfo::DeclarationOrder {
+                arcs: &standard.arcs,
+            },
+            StandardKind::EvenShares => BindingFunctionInfo::EvenShares {
+                arcs: &standard.arcs,
+            },
+        }
+    }
+
     /// The type of the function itself, which tells two functions under
     /// one name apart.
     pub(crate) fn type_id(&self) -> TypeId {
@@ -488,6 +533,42 @@ impl PartialEq for BindingFunction {
 }
 
 impl Eq for BindingFunction {}
+
+/// What a [`BindingFunction`] is, as [`BindingFunction::info`] reads it: one
+/// of the three standard ones with its members as declared, or a
+/// designer's by its name.
+///
+/// `#[non_exhaustive]`: match with a `_` arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BindingFunctionInfo<'a> {
+    /// [`BindingFunction::as_much_as_fits`].
+    AsMuchAsFits {
+        /// The arc of all it decides, as named.
+        arc: &'a str,
+        /// Its [least](AsMuchAsFits::least), where one was given.
+        least: Option<&'a BindingBound>,
+        /// Its [most](AsMuchAsFits::most), where one was given.
+        most: Option<&'a BindingBound>,
+    },
+    /// [`BindingFunction::declaration_order`].
+    DeclarationOrder {
+        /// The arcs of all it names, as named, in the order named; none
+        /// where it decides every arc of all of its transition.
+        arcs: &'a [String],
+    },
+    /// [`BindingFunction::even_shares`].
+    EvenShares {
+        /// The arcs of all it names, as named, in the order named; none
+        /// where it decides every arc of all of its transition.
+        arcs: &'a [String],
+    },
+    /// [`BindingFunction::function`]: a designer's function.
+    Function {
+        /// Its name.
+        name: &'a str,
+    },
+}
 
 // ----- the standard ones ------------------------------------------------------------
 

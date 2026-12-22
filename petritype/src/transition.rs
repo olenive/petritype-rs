@@ -112,6 +112,11 @@ pub(crate) struct TransitionSlot {
     /// takes ([`cancels_reserved`](crate::TakeArc::cancels_reserved)).
     pub(crate) cancels_reserved: Vec<bool>,
     /// One entry per input arc, beside [`inputs`](TransitionSlot::inputs):
+    /// whether its binding function decides it, choosing its tokens; set
+    /// when the net is built, from the arcs the build found it decides
+    /// ([`TransitionInfo::chosen_by_binding_function`]).
+    pub(crate) chosen_by_binding_function: Vec<bool>,
+    /// One entry per input arc, beside [`inputs`](TransitionSlot::inputs):
     /// whether every token the arc takes is passed on, so that a token
     /// whose net has a firing reserved is not passed over for it; set when
     /// the net is built, from the declarations of its output arcs and
@@ -923,6 +928,15 @@ pub struct TransitionInfo<'a> {
     /// reserved in the nets of the tokens it takes, as declared with
     /// [`cancels_reserved`](crate::TakeArc::cancels_reserved).
     pub cancels_reserved: &'a [bool],
+    /// One entry per input arc, in the order of
+    /// [`inputs`](TransitionInfo::inputs): whether the transition's
+    /// [binding function](TransitionInfo::binding_function) decides it,
+    /// choosing its tokens. A designer's decides each input arc that takes,
+    /// of a number or of all, that it asks for as
+    /// [`Candidates`](crate::Candidates); a standard one each arc of all it
+    /// names, or every one of the transition's where it names none. All
+    /// false for a transition without one.
+    pub chosen_by_binding_function: &'a [bool],
     /// The types of the [parameters](crate::Param) this transition asks
     /// for, by type name, in declaration order.
     ///
@@ -999,6 +1013,12 @@ pub struct TransitionInfo<'a> {
     /// The transition's guard, as [`TransitionBuilder::guard`] gave it, or
     /// `None` for none.
     pub guard: Option<&'a GuardInfo>,
+    /// The transition's [binding function](crate::binding_function), as
+    /// [`TransitionBuilder::binding_function`] gave it, or `None` for none:
+    /// what it is is its [`info`](crate::BindingFunction::info), and the
+    /// arcs it decides
+    /// [`chosen_by_binding_function`](TransitionInfo::chosen_by_binding_function).
+    pub binding_function: Option<&'a crate::binding_function::BindingFunction>,
     /// The name of the [placement function](crate::PlacementFunction)
     /// composed after its transition function, or `None` for a transition
     /// function without one.

@@ -590,7 +590,7 @@ pub use arc::{
     OutputArc, OutputArcRef, OutputCount, ReadArc, Reads, ResetArc, SurveyArc, TakeArc,
 };
 pub use binding_function::{
-    AsMuchAsFits, BindingBound, BindingFn, BindingFunction, Candidates, Level,
+    AsMuchAsFits, BindingBound, BindingFn, BindingFunction, BindingFunctionInfo, Candidates, Level,
 };
 pub use builder::NetBuilder;
 pub use carried::CarriedNet;

@@ -122,6 +122,7 @@ impl Net {
                 filters: slot.filters.clone(),
                 reaches: slot.reaches.clone(),
                 cancels_reserved: slot.cancels_reserved.clone(),
+                chosen_by_binding_function: slot.chosen_by_binding_function.clone(),
                 params: slot.params.clone(),
                 param_names: slot.param_names.clone(),
                 outputs: slot.outputs.clone(),
@@ -137,6 +138,7 @@ impl Net {
                 counts: slot.counts,
                 group: slot.group,
                 guard: slot.guard.clone(),
+                binding_function: slot.binding_function.clone(),
                 placement_function: slot
                     .placement_function
                     .as_ref()
@@ -285,6 +287,8 @@ struct SnapshotTransition {
     filters: Vec<Option<crate::filter::Filter>>,
     reaches: Arc<[Vec<crate::reach::Reach>]>,
     cancels_reserved: Vec<bool>,
+    /// Whether its binding function decides each input arc, as on the net.
+    chosen_by_binding_function: Vec<bool>,
     params: Vec<&'static str>,
     param_names: Vec<String>,
     outputs: Vec<PlaceId>,
@@ -306,6 +310,8 @@ struct SnapshotTransition {
     group: Option<u32>,
     /// The transition's guard, as on the net.
     guard: Option<crate::guard::GuardInfo>,
+    /// The transition's binding function, as on the net: boxed, as there.
+    binding_function: Option<Box<crate::binding_function::BindingFunction>>,
     /// The name of its placement function, as on the net.
     placement_function: Option<String>,
     /// Its priority, as on the net.
@@ -454,6 +460,7 @@ impl Snapshot {
                 filters: &slot.filters,
                 reaches: &slot.reaches,
                 cancels_reserved: &slot.cancels_reserved,
+                chosen_by_binding_function: &slot.chosen_by_binding_function,
                 params: &slot.params,
                 param_names: &slot.param_names,
                 outputs: &slot.outputs,
@@ -469,6 +476,7 @@ impl Snapshot {
                 counts: slot.counts,
                 group: group_name(&self.groups, slot.group),
                 guard: slot.guard.as_ref(),
+                binding_function: slot.binding_function.as_deref(),
                 placement_function: slot.placement_function.as_deref(),
                 priority: &slot.priority,
                 runs: slot.runs,
@@ -750,6 +758,7 @@ impl Clone for Snapshot {
                     filters: slot.filters.clone(),
                     reaches: slot.reaches.clone(),
                     cancels_reserved: slot.cancels_reserved.clone(),
+                    chosen_by_binding_function: slot.chosen_by_binding_function.clone(),
                     params: slot.params.clone(),
                     param_names: slot.param_names.clone(),
                     outputs: slot.outputs.clone(),
@@ -765,6 +774,7 @@ impl Clone for Snapshot {
                     counts: slot.counts,
                     group: slot.group,
                     guard: slot.guard.clone(),
+                    binding_function: slot.binding_function.clone(),
                     placement_function: slot.placement_function.clone(),
                     priority: slot.priority.clone(),
                     runs: slot.runs,

@@ -1611,6 +1611,7 @@ impl NetBuilder {
             reach_room: false,
             reach_removes: false,
             cancels_reserved,
+            chosen_by_binding_function: Vec::new(),
             whole: Vec::new(),
             params,
             param_names,

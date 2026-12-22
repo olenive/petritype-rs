@@ -617,6 +617,13 @@ impl NetBuilder {
             slot.pins = checked.pins;
             slot.whole = whole;
             slot.asked = checked.asked;
+            slot.chosen_by_binding_function = (0..slot.inputs.len())
+                .map(|arc| {
+                    binding
+                        .as_ref()
+                        .is_some_and(|binding| binding.decides.contains(&arc))
+                })
+                .collect();
             slot.binding = binding;
             slot.priority_asked = asked;
             for (at, resolved) in resolved.into_iter().enumerate() {

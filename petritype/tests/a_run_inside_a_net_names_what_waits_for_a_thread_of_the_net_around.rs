@@ -1,8 +1,10 @@
 //! A run on a net inside another, given an instant to run until, ends there
 //! naming what was due by then and waited for a thread that a firing of the
 //! net around it had, on either clock (`rules/time.md` 20, 21): a round
-//! more would launch nothing. One given no instant that ends so has not
-//! come to rest (`rules/firing.md` 4). No test sleeps or polls: the clock
+//! more would launch nothing. With nothing due by an instant, or given
+//! none, it says that it waits for the thread, and has not come to rest
+//! (`rules/firing.md` 4), as the net says at any time
+//! (`Waiting::Thread`). No test sleeps or polls: the clock
 //! stands still, or reads a source moved by hand, and transition functions
 //! wait at gates.
 
@@ -12,7 +14,8 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
-    Clock, DueKind, Firing, Lent, ManualTime, Net, NetBuilder, TakeArc, Timing, Waiting,
+    Clock, DueKind, Firing, HolderState, Lent, ManualTime, Net, NetBuilder, PathStep, TakeArc,
+    Timing, TransitionBuilder, Waiting,
 };
 
 mod support;
@@ -55,6 +58,11 @@ struct House {
 
 impl House {
     fn new(what: What, moving: bool) -> House {
+        House::with(what, moving, |_| {})
+    }
+
+    /// The same, the subnet with what `more` declares too.
+    fn with(what: What, moving: bool, more: impl FnOnce(&mut NetBuilder)) -> House {
         let mut oven = NetBuilder::new();
         oven.exposed();
         let from = oven.place::<u32>("From");
@@ -94,6 +102,7 @@ impl House {
         )
         .inline()
         .waits_for_launch();
+        more(&mut oven);
 
         let (hand, gate) = (ManualTime::new(nine()), Gate::new());
         let mut b = NetBuilder::new();
@@ -186,6 +195,45 @@ impl House {
         self.inside(|oven| oven.count(oven.place_named("Paid").unwrap()))
     }
 
+    /// What the subnet waits for while `mix`'s firing has the thread.
+    fn for_the_thread(&mut self, mix: &Firing) -> Waiting {
+        let around = format!("{:?}", self.net.id());
+        let name = if self.what == What::Try {
+            "Charge"
+        } else {
+            "Ring"
+        };
+        let waiting = self.inside(|oven| oven.waiting());
+        let Some(Waiting::Thread(thread)) = &waiting else {
+            panic!("{waiting:?}")
+        };
+        let what = match thread.firing {
+            Some(firing) => format!("the next try of firing {firing} of transition {name:?}"),
+            None => format!("transition {name:?}"),
+        };
+        assert_eq!(thread.firing.is_some(), self.what == What::Try);
+        assert_eq!(
+            thread.words,
+            format!(
+                "{what} waits for a thread: firing {} of transition \"Mix\" of net {around:?} has \
+                 one, until it lands",
+                mix.id()
+            )
+        );
+        assert_eq!((thread.name.as_str(), thread.path.len()), (name, 0));
+        let holder = &thread.holder;
+        assert_eq!(
+            (holder.firing, holder.transition, holder.name.as_str()),
+            (mix.id(), mix.transition(), "Mix")
+        );
+        assert_eq!(
+            (holder.state, holder.path.len()),
+            (HolderState::InFlight, 0)
+        );
+        assert_eq!(self.net.waiting(), None, "the net around waits for nothing");
+        waiting.expect("just matched")
+    }
+
     /// `Mix` let go, returned and landed.
     fn land(&mut self, mix: &Firing) {
         self.gate.open();
@@ -245,15 +293,16 @@ fn a_run_inside_names_at_until_what_waited_for_the_thread_of_the_net_around() {
 }
 
 /// `Ring`, not timed, waits for the thread: nothing is due, and it launches
-/// once `Mix` has landed, so the run has not come to rest, and names
-/// nothing.
+/// once `Mix` has landed, so the run has not come to rest, and says that it
+/// waits for the thread, where it named nothing.
 #[test]
-fn a_run_inside_with_nothing_due_that_waits_for_the_thread_ends_as_a_limit_ends_it() {
+fn a_run_inside_with_nothing_due_at_its_instant_says_that_it_waits_for_the_thread() {
     for mode in MODES {
         let mut house = House::new(What::Untimed, true);
-        house.mixing(false, 15);
+        let mix = house.mixing(false, 15);
         let summary = house.run(mode, true);
-        assert_eq!((summary.quiesced, summary.waiting), (false, None));
+        let thread = house.for_the_thread(&mix);
+        assert_eq!((summary.quiesced, summary.waiting), (false, Some(thread)));
         assert_eq!(house.paid(), 0, "{mode:?}");
         house.gate.open();
     }
@@ -299,7 +348,8 @@ fn what_is_left_due_says_whether_a_free_thread_would_launch_it() {
 
 /// A net a scope lends reaches no net around it, so no round of a run on
 /// the subnet lands `Mix`, its function returned: its thread is in use, and
-/// what is due is named still, until a call on the net around lands it.
+/// what is due is named still, or `Mix` as the firing that has the thread,
+/// until a call on the net around lands it.
 #[test]
 fn a_firing_of_the_net_around_keeps_its_thread_until_a_call_there_lands_it() {
     for mode in MODES {
@@ -314,6 +364,8 @@ fn a_firing_of_the_net_around_keeps_its_thread_until_a_call_there_lands_it() {
             "{mode:?}: {:?}",
             summary.waiting
         );
+        let thread = house.for_the_thread(&mix);
+        assert_eq!(house.run(mode, false).waiting, Some(thread), "{mode:?}");
         assert_eq!(house.paid(), 0, "{mode:?}");
         house.net.catch_up().unwrap();
         assert!(house.run(mode, true).quiesced, "{mode:?}");
@@ -323,9 +375,9 @@ fn a_firing_of_the_net_around_keeps_its_thread_until_a_call_there_lands_it() {
 
 /// What is firable, or a try due, waits for the thread `Mix` has, and
 /// launches once `Mix` has landed: the run, given no instant, ends having
-/// nothing it can launch or land, but its net has not quiesced, where it
-/// said it had. It names nothing. A run once `Mix` has landed launches it
-/// and quiesces.
+/// nothing it can launch or land, but its net has not quiesced, and it says
+/// that it waits for the thread, as the net does. A run once `Mix` has
+/// landed launches it and quiesces.
 #[test]
 fn a_run_inside_given_no_instant_that_waits_for_the_thread_has_not_come_to_rest() {
     for mode in MODES {
@@ -337,9 +389,10 @@ fn a_run_inside_given_no_instant_that_waits_for_the_thread_has_not_come_to_rest(
                 let waits = house.run(mode, false);
                 assert!(mix.outcome().is_none(), "{case}");
                 assert_eq!(house.paid(), 0, "{case}");
+                let thread = house.for_the_thread(&mix);
                 assert_eq!(
                     (waits.quiesced, waits.waiting, waits.counts.launched),
-                    (false, None, 0),
+                    (false, Some(thread), 0),
                     "{case}"
                 );
                 house.land(&mix);
@@ -366,4 +419,227 @@ fn a_run_inside_with_nothing_firable_quiesces_though_the_net_around_has_the_thre
         );
         house.gate.open();
     }
+}
+
+/// `name`, which takes the one token of its own place, `act` its function.
+fn doing<'b>(
+    b: &'b mut NetBuilder,
+    name: &str,
+    act: impl Fn() -> std::io::Result<()> + Send + Sync + 'static,
+) -> TransitionBuilder<'b> {
+    let from = b.place::<u32>(format!("In {name}"));
+    b.seed(from, [1]);
+    b.transition(
+        name,
+        (TakeArc::new(from).named("x"),),
+        (),
+        move |_: Lent<u32>| act(),
+    )
+}
+
+/// What stands beside `Ring`, which waits for the thread.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Beside {
+    /// `Hold`, reserved: it goes first.
+    AReservation,
+    /// `Later`, due a minute on: it comes after.
+    SomethingDueLater,
+    /// `Off`, between tries, its transition switched off: it comes after.
+    AFiringSwitchedOff,
+    /// `Quick`, inline: a run would launch it, so that nothing waits.
+    OneThatNeedsNoThread,
+    /// The same, in a net inside.
+    OneDeeperInside,
+}
+
+/// A firing reserved goes before the thread, and the clock and a switch
+/// after it; where anything else would launch without the thread, the net
+/// waits for nothing.
+#[test]
+fn what_goes_before_a_launch_that_waits_for_the_thread_and_after_it() {
+    for beside in [
+        Beside::AReservation,
+        Beside::SomethingDueLater,
+        Beside::AFiringSwitchedOff,
+        Beside::OneThatNeedsNoThread,
+        Beside::OneDeeperInside,
+    ] {
+        let mut house = House::with(What::Untimed, false, |b| match beside {
+            Beside::AReservation => {}
+            Beside::SomethingDueLater => {
+                doing(b, "Later", || Ok(())).timing(Timing::after(secs(60)));
+            }
+            Beside::AFiringSwitchedOff => {
+                doing(b, "Off", || Err(std::io::Error::other("no")))
+                    .inline()
+                    .tries(2);
+            }
+            Beside::OneThatNeedsNoThread => {
+                doing(b, "Quick", || Ok(())).inline();
+            }
+            Beside::OneDeeperInside => {
+                let mut shelf = NetBuilder::new();
+                doing(&mut shelf, "Quick", || Ok(())).inline();
+                b.subnet_place("Shelf", shelf.build().unwrap());
+            }
+        });
+        if beside == Beside::AFiringSwitchedOff {
+            assert!(house.fire_inside("Off").is_between_tries());
+            house.inside(|oven| {
+                let off = oven.transition_named("Off").unwrap();
+                oven.switch_off(off).unwrap();
+            });
+        }
+        let mix = house.mixing(beside == Beside::AReservation, 0);
+        match beside {
+            Beside::AReservation => {
+                let waiting = house.inside(|oven| oven.waiting());
+                assert!(
+                    matches!(&waiting, Some(Waiting::Launch(launch)) if launch.name == "Hold"),
+                    "{waiting:?}"
+                );
+            }
+            Beside::OneThatNeedsNoThread | Beside::OneDeeperInside => {
+                assert_eq!(house.inside(|oven| oven.waiting()), None, "{beside:?}");
+            }
+            Beside::SomethingDueLater | Beside::AFiringSwitchedOff => {
+                house.for_the_thread(&mix);
+            }
+        }
+        house.land(&mix);
+        let waiting = house.inside(|oven| oven.waiting());
+        assert!(
+            !matches!(waiting, Some(Waiting::Thread(_))),
+            "{beside:?}: {waiting:?}"
+        );
+    }
+}
+
+/// `Ring` waits too, but a run launches the tries due first, and of them
+/// `Second`'s, in the net inside, due before `First`'s.
+#[test]
+fn the_try_due_first_is_named_before_a_transition_in_a_net_deeper_inside() {
+    let tried = |b: &mut NetBuilder, name: &str, wait: u64| {
+        let calls = AtomicBool::new(false);
+        doing(b, name, move || {
+            if calls.swap(true, Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("declined"))
+            }
+        })
+        .tries(2)
+        .wait_between_tries(Timing::after(secs(wait)));
+    };
+    let mut house = House::with(What::Untimed, true, |b| {
+        tried(b, "First", 5);
+        let mut shelf = NetBuilder::new();
+        tried(&mut shelf, "Second", 3);
+        b.subnet_place("Shelf", shelf.build().unwrap());
+    });
+    let first = house.fire_inside("First");
+    house.returns.next();
+    house.net.catch_up().unwrap();
+    let (shelf, second) = house.inside(|oven| {
+        let shelf = oven.place_named("Shelf").unwrap();
+        let second = oven
+            .subnet_scope(shelf, |shelf| shelf.fire(None).unwrap())
+            .unwrap()
+            .expect("Second");
+        (shelf, second)
+    });
+    house.returns.next();
+    house.net.catch_up().unwrap();
+    assert!(first.is_between_tries() && second.is_between_tries());
+    let mix = house.mixing(false, 6);
+    let waiting = house.inside(|oven| oven.waiting());
+    let Some(Waiting::Thread(thread)) = waiting else {
+        panic!("{waiting:?}")
+    };
+    assert_eq!(
+        (thread.name.as_str(), thread.firing, thread.path),
+        (
+            "Second",
+            Some(second.id()),
+            vec![PathStep::Subnet { place: shelf }]
+        )
+    );
+    assert!(
+        thread
+            .words
+            .starts_with("the next try of firing 1 of transition \"Second\" waits for a thread: ")
+            && thread
+                .words
+                .ends_with("until it lands (in the net of the subnet place \"Shelf\")"),
+        "{}",
+        thread.words
+    );
+    house.land(&mix);
+}
+
+/// `Work`, of the subnet itself, has the thread: a run on the subnet would
+/// land it and go on, so that nothing waits for a thread of a net around.
+#[test]
+fn a_net_inside_whose_own_firing_has_the_thread_waits_for_none() {
+    let gate = Gate::new();
+    let held = gate.clone();
+    let mut house = House::with(What::Untimed, false, move |b| {
+        doing(b, "Work", move || {
+            held.pass();
+            Ok(())
+        })
+        .real_time_limit(secs(600));
+    });
+    house.fire_inside("Work");
+    gate.arrivals(1);
+    assert_eq!(house.inside(|oven| oven.waiting()), None);
+    gate.open();
+    house.returns.next();
+    house.net.catch_up().unwrap();
+}
+
+/// `Slow`'s function, of the net around, abandoned, keeps every launch in
+/// the tree back whatever thread is free, so that no answer says that the
+/// thread `Mix` has would let `Ring` launch: read from the net around, which
+/// lends the subnet nothing, and in a scope.
+#[test]
+fn a_net_inside_that_an_abandoned_function_holds_up_waits_for_no_thread() {
+    let mut oven = NetBuilder::new();
+    oven.exposed();
+    doing(&mut oven, "Ring", || Ok(()));
+    let (hand, mix, slow) = (ManualTime::new(nine()), Gate::new(), Gate::new());
+    let mut b = NetBuilder::new();
+    b.exposed();
+    b.clock(Clock::real().source(hand.clone()));
+    let place = b.subnet_place("Oven", oven.build().unwrap());
+    for (name, gate, limit) in [("Mix", &mix, 600), ("Slow", &slow, 5)] {
+        let held = gate.clone();
+        doing(&mut b, name, move || {
+            held.pass();
+            Ok(())
+        })
+        .real_time_limit(secs(limit));
+    }
+    let mut net = b.build().unwrap();
+    net.set_thread_limit(NonZeroUsize::new(2).unwrap());
+    for name in ["Mix", "Slow"] {
+        let transition = net.transition_named(name).unwrap();
+        net.fire(transition).unwrap().expect("named");
+    }
+    mix.arrivals(1);
+    slow.arrivals(1);
+    net.set_thread_limit(NonZeroUsize::MIN);
+    let waiting = |net: &mut Net| {
+        let read = net.subnet(place.id()).unwrap().waiting();
+        let lent = net.subnet_scope(place.id(), |oven| oven.waiting()).unwrap();
+        assert_eq!(read, lent);
+        lent
+    };
+    assert!(matches!(waiting(&mut net), Some(Waiting::Thread(_))));
+    hand.move_on(secs(6));
+    net.catch_up().unwrap();
+    assert_eq!(net.abandoned().len(), 1, "Slow's");
+    assert_eq!(waiting(&mut net), None);
+    mix.open();
+    slow.open();
 }

@@ -6,7 +6,8 @@
 //! by its template or its id. Where the library cannot name a holder, a
 //! firing of the net around a subnet that holds one of its port's tokens,
 //! the subnet the net asked or one below it, the runner names it from that
-//! net, as a field and in the words.
+//! net, as a field and in the words; and it finds from the loaded net the
+//! firing that has the thread a net inside waits for.
 
 use petritype::{Net, NetId, PlaceId};
 
@@ -68,6 +69,12 @@ pub(super) fn wire(
                 ))
             });
         }
+        petritype::Waiting::Thread(thread) => {
+            said.kind = WaitingKind::Thread;
+            said.firing = thread.firing.map(|firing| firing.get());
+            said.transition = Some(thread.name.clone());
+            said.holder = Some(holder(&thread.holder, &|_| (None, None)));
+        }
         petritype::Waiting::Clock(clock) => {
             said.kind = WaitingKind::Clock;
             said.firing = clock.what.firing().map(|firing| firing.get());
@@ -124,6 +131,65 @@ pub(super) fn wire(
         _ => {}
     }
     said
+}
+
+/// `said`, what a net inside `outer`, the loaded net, waits for, as [`wire`]
+/// made it: where that is a thread, with the first firing that has one, in
+/// the order the tree is walked from the loaded net down, each net's in the
+/// order launched, its path and nested id, and its net named in the words as
+/// a request addresses it (PROTOCOL.md §5). The library names the one
+/// counted first, from a net that no way leads from to it.
+pub(super) fn with_thread_holder(
+    mut said: protocol::Waiting,
+    outer: &Net,
+    loaded: (NetId, &'static str),
+) -> protocol::Waiting {
+    if said.kind != WaitingKind::Thread {
+        return said;
+    }
+    let found = match on_a_thread(outer) {
+        Some(has) => Some((outer, (None, None), has)),
+        None => super::address::find(outer, |net| on_a_thread(net).is_some()).and_then(
+            |(found, net)| {
+                let address = (Some(found.path), Some(found.nested_id.to_string()));
+                Some((net, address, on_a_thread(net)?))
+            },
+        ),
+    };
+    let Some((net, (path, nested_id), (firing, transition))) = found else {
+        return said;
+    };
+    let whose = format!(
+        "firing {firing} of transition {transition:?} of {}",
+        Named::in_tree(net, loaded).wire()
+    );
+    if let Some((what, rest)) = said.words.split_once(WAITS)
+        && let Some((_, rest)) = rest.split_once(HAS)
+    {
+        said.words = format!("{what}{WAITS}{whose}{HAS}{rest}");
+    }
+    said.holder = Some(protocol::WaitingHolder {
+        firing: Some(firing),
+        transition,
+        path,
+        nested_id,
+        state: WaitingHolderState::InFlight,
+    });
+    said
+}
+
+/// What the library's words say before the firing that has a thread, and
+/// after its net.
+const WAITS: &str = " waits for a thread: ";
+const HAS: &str = " has one, until it lands";
+
+/// The first firing of `net`'s own in flight on a thread, in the order
+/// launched, by its id and its transition's name.
+fn on_a_thread(net: &Net) -> Option<(u64, String)> {
+    net.firings_in_flight().into_iter().find_map(|each| {
+        let (_, info) = net.transitions().find(|(id, _)| *id == each.transition)?;
+        (info.runs == petritype::Runs::Thread).then(|| (each.firing.get(), info.name.to_owned()))
+    })
 }
 
 /// A path from the loaded net and the nested id of the net it leads to,

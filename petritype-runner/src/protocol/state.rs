@@ -104,7 +104,8 @@ pub struct Waiting {
     /// For a free token, what the transition would do with it.
     #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
     pub token_use: Option<WaitingUse>,
-    /// For a free token or a net held still, the firing that holds it.
+    /// For a free token or a net held still, the firing that holds it; for a
+    /// thread, the firing that has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder: Option<WaitingHolder>,
 }
@@ -115,6 +116,9 @@ pub struct Waiting {
 pub enum WaitingKind {
     /// A firing reserved waits for its launch.
     Launch,
+    /// In the state of a net inside only: all it would launch waits for a
+    /// thread that a firing outside it has.
+    Thread,
     /// Something due later on the clock.
     Clock,
     /// A firing between tries waits for its switch.
@@ -167,7 +171,8 @@ pub struct WaitingToken {
     pub id: String,
 }
 
-/// The firing that holds a token a [`Waiting`] names.
+/// The firing that holds a token a [`Waiting`] names, or has the thread one
+/// waits for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingHolder {
     /// The firing, in its net.
@@ -193,7 +198,7 @@ pub enum WaitingHolderState {
     Reads,
     /// The firing's function, abandoned, keeps it.
     Keeps,
-    /// A firing in flight in a net the token carries.
+    /// A firing in flight in a net the token carries, or with the thread.
     InFlight,
     /// A firing reserved, or between tries, in a net the token carries.
     Reserved,

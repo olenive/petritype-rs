@@ -19,7 +19,7 @@ use crate::error::{
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::net::Net;
 use crate::observe::resume;
-use crate::thread_limit::{Counted, ThreadLimit};
+use crate::thread_limit::{Call, Counted, ThreadLimit};
 
 use super::tries::along;
 use super::{Firing, Launch, Ping, Reservation, Seat, Unseated, Waited, Wake};
@@ -1699,12 +1699,27 @@ impl Net {
         Some(flight)
     }
 
-    /// A call of a transition function of `transition` on a thread, counted
-    /// in this net's tree from now; `None` for one that takes no thread.
-    pub(crate) fn count_call(&self, transition: TransitionId) -> Option<Counted> {
+    /// A call of the transition function of `transition` on a thread, of its
+    /// firing `firing`, counted in this net's tree from now, one the engine
+    /// has `abandoned` or not; `None` for one that takes no thread.
+    pub(crate) fn count_call(
+        &self,
+        transition: TransitionId,
+        firing: FiringId,
+        abandoned: bool,
+    ) -> Option<Counted> {
         let slot = &self.transitions[transition.0 as usize];
-        slot.needs_thread()
-            .then(|| Counted::new(&self.clock.shared(), slot.share()))
+        slot.needs_thread().then(|| {
+            let call = Call {
+                per_thread: slot.share(),
+                firing,
+                transition: TransitionId::of(self.id, transition.0 as usize),
+                name: slot.name.clone(),
+                net: self.display_name(),
+                abandoned,
+            };
+            Counted::new(&self.clock.shared(), call)
+        })
     }
 
     /// What a launching call here that states the thread limit `limit` is

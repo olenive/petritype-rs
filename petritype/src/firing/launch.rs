@@ -452,7 +452,7 @@ impl Net {
         let counted = if reserve {
             None
         } else {
-            self.count_call(transition)
+            self.count_call(transition, id, false)
         };
         let slot = &mut self.transitions[index];
         slot.flights.push(Flight {
@@ -530,7 +530,7 @@ impl Net {
         // Worked out at the launch, from the parameters as they are now.
         let deadline = self.deadline_of(transition, id, at);
         let wake = self.wake_in_force();
-        let counted = self.count_call(transition);
+        let counted = self.count_call(transition, id, false);
         let flight = self.transitions[index]
             .flights
             .iter_mut()
@@ -627,7 +627,7 @@ impl Net {
         let index = transition.0 as usize;
         let at = self.now();
         let wake = self.wake_in_force();
-        let counted = self.count_call(transition);
+        let counted = self.count_call(transition, id, false);
         let flight = self.transitions[index]
             .flights
             .iter_mut()

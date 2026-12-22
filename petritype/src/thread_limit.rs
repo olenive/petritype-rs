@@ -35,10 +35,29 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::clock::SharedClock;
+use crate::ids::{FiringId, TransitionId};
 
 /// How many calls of transition functions are on threads at each
 /// `per_thread`, none at 0.
 pub(crate) type InUse = BTreeMap<NonZeroU32, u64>;
+
+/// Whose call on a thread a tree counts: what a net that waits for a thread
+/// tells of the firing that has it, which may be of a net around it that no
+/// net inside sees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Call {
+    /// Its transition's `per_thread`.
+    pub(crate) per_thread: NonZeroU32,
+    /// The firing, in its net.
+    pub(crate) firing: FiringId,
+    /// Its transition, and its name there.
+    pub(crate) transition: TransitionId,
+    pub(crate) name: String,
+    /// What the library's words call its net.
+    pub(crate) net: String,
+    /// Whether the engine abandoned the function.
+    pub(crate) abandoned: bool,
+}
 
 /// One call of a transition function on a thread, counted in its tree's
 /// count from the moment this is made until it is dropped: kept with its
@@ -46,16 +65,18 @@ pub(crate) type InUse = BTreeMap<NonZeroU32, u64>;
 /// abandoned function until its return is told. Moved with its net into
 /// another tree.
 pub(crate) struct Counted {
-    tree: Mutex<Arc<SharedClock>>,
+    /// The tree it is counted in, and its number there.
+    tree: Mutex<(Arc<SharedClock>, u64)>,
     per_thread: NonZeroU32,
 }
 
 impl Counted {
-    /// A call at `per_thread`, counted in `tree` from now.
-    pub(crate) fn new(tree: &Arc<SharedClock>, per_thread: NonZeroU32) -> Counted {
-        tree.count_in(per_thread);
+    /// `call`, counted in `tree` from now.
+    pub(crate) fn new(tree: &Arc<SharedClock>, call: Call) -> Counted {
+        let per_thread = call.per_thread;
+        let number = tree.count_in(call);
         Counted {
-            tree: Mutex::new(Arc::clone(tree)),
+            tree: Mutex::new((Arc::clone(tree), number)),
             per_thread,
         }
     }
@@ -70,12 +91,12 @@ impl Counted {
     /// already.
     pub(crate) fn move_to(&self, tree: &Arc<SharedClock>) {
         let mut counted_in = self.tree.lock().unwrap_or_else(PoisonError::into_inner);
-        if Arc::ptr_eq(&counted_in, tree) {
+        if Arc::ptr_eq(&counted_in.0, tree) {
             return;
         }
-        counted_in.count_out(self.per_thread);
-        tree.count_in(self.per_thread);
-        *counted_in = Arc::clone(tree);
+        if let Some(call) = counted_in.0.count_out(counted_in.1) {
+            *counted_in = (Arc::clone(tree), tree.count_in(call));
+        }
     }
 }
 
@@ -89,10 +110,8 @@ impl std::fmt::Debug for Counted {
 
 impl Drop for Counted {
     fn drop(&mut self) {
-        self.tree
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .count_out(self.per_thread);
+        let (tree, number) = self.tree.get_mut().unwrap_or_else(PoisonError::into_inner);
+        tree.count_out(*number);
     }
 }
 
@@ -381,14 +400,24 @@ mod tests {
         let tree = Arc::new(SharedClock::for_test());
         let other = Arc::new(SharedClock::for_test());
         let two = ThreadLimit::of(limit(2), Arc::clone(&tree));
-        let first = Counted::new(&tree, n(1));
+        let call = |firing| Call {
+            per_thread: n(1),
+            firing: FiringId(firing),
+            transition: TransitionId::new(0),
+            name: String::from("Work"),
+            net: String::from("shop"),
+            abandoned: false,
+        };
+        let first = Counted::new(&tree, call(1));
         assert!(two.is_busy());
         assert!(two.fits(n(1)));
-        let second = Counted::new(&tree, n(1));
+        let second = Counted::new(&tree, call(2));
+        assert_eq!(tree.first_call(), Some(call(1)), "the one launched first");
         assert!(!two.fits(n(1)), "two calls in use of two");
         second.move_to(&other);
         assert_eq!(tree.in_use(), BTreeMap::from([(n(1), 1)]));
         assert_eq!(other.in_use(), BTreeMap::from([(n(1), 1)]));
+        assert_eq!(other.first_call(), Some(call(2)));
         two.refuse();
         assert!(
             !two.fits(n(1)),

@@ -1086,7 +1086,7 @@ impl Net {
         (reading, shares): (Vec<(PlaceId, TokenId)>, Vec<ErasedToken>),
     ) {
         let waited_for = self.transitions[transition.0 as usize].switches_off_when_failed();
-        let counted = self.count_call(transition);
+        let counted = self.count_call(transition, firing, true);
         self.abandoned.push(AbandonedFunction {
             firing,
             transition,
@@ -1365,7 +1365,17 @@ impl Net {
         let tree = self.clock.shared();
         self.abandoned
             .extend(own.map(|(each, per_thread)| AbandonedFunction {
-                counted: per_thread.map(|per_thread| Counted::new(&tree, per_thread)),
+                counted: per_thread.map(|per_thread| {
+                    let call = crate::thread_limit::Call {
+                        per_thread,
+                        firing: each.firing,
+                        transition: each.transition,
+                        name: each.name.clone(),
+                        net: before.display_name(),
+                        abandoned: true,
+                    };
+                    Counted::new(&tree, call)
+                }),
                 ..each
             }));
         let mut deeper = Vec::new();

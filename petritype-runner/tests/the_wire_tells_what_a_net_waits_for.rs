@@ -8,6 +8,7 @@
 //! and a token's id is a string. No test sleeps: clocks stand still, and
 //! gates hold functions open.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -278,6 +279,18 @@ impl H {
                 office(&Gate::new(), Glance::BetweenTries)
             }),
         ];
+        H::serving(nets)
+    }
+
+    /// One that serves the net `make` builds, as `name`.
+    fn of(
+        name: &'static str,
+        make: impl Fn(&Params) -> Result<Net, LoadError> + Send + Sync + 'static,
+    ) -> H {
+        H::serving(vec![NetEntry::new(name, make)])
+    }
+
+    fn serving(nets: Vec<NetEntry>) -> H {
         let mut owner = Owner::new(nets, StatusCell::default(), Duration::from_secs(30));
         let wakes = Wakes::of(&mut owner);
         H {
@@ -748,4 +761,113 @@ fn a_net_held_still_is_told_with_its_holder() {
     gate.open();
     h.wakes.take(1);
     h.raw(Input::Returned);
+}
+
+/// `Ring`, in the subnet `Oven`, waits for the one thread, which `Mix` has:
+/// a firing of the loaded net, or of `Bench`, a subnet beside `Oven`. The
+/// state of `Oven` says so, its holder by `path` and `nested_id` from the
+/// loaded net, both left out for the loaded net; the loaded net's own state
+/// has no `waiting`. With both in flight, the loaded net's is named, the
+/// first as the tree is walked, though launched last.
+#[test]
+fn the_state_of_a_net_inside_says_which_firing_has_the_thread() {
+    for (beside, own) in [(false, true), (true, false), (true, true)] {
+        let gate = Gate::new();
+        let held = gate.clone();
+        let make = move |_: &Params| -> Result<Net, LoadError> {
+            let mixing = |b: &mut NetBuilder, inside: bool| {
+                let held = held.clone();
+                let jobs = b.place::<u32>("Jobs");
+                b.seed(jobs, [1]);
+                let declines = AtomicBool::new(inside);
+                let mut mix = b.transition(
+                    "Mix",
+                    (TakeArc::new(jobs).named("job"),),
+                    (),
+                    move |_: Lent<u32>| {
+                        if declines.swap(false, Ordering::SeqCst) {
+                            return Err(Declined);
+                        }
+                        held.pass();
+                        Ok(())
+                    },
+                );
+                // A request runs a firing inside within its call; a later
+                // try of one, the runner launches, and it is in flight.
+                if inside {
+                    mix.tries(2).wait_between_tries(Timing::after(secs(10)));
+                }
+            };
+            let mut oven = NetBuilder::new();
+            let bells = oven.place::<u32>("Bells");
+            oven.seed(bells, [7]);
+            oven.transition(
+                "Ring",
+                (TakeArc::new(bells).named("bell"),),
+                (),
+                |_: Lent<u32>| {},
+            );
+            let mut b = NetBuilder::new();
+            let mut bench = NetBuilder::new();
+            mixing(&mut bench, true);
+            b.subnet_place("Bench", bench.build()?);
+            b.subnet_place("Oven", oven.build()?);
+            mixing(&mut b, false);
+            Ok(b.build()?)
+        };
+        let threads = u32::from(beside) + u32::from(own);
+        let mut h = H::of("house", make);
+        h.result(
+            "load",
+            json!({"net": "house", "threads": threads, "clock": still()}),
+        );
+        let (oven, bench) = (json!([{"place": "Oven"}]), json!([{"place": "Bench"}]));
+        if beside {
+            h.result("fire", json!({}));
+            h.result("advance", json!({}));
+            h.raw(Input::Tick);
+        }
+        if own {
+            h.result("fire", json!({"transition": "Mix"}));
+        }
+        gate.arrivals(threads as usize);
+        let id = |h: &mut H, path: &Value| {
+            h.result("get_state", json!({"path": path}))["nested_id"].clone()
+        };
+        let (oven_id, bench_id) = (id(&mut h, &oven), id(&mut h, &bench));
+        let (whose, holder) = if own {
+            (
+                "net \"house\"".to_owned(),
+                json!({"firing": 1, "transition": "Mix", "state": "in_flight"}),
+            )
+        } else {
+            (
+                format!("the net with nested_id {}", bench_id.as_str().unwrap()),
+                json!({
+                    "firing": 1,
+                    "transition": "Mix",
+                    "path": bench,
+                    "nested_id": bench_id,
+                    "state": "in_flight",
+                }),
+            )
+        };
+        let state = h.result("get_state", json!({"path": oven}));
+        assert_eq!(
+            state["waiting"],
+            json!({
+                "kind": "thread",
+                "words": format!(
+                    "transition \"Ring\" waits for a thread: firing 1 of transition \"Mix\" of \
+                     {whose} has one, until it lands"
+                ),
+                "transition": "Ring",
+                "path": oven,
+                "nested_id": oven_id,
+                "holder": holder,
+            })
+        );
+        assert_eq!(h.result("get_state", json!({})).get("waiting"), None);
+        gate.open();
+    }
 }

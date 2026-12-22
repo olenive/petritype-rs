@@ -13,7 +13,7 @@
 //! The types the instants are: std's, or in a browser, which has none std
 //! can read, the page's through `web-time`.
 
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
@@ -32,7 +32,7 @@ pub use web_time::SystemTime;
 use crate::error::{DueFirst, NetError, PathStep};
 use crate::ids::{NetId, TransitionId};
 use crate::net::Net;
-use crate::thread_limit::InUse;
+use crate::thread_limit::{Call, InUse};
 
 // ----- the source of real time ----------------------------------------------
 
@@ -419,6 +419,8 @@ pub(crate) struct SharedClock {
     /// their `per_thread`, none at 0: one for each
     /// [`Counted`](crate::thread_limit::Counted) of a net of the tree.
     in_use: Mutex<InUse>,
+    /// Whose each of those calls is, by the number it was counted in as.
+    calls: Mutex<std::collections::BTreeMap<u64, Call>>,
     /// Whether the system refused a thread to a launch in the tree while a
     /// call on a thread counted there, and no call's share has been given
     /// back in the tree since.
@@ -810,6 +812,7 @@ impl SharedClock {
             spawner: Mutex::new(None),
             threads: AtomicUsize::new(crate::thread_limit::ThreadLimit::DEFAULT.get()),
             in_use: Mutex::new(InUse::new()),
+            calls: Mutex::default(),
             work: AtomicU64::new(0),
             since: AtomicU64::new(u64::MAX),
             moved: AtomicU64::new(0),
@@ -855,27 +858,51 @@ impl SharedClock {
             .clone()
     }
 
-    /// Counts a call at `per_thread` in.
-    pub(crate) fn count_in(&self, per_thread: NonZeroU32) {
+    /// Counts `call` in: its number here, the next after those counted.
+    pub(crate) fn count_in(&self, call: Call) -> u64 {
         *self
             .in_use
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .entry(per_thread)
+            .entry(call.per_thread)
             .or_default() += 1;
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        let number = calls.last_key_value().map_or(0, |(last, _)| last + 1);
+        calls.insert(number, call);
+        number
     }
 
-    /// Counts a call at `per_thread` out, one counted in before.
-    pub(crate) fn count_out(&self, per_thread: NonZeroU32) {
+    /// Counts the call numbered `number` out, one counted in before.
+    pub(crate) fn count_out(&self, number: u64) -> Option<Call> {
+        let call = self
+            .calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&number);
+        debug_assert!(
+            call.is_some(),
+            "a call counted out, {number}, was counted in"
+        );
+        let call = call?;
         let mut in_use = self.in_use.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(count) = in_use.get_mut(&per_thread) else {
-            debug_assert!(false, "a call at {per_thread} counted out was counted in");
-            return;
-        };
-        *count -= 1;
-        if *count == 0 {
-            in_use.remove(&per_thread);
+        if let Some(count) = in_use.get_mut(&call.per_thread) {
+            *count -= 1;
+            if *count == 0 {
+                in_use.remove(&call.per_thread);
+            }
         }
+        Some(call)
+    }
+
+    /// The first call counted of those counted now, launched first of them
+    /// here: `None` where there is none, or where one is of a function the
+    /// engine abandoned, which no launch of the tree waits a thread for.
+    pub(crate) fn first_call(&self) -> Option<Call> {
+        let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if calls.values().any(|call| call.abandoned) {
+            return None;
+        }
+        calls.values().next().cloned()
     }
 
     /// Whether the system refused a thread in the tree, and no call's

@@ -765,7 +765,8 @@ impl Owner {
                         .as_ref()
                         .map(|(around, windows)| (*around, windows.as_slice()));
                     let named = (loaded.net.id(), loaded.name);
-                    super::waiting::wire(net, &view.path, around, named, &waiting)
+                    let said = super::waiting::wire(net, &view.path, around, named, &waiting);
+                    super::waiting::with_thread_holder(said, &loaded.net, named)
                 }),
         })
     }

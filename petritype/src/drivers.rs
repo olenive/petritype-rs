@@ -561,8 +561,8 @@ pub struct RunSummary {
     /// a transition is enabled whose every token is in use, which
     /// [`waiting`](RunSummary::waiting) says; or, for a run on a net inside
     /// another, what it would launch waits for a thread that a firing of a
-    /// net around it has, which nothing says: run it again once that firing
-    /// has landed. Note the asymmetry: a call capped by
+    /// net around it has, which [`waiting`](RunSummary::waiting) says too: run
+    /// it again once that firing has landed. Note the asymmetry: a call capped by
     /// [`stop_after_n_firings`](Limits::stop_after_n_firings) reports false
     /// even if the net happens to have nothing left, because the driver
     /// stopped before it could find out. The summary carried by a
@@ -590,15 +590,15 @@ pub struct RunSummary {
     /// waits for its launch, which a run does not make; the net
     /// waits for the clock; a firing between tries waits for its transition
     /// to be switched on; a transition is enabled, and every token it fits
-    /// is in use by a firing the call did not launch; or a net a firing
-    /// holds still has something enabled. A run given [`Limits::until`]
-    /// that ended at rest with something due by then that it could not
-    /// bring about waits for the clock, for that, beside a reservation
+    /// is in use by a firing the call did not launch; a net a firing
+    /// holds still has something enabled; or, for a run on a net inside
+    /// another, what it would launch waits for a thread that a firing of a
+    /// net around it has. A run given [`Limits::until`]
+    /// that ended there with something due by then that did not launch
+    /// waits for the clock, for that, beside a reservation
     /// where there is one, on either clock. `None` otherwise: the call
     /// quiesced, a limit, the fuse or the signal's stop ended it with
-    /// something it could still launch, what it would launch waits for a
-    /// thread that a firing of a net around it has, with nothing due by an
-    /// instant it was given, or it failed. A summary carried by
+    /// something it could still launch, or it failed. A summary carried by
     /// a [`DriverError`] has none.
     pub waiting: Option<crate::Waiting>,
 }

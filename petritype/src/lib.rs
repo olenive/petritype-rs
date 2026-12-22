@@ -660,7 +660,7 @@ pub use transition_fn::{
 };
 pub use waiting::{
     ClockWaiting, FreeTokenWaiting, HeldWaiting, HolderState, LaunchWaiting, SwitchWaiting,
-    Waiting, WaitingHolder, WaitingToken,
+    ThreadWaiting, Waiting, WaitingHolder, WaitingToken,
 };
 
 /// The real-time limit of a transition that gives none of its own in a net

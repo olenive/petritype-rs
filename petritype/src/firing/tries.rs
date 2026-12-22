@@ -268,23 +268,24 @@ impl Net {
         self.transitions.iter().any(|slot| slot.has_between_tries())
     }
 
-    /// Whether the next try of a firing of this net's own between tries is
-    /// due by the clock's reading and would launch in a round: its
-    /// transition switched on, its wait not failed, and its net-time
-    /// deadline, where it has one, still ahead, a firing past it being
-    /// failed rather than tried. Only one whose function `can_start`.
-    pub(crate) fn has_try_due(&self, can_start: &dyn Fn(&Net, TransitionId) -> bool) -> bool {
+    /// The next try of each firing of this net's own between tries that is
+    /// due by the clock's reading and would launch in a round, a thread for
+    /// it apart, in the order they launch: its transition switched on, its
+    /// wait not failed, and its net-time deadline, where it has one, still
+    /// ahead, a firing past it being failed rather than tried.
+    pub(crate) fn tries_that_would_launch(&self) -> Vec<(SystemTime, FiringId, TransitionId)> {
         if !self.has_between_tries() {
-            return false;
+            return Vec::new();
         }
         let now = self.now();
-        self.due_tries().into_iter().any(|(_, id, transition)| {
+        let mut due = self.due_tries();
+        due.retain(|&(_, id, transition)| {
             self.transitions[transition.0 as usize]
                 .flight(id)
                 .and_then(|flight| flight.watch.deadline_at())
                 .is_none_or(|deadline| now < deadline)
-                && can_start(self, transition)
-        })
+        });
+        due
     }
 
     /// Each firing of this net's own between tries whose next try is due

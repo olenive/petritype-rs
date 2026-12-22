@@ -652,3 +652,90 @@ fn a_panic_of_a_future_let_go_of_past_its_limit_is_the_letting_go_s_cause() {
     }
     assert_eq!(causes, [LET_GO, "panicked: the page jammed"]);
 }
+
+/// Every cause of `failed`'s error, the nearest first.
+fn causes(failed: &FiringFailed) -> Vec<String> {
+    let mut causes = Vec::new();
+    let mut cause = Error::source(&*failed.error);
+    while let Some(error) = cause {
+        causes.push(error.to_string());
+        cause = error.source();
+    }
+    causes
+}
+
+/// The words of a letting go are lost on no path: let go of in time or past a
+/// limit, its function begun or not, its future panicking as it is dropped or
+/// not, and whichever call looks first, a cancel of what is in flight among
+/// them, the firing tells the letting go, and the panic too, in its text or
+/// as its cause.
+#[test]
+fn no_call_loses_the_words_of_a_letting_go() {
+    for path in PATHS {
+        for late in [None, Some(Limit::RealTime), Some(Limit::Deadline)] {
+            for (begun, panics) in [(false, false), (true, false), (true, true)] {
+                let case = format!("{path:?}, late {late:?}, begun {begun}, panics {panics}");
+                let mut site = site_holding(
+                    late.unwrap_or(Limit::RealTime),
+                    move || panics.then(|| OnDrop(Some(Box::new(|| panic!("the page jammed"))))),
+                    |_| {},
+                );
+                let by_hand = ByHand::new();
+                site.net.set_spawner(by_hand.spawner()).unwrap();
+                let firing = site.net.fire(site.fetch).unwrap().expect("named");
+                if begun {
+                    by_hand.run_until_stalled();
+                }
+                site.hand.move_on(secs(if late.is_some() { 6 } else { 1 }));
+                by_hand.let_go_of_all();
+                look(&mut site, path, &firing);
+
+                let failed = failure(&firing);
+                let text = failed.error_text();
+                let all = [vec![text.clone()], causes(&failed)].concat().join(" | ");
+                assert!(text.contains(LET_GO), "{case}: {text}");
+                assert_eq!(all.contains("the page jammed"), panics, "{case}: {all}");
+                let kind = late.map_or(FailureKind::Cancelled, Limit::kind);
+                assert_eq!(failed.kind, kind, "{case}");
+                assert!(!text.contains("the firing was cancelled"), "{case}: {text}");
+            }
+        }
+    }
+}
+
+/// Nor does the library's own stop, at a limit or for a cancel, lose the
+/// words of a future that panics as it is dropped for it.
+#[test]
+fn the_library_s_stop_loses_no_words_of_a_future_that_panics() {
+    for late in [false, true] {
+        let mut site = site_holding(
+            Limit::RealTime,
+            || Some(OnDrop(Some(Box::new(|| panic!("the page jammed"))))),
+            |_| {},
+        );
+        let by_hand = ByHand::new();
+        site.net.set_spawner(by_hand.spawner()).unwrap();
+        let firing = site.net.fire(site.fetch).unwrap().expect("named");
+        by_hand.run_until_stalled();
+        if late {
+            site.hand.move_on(secs(6));
+            site.net.catch_up().unwrap();
+        } else {
+            site.net.cancel_in_flight();
+        }
+        let failed = failure(&firing);
+        let kind = if late {
+            FailureKind::TimedOut
+        } else {
+            FailureKind::Cancelled
+        };
+        assert_eq!(failed.kind, kind);
+        assert!(
+            failed
+                .error_text()
+                .ends_with("; then its transition function failed: panicked: the page jammed"),
+            "{}",
+            failed.error_text()
+        );
+    }
+}

@@ -61,6 +61,42 @@ pub enum BuildError {
         /// The kind of the two arcs.
         kind: crate::arc::ArcKind,
     },
+    /// Two arcs of all of one transition that its
+    /// [binding function](crate::binding_function), if it has one, leaves
+    /// to the default have their numbers followed by output arcs into one
+    /// place with a capacity, passing their tokens on or carrying as many
+    /// new ones: how the default would share that room between them is not
+    /// settled (`rules/places.md` 11). A binding function that decides one
+    /// of them or both settles it, a standard one included:
+    /// [`BindingFunction::declaration_order`](crate::BindingFunction::declaration_order),
+    /// [`even_shares`](crate::BindingFunction::even_shares) or
+    /// [`as_much_as_fits`](crate::BindingFunction::as_much_as_fits). One
+    /// arc of all followed by several output arcs into one place is not
+    /// refused. Reported for the first such place in output order and the
+    /// first two such arcs in declaration order.
+    #[error(
+        "{}",
+        room_shared_words(
+            .transition,
+            .arcs,
+            .place,
+            *.capacity,
+            .binding_function.as_deref()
+        )
+    )]
+    ArcsOfAllShareRoom {
+        /// The transition.
+        transition: String,
+        /// The two arcs of all, in declaration order.
+        arcs: Vec<String>,
+        /// The place with a capacity whose room they share.
+        place: String,
+        /// Its capacity.
+        capacity: u32,
+        /// The name of the transition's binding function, `None` where it
+        /// has none.
+        binding_function: Option<String>,
+    },
     /// Two output arcs of one transition go into one place and carry the
     /// same thing: both new tokens, or both the tokens one input arc took.
     ///
@@ -2003,6 +2039,37 @@ impl BindingFunctionRefusal {
             ),
         }
     }
+}
+
+/// [`BuildError::ArcsOfAllShareRoom`] in words: where the transition has a
+/// binding function, `binding_function` names it.
+fn room_shared_words(
+    transition: &str,
+    arcs: &[String],
+    place: &str,
+    capacity: u32,
+    binding_function: Option<&str>,
+) -> String {
+    let (first, second) = match arcs {
+        [first, second, ..] => (first.as_str(), second.as_str()),
+        _ => ("", ""),
+    };
+    let settle = match binding_function {
+        Some(function) => {
+            format!("let its binding function {function:?} decide one of them, or both")
+        }
+        None => format!(
+            "declare a binding function that decides them: \
+             BindingFunction::declaration_order(&[]) or BindingFunction::even_shares(&[]), or \
+             BindingFunction::as_much_as_fits({first:?}) to decide one and leave the other the \
+             rest"
+        ),
+    };
+    format!(
+        "transition {transition:?} leaves reset arcs {first:?} and {second:?} to the default, and \
+         output arcs into place {place:?}, which has a capacity of {capacity}, follow the numbers \
+         of both, so how its room is shared between them is not settled: {settle}"
+    )
 }
 
 /// An input arc for a message, by the literature's name for what it does:

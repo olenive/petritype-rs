@@ -594,6 +594,14 @@ impl NetBuilder {
             if let Some(refusal) = never_room_together(slot, &resolved, &self.places) {
                 return Err(refusal);
             }
+            // Two arcs of all left to the default that share a room.
+            let decides = bindings
+                .last()
+                .and_then(Option::as_deref)
+                .map_or(&[][..], |binding| &binding.decides[..]);
+            if let Some(refusal) = room_shared_by_default(slot, &resolved, decides, &self.places) {
+                return Err(refusal);
+            }
             outputs.push(resolved);
         }
         for ((((((slot, checked), binding), asked), resolved), reach_rules), whole) in self
@@ -1691,6 +1699,60 @@ fn never_present(
         }
         _ => None,
     }
+}
+
+/// The refusal owed to two arcs of all of `transition` that its binding
+/// function, deciding the arcs `decides`, leaves to the default, where
+/// output arcs into one place with a capacity, a window's its port's,
+/// follow the numbers of both, passing their tokens on or carrying as many
+/// new ones (`places.md` 11): how the default would share that room
+/// between them is not settled. Named by the first such place in output
+/// order, and the first two such arcs in declaration order. One arc of all
+/// followed by several output arcs into one place is not refused.
+fn room_shared_by_default(
+    transition: &TransitionSlot,
+    resolved: &[super::outputs::Resolved],
+    decides: &[usize],
+    places: &[PlaceSlot],
+) -> Option<BuildError> {
+    let left: Vec<usize> = (0..transition.inputs.len())
+        .filter(|&arc| transition.inputs[arc].1.takes_every() && !decides.contains(&arc))
+        .collect();
+    if left.len() < 2 {
+        return None;
+    }
+    // Each place with a capacity, by its first output arc, and the arcs
+    // left to the default whose numbers output arcs into it follow.
+    let mut feeding: Vec<(PlaceId, Vec<usize>)> = Vec::new();
+    for (resolved, &place) in resolved.iter().zip(&transition.outputs) {
+        let Some(Amount::Took(arc)) = resolved.rule.at_most else {
+            continue;
+        };
+        if !left.contains(&arc) || places[place.0 as usize].meta.capacity.is_none() {
+            continue;
+        }
+        match feeding.iter_mut().find(|(at, _)| *at == place) {
+            Some((_, arcs)) if !arcs.contains(&arc) => arcs.push(arc),
+            Some(_) => {}
+            None => feeding.push((place, vec![arc])),
+        }
+    }
+    let (place, mut arcs) = feeding.into_iter().find(|(_, arcs)| arcs.len() > 1)?;
+    arcs.sort_unstable();
+    let meta = &places[place.0 as usize].meta;
+    Some(BuildError::ArcsOfAllShareRoom {
+        transition: transition.name.clone(),
+        arcs: arcs[..2]
+            .iter()
+            .map(|&arc| transition.input_names[arc].clone())
+            .collect(),
+        place: meta.name.clone(),
+        capacity: meta.capacity.unwrap_or(0),
+        binding_function: transition
+            .binding_function
+            .as_ref()
+            .map(|function| function.name().to_owned()),
+    })
 }
 
 /// The refusal owed to the output arcs of `transition` into one place with

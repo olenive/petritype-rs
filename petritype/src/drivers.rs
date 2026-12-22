@@ -147,7 +147,10 @@
 //!
 //! A round that launched or landed anything, or took input (its
 //! `each_round` changed the net, or the signal woke the run), is followed by
-//! the next at once. Otherwise [`run`] ends, if nothing is in flight, and
+//! the next at once; but a round of [`run`] whose only change was its first
+//! landing is its last where nothing is in flight, nothing in the tree
+//! reads external state and a round more would launch nothing, since that
+//! round would find what this one found. Otherwise [`run`] ends, if nothing is in flight, and
 //! else waits, blocked, for a transition function to come home or the first
 //! firing in flight to run out of time; [`run_indefinitely`] waits for
 //! those, or the signal's wake or stop. No wait is of a fixed time and none
@@ -1685,8 +1688,10 @@ fn stopped(net: &mut Net, tally: &Tally) -> RunSummary {
 /// ([`Crew::land_tree`]), the launch phase ([`launch_phase`]), then the
 /// land phase ([`Crew::land_phase`]) and the tries it freed
 /// ([`launch_tries_landed`]). A round that launched or
-/// landed anything is followed by the next at once; one that did neither
-/// ends the run with nothing in flight, and else waits
+/// landed anything is followed by the next at once, but one whose only
+/// change came before its choice, in its first landing, where a round
+/// more would launch nothing ([`ends_with_its_round`]); one that did
+/// neither ends the run with nothing in flight, and else waits
 /// for a transition function to come home or the first firing airborne to
 /// run out of time. On a clock that moves, the round that begins at
 /// [`Limits::until`] is the last ([`end_at_until`]).
@@ -1719,7 +1724,7 @@ fn run_rounds(
         if !ending.is_clear() {
             return false;
         }
-        let landed = first + crew.land_phase(net, tally, ending);
+        let after = crew.land_phase(net, tally, ending);
         if !ending.is_clear() {
             return false;
         }
@@ -1737,7 +1742,10 @@ fn run_rounds(
                 None => false,
             };
         }
-        if launched > 0 || landed > 0 || tried > 0 {
+        if launched > 0 || after > 0 || tried > 0 {
+            continue;
+        }
+        if first > 0 && !ends_with_its_round(net, crew) {
             continue;
         }
         if crew.airborne() == 0 {
@@ -1755,6 +1763,17 @@ fn run_rounds(
         }
         crew.wait_for_change(None);
     }
+}
+
+/// Whether a concurrent round of a run that ends, which landed what had
+/// come home as it began and then launched nothing, nothing changing after
+/// its choice, is the run's last: nothing is in flight in the tree, nothing
+/// there reads external state, which a round more would ask again, and a
+/// round more would launch nothing ([`Net::would_launch`]), a hold its
+/// choice ended counted. A round more would find what this one found; one
+/// whose choice could not be made is made, and meets it.
+fn ends_with_its_round(net: &Net, crew: &Crew) -> bool {
+    crew.airborne() == 0 && !net.readiness().external && matches!(net.would_launch(), Ok(false))
 }
 
 /// The launch phase of a round: pass after pass over the net and every net
@@ -3896,6 +3915,55 @@ mod tests {
                 Some(StepError::FiringFailed(failed)) if failed.kind == FailureKind::Cancelled
             ));
             assert_eq!(net.count(inbox.id()), 1, "{calling_thread}: its token back");
+        }
+    }
+
+    /// How many rounds a run of `net` in `mode` until it ends makes: each
+    /// round is a piece of work of the net's tree of its own
+    /// ([`Tally::begin_round`]), and nothing else the run does begins one.
+    fn rounds(net: &mut Net, mode: Mode) -> u64 {
+        let before = net.clock.work();
+        let summary = run(net, mode, Limits::default()).expect("the run ends");
+        assert!(summary.quiesced, "{mode:?}");
+        net.clock.work() - before
+    }
+
+    /// A round that lands, as it begins, a firing whose transition function
+    /// returned before the run, and then launches nothing, nothing changing
+    /// after its choice, is the last of a run that ends: a round more would
+    /// launch nothing, nothing is in flight and nothing reads external
+    /// state. A concurrent run went round once more to find the same. A run
+    /// of a net with nothing to do makes one round.
+    #[test]
+    fn a_round_that_changed_the_net_only_before_its_choice_and_launched_nothing_is_the_last() {
+        for mode in [Mode::Sequential, Mode::Concurrent] {
+            let mut idle = NetBuilder::new().build().unwrap();
+            assert_eq!(rounds(&mut idle, mode), 1, "{mode:?}: nothing to do");
+
+            let mut b = NetBuilder::new();
+            let inbox = b.place::<u32>("Inbox");
+            let out = b.place::<u32>("Out");
+            b.seed(inbox, [1]);
+            let copy = b
+                .transition(
+                    "Copy",
+                    (TakeArc::new(inbox).named("inbox"),),
+                    (out.named("out").passing_on("inbox"),),
+                    |n: Lent<u32>| (n.pass_on(),),
+                )
+                .id();
+            let mut net = b.build().unwrap();
+            let (returned, heard) = mpsc::channel();
+            net.wake_on_return(move || {
+                let _ = returned.send(());
+            });
+            net.fire(copy).unwrap().expect("named");
+            heard
+                .recv_timeout(Duration::from_secs(20))
+                .expect("Copy's function returns");
+
+            assert_eq!(rounds(&mut net, mode), 1, "{mode:?}");
+            assert_eq!(net.count(out.id()), 1, "{mode:?}: Copy landed");
         }
     }
 

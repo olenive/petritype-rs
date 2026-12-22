@@ -531,6 +531,14 @@ impl NetClock {
         self.link().shared
     }
 
+    /// The piece of work under way in the tree this net is in, `None`
+    /// where none is ([`Work`]).
+    pub(crate) fn work_under_way(&self) -> Option<u64> {
+        let link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (link.shared.open.load(Ordering::SeqCst) > 0)
+            .then(|| link.shared.work.load(Ordering::SeqCst))
+    }
+
     /// The piece of work under way in the tree this net is in, or the
     /// last one ([`Work`]).
     pub(crate) fn work(&self) -> u64 {

@@ -36,7 +36,9 @@
 //! An answer of a transition that reads external state holds for the piece
 //! of work it was asked in ([`Work`](crate::clock::Work)): a call into the
 //! net's tree begins one, and every call it makes joins it; a fire, a
-//! step, a round of a run and a reading are each one.
+//! step, a round of a run and a reading are each one. What a guard, filter
+//! or priority function fails with holds for its piece of work alone,
+//! whatever its transition declares ([`Raised`]).
 //!
 //! Whether a firing holds the net, beyond that room, the thread limit, the
 //! refusal while an abandoned function runs and the selector's turn are
@@ -48,6 +50,7 @@
 //! half-stored and the lock unpoisoned.
 
 use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::clock::SystemTime;
@@ -96,8 +99,52 @@ pub(crate) struct Answer {
     pub(crate) until: Option<SystemTime>,
     /// For a transition that reads external state, the piece of work it
     /// was worked out in, the only one it holds for
-    /// ([`Work`](crate::clock::Work)).
+    /// ([`Work`](crate::clock::Work)); and for one whose bindings a
+    /// designer's function failed as they were searched for, whatever it
+    /// declares.
     pub(crate) work: Option<u64>,
+    /// What its designer's functions failed with as parts of it were
+    /// worked out in the piece of work under way ([`Raised`]), `None`
+    /// where none did.
+    pub(crate) raised: Option<Box<Raised>>,
+}
+
+/// What a transition's designer's functions failed with in one piece of
+/// work, by the part of its answer each was asked for: failed again there
+/// for that part without asking, and asked afresh in the next. A failure
+/// as its bindings were searched for leaves it no part.
+#[derive(Debug, Clone)]
+pub(crate) struct Raised {
+    /// The piece of work they failed in.
+    work: u64,
+    /// Each part, and what it failed with.
+    parts: Vec<(Part, Fault)>,
+}
+
+/// What a designer's function failed with: a panic, by its words, since a
+/// panic's payload cannot be copied; or a priority that is not a finite
+/// number, which fails the choice.
+#[derive(Debug, Clone)]
+pub(crate) enum Fault {
+    Panic(String),
+    Choice(SelectionFailed),
+}
+
+impl Fault {
+    /// Fails again as it failed: a panic with its words, or the choice.
+    fn again<R>(&self) -> Result<R, SelectionFailed> {
+        match self {
+            Fault::Panic(words) => resume_unwind(Box::new(words.clone())),
+            Fault::Choice(failed) => Err(failed.clone()),
+        }
+    }
+}
+
+/// What a stage of an answer's working-out failed with, as it failed: the
+/// panic's own payload, or the choice.
+enum Failed {
+    Panic(Box<dyn std::any::Any + Send>),
+    Choice(SelectionFailed),
 }
 
 impl Answer {
@@ -112,6 +159,60 @@ impl Answer {
         self.launch
             .as_ref()
             .or(self.enabling.as_ref().and_then(Option::as_ref))
+    }
+
+    /// The answer of a transition whose bindings failed with `fault` as
+    /// they were searched for in the piece of work `work`: it holds there
+    /// alone, and fails every part.
+    fn failed(work: u64, fault: Fault) -> Answer {
+        Answer {
+            launch: None,
+            enabling: None,
+            priority: None,
+            degree: None,
+            held_back: None,
+            notes: None,
+            until: None,
+            work: Some(work),
+            raised: Some(Box::new(Raised {
+                work,
+                parts: vec![(Part::Bindings, fault)],
+            })),
+        }
+    }
+
+    /// Whether its bindings failed as they were searched for: it has none.
+    fn bindings_failed(&self) -> bool {
+        self.raised
+            .as_deref()
+            .is_some_and(|raised| raised.parts.iter().any(|(part, _)| *part == Part::Bindings))
+    }
+
+    /// What `part` failed with in the piece of work `work`, if it did:
+    /// every part, where the bindings did.
+    fn raised_for(&self, part: Part, work: Option<u64>) -> Option<&Fault> {
+        let raised = self.raised.as_deref()?;
+        if Some(raised.work) != work {
+            return None;
+        }
+        raised
+            .parts
+            .iter()
+            .find(|(failed, _)| *failed == Part::Bindings || *failed == part)
+            .map(|(_, fault)| fault)
+    }
+
+    /// Keeps that `part` failed with `fault` in the piece of work `work`.
+    fn keep_raised(&mut self, part: Part, fault: Fault, work: u64) {
+        match self.raised.as_deref_mut() {
+            Some(raised) if raised.work == work => raised.parts.push((part, fault)),
+            _ => {
+                self.raised = Some(Box::new(Raised {
+                    work,
+                    parts: vec![(part, fault)],
+                }));
+            }
+        }
     }
 }
 
@@ -602,8 +703,10 @@ impl Net {
 
     /// `f` of the answer of the transition at `index`, with at least `part`
     /// worked out: the kept one, else worked out now and kept. A guard,
-    /// filter, key or priority function that fails leaves the part it was
-    /// asked for marked, and its failure goes on to the caller.
+    /// filter or priority function that fails, a panic or a priority that
+    /// is not finite, fails the call; what it failed with is kept for the
+    /// piece of work under way, so that `part` fails again there as it did
+    /// without asking it, and is asked afresh in the next.
     pub(crate) fn answer<R>(
         &self,
         index: usize,
@@ -616,9 +719,23 @@ impl Net {
         self.forget_held();
         let kept = {
             let mut answers = self.kept.lock();
+            let mut stale = false;
             match answers[index].as_ref() {
                 Some(answer) if self.holds(answer) => {
-                    if has(answer, part) {
+                    if answer.raised.is_some() {
+                        let work = self.clock.work_under_way();
+                        if let Some(fault) = answer.raised_for(part, work) {
+                            let fault = fault.clone();
+                            drop(answers);
+                            return fault.again();
+                        }
+                        // Bindings that failed in another piece of work
+                        // are searched for afresh.
+                        stale = answer.bindings_failed();
+                    }
+                    if stale {
+                        None
+                    } else if has(answer, part) {
                         if self.kept.check {
                             let answer = answer.clone();
                             drop(answers);
@@ -626,11 +743,12 @@ impl Net {
                             return Ok(f(&answer));
                         }
                         return Ok(f(answer));
+                    } else {
+                        // Taken out while it is worked further, its notes
+                        // with it, and put back after: a reading meanwhile
+                        // works its own out.
+                        answers[index].take()
                     }
-                    // Taken out while it is worked further, its notes with it,
-                    // and put back after: a reading meanwhile works its own
-                    // out.
-                    answers[index].take()
                 }
                 _ => None,
             }
@@ -642,14 +760,22 @@ impl Net {
                 }
                 answer
             }
-            None => {
-                let answer = self.bindings_now(index);
-                // Asked: what reads external state is due again from now.
-                self.kept.rechecks()[index] = answer.until;
-                answer
-            }
+            None => match catch_unwind(AssertUnwindSafe(|| self.bindings_now(index))) {
+                Ok(answer) => {
+                    // Asked: what reads external state is due again from now.
+                    self.kept.rechecks()[index] = answer.until;
+                    answer
+                }
+                Err(payload) => {
+                    if let Some(work) = self.clock.work_under_way() {
+                        let words = crate::error::Panicked::of_payload(&*payload).message;
+                        self.kept.lock()[index] = Some(Answer::failed(work, Fault::Panic(words)));
+                    }
+                    resume_unwind(payload);
+                }
+            },
         };
-        let fault = self.complete(index, &mut answer, part).err();
+        let failed = self.complete(index, &mut answer, part).err();
         if answer.until.is_some() {
             // The readiness's earliest time may be this answer's.
             *self
@@ -658,9 +784,23 @@ impl Net {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = None;
         }
-        let result = match fault {
-            Some(fault) => Err(fault),
+        let work = failed.as_ref().and_then(|_| self.clock.work_under_way());
+        let result = match failed {
             None => Ok(f(&answer)),
+            Some(Failed::Choice(failed)) => {
+                if let Some(work) = work {
+                    answer.keep_raised(part, Fault::Choice(failed.clone()), work);
+                }
+                Err(failed)
+            }
+            Some(Failed::Panic(payload)) => {
+                if let Some(work) = work {
+                    let words = crate::error::Panicked::of_payload(&*payload).message;
+                    answer.keep_raised(part, Fault::Panic(words), work);
+                }
+                self.kept.lock()[index] = Some(answer);
+                resume_unwind(payload);
+            }
         };
         self.kept.lock()[index] = Some(answer);
         result
@@ -694,23 +834,37 @@ impl Net {
 
     /// Works out what `part` needs of `answer` beyond what it has.
     /// A stage of its working-out that carries on from the notes of those
-    /// before it.
-    fn complete(
-        &self,
-        index: usize,
-        answer: &mut Answer,
-        part: Part,
-    ) -> Result<(), SelectionFailed> {
+    /// before it, which it keeps whatever it comes to: a designer's
+    /// function that panics is caught here, its payload handed back.
+    fn complete(&self, index: usize, answer: &mut Answer, part: Part) -> Result<(), Failed> {
         if has(answer, part) {
             return Ok(());
         }
         let notes = RefCell::new(unboxed(answer.notes.take()));
+        let worked = catch_unwind(AssertUnwindSafe(|| self.stage(index, answer, part, &notes)));
+        answer.notes = boxed(notes.into_inner());
+        match worked {
+            Ok(None) => Ok(()),
+            Ok(Some(failed)) => Err(Failed::Choice(failed)),
+            Err(payload) => Err(Failed::Panic(payload)),
+        }
+    }
+
+    /// The stage of [`complete`](Net::complete) for `part`: the choice it
+    /// failed, for a priority that is not finite.
+    fn stage(
+        &self,
+        index: usize,
+        answer: &mut Answer,
+        part: Part,
+        notes: &RefCell<Notes>,
+    ) -> Option<SelectionFailed> {
         let mut fault = None;
         match part {
             Part::Bindings => {}
             Part::Enabling => {
                 if answer.enabling.is_none() {
-                    answer.enabling = Some(self.enabling_now(index, &notes));
+                    answer.enabling = Some(self.enabling_now(index, notes));
                 }
             }
             Part::Priority => {
@@ -727,7 +881,7 @@ impl Net {
             }
             Part::Degree => {
                 if answer.degree.is_none() {
-                    answer.degree = Some(self.degree_now(index, answer.launch.as_ref(), &notes));
+                    answer.degree = Some(self.degree_now(index, answer.launch.as_ref(), notes));
                 }
             }
             Part::HeldBack => {
@@ -737,14 +891,13 @@ impl Net {
                         if answer.enabled() || !slot.switched_on || slot.room() == 0 {
                             None
                         } else {
-                            self.held_back_by_limits(slot, &notes).map(Box::new)
+                            self.held_back_by_limits(slot, notes).map(Box::new)
                         },
                     );
                 }
             }
         }
-        answer.notes = boxed(notes.into_inner());
-        fault.map_or(Ok(()), Err)
+        fault
     }
 
     // ----- answers worked out afresh -----------------------------------------
@@ -763,6 +916,7 @@ impl Net {
             notes: None,
             until: None,
             work: slot.external.as_ref().map(|_| self.clock.work()),
+            raised: None,
         };
         if !slot.switched_on || slot.room() == 0 {
             answer.priority = Some(None);
@@ -1149,8 +1303,8 @@ impl Net {
     /// panics where they differ.
     fn check_answer(&self, index: usize, answer: &Answer) {
         // Asked again in each piece of work, and free to answer otherwise
-        // each time.
-        if self.transitions[index].external.is_some() {
+        // each time; and what failed is asked again in the next.
+        if self.transitions[index].external.is_some() || answer.raised.is_some() {
             return;
         }
         let mut fresh = self.bindings_now(index);

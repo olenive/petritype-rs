@@ -20,7 +20,7 @@ mod call_counts;
 use call_counts::{
     AUTO_CONCURRENCY_TWO, CAN_LAUNCH, Call, Calls, DECLARED, GUARD_SAYS_NO, Hold,
     INHIBITOR_AND_SURVEY, NET_INSIDE, OUTPUT_PLACE_FULL, SECOND_TOKEN_ACCEPTED, SITUATIONS, TIMED,
-    TOKEN_IN_USE, TWO_ARCS, check, net_of, repeats,
+    TOKEN_IN_USE, TWO_ARCS, check, failing, net_of, repeats,
 };
 use gate::{Gate, Wakes, settle};
 
@@ -373,4 +373,61 @@ fn net_inside() {
     act(NET_INSIDE, false, &[START], "
         key(Done:10) -- launch, landing: the token made
     ");
+}
+
+impl Setup {
+    /// An owner that carries a [`failing`] bench under the name `net`,
+    /// nothing loaded yet.
+    fn failing(fails: &'static str, external: bool) -> Setup {
+        let calls = Calls::new();
+        let record = calls.clone();
+        let nets = vec![NetEntry::new("net", move |_: &Params| {
+            Ok(failing(fails, external, &record))
+        })];
+        let mut owner = Owner::new(nets, Default::default(), Duration::from_secs(30));
+        let wakes = Wakes::of(&mut owner);
+        Setup {
+            owner,
+            wakes,
+            calls,
+            gate: Gate::new(),
+            looking: false,
+            next: 0,
+        }
+    }
+}
+
+/// A state request is one piece of work, its listing and what the net
+/// waits for: a guard or a priority function that panics is asked once in
+/// it, and afresh in the next request, where a priority's bindings stand.
+/// A step meets the panic, asked afresh, and is refused with its words.
+#[test]
+#[rustfmt::skip]
+fn a_function_that_panics_is_asked_once_in_a_state_and_afresh_in_the_next_request() {
+    for (fails, external, first, then) in [
+        ("guard", false, "filter(1) guard(1)", "filter(1) guard(1)"),
+        ("guard", true, "filter(1) guard(1)", "filter(1) guard(1)"),
+        // The load worked the bindings out, and they stand.
+        ("priority", false, "priority(1)", "priority(1)"),
+        ("priority", true, "filter(1) guard(1) priority(1)", "filter(1) guard(1) priority(1)"),
+    ] {
+        let case = format!("{fails} fails, external state declared {external}");
+        let mut setup = Setup::failing(fails, external);
+        setup.load();
+        setup.calls.take();
+        for (request, expected) in [("the first state", first), ("the next state", then)] {
+            let lines = setup.send(GET_STATE, json!({}));
+            let state = &lines.last().expect("an answer")["result"];
+            assert_eq!(state["transitions"]["Work"]["firable"], false, "{case}: {state}");
+            check(&format!("{case}, {request}"), &setup.calls.take(), expected);
+        }
+        let lines = setup.send(STEP, json!({}));
+        let refused = &lines.last().expect("an answer")["error"];
+        assert!(
+            refused["message"].as_str().is_some_and(|words| words.contains(&format!("the {fails} fails"))),
+            "{case}: {lines:?}"
+        );
+        check(&format!("{case}, the step"), &setup.calls.take(), then);
+        setup.finish();
+    }
 }

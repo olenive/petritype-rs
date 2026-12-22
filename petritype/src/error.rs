@@ -6199,6 +6199,12 @@ impl Panicked {
     /// else came from [`panic_any`](std::panic::panic_any) and has no text to
     /// read, so the type is not named either: `Any` cannot say what it is.
     pub(crate) fn from_payload(payload: Box<dyn Any + Send>) -> Panicked {
+        Panicked::of_payload(&*payload)
+    }
+
+    /// [`from_payload`](Panicked::from_payload), the payload left with its
+    /// owner.
+    pub(crate) fn of_payload(payload: &(dyn Any + Send)) -> Panicked {
         let message = if let Some(message) = payload.downcast_ref::<&'static str>() {
             (*message).to_owned()
         } else if let Some(message) = payload.downcast_ref::<String>() {

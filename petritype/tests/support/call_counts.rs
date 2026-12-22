@@ -487,6 +487,65 @@ fn built(b: NetBuilder) -> Net {
     net
 }
 
+// ----- a bench whose function fails -------------------------------------------
+
+/// What fails in a [`failing`] bench: the function of that name panics,
+/// saying `the <name> fails`, or, for `"nan"`, the priority function
+/// answers `NaN`.
+pub const FAILS: [&str; 5] = ["guard", "filter", "priority", "nan", "timing"];
+
+/// The bench `Jobs -Work-> Done` with job 1, `Work` inline: its filter
+/// `wanted`, its guard `ready` and its priority `urgency` record their
+/// calls, and the one `fails` names fails ([`FAILS`]); for `"timing"`,
+/// `Work` is timed by `when`, which records its call and panics. `external`
+/// says whether `Work` declares that it reads external state.
+pub fn failing(fails: &'static str, external: bool, calls: &Calls) -> Net {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(nine()));
+    let jobs = b.place::<u32>("Jobs");
+    let done = b.place::<u32>("Done");
+    b.seed(jobs, [1]);
+    let record = calls.clone();
+    let arc = TakeArc::new(jobs)
+        .filter(Filter::function("wanted", move |job: &u32| {
+            record.record("filter", job);
+            assert!(fails != "filter", "the filter fails");
+            true
+        }))
+        .named("job");
+    let mut work = b.transition("Work", (arc,), (done.named("done"),), |job: Lent<u32>| {
+        (*job * 10,)
+    });
+    let record = calls.clone();
+    work.guard(Guard::function("ready", ("job",), move |job: &u32| {
+        record.record("guard", job);
+        assert!(fails != "guard", "the guard fails");
+        true
+    }));
+    let record = calls.clone();
+    work.priority(Priority::function("urgency", ("job",), move |job: &u32| {
+        record.record("priority", job);
+        assert!(fails != "priority", "the priority fails");
+        if fails == "nan" { f64::NAN } else { 0.0 }
+    }));
+    work.inline();
+    if external {
+        work.reads_external_state(ExternalState::new().what("the record of calls"));
+    }
+    if fails == "timing" {
+        let record = calls.clone();
+        work.timing(Timing::function(
+            "when",
+            (),
+            move |start: SystemTime| -> Option<SystemTime> {
+                record.record("timing", since_nine(start));
+                panic!("the timing fails")
+            },
+        ));
+    }
+    built(b)
+}
+
 // ----- what a test expects ----------------------------------------------------
 
 /// Compares the calls `made` during one act with those `expected`, in

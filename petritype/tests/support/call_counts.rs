@@ -685,12 +685,13 @@ pub const DECLARED: [&str; 3] = [CAN_LAUNCH, GUARD_SAYS_NO, TOKEN_IN_USE];
 
 /// The functions that record their calls, by the name a call is written
 /// with.
-pub const FUNCTIONS: [&str; 12] = [
+pub const FUNCTIONS: [&str; 13] = [
     "key",
     "filter",
     "inhibitor_filter",
     "filter_over_all",
     "guard",
+    "bind",
     "priority",
     "selector",
     "timing",

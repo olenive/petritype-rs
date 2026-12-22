@@ -43,8 +43,11 @@ pub enum BuildError {
     /// [`ResetArc`](crate::ResetArc) takes what they leave, and then a
     /// [`SurveyArc`](crate::SurveyArc) reads what is left. Two arcs of all
     /// of one kind would split the tokens both accept by the order they are
-    /// declared in. Reported for the first place in arc order that has a
-    /// second.
+    /// declared in. Two reset arcs its
+    /// [binding function](crate::binding_function) decides may share a
+    /// place: they are handed the same candidates, and its answer gives
+    /// each token to one of them. Reported for the first place in arc order
+    /// that has a second.
     #[error(
         "transition {transition:?} reads place {place:?} through two {}s; a transition has at \
          most one ResetArc and one SurveyArc on a place",
@@ -1421,12 +1424,13 @@ pub enum GuardRefusal {
 /// nothing; a name asked for twice; then, for each name it asks for in
 /// order, one that is no arc of its transition and no parameter of the
 /// net, one that names two things it could be handed, an inhibitor arc,
-/// candidates asked of what is no input arc that takes all, an arc of all
-/// asked for other than as candidates, an arc it decides that has a filter
-/// over all or whose number a reach entry follows, a survey it reads beside
-/// an arc of all on its place, and a type that is not what the name hands
-/// it; and last, what it gives: a name given twice, one that is no arc it
-/// decides, tokens of another type than the arc's, and an arc it decides
+/// candidates asked of what is no input arc that takes, an arc of all
+/// asked for other than as candidates, an arc of all it decides that has a
+/// filter over all or whose number a reach entry follows, a survey it reads
+/// beside an arc of all or an arc it decides on its place, and a type that
+/// is not what the name hands it; then an arc it decides that a `same_key`
+/// pairs; and last, what it gives: a name given twice, one that is no arc
+/// it decides, tokens of another type than the arc's, and an arc it decides
 /// that it does not give.
 ///
 /// Its `Display` names the function; the [`BuildError`] names its
@@ -1506,19 +1510,6 @@ pub enum BindingFunctionRefusal {
         /// Whether the arc is a survey arc, which reads all.
         survey: bool,
     },
-    /// It asks for the candidates of an input arc that takes a number,
-    /// whose tokens the engine picks: a binding function does not yet
-    /// choose them.
-    CandidatesOfNumber {
-        /// The function's name.
-        function: String,
-        /// The arc.
-        arc: String,
-        /// How many tokens the arc takes.
-        count: u32,
-        /// Whether the arc declares a list.
-        list: bool,
-    },
     /// It asks for the candidates of an output arc, which hands the level
     /// of its place.
     CandidatesOfOutput {
@@ -1568,8 +1559,8 @@ pub enum BindingFunctionRefusal {
         reaching: String,
     },
     /// It asks for a survey arc on a place where an arc of all of its
-    /// transition takes: the survey reads what the firing's takes leave,
-    /// which depends on its own answer.
+    /// transition, or an arc it decides, takes: the survey reads what the
+    /// firing's takes leave, which depends on its own answer.
     SurveyBesideTake {
         /// The function's name.
         function: String,
@@ -1577,8 +1568,23 @@ pub enum BindingFunctionRefusal {
         arc: String,
         /// Its place.
         place: String,
-        /// The arc of all that takes there.
+        /// The first arc declared that takes there.
         takes: String,
+        /// Whether that arc takes a number whose tokens the function
+        /// picks, rather than all.
+        picks: bool,
+    },
+    /// It decides an input arc that a `same_key` of the guard pairs: the
+    /// engine would look its partner up before the function picks it.
+    PairedBySameKey {
+        /// The function's name.
+        function: String,
+        /// The arc it decides.
+        arc: String,
+        /// The key the `same_key` pairs it by.
+        key: String,
+        /// The arc the `same_key` pairs it with.
+        other: String,
     },
     /// Its argument for a name is not what that name hands it:
     /// `Candidates<'_, T>` for an arc it decides, `&T` or `&[&T]` for an
@@ -1727,18 +1733,6 @@ impl BindingFunctionRefusal {
                     "a read arc, which reads the tokens the engine picks"
                 }
             ),
-            R::CandidatesOfNumber {
-                function,
-                arc,
-                count,
-                list,
-            } => format!(
-                "{} asks for {arc:?} as Candidates, but input arc {arc:?} takes {count}: a binding \
-                 function does not yet choose the tokens of an arc that takes a number, which \
-                 the engine picks. Take it as a guard takes the arc, {} for the place's T",
-                said(function),
-                if *list { "&[&T]" } else { "&T" }
-            ),
             R::CandidatesOfOutput {
                 function,
                 arc,
@@ -1792,10 +1786,28 @@ impl BindingFunctionRefusal {
                 arc,
                 place,
                 takes,
+                picks,
             } => format!(
                 "{} asks for {arc:?}, a survey arc on place {place:?}, where input arc {takes:?} \
-                 takes all: the survey reads what the firing's takes leave, and so what the \
-                 function's own answer leaves, which it cannot be handed before it answers",
+                 {}: the survey reads what the firing's takes leave, and so what the function's \
+                 own answer leaves, which it cannot be handed before it answers",
+                said(function),
+                if *picks {
+                    "takes the tokens it picks"
+                } else {
+                    "takes all"
+                }
+            ),
+            R::PairedBySameKey {
+                function,
+                arc,
+                key,
+                other,
+            } => format!(
+                "{} decides input arc {arc:?}, which the guard's same_key pairs by its key \
+                 {key:?} with input arc {other:?}; an arc whose tokens the binding function picks \
+                 is paired by no same_key: pair the tokens in the binding function, or leave the \
+                 arc to the engine",
                 said(function)
             ),
             R::TypeMismatch {

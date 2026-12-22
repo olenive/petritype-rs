@@ -60,7 +60,7 @@ on 2026-12-22. Where they still differ, the reason is one of language.
 | A place or transition named by a library refusal | By its name. | `Display` adds its id, `place "Inbox" (PlaceId(1))`; `NetError::message_naming`, which the runner tells, names it alone. | A Rust error carries the typed id a program matches on. |
 | A fire of a transition the net does not have | Names the name given. | `no such transition: TransitionId(5)`; the runner names the name it was given. | A Rust program names a transition by its typed id. |
 | The holder of a token a firing of the net around a subnet reads, at its port | Named, in a wait and a refusal. | `a firing of a net around this one reads …`; the runner names it. | A Rust net holds no reference to the net around it. |
-| How a binding function's refusal says to write an argument | `Annotate it with the arc's own type`, `annotate it with the parameter's type`, `annotate it Candidates[T]`, and, for an arc of a number, `list[T] for the place's T`. | `Take it as a guard takes the arc`, `take it as &T, the parameter's type`, `take it as Candidates<'_, T>`, and `&[&T] for the place's T`. | Rust reads an argument's type, written in the signature, not an annotation. |
+| How a binding function's refusal says to write an argument | `Annotate it with the arc's own type`, `annotate it with the parameter's type`, `annotate it Candidates[T]`. | `Take it as a guard takes the arc`, `take it as &T, the parameter's type`, `take it as Candidates<'_, T>`. | Rust reads an argument's type, written in the signature, not an annotation. |
 | Why no thread could be had | The exception's type and words: `(RuntimeError: can't start new thread)`. | The `io::Error`'s words alone. | The error is always an `io::Error`. |
 
 ## DOT drawings

@@ -144,6 +144,12 @@ impl Busy {
         }
     }
 
+    /// Whether it passes over no token: the search that counts every token
+    /// in its place, busy or not, for whether a transition is enabled.
+    pub(crate) fn counts_every_token(self) -> bool {
+        !self.reads && !self.nets && !self.reserved
+    }
+
     /// This, for the input arc at `arc` of `transition` on the place `slot`
     /// holds the tokens of: `None`, so that every token may be chosen, for
     /// an inhibitor arc, and when the arc passes over nothing there. A place

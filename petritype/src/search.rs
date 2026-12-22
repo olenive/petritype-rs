@@ -1290,9 +1290,8 @@ impl<'s> Search<'s> {
     }
 
     /// What follows a whole choice of the arcs the engine picks, in
-    /// `chosen`, in order: the binding function asked of what it is handed
-    /// ([`answered`](Search::answered)), and the `at least` of each arc it
-    /// decides judged; each arc of all it leaves to the default takes what
+    /// `chosen`, in order: what the arcs the binding function decides take
+    /// ([`decided`](Search::decided)), and the `at least` of each judged; each arc of all it leaves to the default takes what
     /// fits, its bound worked out again counting the answer, and each
     /// survey arc reads what is left; the whole binding judged against the
     /// places' limits; and the guards named in `after`, which name an arc
@@ -1300,17 +1299,10 @@ impl<'s> Search<'s> {
     /// where every part accepts it.
     fn settled(&self, chosen: &mut [Option<Chosen>], after: &[usize]) -> bool {
         let transition = self.transition;
-        let Some(answer) = self.answered(chosen) else {
+        let Some(answer) = self.decided(chosen) else {
             return false;
         };
-        let binding = transition
-            .binding
-            .as_ref()
-            .expect("the build checked a binding function");
-        for (positions, &asked) in answer.into_iter().zip(&binding.gives) {
-            let crate::binding_function::Asked::Decided(arc) = binding.inputs[asked] else {
-                unreachable!("the build checked it gives the arcs it decides");
-            };
+        for (arc, positions) in answer {
             let (place, kind) = transition.inputs[arc];
             if let Count::All { at_least } = kind.count
                 && positions.len() < at_least as usize
@@ -1320,12 +1312,16 @@ impl<'s> Search<'s> {
             let Some(slot) = slot_of(self.places, place) else {
                 return false;
             };
-            chosen[arc] = Some(Chosen::Many(
-                positions
-                    .into_iter()
-                    .map(|at| (at, slot.tokens[at].0))
-                    .collect(),
-            ));
+            // An arc of one token hands it as it is.
+            chosen[arc] = Some(match positions[..] {
+                [at] if kind.gives_one() => Chosen::One(at, slot.tokens[at].0),
+                _ => Chosen::Many(
+                    positions
+                        .into_iter()
+                        .map(|at| (at, slot.tokens[at].0))
+                        .collect(),
+                ),
+            });
         }
         // The takes known before an arc of all left to the default
         // chooses: the engine's and the function's.
@@ -1395,20 +1391,129 @@ impl<'s> Search<'s> {
         after.iter().all(|&guard| self.passes(guard, chosen))
     }
 
+    /// What the arcs the binding function decides take once the engine
+    /// chose `chosen`: for each, in declaration order, the positions of its
+    /// tokens, oldest first; `None` for no binding.
+    ///
+    /// Each is handed its candidates ([`candidates_decided`](Search::candidates_decided)).
+    /// Where an arc of a number has fewer than its number, the function is
+    /// not asked and the choice has no binding; but where tokens in use
+    /// would make up the number, the search that counts them finds the
+    /// binding the transition waits with ([`waiting`](Search::waiting)).
+    /// Else a designer's function is asked ([`answered`](Search::answered)).
+    fn decided(&self, chosen: &[Option<Chosen>]) -> Option<Vec<(usize, Vec<usize>)>> {
+        let transition = self.transition;
+        let binding = transition
+            .binding
+            .as_ref()
+            .expect("the build checked a binding function");
+        let handed: Vec<Vec<(usize, TokenId)>> = binding
+            .decides
+            .iter()
+            .map(|&arc| self.candidates_decided(arc, chosen))
+            .collect();
+        let mut waits = false;
+        for (&arc, free) in binding.decides.iter().zip(&handed) {
+            let Some(number) = transition.inputs[arc].1.count.weight() else {
+                continue;
+            };
+            if free.len() >= number as usize {
+                continue;
+            }
+            if !self.busy.counts_every_token()
+                || self.decided_tokens(arc, chosen, true).len() < number as usize
+            {
+                return None;
+            }
+            waits = true;
+        }
+        if waits {
+            return self.waiting(&handed, chosen);
+        }
+        let mut answer = self.answered(chosen, &handed)?;
+        answer.sort_unstable_by_key(|&(arc, _)| arc);
+        Some(answer)
+    }
+
+    /// The binding a transition waits with, in the search that counts the
+    /// tokens in use, where tokens in use would make up the number of an
+    /// arc of a number its binding function decides, the function not
+    /// asked: each arc of a number it decides is given its oldest tokens,
+    /// counting those in use, as an arc of a number the engine picks waits
+    /// with, and each arc of all it decides the oldest of its candidates
+    /// that its `at least` needs, each token to one arc; `None` where too
+    /// few are left. `handed` is each arc's candidates, in declaration
+    /// order.
+    fn waiting(
+        &self,
+        handed: &[Vec<(usize, TokenId)>],
+        chosen: &[Option<Chosen>],
+    ) -> Option<Vec<(usize, Vec<usize>)>> {
+        let transition = self.transition;
+        let binding = transition
+            .binding
+            .as_ref()
+            .expect("the build checked a binding function");
+        let mut used: Vec<(PlaceId, usize)> = Vec::new();
+        let mut answer = Vec::with_capacity(handed.len());
+        for (&arc, free) in binding.decides.iter().zip(handed) {
+            let (place, kind) = transition.inputs[arc];
+            let (pool, number) = match kind.count {
+                Count::All { at_least } => (free.clone(), at_least),
+                count => (
+                    self.decided_tokens(arc, chosen, true),
+                    count.weight().unwrap_or(1),
+                ),
+            };
+            let taking: Vec<usize> = pool
+                .into_iter()
+                .map(|(at, _)| at)
+                .filter(|&at| !used.contains(&(place, at)))
+                .take(number as usize)
+                .collect();
+            if taking.len() < number as usize {
+                return None;
+            }
+            used.extend(taking.iter().map(|&at| (place, at)));
+            answer.push((arc, taking));
+        }
+        Some(answer)
+    }
+
     /// The free tokens the filter of the arc at `arc`, which the binding
     /// function decides, accepts, as `(position, token)` oldest first: none
     /// an arc the engine picks chose in `chosen`, none set aside, none in
     /// use to an arc that takes, whatever the search counts, and on an arc
     /// that reaches, none whose nets lack what its reach needs.
     fn candidates_decided(&self, arc: usize, chosen: &[Option<Chosen>]) -> Vec<(usize, TokenId)> {
+        self.decided_tokens(arc, chosen, false)
+    }
+
+    /// [`candidates_decided`](Search::candidates_decided), with the tokens
+    /// in use counted where `in_use_too`: what makes up the number of an
+    /// arc of a number the transition waits for.
+    fn decided_tokens(
+        &self,
+        arc: usize,
+        chosen: &[Option<Chosen>],
+        in_use_too: bool,
+    ) -> Vec<(usize, TokenId)> {
         let transition = self.transition;
         let (place, _) = transition.inputs[arc];
         let Some(slot) = slot_of(self.places, place) else {
             return Vec::new();
         };
-        let busy = Busy::launching().for_arc(transition, arc, Some(slot));
+        let busy = if in_use_too {
+            None
+        } else {
+            Busy::launching().for_arc(transition, arc, Some(slot))
+        };
         let aside = self.aside_in(place);
-        let read = self.read_in(place);
+        let read = if in_use_too {
+            Vec::new()
+        } else {
+            self.read_in(place)
+        };
         let taken: Vec<usize> = chosen
             .iter()
             .enumerate()
@@ -1429,20 +1534,54 @@ impl<'s> Search<'s> {
     }
 
     /// What the binding function answers once the engine chose `chosen`:
-    /// for each arc it gives, in the order of its gives, the positions of
-    /// the tokens it answered there, oldest first; `None` where it says
-    /// nothing can move, or where a survey it reads is short of its least.
+    /// for each arc it gives, in the order of its gives, the arc and the
+    /// positions of the tokens it answered there, oldest first; `None`
+    /// where it says nothing can move, or where a survey it reads is short
+    /// of its least.
     ///
     /// It is handed what it names: each arc the engine picks as a guard is
-    /// handed it, the candidates of each arc it decides with its place's
-    /// level ([`candidates_decided`](Search::candidates_decided),
-    /// [`level`](crate::limits::level)), what a survey it names reads of
+    /// handed it, the candidates of each arc it decides, `handed` in
+    /// declaration order, with its place's level
+    /// ([`level`](crate::limits::level)), what a survey it names reads of
     /// what the engine's picks leave, the level of each output arc's place
     /// and each parameter's value. Asked once of what it is handed in the
     /// working-out, and read from its notes after; what it fails with, a
-    /// panic or an answer of a token it was not handed, goes on marked as
-    /// its failure ([`Failed`](crate::binding_function::Failed)).
-    fn answered(&self, chosen: &[Option<Chosen>]) -> Option<Vec<Vec<usize>>> {
+    /// panic or an answer it should not give ([`judged`](Search::judged)),
+    /// goes on marked as its failure
+    /// ([`Failed`](crate::binding_function::Failed)).
+    fn answered(
+        &self,
+        chosen: &[Option<Chosen>],
+        candidates: &[Vec<(usize, TokenId)>],
+    ) -> Option<Vec<(usize, Vec<usize>)>> {
+        use crate::binding_function::Asked;
+        let binding = self
+            .transition
+            .binding
+            .as_ref()
+            .expect("the build checked a binding function");
+        let answer = self.asked_of(chosen, candidates)?;
+        Some(
+            answer
+                .into_iter()
+                .zip(&binding.gives)
+                .map(|(positions, &asked)| {
+                    let Asked::Decided(arc) = binding.inputs[asked] else {
+                        unreachable!("the build checked it gives the arcs it decides");
+                    };
+                    (arc, positions)
+                })
+                .collect(),
+        )
+    }
+
+    /// [`answered`](Search::answered), each arc's positions in the order of
+    /// its gives.
+    fn asked_of(
+        &self,
+        chosen: &[Option<Chosen>],
+        candidates: &[Vec<(usize, TokenId)>],
+    ) -> Option<Vec<Vec<usize>>> {
         use crate::binding_function::Asked;
         let transition = self.transition;
         let binding = transition
@@ -1505,7 +1644,12 @@ impl<'s> Search<'s> {
                     handed.push((Some(read), None));
                 }
                 Asked::Decided(arc) => {
-                    let free = Chosen::Many(self.candidates_decided(*arc, chosen));
+                    let at = binding
+                        .decides
+                        .iter()
+                        .position(|decided| decided == arc)
+                        .expect("an arc it asks for as candidates is one it decides");
+                    let free = Chosen::Many(candidates[at].clone());
                     let level = level_of(transition.inputs[*arc].0);
                     positions(&mut key, &free);
                     figures(&mut key, &level);
@@ -1643,6 +1787,18 @@ impl<'s> Search<'s> {
                 }
                 taken.push((place, free[found]));
                 positions.push(free[found]);
+            }
+            if let Some(number) = transition.inputs[arc].1.count.weight()
+                && positions.len() != number as usize
+            {
+                let answered = positions.len();
+                panic!(
+                    "{} answered {answered} token{} for input arc {:?}, which takes {number}; it \
+                     answers exactly the arc's number of the tokens it was handed",
+                    said(),
+                    if answered == 1 { "" } else { "s" },
+                    transition.input_names[arc]
+                );
             }
             positions.sort_unstable();
             judged.push(positions);

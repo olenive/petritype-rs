@@ -16,7 +16,8 @@
 //! leave, and then a survey arc reads what is left, whatever the order
 //! declared. Two reset arcs, or two survey arcs, of one transition on one
 //! place are refused when the net is built ([`check`],
-//! [`BuildError::ArcCannotSharePlace`]).
+//! [`BuildError::ArcCannotSharePlace`]), but two reset arcs its binding
+//! function decides, which are handed the same candidates.
 
 use std::collections::HashMap;
 
@@ -44,8 +45,11 @@ pub(crate) fn shared_arcs(inputs: &[(PlaceId, crate::arc::ArcKind)]) -> Vec<usiz
 
 /// Refuses a transition that reads one place through two reset arcs, or
 /// through two survey arcs: [`BuildError::ArcCannotSharePlace`] for the
-/// first place in arc order that has a second.
+/// first place in arc order that has a second. Two reset arcs its binding
+/// function decides may share a place: they are handed the same
+/// candidates, and its answer gives each token to one of them.
 pub(crate) fn check(transition: &TransitionSlot, places: &[PlaceSlot]) -> Result<(), BuildError> {
+    let decided = crate::binding_function::decided_as_declared(transition);
     for (at, &arc) in transition.shared.iter().enumerate() {
         let (place, kind) = transition.inputs[arc];
         if !matches!(kind.count, crate::arc::Count::All { .. }) {
@@ -56,6 +60,7 @@ pub(crate) fn check(transition: &TransitionSlot, places: &[PlaceSlot]) -> Result
             other_place == place
                 && other_kind.does == kind.does
                 && matches!(other_kind.count, crate::arc::Count::All { .. })
+                && !(kind.consumes() && decided.contains(&arc) && decided.contains(&other))
         }) {
             return Err(BuildError::ArcCannotSharePlace {
                 transition: transition.name.clone(),

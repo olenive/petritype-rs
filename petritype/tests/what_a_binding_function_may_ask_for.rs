@@ -1,9 +1,10 @@
 //! What a binding function may ask for, checked when its net is built: each
 //! name it asks for is an input arc, an output arc or a net parameter; it
-//! decides each input arc of all it names, taken as `Candidates`, and no
-//! other arc; an arc it decides has no filter over all and no reach entry
-//! following it; a survey it reads has no arc of all beside it; a batch
-//! transition has none; and what it gives is the arcs it decides. Each
+//! decides each input arc that takes it names as `Candidates`, and each
+//! arc of all it names; an arc of all it decides has no filter over all and
+//! no reach entry following it; a survey it reads has no arc of all and no
+//! arc it decides beside it; a batch transition has none; and what it
+//! gives is the arcs it decides. Each
 //! refusal names the transition, the function and what it asks for, and
 //! says why.
 
@@ -355,30 +356,20 @@ fn candidates_on_a_survey_arc() {
     );
 }
 
-/// For this version alone: the arcs of a number are the engine's to pick.
 #[test]
-fn candidates_on_an_arc_of_a_number() {
-    fn fixed<'a>(a: Candidates<'a, u32>, b: Candidates<'a, u32>) -> Option<(Vec<&'a u32>,)> {
-        let _ = b;
-        Some((a.to_vec(),))
+fn candidates_on_an_arc_of_a_number_which_it_picks() {
+    fn fixed<'a>(
+        a: Candidates<'a, u32>,
+        b: Candidates<'a, u32>,
+    ) -> Option<(Vec<&'a u32>, Vec<&'a u32>)> {
+        Some((a.to_vec(), b.iter().copied().take(1).collect()))
     }
-    let (refusal, words) = refused(net_of(giving_a!(fixed, ("a", "b")), Outputs::Out, &[]));
-    assert_eq!(
-        refusal,
-        BindingFunctionRefusal::CandidatesOfNumber {
-            function: "fixed".to_owned(),
-            arc: "b".to_owned(),
-            count: 1,
-            list: false
-        }
-    );
-    assert_eq!(
-        words,
-        "the binding function \"fixed\" of transition \"T\" asks for \"b\" as Candidates, but \
-         input arc \"b\" takes 1: a binding function does not yet choose the tokens of an arc \
-         that takes a number, which the engine picks. Take it as a guard takes the arc, &T for \
-         the place's T"
-    );
+    net_of(
+        BindingFunction::function("fixed", ("a", "b"), ("a", "b"), fixed),
+        Outputs::Out,
+        &[],
+    )
+    .expect("the net builds");
 }
 
 #[test]
@@ -560,7 +551,8 @@ fn a_survey_it_reads_on_a_place_where_an_arc_of_all_takes() {
             function: "survey".to_owned(),
             arc: "s".to_owned(),
             place: "A".to_owned(),
-            takes: "a".to_owned()
+            takes: "a".to_owned(),
+            picks: false
         }
     );
     assert_eq!(

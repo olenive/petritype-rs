@@ -2,13 +2,18 @@
 //! what a firing takes, before it starts.
 //!
 //! A transition's arcs declare the limits, and its binding function chooses
-//! within them. It decides each input arc that takes all it asks for as
-//! [`Candidates`]: it is handed every free token the arc's filter accepts
-//! that no arc the engine picks chose, oldest first, with the [`Level`] of
-//! the arc's place, and answers the tokens the arc takes. The engine still
-//! picks the tokens of every other arc by its search, and hands the
-//! function those it names as it hands a guard; an output arc it names
-//! hands the level of its place, and a parameter its value.
+//! within them. It decides each input arc that takes, of a number or of
+//! all, that it asks for as [`Candidates`]: it is handed every free token
+//! the arc's filter accepts that no arc the engine picks chose, oldest
+//! first, with the [`Level`] of the arc's place, and answers the tokens the
+//! arc takes, exactly its number for an arc of a number. Two arcs it
+//! decides on one place are handed the same candidates. With fewer
+//! candidates than an arc of a number's number it is not asked, and that
+//! choice of the engine's has no binding; where tokens in use would make up
+//! the number, the transition waits for a free one. The engine still picks
+//! the tokens of every other arc by its search, and hands the function
+//! those it names as it hands a guard; an output arc it names hands the
+//! level of its place, and a parameter its value.
 //!
 //! What it is handed for each name it asks for is fixed by what the name is,
 //! and checked when the net is built
@@ -16,7 +21,7 @@
 //!
 //! | the name is | the binding function is handed |
 //! |---|---|
-//! | an input arc that takes all, which it decides | `Candidates<'_, T>`, oldest first, with `.level()` |
+//! | an input arc that takes, which it decides | `Candidates<'_, T>`, oldest first, with `.level()` |
 //! | an input arc the engine picks, a take or a read | `&T`, or `&[&T]` for a list, as a guard is |
 //! | a survey arc | `&[&T]`, what the engine's picks leave |
 //! | an output arc | `&Level<i64>`, the level of its place |
@@ -49,8 +54,9 @@
 //! declared so
 //! ([`reads_external_state`](crate::TransitionBuilder::reads_external_state)),
 //! as a guard is, and asked again in each piece of work. A panic in
-//! it, or an answer of a token it was not handed or of one token twice, is
-//! its failure: a status tells it as
+//! it, or an answer of a token it was not handed, of one token twice or of
+//! another number of tokens than an arc of a number takes, is its failure:
+//! a status tells it as
 //! [`binding_failed`](crate::TransitionStatus::binding_failed), and a
 //! fire, a step or a run panics with it, as with a guard's.
 //!
@@ -239,10 +245,12 @@ impl BindingFunction {
     /// is given to, an output arc of it, or a parameter of the net,
     /// `("parcels", "van", "most")`, and `("parcels",)` for one; `f` takes
     /// one argument per name, in the same order, and each argument's type
-    /// says what it is ([module](crate::binding_function)): an input arc it
-    /// takes as `Candidates<'_, T>` is one it decides. `gives` names the
-    /// arcs it decides, and `f` answers `Option` of a tuple of one
-    /// `Vec<&T>` per name, `()` where it gives none.
+    /// says what it is ([module](crate::binding_function)): an input arc
+    /// that takes, of a number or of all, that it takes as
+    /// `Candidates<'_, T>` is one it decides. `gives` names the arcs it
+    /// decides, and `f` answers `Option` of a tuple of one `Vec<&T>` per
+    /// name, `()` where it gives none: exactly its number of tokens for an
+    /// arc of a number.
     ///
     /// The name is what the wire and a drawing show of it, and one name
     /// stands for one function in a net, among its filters, guards,
@@ -250,8 +258,9 @@ impl BindingFunction {
     /// functions ([`BuildError::DuplicateFunctionName`](crate::BuildError::DuplicateFunctionName)).
     /// It is asked as a question, which changes no net and gives the same
     /// answer for the same inputs. A panic in it, or an answer of a token
-    /// it was not handed or of one token twice, goes on to the caller of
-    /// whatever asked it, as a guard's panic does.
+    /// it was not handed, of one token twice or of another number than an
+    /// arc of a number takes, goes on to the caller of whatever asked it,
+    /// as a guard's panic does.
     pub fn function<Names, Gives, Args, Answer, F>(
         name: impl Into<String>,
         asks: Names,
@@ -400,6 +409,15 @@ pub(crate) fn check(
         });
     }
     let meta = |place: PlaceId| &places[place.0 as usize].meta;
+    // The names it asks for as candidates: the arcs it decides, where they
+    // are input arcs that take.
+    let decided_names: Vec<&String> = function
+        .asks
+        .iter()
+        .zip(&function.handed)
+        .filter(|(_, handed)| handed.candidates)
+        .map(|(name, _)| name)
+        .collect();
     let mut inputs = Vec::with_capacity(function.asks.len());
     for (name, handed) in function.asks.iter().zip(&function.handed) {
         let input = transition.input_names.iter().position(|arc| arc == name);
@@ -482,17 +500,15 @@ pub(crate) fn check(
                             survey,
                         });
                     }
-                    if survey
-                        && let Some(takes) = transition
-                            .inputs
-                            .iter()
-                            .position(|&(other, kind)| other == place && kind.takes_every())
-                    {
+                    // A survey reads what the takes on its place leave: an
+                    // arc of all's, or one the function picks the tokens of.
+                    if survey && let Some(takes) = taking_at(transition, place, &decided_names) {
                         return Err(R::SurveyBesideTake {
                             function: named(),
                             arc: name.clone(),
                             place: meta(place).name.clone(),
                             takes: transition.input_names[takes].clone(),
+                            picks: !transition.inputs[takes].1.takes_every(),
                         });
                     }
                     (
@@ -502,22 +518,28 @@ pub(crate) fn check(
                             handed: held,
                         },
                     )
-                } else if let Some(count) = kind.count.weight() {
+                } else if kind.count.weight().is_some() {
+                    // An arc of a number: the function picks its tokens
+                    // where it takes them as candidates, a list whatever the
+                    // arc hands the transition function; the engine
+                    // otherwise.
                     if candidates {
-                        return Err(R::CandidatesOfNumber {
-                            function: named(),
-                            arc: name.clone(),
-                            count,
-                            list: !kind.gives_one(),
-                        });
+                        (
+                            Asked::Decided(arc),
+                            BindingHanded {
+                                candidates: true,
+                                handed: Handed { list: true, ..held },
+                            },
+                        )
+                    } else {
+                        (
+                            Asked::Arc(arc),
+                            BindingHanded {
+                                candidates,
+                                handed: held,
+                            },
+                        )
                     }
-                    (
-                        Asked::Arc(arc),
-                        BindingHanded {
-                            candidates,
-                            handed: held,
-                        },
-                    )
                 } else {
                     if !candidates {
                         return Err(R::AllNotAsCandidates {
@@ -570,6 +592,32 @@ pub(crate) fn check(
             });
         }
         inputs.push(asked);
+    }
+    // An arc it decides is paired by no `same_key`, whose partner the
+    // engine would look up before the function picks it: each pair as
+    // written, its first side first.
+    let mut pairs = Vec::new();
+    if let Some(guard) = &transition.guard {
+        guard.visit(&mut |part| {
+            if let crate::guard::GuardInfo::SameKey { arcs } = part {
+                pairs.push(arcs);
+            }
+        });
+    }
+    for [first, second] in pairs {
+        for (side, other) in [(first, second), (second, first)] {
+            let decided = inputs.iter().any(|input| {
+                matches!(input, Asked::Decided(arc) if transition.input_names[*arc] == side.arc)
+            });
+            if decided {
+                return Err(R::PairedBySameKey {
+                    function: named(),
+                    arc: side.arc.clone(),
+                    key: side.key.clone(),
+                    other: other.arc.clone(),
+                });
+            }
+        }
     }
     // The arcs it decides, in the order it asks for them, for a refusal's
     // words.
@@ -633,6 +681,31 @@ pub(crate) fn check(
     })))
 }
 
+/// The input arcs of `transition` that take and that its binding function
+/// asks for as candidates, by index, read off its declaration before the
+/// build checks it: what the check of arcs that share a place counts as
+/// decided. None without one.
+pub(crate) fn decided_as_declared(transition: &TransitionSlot) -> Vec<usize> {
+    let Some(function) = transition.binding_function.as_ref() else {
+        return Vec::new();
+    };
+    transition
+        .inputs
+        .iter()
+        .zip(&transition.input_names)
+        .enumerate()
+        .filter(|(_, ((_, kind), name))| {
+            kind.consumes()
+                && function
+                    .asks
+                    .iter()
+                    .zip(&function.handed)
+                    .any(|(asked, handed)| asked == *name && handed.candidates)
+        })
+        .map(|(arc, _)| arc)
+        .collect()
+}
+
 /// The refusal of a binding function on `transition` where it fires in
 /// batches, as its batch is checked: each time of a batch firing takes a
 /// number of tokens, and no arc of it takes all.
@@ -641,6 +714,19 @@ pub(crate) fn refused_on_batch(transition: &TransitionSlot) -> Option<BindingFun
     transition.batch.map(|_| BindingFunctionRefusal::OnBatch {
         function: function.name.clone(),
     })
+}
+
+/// The first input arc of `transition` that takes from `place` all, or
+/// the tokens its binding function picks, an arc named in `decided`: what
+/// a survey there reads what is left by.
+fn taking_at(transition: &TransitionSlot, place: PlaceId, decided: &[&String]) -> Option<usize> {
+    transition
+        .inputs
+        .iter()
+        .zip(&transition.input_names)
+        .position(|(&(at, kind), name)| {
+            at == place && kind.consumes() && (kind.takes_every() || decided.contains(&name))
+        })
 }
 
 /// What one value of `type_id` hands a binding function, `&T`.
@@ -1084,6 +1170,53 @@ mod tests {
         );
         assert_eq!(checked.decides, [1], "the arc it takes as candidates");
         assert_eq!(checked.gives, [1], "its gives found among its names");
+    }
+
+    /// Which arcs it picks is recorded with its transition, and the place of
+    /// each is a level it reads.
+    #[test]
+    fn an_arc_of_a_number_it_takes_as_candidates_is_one_it_decides_and_its_place_a_level_it_reads()
+    {
+        fn first(parcels: Candidates<'_, u32>) -> Option<(Vec<&u32>,)> {
+            Some((parcels.iter().copied().take(2).collect(),))
+        }
+        let mut b = crate::NetBuilder::new();
+        let shelf = b.place::<u32>("Shelf");
+        let pallets = b.place::<u32>("Pallets");
+        let vans = b.place::<u32>("Vans");
+        b.transition(
+            "Load",
+            (
+                crate::TakeArc::new(shelf).list_of(2).named("parcels"),
+                crate::TakeArc::new(pallets).named("pallet"),
+            ),
+            (vans.named("van"),),
+            |_: Vec<crate::Lent<u32>>, pallet: crate::Lent<u32>| (*pallet,),
+        )
+        .binding_function(BindingFunction::function(
+            "first",
+            ("parcels",),
+            ("parcels",),
+            first,
+        ));
+        b.transition(
+            "Other",
+            (crate::TakeArc::new(pallets).named("pallet"),),
+            (vans.named("van"),),
+            |pallet: crate::Lent<u32>| (*pallet,),
+        );
+        let net = b.build().expect("the net builds");
+        let checked = net.transitions[0]
+            .binding
+            .as_ref()
+            .expect("read when built");
+        assert_eq!(checked.inputs, [Asked::Decided(0)]);
+        assert_eq!(checked.decides, [0]);
+        assert!(net.transitions[1].binding.is_none());
+        assert_eq!(
+            crate::kept::levels_read(&net.transitions[0]).collect::<Vec<_>>(),
+            [shelf.id()]
+        );
     }
 
     #[test]

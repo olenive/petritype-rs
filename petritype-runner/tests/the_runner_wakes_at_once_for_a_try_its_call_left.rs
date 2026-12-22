@@ -11,7 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use petritype::control::Control;
 use petritype::{
-    Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, Stepping, TakeArc, Timing, TransitionBuilder,
+    Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, Stepping, TakeArc, Timing,
+    TransitionBuilder, TransitionId,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
@@ -59,10 +60,11 @@ fn doing<'b>(
 }
 
 /// `Other`, which fails its first try, its second due 5 seconds on.
-fn other(b: &mut NetBuilder) {
+fn other(b: &mut NetBuilder) -> TransitionId {
     doing(b, "Other", |call| call > 1)
         .tries(2)
-        .wait_between_tries(Timing::after(secs(5)));
+        .wait_between_tries(Timing::after(secs(5)))
+        .id()
 }
 
 /// `Mine`, of four tries, the first two failing: its second due `first`
@@ -303,5 +305,35 @@ fn what_a_request_s_own_firing_held_back_in_a_net_happens_at_a_wake_at_once() {
         };
         assert_eq!(h.woken(), expected, "{case}");
         assert_eq!(h.owner.wake_in(), None, "{case}");
+    }
+}
+
+/// `Other`'s try comes due while its transition is switched off, and a wake
+/// of the runner's passes over it. Once a request switches the transition on, by name or by a press, the
+/// runner wakes at once for the try, and for nothing once it has launched.
+#[test]
+fn a_due_try_switched_on_launches_at_a_wake_at_once() {
+    for by in ["switch_on", "press"] {
+        let mut h = H::load(|b, _| {
+            let other = other(b);
+            b.control(Control::switch("trying", "Trying", other));
+        });
+        let switch = |h: &mut H, on: bool| match (by, on) {
+            ("press", _) => h.send("press", json!({"control": "trying", "value": on})),
+            (_, true) => h.send("switch_on", json!({"transition": "Other"})),
+            (_, false) => h.send("switch_off", json!({"transition": "Other"})),
+        };
+        h.send("fire", json!({"transition": "Other"}));
+        switch(&mut h, false);
+        assert_eq!(h.owner.wake_in(), None, "{by}: due nowhere");
+        h.hand.move_on(secs(6));
+        assert!(told(&h.input(Input::Tick)).is_empty(), "{by}");
+        assert_eq!(h.owner.wake_in(), None, "{by}: due nowhere still");
+        let told = switch(&mut h, true);
+        assert!(told.is_empty(), "{by}: a setting launches nothing");
+        assert_eq!(h.woken(), OTHER, "{by}");
+        assert_eq!(h.owner.wake_in(), None, "{by}");
+        switch(&mut h, true);
+        assert_eq!(h.owner.wake_in(), None, "{by}: nothing is due");
     }
 }

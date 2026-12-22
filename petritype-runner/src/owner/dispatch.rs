@@ -560,6 +560,7 @@ impl Owner {
                 } else {
                     JsonCommand::SwitchOff { transition }
                 })?;
+                self.loaded_mut().let_go |= method == Method::SwitchOn;
                 self.tell_now(None, None, out);
                 respond(out, id, json!({"marking_version": self.marking_version}));
             }

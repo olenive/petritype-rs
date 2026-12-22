@@ -91,9 +91,11 @@ fn charging(b: &mut NetBuilder) {
     .wait_between_tries(Timing::after(secs(5)));
 }
 
-/// Whether the executor of the one test that refuses its tasks refuses
-/// them; no other test's does.
+/// Whether the executor refuses the tasks of the one test that has it do
+/// so.
 static NO_TASKS: AtomicBool = AtomicBool::new(false);
+
+/// The same for every other test here, whose tasks it takes.
 static ALL_TASKS: AtomicBool = AtomicBool::new(false);
 
 struct H {

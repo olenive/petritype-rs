@@ -767,12 +767,12 @@ impl Owner {
     /// the owner to fail it; or, while a run goes, until the next thing due
     /// in the tree: the instant the net asks again what reads outside it or
     /// a timed transition comes due
-    /// ([`Net::recheck_in`]), and the run's
-    /// `until` on a clock that moves. One that the clock came to since the
-    /// owner last looked for what was due, while a request was served say,
-    /// is waited for no longer: zero. `None` while none is. Not running, the
-    /// owner sets no timer for a timed transition, a recheck or `until`. A
-    /// transition function's return is told by
+    /// ([`Net::recheck_in`](petritype::Net::recheck_in)), and the run's
+    /// `until` on a clock that moves. Zero for one that the clock came to
+    /// since the owner last looked for what was due, while it served a
+    /// request say. `None` while none is. Not running, the owner sets no
+    /// timer for a timed transition, a recheck or `until`. A transition
+    /// function's return is told by
     /// [`wake_on_return`](Owner::wake_on_return).
     pub fn wake_in(&self) -> Option<Duration> {
         let loaded = self.loaded.as_ref().filter(|_| !self.hosted)?;

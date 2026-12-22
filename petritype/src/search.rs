@@ -19,7 +19,8 @@
 //! A transition with a place's limit to look at
 //! ([`TransitionSlot::limited`]) has a binding only where every place an
 //! arc of a number takes from keeps its minimum, checked before any arc
-//! chooses, and where every place with a capacity it produces into has room
+//! chooses or a function is asked (beside a binding function, where no arc
+//! of all and none it decides takes there too), and where every place with a capacity it produces into has room
 //! for its arc's most, checked once a whole choice is found: neither
 //! depends on which tokens are chosen, only on how many. An arc whose reach
 //! declares a most passes over a token whose nets have not the room for it,
@@ -765,12 +766,10 @@ impl<'s> Search<'s> {
     }
 
     fn run(&self) -> Option<Found> {
-        if self.transition.binding.is_some() {
-            return self.run_deciding();
-        }
         let transition = self.transition;
-        let arcs = transition.inputs.len();
-        // A place an arc takes a number from keeps its minimum.
+        // A place an arc takes a number from keeps its minimum: judged
+        // before anything is asked, since it depends on how many tokens the
+        // arcs take and not on which.
         if self.limited
             && crate::limits::minimum_kept(
                 self.places,
@@ -782,6 +781,10 @@ impl<'s> Search<'s> {
         {
             return None;
         }
+        if transition.binding.is_some() {
+            return self.run_deciding();
+        }
+        let arcs = transition.inputs.len();
         // The inhibitor arcs first: each counts every token there is that
         // its filter accepts, busy or not, and needs fewer than its count.
         // A batch firing's are judged by its first time alone.
@@ -1163,8 +1166,9 @@ impl<'s> Search<'s> {
     // ----- a transition with a binding function --------------------------------
 
     /// The search of a transition with a binding function
-    /// ([`binding_function`](crate::binding_function)). The inhibitor arcs
-    /// first, and a guard that names parameters alone; then the engine
+    /// ([`binding_function`](crate::binding_function)), the minimums that no
+    /// answer changes judged already ([`run`](Search::run)). The inhibitor
+    /// arcs first, and a guard that names parameters alone; then the engine
     /// picks the tokens of the arcs of a number, takes and reads, in
     /// declaration order, each arc's tokens oldest first, with their
     /// filters, `same_key`s and the guards that name them alone, each guard

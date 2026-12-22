@@ -406,12 +406,32 @@ fn room(places: &[PlaceSlot], place: PlaceId, reserved: &[(PlaceId, u32)]) -> Op
 /// keeps its minimum once they have, `times` times each for a batch firing:
 /// the first that does not, in arc order. `aside` gives, by place, the
 /// tokens set aside as already taken.
+///
+/// With a binding function, only a place that no other arc takes from is
+/// judged, no arc of all and none the function decides: what they take
+/// there is known once it has answered, and judged then
+/// ([`minimum_kept_counting`]).
 pub(crate) fn minimum_kept(
     places: &[PlaceSlot],
     transition: &TransitionSlot,
     aside: impl Fn(PlaceId) -> usize,
     times: u32,
 ) -> Result<(), Unfit> {
+    // Whether what is taken from `place` is known only once a binding
+    // function has answered.
+    let settled_later = |place: PlaceId| {
+        transition.binding.as_ref().is_some_and(|binding| {
+            transition
+                .inputs
+                .iter()
+                .enumerate()
+                .any(|(arc, &(other, kind))| {
+                    other == place
+                        && kind.consumes()
+                        && (kind.count.weight().is_none() || binding.decides.contains(&arc))
+                })
+        })
+    };
     for (arc, &(place, kind)) in transition.inputs.iter().enumerate() {
         if kind.count.weight().is_none() {
             continue;
@@ -428,7 +448,7 @@ pub(crate) fn minimum_kept(
             continue;
         };
         let minimum = slot.meta.minimum;
-        if minimum == 0 {
+        if minimum == 0 || settled_later(place) {
             continue;
         }
         let taking = fixed_taken(transition, place).saturating_mul(times);

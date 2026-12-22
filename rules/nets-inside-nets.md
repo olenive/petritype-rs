@@ -157,8 +157,9 @@ as any arc.
     it does not fire, it still lands and launches the tries due, as where
     it fires (`firing.md` 4, 27).
 23. Each place that holds nets, and each subnet place, has a stepping
-    rule: inner first, the default, where its nets fire until at rest
-    before the net around fires; take turns, where the net around and
+    rule: inner first, the default, where the net around fires only once
+    its nets have nothing to launch and what a run launched in them has
+    landed; take turns, where the net around and
     each of its nets fire in turn; outer first, where its nets fire only
     when the net around has nothing to fire and nothing in flight; or
     passive, where only the program fires them. The program may change it

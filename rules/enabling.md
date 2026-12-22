@@ -35,7 +35,10 @@
    limits and its auto-concurrency allow now, whatever its priority,
    delay or threads: the search made again with what each firing found
    would take set aside, and what it would read in use to an arc that
-   takes. A batch firing counts as one.
+   takes. A batch firing counts as one. Where a guard, filter or binding
+   function fails, the transition is not enabled, unless a binding was
+   found before the failure: it is then enabled, its degree the firings
+   counted before it. Either way its status marks the failure.
 8. A transition whose every binding needs a token in use is enabled with
    degree 0, waiting for a free token. A token is in use to an arc that
    takes while a reserved or launched firing reads it. It is in use to

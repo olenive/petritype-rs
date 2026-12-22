@@ -165,7 +165,11 @@ Drawn: `waits for launch` in the transition's box.
     cancelled by the program, its executor shut down or letting go of
     it, or its loop closed, fails its firing as cancelled at the next
     call that lands, whatever tries remain; no cancel was asked for, so
-    it ends a run (rule 4).
+    it ends a run (rule 4). Where the firing's real-time limit or its
+    deadline had passed before the function was stopped so, that goes
+    first, as for any late ending (rule 20): the firing fails by it,
+    whatever tries remain, the cancellation told after it, and its
+    transition is switched off where declared (rule 28).
 19. While a function is abandoned, no firing launches in its net, the
     nets around it or the nets inside any of them, a due try included,
     and a fire, a step or a launch there is refused, naming the function.

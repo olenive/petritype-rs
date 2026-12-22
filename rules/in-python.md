@@ -179,7 +179,10 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     having caught the cancel or awaiting as it cleans up, is abandoned
     until its task ends or its loop closes. A function that raises
     `CancelledError` itself is stopped by something other than the
-    library; anything else it raises as it is stopped is its failure
+    library, unless the library had cancelled its task; whether its limit
+    had passed by then (`firing.md` 18) is judged by when it ended, or,
+    where it never began or its loop closed first, by when that is
+    noticed. Anything else it raises as it is stopped is its failure
     (`firing.md` 19, 20). What no firing catches, `SystemExit`,
     `KeyboardInterrupt` or another `BaseException` that is no `Exception`,
     an async function's cancellation aside, fails the firing of the

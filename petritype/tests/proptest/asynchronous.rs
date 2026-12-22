@@ -304,7 +304,7 @@ fn check(s: &Shop, total: usize) -> Result<(), TestCaseError> {
     prop_assert_eq!(net.count(s.config.id()), 1);
     if s.hub.leaked() > 0 {
         prop_assert_eq!(
-            net.enabling_degree(s.swap),
+            net.transition_status(s.swap).unwrap().enabling_degree,
             0,
             "a loan moved out keeps its token in use"
         );
@@ -382,7 +382,7 @@ fn run(tokens: u32, auto_concurrency: u32, tries: u32, ops: Vec<Op>) -> Result<(
     prop_assert_eq!(s.by_hand.tasks(), 0, "every task ended");
     prop_assert_eq!(s.net.count(s.inbox.id()) + s.net.count(s.out.id()), total);
     prop_assert_eq!(
-        s.net.enabling_degree(s.swap),
+        s.net.transition_status(s.swap).unwrap().enabling_degree,
         1,
         "the token read is free once its loans are all back"
     );
@@ -414,9 +414,21 @@ fn a_loan_moved_out_frees_its_token_at_the_net_s_next_call() {
     s.by_hand.run_until_stalled();
     s.net.catch_up();
     assert_eq!(s.net.count(s.out.id()), 1);
-    assert_eq!(s.net.enabling_degree(s.swap), 0, "the loan is out");
+    assert_eq!(
+        s.net.transition_status(s.swap).unwrap().enabling_degree,
+        0,
+        "the loan is out"
+    );
     s.hub.drop_leaked();
-    assert_eq!(s.net.enabling_degree(s.swap), 0, "not before a call");
+    assert_eq!(
+        s.net.transition_status(s.swap).unwrap().enabling_degree,
+        0,
+        "not before a call"
+    );
     s.net.catch_up();
-    assert_eq!(s.net.enabling_degree(s.swap), 1, "back, and found back");
+    assert_eq!(
+        s.net.transition_status(s.swap).unwrap().enabling_degree,
+        1,
+        "back, and found back"
+    );
 }

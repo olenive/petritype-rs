@@ -640,12 +640,9 @@ fn a_net_that_leaves_keeps_its_waits_and_takes_the_nets_inside_along() {
     outer.advance_by(secs(4)).unwrap();
 
     let mut taken = outer.take(dock, 1).pop().expect("the traveller");
-    assert_eq!(
-        taken.enabled_since(wait),
-        Some(start()),
-        "its wait as it was"
-    );
-    assert_eq!(taken.due(wait), Some(start() + secs(10)));
+    let status = taken.transition_status(wait).unwrap();
+    assert_eq!(status.enabled_since, Some(start()), "its wait as it was");
+    assert_eq!(status.due, Some(start() + secs(10)));
     assert_eq!(
         taken.advance().unwrap(),
         start() + secs(10),

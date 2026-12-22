@@ -346,12 +346,13 @@ fn it_is_not_held_back_by_a_reservation_and_the_same_arc_without_it_waits() {
             } = around(vec![carrier(depth)], eating(cancels));
             let at = (dock.id(), front(&net, dock.id()));
             reserve(&mut net, at, depth, 1);
+            let status = net.transition_status(t).unwrap();
             assert_eq!(
-                net.enabling_degree(t),
+                status.enabling_degree,
                 u32::from(cancels),
                 "depth {depth}, cancels {cancels}"
             );
-            assert_eq!(net.is_waiting_for_free_token(t), !cancels);
+            assert_eq!(status.waiting_for_free_token, !cancels);
             if !cancels {
                 assert!(matches!(
                     net.fire(t),
@@ -394,7 +395,11 @@ fn a_firing_in_flight_inside_still_holds_it_back() {
             worker.fire(work).unwrap().expect("named")
         });
         gate.arrivals(1);
-        assert_eq!(net.enabling_degree(t), 0, "depth {depth}");
+        assert_eq!(
+            net.transition_status(t).unwrap().enabling_degree,
+            0,
+            "depth {depth}"
+        );
         let refused = net.fire(t).unwrap_err();
         assert!(
             matches!(

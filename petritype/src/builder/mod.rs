@@ -726,7 +726,7 @@ impl NetBuilder {
     ///
     /// while net.fire_with(None, Launch::WAIT)?.is_some() {}
     /// assert_eq!(net.count(shelf.id()), 2, "the shelf is full");
-    /// assert!(!net.is_enabled(stock));
+    /// assert!(!net.transition_status(stock).unwrap().enabled);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///

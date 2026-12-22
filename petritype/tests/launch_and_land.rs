@@ -253,7 +253,7 @@ fn an_in_flight_transition_is_not_enabled_but_stays_switched_on() {
     let firing = net.fire(double).unwrap().expect("named");
 
     assert!(
-        !net.is_enabled(double),
+        !net.transition_status(double).unwrap().enabled,
         "its function is not in its slot, however full Inbox is"
     );
     assert!(net.enabled().is_empty());
@@ -271,7 +271,10 @@ fn an_in_flight_transition_is_not_enabled_but_stays_switched_on() {
 
     gate.open();
     net.wait(&[firing]).unwrap();
-    assert!(net.is_enabled(double), "and now it can fire again");
+    assert!(
+        net.transition_status(double).unwrap().enabled,
+        "and now it can fire again"
+    );
 }
 
 #[test]
@@ -430,7 +433,7 @@ fn a_transition_is_home_again_after_it_lands() {
     assert_eq!(net.count(out.id()), 1, "landed once");
 
     assert!(!net.is_in_flight(double));
-    assert!(net.is_enabled(double));
+    assert!(net.transition_status(double).unwrap().enabled);
     let again = net.fire(double).unwrap().expect("enabled again");
     assert_eq!(again.transition(), double);
     assert_ne!(again, firing, "another firing");
@@ -635,7 +638,7 @@ fn taking_the_tokens_at_launch_is_what_resolves_a_conflict() {
         net.enabled().is_empty(),
         "the token is airborne, so the peer has nothing to take"
     );
-    assert!(!net.is_enabled(second));
+    assert!(!net.transition_status(second).unwrap().enabled);
     assert!(matches!(
         net.fire(second),
         Err(NetError::NotEnabled {

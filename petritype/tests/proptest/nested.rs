@@ -434,7 +434,7 @@ fn exercise_kept_checks(net: &Net, label: &str) -> Result<(), TestCaseError> {
         );
     }
     for (tid, _) in net.transitions() {
-        let _deg = net.enabling_degree(tid);
+        let _deg = net.transition_status(tid).unwrap().enabling_degree;
     }
     let _ = net.waiting();
     let _ = net.is_quiescent_deep();
@@ -1264,7 +1264,7 @@ fn check_subnet_invariants(
                 .map_err(|e| TestCaseError::fail(format!("{label}: firable failed: {e}")))?;
             let outer_can_launch = outer_firable
                 .iter()
-                .any(|&t| f.outer.enabling_degree(t) > 0);
+                .any(|&t| f.outer.transition_status(t).unwrap().enabling_degree > 0);
             let outer_due_retry = f
                 .outer
                 .firings_between_tries()
@@ -1970,7 +1970,9 @@ fn build_carried_fixture(hub: &Arc<GateHub>, returns: &ReturnChannel) -> Carried
                     // InnerLoad (which puts into Bay) must not be enabled.
                     let inner_load = cabin.transition_named("InnerLoad").expect("InnerLoad");
                     if holding.room == Some(0)
-                        && (cabin.is_enabled(inner_load) || cabin.enabling_degree(inner_load) != 0)
+                        && cabin
+                            .transition_status(inner_load)
+                            .is_some_and(|status| status.enabled || status.enabling_degree != 0)
                     {
                         *viol.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!(
                             "InnerLoad enabled despite zero room under outer reach: holding={holding:?}"
@@ -2372,43 +2374,75 @@ fn check_carried_invariants(
         Ok(())
     };
     check_elig(
-        f.outer.enabling_degree(f.take_consume) > 0,
+        f.outer
+            .transition_status(f.take_consume)
+            .unwrap()
+            .enabling_degree
+            > 0,
         any_free_for_consume && auto_room(f.take_consume, 1),
         "TakeConsume",
     )?;
     check_elig(
-        f.outer.enabling_degree(f.take_pass_on) > 0,
+        f.outer
+            .transition_status(f.take_pass_on)
+            .unwrap()
+            .enabling_degree
+            > 0,
         any_free_for_pass_on && auto_room(f.take_pass_on, 2),
         "TakePassOn",
     )?;
     check_elig(
-        f.outer.enabling_degree(f.take_cancel_reserved) > 0,
+        f.outer
+            .transition_status(f.take_cancel_reserved)
+            .unwrap()
+            .enabling_degree
+            > 0,
         any_free_for_pass_on && auto_room(f.take_cancel_reserved, 1),
         "TakeCancelReserved",
     )?;
     check_elig(
-        f.outer.enabling_degree(f.read_carrier) > 0,
+        f.outer
+            .transition_status(f.read_carrier)
+            .unwrap()
+            .enabling_degree
+            > 0,
         any_free_for_read && auto_room(f.read_carrier, 2),
         "ReadCarrier",
     )?;
     check_elig(
-        f.outer.enabling_degree(f.reach_write) > 0,
+        f.outer
+            .transition_status(f.reach_write)
+            .unwrap()
+            .enabling_degree
+            > 0,
         any_free_for_reach_write && auto_room(f.reach_write, 2),
         "ReachWrite",
     )?;
     check_elig(
-        f.outer.enabling_degree(f.reach_swap) > 0,
+        f.outer
+            .transition_status(f.reach_swap)
+            .unwrap()
+            .enabling_degree
+            > 0,
         any_free_for_reach_remove && auto_room(f.reach_swap, 1),
         "ReachSwap",
     )?;
     check_elig(
-        f.outer.enabling_degree(f.reach_remove_and_note) > 0,
+        f.outer
+            .transition_status(f.reach_remove_and_note)
+            .unwrap()
+            .enabling_degree
+            > 0,
         any_free_for_reach_remove && auto_room(f.reach_remove_and_note, 1),
         "ReachRemoveAndNote",
     )?;
     let has_cargo = f.outer.count(f.cargo.id()) > 0;
     check_elig(
-        f.outer.enabling_degree(f.reach_board_lent) > 0,
+        f.outer
+            .transition_status(f.reach_board_lent)
+            .unwrap()
+            .enabling_degree
+            > 0,
         has_cargo && any_free_for_reach_board && auto_room(f.reach_board_lent, 1),
         "ReachBoardLent",
     )?;

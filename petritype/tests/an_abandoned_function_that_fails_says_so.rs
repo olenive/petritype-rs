@@ -378,7 +378,10 @@ impl Workshop {
             0,
             "its result went nowhere"
         );
-        assert!(self.net.is_enabled(self.fire), "its token is back");
+        assert!(
+            self.net.transition_status(self.fire).unwrap().enabled,
+            "its token is back"
+        );
         assert!(
             self.net.function_still_running().is_none(),
             "the net launches again"

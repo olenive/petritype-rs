@@ -877,7 +877,7 @@ fn a_run_counts_all_its_each_round_reserves_launches_lands_and_fails() {
 fn a_reservation_counts_against_auto_concurrency() {
     let (mut net, _, approve, _) = approval(&[1, 2], 1);
     net.fire(approve).unwrap();
-    assert!(!net.is_enabled(approve));
+    assert!(!net.transition_status(approve).unwrap().enabled);
     assert!(matches!(
         net.fire(approve),
         Err(NetError::NotEnabled { .. })
@@ -920,7 +920,7 @@ fn a_reservation_holds_lower_priorities_back_only_from_its_launch() {
     let mut net = b.build().unwrap();
     let reserved = net.fire(high).unwrap().expect("named");
     assert_eq!(
-        net.outranked_by(low),
+        net.transition_status(low).unwrap().outranked_by,
         None,
         "a reservation outranks nothing"
     );
@@ -933,7 +933,10 @@ fn a_reservation_holds_lower_priorities_back_only_from_its_launch() {
         "{refused:?}"
     );
     assert_eq!(
-        net.outranked_by(low).and_then(|by| by.firing),
+        net.transition_status(low)
+            .unwrap()
+            .outranked_by
+            .and_then(|by| by.firing),
         Some(reserved.id()),
         "launched, it outranks"
     );
@@ -1183,7 +1186,11 @@ fn a_duplicate_counts_neither_a_reservation_nor_a_firing_in_flight() {
         (net.firings_in_flight().len(), net.firings_reserved().len()),
         (1, 1)
     );
-    assert_eq!(net.enabling_degree(approve), 0, "its room is full");
+    assert_eq!(
+        net.transition_status(approve).unwrap().enabling_degree,
+        0,
+        "its room is full"
+    );
 
     let copy = net.duplicate().unwrap();
     assert_eq!(copy.count(inbox), 3, "their tokens in their places");
@@ -1195,7 +1202,11 @@ fn a_duplicate_counts_neither_a_reservation_nor_a_firing_in_flight() {
     );
     assert_eq!(copy.transition_counts(approve).unended(), 0);
     assert_eq!(copy.counts(), counts(2, 2, 1, 1));
-    assert_eq!(copy.enabling_degree(approve), 2, "its room is whole");
+    assert_eq!(
+        copy.transition_status(approve).unwrap().enabling_degree,
+        2,
+        "its room is whole"
+    );
 
     gate.open();
     net.wait(&[held_open]).unwrap();
@@ -2156,7 +2167,7 @@ fn a_hold_ends_once_its_transition_waits_only_for_a_firing_reserved() {
         .unwrap()
         .unwrap();
     assert!(
-        net.is_waiting_for_free_token(ship),
+        net.transition_status(ship).unwrap().waiting_for_free_token,
         "Ship waits for Approve"
     );
     net.step().unwrap();

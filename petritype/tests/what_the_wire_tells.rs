@@ -844,9 +844,20 @@ fn what_outranks_is_what_the_refusal_names() {
         outranker.map(|each| (each.transition, each.priority, each.firing))
     };
     let firable = Some((high, 2.0, None));
-    assert_eq!(told(net.outranked_by(low)), firable);
-    assert_eq!(net.outranked_by(high), None, "firable");
-    assert_eq!(net.outranked_by(odd), None, "not enabled");
+    assert_eq!(
+        told(net.transition_status(low).unwrap().outranked_by),
+        firable
+    );
+    assert_eq!(
+        net.transition_status(high).unwrap().outranked_by,
+        None,
+        "firable"
+    );
+    assert_eq!(
+        net.transition_status(odd).unwrap().outranked_by,
+        None,
+        "not enabled"
+    );
     let NetError::Outranked(refused) = net.fire(low).unwrap_err() else {
         panic!("outranked");
     };
@@ -858,16 +869,23 @@ fn what_outranks_is_what_the_refusal_names() {
 
     let flying = net.fire_with(high, ROOM).unwrap().expect("named");
     let by_firing = Some((high, 2.0, Some(flying.id())));
-    assert_eq!(told(net.outranked_by(low)), by_firing);
+    assert_eq!(
+        told(net.transition_status(low).unwrap().outranked_by),
+        by_firing
+    );
     let NetError::Outranked(refused) = net.fire(low).unwrap_err() else {
         panic!("outranked");
     };
     assert_eq!((refused.by, refused.in_flight), (high, true));
 
     net.put(odd_place, 1);
-    assert!(net.priority_failed(odd));
-    assert_eq!(net.outranked_by(odd), None, "its priority failed");
-    assert!(!net.priority_failed(low) && !net.priority_failed(high));
+    let status = net.transition_status(odd).unwrap();
+    assert!(status.priority_failed);
+    assert_eq!(status.outranked_by, None, "its priority failed");
+    assert!(
+        !net.transition_status(low).unwrap().priority_failed
+            && !net.transition_status(high).unwrap().priority_failed
+    );
     let statuses = net.transition_statuses();
     assert!(statuses[2].priority_failed && statuses[2].outranked_by.is_none());
     assert_eq!(
@@ -931,8 +949,7 @@ fn the_readings_ask_no_function_of_their_own() {
         let _ = net.firings_in_flight();
         let _ = net.token_held_by(rules.id(), rule);
         let _ = net.net_held_by(net.id());
-        let _ = net.outranked_by(work);
-        let _ = net.priority_failed(work);
+        let _ = net.transition_status(work);
         let _ = net.transition_statuses();
         let _ = net.in_flight_summary();
     }

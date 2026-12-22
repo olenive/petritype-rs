@@ -369,6 +369,7 @@ fn assert_state_agrees_with_core(
         let entry = transitions_obj.get(info.name).ok_or_else(|| {
             TestCaseError::fail(format!("{context}: missing transition {}", info.name))
         })?;
+        let status = net.transition_status(tid).unwrap();
         prop_assert_eq!(
             entry["switched_on"].as_bool(),
             Some(net.is_switched_on(tid)),
@@ -378,7 +379,7 @@ fn assert_state_agrees_with_core(
         );
         prop_assert_eq!(
             entry["enabled"].as_bool(),
-            Some(net.is_enabled(tid)),
+            Some(status.enabled),
             "{}: {}.enabled mismatch",
             context,
             info.name
@@ -393,7 +394,7 @@ fn assert_state_agrees_with_core(
         );
         prop_assert_eq!(
             entry["enabling_degree"].as_u64(),
-            Some(u64::from(net.enabling_degree(tid))),
+            Some(u64::from(status.enabling_degree)),
             "{}: {}.enabling_degree mismatch",
             context,
             info.name
@@ -425,7 +426,7 @@ fn assert_state_agrees_with_core(
             info.name
         );
 
-        let expected_due = net.due(tid).map(iso_at);
+        let expected_due = status.due.map(iso_at);
         let wire_due = entry.get("due").and_then(Value::as_str).map(str::to_owned);
         prop_assert_eq!(
             wire_due,

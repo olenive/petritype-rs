@@ -174,8 +174,9 @@ fn a_take_at_a_port_waits_for_a_firing_of_the_subnet_that_reads_the_token() {
             .expect("named");
         assert_eq!(looking.is_reserved(), reserved, "{case}");
 
-        assert!(net.is_enabled(leave), "{case}");
-        assert!(net.is_waiting_for_free_token(leave), "{case}");
+        let status = net.transition_status(leave).unwrap();
+        assert!(status.enabled, "{case}");
+        assert!(status.waiting_for_free_token, "{case}");
         let refused = net.fire(leave).unwrap_err();
         assert!(
             matches!(
@@ -197,7 +198,10 @@ fn a_take_at_a_port_waits_for_a_firing_of_the_subnet_that_reads_the_token() {
         })
         .unwrap()
         .unwrap();
-        assert!(!net.is_waiting_for_free_token(leave), "{case}");
+        assert!(
+            !net.transition_status(leave).unwrap().waiting_for_free_token,
+            "{case}"
+        );
         net.fire_with(leave, Launch::WAIT).unwrap().expect("named");
         assert_eq!(net.count(out.id()), 1, "{case}: taken");
     }

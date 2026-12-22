@@ -274,7 +274,13 @@ fn a_put_over_the_capacity_is_refused_as_it_is_made() {
         false,
     );
     // A full seat of capacity 1 has no room for the reach's most.
-    assert!(!put_first.net.is_enabled(put_first.shift));
+    assert!(
+        !put_first
+            .net
+            .transition_status(put_first.shift)
+            .unwrap()
+            .enabled
+    );
     let put_first = yard(
         truck(&[1], Some(2), false),
         &[
@@ -285,7 +291,14 @@ fn a_put_over_the_capacity_is_refused_as_it_is_made() {
         2,
         false,
     );
-    assert!(!put_first.net.is_enabled(put_first.shift), "room for one");
+    assert!(
+        !put_first
+            .net
+            .transition_status(put_first.shift)
+            .unwrap()
+            .enabled,
+        "room for one"
+    );
     let mut put_first = yard(
         truck(&[1], Some(2), false),
         &[Act::Put("Driver", 2), Act::Put("Driver", 3)],
@@ -318,7 +331,14 @@ fn a_swap_at_a_place_of_exactly_one_waits_for_the_room_its_reach_needs() {
         &[Act::Put("Driver", 2), Act::Remove("Driver")][..],
     ] {
         let mut exactly_one = yard(truck(&[1], Some(1), false), acts, 1, false);
-        assert!(!exactly_one.net.is_enabled(exactly_one.shift), "{acts:?}");
+        assert!(
+            !exactly_one
+                .net
+                .transition_status(exactly_one.shift)
+                .unwrap()
+                .enabled,
+            "{acts:?}"
+        );
         assert!(
             matches!(
                 exactly_one.net.fire(exactly_one.shift),

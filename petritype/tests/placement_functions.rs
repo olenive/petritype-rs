@@ -252,7 +252,7 @@ fn a_fallible_transition_function_lands_its_ok_and_fails_on_its_err() {
     // refused colour is back in its place for it.
     assert!(net.in_flight().is_empty());
     assert_eq!(ids(&net, paint.id()), consumed);
-    assert!(net.is_enabled(make));
+    assert!(net.transition_status(make).unwrap().enabled);
 }
 
 /// Where a firing's function and its placement function run.
@@ -756,7 +756,7 @@ fn an_arc_of_another_transition_fails_the_whole_firing() {
         // other, and the transition fires again (and fails again, which is
         // the placement function's doing, not the engine's).
         assert_eq!(net.count(inbox), 2, "{stray:?}");
-        assert!(net.is_enabled(make), "{stray:?}");
+        assert!(net.transition_status(make).unwrap().enabled, "{stray:?}");
         assert!(net.fire_and_wait(make).is_err(), "{stray:?}");
         assert_eq!(net.count(inbox), 2, "{stray:?}");
     }

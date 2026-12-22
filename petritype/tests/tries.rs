@@ -1257,7 +1257,7 @@ fn a_firing_between_tries_holds_its_tokens_and_its_place() {
     ));
     till.net.put(till.orders, 2);
     assert!(
-        !till.net.is_enabled(till.charge),
+        !till.net.transition_status(till.charge).unwrap().enabled,
         "its auto-concurrency of 1 is reached"
     );
     assert!(matches!(
@@ -4014,7 +4014,7 @@ fn a_firing_cancelled_between_tries_while_its_timed_out_try_runs_keeps_its_put_b
         "the abandoned try function still holds the token put back"
     );
     // Reading enabling degree caches answers while `first_token` is held.
-    assert_eq!(net.enabling_degree(charge), 1);
+    assert_eq!(net.transition_status(charge).unwrap().enabling_degree, 1);
 
     // Once the abandoned transition function returns and `catch_up` notices
     // it, `first_token` becomes free inside the net call and kept answers
@@ -4022,14 +4022,14 @@ fn a_firing_cancelled_between_tries_while_its_timed_out_try_runs_keeps_its_put_b
     gate.open();
     returns.next();
     assert_eq!(
-        net.enabling_degree(charge),
+        net.transition_status(charge).unwrap().enabling_degree,
         1,
         "still held until a call on the net notices the return"
     );
     net.catch_up();
     assert!(net.abandoned().is_empty());
     assert!(net.token_held_by(orders.id(), first_token).is_empty());
-    assert_eq!(net.enabling_degree(charge), 2);
+    assert_eq!(net.transition_status(charge).unwrap().enabling_degree, 2);
 }
 
 /// When one look finds both a firing's real-time limit and its net-time

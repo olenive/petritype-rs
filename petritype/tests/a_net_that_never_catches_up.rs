@@ -75,7 +75,12 @@ fn holds_one_due_each(c: &Clocked) {
     assert!(c.net.firings_reserved().is_empty());
     let now = c.net.now();
     for transition in [c.ping, c.tick] {
-        let due = c.net.due(transition).expect("one due instant each");
+        let due = c
+            .net
+            .transition_status(transition)
+            .unwrap()
+            .due
+            .expect("one due instant each");
         assert!(due > now, "nothing due waits: {due:?} at {now:?}");
     }
     assert!(c.net.next_due().is_some_and(|due| due > now));
@@ -89,7 +94,7 @@ fn a_net_that_never_catches_up() {
     for step in 0..100 {
         c.hand.move_on(secs(25));
         let now = c.net.now();
-        let tick_due = c.net.due(c.tick).unwrap();
+        let tick_due = c.net.transition_status(c.tick).unwrap().due.unwrap();
         let firings = c.net.step().unwrap();
         // 1. each step launches Ping once.
         let ping: Vec<&Firing> = firings

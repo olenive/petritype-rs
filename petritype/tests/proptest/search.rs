@@ -1551,9 +1551,10 @@ fn snapshot_places(
         .collect()
 }
 
-/// Checks `is_enabled`, `why_held_back`, and `enabling_degree` against the
-/// brute-force oracle, and when `fire_and_verify` is true, fires the transition
-/// and verifies the exact `Event::Launched` binding, `times`, and remaining tokens.
+/// Checks a status's `enabled` and `enabling_degree`, and `why_held_back`,
+/// against the brute-force oracle, and when `fire_and_verify` is true, fires
+/// the transition and verifies the exact `Event::Launched` binding, `times`,
+/// and remaining tokens.
 fn check_against_oracle(
     net: &mut Net,
     t_id: TransitionId,
@@ -1568,10 +1569,11 @@ fn check_against_oracle(
     let expected_enabled = expected_binding.is_some();
     let expected_degree = oracle_degree(&places_before, params, oracle_t);
 
+    let status = net.transition_status(t_id).unwrap();
     prop_assert_eq!(
-        net.is_enabled(t_id),
+        status.enabled,
         expected_enabled,
-        "is_enabled mismatch; places={:?}, params={:?}",
+        "enabled mismatch; places={:?}, params={:?}",
         places_before,
         params
     );
@@ -1581,7 +1583,7 @@ fn check_against_oracle(
         "why_held_back should be None iff enabled"
     );
     prop_assert_eq!(
-        net.enabling_degree(t_id),
+        status.enabling_degree,
         expected_degree,
         "enabling_degree mismatch; places={:?}, params={:?}",
         places_before,
@@ -1757,8 +1759,9 @@ fn check_against_oracle(
     let expected_after_enabled =
         oracle_binding(&places_after, params, oracle_t, &[], &[]).is_some();
     let expected_after_degree = oracle_degree(&places_after, params, oracle_t);
-    prop_assert_eq!(net.is_enabled(t_id), expected_after_enabled);
-    prop_assert_eq!(net.enabling_degree(t_id), expected_after_degree);
+    let status = net.transition_status(t_id).unwrap();
+    prop_assert_eq!(status.enabled, expected_after_enabled);
+    prop_assert_eq!(status.enabling_degree, expected_after_degree);
 
     Ok(())
 }

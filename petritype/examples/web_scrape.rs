@@ -320,7 +320,10 @@ mod tests {
         assert_eq!(summary.counts.landed, 0);
         assert_eq!(pipeline.net.now(), start());
         let scrape = pipeline.net.transition_named("Scrape").expect("declared");
-        assert_eq!(pipeline.net.due(scrape), Some(start() + FETCH_EVERY));
+        assert_eq!(
+            pipeline.net.transition_status(scrape).unwrap().due,
+            Some(start() + FETCH_EVERY)
+        );
     }
 
     /// `Scrape`'s box draws its timing as a row under its name.

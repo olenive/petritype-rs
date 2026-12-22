@@ -188,10 +188,10 @@ pub struct Holder {
     pub between_tries: bool,
 }
 
-/// What holds back an enabled transition by priority, as
-/// [`Net::outranked_by`] names it: the transition the
-/// [`Outranked`](crate::Outranked) refusal names, and the priority it holds
-/// it back with.
+/// What holds back an enabled transition by priority, as its
+/// [`TransitionStatus::outranked_by`](crate::TransitionStatus::outranked_by)
+/// names it: the transition the [`Outranked`](crate::Outranked) refusal
+/// names, and the priority it holds it back with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Outranker {
@@ -563,33 +563,6 @@ impl Net {
             found = found || inner.is_or_holds(wanted);
         });
         found
-    }
-
-    /// What holds `transition` back by priority, as the
-    /// [`Outranked`](crate::Outranked) refusal names it: `None` for a
-    /// transition that is not enabled, that is firable, or whose priority
-    /// function failed ([`priority_failed`](Net::priority_failed)), and for
-    /// an unknown id. A [timed](crate::timing) transition not yet due is
-    /// held back as it will be once due. Read from what the net keeps, as
-    /// [`transition_statuses`](Net::transition_statuses) reads it, which
-    /// gives it for every transition at once.
-    pub fn outranked_by(&self, transition: TransitionId) -> Option<Outranker> {
-        let index = transition.0 as usize;
-        if index >= self.transitions.len() {
-            return None;
-        }
-        self.transition_statuses()[index].outranked_by
-    }
-
-    /// Whether the priority function of `transition` failed when the net
-    /// asked it of the binding a launch would take: it answered what is not
-    /// a finite number, or panicked. Such a transition is not firable,
-    /// holds nothing back and is outranked by nothing. False for an unknown
-    /// id. Read from what the net keeps, as
-    /// [`transition_statuses`](Net::transition_statuses) reads it.
-    pub fn priority_failed(&self, transition: TransitionId) -> bool {
-        let index = transition.0 as usize;
-        index < self.transitions.len() && self.transition_statuses()[index].priority_failed
     }
 }
 

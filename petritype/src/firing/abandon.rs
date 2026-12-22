@@ -1717,7 +1717,7 @@ mod tests {
         // Every read still has it in flight, its token taken.
         assert_eq!(net.in_flight(), [copy]);
         assert!(net.is_in_flight(copy));
-        assert!(!net.is_enabled(copy));
+        assert!(!net.transition_status(copy).unwrap().enabled);
         assert_eq!(values(&net, inbox.id()), [2, 3]);
         assert_eq!(
             net.counts(),
@@ -1750,7 +1750,10 @@ mod tests {
         // with its id, ahead of the new.
         assert_eq!(net.catch_up().len(), 1);
         assert!(net.in_flight().is_empty());
-        assert!(net.is_enabled(copy), "its transition is free");
+        assert!(
+            net.transition_status(copy).unwrap().enabled,
+            "its transition is free"
+        );
         assert_eq!(values(&net, inbox.id()), [1, 2, 3, 4]);
         let mut expected = before.clone();
         expected.push(added);
@@ -2198,7 +2201,11 @@ mod tests {
             "{ended:?}"
         );
         assert!(net.is_in_flight(cook), "the other is still out");
-        assert_eq!(net.enabling_degree(cook), 1, "its order is back");
+        assert_eq!(
+            net.transition_status(cook).unwrap().enabling_degree,
+            1,
+            "its order is back"
+        );
         net.land(kept.run()).expect("its own");
         assert_eq!(net.count(plates.id()), 1);
         assert_eq!(net.transition_counts(cook).failed, 1);
@@ -3697,9 +3704,14 @@ mod tests {
             );
             assert!(net.function_still_running().is_some());
             for _ in 0..2 {
-                assert_eq!(net.enabling_degree(work), 0, "timed out: {timed_out}");
-                assert!(net.is_waiting_for_free_token(work));
-                assert_eq!(net.enabling_degree(take_tools), 0, "read still");
+                let status = net.transition_status(work).unwrap();
+                assert_eq!(status.enabling_degree, 0, "timed out: {timed_out}");
+                assert!(status.waiting_for_free_token);
+                assert_eq!(
+                    net.transition_status(take_tools).unwrap().enabling_degree,
+                    0,
+                    "read still"
+                );
                 // The thread gets to run: it lets go of the function uncalled.
                 run_parked();
             }
@@ -3713,9 +3725,13 @@ mod tests {
                 "its return is told at the call"
             );
             assert!(net.abandoned().is_empty());
-            assert_eq!(net.enabling_degree(work), 1, "timed out: {timed_out}");
-            assert!(!net.is_waiting_for_free_token(work));
-            assert_eq!(net.enabling_degree(take_tools), 1);
+            let status = net.transition_status(work).unwrap();
+            assert_eq!(status.enabling_degree, 1, "timed out: {timed_out}");
+            assert!(!status.waiting_for_free_token);
+            assert_eq!(
+                net.transition_status(take_tools).unwrap().enabling_degree,
+                1
+            );
         }
     }
 }

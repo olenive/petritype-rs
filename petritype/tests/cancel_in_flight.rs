@@ -377,7 +377,11 @@ fn a_handle_kept_after_its_function_returned_holds_its_token() {
         net.abandoned().is_empty(),
         "it has returned, and the net knows"
     );
-    assert_eq!(net.enabling_degree(work), 1, "its token is free");
+    assert_eq!(
+        net.transition_status(work).unwrap().enabling_degree,
+        1,
+        "its token is free"
+    );
     net.fire_and_wait(work).expect("launches on it");
     drop(firing);
 }

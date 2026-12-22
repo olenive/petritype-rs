@@ -319,12 +319,22 @@ fn the_function_reads_the_outer_net_with_the_token_busy() {
         )
         .id();
     let mut net = b.build().unwrap();
-    assert!(!net.is_waiting_for_free_token(unload), "the desk is free");
+    assert!(
+        !net.transition_status(unload)
+            .unwrap()
+            .waiting_for_free_token,
+        "the desk is free"
+    );
 
     let mut waiting = Vec::new();
     let firing = net
         .fire_choice_with(Launch::default(), |firing, net| {
-            waiting.push((firing.path().len(), net.is_waiting_for_free_token(unload)));
+            waiting.push((
+                firing.path().len(),
+                net.transition_status(unload)
+                    .unwrap()
+                    .waiting_for_free_token,
+            ));
         })
         .unwrap()
         .expect("the desk's work, inner first");
@@ -335,7 +345,9 @@ fn the_function_reads_the_outer_net_with_the_token_busy() {
         "the desk busy with the inner firing as its launch left it"
     );
     assert!(
-        !net.is_waiting_for_free_token(unload),
+        !net.transition_status(unload)
+            .unwrap()
+            .waiting_for_free_token,
         "free once the call has landed it"
     );
 }

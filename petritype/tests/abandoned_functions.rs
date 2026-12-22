@@ -186,12 +186,20 @@ fn a_function_abandoned_on_a_run_s_worker_is_found_returned() {
     let ran = drivers::run(&mut net, Mode::Concurrent, Limits::default());
     assert!(ran.is_err(), "Slow ran out of time: {ran:?}");
     assert!(names(&net.function_still_running().unwrap(), slow));
-    assert_eq!(net.enabling_degree(slow), 0, "its token is in use");
+    assert_eq!(
+        net.transition_status(slow).unwrap().enabling_degree,
+        0,
+        "its token is in use"
+    );
 
     gate.open();
     until_returned(&mut net, &returns);
     assert!(net.function_still_running().is_none());
-    assert_eq!(net.enabling_degree(slow), 1, "its token is free");
+    assert_eq!(
+        net.transition_status(slow).unwrap().enabling_degree,
+        1,
+        "its token is free"
+    );
 }
 
 /// A token put back after a time-out is in use until the abandoned function
@@ -203,14 +211,16 @@ fn a_token_put_back_after_a_time_out_is_not_free_until_its_function_returns() {
     let returns = Returns::of(&mut s.net);
     assert!(s.net.fire_and_wait(s.slow).is_err(), "out of time");
     assert_eq!(s.net.count(s.slow_in.id()), 1, "its token is back");
-    assert!(s.net.is_enabled(s.slow));
-    assert_eq!(s.net.enabling_degree(s.slow), 0);
-    assert!(s.net.is_waiting_for_free_token(s.slow));
+    let status = s.net.transition_status(s.slow).unwrap();
+    assert!(status.enabled);
+    assert_eq!(status.enabling_degree, 0);
+    assert!(status.waiting_for_free_token);
 
     gate.open();
     until_returned(&mut s.net, &returns);
-    assert_eq!(s.net.enabling_degree(s.slow), 1);
-    assert!(!s.net.is_waiting_for_free_token(s.slow));
+    let status = s.net.transition_status(s.slow).unwrap();
+    assert_eq!(status.enabling_degree, 1);
+    assert!(!status.waiting_for_free_token);
 }
 
 /// The refusal covers the whole tree: a function abandoned in a net inside
@@ -741,7 +751,10 @@ fn an_abandoned_function_gives_back_the_room_it_reserved_in_a_net_as_its_firing_
     let own = |net: &Net| {
         let nets = net.nested(stop.id(), token).expect("the bus, back");
         let bus = nets[0].1;
-        (bus.holding(seats.id()).coming, bus.enabling_degree(squeeze))
+        (
+            bus.holding(seats.id()).coming,
+            bus.transition_status(squeeze).unwrap().enabling_degree,
+        )
     };
 
     assert!(net.fire_and_wait(board).is_err(), "out of time");

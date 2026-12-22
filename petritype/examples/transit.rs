@@ -1155,7 +1155,11 @@ mod tests {
         assert_eq!(story[..6], ["Board Depot"; 6]);
         assert_eq!(story[6..], ["Board Harbour", "Board Harbour", "Bus 1: Sit"]);
         assert!(
-            !city.net.is_enabled(city.board[Location::Depot as usize]),
+            !city
+                .net
+                .transition_status(city.board[Location::Depot as usize])
+                .unwrap()
+                .enabled,
             "the bus is full"
         );
         assert_eq!(names(&city.net, "Platform@Depot"), ["Gus"]);

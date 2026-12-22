@@ -362,10 +362,16 @@ fn a_shelf_the_order_empties_is_restocked_and_no_other() {
 #[test]
 fn serve_waits_for_an_order_however_full_the_shelves() {
     let (mut net, till) = till();
-    assert!(!net.is_enabled(till.serve), "empty shelves, no order");
+    assert!(
+        !net.transition_status(till.serve).unwrap().enabled,
+        "empty shelves, no order"
+    );
     for count in [1, 5, 50] {
         stock(&mut net, &till, count);
-        assert!(!net.is_enabled(till.serve), "{count} on every shelf");
+        assert!(
+            !net.transition_status(till.serve).unwrap().enabled,
+            "{count} on every shelf"
+        );
         assert!(net.enabled().is_empty());
     }
     assert_eq!(net.step_one().unwrap(), None);
@@ -376,7 +382,10 @@ fn serve_waits_for_an_order_however_full_the_shelves() {
     assert_eq!(net.enabled(), [till.serve], "empty shelves are fine");
 
     net.set_tokens(till.till_open, Vec::<String>::new());
-    assert!(!net.is_enabled(till.serve), "the till is closed");
+    assert!(
+        !net.transition_status(till.serve).unwrap().enabled,
+        "the till is closed"
+    );
 }
 
 /// An order for something no shelf holds fails the transition function.

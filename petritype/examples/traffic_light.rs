@@ -950,7 +950,10 @@ mod tests {
             set_colour(&mut light, colour);
             light.net.put(light.waiting, "Car 1".to_owned());
             assert_eq!(light.net.count(light.light.id()), 1, "a light to read");
-            assert!(!light.net.is_enabled(light.go), "a car waiting at {colour}");
+            assert!(
+                !light.net.transition_status(light.go).unwrap().enabled,
+                "a car waiting at {colour}"
+            );
             assert_eq!(
                 light.net.enabled(),
                 [light.change, light.hold],
@@ -962,7 +965,10 @@ mod tests {
 
         let mut light = build_traffic_light().expect("the net builds");
         set_colour(&mut light, Colour::Green);
-        assert!(!light.net.is_enabled(light.go), "green, nobody waiting");
+        assert!(
+            !light.net.transition_status(light.go).unwrap().enabled,
+            "green, nobody waiting"
+        );
         assert_eq!(light.net.enabled(), [light.change, light.hold]);
         assert_eq!(fire_choice(&mut light.net).unwrap(), Some(light.change));
         assert_eq!(colour(&light.net, light.light), Some(Colour::Amber));

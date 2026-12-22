@@ -980,9 +980,10 @@ fn a_net_a_firing_holds_finds_the_room_it_reserved_taken() {
             Some(taken) => taken.nested().unwrap()[0].1,
             None => inner(net, stop.id(), token),
         };
+        let status = bus.transition_status(squeeze).unwrap();
         (
-            bus.enabling_degree(squeeze),
-            bus.is_enabled(squeeze),
+            status.enabling_degree,
+            status.enabled,
             bus.why_held_back(squeeze),
             bus.holding(seats.id()).coming,
         )
@@ -1076,7 +1077,7 @@ fn a_reach_that_states_a_removal_alone_puts_none_and_reserves_no_room() {
 
     // The full bus does not hold the transition back, and nothing is
     // reserved in it.
-    assert!(net.is_enabled(board));
+    assert!(net.transition_status(board).unwrap().enabled);
     assert_eq!(net.why_held_back(board), None);
     let token = tokens(&net, at_stop.id())[0];
     let seats = inner(&net, at_stop.id(), token)
@@ -1154,7 +1155,7 @@ fn a_token_whose_net_has_not_the_room_is_passed_over() {
         seat,
     );
     let oldest = tokens(&stop.net, stop.stop.id())[0];
-    assert!(stop.net.is_enabled(stop.board));
+    assert!(stop.net.transition_status(stop.board).unwrap().enabled);
     landed(&fire(&mut stop));
     let (gone, _) = stop.net.tokens(stop.gone.id()).next().unwrap();
     assert_eq!(inner(&stop.net, stop.gone.id(), gone).id(), roomy_id);
@@ -1166,7 +1167,7 @@ fn a_token_whose_net_has_not_the_room_is_passed_over() {
     assert_eq!(inner(&stop.net, stop.stop.id(), oldest).id(), full_id);
 
     // Only the full bus is left.
-    assert!(!stop.net.is_enabled(stop.board));
+    assert!(!stop.net.transition_status(stop.board).unwrap().enabled);
     let seats = inner(&stop.net, stop.stop.id(), oldest)
         .place_named("Seats")
         .unwrap();
@@ -1208,7 +1209,7 @@ fn a_token_whose_net_has_not_the_room_is_passed_over() {
             nets[0].1.remove(seats, rider).unwrap();
         })
         .unwrap();
-    assert!(stop.net.is_enabled(stop.board));
+    assert!(stop.net.transition_status(stop.board).unwrap().enabled);
     landed(&fire(&mut stop));
 }
 
@@ -1289,7 +1290,7 @@ fn a_take_all_that_a_reach_follows_takes_no_more_than_the_room() {
     // With a least of 3, no bus has the room: not enabled, the oldest's
     // room told.
     let (net, _, stop, _, board) = build(3, entry());
-    assert!(!net.is_enabled(board));
+    assert!(!net.transition_status(board).unwrap().enabled);
     match net.why_held_back(board) {
         Some(NotEnabledReason::NoRoomInCarriedNet {
             token, room, needs, ..
@@ -1355,9 +1356,10 @@ fn a_take_all_that_a_reach_follows_waits_while_a_token_it_would_take_is_read() {
             .id();
         let mut net = b.build().unwrap();
         let _reserved = net.fire(hold).unwrap().expect("reserved");
-        assert!(net.is_enabled(board), "{case}");
-        assert!(net.is_waiting_for_free_token(board), "{case}");
-        assert_eq!(net.enabling_degree(board), 0, "{case}");
+        let status = net.transition_status(board).unwrap();
+        assert!(status.enabled, "{case}");
+        assert!(status.waiting_for_free_token, "{case}");
+        assert_eq!(status.enabling_degree, 0, "{case}");
         let refused = net.fire_with(board, Launch::WAIT).unwrap_err();
         assert!(
             matches!(

@@ -158,9 +158,9 @@ fn a_guard_may_ask_for_a_parameter_alone() {
         .guard(Guard::function("open", ("open",), |open: &bool| *open))
         .id();
     let mut net = b.build().unwrap();
-    assert!(!net.is_enabled(tick));
+    assert!(!net.transition_status(tick).unwrap().enabled);
     net.set_param("open", true).unwrap();
-    assert!(net.is_enabled(tick));
+    assert!(net.transition_status(tick).unwrap().enabled);
 }
 
 /// An arc inside a wiring of `#[derive(Inputs)]` is named by its field, as

@@ -7,9 +7,9 @@
 //! each change of the net is whole, whether each timed transition is
 //! enabled, keeps its start while it stays so and sets it again each time
 //! it is chosen to fire; the transition is firable once the net's clock
-//! reads its due
-//! instant ([`Net::enabled_since`](crate::Net::enabled_since),
-//! [`Net::due`](crate::Net::due)).
+//! reads its due instant (its status's
+//! [`enabled_since`](crate::TransitionStatus::enabled_since) and
+//! [`due`](crate::TransitionStatus::due)).
 //!
 //! Three timings are standard and need no time zone data:
 //! [`after`](Timing::after), [`every`](Timing::every) and
@@ -49,8 +49,9 @@
 //!     .id();
 //! let mut net = b.build()?;
 //!
-//! assert_eq!(net.enabled_since(send), Some(nine));
-//! assert_eq!(net.due(send), Some(nine + Duration::from_secs(30)));
+//! let status = net.transition_status(send).expect("a transition of the net");
+//! assert_eq!(status.enabled_since, Some(nine));
+//! assert_eq!(status.due, Some(nine + Duration::from_secs(30)));
 //! assert_eq!(net.fire(None)?, None, "not due yet");
 //! assert_eq!(net.advance()?, nine + Duration::from_secs(30));
 //! let firing = net.fire(None)?.expect("due now");

@@ -945,7 +945,7 @@ pub struct TransitionInfo<'a> {
     /// This is *not* whether the transition can fire now: a switched-on
     /// transition whose input places are empty, or whose guard says no, is
     /// still `switched_on`. What can fire is
-    /// [`Net::is_enabled`](crate::Net::is_enabled).
+    /// [`Net::enabled`](crate::Net::enabled).
     pub switched_on: bool,
     /// Whether a firing of this transition is in flight right now: one was
     /// launched and has not landed or failed yet.
@@ -1149,9 +1149,9 @@ impl TransitionBuilder<'_> {
     ///     .id();
     /// let mut net = b.build()?;
     ///
-    /// assert!(net.is_enabled(ship));
+    /// assert!(net.transition_status(ship).unwrap().enabled);
     /// net.put(alarms, "fire".to_owned());
-    /// assert!(!net.is_enabled(ship), "an alarm holds it back");
+    /// assert!(!net.transition_status(ship).unwrap().enabled, "an alarm holds it back");
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
@@ -1576,7 +1576,7 @@ impl TransitionBuilder<'_> {
     ///     .timing(Timing::every(Duration::from_secs(10)))
     ///     .id();
     /// let net = b.build()?;
-    /// assert_eq!(net.due(ping), Some(nine + Duration::from_secs(10)));
+    /// assert_eq!(net.transition_status(ping).unwrap().due, Some(nine + Duration::from_secs(10)));
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
     ///
@@ -1662,13 +1662,13 @@ impl TransitionBuilder<'_> {
     ///     .id();
     /// let mut net = b.build()?;
     ///
-    /// assert_eq!(net.enabling_degree(cook), 2, "three orders, two cooks");
+    /// assert_eq!(net.transition_status(cook).unwrap().enabling_degree, 2, "three orders, two cooks");
     /// // One step launches both, given threads for both functions.
     /// let cooking = net.step_with(Launch { threads: NonZeroUsize::new(2), wait: false })?;
     /// assert_eq!(cooking.len(), 2);
-    /// assert!(!net.is_enabled(cook), "both cooks are busy");
+    /// assert!(!net.transition_status(cook).unwrap().enabled, "both cooks are busy");
     /// net.wait(&cooking)?;
-    /// assert_eq!(net.enabling_degree(cook), 1, "one order left");
+    /// assert_eq!(net.transition_status(cook).unwrap().enabling_degree, 1, "one order left");
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///

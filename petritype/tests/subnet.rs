@@ -313,7 +313,9 @@ fn reset_arcs_with_and_without_a_least_take_every_token_of_a_port() {
     );
     let mut net = w.b.build().expect("a world");
     assert!(
-        net.is_enabled(net.transition_named("Evacuate").unwrap()),
+        net.transition_status(net.transition_named("Evacuate").unwrap())
+            .unwrap()
+            .enabled,
         "an empty port holds a reset arc back no more than an empty place"
     );
     fire(&mut net, "Evacuate").expect("everyone out");
@@ -349,7 +351,10 @@ fn a_keyed_take_finds_its_token_in_a_port() {
     assert_eq!(names(&net, w.lobby.id()), ["Ada", "Cy"]);
     fire(&mut net, "Pick a Mage").expect("Cy");
     let pick = net.transition_named("Pick a Mage").unwrap();
-    assert!(!net.is_enabled(pick), "no mage left");
+    assert!(
+        !net.transition_status(pick).unwrap().enabled,
+        "no mage left"
+    );
     same_from_both(&net, w.lobby, w.level, w.inner.0);
 }
 
@@ -1149,12 +1154,15 @@ fn outer_transitions_read_a_port_right_while_another_is_in_flight_on_it() {
         .expect("named");
     assert_eq!(net.count(w.lobby.id()), 1, "taken at launch");
     same_from_both(&net, w.lobby, w.level, w.inner.0);
-    assert!(net.is_enabled(second), "Bo is still there for the other");
+    assert!(
+        net.transition_status(second).unwrap().enabled,
+        "Bo is still there for the other"
+    );
     let two = net
         .fire_with(second, TWO)
         .expect("Bo goes too")
         .expect("named");
-    assert!(!net.is_enabled(second));
+    assert!(!net.transition_status(second).unwrap().enabled);
     assert_eq!(net.count(w.lobby.id()), 0);
     assert!(landed(&net.wait(&[two]).expect("Bo lands")));
     gate.open();

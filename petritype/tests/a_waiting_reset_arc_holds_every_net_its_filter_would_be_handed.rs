@@ -320,7 +320,12 @@ fn sweeps(depot: &mut Depot, how: How) {
 }
 
 fn waiting(depot: &Depot) -> bool {
-    depot.net.is_enabled(depot.sweep) && depot.net.is_waiting_for_free_token(depot.sweep)
+    depot.net.transition_status(depot.sweep).unwrap().enabled
+        && depot
+            .net
+            .transition_status(depot.sweep)
+            .unwrap()
+            .waiting_for_free_token
 }
 
 /// Asserts the worker at `at` is held still by `Sweep` of the depot: a fire

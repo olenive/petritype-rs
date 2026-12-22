@@ -1247,7 +1247,7 @@ fn the_till_serves_by_name_with_fourteen_inputs_and_thirteen_outputs() {
 
     // With `Orders` empty, `Serve` is not enabled however full the shelves.
     stock(&mut till);
-    assert!(!till.net.is_enabled(till.serve));
+    assert!(!till.net.transition_status(till.serve).unwrap().enabled);
     assert_eq!(till.net.step_one().unwrap(), None);
 
     // Ada takes milk and bread from shelves of two: one receipt, one
@@ -1278,7 +1278,10 @@ fn the_till_serves_by_name_with_fourteen_inputs_and_thirteen_outputs() {
         1
     );
     assert_eq!(values(&till.net, till.served), ["Ada", "Bo"]);
-    assert!(!till.net.is_enabled(till.serve), "no order left");
+    assert!(
+        !till.net.transition_status(till.serve).unwrap().enabled,
+        "no order left"
+    );
 }
 
 /// A failing `Serve` has back the order, which it took, and nothing else:

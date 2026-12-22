@@ -344,16 +344,12 @@ fn ended_and_abandoned(shop: &mut Shop, firing: &Firing, ending: Ending, functio
         .collect();
     assert_eq!(abandoned, [(firing.id(), shop.work)]);
     assert_eq!(shop.net.count(shop.jobs.id()), 1, "the job is back");
-    assert_eq!(shop.net.enabling_degree(shop.work), 0);
-    assert!(
-        shop.net.is_waiting_for_free_token(shop.work),
-        "the job is in use"
-    );
-    assert_eq!(shop.net.enabling_degree(shop.store), 0);
-    assert!(
-        shop.net.is_waiting_for_free_token(shop.store),
-        "the tool is in use"
-    );
+    let status = shop.net.transition_status(shop.work).unwrap();
+    assert_eq!(status.enabling_degree, 0);
+    assert!(status.waiting_for_free_token, "the job is in use");
+    let status = shop.net.transition_status(shop.store).unwrap();
+    assert_eq!(status.enabling_degree, 0);
+    assert!(status.waiting_for_free_token, "the tool is in use");
 }
 
 /// A launch is refused while the thread holds the function, saying why
@@ -680,10 +676,8 @@ fn ended_called_or_not(
         degrees: [shop.work, shop.store, shop.sign]
             .iter()
             .map(|&each| {
-                (
-                    shop.net.enabling_degree(each),
-                    shop.net.is_waiting_for_free_token(each),
-                )
+                let status = shop.net.transition_status(each).unwrap();
+                (status.enabling_degree, status.waiting_for_free_token)
             })
             .collect(),
         refused: vec![

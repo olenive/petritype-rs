@@ -768,10 +768,10 @@ impl Net {
     ///     .id();
     /// let mut net = b.build()?;
     ///
-    /// assert!(!net.is_enabled(double), "paused");
+    /// assert!(!net.transition_status(double).unwrap().enabled, "paused");
     /// assert_eq!(net.param::<bool>("paused"), Some(&true));
     /// net.set_param("paused", false)?;
-    /// assert!(net.is_enabled(double));
+    /// assert!(net.transition_status(double).unwrap().enabled);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn param<T: 'static>(&self, name: &str) -> Option<&T> {

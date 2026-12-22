@@ -458,21 +458,27 @@ fn parameters_do_not_affect_whether_a_transition_is_enabled() {
         .id();
     let mut net = b.build().expect("a well-formed net");
 
-    assert!(!net.is_enabled(scale), "the input place is empty");
+    assert!(
+        !net.transition_status(scale).unwrap().enabled,
+        "the input place is empty"
+    );
     net.put(inbox, 1);
     assert!(
-        net.is_enabled(scale),
+        net.transition_status(scale).unwrap().enabled,
         "a parameter never withholds a firing"
     );
 
     net.switch_off(scale).expect("a transition of this net");
-    assert!(!net.is_enabled(scale), "the switch still works");
+    assert!(
+        !net.transition_status(scale).unwrap().enabled,
+        "the switch still works"
+    );
     net.switch_on(scale).expect("a transition of this net");
-    assert!(net.is_enabled(scale));
+    assert!(net.transition_status(scale).unwrap().enabled);
 
     // And replacing one leaves which transitions are enabled as it was.
     net.set_param("scale", Scale(5)).expect("registered");
-    assert!(net.is_enabled(scale));
+    assert!(net.transition_status(scale).unwrap().enabled);
 }
 
 /// A read arc lends its token from the firing's share, filled in by argument

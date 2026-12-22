@@ -155,7 +155,7 @@ fn a_read_arc_lends_the_front_token_and_nothing_moves() {
         ],
         "the front gauge is named as read, and no other"
     );
-    assert!(!net.is_enabled(look), "no ask left");
+    assert!(!net.transition_status(look).unwrap().enabled, "no ask left");
 }
 
 /// The oldest token the filter accepts, lent where it stands.
@@ -193,7 +193,10 @@ fn a_read_arc_with_a_filter_lends_the_oldest_match() {
 
     net.set_tokens(gauges, [gauge("Oil", 1)]);
     net.put(asks, "Bo".to_owned());
-    assert!(!net.is_enabled(look), "no fuel gauge, no firing");
+    assert!(
+        !net.transition_status(look).unwrap().enabled,
+        "no fuel gauge, no firing"
+    );
 }
 
 /// Every token, oldest first, and an empty place does not hold the
@@ -233,7 +236,7 @@ fn a_survey_arc_lends_every_token_and_fires_on_an_empty_place() {
     net.set_tokens(gauges, []);
     net.put(asks, "Bo".to_owned());
     assert!(
-        net.is_enabled(all),
+        net.transition_status(all).unwrap().enabled,
         "an empty place does not hold a survey arc back"
     );
     net.fire_and_wait(all).unwrap();
@@ -396,7 +399,7 @@ fn a_read_arc_may_be_either_arc_of_a_same_key() {
     net.switch_off(by_ask).unwrap();
     net.switch_on(by_name).unwrap();
     assert!(
-        net.is_enabled(by_name),
+        net.transition_status(by_name).unwrap().enabled,
         "Gas has no gauge, Fuel behind it has"
     );
     net.fire_and_wait(by_name).unwrap();

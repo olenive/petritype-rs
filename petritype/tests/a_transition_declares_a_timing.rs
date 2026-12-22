@@ -109,7 +109,10 @@ fn a_copy_keeps_the_timing() {
     ];
     for copy in copies {
         assert_eq!(timing_of(&copy, send).as_ref(), Some(&declared));
-        assert_eq!(copy.due(send), Some(nine() + secs(7)));
+        assert_eq!(
+            copy.transition_status(send).unwrap().due,
+            Some(nine() + secs(7))
+        );
     }
 }
 
@@ -148,14 +151,23 @@ fn a_timing_reads_parameters_as_its_arguments() {
         ),
     );
     let net = b.build().unwrap();
-    assert_eq!(net.due(after), Some(nine() + secs(5)));
-    assert_eq!(net.due(every), Some(nine() + secs(7)));
     assert_eq!(
-        net.due(daily),
+        net.transition_status(after).unwrap().due,
+        Some(nine() + secs(5))
+    );
+    assert_eq!(
+        net.transition_status(every).unwrap().due,
+        Some(nine() + secs(7))
+    );
+    assert_eq!(
+        net.transition_status(daily).unwrap().due,
         Some(nine() + secs(22 * 3_600)),
         "08:00 at +01:00 is 07:00 UTC, tomorrow"
     );
-    assert_eq!(net.due(twice), Some(nine() + secs(10)));
+    assert_eq!(
+        net.transition_status(twice).unwrap().due,
+        Some(nine() + secs(10))
+    );
     let drawn: Vec<String> = [after, every, daily, twice]
         .into_iter()
         .map(|transition| timing_of(&net, transition).unwrap().to_string())
@@ -233,7 +245,7 @@ fn the_standard_three_are_due_as_their_arguments_say() {
     let morning = timed(&mut b, "Morning", Timing::daily_at("08:00", "+01:00"));
     let lunch = timed(&mut b, "Lunch", Timing::daily_at("08:00:30", "-05:00"));
     let mut net = b.build().unwrap();
-    let due = |transition| net.due(transition).unwrap();
+    let due = |transition| net.transition_status(transition).unwrap().due.unwrap();
     assert_eq!(due(now), nine(), "a length of 0 is due at the start");
     assert_eq!(due(later), nine() + Duration::from_millis(1_500));
     assert_eq!(due(every), nine() + secs(10), "strictly after the start");
@@ -325,13 +337,17 @@ fn a_parameter_value_is_checked_as_it_is_read() {
     let mut net = b
         .build()
         .expect("a parameter's value is not checked at the build");
-    assert!(net.timing_failed(every));
-    assert!(net.timing_failed(daily));
+    assert!(net.transition_status(every).unwrap().timing_failed);
+    assert!(net.transition_status(daily).unwrap().timing_failed);
     net.set_param("period", secs(10)).unwrap();
     net.set_param("time", String::from("10:00")).unwrap();
-    assert!(!net.timing_failed(every));
-    assert_eq!(net.due(every), Some(nine() + secs(10)));
-    assert_eq!(net.due(daily), Some(nine() + secs(3_600)));
+    let status = net.transition_status(every).unwrap();
+    assert!(!status.timing_failed);
+    assert_eq!(status.due, Some(nine() + secs(10)));
+    assert_eq!(
+        net.transition_status(daily).unwrap().due,
+        Some(nine() + secs(3_600))
+    );
 }
 
 // ----- whole milliseconds ----------------------------------------------------------
@@ -358,16 +374,16 @@ fn a_due_instant_is_a_whole_millisecond_never_before_the_start() {
     let early = timed(&mut b, "Early", answer("five seconds before", -5_000_000));
     let mut net = b.build().unwrap();
     let ms = |n: u64| nine() + Duration::from_millis(n);
-    assert_eq!(net.due(nano), Some(ms(1)));
-    assert_eq!(net.due(micro), Some(ms(1)));
-    assert_eq!(net.due(half), Some(ms(2)));
+    assert_eq!(net.transition_status(nano).unwrap().due, Some(ms(1)));
+    assert_eq!(net.transition_status(micro).unwrap().due, Some(ms(1)));
+    assert_eq!(net.transition_status(half).unwrap().due, Some(ms(2)));
     assert_eq!(
-        net.due(exact),
+        net.transition_status(exact).unwrap().due,
         Some(ms(1)),
         "never down, and never up past it"
     );
     assert_eq!(
-        net.due(early),
+        net.transition_status(early).unwrap().due,
         Some(nine()),
         "before the start is the start"
     );
@@ -547,22 +563,34 @@ fn a_changed_parameter_works_the_due_instant_out_again_from_the_same_start() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(net.advance_to(nine() + secs(3)).unwrap(), nine() + secs(3));
     net.set_param("other", 2_u32).unwrap();
-    assert_eq!(net.due(later), Some(nine() + secs(30)));
+    assert_eq!(
+        net.transition_status(later).unwrap().due,
+        Some(nine() + secs(30))
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 1, "not asked again");
     net.set_param("wait", secs(20)).unwrap();
     for transition in [after, later] {
         assert_eq!(
-            net.enabled_since(transition),
+            net.transition_status(transition).unwrap().enabled_since,
             Some(nine()),
             "the same start"
         );
     }
-    assert_eq!(net.due(after), Some(nine() + secs(20)));
-    assert_eq!(net.due(later), Some(nine() + secs(60)));
+    assert_eq!(
+        net.transition_status(after).unwrap().due,
+        Some(nine() + secs(20))
+    );
+    assert_eq!(
+        net.transition_status(later).unwrap().due,
+        Some(nine() + secs(60))
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     // Earlier than the reading: due now, and firable.
     net.set_param("wait", secs(1)).unwrap();
-    assert_eq!(net.due(after), Some(nine() + secs(1)));
+    assert_eq!(
+        net.transition_status(after).unwrap().due,
+        Some(nine() + secs(1))
+    );
     assert_eq!(net.firable().unwrap(), [after, later]);
 }
 
@@ -596,11 +624,17 @@ fn a_length_crosses_as_seconds_and_an_instant_as_its_text() {
         net.param::<Duration>("wait"),
         Some(&Duration::from_millis(2_500))
     );
-    assert_eq!(net.due(every), Some(nine() + secs(1)));
+    assert_eq!(
+        net.transition_status(every).unwrap().due,
+        Some(nine() + secs(1))
+    );
     net.apply_json(set("wait", json!(4))).unwrap();
     net.apply_json(set("from", json!("2027-01-15T09:00:03Z")))
         .unwrap();
-    assert_eq!(net.due(every), Some(nine() + secs(3)));
+    assert_eq!(
+        net.transition_status(every).unwrap().due,
+        Some(nine() + secs(3))
+    );
     for (param, value) in [
         ("wait", json!(-1)),
         ("wait", json!("4")),
@@ -688,8 +722,9 @@ fn a_timing_that_answers_an_instant_the_clock_cannot_keep_fails() {
         Timing::function("last", (), move |_: SystemTime| Some(last)),
     );
     let net = b.build().unwrap();
-    assert!(net.timing_failed(failing));
-    assert_eq!(net.due(failing), None);
+    let status = net.transition_status(failing).unwrap();
+    assert!(status.timing_failed);
+    assert_eq!(status.due, None);
 }
 
 /// The last instant a net's clock keeps is 9999-12-31T23:59:59.999Z: a
@@ -733,12 +768,9 @@ fn a_timing_past_the_last_instant_a_clock_keeps_fails() {
         (after_to_last, false),
         (after_past, true),
     ] {
-        assert_eq!(net.timing_failed(transition), fails, "{transition:?}");
-        assert_eq!(
-            net.due(transition),
-            (!fails).then_some(last),
-            "{transition:?}"
-        );
+        let status = net.transition_status(transition).unwrap();
+        assert_eq!(status.timing_failed, fails, "{transition:?}");
+        assert_eq!(status.due, (!fails).then_some(last), "{transition:?}");
     }
     let mut b = still();
     timed(
@@ -766,10 +798,11 @@ fn a_timing_that_fails_is_treated_as_a_failing_priority() {
         let failing = timed(&mut b, name, timing);
         let post = b.transition("Post", (), (), || ()).inline().id();
         let mut net = b.build().unwrap();
-        assert!(net.timing_failed(failing), "{name}");
-        assert_eq!(net.enabled_since(failing), Some(nine()), "{name}: enabled");
-        assert_eq!(net.due(failing), None, "{name}");
-        assert!(!net.timing_failed(post));
+        let status = net.transition_status(failing).unwrap();
+        assert!(status.timing_failed, "{name}");
+        assert_eq!(status.enabled_since, Some(nine()), "{name}: enabled");
+        assert_eq!(status.due, None, "{name}");
+        assert!(!net.transition_status(post).unwrap().timing_failed);
         let statuses = net.transition_statuses();
         let stood = &statuses[failing.index() as usize];
         assert!(stood.timing_failed, "{name}");
@@ -816,7 +849,7 @@ fn a_timing_that_fails_is_treated_as_a_failing_priority() {
             if matches!(failed.why, SelectionFault::TimingFailed { transition, .. } if transition == every)
     ));
     net.set_param("period", secs(10)).unwrap();
-    assert!(!net.timing_failed(every));
+    assert!(!net.transition_status(every).unwrap().timing_failed);
     assert_eq!(net.fire(None).unwrap(), None, "not due yet");
     assert_eq!(net.advance().unwrap(), nine() + secs(10));
     assert_eq!(

@@ -221,7 +221,7 @@ fn a_taken_token_is_not_counted_listed_queried_or_bound_while_its_firing_is_in_f
     );
     assert!(net.token::<Crate>(yard.id(), one).is_none());
     assert!(
-        !net.is_enabled(other),
+        !net.transition_status(other).unwrap().enabled,
         "no other binding chooses it: the only crate 1 is out"
     );
     assert!(net.wait(&[firing]).unwrap()[0].landed());

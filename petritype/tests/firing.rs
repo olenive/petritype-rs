@@ -146,7 +146,7 @@ fn the_weigh_example_fires() {
         does: Does::Read,
     });
     assert_eq!(net.enabled(), [weigh]);
-    assert!(net.is_enabled(weigh));
+    assert!(net.transition_status(weigh).unwrap().enabled);
     assert_eq!(
         net.step_one().expect("this function cannot fail"),
         Some(weigh)
@@ -422,7 +422,7 @@ fn a_guard_that_says_no_leaves_a_transition_not_enabled() {
         .id();
     let mut net = b.build().unwrap();
 
-    assert!(!net.is_enabled(never));
+    assert!(!net.transition_status(never).unwrap().enabled);
     assert!(
         net.is_switched_on(never),
         "the switch is on; the guard says no"
@@ -454,11 +454,14 @@ fn a_guard_sees_every_token_an_arc_of_all_would_take() {
         .id();
     let mut net = b.build().unwrap();
 
-    assert!(!net.is_enabled(pairs_up), "one token is not two");
+    assert!(
+        !net.transition_status(pairs_up).unwrap().enabled,
+        "one token is not two"
+    );
     assert_eq!(net.step_one().unwrap(), None);
 
     net.put(inbox, 2);
-    assert!(net.is_enabled(pairs_up));
+    assert!(net.transition_status(pairs_up).unwrap().enabled);
     assert_eq!(net.step_one().unwrap(), Some(pairs_up));
     assert_eq!(values(&net, total.id()), [3]);
 }
@@ -644,7 +647,7 @@ fn switching_off_a_transition_stops_it_firing() {
 
     net.switch_off(copy).expect("a transition of this net");
     assert!(!net.is_switched_on(copy));
-    assert!(!net.is_enabled(copy));
+    assert!(!net.transition_status(copy).unwrap().enabled);
     assert!(net.enabled().is_empty());
     assert_eq!(net.step_one().unwrap(), None);
     assert_eq!(net.state_counter(), 1);
@@ -826,7 +829,7 @@ fn an_unknown_transition_is_rejected() {
     let mut net = b.build().unwrap();
     net.record_events(true);
 
-    assert!(!net.is_enabled(stranger));
+    assert_eq!(net.transition_status(stranger), None);
     assert!(!net.is_switched_on(stranger));
     assert!(matches!(
         net.fire(stranger),
@@ -952,7 +955,10 @@ fn a_failing_transition_function_is_its_firing_s_outcome() {
         other => panic!("expected the firing's failure, got {other:?}"),
     }
     assert_eq!(net.counts().landed, 0);
-    assert!(net.is_enabled(fussy), "its input is back");
+    assert!(
+        net.transition_status(fussy).unwrap().enabled,
+        "its input is back"
+    );
 }
 
 /// A transition function keeps no state between firings, so a count of them
@@ -1027,7 +1033,10 @@ fn two_takes_share_a_place_and_so_do_a_take_and_a_read() {
         .id();
     let mut net = b.build().expect("two takes share a place");
     net.put(inbox, 1);
-    assert!(!net.is_enabled(twice), "one token for two arcs");
+    assert!(
+        !net.transition_status(twice).unwrap().enabled,
+        "one token for two arcs"
+    );
     net.put(inbox, 2);
     net.fire_and_wait(twice).unwrap();
     assert_eq!(net.count(inbox.id()), 0);
@@ -1049,7 +1058,11 @@ fn two_takes_share_a_place_and_so_do_a_take_and_a_read() {
     );
     let mut net = b.build().expect("a take and a read share a place");
     net.put(inbox, 1);
-    assert!(!net.is_enabled(net.transition_named("Take and read").unwrap()));
+    assert!(
+        !net.transition_status(net.transition_named("Take and read").unwrap())
+            .unwrap()
+            .enabled
+    );
     net.put(inbox, 2);
     net.fire_and_wait(net.transition_named("Take and read").unwrap())
         .unwrap();

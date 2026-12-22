@@ -70,7 +70,7 @@ fn a_timed_transition_is_firable_from_its_due_instant() {
         .timing(Timing::after(secs(30)))
         .id();
     let mut net = b.build().unwrap();
-    assert!(net.is_enabled(send));
+    assert!(net.transition_status(send).unwrap().enabled);
     assert!(!net.is_firable(send).unwrap());
     assert!(net.firable().unwrap().is_empty());
     assert!(!net.transition_statuses()[0].firable);
@@ -113,13 +113,10 @@ fn not_yet_due_it_holds_nothing_back_and_outranked_it_waits_all_the_same() {
         .timing(Timing::after(secs(10)))
         .id();
     let mut net = b.build().unwrap();
+    let status = net.transition_status(later).unwrap();
+    assert_eq!(status.enabled_since, Some(nine()), "outranked, and started");
     assert_eq!(
-        net.enabled_since(later),
-        Some(nine()),
-        "outranked, and started"
-    );
-    assert_eq!(
-        net.outranked_by(later).map(|by| by.transition),
+        status.outranked_by.map(|by| by.transition),
         Some(urgent),
         "outranked before it is due, as it will be once due"
     );

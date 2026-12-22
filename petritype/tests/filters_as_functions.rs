@@ -103,9 +103,12 @@ fn a_least_counts_what_the_filter_over_all_returns() {
     net.put(yard, crate_("a", 30, None));
     net.put(yard, crate_("b", 10, None));
     net.put(yard, crate_("c", 40, None));
-    assert!(!net.is_enabled(clear), "three crates, one light");
+    assert!(
+        !net.transition_status(clear).unwrap().enabled,
+        "three crates, one light"
+    );
     net.put(yard, crate_("d", 5, None));
-    assert!(net.is_enabled(clear));
+    assert!(net.transition_status(clear).unwrap().enabled);
     net.step_one().unwrap();
     let left: Vec<&str> = net
         .tokens(yard.id())
@@ -175,10 +178,11 @@ fn a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_token_is_i
             // Recorded, so not checked: the check asks every function again.
             net.check_kept_answers(false);
             let _reserved = net.fire(hold).unwrap().expect("reserved");
-            assert!(net.is_enabled(t), "{case}");
+            assert!(net.transition_status(t).unwrap().enabled, "{case}");
             handed.lock().unwrap().clear();
-            assert_eq!(net.enabling_degree(t), 0, "{case}");
-            assert!(net.is_waiting_for_free_token(t), "{case}");
+            let status = net.transition_status(t).unwrap();
+            assert_eq!(status.enabling_degree, 0, "{case}");
+            assert!(status.waiting_for_free_token, "{case}");
             let in_launch = std::mem::take(&mut *handed.lock().unwrap());
             assert!(
                 in_launch.iter().all(|tokens| !tokens.contains(&read)),
@@ -277,8 +281,9 @@ fn a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_handed_is_
         .id();
         let mut net = b.build().unwrap();
         let _reserved = net.fire(hold).unwrap().expect("reserved");
-        assert!(net.is_enabled(t), "beside {beside}");
-        assert!(net.is_waiting_for_free_token(t), "beside {beside}");
+        let status = net.transition_status(t).unwrap();
+        assert!(status.enabled, "beside {beside}");
+        assert!(status.waiting_for_free_token, "beside {beside}");
         let refused = net.fire(t).unwrap_err();
         assert!(
             matches!(

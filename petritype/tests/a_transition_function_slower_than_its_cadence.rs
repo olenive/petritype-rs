@@ -71,7 +71,11 @@ fn a_transition_function_slower_than_its_cadence() {
             "launched at its own due time"
         );
         assert_eq!(firing.due_at(), Some(due), "on time");
-        assert_eq!(net.due(ping), None, "in flight, it is not enabled");
+        assert_eq!(
+            net.transition_status(ping).unwrap().due,
+            None,
+            "in flight, it is not enabled"
+        );
         assert_eq!(net.next_due(), None, "and nothing is due meanwhile");
         hand.move_on(secs(25));
         gate.open();
@@ -83,7 +87,10 @@ fn a_transition_function_slower_than_its_cadence() {
     }
     // Nothing piles up: one due instant, the next on the grid.
     assert!(net.firings_in_flight().is_empty());
-    assert_eq!(net.due(ping), Some(*launches.last().unwrap() + secs(30)));
+    assert_eq!(
+        net.transition_status(ping).unwrap().due,
+        Some(*launches.last().unwrap() + secs(30))
+    );
 }
 
 #[test]
@@ -136,5 +143,5 @@ fn with_auto_concurrency_3_it_keeps_every_grid_point() {
         gates[gate].open();
         net.wait(&[firing]).unwrap();
     }
-    assert!(net.due(ping).is_some());
+    assert!(net.transition_status(ping).unwrap().due.is_some());
 }

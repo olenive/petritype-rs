@@ -419,11 +419,11 @@ fn the_traffic_light_runs_the_script() {
 #[test]
 fn price_order_waits_for_an_order_whatever_the_promotions() {
     let (mut net, shop) = shop();
-    assert!(!net.is_enabled(shop.price_order));
+    assert!(!net.transition_status(shop.price_order).unwrap().enabled);
     for promotion in ["10% off", "Free shipping", "Two for one"] {
         net.put(shop.promotions, s(promotion));
         assert!(!net.enabled().contains(&shop.price_order));
-        assert!(!net.is_enabled(shop.price_order));
+        assert!(!net.transition_status(shop.price_order).unwrap().enabled);
     }
     assert!(net.enabled().is_empty(), "no order");
 
@@ -461,7 +461,10 @@ fn an_empty_place_holds_nothing_back_and_a_guard_still_does() {
     net.set_param("open", false).unwrap();
     assert!(net.enabled().is_empty(), "the guard says no");
     net.extend(inbox, [1, 2]);
-    assert!(!net.is_enabled(sum), "and tokens do not change its mind");
+    assert!(
+        !net.transition_status(sum).unwrap().enabled,
+        "and tokens do not change its mind"
+    );
 
     net.set_param("open", true).unwrap();
     net.fire_and_wait(sum).unwrap();
@@ -1407,7 +1410,7 @@ fn a_read_waits_where_a_survey_does_not() {
         .id();
     let net = b.build().unwrap();
     assert_eq!(net.enabled(), [survey]);
-    assert!(!net.is_enabled(read));
+    assert!(!net.transition_status(read).unwrap().enabled);
 }
 
 #[cfg(feature = "serde")]

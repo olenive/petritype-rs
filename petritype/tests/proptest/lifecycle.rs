@@ -820,10 +820,8 @@ impl Audit {
         let _ = net.next_due();
         let _ = net.threads_in_use();
         for &tid in &self.all_transitions {
-            let _ = net.enabling_degree(tid);
-            let _ = net.outranked_by(tid);
+            let _ = net.transition_status(tid);
             let _ = net.why_held_back(tid);
-            let _ = net.is_waiting_for_free_token(tid);
             let _ = net.is_waiting_for_thread(tid);
         }
 
@@ -2771,8 +2769,8 @@ mod serde_roundtrip {
                 name
             );
             prop_assert_eq!(
-                a.enabling_degree(ta),
-                b.enabling_degree(tb),
+                a.transition_status(ta).unwrap().enabling_degree,
+                b.transition_status(tb).unwrap().enabling_degree,
                 "{}: enabling_degree({}) mismatch",
                 label,
                 name

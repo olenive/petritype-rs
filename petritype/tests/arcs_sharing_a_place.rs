@@ -144,7 +144,10 @@ fn two_oxygen_radicals_make_one_molecule_and_one_radical_waits() {
     let (mut net, radicals, molecules, bond) = oxygen();
     net.record_events(true);
     let first = net.put(radicals, Radical(1));
-    assert!(!net.is_enabled(bond), "one radical for two arcs");
+    assert!(
+        !net.transition_status(bond).unwrap().enabled,
+        "one radical for two arcs"
+    );
     assert_eq!(net.step_one().unwrap(), None, "it waits");
     assert_eq!(ids(&net, radicals), [first], "and takes nothing");
     assert!(matches!(
@@ -378,9 +381,15 @@ fn a_lady_and_a_gentleman_are_taken_from_one_ballroom() {
         role("lady"),
         role("gentleman"),
     );
-    assert!(!r.net.is_enabled(r.dance), "two ladies and no gentleman");
+    assert!(
+        !r.net.transition_status(r.dance).unwrap().enabled,
+        "two ladies and no gentleman"
+    );
     r.net.put(r.hall, gentleman("Ben"));
-    assert!(r.net.is_enabled(r.dance), "one of each");
+    assert!(
+        r.net.transition_status(r.dance).unwrap().enabled,
+        "one of each"
+    );
     r.net.step_one().unwrap().expect("Dance");
     assert_eq!(values(&r.net, r.floor), [(lady("Ada"), gentleman("Ben"))]);
     assert_eq!(
@@ -396,14 +405,17 @@ fn a_lady_and_a_gentleman_are_taken_from_one_ballroom() {
         role("lady"),
         role("gentleman"),
     );
-    assert!(!r.net.is_enabled(r.dance), "two gentlemen and no lady");
+    assert!(
+        !r.net.transition_status(r.dance).unwrap().enabled,
+        "two gentlemen and no lady"
+    );
 }
 
 #[test]
 fn two_arcs_never_take_the_same_token() {
     let mut r = ballroom(&[lady("Ada")], anyone(), anyone());
     assert!(
-        !r.net.is_enabled(r.dance),
+        !r.net.transition_status(r.dance).unwrap().enabled,
         "one dancer that both filters accept"
     );
     r.net.put(r.hall, gentleman("Ben"));
@@ -1054,7 +1066,7 @@ fn a_reset_beside_a_take_keeps_the_minimum_after_both() {
     );
 
     let (net, p, _, t) = build(3);
-    assert!(!net.is_enabled(t));
+    assert!(!net.transition_status(t).unwrap().enabled);
     assert_eq!(
         net.why_held_back(t),
         Some(NotEnabledReason::KeepsMinimum {
@@ -1086,7 +1098,7 @@ fn a_take_after_a_reset_on_its_place_keeps_the_minimum() {
         )
         .id();
     let net = b.build().unwrap();
-    assert!(!net.is_enabled(t));
+    assert!(!net.transition_status(t).unwrap().enabled);
     assert_eq!(
         net.why_held_back(t),
         Some(NotEnabledReason::KeepsMinimum {
@@ -1175,13 +1187,17 @@ fn a_reset_beside_other_arcs_waits_for_the_tokens_it_would_take() {
         .id();
         let mut net = b.build().unwrap();
         let _reserved = net.fire(holds).unwrap().expect("reserved");
-        assert!(net.is_enabled(t));
+        assert!(net.transition_status(t).unwrap().enabled);
         if read {
             net.fire_and_wait(t).unwrap();
             assert_eq!(values(&net, out), [(1, vec![2])]);
             assert_eq!(values(&net, p), [1]);
         } else {
-            assert_eq!(net.enabling_degree(t), 0, "waiting for a free token");
+            assert_eq!(
+                net.transition_status(t).unwrap().enabling_degree,
+                0,
+                "waiting for a free token"
+            );
             let refused = net.fire_and_wait(t).unwrap_err();
             assert!(
                 matches!(
@@ -1229,7 +1245,7 @@ fn a_survey_beside_a_batch_take_reads_what_every_time_leaves() {
     assert_eq!(handed, [(vec![1, 2, 3], vec![4, 5])]);
     assert_eq!(values(&net, shelf), [4, 5]);
     assert!(
-        !net.is_enabled(pack),
+        !net.transition_status(pack).unwrap().enabled,
         "the survey's least is not left once more is taken"
     );
 }
@@ -1336,7 +1352,10 @@ fn same_key_pairs_two_arcs_on_one_place_and_a_token_is_never_its_own_partner() {
     let mut net = b.build().unwrap();
     net.fire_and_wait(play).unwrap();
     assert_eq!(values(&net, games), [("Ann", "Cy")]);
-    assert!(!net.is_enabled(play), "Ben has no partner but himself");
+    assert!(
+        !net.transition_status(play).unwrap().enabled,
+        "Ben has no partner but himself"
+    );
     assert!(found(&net, Filter::equal("rank", 3)).is_empty());
     assert_eq!(found(&net, Filter::equal("rank", 5)).len(), 1);
 }
@@ -1424,9 +1443,9 @@ fn the_enabling_degree_counts_what_a_firing_reads_as_in_use_to_a_take() {
         .waits_for_launch()
         .id();
     let mut net = b.build().unwrap();
-    assert_eq!(net.enabling_degree(t), 1);
+    assert_eq!(net.transition_status(t).unwrap().enabling_degree, 1);
     let _first = net.fire(t).unwrap().expect("reserved");
-    assert_eq!(net.enabling_degree(t), 0);
+    assert_eq!(net.transition_status(t).unwrap().enabling_degree, 0);
     assert!(
         net.fire(t).is_err() || net.fire(t).unwrap().is_none(),
         "no second firing launches"
@@ -2061,7 +2080,7 @@ fn a_limit_in_a_carried_net_sends_the_search_back_whatever_the_declared_order() 
         .id();
         let mut net = b.build().unwrap();
         assert!(
-            net.is_enabled(t),
+            net.transition_status(t).unwrap().enabled,
             "b first: {b_first}: {:?}",
             net.why_held_back(t)
         );
@@ -2110,8 +2129,12 @@ fn the_search_goes_back_to_an_arc_whose_token_would_spare_a_reset_arc_the_token_
         .id();
     let mut net = b.build().unwrap();
     let _reserved = net.fire(hold).unwrap().expect("reserved");
-    assert!(net.is_enabled(t), "{:?}", net.why_held_back(t));
-    assert_eq!(net.enabling_degree(t), 1);
+    assert!(
+        net.transition_status(t).unwrap().enabled,
+        "{:?}",
+        net.why_held_back(t)
+    );
+    assert_eq!(net.transition_status(t).unwrap().enabling_degree, 1);
     net.fire_and_wait(t).unwrap();
     assert_eq!(values(&net, seen), [(4, 1, vec![0])]);
     assert_eq!(values(&net, p), [2]);

@@ -245,7 +245,7 @@ fn the_oldest_order_that_has_its_unit_is_paired_with_it() {
     net.drain_events().for_each(drop);
 
     assert!(
-        net.is_enabled(load),
+        net.transition_status(load).unwrap().enabled,
         "the book has its unit, behind the lamp"
     );
     assert_eq!(net.step_one().unwrap(), Some(load));
@@ -346,7 +346,10 @@ fn the_take_form_takes_the_named_unit_from_the_middle() {
             vec![placed(0, out.id(), produced)],
         )
     );
-    assert!(!net.is_enabled(dispatch), "no call left");
+    assert!(
+        !net.transition_status(dispatch).unwrap().enabled,
+        "no call left"
+    );
 }
 
 /// Two arcs paired with one: its token must have a match in each, and the
@@ -415,7 +418,7 @@ fn two_arcs_paired_with_one_need_a_match_each() {
         "South went with the book"
     );
     assert_eq!(items(&net, orders), ["Lamp"]);
-    assert!(!net.is_enabled(both));
+    assert!(!net.transition_status(both).unwrap().enabled);
 }
 
 /// An earlier arc with a filter of its own offers only the tokens its
@@ -455,7 +458,7 @@ fn an_arc_with_a_filter_of_its_own_offers_only_its_matches() {
     assert_eq!(items(&net, done), ["Book"], "the lamp is no toy");
     net.fire_and_wait(toys).unwrap();
     assert_eq!(items(&net, orders), ["Lamp"]);
-    assert!(!net.is_enabled(toys));
+    assert!(!net.transition_status(toys).unwrap().enabled);
 }
 
 /// A take hands the paired token, and a read arc reads it wherever it
@@ -621,7 +624,10 @@ fn a_failed_firing_puts_both_back_where_they_stood_with_their_ids() {
             },
         ]
     );
-    assert!(net.is_enabled(dispatch), "the same pair, again");
+    assert!(
+        net.transition_status(dispatch).unwrap().enabled,
+        "the same pair, again"
+    );
 }
 
 /// A filter that compares with a fixed value stands beside `same_key` on
@@ -694,7 +700,10 @@ fn a_parameter_stands_beside_same_key() {
     let mut net = b.build().unwrap();
     let unit_ids = ids(&net, unit_place);
     net.set_param("kind", "Boat".to_owned()).unwrap();
-    assert!(!net.is_enabled(send), "no Ben on a boat");
+    assert!(
+        !net.transition_status(send).unwrap().enabled,
+        "no Ben on a boat"
+    );
     net.set_param("kind", "Bike".to_owned()).unwrap();
     net.fire_and_wait(send).unwrap();
     assert_eq!(ids(&net, unit_place), [unit_ids[1]]);
@@ -725,7 +734,7 @@ fn a_parameter_holding_none_stands_beside_same_key() {
             .id();
         let Depot { b, out, .. } = d;
         let mut net = b.build().unwrap();
-        if net.is_enabled(send) {
+        if net.transition_status(send).unwrap().enabled {
             net.fire_and_wait(send).unwrap();
         }
         units(&net, out)
@@ -793,7 +802,7 @@ fn a_designer_s_guard_and_the_net_s_choice_see_the_pair() {
 
     net.put(unit_place, unit("Cleo", "Van"));
     assert!(
-        !net.is_enabled(dispatch),
+        !net.transition_status(dispatch).unwrap().enabled,
         "the inhibitor arc says no while Out holds a unit"
     );
 }
@@ -1149,7 +1158,10 @@ fn either_arc_of_a_same_key_may_be_on_a_port() {
     net.fire_and_wait(load).unwrap();
     assert_eq!(items(&net, done), ["Book"]);
     assert_eq!(units(&net, bay), [("Ada".into(), 0), ("Ben".into(), 1)]);
-    assert!(!net.is_enabled(load), "no Cleo in the bay");
+    assert!(
+        !net.transition_status(load).unwrap().enabled,
+        "no Cleo in the bay"
+    );
 
     net.switch_on(send).unwrap();
     net.put(orders, order("Kite", "Ada"));
@@ -1255,7 +1267,7 @@ fn the_fields_of_a_struct_of_inputs_may_be_paired() {
 /// nothing.
 fn probed(net: &mut Net, probe: petritype::TransitionId) -> Option<Vec<TokenId>> {
     net.switch_on(probe).unwrap();
-    let handed = net.is_enabled(probe).then(|| {
+    let handed = net.transition_status(probe).unwrap().enabled.then(|| {
         net.drain_events().for_each(drop);
         // Within the room, beside the firings the test holds in flight.
         let probing = net

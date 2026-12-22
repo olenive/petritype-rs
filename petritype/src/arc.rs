@@ -735,7 +735,7 @@ pub enum ArcInfo {
 ///     .id();
 /// let mut net = b.build()?;
 ///
-/// assert!(!net.is_enabled(dance), "two ladies, no gentleman");
+/// assert!(!net.transition_status(dance).unwrap().enabled, "two ladies, no gentleman");
 /// net.put(ballroom, ("Ben".into(), "gentleman".into()));
 /// assert_eq!(net.fire_with(None, Launch::WAIT)?.map(|f| f.transition()), Some(dance));
 /// assert_eq!(net.count(ballroom.id()), 1, "Cleo waits");
@@ -990,7 +990,7 @@ pub struct SurveyArc<T> {
 ///
 /// net.put(orders, (1, false));
 /// net.put(orders, (2, true));
-/// assert!(!net.is_enabled(routine), "an urgent order waits");
+/// assert!(!net.transition_status(routine).unwrap().enabled, "an urgent order waits");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
@@ -1037,7 +1037,7 @@ pub struct InhibitorArc<T> {
 ///     .id();
 /// let mut net = b.build()?;
 /// assert_eq!(net.fire_with(None, Launch::WAIT)?.map(|f| f.transition()), Some(bond));
-/// assert!(!net.is_enabled(bond), "one radical left");
+/// assert!(!net.transition_status(bond).unwrap().enabled, "one radical left");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct ListOf<A> {

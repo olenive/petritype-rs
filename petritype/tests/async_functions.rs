@@ -472,7 +472,7 @@ fn past_its_limit_a_waiting_function_is_stopped_at_the_next_call() {
     );
     assert!(net.abandoned().is_empty(), "nothing runs on");
     assert_eq!(values(&net, inbox), [7], "its token is back, and free");
-    assert!(net.is_enabled(fetch));
+    assert!(net.transition_status(fetch).unwrap().enabled);
 
     signal.give();
     by_hand.run_until_stalled();
@@ -1065,13 +1065,18 @@ fn a_try_stopped_in_its_step_and_gone_between_tries_keeps_its_tokens_in_use() {
     net.cancel(firing.id()).unwrap();
     assert_eq!(failure(&firing).kind, FailureKind::Cancelled);
     assert_eq!(values(&net, jobs), [1]);
-    assert_eq!(net.enabling_degree(slow), 0);
-    assert!(net.is_waiting_for_free_token(slow));
+    let status = net.transition_status(slow).unwrap();
+    assert_eq!(status.enabling_degree, 0);
+    assert!(status.waiting_for_free_token);
     gate.open();
     returns.next();
     net.catch_up();
     assert!(net.abandoned().is_empty());
-    assert_eq!(net.enabling_degree(slow), 1, "free once the task let go");
+    assert_eq!(
+        net.transition_status(slow).unwrap().enabling_degree,
+        1,
+        "free once the task let go"
+    );
 }
 
 /// The placement function runs in the function's task, right after its
@@ -1628,7 +1633,7 @@ fn a_step_that_waits_is_refused_where_an_async_transition_waits_for_a_free_token
     let by_hand = ByHand::new();
     net.set_spawner(by_hand.spawner()).unwrap();
     let reading = net.fire(look).unwrap().unwrap();
-    assert!(net.is_waiting_for_free_token(fetch));
+    assert!(net.transition_status(fetch).unwrap().waiting_for_free_token);
     assert!(net.firable().unwrap().contains(&fetch));
 
     let refused = net.step_with(Launch::WAIT);

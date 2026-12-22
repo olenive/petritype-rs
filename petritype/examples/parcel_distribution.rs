@@ -332,13 +332,22 @@ mod tests {
         // Seven sorted, one staged: one parcel on the platform, six upstream.
         fire(&mut centre, 8);
         assert_eq!(centre.net.count(centre.staging.id()), 1);
-        assert!(!centre.net.is_enabled(truck), "one parcel is not a load");
-        assert!(!centre.net.is_enabled(last), "six are still in Sorting");
+        assert!(
+            !centre.net.transition_status(truck).unwrap().enabled,
+            "one parcel is not a load"
+        );
+        assert!(
+            !centre.net.transition_status(last).unwrap().enabled,
+            "six are still in Sorting"
+        );
 
         // Two on the platform: the first truck could go, the last may not.
         fire(&mut centre, 1);
-        assert!(centre.net.is_enabled(truck));
-        assert!(!centre.net.is_enabled(last), "five are still in Sorting");
+        assert!(centre.net.transition_status(truck).unwrap().enabled);
+        assert!(
+            !centre.net.transition_status(last).unwrap().enabled,
+            "five are still in Sorting"
+        );
 
         // All seven staged: both could go, and the first declared does.
         fire(&mut centre, 5);

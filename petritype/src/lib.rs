@@ -355,7 +355,9 @@
 //!   is a choice of tokens for every input arc that the arcs' filters and
 //!   the guard accept, found by one search, arcs in declaration order and
 //!   tokens oldest first.
-//! - [`Net::enabled`] and [`Net::is_enabled`] say what could fire now.
+//! - [`Net::enabled`] says what could fire now, and
+//!   [`Net::transition_statuses`] and [`Net::transition_status`] where each
+//!   transition stands with respect to firing ([`TransitionStatus`]).
 //!   [`Net::fire`] launches a named transition or the net's choice, and
 //!   [`Net::step`] a maximal step of the net's own transitions; each
 //!   returns at launch with its [`Firing`]s, which [`Net::wait`] and
@@ -376,7 +378,9 @@
 //!   a firing in flight, and [`Net::firings_in_flight`] the firings. Up to a
 //!   transition's [auto-concurrency](TransitionBuilder::auto_concurrency) of
 //!   its firings may be reserved, in flight or between tries at once, and
-//!   [`Net::enabling_degree`] says how many more could start now.
+//!   its status's
+//!   [`enabling_degree`](TransitionStatus::enabling_degree) says how many
+//!   more could start now.
 //! - [`Nested`] is a token type that carries Petri nets of its own, and
 //!   [`NetBuilder::place_nested`] the place that holds such tokens.
 //!   [`Net::nested`] reads a token's inner nets. An unnamed [`Net::fire`]

@@ -679,13 +679,17 @@ fn two_transitions_fill_one_place_in_turn() {
     let first = mover(&mut b, "First", left, shelf);
     let second = mover(&mut b, "Second", right, shelf);
     let mut net = b.build().unwrap();
-    assert!(net.is_enabled(first) && net.is_enabled(second));
+    assert!(
+        net.transition_status(first).unwrap().enabled
+            && net.transition_status(second).unwrap().enabled
+    );
 
     let firing = net.fire(first).unwrap().expect("named");
     assert_eq!(held(&net, shelf), (0, 0, 1, 1, Some(0)));
     assert_eq!(net.count(shelf.id()), 0, "it looks empty");
-    assert!(!net.is_enabled(second));
-    assert_eq!(net.enabling_degree(second), 0);
+    let status = net.transition_status(second).unwrap();
+    assert!(!status.enabled);
+    assert_eq!(status.enabling_degree, 0);
     let (reason, message) = refusal(&mut net, second);
     assert_eq!(
         reason,
@@ -721,7 +725,7 @@ fn two_transitions_fill_one_place_in_turn() {
     ));
     assert!(net.wait(&[firing]).unwrap()[0].landed());
     assert_eq!(held(&net, shelf), (1, 0, 0, 1, Some(0)));
-    assert!(!net.is_enabled(second), "full now");
+    assert!(!net.transition_status(second).unwrap().enabled, "full now");
 }
 
 /// A firing that fails puts its tokens back, and they fit: the room they
@@ -781,7 +785,10 @@ fn a_firing_that_takes_from_and_produces_into_one_place_holds_the_larger() {
         )
         .id();
     let mut net = b.build().unwrap();
-    assert!(net.is_enabled(turn), "full, and it needs no room more");
+    assert!(
+        net.transition_status(turn).unwrap().enabled,
+        "full, and it needs no room more"
+    );
     let (reason, _) = refusal(&mut net, split);
     assert!(
         matches!(
@@ -838,12 +845,15 @@ fn a_reserved_firing_holds_room() {
     let holds = [(shelf.id(), 1)];
     assert_eq!(room(&net.firings_reserved()[0].room_reserved), holds);
     assert_eq!(held(&net, shelf), (0, 0, 1, 1, Some(0)));
-    assert!(!net.is_enabled(stock), "no room for a second");
+    assert!(
+        !net.transition_status(stock).unwrap().enabled,
+        "no room for a second"
+    );
     assert!(net.firings_in_flight().is_empty());
 
     net.cancel_in_flight();
     assert_eq!(held(&net, shelf), (0, 0, 0, 0, Some(1)), "given back");
-    assert!(net.is_enabled(stock));
+    assert!(net.transition_status(stock).unwrap().enabled);
 
     let reserved = net.fire(stock).unwrap().expect("named");
     let launched = net.launch(reserved.id(), Value::None).unwrap();
@@ -874,7 +884,7 @@ fn room_a_landing_does_not_use_is_free_again() {
     assert_eq!(held(&net, shelf), (0, 0, 2, 2, Some(0)));
     net.wait(&[firing]).unwrap();
     assert_eq!(held(&net, shelf), (0, 0, 0, 0, Some(2)));
-    assert_eq!(net.enabling_degree(maybe), 1);
+    assert_eq!(net.transition_status(maybe).unwrap().enabling_degree, 1);
 }
 
 /// The enabling degree counts room and the minimum as it counts tokens.
@@ -909,8 +919,16 @@ fn the_enabling_degree_counts_room_and_the_minimum() {
         .auto_concurrency(5)
         .id();
     let net = b.build().unwrap();
-    assert_eq!(net.enabling_degree(stock), 2, "room for two");
-    assert_eq!(net.enabling_degree(spend), 1, "three may leave: one pair");
+    assert_eq!(
+        net.transition_status(stock).unwrap().enabling_degree,
+        2,
+        "room for two"
+    );
+    assert_eq!(
+        net.transition_status(spend).unwrap().enabling_degree,
+        1,
+        "three may leave: one pair"
+    );
 }
 
 // ----- the minimum ---------------------------------------------------------------
@@ -957,12 +975,15 @@ fn a_place_that_starts_below_its_minimum_only_fills() {
         )
     );
     net.fire_with(fill, Launch::WAIT).unwrap();
-    assert!(!net.is_enabled(spend), "at its minimum");
+    assert!(
+        !net.transition_status(spend).unwrap().enabled,
+        "at its minimum"
+    );
     net.fire_with(fill, Launch::WAIT).unwrap();
-    assert!(net.is_enabled(spend));
+    assert!(net.transition_status(spend).unwrap().enabled);
     net.fire_with(spend, Launch::WAIT).unwrap();
     assert_eq!(values(&net, float), [2, 3], "the oldest left");
-    assert!(!net.is_enabled(spend));
+    assert!(!net.transition_status(spend).unwrap().enabled);
     // A caller's write that leaves no fewer is let be, below the minimum
     // or not.
     assert!(net.try_set_tokens(float, [7, 8, 9]).is_ok());
@@ -1080,7 +1101,7 @@ fn a_take_all_fills_a_place_with_a_capacity_and_leaves_the_rest() {
     assert_eq!(values(&net, inbox), [3, 4, 5], "the newest stay");
     assert_eq!(values(&net, shelf), [9, 1, 2]);
     // Full: with no least it takes none, and with one it waits.
-    assert!(net.is_enabled(stock));
+    assert!(net.transition_status(stock).unwrap().enabled);
     let (reason, _) = refusal(&mut net, insist);
     assert_eq!(
         reason,
@@ -1204,7 +1225,7 @@ fn a_take_all_a_limit_bounds_waits_only_for_a_token_it_would_take() {
         (net, gate, reading, look, sweep, float, out)
     };
     let waits_for_look = |net: &mut Net, sweep: TransitionId, look: TransitionId| {
-        assert!(net.is_enabled(sweep));
+        assert!(net.transition_status(sweep).unwrap().enabled);
         matches!(
             net.fire_with(sweep, ROOM).map(drop),
             Err(NetError::TokensBeingRead { transition, reader: Some((reader, _)), .. })
@@ -1265,7 +1286,10 @@ fn a_port_with_a_capacity_is_fed_from_both_nets() {
         net.holding(door.id()),
         "one place"
     );
-    assert!(inner.is_enabled(enter), "room for one more");
+    assert!(
+        inner.transition_status(enter).unwrap().enabled,
+        "room for one more"
+    );
     net.wait(&[firing]).unwrap();
     // The subnet takes its turn and fills the port.
     let walked = net.fire(None).unwrap().expect("Enter");
@@ -1276,7 +1300,13 @@ fn a_port_with_a_capacity_is_fed_from_both_nets() {
         matches!(reason, NotEnabledReason::NoRoom { place, room: 0, needs: 1, .. } if place == door.id()),
         "{reason:?}"
     );
-    assert!(!net.subnet(subnet.id()).unwrap().is_enabled(enter));
+    assert!(
+        !net.subnet(subnet.id())
+            .unwrap()
+            .transition_status(enter)
+            .unwrap()
+            .enabled
+    );
 }
 
 // ----- writes from outside a firing -------------------------------------------------
@@ -1718,7 +1748,7 @@ fn why_a_transition_is_held_back_is_told_without_firing_it() {
     b.seed(inbox, [1]);
     let go = mover(&mut b, "Go", inbox, out);
     let net = b.build().unwrap();
-    assert!(net.is_enabled(go));
+    assert!(net.transition_status(go).unwrap().enabled);
     assert_eq!(net.why_held_back(go), None);
 }
 
@@ -1744,9 +1774,9 @@ fn a_transition_held_back_by_a_limit_holds_back_nothing() {
         .id();
     let low = mover(&mut b, "Low", inbox, floor);
     let net = b.build().unwrap();
-    assert!(!net.is_enabled(high));
+    assert!(!net.transition_status(high).unwrap().enabled);
     assert_eq!(net.firable().unwrap(), [low]);
-    assert_eq!(net.outranked_by(low), None);
+    assert_eq!(net.transition_status(low).unwrap().outranked_by, None);
 }
 
 /// With serde, a topology writes a place's limits only where declared, so
@@ -1798,12 +1828,14 @@ fn a_timed_transition_held_back_by_a_limit_waits_for_nothing() {
         .timing(petritype::Timing::after(std::time::Duration::from_secs(10)))
         .id();
     let mut net = b.build().unwrap();
-    assert!(!net.is_enabled(stock));
-    assert_eq!(net.enabled_since(stock), None, "no enabling instant");
+    let status = net.transition_status(stock).unwrap();
+    assert!(!status.enabled);
+    assert_eq!(status.enabled_since, None, "no enabling instant");
     let (full, _) = net.tokens(shelf.id()).next().unwrap();
     net.remove(shelf.id(), full).unwrap();
-    assert!(net.is_enabled(stock));
-    assert_eq!(net.enabled_since(stock), Some(start));
+    let status = net.transition_status(stock).unwrap();
+    assert!(status.enabled);
+    assert_eq!(status.enabled_since, Some(start));
 }
 
 /// Each reason a limit gives names the arc whose limit it is: the input arc

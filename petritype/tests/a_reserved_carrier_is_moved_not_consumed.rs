@@ -225,8 +225,9 @@ fn waits(net: &mut Net, dock: PlaceId, depth: usize, t: TransitionId, name: &str
         [t],
         "depth {depth}: the carrier is in its place"
     );
-    assert_eq!(net.enabling_degree(t), 0, "depth {depth}");
-    assert!(net.is_waiting_for_free_token(t), "depth {depth}");
+    let status = net.transition_status(t).unwrap();
+    assert_eq!(status.enabling_degree, 0, "depth {depth}");
+    assert!(status.waiting_for_free_token, "depth {depth}");
     let refused = net.fire(t).unwrap_err();
     assert!(
         matches!(
@@ -287,8 +288,9 @@ fn a_take_waits_for_a_carrier_whose_net_has_a_firing_reserved_at_any_depth() {
             waits(&mut net, dock.id(), depth, t, "Eat");
             settle(&mut net, dock.id(), depth, how);
             assert_eq!(net.in_flight_summary().reserved, 0);
-            assert_eq!(net.enabling_degree(t), 1, "depth {depth}, {how:?}: free");
-            assert!(!net.is_waiting_for_free_token(t));
+            let status = net.transition_status(t).unwrap();
+            assert_eq!(status.enabling_degree, 1, "depth {depth}, {how:?}: free");
+            assert!(!status.waiting_for_free_token);
             let eaten = net.fire_with(t, Launch::WAIT).unwrap().expect("named");
             assert!(eaten.outcome().is_some_and(Outcome::landed), "{how:?}");
             assert_eq!(net.count(dock.id()), 0, "the carrier is consumed");
@@ -339,13 +341,17 @@ fn a_take_chooses_a_free_carrier_over_a_reserved_one() {
     });
     let older = front(&net, dock.id());
     reserve(&mut net, dock.id(), 0);
-    assert_eq!(net.enabling_degree(t), 1, "one carrier is free");
+    assert_eq!(
+        net.transition_status(t).unwrap().enabling_degree,
+        1,
+        "one carrier is free"
+    );
     let eaten = net.fire_with(t, Launch::WAIT).unwrap().expect("named");
     assert!(eaten.outcome().is_some_and(Outcome::landed));
     assert_eq!(front(&net, dock.id()), older, "the reserved one stays");
     assert_eq!(net.count(dock.id()), 1);
     assert_eq!(net.in_flight_summary().reserved, 1);
-    assert_eq!(net.enabling_degree(t), 0);
+    assert_eq!(net.transition_status(t).unwrap().enabling_degree, 0);
 }
 
 // ----- Rule 3: moving is free -------------------------------------------------------
@@ -386,7 +392,11 @@ fn a_take_that_passes_on_moves_the_carrier_and_the_reservation_is_launched_where
             });
             let ids_before = ids(&net, dock.id(), depth);
             reserve(&mut net, dock.id(), depth);
-            assert_eq!(net.enabling_degree(t), 1, "depth {depth}, reset {reset}");
+            assert_eq!(
+                net.transition_status(t).unwrap().enabling_degree,
+                1,
+                "depth {depth}, reset {reset}"
+            );
             let hauled = net.fire_with(t, Launch::WAIT).unwrap().expect("named");
             assert!(hauled.outcome().is_some_and(Outcome::landed));
             assert_eq!((net.count(dock.id()), net.count(yard.id())), (0, 1));
@@ -553,7 +563,11 @@ fn an_arc_that_may_pass_on_only_some_of_its_tokens_waits() {
             mut net, dock, t, ..
         } = around(vec![worker()], |b, dock, yard, _| declare(b, dock, yard));
         reserve(&mut net, dock.id(), 0);
-        assert_eq!(net.enabling_degree(t), 0, "{what}");
+        assert_eq!(
+            net.transition_status(t).unwrap().enabling_degree,
+            0,
+            "{what}"
+        );
         assert!(
             matches!(
                 net.fire(t),
@@ -562,7 +576,11 @@ fn an_arc_that_may_pass_on_only_some_of_its_tokens_waits() {
             "{what}"
         );
         settle(&mut net, dock.id(), 0, Settle::Cancel);
-        assert_eq!(net.enabling_degree(t), 1, "{what}: free once cancelled");
+        assert_eq!(
+            net.transition_status(t).unwrap().enabling_degree,
+            1,
+            "{what}: free once cancelled"
+        );
     }
 
     for (what, reach, whole) in [
@@ -584,7 +602,11 @@ fn an_arc_that_may_pass_on_only_some_of_its_tokens_waits() {
     ] {
         let (mut net, dock, _, board) = boarding(reach, whole);
         reserve(&mut net, dock.id(), 0);
-        assert_eq!(net.enabling_degree(board), 0, "{what}");
+        assert_eq!(
+            net.transition_status(board).unwrap().enabling_degree,
+            0,
+            "{what}"
+        );
         assert!(
             matches!(
                 net.fire(board),
@@ -593,7 +615,11 @@ fn an_arc_that_may_pass_on_only_some_of_its_tokens_waits() {
             "{what}"
         );
         settle(&mut net, dock.id(), 0, Settle::Cancel);
-        assert_eq!(net.enabling_degree(board), 1, "{what}: free once cancelled");
+        assert_eq!(
+            net.transition_status(board).unwrap().enabling_degree,
+            1,
+            "{what}: free once cancelled"
+        );
     }
 }
 
@@ -616,7 +642,11 @@ fn a_read_goes_ahead_and_leaves_the_reservation_standing() {
             .id()
         });
         reserve(&mut net, dock.id(), depth);
-        assert_eq!(net.enabling_degree(t), 1, "depth {depth}");
+        assert_eq!(
+            net.transition_status(t).unwrap().enabling_degree,
+            1,
+            "depth {depth}"
+        );
         let peeked = net.fire_with(t, Launch::WAIT).unwrap().expect("named");
         assert!(peeked.outcome().is_some_and(Outcome::landed));
         assert_eq!(

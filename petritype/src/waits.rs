@@ -25,7 +25,6 @@
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use crate::clock::SystemTime;
-use crate::ids::TransitionId;
 use crate::kept::Wait;
 use crate::net::Net;
 
@@ -263,45 +262,6 @@ impl Net {
             .enumerate()
             .filter_map(|(index, wait)| Some((wait.as_ref()?.due?.ok()?, index)))
             .min()
-    }
-
-    /// Since when this transition has been enabled, for a
-    /// [timed](crate::timing) one: its start, the clock's reading when it
-    /// was noted enabled, or when it was last chosen to fire while it
-    /// stayed enabled. `None` for one not enabled, an untimed one and an
-    /// unknown id.
-    pub fn enabled_since(&self, transition: TransitionId) -> Option<SystemTime> {
-        if transition.0 as usize >= self.transitions.len() {
-            return None;
-        }
-        let _work = self.begin_need();
-        Some(self.wait_of(transition.0 as usize)?.start)
-    }
-
-    /// When this transition is due, for a [timed](crate::timing) one that
-    /// is enabled: its timing's answer for its
-    /// [start](Net::enabled_since). It is firable from then, priority
-    /// allowing. `None` for one not enabled, an untimed one, one whose
-    /// timing failed and an unknown id.
-    pub fn due(&self, transition: TransitionId) -> Option<SystemTime> {
-        if transition.0 as usize >= self.transitions.len() {
-            return None;
-        }
-        let _work = self.begin_need();
-        self.wait_of(transition.0 as usize)?.due?.ok()
-    }
-
-    /// Whether the timing of this transition failed: it is enabled, and
-    /// its timing function failed, or a parameter its standard timing
-    /// reads holds a value it cannot use. It is then not firable, as a
-    /// transition whose priority function fails is not.
-    pub fn timing_failed(&self, transition: TransitionId) -> bool {
-        if transition.0 as usize >= self.transitions.len() {
-            return false;
-        }
-        let _work = self.begin_need();
-        self.wait_of(transition.0 as usize)
-            .is_some_and(|wait| matches!(wait.due, Some(Err(()))))
     }
 
     /// Panics where a timed transition is noted otherwise than it is: what

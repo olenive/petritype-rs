@@ -14,9 +14,9 @@
 //! - **enabled** is whether this transition could fire *right now*:
 //!   switched on, not in flight, and a binding exists, a choice of tokens
 //!   for every input arc that the arcs' filters and the
-//!   [guard](crate::Guard) accept. That is [`Net::enabled`] and
-//!   [`Net::is_enabled`]; a launch fires the binding the
-//!   search found.
+//!   [guard](crate::Guard) accept. That is [`Net::enabled`] and a
+//!   transition's [status](Net::transition_status); a launch fires the
+//!   binding the search found.
 //!
 //! "Enabled" is the Petri net literature's word for the second.
 //!
@@ -201,7 +201,7 @@ impl Net {
     /// # let mut net = b.build()?;
     /// # net.put(inbox, 21);
     /// net.switch_off(double)?;
-    /// assert!(!net.is_enabled(double), "switched off");
+    /// assert!(!net.transition_status(double).unwrap().enabled, "switched off");
     /// assert!(!net.is_switched_on(double));
     /// assert_eq!(net.fire(None)?, None);
     ///
@@ -216,8 +216,8 @@ impl Net {
     /// Whether a transition is switched on. An unknown id is not.
     ///
     /// The switch only: a switched-on transition with empty input places is
-    /// still `is_switched_on`. See [`is_enabled`](Net::is_enabled) for whether
-    /// it could fire.
+    /// still `is_switched_on`. See [`enabled`](Net::enabled) for whether it
+    /// could fire.
     pub fn is_switched_on(&self, transition: TransitionId) -> bool {
         self.transitions
             .get(transition.0 as usize)

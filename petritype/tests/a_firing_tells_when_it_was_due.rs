@@ -214,9 +214,10 @@ fn a_late_firing_is_chosen_once_and_starts_again_when_chosen() {
     assert_eq!(firings[0].due_at(), Some(nine() + secs(10)));
     assert_eq!(firings[0].launched_at(), Some(nine() + secs(35)));
     assert_eq!(net.fire(None).unwrap(), None, "nothing is made up");
-    assert_eq!(net.enabled_since(ping), Some(nine() + secs(35)));
+    let status = net.transition_status(ping).unwrap();
+    assert_eq!(status.enabled_since, Some(nine() + secs(35)));
     assert_eq!(
-        net.due(ping),
+        status.due,
         Some(nine() + secs(40)),
         "the next point on the grid"
     );

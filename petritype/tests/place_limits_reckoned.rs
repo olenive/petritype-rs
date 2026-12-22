@@ -904,15 +904,16 @@ impl Case {
         }
         for transition in 0..TRANSITIONS {
             let id = self.transitions[transition];
+            let status = self.net.transition_status(id).unwrap();
             assert_eq!(
-                self.net.is_enabled(id),
+                status.enabled,
                 self.enabled(transition),
                 "{what}: T{transition} {:?} {:?}",
                 self.shapes[transition],
                 self.limits
             );
             assert_eq!(
-                self.net.enabling_degree(id),
+                status.enabling_degree,
                 self.degree(transition),
                 "{what}: T{transition} {:?} {:?}",
                 self.shapes[transition],
@@ -1726,9 +1727,10 @@ impl BusStop {
                 boarding.bus
             );
         }
+        let status = self.net.transition_status(self.board).unwrap();
         let standing = (
-            self.net.is_enabled(self.board),
-            self.net.enabling_degree(self.board),
+            status.enabled,
+            status.enabling_degree,
             self.net.why_held_back(self.board),
         );
         assert_eq!(

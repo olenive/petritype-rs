@@ -1477,12 +1477,18 @@ fn a_function_that_says_no_and_would_say_yes_leaves_nothing_waiting() {
             placed.net.check_kept_answers(false);
             placed.within(|net| net.check_kept_answers(false));
             let inner = placed.inner();
-            assert!(!inner.is_enabled(grab), "{shape:?}, {flip:?}: no, first");
+            assert!(
+                !inner.transition_status(grab).unwrap().enabled,
+                "{shape:?}, {flip:?}: no, first"
+            );
             for _ in 0..4 {
                 assert_eq!(placed.net.waiting(), None, "{shape:?}, {flip:?}");
                 assert_eq!(inner.waiting(), None, "{shape:?}, {flip:?}");
                 assert!(
-                    !inner.is_waiting_for_free_token(grab),
+                    !inner
+                        .transition_status(grab)
+                        .unwrap()
+                        .waiting_for_free_token,
                     "{shape:?}, {flip:?}"
                 );
                 let statuses = inner.transition_statuses();
@@ -1495,7 +1501,7 @@ fn a_function_that_says_no_and_would_say_yes_leaves_nothing_waiting() {
             }
             if !flip.external {
                 assert!(
-                    !inner.is_enabled(grab),
+                    !inner.transition_status(grab).unwrap().enabled,
                     "{shape:?}, {flip:?}: kept until a change"
                 );
             }

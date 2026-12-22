@@ -646,8 +646,9 @@ fn room_for(capacity: u32) -> (Net, PlaceRef<u32>, petritype::TransitionId) {
 #[test]
 fn output_arcs_into_one_place_need_room_for_the_sum_of_their_mosts_less_what_the_firing_takes() {
     let (mut net, p, t) = room_for(2);
-    assert!(!net.is_enabled(t));
-    assert_eq!(net.enabling_degree(t), 0);
+    let status = net.transition_status(t).unwrap();
+    assert!(!status.enabled);
+    assert_eq!(status.enabling_degree, 0);
     assert_eq!(
         net.why_held_back(t),
         Some(NotEnabledReason::NoRoom {
@@ -668,7 +669,7 @@ fn output_arcs_into_one_place_need_room_for_the_sum_of_their_mosts_less_what_the
     let (mut net, p, t) = room_for(3);
     net.fire_and_wait(t).unwrap();
     assert_eq!(values(&net, p), [1, 2, 9]);
-    assert!(!net.is_enabled(t), "full");
+    assert!(!net.transition_status(t).unwrap().enabled, "full");
 }
 
 /// `P` has capacity 2 and holds 2; `T` takes one token from `P` and one
@@ -691,7 +692,7 @@ fn two_arcs_passing_back_into_a_full_place_never_take_it_over_its_capacity() {
         )
         .id();
     let mut net = b.build().unwrap();
-    assert!(!net.is_enabled(t));
+    assert!(!net.transition_status(t).unwrap().enabled);
     assert_eq!(
         net.why_held_back(t),
         Some(NotEnabledReason::NoRoom {
@@ -776,7 +777,7 @@ fn a_reset_arc_feeding_a_place_along_two_output_arcs_takes_what_fits_beside_the_
 #[test]
 fn a_reset_arc_held_back_by_its_share_of_a_place_is_told_with_the_whole_place() {
     let (net, _, out, t) = shared_reset(&[9, 9], 3);
-    assert!(!net.is_enabled(t));
+    assert!(!net.transition_status(t).unwrap().enabled);
     assert_eq!(
         net.why_held_back(t),
         Some(NotEnabledReason::NoRoom {

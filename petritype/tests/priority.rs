@@ -95,7 +95,7 @@ fn a_firing_keeps_the_priority_of_its_launch_and_holds_lower_ones_back_in_flight
         None,
         "its one firing fills its auto-concurrency: no binding, no priority"
     );
-    assert!(net.is_enabled(low));
+    assert!(net.transition_status(low).unwrap().enabled);
     assert!(
         !net.is_firable(low).unwrap(),
         "held back by the firing in flight"
@@ -354,7 +354,11 @@ fn a_transition_that_waits_for_a_free_token_is_firable_holds_lower_ones_back_and
     let reading = net.fire(roll).unwrap().expect("the roll is called");
     net.switch_on(dismiss).unwrap();
 
-    assert!(net.is_waiting_for_free_token(dismiss));
+    assert!(
+        net.transition_status(dismiss)
+            .unwrap()
+            .waiting_for_free_token
+    );
     assert_eq!(
         net.priority_of(dismiss).unwrap(),
         Some(4.0),
@@ -772,7 +776,7 @@ fn an_outranked_transition_is_refused_so_before_it_waits_for_a_free_token() {
     b.control(Control::fire("take", "Take", take));
     let mut net = b.build().unwrap();
     let reading = net.fire(read).unwrap().expect("Read is firable");
-    assert!(net.is_waiting_for_free_token(take));
+    assert!(net.transition_status(take).unwrap().waiting_for_free_token);
     assert!(!net.is_firable(take).unwrap(), "held back by Read's firing");
 
     for refused in [net.fire(take).map(|_| ()), net.fire_and_wait(take)] {
@@ -828,7 +832,7 @@ fn firable_is_worked_out_as_usual_while_the_net_refuses_every_launch() {
     assert!(!net.abandoned().is_empty(), "its function runs on");
     // Late's token is back, in use until the function returns: Late waits
     // for it, firable, and holds After back.
-    assert!(net.is_waiting_for_free_token(late));
+    assert!(net.transition_status(late).unwrap().waiting_for_free_token);
     assert_eq!(net.firable().unwrap(), [late]);
     assert!(!net.is_firable(after).unwrap());
     assert!(matches!(

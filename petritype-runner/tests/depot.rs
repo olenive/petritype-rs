@@ -64,7 +64,9 @@ fn fire(net: &mut Net, name: &str) {
 }
 
 fn enabled(net: &Net, name: &str) -> bool {
-    net.is_enabled(net.transition_named(name).expect("a transition"))
+    net.transition_status(net.transition_named(name).expect("a transition"))
+        .unwrap()
+        .enabled
 }
 
 /// `Dock` holding these parcels, put in from outside at its port.

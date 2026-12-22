@@ -203,7 +203,7 @@ fn a_full_place_s_token_is_swapped_in_one_firing() {
     let ann = taxi(&["Ann"], 0, 0, 0, false);
     let id = ann.id();
     let mut rank = rank(vec![ann], swap(), &[Act::Remove("Driver"), Act::PutDriver]);
-    assert!(rank.net.is_enabled(rank.change));
+    assert!(rank.net.transition_status(rank.change).unwrap().enabled);
     landed(&rank.fire());
     assert_eq!(rank.told(), [Ok(()), Ok(())]);
     assert_eq!(rank.strings(id, "Driver"), ["Bo"]);
@@ -279,7 +279,7 @@ fn a_transition_function_that_removes_fewer_than_the_exact_number_fails_as_it_la
 fn a_put_with_no_removal_needs_room_as_before() {
     let ann = taxi(&["Ann"], 0, 0, 0, false);
     let rank = rank(vec![ann], vec![Reach::new("Driver").count(1)], &[]);
-    assert!(!rank.net.is_enabled(rank.change));
+    assert!(!rank.net.transition_status(rank.change).unwrap().enabled);
     assert!(matches!(
         rank.net.why_held_back(rank.change),
         Some(NotEnabledReason::NoRoomInCarriedNet {
@@ -405,7 +405,7 @@ fn a_removal_beyond_the_most_is_refused_as_made() {
 fn a_token_whose_net_has_too_few_to_remove_is_passed_over() {
     let entries = || vec![Reach::new("Log").removes_at_least(1)];
     let alone = rank(vec![taxi(&[], 0, 0, 0, false)], entries(), &[]);
-    assert!(!alone.net.is_enabled(alone.change));
+    assert!(!alone.net.transition_status(alone.change).unwrap().enabled);
     assert_eq!(
         alone.net.why_held_back(alone.change),
         Some(NotEnabledReason::NoBinding)
@@ -415,14 +415,17 @@ fn a_token_whose_net_has_too_few_to_remove_is_passed_over() {
     let logged = taxi(&[], 1, 0, 0, false);
     let (empty_id, logged_id) = (empty.id(), logged.id());
     let mut rank = rank(vec![empty, logged], entries(), &[Act::Remove("Log")]);
-    assert!(rank.net.is_enabled(rank.change));
+    assert!(rank.net.transition_status(rank.change).unwrap().enabled);
     landed(&rank.fire());
     assert!(
         rank.strings(logged_id, "Log").is_empty(),
         "the second taxi taken"
     );
     assert!(rank.strings(empty_id, "Log").is_empty());
-    assert!(!rank.net.is_enabled(rank.change), "neither has a trip now");
+    assert!(
+        !rank.net.transition_status(rank.change).unwrap().enabled,
+        "neither has a trip now"
+    );
 }
 
 /// Row 8. An entry that puts 1 and removes 1 passes over a taxi whose
@@ -430,7 +433,7 @@ fn a_token_whose_net_has_too_few_to_remove_is_passed_over() {
 #[test]
 fn a_swap_passes_over_a_taxi_with_nothing_to_remove() {
     let rank = rank(vec![taxi(&[], 0, 0, 0, false)], swap(), &[]);
-    assert!(!rank.net.is_enabled(rank.change));
+    assert!(!rank.net.transition_status(rank.change).unwrap().enabled);
     assert_eq!(
         rank.net.why_held_back(rank.change),
         Some(NotEnabledReason::NoBinding)
@@ -509,7 +512,7 @@ fn the_room_reserved_is_the_most_put_less_the_least_removed() {
         entries(),
         &[Act::Remove("Seats"), Act::Seat, Act::Seat],
     );
-    assert!(lands.net.is_enabled(lands.change));
+    assert!(lands.net.transition_status(lands.change).unwrap().enabled);
     let reserved = lands.net.fire(lands.change).unwrap().expect("named");
     let room = lands.net.firings_in_flight();
     assert_eq!(room.len(), 1);
@@ -596,7 +599,13 @@ fn a_token_out_with_an_inner_firing_is_not_there_to_remove() {
     };
     let mut passed_over = rank(vec![taxi(&["Ann"], 0, 0, 0, true)], swap(), &[]);
     reserve(&mut passed_over);
-    assert!(!passed_over.net.is_enabled(passed_over.change));
+    assert!(
+        !passed_over
+            .net
+            .transition_status(passed_over.change)
+            .unwrap()
+            .enabled
+    );
     assert_eq!(
         passed_over.net.why_held_back(passed_over.change),
         Some(NotEnabledReason::NoBinding)

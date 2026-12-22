@@ -170,7 +170,7 @@ fn a_batch_firing_takes_and_puts_what_its_times_would() {
 #[test]
 fn a_batch_transition_no_time_of_which_fits_is_not_enabled() {
     let (mut net, _, react, _) = lab((100, 3, 9), |_| {});
-    assert!(!net.is_enabled(react));
+    assert!(!net.transition_status(react).unwrap().enabled);
     let reason = not_enabled(&mut net, react);
     assert!(
         matches!(
@@ -219,7 +219,10 @@ fn a_most_holds_the_count_and_the_transition_fires_again() {
         react.batch_at_most(1);
     });
     net.fire_with(react, Launch::WAIT).unwrap();
-    assert!(net.is_enabled(react), "room for 2 more and 2 O2 left");
+    assert!(
+        net.transition_status(react).unwrap().enabled,
+        "room for 2 more and 2 O2 left"
+    );
     net.fire_with(react, Launch::WAIT).unwrap();
     assert_eq!(times_told(&mut net), [Some(1), Some(1)]);
     assert_eq!(calls.lock().unwrap().len(), 2);
@@ -233,8 +236,9 @@ fn a_least_that_does_not_fit_leaves_the_transition_not_enabled() {
     let (mut net, _, react, calls) = lab((100, 3, 6), |react| {
         react.batch_at_least(3);
     });
-    assert!(!net.is_enabled(react));
-    assert_eq!(net.enabling_degree(react), 0);
+    let status = net.transition_status(react).unwrap();
+    assert!(!status.enabled);
+    assert_eq!(status.enabling_degree, 0);
     // A limit stopped the count below the least: the refusal names it, for
     // the whole firing of the least.
     let reason = not_enabled(&mut net, react);
@@ -358,9 +362,10 @@ fn where_its_least_fits_only_counting_tokens_in_use_it_waits_for_a_free_token() 
         )
         .unwrap()
         .expect("Inspect is enabled");
-    assert!(net.is_enabled(react));
-    assert!(net.is_waiting_for_free_token(react));
-    assert_eq!(net.enabling_degree(react), 0);
+    let status = net.transition_status(react).unwrap();
+    assert!(status.enabled);
+    assert!(status.waiting_for_free_token);
+    assert_eq!(status.enabling_degree, 0);
     assert_eq!(net.why_held_back(react), None);
     match net.fire(react) {
         Err(NetError::TokensBeingRead { .. }) => {}
@@ -368,8 +373,9 @@ fn where_its_least_fits_only_counting_tokens_in_use_it_waits_for_a_free_token() 
     }
     gate.open();
     net.wait(&[reading]).unwrap();
-    assert!(!net.is_waiting_for_free_token(react));
-    assert_eq!(net.enabling_degree(react), 1);
+    let status = net.transition_status(react).unwrap();
+    assert!(!status.waiting_for_free_token);
+    assert_eq!(status.enabling_degree, 1);
 }
 
 /// Row 6. A least of 3 and a delay of 10 s: with 2 `O2` React is not
@@ -395,11 +401,18 @@ fn a_delay_starts_when_the_least_first_fits() {
         .timing(Timing::after(Duration::from_secs(10)))
         .id();
     let mut net = b.build().unwrap();
-    assert_eq!(net.due(react), None, "2 times fit, below the least");
+    assert_eq!(
+        net.transition_status(react).unwrap().due,
+        None,
+        "2 times fit, below the least"
+    );
     net.advance_by(Duration::from_secs(5)).unwrap();
-    assert_eq!(net.due(react), None);
+    assert_eq!(net.transition_status(react).unwrap().due, None);
     net.put(places.o2, 102);
-    assert_eq!(net.due(react), Some(nine + Duration::from_secs(15)));
+    assert_eq!(
+        net.transition_status(react).unwrap().due,
+        Some(nine + Duration::from_secs(15))
+    );
 }
 
 /// The tokens a transition function was handed, by their values.
@@ -565,9 +578,10 @@ fn a_read_arc_reads_once_for_the_whole_firing() {
         "the room of 2 times"
     );
     assert_eq!(net.holding(places.water.id()).coming, 4);
+    let status = net.transition_status(spoil).unwrap();
     // Held: a transition that would take it waits for a free token.
-    assert!(net.is_waiting_for_free_token(spoil));
-    assert_eq!(net.enabling_degree(spoil), 0);
+    assert!(status.waiting_for_free_token);
+    assert_eq!(status.enabling_degree, 0);
     let read: Vec<_> = reserved[0]
         .tokens
         .iter()
@@ -585,7 +599,11 @@ fn a_read_arc_reads_once_for_the_whole_firing() {
     assert!(matches!(firing.outcome(), Some(Outcome::Landed { .. })));
     assert_eq!(*handed.lock().unwrap(), ["enzyme"]);
     assert!(net.token_held_by(places.enzyme.id(), enzyme).is_empty());
-    assert_eq!(net.enabling_degree(spoil), 1, "free once the firing ended");
+    assert_eq!(
+        net.transition_status(spoil).unwrap().enabling_degree,
+        1,
+        "free once the firing ended"
+    );
 }
 
 /// Row 10. A read arc paired by a guard: parcels north, north, south, vans
@@ -659,7 +677,7 @@ fn an_inhibitor_arc_is_judged_once() {
             .id();
         let mut net = b.build().unwrap();
         net.record_events(true);
-        assert_eq!(net.is_enabled(react), enabled);
+        assert_eq!(net.transition_status(react).unwrap().enabled, enabled);
         if enabled {
             net.fire_with(react, Launch::WAIT).unwrap();
             assert_eq!(times_told(&mut net), [Some(2)]);
@@ -912,7 +930,7 @@ fn the_enabling_degree_counts_batch_firings() {
         .auto_concurrency(2)
         .id();
     let mut net = b.build().unwrap();
-    assert_eq!(net.enabling_degree(react), 2);
+    assert_eq!(net.transition_status(react).unwrap().enabling_degree, 2);
     let firings = net
         .step_with(Launch {
             threads: NonZeroUsize::new(2),
@@ -926,7 +944,7 @@ fn the_enabling_degree_counts_batch_firings() {
         [Some(2), Some(2)]
     );
     assert_eq!(
-        net.enabling_degree(react),
+        net.transition_status(react).unwrap().enabling_degree,
         0,
         "its auto-concurrency is reached"
     );

@@ -227,8 +227,9 @@ fn choices_and_readings_with_no_change_ask_nothing() {
         assert!(net.enabled().is_empty());
         assert!(net.firable().unwrap().is_empty());
         assert_eq!(net.transition_statuses()[0].priority, None);
-        assert_eq!(net.enabling_degree(shut), 0);
-        assert!(!net.is_waiting_for_free_token(shut));
+        let status = net.transition_status(shut).unwrap();
+        assert_eq!(status.enabling_degree, 0);
+        assert!(!status.waiting_for_free_token);
         assert_eq!(net.waiting(), None);
         assert!(net.fire(shut).is_err());
     };
@@ -395,14 +396,18 @@ fn a_token_read_by_a_firing_asks_its_place_at_the_launch_and_the_landing() {
     let mut net = b.build().unwrap();
     net.check_kept_answers(false);
     let returns = Returns::of(&mut net);
-    assert_eq!(net.enabling_degree(taker), 1);
+    assert_eq!(net.transition_status(taker).unwrap().enabling_degree, 1);
     asked(&count);
 
     net.fire(reader).unwrap();
-    assert_eq!(net.enabling_degree(taker), 0, "the token is read");
+    assert_eq!(
+        net.transition_status(taker).unwrap().enabling_degree,
+        0,
+        "the token is read"
+    );
     assert!(asked(&count) > 0, "the launch reaches S");
     for _ in 0..3 {
-        assert!(net.is_waiting_for_free_token(taker));
+        assert!(net.transition_status(taker).unwrap().waiting_for_free_token);
         assert!(net.firable().unwrap().contains(&taker));
     }
     assert_eq!(asked(&count), 0, "nothing between asks again");
@@ -410,7 +415,11 @@ fn a_token_read_by_a_firing_asks_its_place_at_the_launch_and_the_landing() {
     gate.open();
     returns.next();
     net.catch_up();
-    assert_eq!(net.enabling_degree(taker), 1, "free again");
+    assert_eq!(
+        net.transition_status(taker).unwrap().enabling_degree,
+        1,
+        "free again"
+    );
     assert!(asked(&count) > 0, "the landing reaches S");
 }
 
@@ -485,17 +494,26 @@ fn an_abandoned_function_frees_its_tokens_when_the_net_notices_it() {
     let mut net = b.build().unwrap();
     let returns = Returns::of(&mut net);
     assert!(net.fire_and_wait(slow).is_err(), "out of time");
-    assert_eq!(net.enabling_degree(slow), 0, "its token is back, in use");
+    assert_eq!(
+        net.transition_status(slow).unwrap().enabling_degree,
+        0,
+        "its token is back, in use"
+    );
 
     gate.open();
     returns.next();
     assert_eq!(net.abandoned().len(), 1, "not noticed yet");
-    assert_eq!(net.enabling_degree(slow), 0, "in use until the net notices");
-    assert!(net.is_waiting_for_free_token(slow));
+    let status = net.transition_status(slow).unwrap();
+    assert_eq!(status.enabling_degree, 0, "in use until the net notices");
+    assert!(status.waiting_for_free_token);
 
     net.catch_up();
     assert!(net.abandoned().is_empty());
-    assert_eq!(net.enabling_degree(slow), 1, "free once noticed");
+    assert_eq!(
+        net.transition_status(slow).unwrap().enabling_degree,
+        1,
+        "free once noticed"
+    );
 }
 
 /// A marking loaded marks every answer: a place it empties leaves no

@@ -213,7 +213,10 @@ fn a_taker_passes_over_a_token_being_read_for_the_oldest_free_one() {
 
     // Only 1 is left, and Look reads it.
     assert_eq!(values(&net, stock), [1]);
-    assert!(net.is_enabled(take), "1 is still in its place");
+    assert!(
+        net.transition_status(take).unwrap().enabled,
+        "1 is still in its place"
+    );
     assert!(cannot_launch(
         &net.fire(take).map(drop).unwrap_err(),
         take,
@@ -385,7 +388,10 @@ fn a_reset_arc_waits_while_a_token_it_would_take_is_being_read() {
     net.remove(bin.id(), ids(&net, bin)[0]).unwrap();
     let reading_four = net.fire(look).unwrap().expect("named");
     assert_eq!(values(&net, bin), [4, 5], "Look reads 4");
-    assert!(net.is_enabled(sweep), "enabled meanwhile");
+    assert!(
+        net.transition_status(sweep).unwrap().enabled,
+        "enabled meanwhile"
+    );
     assert!(cannot_launch(
         &net.fire(sweep).map(drop).unwrap_err(),
         sweep,
@@ -396,7 +402,10 @@ fn a_reset_arc_waits_while_a_token_it_would_take_is_being_read() {
     // A weighted take passes over 4 too, and finds one free token, short of
     // two.
     net.switch_on(pair).unwrap();
-    assert!(net.is_enabled(pair), "two tokens are there");
+    assert!(
+        net.transition_status(pair).unwrap().enabled,
+        "two tokens are there"
+    );
     assert!(cannot_launch(
         &net.fire(pair).map(drop).unwrap_err(),
         pair,
@@ -995,8 +1004,9 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
         .expect("named");
 
     assert_eq!(net.enabled(), [unload], "the ship is in its place");
-    assert_eq!(net.enabling_degree(unload), 0, "and its net is firing");
-    assert!(net.is_waiting_for_free_token(unload));
+    let status = net.transition_status(unload).unwrap();
+    assert_eq!(status.enabling_degree, 0, "and its net is firing");
+    assert!(status.waiting_for_free_token);
     let refused = net.fire(unload).unwrap_err();
     assert!(
         matches!(
@@ -1045,7 +1055,9 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
     gate.open();
     returns.next();
     assert!(
-        net.is_waiting_for_free_token(unload),
+        net.transition_status(unload)
+            .unwrap()
+            .waiting_for_free_token,
         "Inspect returned, not landed"
     );
     net.fire_and_wait(unload)
@@ -1175,8 +1187,14 @@ fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_fl
         [vec![2], vec![2]],
         "the older, its job out, passed over by both"
     );
-    assert!(net.is_enabled(sweep), "both workers are in their place");
-    assert!(!net.is_enabled(quiet), "the inhibitor arc counts both");
+    assert!(
+        net.transition_status(sweep).unwrap().enabled,
+        "both workers are in their place"
+    );
+    assert!(
+        !net.transition_status(quiet).unwrap().enabled,
+        "the inhibitor arc counts both"
+    );
     assert!(matches!(
         net.fire(sweep),
         Err(NetError::CarrierBusy { busy, ref path, .. })
@@ -1250,8 +1268,9 @@ fn a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take() 
             working.push((workers[at], work, firing));
         }
 
-        assert!(net.is_enabled(sweep), "{busy:?}");
-        assert!(net.is_waiting_for_free_token(sweep), "{busy:?}");
+        let status = net.transition_status(sweep).unwrap();
+        assert!(status.enabled, "{busy:?}");
+        assert!(status.waiting_for_free_token, "{busy:?}");
         let refused = net.fire(sweep).unwrap_err();
         let (named, would) = if busy.len() == 1 {
             (workers[0], false)
@@ -1642,8 +1661,9 @@ fn a_survey_whose_filter_over_all_answers_otherwise_without_a_busy_carrier_is_re
     });
     let count = room.more[0];
     let (filing, first, busy, file) = filed(&mut room);
-    assert!(room.net.is_enabled(count));
-    assert!(room.net.is_waiting_for_free_token(count));
+    let status = room.net.transition_status(count).unwrap();
+    assert!(status.enabled);
+    assert!(status.waiting_for_free_token);
 
     let refused = room.net.fire(count).unwrap_err();
     assert!(
@@ -1869,7 +1889,7 @@ fn a_run_takes_over_a_reader_in_flight_and_goes_on() {
         let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
         assert!(summary.quiesced && summary.waiting.is_none(), "{summary:?}");
         assert_eq!(values(&net, out), [1]);
-        assert!(!net.is_enabled(take));
+        assert!(!net.transition_status(take).unwrap().enabled);
         assert_eq!(net.waiting(), None, "nothing is enabled");
     }
 }

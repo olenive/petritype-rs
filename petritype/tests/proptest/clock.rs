@@ -418,10 +418,11 @@ fn assert_still_invariants(
         label
     );
 
+    let status = fix.net.transition_status(fix.untimed).unwrap();
     // Check untimed transition reports no timing state.
-    prop_assert_eq!(fix.net.enabled_since(fix.untimed), None);
-    prop_assert_eq!(fix.net.due(fix.untimed), None);
-    prop_assert!(!fix.net.timing_failed(fix.untimed));
+    prop_assert_eq!(status.enabled_since, None);
+    prop_assert_eq!(status.due, None);
+    prop_assert!(!status.timing_failed);
 
     // Trigger full kept-answer + readiness verification.
     let firable_res = fix.net.firable();
@@ -435,9 +436,10 @@ fn assert_still_invariants(
     let mut any_timing_failed = false;
     let mut due_timed: BTreeSet<TransitionId> = BTreeSet::new();
     for &t in &fix.timed {
-        let since = fix.net.enabled_since(t);
-        let due = fix.net.due(t);
-        let failed = fix.net.timing_failed(t);
+        let status = fix.net.transition_status(t).unwrap();
+        let since = status.enabled_since;
+        let due = status.due;
+        let failed = status.timing_failed;
         if enabled.contains(&t) {
             let s = since.expect("enabled timed transition must have enabled_since");
             prop_assert!(is_whole_ms(s), "{}: enabled_since not whole ms", label);
@@ -798,11 +800,11 @@ proptest! {
                         WaitParam::OverflowMax => Duration::MAX,
                     };
                     let t_param = fix.timed[1];
-                    let since_before = fix.net.enabled_since(t_param);
+                    let since_before = fix.net.transition_status(t_param).unwrap().enabled_since;
                     fix.net.set_param("wait", dur).unwrap();
                     // Rule 12: changing a parameter reworks due from the SAME start.
                     prop_assert_eq!(
-                        fix.net.enabled_since(t_param),
+                        fix.net.transition_status(t_param).unwrap().enabled_since,
                         since_before,
                         "{}: set_param must keep enabled_since",
                         label
@@ -810,12 +812,14 @@ proptest! {
                     if let Some(start) = since_before {
                         match start.checked_add(dur).map(ceil_ms).filter(|d| *d <= last_instant()) {
                             Some(expected_due) => {
-                                prop_assert_eq!(fix.net.due(t_param), Some(expected_due));
-                                prop_assert!(!fix.net.timing_failed(t_param));
+                                let status = fix.net.transition_status(t_param).unwrap();
+                                prop_assert_eq!(status.due, Some(expected_due));
+                                prop_assert!(!status.timing_failed);
                             }
                             None => {
-                                prop_assert_eq!(fix.net.due(t_param), None);
-                                prop_assert!(fix.net.timing_failed(t_param));
+                                let status = fix.net.transition_status(t_param).unwrap();
+                                prop_assert_eq!(status.due, None);
+                                prop_assert!(status.timing_failed);
                             }
                         }
                     }
@@ -823,25 +827,27 @@ proptest! {
                 }
                 StillOp::SetFnMode(mode) => {
                     let t_fn = fix.timed[3];
-                    let since_before = fix.net.enabled_since(t_fn);
+                    let since_before = fix.net.transition_status(t_fn).unwrap().enabled_since;
                     fix.net.set_param("fn_mode", mode).unwrap();
-                    prop_assert_eq!(fix.net.enabled_since(t_fn), since_before);
+                    prop_assert_eq!(fix.net.transition_status(t_fn).unwrap().enabled_since, since_before);
                     if let Some(start) = since_before {
                         match mode {
                             2 => {
+                                let status = fix.net.transition_status(t_fn).unwrap();
                                 // Negative answer clamps up to start.
-                                prop_assert_eq!(fix.net.due(t_fn), Some(start));
-                                prop_assert!(!fix.net.timing_failed(t_fn));
+                                prop_assert_eq!(status.due, Some(start));
+                                prop_assert!(!status.timing_failed);
                             }
                             3 | 4 => {
+                                let status = fix.net.transition_status(t_fn).unwrap();
                                 // None or past last_instant fails timing.
-                                prop_assert_eq!(fix.net.due(t_fn), None);
-                                prop_assert!(fix.net.timing_failed(t_fn));
+                                prop_assert_eq!(status.due, None);
+                                prop_assert!(status.timing_failed);
                             }
                             5 => {
                                 // +750us rounds UP to +1ms.
                                 prop_assert_eq!(
-                                    fix.net.due(t_fn),
+                                    fix.net.transition_status(t_fn).unwrap().due,
                                     Some(start + Duration::from_millis(1))
                                 );
                             }
@@ -852,8 +858,8 @@ proptest! {
                 }
                 StillOp::FireNamed(idx) => {
                     let t = fix.all_transitions[idx % fix.all_transitions.len()];
-                    let due_t = fix.net.due(t);
-                    let any_timing_failed = fix.timed.iter().any(|&ti| fix.net.timing_failed(ti));
+                    let due_t = fix.net.transition_status(t).unwrap().due;
+                    let any_timing_failed = fix.timed.iter().any(|&ti| fix.net.transition_status(ti).unwrap().timing_failed);
                     let res = fix.net.fire(t);
                     if let Some(d) = due_t
                         && d > now_before
@@ -1326,7 +1332,7 @@ proptest! {
                         );
                     }
                     // Also check: a recheck alone NEVER makes a net wait for the clock (rule 19/20).
-                    let timed_later = net.due(t_timed).is_some_and(|d| d > net.now());
+                    let timed_later = net.transition_status(t_timed).unwrap().due.is_some_and(|d| d > net.now());
                     if firable.is_empty() && !timed_later {
                         let waiting = net.waiting();
                         prop_assert!(
@@ -1884,7 +1890,7 @@ proptest! {
                 }
                 MovingOp::FireNamed(idx) => {
                     let t = all_t[idx % all_t.len()];
-                    let due_t = net.due(t);
+                    let due_t = net.transition_status(t).unwrap().due;
                     let res = net.fire(t);
                     if let Some(d) = due_t
                         && d > now_before
@@ -1917,7 +1923,7 @@ proptest! {
                     let untimed_ready = net.firable().unwrap().contains(&t_untimed);
                     let earliest_due_ready = timed
                         .iter()
-                        .filter_map(|&t| net.due(t).filter(|&d| d <= now_before).map(|d| (d, t)))
+                        .filter_map(|&t| net.transition_status(t).unwrap().due.filter(|&d| d <= now_before).map(|d| (d, t)))
                         .min_by_key(|&(d, _)| d)
                         .map(|(d, _)| d);
                     let fired = net.fire(None).unwrap();
@@ -2000,7 +2006,7 @@ proptest! {
             let mut min_due: Option<SystemTime> = None;
             let mut min_future_due: Option<SystemTime> = None;
             for &t in &timed {
-                if let Some(d) = net.due(t) {
+                if let Some(d) = net.transition_status(t).unwrap().due {
                     min_due = Some(min_due.map_or(d, |m| m.min(d)));
                     if d > now {
                         min_future_due = Some(min_future_due.map_or(d, |m| m.min(d)));

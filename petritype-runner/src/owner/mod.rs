@@ -797,29 +797,46 @@ impl Owner {
     pub fn wake_in(&self) -> Option<Duration> {
         let loaded = self.loaded.as_ref().filter(|_| !self.hosted)?;
         let net = &loaded.net;
-        let inner = loaded.inner_flights.values();
-        let out = loaded
+        let elapsed = net.real_time().elapsed();
+        // When each try in flight is out of time: by the source of real time,
+        // and on the net's clock.
+        let own = loaded
             .flights
             .iter()
             .filter(|flight| !flight.between)
-            .map(|flight| flight.deadline)
-            .chain(inner.clone().filter_map(|flight| flight.ends_by))
-            .min()
-            .map(|deadline| deadline.saturating_sub(net.real_time().elapsed()));
+            .map(|flight| {
+                (
+                    (net.id(), flight.firing),
+                    flight.deadline,
+                    flight.deadline_at,
+                )
+            });
+        let inner = loaded
+            .inner_flights
+            .iter()
+            .filter_map(|(&key, flight)| Some((key, flight.ends_by?, flight.deadline_at)));
+        // One past a limit whose executor let go of its task in time, the
+        // task still being dropped, is ended by no limit: the end of the
+        // drop wakes the runner.
+        let out: Vec<(Duration, Option<SystemTime>)> = own
+            .chain(inner)
+            .filter(|&((id, firing), ends_by, deadline_at)| {
+                let passed = ends_by <= elapsed || deadline_at.is_some_and(|at| at <= net.now());
+                !(passed && net.waits_for_a_drop(id, firing))
+            })
+            .map(|(_, ends_by, deadline_at)| (ends_by, deadline_at))
+            .collect();
         // A firing in flight anywhere in the tree fails once the clock reads
         // its deadline, running or not.
-        let deadline = loaded
-            .flights
+        let deadline = out
             .iter()
-            .filter(|flight| !flight.between)
-            .filter_map(|flight| flight.deadline_at)
-            .chain(
-                inner
-                    .filter(|flight| flight.ends_by.is_some())
-                    .filter_map(|flight| flight.deadline_at),
-            )
+            .filter_map(|&(_, deadline_at)| deadline_at)
             .min()
             .and_then(|at| clock::real_time_until(net, at));
+        let out = out
+            .iter()
+            .map(|(ends_by, _)| ends_by.saturating_sub(elapsed))
+            .min();
         // An instant is woken for until a look has found the clock at it;
         // on a clock that stands still, no time brings it.
         let still = net.clock_rate() == Some(0.0);

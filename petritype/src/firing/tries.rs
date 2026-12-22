@@ -931,6 +931,34 @@ impl Net {
         )
     }
 
+    /// Whether firing `firing` of the net `id`, this one or one inside it at
+    /// any depth, runs an async function whose executor let go of its task
+    /// before a limit of the firing passed, the task still being dropped:
+    /// no call ends the firing until that is over, whatever limit passes
+    /// meanwhile, and then the task tells whoever hears of functions'
+    /// returns.
+    ///
+    /// Hidden: for the runner crate, whose timer waits for no limit of it.
+    #[doc(hidden)]
+    pub fn waits_for_a_drop(&self, id: NetId, firing: FiringId) -> bool {
+        if self.id == id {
+            return self
+                .transitions
+                .iter()
+                .filter_map(|slot| slot.flight(firing))
+                .any(|flight| {
+                    !flight.is_waiting() && flight.watch.let_go_in_time() && !flight.let_go()
+                });
+        }
+        let mut waits = false;
+        self.each_net_within(&mut |_, inner| {
+            if !waits && inner.summary().flights > 0 {
+                waits = inner.waits_for_a_drop(id, firing);
+            }
+        });
+        waits
+    }
+
     /// [`catch_up_deep`](Net::catch_up_deep), within its call, each firing
     /// whose later try it launches added to `launched`.
     fn land_and_launch_due_deep(

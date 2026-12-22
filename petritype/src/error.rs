@@ -2828,9 +2828,10 @@ pub struct FunctionStillRunning {
     /// The way down to the net it was in, from the net asked: empty for
     /// the net's own, and for one [`around`](FunctionStillRunning::around).
     pub path: Vec<PathStep>,
-    /// Whether it was in a net around the one asked, which lent this one
-    /// by a [scope](crate::Net::nested_scope), or in a net this one replaced
-    /// ([`continue_abandoned`](crate::Net::continue_abandoned)).
+    /// Whether it was outside the net asked and the nets inside it: in a
+    /// net around it or beside it in the tree, which a
+    /// [scope](crate::Net::nested_scope) that lent it knows, or in a net it
+    /// replaced ([`continue_abandoned`](crate::Net::continue_abandoned)).
     pub around: bool,
     /// The way's places and nets by name, for the message; `None` for the
     /// net's own and for one around.
@@ -2853,7 +2854,7 @@ impl FunctionStillRunning {
         let named = |each: &FunctionStillRunning| {
             let mut pieces = vec![Piece::text(firing_of(each.firing, &each.name))];
             if each.around {
-                pieces.push(Piece::text(" in a net around this one or one it replaced"));
+                pieces.push(Piece::text(" (outside this net and the nets inside it)"));
             } else {
                 pieces.extend(way_pieces(&each.path, each.names.as_deref()));
             }
@@ -6653,8 +6654,8 @@ mod tests {
             first.to_string(),
             "these functions have not returned, and neither their nets, the nets around them nor the nets inside them launch anything until they return: the function of \
              firing 1 of transition \"Dry\", abandoned when its firing ran out of time; the \
-             function of firing 2 of transition \"Glaze\" in a net around this one or one it \
-             replaced, abandoned when its firing passed its deadline; the function of firing 3 of \
+             function of firing 2 of transition \"Glaze\" (outside this net and the nets inside \
+             it), abandoned when its firing passed its deadline; the function of firing 3 of \
              transition \"Fire\", abandoned when its firing was cancelled"
         );
     }

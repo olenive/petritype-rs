@@ -313,6 +313,85 @@ fn the_refusal_covers_the_net_and_every_net_inside_it() {
         .expect("launches again");
 }
 
+/// A function abandoned in one subnet, refused a launch in its sibling, is
+/// said to be outside the net asked and the nets inside it, as the Python
+/// library says: it is in no net around the sibling, nor in one it
+/// replaced. So too, asked of a subnet, the function of the net around.
+#[test]
+fn a_function_outside_the_net_asked_is_said_to_be_outside_it_and_its_nets() {
+    let why = "has not returned, and neither its net, the nets around it nor the nets inside \
+               them launch anything until it returns: it was abandoned when its firing was \
+               cancelled";
+    for (abandoned, name) in [("First", "Work"), ("the net around", "Own")] {
+        let gate = Gate::new();
+        let room = |held: Option<Gate>| {
+            let mut b = NetBuilder::new();
+            let jobs = b.place::<u32>("Jobs");
+            b.seed(jobs, [1]);
+            let work = b
+                .transition(
+                    "Work",
+                    (TakeArc::new(jobs).named("job"),),
+                    (),
+                    move |_: Lent<u32>| {
+                        if let Some(held) = &held {
+                            held.pass();
+                        }
+                    },
+                )
+                .id();
+            (b.build().unwrap(), work)
+        };
+        let (working, work) = room(Some(gate.clone()));
+        let (idle, other) = room(None);
+        let mut b = NetBuilder::new();
+        let first = b.subnet_place("First", working);
+        let second = b.subnet_place("Second", idle);
+        let jobs = b.place::<u32>("Jobs");
+        b.seed(jobs, [1]);
+        let held = gate.clone();
+        let own = b
+            .transition(
+                "Own",
+                (TakeArc::new(jobs).named("job"),),
+                (),
+                move |_: Lent<u32>| held.pass(),
+            )
+            .id();
+        let mut net = b.build().unwrap();
+        let returns = Returns::of(&mut net);
+        if name == "Work" {
+            net.subnet_scope(first.id(), |room| room.fire(work).unwrap().expect("named"))
+                .unwrap();
+        } else {
+            net.fire(own).unwrap().expect("named");
+        }
+        gate.arrivals(1);
+        net.cancel_in_flight();
+        let refused = net
+            .subnet_scope(second.id(), |room| room.fire(other))
+            .unwrap()
+            .unwrap_err();
+        let NetError::FunctionStillRunning(refused) = refused else {
+            panic!("{abandoned}: refused for the function: {refused}")
+        };
+        assert!(
+            refused.around && refused.path.is_empty() && refused.also.is_empty(),
+            "{abandoned}: {refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "the function of firing 1 of transition \"{name}\" (outside this net and the \
+                 nets inside it) {why}"
+            ),
+            "{abandoned}"
+        );
+        gate.open();
+        until_returned(&mut net, &returns);
+    }
+}
+
 /// A tower whose `Tower` holds a keeper's net, whose `Rooms` holds a room
 /// whose `Watch` takes the lamp, its function waiting at the gate handed
 /// back: launched in the room and cancelled there, so that it runs on,

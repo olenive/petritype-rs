@@ -6236,6 +6236,13 @@ impl FiringFailed {
             && !self.error.is::<crate::firing::LetGo>()
     }
 
+    /// Whether it ends a run the firing fails in (`firing.md` 4): neither a
+    /// cancel asked for, nor a failure that switched its transition off
+    /// ([`switched_off_when_failed`](crate::TransitionBuilder::switched_off_when_failed)).
+    pub(crate) fn ends_a_run(&self) -> bool {
+        !self.cancel_asked() && !self.switched_off
+    }
+
     /// The failure of the firing `watch` watches, of `transition`, named
     /// `name`, that ran out of a limit, its real-time limit or its
     /// deadline, as the net that ended it reported it.

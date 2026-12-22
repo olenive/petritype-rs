@@ -435,6 +435,137 @@ pub(crate) struct SharedClock {
     /// How many calls into the tree are within the piece of work under
     /// way; none between pieces.
     open: AtomicUsize,
+    /// The instant a run of a net of the tree goes until, while it goes and
+    /// the clock moves.
+    run: Mutex<Option<RunInstant>>,
+}
+
+/// The instant a run goes until on a clock that moves, and where the run
+/// stands against it (`time.md` 21).
+#[derive(Clone, Copy, Debug)]
+struct RunInstant {
+    until: SystemTime,
+    /// The launch phase of the run's last round, which began once the clock
+    /// read the instant, is under way: it launches what was due by the
+    /// instant, though the clock reads later.
+    last: bool,
+    /// The instant passed while a firing held the run, which waited for its
+    /// function, or while one was in flight that has returned since: the run
+    /// launches nothing more.
+    over: bool,
+    /// A try due by the clock's reading was looked for and held back.
+    held_back: bool,
+}
+
+/// A run's instant, kept on its tree's clock until this is dropped.
+#[must_use = "a run's instant is kept while this is held"]
+pub(crate) struct RunUntil(Arc<SharedClock>);
+
+impl RunUntil {
+    /// Whether the instant passed while a firing held the run, and whether
+    /// a try due by the clock's reading was held back for it.
+    pub(crate) fn past(&self) -> (bool, bool) {
+        self.0
+            .run()
+            .as_ref()
+            .map_or((false, false), |run| (run.over, run.held_back))
+    }
+}
+
+impl Drop for RunUntil {
+    fn drop(&mut self) {
+        self.0.end_run_instant();
+    }
+}
+
+impl SharedClock {
+    fn run(&self) -> MutexGuard<'_, Option<RunInstant>> {
+        self.run.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps `until`, the instant a run of a net of this tree goes until:
+    /// on a clock that moves, what is due is judged by it from now, and
+    /// nothing the run launches launches once it has passed. On one that
+    /// stands still, which passes it only as the run moves it, nothing is
+    /// kept.
+    pub(crate) fn run_until(self: &Arc<Self>, until: SystemTime) -> RunUntil {
+        if self.rate() != Some(0.0) {
+            *self.run() = Some(RunInstant {
+                until,
+                last: false,
+                over: false,
+                held_back: false,
+            });
+        }
+        RunUntil(Arc::clone(self))
+    }
+
+    /// The run launches nothing more, and what is due is judged by the
+    /// clock's reading again, as its end reads it.
+    pub(crate) fn end_run_instant(&self) {
+        *self.run() = None;
+    }
+
+    /// The launch phase of the run's last round begins, or is over.
+    pub(crate) fn last_launches(&self, last: bool) {
+        if let Some(run) = self.run().as_mut() {
+            run.last = last;
+        }
+    }
+
+    /// A firing has held the run, which waited for its function: where the
+    /// instant has passed meanwhile the run is over, but in its last round,
+    /// which is so already.
+    pub(crate) fn held_the_run(&self) {
+        if self.run().is_none() {
+            return;
+        }
+        let now = self.now();
+        if let Some(run) = self.run().as_mut() {
+            run.over |= !run.last && now > run.until;
+        }
+    }
+
+    /// The firing `watch` watches is about to land, its function returned:
+    /// where the run's instant had passed by then, the firing was in flight
+    /// as it passed, and the run is over, what its landing lets launch
+    /// included.
+    pub(crate) fn landing(&self, watch: &crate::firing::FunctionWatch) {
+        if let Some(run) = self.run().as_mut() {
+            run.over |= watch.returned_past(run.until);
+        }
+    }
+
+    /// Whether the run's instant passed while a firing held it, or before
+    /// one in flight as it passed returned and landed.
+    pub(crate) fn run_is_over(&self) -> bool {
+        self.run().as_ref().is_some_and(|run| run.over)
+    }
+
+    /// Whether a run given an instant may launch now, as asked before each
+    /// of its launches: until that has passed, and in the launch phase of
+    /// its last round. Always, where no run was given one.
+    pub(crate) fn run_launches(&self) -> bool {
+        let Some(run) = *self.run() else {
+            return true;
+        };
+        !run.over && (run.last || self.now() <= run.until)
+    }
+
+    /// The instant what is due is judged by, the clock reading `now`: that,
+    /// and no later than the instant of a run given one, so that what came
+    /// due after it does not launch, nor holds anything back.
+    pub(crate) fn due_by(&self, now: SystemTime) -> SystemTime {
+        self.run().as_ref().map_or(now, |run| now.min(run.until))
+    }
+
+    /// Notes that a try due by the clock's reading was held back for the
+    /// run's instant.
+    pub(crate) fn held_a_try_back(&self) {
+        if let Some(run) = self.run().as_mut() {
+            run.held_back = true;
+        }
+    }
 }
 
 /// One piece of work in a tree of nets, held while it lasts: a call that
@@ -684,6 +815,7 @@ impl SharedClock {
             moved: AtomicU64::new(0),
             open: AtomicUsize::new(0),
             thread_refused: AtomicBool::new(false),
+            run: Mutex::new(None),
         }
     }
 

@@ -275,22 +275,23 @@ fn a_run_inside_whose_limit_leaves_a_thread_launches_what_is_due() {
     }
 }
 
-/// What is due is left so only while no thread is to be had for it: a
-/// second one, and a round more would launch it.
+/// What is due is left so whether or not a thread is to be had for it: with
+/// a second one, a round more would launch it.
 #[test]
-fn what_a_free_thread_would_launch_is_not_left_due() {
+fn what_is_left_due_says_whether_a_free_thread_would_launch_it() {
     for what in [What::Try, What::Timed] {
         let mut house = House::new(what, true);
         house.mixing(false, 10);
-        for (threads, left) in [(1, true), (2, false), (1, true)] {
+        for (threads, launches) in [(1, false), (2, true), (1, false)] {
             house
                 .net
                 .set_thread_limit(NonZeroUsize::new(threads).unwrap());
             let found = house.inside(|oven| {
-                oven.waiting_left_due(oven.last_piece_of_work())
+                oven.waiting_left_due(oven.now(), oven.last_piece_of_work())
                     .expect("a choice that can be made")
             });
-            assert_eq!(found.is_some(), left, "{what:?}, {threads}: {found:?}");
+            let more = found.map(|(_, more)| more);
+            assert_eq!(more, Some(launches), "{what:?}, {threads}");
         }
         house.gate.open();
     }

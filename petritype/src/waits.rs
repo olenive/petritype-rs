@@ -228,9 +228,18 @@ impl Net {
     }
 
     /// The clock's reading, for a net with a timed transition, which its
-    /// choice compares due instants with; `None` for one with none.
+    /// choice compares due instants with, no later than the instant a run
+    /// that goes was given ([`due_by`](crate::clock::SharedClock::due_by));
+    /// `None` for one with none.
     pub(crate) fn timed_now(&self) -> Option<SystemTime> {
-        self.kept.any_timed().then(|| self.now())
+        self.kept.any_timed().then(|| self.now_for_what_is_due())
+    }
+
+    /// The instant what is due in this net is judged by: the clock's
+    /// reading, and no later than the instant a run that goes was given.
+    pub(crate) fn now_for_what_is_due(&self) -> SystemTime {
+        let clock = self.clock.shared();
+        clock.due_by(clock.now())
     }
 
     /// Where the transition at `index` stands against the clock reading

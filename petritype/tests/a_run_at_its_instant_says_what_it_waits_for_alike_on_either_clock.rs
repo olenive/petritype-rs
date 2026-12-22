@@ -581,8 +581,8 @@ fn a_try_due_at_once_after_an_inline_landing_lands_before_the_run_ends() {
 /// `Charge`, in a passive place's net and on a thread, declines its first
 /// try as the run lands it at its end ([`Hook`]), its next try due at
 /// once. On a clock that stands still the run launches that try
-/// and it lands; on one that moves the run ends as a limit ends it, since
-/// a round more would launch it.
+/// and it lands; on one that moves the run ends naming the try, due by its
+/// instant, though a round more would launch it.
 #[test]
 fn a_try_due_at_once_in_a_passive_net_counts_as_a_launch_to_come() {
     for mode in MODES {
@@ -606,7 +606,7 @@ fn a_try_due_at_once_in_a_passive_net_counts_as_a_launch_to_come() {
 
             let summary = at_nine(&mut net, mode).expect(&case);
             if moving {
-                assert_eq!(ended(&summary), (false, None), "{case}");
+                assert_eq!(ended(&summary), (false, Some("clock")), "{case}");
                 assert_eq!(count(&mut net, Where::Passive, "Paid"), 0, "{case}");
                 let between = inside(&mut net, Where::Passive, |inner| {
                     inner.in_flight_summary().between_tries

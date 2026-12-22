@@ -1066,14 +1066,15 @@ fn on_a_moving_clock_a_run_fires_at_until_what_is_due_by_then() {
     }
 }
 
-/// On a clock that moves, a run given `until` that is never at rest makes
-/// one round once the clock reads `until`, as at any wake, and then ends
-/// as a limit ends it: `Tick`, inline, can always fire, and moves the
-/// clock's source on ten seconds each time it does, so it launches at
-/// nine, at 10 and at 20 seconds on, and at 30, the round at `until`, 25.
-/// The fuse is there should the run not end.
+/// On a clock that moves, a run given `until` that is never at rest
+/// launches nothing once `until` has passed while a firing held it, and
+/// ends as a limit ends it, nothing having come due by then: `Tick`,
+/// inline, can always fire, and moves the clock's source on ten seconds
+/// each time it does, so it launches at nine, at 10 and at 20 seconds on,
+/// and the third passes `until`, 25. The fuse is there should the run not
+/// end.
 #[test]
-fn on_a_moving_clock_a_busy_run_makes_one_round_at_until_and_ends_as_a_limit_does() {
+fn on_a_moving_clock_a_busy_run_ends_as_the_firing_that_passes_until_lands() {
     for mode in MODES {
         let hand = ManualTime::new(nine());
         let mut b = going_by(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
@@ -1107,13 +1108,13 @@ fn on_a_moving_clock_a_busy_run_makes_one_round_at_until_and_ends_as_a_limit_doe
             .into_iter()
             .map(|(launched_at, _)| launched_at)
             .collect();
-        assert_eq!(at, [0, 10, 20, 30].map(|at| nine() + secs(at)), "{mode:?}");
+        assert_eq!(at, [0, 10, 20].map(|at| nine() + secs(at)), "{mode:?}");
         assert_eq!(
             (summary.counts.launched, summary.quiesced, summary.waiting),
-            (4, false, None),
+            (3, false, None),
             "{mode:?}"
         );
-        assert_eq!(net.now(), nine() + secs(40), "{mode:?}");
+        assert_eq!(net.now(), nine() + secs(30), "{mode:?}");
     }
 }
 

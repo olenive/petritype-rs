@@ -660,6 +660,8 @@ impl Owner {
             idle: false,
             until: None,
             until_turn: None,
+            over: false,
+            tries_held: false,
             tried_at: now,
             looked_at: now,
             recheck_at: None,

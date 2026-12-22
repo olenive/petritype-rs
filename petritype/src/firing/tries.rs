@@ -291,8 +291,15 @@ impl Net {
     /// and may launch, by the order they launch in: the earliest due
     /// first, then the lower firing id. One whose transition is switched
     /// off waits, as one whose wait failed does, for the sweep to fail it.
+    ///
+    /// Due by the clock's reading, and by the instant a run that goes was
+    /// given; none once that has passed, but in the run's last round
+    /// (`time.md` 21).
     fn due_tries(&self) -> Vec<(SystemTime, FiringId, TransitionId)> {
-        let now = self.now();
+        let clock = self.clock.shared();
+        let now = clock.now();
+        let by = clock.due_by(now);
+        let launches = clock.run_launches();
         let mut due: Vec<(SystemTime, FiringId, TransitionId)> = self
             .transitions
             .iter()
@@ -315,6 +322,13 @@ impl Net {
                     })
             })
             .collect();
+        due.retain(|&(at, ..)| {
+            let launches = launches && at <= by;
+            if !launches {
+                clock.held_a_try_back();
+            }
+            launches
+        });
         due.sort_unstable_by_key(|&(at, id, _)| (at, id.0));
         due
     }
@@ -377,6 +391,11 @@ impl Net {
             .flight(id)
             .is_some_and(|flight| flight.is_between_tries());
         if !between || !seats.can_start(self, transition) {
+            return Ok(false);
+        }
+        // An inline try before it may have taken a run past its instant.
+        if !self.clock.shared().run_launches() {
+            self.clock.shared().held_a_try_back();
             return Ok(false);
         }
         // The parameters the try is handed, copied before a seat is
@@ -799,6 +818,54 @@ impl Net {
                 inner.land_down_from(&deeper, ended);
             });
         }
+    }
+
+    /// Whether a firing in flight in this net or a net inside it, at any
+    /// depth, whose result has not landed yet, has a transition function
+    /// that returned once the clock read later than `instant`: it was in
+    /// flight as the clock came to it. What a run given an instant asks as
+    /// its last round would begin (`time.md` 21).
+    ///
+    /// Hidden: for the runner crate.
+    #[doc(hidden)]
+    pub fn returned_past(&self, instant: SystemTime) -> bool {
+        if self.summary().flights == 0 {
+            return false;
+        }
+        let own = self
+            .transitions
+            .iter()
+            .flat_map(|slot| &slot.flights)
+            .any(|flight| !flight.is_waiting() && flight.watch.returned_past(instant));
+        let mut found = own;
+        self.each_net_within(&mut |_, inner| {
+            found = found || inner.returned_past(instant);
+        });
+        found
+    }
+
+    /// `act`, a call of a run of this net given an instant to go `until`,
+    /// a turn of it or a catch-up between them: on a clock that moves it
+    /// launches nothing once that instant has passed, but where `last`, the
+    /// run's last round, launches what was due by it, and nothing that came
+    /// due after it either way (`time.md` 21). With what it came to, or its
+    /// panic, whether the instant passed while a firing held the run, an
+    /// inline one or one inside, so that the run is over; and whether a try
+    /// due by the clock's reading was held back for the instant.
+    ///
+    /// Hidden: for the runner crate, whose started net a run is.
+    #[doc(hidden)]
+    pub fn in_a_run_until<R>(
+        &mut self,
+        until: SystemTime,
+        last: bool,
+        act: impl FnOnce(&mut Net) -> R,
+    ) -> (std::thread::Result<R>, (bool, bool)) {
+        let clock = self.clock.shared();
+        let kept = clock.run_until(until);
+        clock.last_launches(last);
+        let made = catch_unwind(AssertUnwindSafe(|| act(self)));
+        (made, kept.past())
     }
 
     /// The earliest instant after the clock's reading at which a firing

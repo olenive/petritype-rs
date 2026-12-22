@@ -357,29 +357,89 @@ impl Net {
         Ok(fired)
     }
 
-    /// An unnamed [`fire_with`](Net::fire_with) of a sequential run whose
-    /// limit on launches is spent: the first choice of a firing that would
-    /// launch blows it, nothing launched, and `blown` says which
-    /// ([`fire_choice`](Net::fire_choice)); a firing reserved is made. Each
-    /// landing before it, its choice and firing, and each landing it waits
-    /// for are calls of their own ([`one_call`](Net::one_call)), as a run
-    /// works out what each of its changes leaves due.
-    pub(crate) fn fire_fused(
+    /// The unnamed [`fire_with`](Net::fire_with) of a sequential run, which
+    /// waits until its firing has ended, or its try has failed and another
+    /// follows: between tries a firing holds the run no more than one
+    /// reserved does (`firing.md` 26), and its next try is a later round's
+    /// to launch.
+    ///
+    /// Given `blown`, the run's limit on launches is spent: the first
+    /// choice of a firing that would launch blows it, nothing launched, and
+    /// `blown` says which ([`fire_choice`](Net::fire_choice)); a firing
+    /// reserved is made. Each landing before it, its choice and firing, and
+    /// each landing it waits for are then calls of their own
+    /// ([`one_call`](Net::one_call)), as a run works out what each of its
+    /// changes leaves due.
+    pub(crate) fn fire_of_a_run(
         &mut self,
-        launch: Launch,
-        blown: &mut Option<crate::nested::Blown>,
+        blown: Option<&mut Option<crate::nested::Blown>>,
     ) -> Result<Option<Firing>, NetError> {
-        let _work = self.begin_need();
-        // The run lands what is in flight, whatever ends it.
-        let launched = &mut Vec::new();
-        let thread_limit = self.begin_launching(launch.threads, launched)?;
-        let fired = self.fire_choice(thread_limit, launch.wait, None, Some(blown), launched)?;
-        if launch.wait
-            && let Some(firing) = &fired
-        {
-            self.wait_for(std::slice::from_ref(firing))?;
+        if blown.is_some() {
+            let _work = self.begin_need();
+            // The run lands what is in flight, whatever ends it.
+            let fired = self.turn(Launch::WAIT, None, blown, &mut Vec::new())?;
+            return self.wait_for_the_try(fired);
+        }
+        self.one_call(Result::is_err, |net| {
+            let _work = net.begin_need();
+            let fired = net.landing_where_it_fails(|net, launched| {
+                net.turn(Launch::WAIT, None, None, launched)
+            })?;
+            net.wait_for_the_try(fired)
+        })
+    }
+
+    /// Waits until the try in flight of `fired`, the firing of a sequential
+    /// run's turn, has ended. The launch phase of the run's last round is
+    /// over with that turn: what comes due or free meanwhile launches only
+    /// until the run's instant.
+    fn wait_for_the_try(&mut self, fired: Option<Firing>) -> Result<Option<Firing>, NetError> {
+        let clock = self.clock.shared();
+        clock.last_launches(false);
+        if let Some(firing) = &fired {
+            self.wait_through(std::slice::from_ref(firing), false)?;
+            if !firing.is_reserved() {
+                clock.held_the_run();
+            }
         }
         Ok(fired)
+    }
+
+    /// What the unnamed fire of a run's turn lands and launches: what has
+    /// returned lands and what is out of time fails, then the tries due
+    /// launch, and then the net's choice.
+    fn turn(
+        &mut self,
+        launch: Launch,
+        at_inner_launch: Option<crate::nested::AtInnerLaunch<'_>>,
+        blown: Option<&mut Option<crate::nested::Blown>>,
+        launched: &mut Vec<Firing>,
+    ) -> Result<Option<Firing>, NetError> {
+        let thread_limit = self.begin_launching(launch.threads, launched)?;
+        self.fire_choice(thread_limit, launch.wait, at_inner_launch, blown, launched)
+    }
+
+    /// The turn of the run that the protocol runner drives, its started net:
+    /// [`fire_choice_with`](Net::fire_choice_with), the turn as
+    /// [`turn`](Net::turn) says.
+    ///
+    /// # Errors
+    ///
+    /// As [`fire`](Net::fire)'s, unnamed.
+    ///
+    /// Hidden: for the runner crate.
+    #[doc(hidden)]
+    pub fn fire_turn_with(
+        &mut self,
+        launch: Launch,
+        mut at_inner_launch: impl FnMut(&Firing, &Net),
+    ) -> Result<Option<Firing>, NetError> {
+        self.one_call(Result::is_err, |net| {
+            let _work = net.begin_need();
+            net.landing_where_it_fails(|net, launched| {
+                net.turn(launch, Some(&mut at_inner_launch), None, launched)
+            })
+        })
     }
 
     /// An unnamed [`fire`](Net::fire), judged against `launch` as
@@ -1014,12 +1074,13 @@ impl Net {
     /// as [`catch_up`](Net::catch_up) says, what is in flight left so, unless
     /// each of `firings` had ended or was reserved as the wait began.
     pub fn wait(&mut self, firings: &[Firing]) -> Result<Vec<Waited>, NetError> {
-        self.one_call(Result::is_err, |net| net.wait_for(firings))
+        self.one_call(Result::is_err, |net| net.wait_through(firings, true))
     }
 
     /// [`wait`](Net::wait), each landing in it a call of its own where none
-    /// is under way.
-    fn wait_for(&mut self, firings: &[Firing]) -> Result<Vec<Waited>, NetError> {
+    /// is under way; without `tries`, a firing between tries is waited for
+    /// no longer, and handed back so.
+    fn wait_through(&mut self, firings: &[Firing], tries: bool) -> Result<Vec<Waited>, NetError> {
         if let Some(foreign) = firings.iter().find(|firing| {
             firing.net != self.id
                 && firing.outcome().is_none()
@@ -1068,7 +1129,10 @@ impl Net {
             let mut threads = false;
             let mut awaited = Vec::new();
             for firing in firings {
-                if firing.outcome().is_some() || firing.is_reserved() {
+                if firing.outcome().is_some()
+                    || firing.is_reserved()
+                    || (!tries && firing.is_between_tries())
+                {
                     continue;
                 }
                 match self.waits_for_try(firing, now) {

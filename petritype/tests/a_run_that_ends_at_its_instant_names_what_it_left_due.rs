@@ -384,21 +384,29 @@ fn on_a_clock_that_stands_still_a_run_waits_for_the_return() {
 }
 
 /// One that has returned, its return not told yet, holds nothing up: a
-/// round more tells it first, and then launches the try.
+/// round more tells it first, and then launches the try, which is left due
+/// all the same.
 #[test]
 fn an_abandoned_function_that_has_returned_holds_nothing_up() {
     let (hand, gate) = (ManualTime::new(nine()), Gate::new());
     let mut net = placed(desk(&gate, Due::Try), Where::Own, moving(&hand));
     abandoned(&mut net, Where::Own, Due::Try, &hand, &gate);
     hand.move_on(secs(4));
-    let left = |net: &Net| net.waiting_left_due(net.last_piece_of_work()).unwrap();
-    assert_eq!(clock_of(left(&net)).name, "Charge");
+    let left = |net: &Net| {
+        let (waiting, more) = net
+            .waiting_left_due(net.now(), net.last_piece_of_work())
+            .unwrap()
+            .expect("Charge's try is left due");
+        assert_eq!(clock_of(Some(waiting)).name, "Charge");
+        more
+    };
+    assert!(!left(&net), "a round more launches nothing");
 
     let returns = Returns::of(&mut net);
     gate.open();
     returns.next();
     assert_eq!(net.abandoned().len(), 1, "not told yet");
-    assert_eq!(left(&net), None);
+    assert!(left(&net));
 }
 
 /// What a net leaves due is read on the answers of the piece of work it is
@@ -439,10 +447,10 @@ fn what_is_left_due_is_read_on_the_answers_of_the_last_turn() {
     assert!(!net.is_waiting_for_thread(work));
     assert!(net.last_piece_of_work() > turn, "another since");
     assert_eq!(asks(), 0);
-    assert_eq!(net.waiting_left_due(turn).unwrap(), None);
+    assert_eq!(net.waiting_left_due(net.now(), turn).unwrap(), None);
     assert_eq!(asks(), 0, "on the answer it had");
 
     net.set_clock_rate(2.0).unwrap();
-    assert_eq!(net.waiting_left_due(turn).unwrap(), None);
+    assert_eq!(net.waiting_left_due(net.now(), turn).unwrap(), None);
     assert_eq!(asks(), 1, "the clock moved since");
 }

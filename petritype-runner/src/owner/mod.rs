@@ -297,6 +297,14 @@ struct Loaded {
     /// ([`Net::last_piece_of_work`]), on whose answers the run's stop is
     /// read once the turn has ended.
     until_turn: Option<u64>,
+    /// Whether the clock came to `until` while a firing held the run, its
+    /// own in flight, or before one in flight then had returned and landed
+    /// ([`look_at_until`](Owner::look_at_until)): the run launches nothing
+    /// more, and stops once its own firing has ended (`rules/time.md` 21).
+    over: bool,
+    /// Whether a try due was held back for the run's `until`: the runner
+    /// launches it once the run has stopped, as any of a net not running.
+    tries_held: bool,
     /// The clock's reading as the owner last began to launch the tries due
     /// ([`catch_up`](Owner::catch_up)), and as it last gave a run its turn:
     /// an instant counts as woken at once the clock read it then, so that
@@ -883,6 +891,7 @@ impl Owner {
     pub fn handle(&mut self, input: Input) -> Vec<Outgoing> {
         let mut out = Vec::new();
         self.poke = false;
+        self.look_at_until();
         // What has returned lands first, whatever the input: a wake whose
         // own input is still on its way is heard here.
         if self.returned.swap(false, Ordering::AcqRel) || matches!(input, Input::Tick) {
@@ -896,6 +905,14 @@ impl Owner {
             loaded.looked_at = loaded.net.now();
         }
         self.drive(&mut out);
+        // A try a run held back past its `until` launches once the run has
+        // stopped, as a wake launches one of a net not running.
+        if let Some(loaded) = &mut self.loaded
+            && !loaded.running
+            && std::mem::take(&mut loaded.tries_held)
+        {
+            self.catch_up(&mut out);
+        }
         self.read_in_flight();
         self.mirror_gauges();
         if let Some(loaded) = &mut self.loaded {
@@ -971,6 +988,14 @@ impl Loaded {
             path,
             nested_id,
         }
+    }
+
+    /// Keeps what became of the run's `until` in a call it made
+    /// ([`Net::in_a_run_until`]): whether a firing held the run past it, and
+    /// whether a try due was held back for it.
+    fn keep_past(&mut self, (over, held_back): (bool, bool)) {
+        self.over |= over;
+        self.tries_held |= held_back;
     }
 
     /// The answer to a request whose change failed a key, in place of its

@@ -551,7 +551,7 @@ pub(crate) struct Blown {
 
 /// What an unnamed `fire` calls once a firing inside has launched, before
 /// its transition function runs ([`Net::fire_choice_with`]).
-type AtInnerLaunch<'a> = &'a mut dyn FnMut(&Firing, &Net);
+pub(crate) type AtInnerLaunch<'a> = &'a mut dyn FnMut(&Firing, &Net);
 
 /// An inner firing a watched deep step launched, its transition function
 /// not yet run: the firing, and the way down to its net.
@@ -1228,6 +1228,11 @@ impl Net {
     ) -> Result<Option<Firing>, NetError> {
         self.refuse_while_abandoned()?;
         self.refuse_while_held()?;
+        // A run given an instant that passed as the call began, an inline
+        // try taking its time say, chooses nothing (`time.md` 21).
+        if !self.clock.shared().run_launches() {
+            return Ok(None);
+        }
         let mut watch = Watch::new(self, thread_limit, true, wait);
         watch.fuse = blown.is_some();
         let stepped = catch_unwind(AssertUnwindSafe(|| self.step_deep_or_choose(&mut watch)));

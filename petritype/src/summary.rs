@@ -730,18 +730,20 @@ impl Net {
     /// the rechecks in that order, then the deadlines by firing id, then
     /// the tries by firing id.
     pub(crate) fn first_due(&self) -> Option<Due> {
-        self.first_due_of(true)
+        self.first_due_of(true, true)
     }
 
     /// [`first_due`](Net::first_due), without `in_flight` leaving out the
     /// deadline of every firing in flight: what is due that no firing has
-    /// launched for.
-    pub(crate) fn first_due_of(&self, in_flight: bool) -> Option<Due> {
+    /// launched for; and without `rechecks` every recheck, which launches
+    /// nothing itself.
+    pub(crate) fn first_due_of(&self, in_flight: bool, rechecks: bool) -> Option<Due> {
         let fires = self
             .earliest_wait()
             .map(|(at, index)| (at, index, DueKind::Fire));
-        let rechecked = self
-            .earliest_recheck()
+        let rechecked = rechecks
+            .then(|| self.earliest_recheck())
+            .flatten()
             .map(|(at, index)| (at, index, DueKind::Recheck));
         let deadline = self
             .earliest_deadline(in_flight)
@@ -770,7 +772,7 @@ impl Net {
             kind,
         });
         self.each_inside(&mut |inside| {
-            if let Some(inner) = inside.net.first_due_of(in_flight)
+            if let Some(inner) = inside.net.first_due_of(in_flight, rechecks)
                 && due.as_ref().is_none_or(|due| inner.at < due.at)
             {
                 due = Some(Due {

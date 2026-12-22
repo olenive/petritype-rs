@@ -415,7 +415,8 @@ impl Net {
     ///
     /// The thread limit and a function abandoned in the tree, which refuse
     /// a launch where it is tried, are not asked: a run that ends at its
-    /// instant asks of both beside this one ([`left_due`](Net::left_due)).
+    /// instant asks of both beside this one
+    /// ([`a_round_more`](Net::a_round_more)).
     ///
     /// # Errors
     ///
@@ -498,50 +499,63 @@ impl Net {
         })
     }
 
-    /// How a run that ends at its instant on a clock that moves leaves this
-    /// net, nothing of it in flight (`time.md` 21): whether a round more
-    /// would launch something once nothing holds it up
-    /// ([`would_launch`](Net::would_launch)), and the first thing due at or
-    /// before the clock's reading that a round more would not bring about,
-    /// `None` where a round more would launch something or nothing is due by
-    /// then. While a function the engine abandoned runs, a round more
-    /// launches nothing, whatever the first says and whatever the thread
-    /// limit (`firing.md` 19), so what is due by then is named; one that has
-    /// returned, its return not told yet, holds nothing, since a round more
-    /// tells it first. So too where all a round more would launch waits for
+    /// Whether a round more of a run on this net would launch something as
+    /// things stand, nothing of it in flight: none while a function the
+    /// engine abandoned runs, whatever the thread limit (`firing.md` 19);
+    /// one that has returned, its return not told yet, holds nothing, since
+    /// a round more tells it first; nor where all it would launch waits for
     /// a thread that a firing outside this net, in a net around it, has
     /// ([`would_launch_beside_others`](Net::would_launch_beside_others)).
+    /// `launches` is what [`would_launch`](Net::would_launch) said.
+    fn a_round_more(&self, launches: bool) -> Result<bool, SelectionFailed> {
+        Ok(launches
+            && self.abandoned_everywhere().is_empty()
+            && self.would_launch_beside_others()?)
+    }
+
+    /// The first thing due at or before `until`, a run's instant, that has
+    /// not launched ([`first_due_of`](Net::first_due_of)), whether or not a
+    /// round more would launch it: `None` where nothing is. Where one would
+    /// launch something, `launches`, no recheck, which that round would
+    /// make.
+    fn left_due_by(&self, until: SystemTime, launches: bool) -> Option<Due> {
+        self.first_due_of(false, !launches)
+            .filter(|due| due.at <= until)
+    }
+
+    /// How a run given an instant to go `until`, on a clock that moves, ends
+    /// there (`time.md` 21), nothing of it in flight: whether this net
+    /// quiesced, and what it waits for. The first thing due by the instant
+    /// that did not launch, whether or not a round more would launch it;
+    /// with none, nothing where its limit on launches is spent, `capped`, or
+    /// a round more would launch something once nothing holds it up
+    /// ([`would_launch`](Net::would_launch)), not quiesced then; and else as
+    /// [`waiting`](Net::waiting) says.
     ///
     /// # Errors
     ///
     /// As [`would_launch`](Net::would_launch)'s, its panics among them.
-    pub(crate) fn left_due(&self) -> Result<(bool, Option<Due>), SelectionFailed> {
+    pub(crate) fn left_at(
+        &self,
+        until: SystemTime,
+        capped: bool,
+    ) -> Result<(bool, Option<Waiting>), SelectionFailed> {
         let _work = self.begin_need();
-        let launches = self.would_launch()?;
-        if launches
-            && self.abandoned_everywhere().is_empty()
-            && self.would_launch_beside_others()?
-        {
-            return Ok((true, None));
+        let more = capped || self.would_launch()?;
+        let left = self.left_due_by(until, more);
+        if more && left.is_none() {
+            return Ok((false, None));
         }
-        Ok((launches, self.due_by_now()))
+        let waiting = self.first_waiting(left.and_then(|due| self.due_waiting(due)));
+        Ok((waiting.is_none(), waiting))
     }
 
-    /// The first thing due at or before the clock's reading that has not
-    /// launched ([`first_due_of`](Net::first_due_of)), whether or not a
-    /// round more would launch it: `None` where nothing is.
-    fn due_by_now(&self) -> Option<Due> {
-        let now = self.now();
-        self.first_due_of(false).filter(|due| due.at <= now)
-    }
-
-    /// What a net whose run ends now, at its instant on a clock that moves,
-    /// waits for where it leaves something due by then: the clock, for the
-    /// first such thing, beside a reservation where one is, as the library's
-    /// run says it. With nothing in flight, what a turn more would not bring
-    /// about, an abandoned function holding it up among the reasons; with a
-    /// firing in flight, whose landing may let what is due launch, whatever
-    /// is due and has not launched. `None` where it leaves nothing so. It is
+    /// What a net whose run ends now, at its instant `until` on a clock that
+    /// moves, waits for where it leaves something due by then: the clock,
+    /// for the first such thing, beside a reservation where one is, as the
+    /// library's run says it ([`left_at`](Net::left_at)); and whether a turn
+    /// more could launch it, or something else, as things stand or once a
+    /// firing in flight lands. `None` where it leaves nothing so. It is
     /// read in the piece of work
     /// under way, or else on the answers of the one numbered `since`
     /// ([`last_piece_of_work`](Net::last_piece_of_work)) and those after
@@ -553,18 +567,20 @@ impl Net {
     ///
     /// Hidden: for the runner crate, whose started net stops there.
     #[doc(hidden)]
-    pub fn waiting_left_due(&self, since: u64) -> Result<Option<Waiting>, SelectionFailed> {
+    pub fn waiting_left_due(
+        &self,
+        until: SystemTime,
+        since: u64,
+    ) -> Result<Option<(Waiting, bool)>, SelectionFailed> {
         let _work = crate::clock::Work::resume(&self.clock, since);
-        let stuck = if self.summary().flights > 0 {
-            // Read for the error it may meet.
-            self.would_launch()?;
-            self.due_by_now()
-        } else {
-            self.left_due()?.1
-        };
-        Ok(stuck
+        let launches = self.would_launch()?;
+        let in_flight = self.summary().flights > 0;
+        let left = self.left_due_by(until, launches || in_flight);
+        let more = in_flight || self.a_round_more(launches)?;
+        Ok(left
             .and_then(|due| self.due_waiting(due))
-            .and_then(|clock| self.first_waiting(Some(clock))))
+            .and_then(|clock| self.first_waiting(Some(clock)))
+            .map(|waiting| (waiting, more)))
     }
 
     /// Whether the choice of this net, at `way` from the net a run runs, or

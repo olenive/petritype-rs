@@ -310,6 +310,7 @@ impl Net {
     /// watched ([`watch_loans`](Net::watch_loans)).
     pub(super) fn land_completed(&mut self, completed: Completed) -> Result<(), FiringFailed> {
         let watch = Arc::clone(&completed.watch);
+        self.clock.shared().landing(&watch);
         let held: Vec<(PlaceId, TokenId)> = if watch.loans_out() > 0 {
             self.transitions[completed.transition.0 as usize]
                 .flight(completed.id)

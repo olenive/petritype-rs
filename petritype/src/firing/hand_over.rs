@@ -69,6 +69,10 @@ pub(crate) struct FunctionWatch {
     clock: Arc<SharedClock>,
     /// When it was launched, on its net's clock: set once, with `up_at`.
     launched_at: OnceLock<SystemTime>,
+    /// The clock's reading as the transition function returned, or as the
+    /// executor of an async one let go of its task: set once, just before
+    /// it is marked so.
+    returned_at: OnceLock<SystemTime>,
     /// For a timed transition, the due instant the firing was chosen for:
     /// set once, as it is chosen.
     due_at: OnceLock<SystemTime>,
@@ -216,6 +220,7 @@ impl std::fmt::Debug for FunctionWatch {
             .field("try_number", &self.try_number)
             .field("up_at", &self.up_at.get())
             .field("launched_at", &self.launched_at.get())
+            .field("returned_at", &self.returned_at.get())
             .field("deadline", &self.deadline.get())
             .field("limit", &self.limit)
             .field("launch_value", &self.launch_value.get())
@@ -310,6 +315,7 @@ impl FunctionWatch {
             source: clock.real_time(),
             clock,
             launched_at: OnceLock::new(),
+            returned_at: OnceLock::new(),
             due_at: OnceLock::new(),
             times: OnceLock::new(),
             deadline: OnceLock::new(),
@@ -351,6 +357,12 @@ impl FunctionWatch {
             let _ = watch.deadline.set(deadline.clone());
         }
         watch
+    }
+
+    /// Whether the function returned, or its executor let go of its task,
+    /// once the net's clock read later than `instant`.
+    pub(crate) fn returned_past(&self, instant: SystemTime) -> bool {
+        self.returned_at.get().is_some_and(|at| *at > instant)
     }
 
     /// The firing's launch at `at`, on its net's clock, with its deadline,
@@ -723,6 +735,7 @@ impl FunctionWatch {
     /// A token it made is let go of with its result, outside the lock.
     pub(super) fn finish(&self, outcome: ErasedOutcome, hold: Option<&Hold>) -> ErasedOutcome {
         let late = self.ran_out();
+        let _ = self.returned_at.set(self.clock.now());
         let (outcome, refusal) = {
             let mut phase = self.phase();
             phase.returned = Some(late);
@@ -1125,6 +1138,7 @@ impl FunctionWatch {
     pub(crate) fn let_go_by_executor(&self) {
         // Finds a limit passed by now, outside the lock taken next.
         self.ran_out();
+        let _ = self.returned_at.set(self.clock.now());
         let mut phase = self.phase();
         phase.let_go = true;
         if phase.abandoned || (phase.ran_out.is_none() && !phase.cancelled) {

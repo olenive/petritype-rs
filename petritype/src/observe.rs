@@ -187,9 +187,7 @@ impl FailureListener {
     /// last [`take`](FailureListener::take) and no cancel.
     fn hear(&self, failed: FiringFailed) {
         self.failed.fetch_add(1, Ordering::Relaxed);
-        // A cancel asked for ends no run, nor a failure that switched its
-        // transition off.
-        if failed.cancel_asked() || failed.switched_off {
+        if !failed.ends_a_run() {
             return;
         }
         self.first

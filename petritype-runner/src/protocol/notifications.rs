@@ -483,8 +483,8 @@ pub enum Notification {
         /// `"transition_failed"`, `"key_failed"`, `"waiting"`,
         /// `"no_enabled_transitions"`, nothing waiting, or
         /// `"until_reached"`, a run at its `until` that left nothing due, or
-        /// left it due with a firing in flight, which `waiting` then names
-        /// (PROTOCOL.md §6.3).
+        /// left due what a turn more, or a firing in flight as it lands,
+        /// could let launch, which `waiting` then names (PROTOCOL.md §6.3).
         reason: String,
         /// For a failure, the runtime's word for it (PROTOCOL.md §6.3). This
         /// runner's: `"error"` for a firing that failed, whatever it failed
@@ -507,7 +507,7 @@ pub enum Notification {
         next_due: Option<String>,
         /// For `"waiting"`, what the net waits for (PROTOCOL.md §5); for
         /// `"until_reached"`, what was due by then and had not launched,
-        /// where a firing was in flight.
+        /// where anything was.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         waiting: Option<super::Waiting>,
         /// See the type's documentation.

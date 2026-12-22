@@ -547,7 +547,7 @@ impl Owner {
         act: &str,
         out: &mut Vec<Outgoing>,
     ) -> Result<Option<Firing>, Refusal> {
-        let (called, after, started) = self.choose();
+        let (called, after, started) = self.choose(None);
         let launches = self.tell_now(after.as_ref(), started, out).launches();
         self.came_to(act, (called, launches))
     }
@@ -556,15 +556,17 @@ impl Owner {
     /// [`fire_choice`](Owner::fire_choice) makes, whose change no request
     /// made: a key that fails in it is told as
     /// [`tell_unasked`](Owner::tell_unasked) says, and is the turn's
-    /// refusal, `key_failed`, where the call met nothing else. `before` is
+    /// refusal, `key_failed`, where the call met nothing else. Nothing
+    /// launches past the run's `until`, unless the turn
+    /// is its `last`. `before` is
     /// how many launches the turn made before it.
     fn turn_choice(
         &mut self,
         act: &str,
-        before: usize,
+        (before, last): (usize, bool),
         out: &mut Vec<Outgoing>,
     ) -> Result<Option<Firing>, Refusal> {
-        let (called, after, started) = self.choose();
+        let (called, after, started) = self.choose(Some(last));
         let keys = self.keys_of(&called);
         let stopped = failed_of_its_own(&called);
         // A try due that did not launch stops the run, once each answer
@@ -583,8 +585,12 @@ impl Owner {
     /// turn falls to a net inside, the sets the launch left are taken just
     /// before that transition function runs, to be told after its
     /// `launched`, and the heartbeat reads the tree as that launch left it
-    /// while the function runs within the call.
-    fn choose(&mut self) -> (Called<Option<Firing>>, Option<AfterLaunch>, InnerStart) {
+    /// while the function runs within the call. A run's turn says whether it
+    /// is its last, `turn`.
+    fn choose(
+        &mut self,
+        turn: Option<bool>,
+    ) -> (Called<Option<Firing>>, Option<AfterLaunch>, InnerStart) {
         self.mirror_running();
         let status = &self.status;
         let Loaded {
@@ -592,12 +598,14 @@ impl Owner {
             names,
             inner,
             seats,
+            until,
             ..
         } = self.loaded.as_mut().expect("a firing needs a net");
         let mut after = None;
         let mut started: InnerStart = None;
-        let called = catch_unwind(AssertUnwindSafe(|| {
-            net.fire_choice_with(LAUNCH, |firing, outer| {
+        let mut past = (false, false);
+        let called = {
+            let hook = |firing: &Firing, outer: &Net| {
                 let key = (firing.net(), firing.id());
                 // The library's count as the launch left it, before the
                 // function runs within the call.
@@ -612,8 +620,21 @@ impl Owner {
                 ));
                 *lock(status) = in_flight_now(outer, names, inner);
                 started = Some((key, outer.real_time().elapsed()));
-            })
-        }));
+            };
+            match (turn, *until) {
+                (Some(last), Some(until)) => {
+                    let (called, was) =
+                        net.in_a_run_until(until, last, |net| net.fire_turn_with(LAUNCH, hook));
+                    past = was;
+                    called
+                }
+                (Some(_), None) => {
+                    catch_unwind(AssertUnwindSafe(|| net.fire_turn_with(LAUNCH, hook)))
+                }
+                (None, _) => catch_unwind(AssertUnwindSafe(|| net.fire_choice_with(LAUNCH, hook))),
+            }
+        };
+        self.loaded_mut().keep_past(past);
         (called, after, started)
     }
 
@@ -824,16 +845,27 @@ impl Owner {
     /// executor takes, its firing between tries still, is the answer of each
     /// request that waits for that firing, and stops a running net, as it
     /// ends the library's run; where neither tells it, a notification does
-    /// ([`tell_unasked`](Owner::tell_unasked)). Gives how many tries it
+    /// ([`tell_unasked`](Owner::tell_unasked)). A running net past its
+    /// `until` launches none, and holds back those due (`rules/time.md` 21);
+    /// a wake or a turn that begins once the clock reads it, the run's last,
+    /// launches those due by it. Gives how many tries it
     /// launched.
     pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) -> usize {
         if self.hosted || self.loaded.is_none() {
             return 0;
         }
+        let last = self.until_reached() && !self.loaded_ref().over;
         let loaded = self.loaded_mut();
         loaded.tried_at = loaded.net.now();
         let net = &mut loaded.net;
-        let caught = catch_unwind(AssertUnwindSafe(|| net.catch_up_deep()));
+        let caught = match loaded.until.filter(|_| loaded.running) {
+            Some(until) => {
+                let (caught, past) = net.in_a_run_until(until, last, Net::catch_up_deep);
+                loaded.keep_past(past);
+                caught
+            }
+            None => catch_unwind(AssertUnwindSafe(|| net.catch_up_deep())),
+        };
         // Keys that failed as what landed changed a net a token carries: they
         // stop a running net, or are told (PROTOCOL.md §13.1). A panic of the
         // net's own code stops one before them, and a try refused a thread
@@ -940,32 +972,42 @@ impl Owner {
         if self.poke {
             return;
         }
+        // On a clock that moves, the turn that begins once the clock reads
+        // `until` is the run's last, as the library's round at `until` is:
+        // the run stops once it has ended, or at once where it fires
+        // nothing or waits for an abandoned function's return. A run a
+        // firing held past `until` takes none.
+        if self.until_reached()
+            && let Some(turn) = self.loaded_ref().until_turn
+        {
+            self.ends_at_until(turn, out);
+            return;
+        }
+        if self.loaded_ref().over {
+            self.ends_past_until(out);
+            return;
+        }
         // A turn launches the tries due in every net of the tree first, as
         // a wake does, whatever place holds the net and whether a step
         // enters it.
         let mut launches = 0;
-        if loaded.net.in_flight_summary().between_tries > 0 {
+        if self.loaded_ref().net.in_flight_summary().between_tries > 0 {
             launches = self.catch_up(out);
             // A key that failed in it stopped the run, or a firing does.
             if !self.loaded_ref().running || self.stop_on_told(None, out) {
                 return;
             }
+            // An inline try ran as `until` passed.
+            if self.loaded_ref().over {
+                self.ends_past_until(out);
+                return;
+            }
         }
+        let at_until = self.until_reached();
         let Some(loaded) = &mut self.loaded else {
             return;
         };
-        // On a clock that moves, the turn that begins once the clock reads
-        // `until` is the run's last, as the library's round at `until` is:
-        // the run stops once it has ended, or at once where it fires
-        // nothing or waits for an abandoned function's return.
         let net = &loaded.net;
-        let at_until = loaded
-            .until
-            .is_some_and(|until| net.clock_rate() != Some(0.0) && net.now() >= until);
-        if at_until && let Some(turn) = loaded.until_turn {
-            self.ends_at_until(turn, out);
-            return;
-        }
         let continuous = self.nets[loaded.entry].hosting == Hosting::Continuous;
         // One piece of work for the turn: its choice and, where it fires
         // nothing, what the run says it waits for ask each designer's
@@ -991,7 +1033,7 @@ impl Owner {
             }
             return;
         }
-        let chosen = self.turn_choice("the run's next firing", launches, out);
+        let chosen = self.turn_choice("the run's next firing", (launches, at_until), out);
         // Whether the last turn went on to this one with nothing fired: if
         // so, this one does not go on so again ([`a_turn_more`]).
         //
@@ -1032,6 +1074,7 @@ impl Owner {
                 }
             }
             Ok(None) if at_until => self.ends_at_until(work, out),
+            Ok(None) if self.loaded_ref().over => self.ends_past_until(out),
             Ok(None) => {
                 // A firing in flight anywhere in the tree, a passive place's
                 // net included, lands before the net is at rest, as the
@@ -1280,34 +1323,72 @@ impl Owner {
         self.stop_for(reason, next_due, Some(said), out);
     }
 
-    /// A run on a clock that moves stops as its turn at `until` has ended
-    /// (PROTOCOL.md §6.3), as the library's run does there: with nothing in
-    /// flight in its tree and something due by then left that a turn more
-    /// would not bring about, a function the engine abandoned holding it up
-    /// among the reasons ([`Net::waiting_left_due`]), `waiting`, with what
-    /// it waits for and `next_due`, as on a clock that stands still
-    /// ([`stop_waiting`](Owner::stop_waiting)); else `until_reached`. With a
-    /// firing in flight that the run did not launch it stops at once,
-    /// `until_reached`, since what lands may let what is due launch, and
-    /// names in the same fields what was due by then and did not launch.
+    /// Whether a running net given `until`, on a clock that moves, has come
+    /// to it: the clock reads it or later.
+    fn until_reached(&self) -> bool {
+        self.run_clock().is_some_and(|(until, now)| now >= until)
+    }
+
+    /// A running net's `until` and its clock's reading, on a clock that
+    /// moves.
+    fn run_clock(&self) -> Option<(petritype::SystemTime, petritype::SystemTime)> {
+        let loaded = self.loaded.as_ref().filter(|loaded| loaded.running)?;
+        let until = loaded.until?;
+        (loaded.net.clock_rate() != Some(0.0)).then(|| (until, loaded.net.now()))
+    }
+
+    /// As an input begins, before anything lands: a run whose clock has
+    /// passed its `until` with its own firing in flight, or with a firing
+    /// whose function returned only then and has not landed, launches
+    /// nothing more, as the library's run does that a firing held past its
+    /// instant (`rules/time.md` 21).
+    pub(super) fn look_at_until(&mut self) {
+        let Some((until, _)) = self.run_clock().filter(|(until, now)| now > until) else {
+            return;
+        };
+        let loaded = self.loaded_mut();
+        loaded.over |= loaded
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.outcome().is_none() && !turn.is_between_tries())
+            || loaded.net.returned_past(until);
+    }
+
+    /// [`ends_at_until`](Owner::ends_at_until) for a run a firing held past
+    /// its `until`, which took no turn there: read in a piece of work of its
+    /// own.
+    fn ends_past_until(&mut self, out: &mut Vec<Outgoing>) {
+        let _work = self.loaded_ref().net.piece_of_work();
+        let work = self.loaded_ref().net.last_piece_of_work();
+        self.ends_at_until(work, out);
+    }
+
+    /// A run on a clock that moves stops as its turn at `until` has ended,
+    /// or once its own firing, in flight as `until` passed, has (PROTOCOL.md
+    /// §6.3), naming, as the library's run does there, the first thing due
+    /// by then that did not launch ([`Net::waiting_left_due`]), with what it
+    /// waits for and `next_due`, as on a clock that stands still
+    /// ([`stop_waiting`](Owner::stop_waiting)): `waiting` where a turn more
+    /// would launch nothing, a function the engine abandoned holding it up
+    /// among the reasons; and `until_reached` where one would, or a firing
+    /// in flight that the run did not launch, for which it does not wait,
+    /// may let it as it lands. With nothing left due, `until_reached` alone.
     /// Read on the answers of the turn's piece of work,
     /// `turn`, and what was asked since, asking none of it again; a choice
     /// that cannot be made there, or a guard, a filter or a priority that
     /// panics, stops it as one of a turn's does.
     fn ends_at_until(&mut self, turn: u64, out: &mut Vec<Outgoing>) {
-        let net = &self.loaded_ref().net;
-        let reason = if net.in_flight_summary().in_flight > 0 {
-            "until_reached"
-        } else {
-            "waiting"
-        };
+        let loaded = self.loaded_ref();
+        let net = &loaded.net;
+        let until = loaded.until.unwrap_or_else(|| net.now());
         let act = "the run's next firing";
-        let refusal = match catch_unwind(AssertUnwindSafe(|| net.waiting_left_due(turn))) {
+        let refusal = match catch_unwind(AssertUnwindSafe(|| net.waiting_left_due(until, turn))) {
             Ok(Ok(None)) => {
                 self.stop_for("until_reached", None, None, out);
                 return;
             }
-            Ok(Ok(Some(left))) => {
+            Ok(Ok(Some((left, more)))) => {
+                let reason = if more { "until_reached" } else { "waiting" };
                 self.stop_naming(reason, &left, out);
                 return;
             }
@@ -1358,11 +1439,12 @@ impl Owner {
 
     /// The loaded net no longer runs, and its run's `until` and a failure
     /// it had yet to stop on go with it.
-    fn halt(&mut self) {
+    pub(super) fn halt(&mut self) {
         let loaded = self.loaded_mut();
         loaded.running = false;
         loaded.until = None;
         loaded.until_turn = None;
+        loaded.over = false;
         loaded.failed_while_running = None;
     }
 

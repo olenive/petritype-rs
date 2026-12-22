@@ -47,19 +47,26 @@ a capacity where tokens are out or coming has a line
    its transition back.
 10. An arc that takes a number waits while too few tokens may leave its
     place or the room is too small.
-11. An arc that takes all takes the oldest tokens its filter accepts that
-    may leave: no more than the tokens present less the minimum and less
-    what the firing's arcs of a number take there. It takes no more than
-    the room in a place fed by output arcs whose number follows it, plus
-    what the firing's arcs of a number take from that place, less what
-    its other output arcs carry there, shared among the arcs that follow
-    it; nor than the room in a carried net's place that a reach entry
-    whose number follows it names, plus the least that entry removes
-    there. An output arc back into its own place sets no bound. With
-    `at least` n its transition waits until n can be taken.
+11. An arc that takes all, unless a binding function decides it, takes
+    the oldest tokens its filter accepts that may leave: no more than the
+    tokens present less the minimum and less what the firing's arcs of a
+    number take there. It takes no more than the room in a place fed by
+    output arcs whose number follows it, plus what the firing's arcs of
+    a number take from that place, less what its other output arcs carry
+    there, shared among the arcs that follow it; nor than the room in a
+    carried net's place that a reach entry whose number follows it
+    names, plus the least that entry removes there. An output arc back
+    into its own place sets no bound. With `at least` n its transition
+    waits until n can be taken. What the arcs its binding function
+    decides take counts as taken by arcs of a number (`enabling.md` 16).
+    Refused when the net is built, since how the room is shared would
+    not be settled: two such arcs of one transition whose numbers output
+    arcs into one place with a capacity follow, passing their tokens on
+    or carrying as many.
 12. A firing whose arc of all a minimum or a room held to fewer tokens
     than its filter accepted tells it at its first moment: the arc, how
     many it left behind, the place whose limit held it, and which limit.
+    An arc a binding function decides is never held so.
 13. A transition held back by a limit is not enabled, in every sense: it
     cannot be fired, its delay does not run, and it holds back nothing of
     lower priority. Its enabling degree counts room and the minimum as it

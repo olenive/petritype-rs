@@ -27,16 +27,19 @@
    1 included, hands a list, oldest first. A guard or a priority asking
    for the arc is handed the same. An arc of a number hands that many
    tokens its filter accepts, those the search for a binding settles on
-   (`enabling.md`), and its transition waits until there are that many.
-   In a batch firing it hands that many for each time (`firing.md` 32).
+   (`enabling.md`) or its binding function picks (`enabling.md` 16), and
+   its transition waits until there are that many. In a batch firing it
+   hands that many for each time (`firing.md` 32).
 6. An arc of all hands the function every token its filter accepts,
-   within its place's limits (`places.md`). With `at least` n its
+   within its place's limits (`places.md`), or those its binding
+   function chooses (`enabling.md` 16). With `at least` n its
    transition waits until there are n. With none it never keeps its
    transition from being enabled, so a reset arc is enabled on an empty
    place and a survey arc needs no token. A survey arc leaves out a token
-   in use, and a reset arc cannot launch while a token it would take is
-   in use, or, where its filter is handed the tokens (rule 11), while any
-   token the other arcs leave is.
+   in use, and a reset arc its binding function does not decide cannot
+   launch while a token it would take is in use, or, where its filter is
+   handed the tokens (rule 11), while any token the other arcs leave
+   is.
 7. A taken token is out of its place from the firing's first moment, its
    reservation or else its launch. It is gone once the firing lands,
    unless it is passed on. If the firing fails it is back in its place,
@@ -51,12 +54,14 @@
    would take or read, not a token out with a firing. It hands over
    nothing and holds nothing.
 10. Input arcs of one transition may share a place, each with tokens of
-    its own (`enabling.md` 1). The arcs of a number choose by the search.
-    Then a reset arc takes every token its filter accepts that none of
-    them chose and that may leave (`places.md` 11), and then a survey arc
-    reads every such token that is left, whatever the order declared. An
-    `at least` counts what its arc gets. Refused when the net is built:
-    two reset arcs, or two survey arcs, of one transition on one place.
+    its own (`enabling.md` 1). The arcs of a number choose by the search,
+    then the binding function, if any (`enabling.md` 20). Then a reset
+    arc it does not decide takes every token its filter accepts that none
+    of them chose and that may leave (`places.md` 11), and then a survey
+    arc reads every such token that is left, whatever the order declared.
+    An `at least` counts what its arc gets. Refused when the net is
+    built: two reset arcs, but two its binding function decides, or two
+    survey arcs, of one transition on one place.
 
 Drawn: at the transition, an arrowhead for an arc that takes or reads and
 a small circle for an inhibitor arc. At the place, nothing for one token;
@@ -64,18 +69,20 @@ the number wherever a list is declared, a 1 included, so that a number
 says the transition function gets a list; an inhibitor arc's count above
 1; a square for all, hollow for a least of 0 and filled for more, a least
 above 1 written in or beside it. An arc that cancels what is reserved
-writes `cancels reserved` there, on a line above any number. An arc that
-takes is a solid line, dashed where it has a filter; a read or inhibitor
-arc with no filter is dotted grey. An arc that takes or reads has its
-name written at it where another arc of its transition takes or reads at
-its place; an inhibitor arc is neither named nor counted.
+writes `cancels reserved` there, and one its binding function decides
+`chosen`, each on a line above any number, `cancels reserved` first. An
+arc that takes is a solid line, dashed where it has a filter; a read or
+inhibitor arc with no filter is dotted grey. An arc that takes or reads
+has its name written at it where another arc of its transition takes or
+reads at its place; an inhibitor arc is neither named nor counted.
 
 ## Filters
 
 11. A filter is a function. On an arc of a number it is asked of one
     token and says yes or no. On an arc of all it may instead be handed
     every token free to the arc, none in use, oldest first, and return
-    those to use; that form is allowed only there.
+    those to use; that form is allowed only there, and not on an arc a
+    binding function decides.
 12. The standard filters compare a key with a fixed value or a net
     parameter (equal, not equal, less than, at most, greater than, at
     least), ask for one of a set of values, join several filters (all

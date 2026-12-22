@@ -9,7 +9,8 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 1. A transition function is handed the tokens of each input arc that
    takes or reads, under the arc's name: one token for an arc that
    declares no `list_of`, and a list, oldest first, for one that declares
-   it, a 1 included. The arc decides, never the annotation.
+   it, a 1 included. The arc decides, never the annotation; a binding
+   function's annotations say only which arcs it decides (rule 24).
 2. An arc that declares `list_of` needs its argument annotated `list[T]`,
    for its place's `T`, or `list[Any]`, when the net is built. An arc
    that declares none needs no annotation; if given, it is the place's
@@ -197,3 +198,27 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     (`firing.md` 17) is refused every reading of a net of its tree with
     `NotCarriedError`, as it is every change with `ReadOnlyError`; a
     net it built it reads.
+
+## A binding function
+
+24. A binding function is `BindingFunctions.function(f)`, given `name=`
+    where `f` has no name of its own, or a standard one:
+    `as_much_as_fits(arc, least=None, most=None)`, each bound an `int` or
+    a `Parameter`, `declaration_order(*arcs)` or `even_shares(*arcs)`.
+    Each argument of a designer's carries a type hint, read with
+    `typing.get_type_hints` when the net is built, a type alias and
+    `Annotated` looked through: `Candidates[T]`, or `Candidates`, says it
+    decides that arc, and any other hint is not checked. Refused when the
+    net is built: an argument with no hint, hints that cannot be read,
+    and a `functools.partial` or a callable object, whose hints the
+    library does not read; refused as it is made: an async function and
+    one that asks for nothing.
+25. It is handed, for each arc it decides, a `Candidates`: a sequence
+    that cannot be changed of the tokens themselves, as a guard is handed
+    them, oldest first, with `.level`, a frozen `Level`. It answers a
+    `dict` of the tokens each arc it decides takes, by arc name, a list
+    for each, `[]` for none, each known by identity among those it was
+    handed, as a filter over all's are; or `None` where nothing can move.
+    An answer that is neither, or gives an arc what is no collection,
+    raises `TypeError`, and an error of `enabling.md` 19 `ValueError`,
+    as it is asked.

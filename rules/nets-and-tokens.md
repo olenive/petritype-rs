@@ -10,11 +10,11 @@
    two input arcs or two output arcs of one transition. No place, key,
    transition, arc, group, template, control or parameter has the empty
    name, nor does a designer's filter, guard, priority, selector, timing,
-   deadline or placement function.
+   deadline, placement function or binding function.
 3. A net may carry named parameters. Its guards, priorities, selector,
-   timings, deadlines and transition functions are handed the ones they
-   name, and a standard filter may compare a key with one. A designer's
-   filter and a key are handed their token alone.
+   timings, deadlines, binding functions and transition functions are
+   handed the ones they name, and a standard filter may compare a key
+   with one. A designer's filter and a key are handed their token alone.
 4. A group is a named set of places and transitions of one net. A node is
    in one group or in none, and groups change nothing about how a net
    runs.
@@ -49,36 +49,43 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
 
 9. A place may declare keys: named values worked out from each token as
    it lands, kept while it rests there or a firing holds it, and worked
-   out again when the token is replaced or a net it carries changes, at
-   any depth. A key is a string, a whole number, true or false, or a
-   number with a fraction.
+   out again as the token is replaced or a net it carries changes, at
+   any depth, once the change is whole. A key is a string, a whole
+   number, true or false, or a number with a fraction.
 10. A key declared as one that may be absent may be missing from a token.
     A missing key equals nothing and has no order.
 11. A key with a fraction is compared by order only, never for equality.
     A key that is true or false has no order.
 12. A token with a key that is not finite is refused wherever it would
-    enter a place, and a firing that would land it fails.
+    enter a place, and a firing that would land it fails. A key that
+    cannot be worked out again as a net its token carries changes, its
+    function raising or answering a key that is not finite, fails there:
+    the change stands, its error is raised to whoever made the change,
+    and the token rests without keys until a later change gives it
+    lawful ones.
 
 ## The functions a net is given
 
-13. A guard, filter, key, priority, selector, timing or deadline must
-    change nothing and give the same answer for the same inputs: the
-    engine may keep its answer until what it reads changes.
-14. A transition whose guard, filter or priority reads what the net does
-    not hold, such as the time of day, declares that it reads external
-    state, and may say how often to ask again. Its net then asks it again
-    in each piece of work: a choice of what to fire, a step, a round of a
-    run, a state told. The engine asks a function again only about other
-    tokens, after a change in the net that reaches it, or, where it reads
-    external state, in a new piece of work: never twice with the same
-    inputs within one. Its one answer stands there: a transition whose
-    guard says no is not enabled in that piece of work, and holds no
-    lower priority back.
+13. A guard, filter, key, priority, selector, timing, deadline or
+    binding function must change nothing and give the same answer for the
+    same inputs: the engine may keep its answer until what it reads
+    changes.
+14. A transition whose guard, filter, priority or binding function reads
+    what the net does not hold, such as the time of day, declares that it
+    reads external state, and may say how often to ask again. Its net
+    then asks it again in each piece of work: a choice of what to fire, a
+    step, a round of a run, a state told. The engine asks a function
+    again only about other tokens, after a change in the net that reaches
+    it, or, where it reads external state, in a new piece of work: never
+    twice with the same inputs within one. Its one answer stands there: a
+    transition whose guard says no is not enabled in that piece of work,
+    and holds no lower priority back.
 15. Within one net, one name stands for one function among its filters,
-    guards, priorities, selector, timings, deadlines and placement
-    functions. No designer's function takes the name of a standard
-    filter or guard, and no designer's timing or deadline that of a
-    standard timing.
+    guards, priorities, selector, timings, deadlines, placement functions
+    and binding functions. No designer's function takes the name of a
+    standard filter or guard, no designer's timing or deadline that of a
+    standard timing, and no designer's binding function that of a
+    standard binding function.
 
 Drawn: a row in the transition's box, `reads external state`, followed by
 `: the clock` where it says what it reads, and by `, rechecked every 1s`

@@ -12,7 +12,7 @@ truth.
 - `arcs.md`: what input arcs and output arcs declare, and how a
   transition function's result reaches its output arcs.
 - `enabling.md`: enabled and firable, readers and takers, priority and
-  choice.
+  choice, the binding function.
 - `firing.md`: fire, step and run, the life of a firing, threads, tasks
   and the real-time limit, failure, tries and batch firing.
 - `places.md`: a place's capacity and minimum.
@@ -23,6 +23,7 @@ truth.
   loading.
 - `in-python.md` and `in-rust.md`: how each library reads its language's
   types: what a transition function is handed, what a list or an absent
-  value it returns means, and when each is checked; how an async one
-  runs; what an abandoned one reads; and, in Rust, what a call on a net
-  a scope lends reaches. Each is true of its own library alone.
+  value it returns means, and when each is checked; what a binding
+  function is handed and answers; how an async one runs; what an
+  abandoned one reads; and, in Rust, what a call on a net a scope lends
+  reaches. Each is true of its own library alone.

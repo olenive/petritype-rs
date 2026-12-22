@@ -144,3 +144,20 @@ what; `in-python.md` is its twin.
 20. An abandoned transition function (`firing.md` 17) reads the nets of
     its tree as it was handed them: what it borrows cannot change until
     it returns, as the compiler holds.
+
+## A binding function
+
+21. A binding function, `BindingFunction::function(name, asks, gives,
+    f)`, is handed what `asks` names, each parameter's type read when the
+    net is built, as a guard's are: `&T`, or `&[&T]` for a list, for an
+    arc the engine picks or a net parameter; `Candidates<'_, T>` for an
+    arc it decides, which derefs to `[&T]`, oldest first, with
+    `.level()`, its place's `Level<i64>`; and `&Level<i64>` for an
+    output arc. It answers an `Option` of a tuple in the order of
+    `gives`, for each arc a `Vec<&T>` of its candidates, matched as
+    `filter_all` matches, or `None` where nothing can move; an error
+    (`enabling.md` 19) panics, as a guard that fails does. The standard
+    ones are `BindingFunction::as_much_as_fits(arc)`, with `.least` and
+    `.most`, `::declaration_order(arcs)` and `::even_shares(arcs)`. A
+    refusal when the net is built is
+    `BuildError::BindingFunctionRefused`.

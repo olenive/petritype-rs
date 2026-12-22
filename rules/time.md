@@ -59,7 +59,8 @@
 Drawn: a row in the transition's box, `after 30s`, `every 5min`,
 `every 5min from 2026-12-12T09:00:00.000Z` for an anchor,
 `daily at 08:00 +01:00`, or a designer's timing by its name; a length in
-the largest unit it is whole in, as `90s` or `1500ms`.
+the largest unit it is whole in, as `90s` or `1500ms`; a net parameter in
+angle brackets: `after <grace>`.
 
 ## Late
 
@@ -94,7 +95,8 @@ the largest unit it is whole in, as `90s` or `1500ms`.
     and a run given an instant stop at a recheck as at a due instant. A
     recheck makes no net waiting (rule 20).
 
-Drawn: a row in the transition's box, `lands by after 5min`.
+Drawn: a row in the transition's box, `lands by after 5min`, a net
+parameter in angle brackets: `lands by after <grace>`.
 
 ## Waiting
 
@@ -112,13 +114,13 @@ Drawn: a row in the transition's box, `lands by after 5min`.
     or in a net the run does not fire in, `nets-inside-nets.md` 22, or a
     try that waits, `firing.md` 27) waits for the clock: for the first
     such thing, its instant at or before the clock's reading. An error a
-    guard, filter, priority or timing raises as a run reaches its
-    instant is raised by the run, on either clock. Beside a firing
-    reserved, a run does with what is due as with a waiting net's, on
-    either clock, and leaves the firing reserved. Where a round more of
-    a run would launch nothing, counted as rule 21 counts it, what a net
-    waits for is one answer, saying where from the net asked down, the
-    first that holds of: a firing reserved (`firing.md` 9), with the
+    guard, filter, priority, timing or binding function raises as a run
+    reaches its instant is raised by the run, on either clock. Beside a
+    firing reserved, a run does with what is due as with a waiting net's,
+    on either clock, and leaves the firing reserved. Where a round more
+    of a run would launch nothing, counted as rule 21 counts it, what a
+    net waits for is one answer, saying where from the net asked down,
+    the first that holds of: a firing reserved (`firing.md` 9), with the
     clock beside it; the clock; a firing between tries whose transition
     is switched off; a transition for a token in use, and what holds it;
     a net a firing holds still with something enabled.

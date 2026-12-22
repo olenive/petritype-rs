@@ -23,15 +23,20 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
 4. A net is at rest when nothing more will happen in it without an input
    from outside. A run that is not meant to go on until stopped, and has
    no instant to run until (`time.md`), ends at a limit it was given or
-   once nothing it can launch or land remains. A run about to end or to
-   sleep (`time.md` 21) asks nothing again: it rests on its round's
-   answers (`nets-and-tokens.md` 14). A run lands every firing in flight
-   in its net and in every net inside it, whoever launched it. While it
-   goes, a firing that fails there ends it, whoever launched or
-   landed the firing, unless a cancel that was asked for, or that an
-   arc declares, failed it, or its failure switched its transition off
-   (rule 28): the run launches nothing more, lands what is in flight,
-   and ends with the first such failure as its error.
+   once nothing it can launch or land remains. Given a number of
+   launches past which it fails, it fails only as it is about to launch
+   one more, in its net or a net inside, naming that transition and
+   where its net is: never for a transition that waits for a free token
+   or a thread, is outranked, is held still or is not due, nor for a
+   firing reserved. A run about to end or to sleep (`time.md` 21) asks
+   nothing again: it rests on its round's answers (`nets-and-tokens.md`
+   14). A run lands every firing in flight in its net and in every net
+   inside it, whoever launched it. While it goes, a firing that fails
+   there ends it, whoever launched or landed the firing, unless a cancel
+   that was asked for, or that an arc declares, failed it, or its
+   failure switched its transition off (rule 28): the run launches
+   nothing more, lands what is in flight, and ends with the first such
+   failure as its error.
 
 ## The life of a firing
 

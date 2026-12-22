@@ -106,27 +106,33 @@ Drawn: a row in the transition's box, `lands by after 5min`.
     at rest, and a run not meant to go on until stopped ends there. A
     run given an instant to run until moves the clock to each due
     instant on the way and ends at that instant, or at the first instant
-    due of something it cannot launch there: a timed transition in a net
-    the run does not fire in (`nets-inside-nets.md` 22), or a try that
-    waits (`firing.md` 27). Beside a firing reserved, a run does with
-    what is due as with a waiting net's, on either clock, and leaves the
-    firing reserved. Where nothing in a net or a net its step enters can
-    launch, what it waits for is one answer, saying where from the net
-    asked down, the first that holds of: a firing reserved (`firing.md`
-    9), with the clock beside it; the clock; a firing between tries
-    whose transition is switched off; a transition for a token in use,
-    and what holds it; a net a firing holds still with something
-    enabled.
+    due of something it cannot launch there. On either clock, a run that
+    ends at its instant with something due by then that it could not
+    bring about (a timed transition outranked, waiting for a free token
+    or in a net the run does not fire in, `nets-inside-nets.md` 22, or a
+    try that waits, `firing.md` 27) waits for the clock: for the first
+    such thing, its instant at or before the clock's reading. An error a
+    guard, filter, priority or timing raises as a run reaches its
+    instant is raised by the run, on either clock. Beside a firing
+    reserved, a run does with what is due as with a waiting net's, on
+    either clock, and leaves the firing reserved. Where nothing in a net
+    or a net its step enters can launch, what it waits for is one
+    answer, saying where from the net asked down, the first that holds
+    of: a firing reserved (`firing.md` 9), with the clock beside it; the
+    clock; a firing between tries whose transition is switched off; a
+    transition for a token in use, and what holds it; a net a firing
+    holds still with something enabled.
 21. On a clock that moves, a waiting net is not at rest: a run sleeps
     until the next instant due in a net it fires in, the deadline of a
     firing between tries there, or a recheck there, whichever is first.
     The tries and those deadlines in the nets of passive places count
     too, since it launches and fails them there (`nets-inside-nets.md`
-    22). On a clock that moves, a run given an instant to run until makes
-    its last round the one that begins once the clock reads that
-    instant, which goes as at any wake; the run then lands what is in
-    flight and ends, at rest where nothing more can launch, else as a
-    limit ends it.
+    22). Given an instant to run until, its last round is the one that
+    begins once the clock reads that instant, which goes as at any wake;
+    the run then lands what is in flight and ends as a limit ends it
+    where a round more would launch something, counting a try due then
+    and a net held still by a hold the next step ends
+    (`nets-inside-nets.md` 21), and else as rule 20 says.
 22. A save holds no clock. A restored or duplicated net starts every wait
     over at its clock's reading then. A load is one change: a transition
     enabled before it and after it keeps its wait (rule 11).

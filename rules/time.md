@@ -134,7 +134,11 @@ parameter in angle brackets: `lands by after <grace>`.
     the run then lands what is in flight and ends as a limit ends it
     where a round more would launch something, counting a try due then
     and a net held still by a hold the next step ends
-    (`nets-inside-nets.md` 21), and else as rule 20 says. While an
+    (`nets-inside-nets.md` 21), and else as rule 20 says. A launch that
+    waits for a thread which a firing outside the run's net has, in a net
+    around it, is not counted, since a round more would not make it: what
+    was due by then is named, and with nothing due the run ends as a
+    limit ends it. While an
     abandoned function runs in its tree (`firing.md` 19) a round more
     would launch nothing: the run waits for no return past that instant,
     and says as rule 20 does what was due by then; with nothing due, it

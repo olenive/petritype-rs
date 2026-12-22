@@ -50,8 +50,12 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
 9. A place may declare keys: named values worked out from each token as
    it lands, kept while it rests there or a firing holds it, and worked
    out again as the token is replaced or a net it carries changes, at
-   any depth, once the change is whole. A key is a string, a whole
-   number, true or false, or a number with a fraction.
+   any depth: once for one call, as it ends, however often it changed
+   them, or by the first read before that. A token passed back to its
+   place, its nets unchanged, keeps them. No key is worked out again of a
+   token used up, in no place and held by no firing as the call ends, nor
+   of any token inside it. A key is a string, a whole number, true or
+   false, or a number with a fraction.
 10. A key declared as one that may be absent may be missing from a token.
     A missing key equals nothing and has no order.
 11. A key with a fraction is compared by order only, never for equality.
@@ -61,9 +65,11 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
     cannot be worked out again as a net its token carries changes, its
     function raising or answering a key that is not finite, fails there:
     the change stands, the token rests without keys until a later change
-    gives it lawful ones, and whoever made the change meets the error: a
-    call raises it, a run ends with it as with a failed firing, and the
-    protocol runner answers the request `key_failed`.
+    gives it lawful ones, and whoever made the change meets the error,
+    or, where a firing holds the token and that call has ended, the call
+    that ends the firing: a call raises it, a run ends with it as with a
+    failed firing, and the protocol runner answers the request
+    `key_failed`.
 
 ## The functions a net is given
 

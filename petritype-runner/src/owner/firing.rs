@@ -857,20 +857,31 @@ impl Owner {
     /// its last turn's own fire launches those due by it. Gives how many
     /// tries it launched.
     pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) -> usize {
+        self.land(true, out)
+    }
+
+    /// [`catch_up`](Owner::catch_up), but without `tries` launching no try
+    /// due: for a net about to be done with, whose firings between tries are
+    /// cancelled next.
+    pub(super) fn land(&mut self, tries: bool, out: &mut Vec<Outgoing>) -> usize {
         if self.hosted || self.loaded.is_none() {
             return 0;
         }
+        let act = |net: &mut Net| match tries {
+            true => net.catch_up_deep(),
+            false => Ok(net.land_deep()),
+        };
         let loaded = self.loaded_mut();
         loaded.tried_at = loaded.net.now();
         loaded.let_go = false;
         let net = &mut loaded.net;
         let caught = match loaded.until.filter(|_| loaded.running) {
             Some(until) => {
-                let (caught, past) = net.in_a_run_until(until, false, Net::catch_up_deep);
+                let (caught, past) = net.in_a_run_until(until, false, act);
                 loaded.keep_past(past);
                 caught
             }
-            None => catch_unwind(AssertUnwindSafe(|| net.catch_up_deep())),
+            None => catch_unwind(AssertUnwindSafe(|| act(net))),
         };
         // Keys that failed as what landed changed a net a token carries: they
         // stop a running net, or are told (PROTOCOL.md §13.1). A panic of the

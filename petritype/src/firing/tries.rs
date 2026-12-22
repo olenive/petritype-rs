@@ -913,6 +913,24 @@ impl Net {
         })
     }
 
+    /// [`catch_up_deep`](Net::catch_up_deep), but launching no try due, for
+    /// a program about to cancel every firing of the tree
+    /// ([`cancel_in_flight`](Net::cancel_in_flight)), which would end each at
+    /// once.
+    ///
+    /// Hidden: for the runner crate, which tells what landed apart from what
+    /// it then cancels.
+    #[doc(hidden)]
+    pub fn land_deep(&mut self) -> Vec<Firing> {
+        self.one_call(
+            |_| false,
+            |net| {
+                let ended = net.land_down().into_iter();
+                ended.flat_map(|(_, own)| own).collect()
+            },
+        )
+    }
+
     /// [`catch_up_deep`](Net::catch_up_deep), within its call, each firing
     /// whose later try it launches added to `launched`.
     fn land_and_launch_due_deep(

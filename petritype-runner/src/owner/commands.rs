@@ -563,11 +563,12 @@ impl Owner {
     }
 
     /// Done with the loaded net, about to be replaced: what has returned
-    /// lands, and every firing still in flight is cancelled
+    /// lands, no try due launching, and every firing still in flight is
+    /// cancelled
     /// (`Net::cancel_in_flight`), each told as it ends, the requests that
     /// waited for them answered and the reads that waited served.
     fn done_with(&mut self, out: &mut Vec<Outgoing>) {
-        self.catch_up(out);
+        self.land(false, out);
         let net = &mut self.loaded_mut().net;
         let cancelled = catch_unwind(AssertUnwindSafe(|| net.cancel_in_flight()));
         self.tell_now(None, None, out);

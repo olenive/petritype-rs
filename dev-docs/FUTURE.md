@@ -108,3 +108,15 @@ freely; an entry moves out when it is designed.
     other section to the engine.
   - Making the engine's own choosing faster comes first; if that is
     enough, nothing is specialised.
+- **Output alternatives.** A transition could declare which of its
+  output arcs occur together: for example that each firing puts a token
+  along `even` or along `odd`, never both and never neither. Today each
+  output arc declares only its own least and most, so a drawing cannot
+  tell "one of these" from "any of these", room is reserved for all of
+  them, and a result along both is accepted. Declared alternatives would
+  be drawn, a result outside them would fail its firing as an
+  unplaceable result does, room could be reserved for the largest
+  alternative and not for the sum, and a net's structure could be
+  followed without running a function, which specialising a net needs.
+  Not designed. It is a new declaration on the transition, so it waits
+  for a net that needs it.

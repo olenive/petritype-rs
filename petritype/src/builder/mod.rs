@@ -884,14 +884,14 @@ impl NetBuilder {
     /// the net's back (by interior mutability, or by reading anything but
     /// the token, say) is one neither the kept keys nor the index see;
     /// changing a token that way here is bad practice and at the designer's
-    /// own risk. A panic in it as a token is put in fails the firing that
-    /// lands the token, or refuses the put
+    /// own risk. A panic in it, or a number with a fraction that is not
+    /// finite, as a token is put in fails the firing that lands the token,
+    /// or refuses the put
     /// ([`NetError::KeyRefused`](crate::NetError::KeyRefused)); as a net
-    /// the token carries changes, it runs inside the net's own bookkeeping,
-    /// where a panic is not caught as a transition function's is: the
-    /// change stands, the token keeps no keys, and each use then works them
-    /// out as it is made, until a later change lets them be worked out
-    /// again.
+    /// the token carries changes, the change stands, the token rests without
+    /// keys, asking `f` nothing, until a later change gives it lawful ones,
+    /// and whoever made the change meets the [`KeyRefused`](crate::KeyRefused)
+    /// (`rules/nets-and-tokens.md` 12).
     ///
     /// # Errors
     ///

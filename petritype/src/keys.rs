@@ -17,7 +17,9 @@
 //! beside it while it rests there or a firing holds it: every read of them
 //! asks no key function. They are worked out again when the token is
 //! [replaced](Net::replace), and when a net it carries changes, at any
-//! depth (`rules/nets-and-tokens.md` 9). The net keeps an **index** from
+//! depth (`rules/nets-and-tokens.md` 9); where they cannot be then, the
+//! token rests without keys until a later change gives it lawful ones
+//! (rule 12). The net keeps an **index** from
 //! each key's values to the tokens holding them, updated wherever a token
 //! enters a place, leaves one or changes in it, so that a query costs about
 //! as much as what it finds rather than a scan of the marking. A
@@ -573,8 +575,9 @@ impl KeysVtable {
         (self.extract[position])(value)
     }
 
-    /// One token's keys: the names zipped with its values, a key it lacks
-    /// left off.
+    /// One token's keys worked out now: the names zipped with its values, a
+    /// key it lacks left off. What the kept keys are checked against.
+    #[cfg(test)]
     pub(crate) fn keys(&self, value: &dyn Any) -> Keys {
         Keys {
             entries: self
@@ -869,20 +872,17 @@ pub(crate) fn keys_in(
 }
 
 /// The keys of the token at `at` of `slot`, as its place keeps them beside
-/// it, asking no key function; empty for a place that declares none. For a
-/// token whose keys could not be worked out again after a net it carries
-/// changed, worked out now, as every read did before keys were kept.
+/// it, asking no key function; empty for a place that declares none, and
+/// for a token that rests without keys, its keys not worked out again after
+/// a net it carries changed (`rules/nets-and-tokens.md` 12).
 ///
 /// # Panics
 ///
 /// If `at` is past the end, as indexing is.
 pub(crate) fn keys_at(slot: &PlaceSlot, at: usize) -> Keys {
-    let Some(keys) = &slot.meta.keys else {
-        return Keys::default();
-    };
-    match slot.tokens.keys_at(at) {
-        Some(values) => keys.keys_of(values),
-        None => keys.keys(&*slot.tokens[at].1),
+    match (&slot.meta.keys, slot.tokens.keys_at(at)) {
+        (Some(keys), Some(values)) => keys.keys_of(values),
+        _ => Keys::default(),
     }
 }
 
@@ -902,11 +902,7 @@ pub(crate) fn key_at(slot: &PlaceSlot, at: usize, name: &str) -> Option<KeyValue
 /// The value of the key at `position` among its place's keys of the token
 /// at `at` of `slot`, read as [`keys_at`] reads them.
 fn value_at(slot: &PlaceSlot, at: usize, position: usize) -> Option<KeyValue> {
-    let keys = slot.meta.keys.as_ref()?;
-    match slot.tokens.keys_at(at) {
-        Some(values) => values[position].clone(),
-        None => keys.value(position, &*slot.tokens[at].1),
-    }
+    slot.tokens.keys_at(at)?[position].clone()
 }
 
 /// What a query is refused for, before it reads a token:
@@ -1099,8 +1095,8 @@ pub(crate) fn matches_in(
     let keys = match (&slot.meta.keys, at, taken_keys) {
         (_, Some(at), _) => keys_at(slot, at),
         (Some(keys), None, Some(values)) => keys.keys_of(values),
-        (Some(keys), None, None) => keys.keys(value),
-        (None, None, _) => Keys::default(),
+        // A place without keys, or a token that rests without them.
+        (_, None, _) => Keys::default(),
     };
     filter.resolve_in(params).accepts(&keys, value)
 }

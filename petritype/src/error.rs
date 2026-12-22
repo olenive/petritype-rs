@@ -771,7 +771,7 @@ pub enum BuildError {
     /// A token [seeded](crate::NetBuilder::seed) in a place has a key its
     /// place refuses: a number with a fraction that is not finite, or a
     /// key function that panics. See [`KeyRefused`].
-    #[error("{}", key_refused_sentence(.place, .key, .why))]
+    #[error("{}", key_refused_sentence(.place, .key, &None, .why))]
     SeedKeyRefused {
         /// The place.
         place: String,
@@ -5271,28 +5271,39 @@ pub(crate) const THEN: &str = "; then ";
 /// failed.
 pub(crate) const TRIED: &str = "; its try had failed: ";
 
-/// A token whose keys its place refuses: a key's function
+/// A token's key that cannot be read: a key's function
 /// ([`NetBuilder::key`](crate::NetBuilder::key)) gave a number with a
 /// fraction that is not finite, which no filter could compare, or panicked,
-/// so that nobody could read the key.
+/// so that nobody could read the key (`rules/nets-and-tokens.md` 12).
 ///
-/// The token is not written. A firing that would land it fails, with this
-/// as its [`FiringFailed::error`], before any of its outputs land; an
-/// inject or a command that carries it is refused with
+/// As a token would land, [`token`](KeyRefused::token) is `None`, and the
+/// place refuses it: the token is not written. A firing that would land it
+/// fails, with this as its [`FiringFailed::error`], before any of its
+/// outputs land; an inject or a command that carries it is refused with
 /// [`NetError::KeyRefused`], the net unchanged, and `put`, `extend` and
 /// `set_tokens` panic with its message.
+///
+/// As a net a token resting in its place carries changes, `token` names it:
+/// the change stands, and the token rests without keys until a later change
+/// gives it lawful ones. Whoever made the change meets this: a program's
+/// call panics with it as its payload once the change is whole and its
+/// events are lifted, as it goes on with the panic of a guard; a run ends
+/// with [`DriverError::KeyRefused`](crate::drivers::DriverError::KeyRefused).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("{}", key_refused_sentence(.name, .key, .why))]
+#[error("{}", key_refused_sentence(.name, .key, .token, .why))]
 pub struct KeyRefused {
-    /// The place the token was for.
+    /// The place the token was for, or rests in.
     pub place: PlaceId,
     /// The place's name, for the message; the id is the field to match on.
     pub name: String,
     /// The key.
     pub key: &'static str,
-    /// Why the place refuses it.
+    /// Why the key cannot be read.
     pub why: KeyFault,
+    /// The token whose key it is, once it rests in the place; `None` for a
+    /// token refused as it would land, which never does.
+    pub token: Option<TokenId>,
 }
 
 /// Why a place refuses a token's key: [`KeyRefused::why`].
@@ -6484,14 +6495,29 @@ fn key_sentence(place: &str, key: &str, value: &KeyValue) -> String {
     )
 }
 
-/// The message of a [`KeyRefused`].
-fn key_refused_sentence(place: &str, key: &str, why: &KeyFault) -> String {
-    match why {
-        KeyFault::NotFinite(value) => key_sentence(place, key, value),
-        KeyFault::Panicked(message) => format!(
+/// The message of a [`KeyRefused`]: a token refused as it would land, or,
+/// with `token`, one resting in the place whose net changed.
+fn key_refused_sentence(place: &str, key: &str, token: &Option<TokenId>, why: &KeyFault) -> String {
+    match (token, why) {
+        (None, KeyFault::NotFinite(value)) => key_sentence(place, key, value),
+        (None, KeyFault::Panicked(message)) => format!(
             "place {place:?} refuses a token whose key {key:?} cannot be read: its key function \
              panicked: {message}"
         ),
+        (Some(token), why) => {
+            let what = match why {
+                KeyFault::NotFinite(value) => {
+                    format!("is {value}: a number with a fraction is finite")
+                }
+                KeyFault::Panicked(message) => {
+                    format!("cannot be read: its key function panicked: {message}")
+                }
+            };
+            format!(
+                "the key {key:?} of token {token:?} in place {place:?} {what}; the token's net \
+                 changed, and it rests without keys"
+            )
+        }
     }
 }
 

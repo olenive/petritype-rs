@@ -131,14 +131,17 @@ impl<'a> TakenToken<'a> {
     }
 
     /// Its keys, as [`Net::keys`] gives a token in its place: those its
-    /// place kept beside it, taken with it, which asks no key function;
-    /// `None` for a place that declares none.
+    /// place kept beside it, taken with it, which asks no key function, and
+    /// none for a token that rested without keys; `None` for a place that
+    /// declares none.
     pub fn keys(&self) -> Option<Keys> {
         let keys = self.meta.keys.as_ref()?;
-        Some(match &self.taken.keys {
-            Some(values) => keys.keys_of(values),
-            None => keys.keys(self.erased()),
-        })
+        Some(
+            self.taken
+                .keys
+                .as_ref()
+                .map_or_else(Keys::default, |values| keys.keys_of(values)),
+        )
     }
 
     /// The nets it carries, as [`Net::nested`] gives them for a token in

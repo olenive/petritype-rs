@@ -1524,8 +1524,10 @@ impl Net {
                     let (from, token) = firing.consumed[*at];
                     let taken = self.kept(from, token);
                     // Passed on back to its place, it keeps the keys it was
-                    // taken with: nothing changed it since.
-                    (&taken.value, (from == *place).then_some(&taken.keys))
+                    // taken with: nothing changed it since. One that rested
+                    // without keys has them worked out as it lands.
+                    let kept = from == *place && taken.keys.is_some();
+                    (&taken.value, kept.then_some(&taken.keys))
                 }
             };
             // A net from another clock with a firing reserved or in flight

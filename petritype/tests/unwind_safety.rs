@@ -11,7 +11,8 @@
 //!   airborne first, so none is in flight when the panic comes out;
 //! - a scope whose closure panics still indexes the token again, lifts the
 //!   inner events and checks that the subnet is the one it lent, and a key
-//!   function that panics as a scope indexes its token loses none of them.
+//!   that fails as a scope works its token's keys out again loses none of
+//!   them.
 //!
 //! The Python library holds its concurrent runs to the same rule: a guard,
 //! a priority or a selector that raises mid-sweep lands the firings in
@@ -55,6 +56,11 @@ fn message(payload: &(dyn std::any::Any + Send)) -> String {
         .downcast_ref::<String>()
         .cloned()
         .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .or_else(|| {
+            payload
+                .downcast_ref::<KeyRefused>()
+                .map(ToString::to_string)
+        })
         .unwrap_or_default()
 }
 
@@ -63,86 +69,6 @@ fn panics<R>(act: impl FnOnce() -> R) -> String {
     match catch_unwind(AssertUnwindSafe(act)) {
         Ok(_) => panic!("it was to panic"),
         Err(payload) => message(&*payload),
-    }
-}
-
-// ----- a launch that panics ------------------------------------------------
-
-/// A job in `Jobs`, and a box in `Boxes`, a net with things in `Things`,
-/// keyed by how many it holds, whose key function panics while `fragile` is
-/// set; `Leave` takes the job and then the box. A take asks the key
-/// function of a token whose keys are not kept alone, and the box keeps
-/// none: a thing was put in it while the key function panicked, so they
-/// could not be worked out again, and are worked out at each use. The net
-/// does not check what it keeps, which would ask the key function too.
-fn a_job_and_a_box_with_no_keys_kept() -> (Net, [PlaceRef<u32>; 2], TransitionId, Arc<AtomicBool>) {
-    let fragile = Arc::new(AtomicBool::new(false));
-    let mut inner = NetBuilder::new();
-    let things = inner.place::<u32>("Things");
-    inner.port(things);
-    let one = inner.build().expect("a box");
-    let mut b = NetBuilder::new();
-    b.exposed();
-    let jobs = b.place::<u32>("Jobs");
-    let boxes = b.place_nested::<Net>("Boxes");
-    let done = b.place::<u32>("Done");
-    let gone = b.place_nested::<Net>("Gone");
-    let breaks = Arc::clone(&fragile);
-    b.key(boxes, "things", move |held: &Net| {
-        assert!(!breaks.load(Ordering::SeqCst), "the key function broke");
-        let things = held.place_named("Things").expect("a box has things");
-        i64::try_from(held.count(things)).expect("a count")
-    });
-    b.seed(jobs, [7]);
-    b.seed(boxes, [one]);
-    let leave = b
-        .transition(
-            "Leave",
-            (
-                TakeArc::new(jobs).named("jobs"),
-                TakeArc::new(boxes).named("boxes"),
-            ),
-            (
-                done.named("done").passing_on("jobs"),
-                gone.named("gone").passing_on("boxes"),
-            ),
-            |job: Lent<u32>, held: Lent<Net>| (job.pass_on(), held.pass_on()),
-        )
-        .id();
-    let mut net = b.build().expect("a keyed place of nets");
-    net.check_kept_answers(false);
-    let (token, _) = net.tokens(boxes.id()).next().expect("a box");
-    fragile.store(true, Ordering::SeqCst);
-    let said = panics(|| net.nested_scope(boxes.id(), token, |nets| nets[0].1.put(things, 1)));
-    assert!(said.contains("the key function broke"), "{said}");
-    fragile.store(false, Ordering::SeqCst);
-    (net, [jobs, done], leave, fragile)
-}
-
-/// A take whose key function panics, asked of a token whose keys are not
-/// kept, leaves that token where it was, and the token an arc took before
-/// it too. Through `fire`, named or not, `step` and both drivers.
-#[test]
-fn a_key_function_that_panics_in_a_take_leaves_the_token_where_it_was() {
-    for how in ["fire", "unnamed fire", "step", "sequential", "concurrent"] {
-        let (mut net, [jobs, done], leave, fragile) = a_job_and_a_box_with_no_keys_kept();
-        let boxes = net.place_named("Boxes").expect("a place of boxes");
-        fragile.store(true, Ordering::SeqCst);
-        let said = panics(|| match how {
-            "fire" => drop(net.fire(leave)),
-            "unnamed fire" => drop(net.fire(None)),
-            "step" => drop(net.step()),
-            "sequential" => drop(drivers::run(&mut net, Mode::Sequential, Limits::default())),
-            _ => drop(drivers::run(&mut net, Mode::Concurrent, Limits::default())),
-        });
-        assert!(said.contains("the key function broke"), "{how}: {said}");
-        assert!(net.in_flight().is_empty(), "{how}: Leave is not in flight");
-        assert_eq!(net.count(jobs.id()), 1, "{how}: the job is where it was");
-        assert_eq!(net.count(boxes), 1, "{how}: the box is where it was");
-
-        fragile.store(false, Ordering::SeqCst);
-        assert_eq!(net.step_one().expect("Leave fires"), Some(leave), "{how}");
-        assert_eq!(net.count(done.id()), 1, "{how}");
     }
 }
 
@@ -208,10 +134,9 @@ impl Nested for Crate {
 
 /// Each way the launch runs the net's own code after a consuming arc has
 /// chosen its token: a parameter's `Clone` and a nested token's
-/// `nets_mut`; a later take's key function, asked of a token whose keys
-/// are not kept alone, is the test above. Each panics, and the job is still
-/// in `Jobs`, with its id, since the launch moves no token until all of
-/// that code has run. Through `fire`, named or not, `step` and both drivers.
+/// `nets_mut`. Each panics, and the job is still in `Jobs`, with its id,
+/// since the launch moves no token until all of that code has run. Through
+/// `fire`, named or not, `step` and both drivers.
 #[test]
 fn a_launch_that_panics_takes_none_of_its_tokens() {
     type Declare =

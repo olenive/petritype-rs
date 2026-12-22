@@ -649,13 +649,13 @@ impl Net {
                 event: Box::new(event),
             });
         });
-        if let Err(panic) = crate::index::rework_keys(
+        if let Err(refused) = crate::index::rework_keys(
             &mut self.places[place.0 as usize],
             &mut self.index,
             place,
             at,
         ) {
-            resume_unwind(panic);
+            resume_unwind(Box::new(refused));
         }
         if let Some(panic) = panicked {
             resume_unwind(panic);

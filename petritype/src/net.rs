@@ -1408,17 +1408,15 @@ impl Net {
                 name: slot.meta.name.clone(),
                 token,
             })?;
-            // Unindexed by the keys kept beside it, or, where none are
-            // kept, by its keys worked out before it moves.
-            let unkept = slot.unkept_keys(index);
+            // Unindexed by the keys kept beside it: one that rests without
+            // keys is in no posting.
             let removed = slot
                 .tokens
                 .remove(index)
                 .expect("the position was just found");
-            let keys = removed.keys.or(unkept);
             holder
                 .index
-                .left(&slot.meta, at, removed.arrival, keys.as_ref());
+                .left(&slot.meta, at, removed.arrival, removed.keys.as_ref());
             removed.value
         };
         self.touch(place);
@@ -2117,15 +2115,19 @@ impl Net {
             let values = checked_keys(place, &slot.meta, &*value).map_err(NetError::KeyRefused)?;
             // Same token, same id, same place in the queue: only its keys
             // may have changed. The new value's are worked out, and the old
-            // are those kept beside it, or, where none are kept, worked out
-            // now, before either changes, so that a key function that
-            // panics leaves the old value in place and indexed.
-            let unkept = slot.unkept_keys(index);
-            if let (Some(before), Some(after)) =
-                (slot.tokens.keys_at(index).or(unkept.as_ref()), &values)
-            {
-                let arrival = slot.tokens.arrival_at(index);
-                holder.index.changed(&slot.meta, at, arrival, before, after);
+            // are those kept beside it; one that rested without keys is in
+            // no posting, and enters by the new.
+            let arrival = slot.tokens.arrival_at(index);
+            match (slot.tokens.keys_at(index), &values) {
+                (Some(before), Some(after)) => {
+                    holder.index.changed(&slot.meta, at, arrival, before, after);
+                }
+                (None, after) => {
+                    holder
+                        .index
+                        .enter_values(&slot.meta, at, arrival, after.as_ref());
+                }
+                (Some(_), None) => {}
             }
             *slot.tokens.value_mut(index) = value;
             slot.tokens.set_keys(index, values);
@@ -2227,22 +2229,16 @@ impl Net {
             return;
         }
         let (holder, at) = self.holder_mut(place);
-        let slot = &holder.places[at.0 as usize];
-        // The keys of every token that keeps none worked out before any
-        // moves, so that a key function that panics leaves the place and
-        // the index as they were; the rest are kept beside each token.
-        let unkept: Vec<_> = (0..slot.tokens.len())
-            .map(|at| slot.unkept_keys(at))
-            .collect();
-        // One at a time, oldest first, each told as it leaves.
-        for unkept in unkept {
+        let count = holder.places[at.0 as usize].tokens.len();
+        // One at a time, oldest first, each told as it leaves, unindexed by
+        // the keys kept beside it.
+        for _ in 0..count {
             let (holder, at) = self.holder_mut(place);
             let slot = &mut holder.places[at.0 as usize];
             let removed = slot.tokens.remove(0).expect("a token for each read");
-            let keys = removed.keys.or(unkept);
             holder
                 .index
-                .left(&slot.meta, at, removed.arrival, keys.as_ref());
+                .left(&slot.meta, at, removed.arrival, removed.keys.as_ref());
             self.touch(place);
             let token = removed.token;
             self.emit(|| Event::Removed {
@@ -2395,6 +2391,7 @@ pub(crate) fn refused_key(
         name: meta.name.clone(),
         key,
         why: crate::KeyFault::NotFinite(value),
+        token: None,
     })
 }
 
@@ -2424,6 +2421,7 @@ pub(crate) fn checked_keys(
                     name: meta.name.clone(),
                     key: name,
                     why: crate::KeyFault::Panicked(crate::Panicked::from_payload(payload).message),
+                    token: None,
                 });
             }
         }

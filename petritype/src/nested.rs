@@ -800,10 +800,13 @@ impl Net {
     /// it does when `f` returns: the token is indexed again and its nets'
     /// events are lifted, so what `f` did before it panicked is in the key
     /// index and in this net's record. The events are lifted first: a key
-    /// function that panics as the token is indexed leaves the token's old
-    /// index entries where they were, and its panic goes on once the events
-    /// are in this net's record. An `f` that panicked after putting another
-    /// net in place panics with the message above instead.
+    /// that cannot be worked out again as the token is indexed, its function
+    /// panicking or giving a number that is not finite, leaves the change
+    /// standing and the token resting without keys, out of the index, and
+    /// the scope panics with the [`KeyRefused`](crate::KeyRefused) as its
+    /// payload once the events are in this net's record
+    /// (`rules/nets-and-tokens.md` 12). An `f` that panicked after putting
+    /// another net in place panics with the message above instead.
     ///
     /// ```
     /// use petritype::{Event, NetBuilder};
@@ -927,8 +930,8 @@ impl Net {
             self.touch(place);
         }
         self.lift_all(place, token, lifted);
-        if let Err(payload) = indexed {
-            resume_unwind(payload);
+        if let Err(refused) = indexed {
+            resume_unwind(Box::new(refused));
         }
         Ok(result.unwrap_or_else(|payload| resume_unwind(payload)))
     }
@@ -1955,14 +1958,14 @@ impl Net {
         // An inner net changed, and a key may read it: the token's keys are
         // worked out again as it is now (DESIGN §8.3).
         if changed
-            && let Err(panic) = rework_keys(
+            && let Err(refused) = rework_keys(
                 &mut self.places[member.place],
                 &mut self.index,
                 place,
                 position,
             )
         {
-            resume_unwind(panic);
+            resume_unwind(Box::new(refused));
         }
         let result = result.unwrap_or_else(|panic| resume_unwind(panic));
         if let Some(panic) = told {

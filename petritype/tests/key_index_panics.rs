@@ -2,12 +2,11 @@
 //! removal, a set of a place's tokens and a take ask no key function: the
 //! token leaves by the keys kept, and the place and its key index agree.
 //! Where a key function is asked and panics, the place and the index still
-//! agree: a token's new keys are worked out before it enters or is replaced,
-//! and a token whose keys could not be worked out again after a net it
-//! carries changed keeps none, and has them worked out at each use, before
-//! it moves, so a panic comes before anything does and the token is where it
-//! was, indexed as it was. A query asks the index, so it answers with what
-//! the place holds.
+//! agree: a token's new keys are worked out before it enters or is
+//! replaced, so a panic comes before anything moves and the token is where
+//! it was, indexed as it was. A query asks the index, so it answers with
+//! what the place holds. A token whose keys fail as a net it carries
+//! changes is `a_key_that_fails_as_its_net_changes.rs`'s.
 //!
 //! A key function should not panic, nor read anything but its token
 //! (`NetBuilder::key`): these fixtures do both on purpose, so their nets do
@@ -19,8 +18,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use petritype::{
-    Filter, KeyFault, KeyRefused, KeyValue, Lent, Net, NetBuilder, NetError, PlaceRef, Query,
-    TakeArc, TokenId,
+    Filter, KeyFault, KeyRefused, Lent, Net, NetBuilder, NetError, PlaceRef, Query, TakeArc,
+    TokenId,
 };
 
 mod support;
@@ -196,167 +195,4 @@ fn a_take_asks_no_key_function() {
     assert!(fired.expect("not refused").is_some(), "Leave fired");
     agree(&f, &["Bram"]);
     assert!(indexed(&f.net, "Ada").is_empty());
-}
-
-// ----- a token whose keys are not kept -------------------------------------
-
-/// A place of boxes, each a net with things in `Things`, keyed by how many
-/// it holds, whose key function panics while `fragile` is set, and a
-/// transition that takes a box out of it. One box, holding one thing.
-struct Boxes {
-    net: Net,
-    boxes: PlaceRef<Net>,
-    things: PlaceRef<u32>,
-    token: TokenId,
-    fragile: Arc<Mutex<bool>>,
-}
-
-fn boxes() -> Boxes {
-    let fragile: Arc<Mutex<bool>> = Arc::default();
-    let mut inner = NetBuilder::new();
-    let things = inner.place::<u32>("Things");
-    inner.port(things);
-    inner.seed(things, [1]);
-    let one = inner.build().expect("a box");
-    let mut b = NetBuilder::new();
-    b.exposed();
-    let boxes = b.place_nested::<Net>("Boxes");
-    let gone = b.place_nested::<Net>("Gone");
-    let breaks = Arc::clone(&fragile);
-    b.key(boxes, "things", move |held: &Net| {
-        assert!(!*breaks.lock().unwrap(), "the key function broke");
-        let things = held.place_named("Things").expect("a box has things");
-        i64::try_from(held.count(things)).expect("a count")
-    });
-    b.seed(boxes, [one]);
-    b.transition(
-        "Leave",
-        (TakeArc::new(boxes).named("boxes"),),
-        (gone.named("gone").passing_on("boxes"),),
-        |held: Lent<Net>| (held.pass_on(),),
-    );
-    let mut net = b.build().expect("a keyed place of nets");
-    net.check_kept_answers(false);
-    let (token, _) = net.tokens(boxes.id()).next().expect("a box");
-    Boxes {
-        net,
-        boxes,
-        things,
-        token,
-        fragile,
-    }
-}
-
-impl Boxes {
-    /// Puts one more thing in the box.
-    fn add_a_thing(&mut self) {
-        let things = self.things;
-        self.net
-            .nested_scope(self.boxes.id(), self.token, |nets| nets[0].1.put(things, 1))
-            .expect("the box is there");
-    }
-
-    /// Puts one more thing in the box while the key function panics: the
-    /// thing stays, and the box keeps no keys, which could not be worked
-    /// out again.
-    fn add_a_thing_unkept(&mut self) {
-        *self.fragile.lock().unwrap() = true;
-        let caught = catch_unwind(AssertUnwindSafe(|| self.add_a_thing()));
-        assert!(caught.is_err(), "the key function's panic comes out");
-        let held = &self
-            .net
-            .nested(self.boxes.id(), self.token)
-            .expect("the box")[0]
-            .1;
-        let things = held.place_named("Things").unwrap();
-        assert_eq!(held.count(things), 2, "the thing stays");
-    }
-
-    /// The box's keys read, while the key function panics or not.
-    fn things(&self, fragile: bool) -> std::thread::Result<Option<KeyValue>> {
-        *self.fragile.lock().unwrap() = fragile;
-        let read = catch_unwind(AssertUnwindSafe(|| {
-            self.net
-                .keys(self.boxes.id(), self.token)
-                .and_then(|keys| keys.get("things").cloned())
-        }));
-        *self
-            .fragile
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
-        read
-    }
-}
-
-/// A box whose keys could not be worked out again after its net changed
-/// keeps none: each read works them out as it is made, failing as such a
-/// read did before keys were kept, until a change lets them be worked out
-/// again, and they are kept once more.
-#[test]
-fn a_token_whose_keys_could_not_be_worked_out_again_has_them_worked_out_at_each_read() {
-    let mut f = boxes();
-    assert_eq!(f.things(true).expect("kept"), Some(KeyValue::Int(1)));
-    f.add_a_thing_unkept();
-    assert!(f.things(true).is_err(), "worked out as it is read");
-    assert_eq!(f.things(false).expect("read"), Some(KeyValue::Int(2)));
-
-    *f.fragile.lock().unwrap() = false;
-    f.add_a_thing();
-    assert_eq!(f.things(true).expect("kept again"), Some(KeyValue::Int(3)));
-    let found = f
-        .net
-        .query_ids(&Query::from(Filter::equal("things", 3)))
-        .expect("Boxes declares things");
-    assert_eq!(found, [(f.boxes.id(), f.token)]);
-}
-
-/// A way a box may leave its place.
-type Leaves = fn(&mut Net, PlaceRef<Net>, TokenId);
-
-/// A box that keeps no keys has them worked out as it leaves, before it
-/// moves: a key function that panics then leaves it where it was, whether
-/// it is removed, its place set, or a firing takes it; and once the key
-/// function answers, it leaves.
-#[test]
-fn a_token_that_keeps_no_keys_and_whose_keys_panic_stays_where_it_was() {
-    let mut f = boxes();
-    f.add_a_thing_unkept();
-    let (boxes, token) = (f.boxes, f.token);
-    let tries: [(&str, Leaves); 3] = [
-        ("remove", |net, boxes, token| {
-            drop(net.remove(boxes.id(), token))
-        }),
-        ("set", |net, boxes, _| {
-            net.set_tokens(boxes, Vec::<Net>::new())
-        }),
-        ("take", |net, _, _| drop(net.step_one())),
-    ];
-    for (what, try_it) in tries {
-        let caught = catch_unwind(AssertUnwindSafe(|| try_it(&mut f.net, boxes, token)));
-        assert!(
-            caught.is_err(),
-            "{what}: the key function's panic comes out"
-        );
-        assert_eq!(
-            f.net
-                .tokens(boxes.id())
-                .map(|(id, _)| id)
-                .collect::<Vec<_>>(),
-            [token],
-            "{what}: the box is where it was"
-        );
-        assert!(f.net.in_flight().is_empty(), "{what}: nothing in flight");
-    }
-
-    *f.fragile.lock().unwrap() = false;
-    assert!(
-        f.net.step_one().expect("not refused").is_some(),
-        "Leave fires"
-    );
-    assert_eq!(f.net.count(boxes.id()), 0);
-    let found = f
-        .net
-        .query_ids(&Query::from(Filter::equal("things", 2)))
-        .expect("Boxes declares things");
-    assert!(found.is_empty(), "the box left the index");
 }

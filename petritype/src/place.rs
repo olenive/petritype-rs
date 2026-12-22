@@ -369,24 +369,6 @@ impl PlaceSlot {
             .put_back(taken.token, taken.value, taken.arrival, taken.keys);
     }
 
-    /// The key values of the token at `at`, worked out now, where its place
-    /// declares keys and keeps none for it, since they could not be worked
-    /// out again after a net it carries changed
-    /// ([`rework_keys`](crate::index::rework_keys)): what such a token is
-    /// unindexed by as it leaves or changes, read before it does, so that a
-    /// key function that panics leaves it where it was. `None` where its
-    /// keys are kept, or the place declares none.
-    ///
-    /// # Panics
-    ///
-    /// If `at` is past the end, as indexing is, or a key function panics.
-    pub(crate) fn unkept_keys(&self, at: usize) -> Option<KeyValues> {
-        if self.tokens.keys_at(at).is_some() {
-            return None;
-        }
-        crate::index::KeyIndex::worked_out(&self.meta, &*self.tokens[at].1)
-    }
-
     /// A deep copy of this place (the same tokens under the same ids), or
     /// `None` for a place declared with
     /// [`place_no_clone`](crate::NetBuilder::place_no_clone), which recorded
@@ -444,8 +426,8 @@ pub(crate) struct Queue {
     /// carries changed (`rules/nets-and-tokens.md` 9), so that every reader
     /// reads them here and asks no key function. `None` for a place that
     /// declares no keys, and for a token whose keys could not be worked out
-    /// again after such a change, whose keys are then worked out at each
-    /// use, as they were before keys were kept.
+    /// again after such a change, which rests without keys until a later
+    /// change gives it lawful ones (rule 12).
     keys: VecDeque<Option<KeyValues>>,
     /// When each token in `tokens` arrived, by id.
     arrivals: HashMap<TokenId, Arrival>,
@@ -530,8 +512,9 @@ impl Queue {
     }
 
     /// The key values kept beside the token at `at`: `None` for a place
-    /// that declares no keys, for a token whose keys could not be worked
-    /// out again after a net it carries changed, and for no such position.
+    /// that declares no keys, for a token that rests without keys, its keys
+    /// not worked out again after a net it carries changed, and for no such
+    /// position.
     pub(crate) fn keys_at(&self, at: usize) -> Option<&KeyValues> {
         self.keys.get(at)?.as_ref()
     }

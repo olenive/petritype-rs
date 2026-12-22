@@ -1659,7 +1659,7 @@ impl Tries<'_> {
         let mut sweep = |inner: &mut Net| {
             inner.sweep_firings();
         };
-        net.each_try_due(&mut above, &mut sweep, &mut |net, each| {
+        net.each_try_due(&mut above, &mut sweep, &mut |net, each, _| {
             // The limits, the fuse or a failure end the launching.
             if !ending.is_clear() || !crew.clock.run_launches() {
                 return Went::Stop;

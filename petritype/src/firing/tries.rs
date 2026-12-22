@@ -544,12 +544,12 @@ impl Net {
     /// lands finds it. Nor does a deadline that passed meanwhile fail a
     /// firing here, but one whose try was due as the look began, whose try
     /// then does not launch. Hands back those firings, ended, each with the
-    /// way down to its net.
+    /// way down to its net; `launch` is handed those ended so far.
     pub(crate) fn each_try_due(
         &mut self,
         above: &mut Vec<NetId>,
         sweep: &mut dyn FnMut(&mut Net),
-        launch: &mut dyn FnMut(&mut Net, &DueTry) -> Went,
+        launch: &mut dyn FnMut(&mut Net, &DueTry, &[Firing]) -> Went,
     ) -> Vec<Firing> {
         let held = self.refuse_while_held().is_err();
         let looked = self.now();
@@ -575,7 +575,7 @@ impl Net {
                 continue;
             }
             for each in due {
-                match launch(self, &each) {
+                match launch(self, &each, &ended) {
                     Went::On => {}
                     Went::Moved => continue 'look,
                     Went::Stop => break 'look,
@@ -921,7 +921,7 @@ impl Net {
     ) -> Result<Vec<Firing>, NetError> {
         let mut ended = self.land_down();
         for firing in self
-            .launch_tries_due(launched)?
+            .launch_tries_due(launched, false)?
             .into_iter()
             .filter(|firing| firing.outcome().is_some())
         {

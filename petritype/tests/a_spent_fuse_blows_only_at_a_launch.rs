@@ -272,6 +272,8 @@ fn a_spent_fuse_blows_once_the_selector_has_chosen() {
             },
         ));
         let mut net = b.build().unwrap();
+        // What a check of what the net keeps would ask is not the run's.
+        net.check_kept_answers(false);
         calls.lock().unwrap().clear();
 
         let error = drivers::run(&mut net, mode, SPENT).expect_err("the fuse");

@@ -1516,7 +1516,7 @@ fn go_on_at_rest(
         (Some(one), Some(other)) => Some(one.min(other)),
         (one, other) => one.or(other),
     };
-    crew.wait_for_change_or(None, wake);
+    crew.wait_for_change_or(None, wake, &[]);
     true
 }
 
@@ -2958,9 +2958,9 @@ impl Crew {
     /// What a run that ends does while the functions the engine abandoned
     /// that `watches` watch keep its net from launching: with nothing
     /// airborne it waits for the return of one
-    /// ([`wait_for_returns`](Crew::wait_for_returns)), and else for a change
-    /// ([`wait_for_change_or`](Crew::wait_for_change_or)); either way until
-    /// the net's clock reads `until` at the latest, on a clock that moves,
+    /// ([`wait_for_returns`](Crew::wait_for_returns)), and else for that or
+    /// a change ([`wait_for_change_or`](Crew::wait_for_change_or)); either
+    /// way until the net's clock reads `until` at the latest, on a clock that moves,
     /// where its last round begins ([`end_at_until`]).
     fn wait_blocked(
         &mut self,
@@ -2971,7 +2971,7 @@ impl Crew {
         if self.airborne() == 0 {
             self.wait_for_returns(net, watches, None, until);
         } else {
-            self.wait_for_change_or(None, until);
+            self.wait_for_change_or(None, until, watches);
         }
     }
 
@@ -3093,15 +3093,19 @@ impl Crew {
     fn sleep(&mut self, net: &Net, signal: &RunSignal, since: SystemTime, tally: &Tally) {
         // Nothing launches until the functions the engine abandoned return,
         // each of a transition switched off when its firing fails.
-        if self.airborne() == 0
-            && let Some(Ok(watches)) = net.run_blocked()
-        {
-            self.wait_for_returns(net, &watches, Some(signal), None);
+        if let Some(Ok(watches)) = net.run_blocked() {
+            if self.airborne() == 0 {
+                self.wait_for_returns(net, &watches, Some(signal), None);
+            } else {
+                // A deadline or a recheck may come meanwhile.
+                let waking = net.waking(since);
+                self.wait_for_change_or(Some(signal), waking.at, &watches);
+            }
             return;
         }
         let waking = net.waking(since);
         if !self.goes_on_at_once(tally, waking.can_launch) {
-            self.wait_for_change_or(Some(signal), waking.at);
+            self.wait_for_change_or(Some(signal), waking.at, &[]);
         }
     }
 
@@ -3111,18 +3115,32 @@ impl Crew {
     /// followed by. No fixed time and no polling: with nothing airborne and
     /// no signal, it waits for good.
     fn wait_for_change(&mut self, signal: Option<&RunSignal>) {
-        self.wait_for_change_or(signal, None);
+        self.wait_for_change_or(signal, None, &[]);
     }
 
     /// [`wait_for_change`](Crew::wait_for_change), or until the net's
     /// clock reaches `recheck`, the time an answer the net keeps holds
     /// until, if that comes first: never on a clock that stands still,
-    /// which no real time moves.
-    fn wait_for_change_or(&mut self, signal: Option<&RunSignal>, recheck: Option<SystemTime>) {
+    /// which no real time moves. Or until one of the functions the engine
+    /// abandoned that `watches` watch returns, whose return may let
+    /// something launch, a firing airborne or not.
+    fn wait_for_change_or(
+        &mut self,
+        signal: Option<&RunSignal>,
+        recheck: Option<SystemTime>,
+        watches: &[Arc<FunctionWatch>],
+    ) {
         loop {
             self.collect();
             if !self.home.is_empty() || self.ears.rung || signal.is_some_and(RunSignal::is_stopped)
             {
+                return;
+            }
+            let mut returned = false;
+            for watch in watches {
+                returned |= watch.arm_return(&self.ears.to);
+            }
+            if returned {
                 return;
             }
             let recheck = recheck.and_then(|at| self.clock.real_time_until(at));

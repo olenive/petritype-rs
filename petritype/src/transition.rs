@@ -184,6 +184,12 @@ pub(crate) struct TransitionSlot {
     /// function, with that function's type, which tells two functions of
     /// one name apart; `None` for a transition function without one.
     pub(crate) placement_function: Option<(String, std::any::TypeId)>,
+    /// The transition's binding function, or `None` for none.
+    pub(crate) binding_function: Option<crate::binding_function::BindingFunction>,
+    /// What its binding function asks for, each name found by
+    /// [`build`](crate::NetBuilder::build), and the arcs it decides: what
+    /// the search asks. `None` until then, and for a transition with none.
+    pub(crate) binding: Option<crate::binding_function::Checked>,
     /// Each `same_key` of the guard, its arcs found by name, checked and
     /// found by [`build`](crate::NetBuilder::build): what the search pairs
     /// by. Empty until then, and for a transition with none.
@@ -273,6 +279,7 @@ impl fmt::Debug for TransitionSlot {
             .field("per_thread", &self.per_thread)
             .field("counts", &self.counts)
             .field("guard", &self.guard)
+            .field("binding_function", &self.binding_function)
             .field("priority", &self.priority)
             .field("switched_on", &self.switched_on)
             .field("group", &self.group)
@@ -1215,6 +1222,20 @@ impl TransitionBuilder<'_> {
     /// of the transition's arcs.
     pub fn guard(&mut self, guard: Guard) -> &mut Self {
         self.builder.transition_slot(self.id).guard = Some(guard.into_info());
+        self
+    }
+
+    /// Gives the transition its binding function, which says what a firing
+    /// takes before it starts: it decides each input arc that takes all it
+    /// is handed as [`Candidates`](crate::Candidates), and the engine picks
+    /// the tokens of every other arc. See the
+    /// [module](crate::binding_function) for what it is handed and answers.
+    /// A second call replaces the first.
+    pub fn binding_function(
+        &mut self,
+        binding_function: crate::binding_function::BindingFunction,
+    ) -> &mut Self {
+        self.builder.transition_slot(self.id).binding_function = Some(binding_function);
         self
     }
 

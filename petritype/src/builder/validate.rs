@@ -593,6 +593,7 @@ impl NetBuilder {
             slot.pins = checked.pins;
             slot.whole = whole;
             slot.asked = checked.asked;
+            slot.binding = crate::binding_function::check(slot, &self.params);
             slot.priority_asked = asked;
             for (at, resolved) in resolved.into_iter().enumerate() {
                 slot.output_counts[at] = resolved.count;

@@ -1632,6 +1632,8 @@ impl NetBuilder {
             counts: crate::transition::Counts::default(),
             guard: None,
             placement_function,
+            binding_function: None,
+            binding: None,
             pins: Vec::new(),
             asked: Vec::new(),
             priority: crate::priority::PriorityInfo::default(),

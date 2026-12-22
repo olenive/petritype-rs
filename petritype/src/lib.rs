@@ -528,6 +528,7 @@
 
 mod arc;
 mod arity;
+pub mod binding_function;
 mod builder;
 mod carried;
 mod clock;
@@ -588,6 +589,7 @@ pub use arc::{
     ArcInfo, ArcKind, AtMost, Count, Does, InhibitorArc, InputArc, InputArcs, ListOf, NamedArc,
     OutputArc, OutputArcRef, OutputCount, ReadArc, Reads, ResetArc, SurveyArc, TakeArc,
 };
+pub use binding_function::{BindingFn, BindingFunction, Candidates, Level};
 pub use builder::NetBuilder;
 pub use carried::CarriedNet;
 /// The type of every instant a net tells, on its [`Clock`]: std's

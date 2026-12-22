@@ -17,7 +17,7 @@ use petritype::{
 use crate::errors::{CoreError, Named, WireNet, code_of, renamed};
 use crate::protocol::ErrorCode;
 
-use super::address::{Found, Level, along, descend, find, walk_all_held};
+use super::address::{Found, Level, along, along_path, descend, find, find_live, walk_all_held};
 use super::placed::{self, Placed};
 use super::{Inner, Loaded, RpcError};
 
@@ -168,7 +168,7 @@ impl Loaded {
     }
 
     /// One firing that holds a net, as a refusal names it, and whether it is
-    /// reserved or in flight, or else its function, abandoned, has not
+    /// reserved, in flight or between tries, or else its function, abandoned, has not
     /// returned:
     /// `firing 3 of "Drive"`, `the abandoned function of firing 3 of
     /// "Drive"`, and either followed by its net when it is not the loaded
@@ -188,6 +188,10 @@ impl Loaded {
                 .any(|each| each.firing == holder.firing)
                 || net
                     .firings_reserved()
+                    .iter()
+                    .any(|each| each.firing == holder.firing)
+                || net
+                    .firings_between_tries()
                     .iter()
                     .any(|each| each.firing == holder.firing)
         });
@@ -359,13 +363,10 @@ pub(super) fn said_nets<'a>(
         // The way down to the transition due, which the core words but
         // does not give, runs from the loaded net, as the walk's does.
         NetError::DueFirst(due) => {
-            let Some((found, net)) = find(outer, |net| net.id() == due.net) else {
-                return Vec::new();
-            };
-            let carrier = descend(outer, &found.levels[..1]).filter(|_| found.levels.len() > 1);
-            std::iter::once(("in ", net))
-                .chain(carrier.map(|carrier| ("inside ", carrier)))
-                .collect()
+            // It may be in a net a firing holds.
+            find_live(outer, due.net)
+                .map(|found| named_on_a_way(&along_path(outer, &found.path)))
+                .unwrap_or_default()
         }
         _ => Vec::new(),
     }
@@ -380,7 +381,12 @@ fn way_nets<'a>(asked: &'a Net, path: &[PathStep]) -> Vec<(&'static str, &'a Net
     if nets.len() != path.len() {
         return Vec::new();
     }
-    match nets.as_slice() {
+    named_on_a_way(&nets)
+}
+
+/// The nets the core's words for a way that leads through `nets` name.
+fn named_on_a_way<'a>(nets: &[&'a Net]) -> Vec<(&'static str, &'a Net)> {
+    match nets {
         [] => Vec::new(),
         [only] => vec![("in ", *only)],
         [first, .., last] => vec![("in ", *last), ("inside ", *first)],

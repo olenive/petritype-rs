@@ -999,3 +999,80 @@ fn a_net_found_once_a_cancelled_firing_puts_its_token_back_fails_what_is_out_of_
         charging.outcome()
     );
 }
+
+/// In both nets one firing whose function has returned, one whose function
+/// has failed and one still running: the first two of each net, from the
+/// outermost down, then the last of each, told apart by their outcomes
+/// (`rules/firing.md` 23).
+#[test]
+fn what_the_cancel_landed_comes_net_by_net_before_everything_it_cancelled() {
+    const NAMES: [&str; 3] = ["Good", "Bad", "Busy"];
+    let (quick, running) = (Gate::new(), Gate::new());
+    let lanes = |b: &mut NetBuilder| {
+        for name in NAMES {
+            let from = b.place::<u32>(format!("In {name}"));
+            b.seed(from, [1]);
+            let held = if name == "Busy" { &running } else { &quick }.clone();
+            b.transition(
+                name,
+                (TakeArc::new(from).named("one"),),
+                (),
+                move |_: Lent<u32>| {
+                    held.pass();
+                    if name == "Bad" {
+                        return Err(std::io::Error::other("bad"));
+                    }
+                    Ok(())
+                },
+            );
+        }
+    };
+    let mut inner = NetBuilder::new();
+    lanes(&mut inner);
+    let mut b = NetBuilder::new();
+    let hold = b.subnet_place("Hold", inner.build().unwrap());
+    lanes(&mut b);
+    let mut net = b.build().unwrap();
+    let returns = Returns::of(&mut net);
+    let own = net.step_with(ROOM).unwrap();
+    let inside = net.subnet_scope(hold.id(), |inner| inner.step_with(ROOM).unwrap());
+    let inside = inside.unwrap();
+    quick.arrivals(4);
+    running.arrivals(2);
+    quick.open();
+    returns.take(4);
+    let fired = |firings: &[Firing]| {
+        let names = firings.iter().map(Firing::id).collect::<Vec<_>>();
+        assert_eq!(names, [1, 2, 3].map(FiringId::new), "launched as declared");
+    };
+    fired(&own);
+    fired(&inside);
+
+    let ended = net.cancel_in_flight();
+    let told: Vec<(bool, FiringId, Option<FailureKind>)> = ended
+        .iter()
+        .map(|firing| {
+            let failure = firing.outcome().expect("ended").failure();
+            (
+                firing.path().is_empty(),
+                firing.id(),
+                failure.map(|it| it.kind),
+            )
+        })
+        .collect();
+    let [good, bad, busy] = [1, 2, 3].map(FiringId::new);
+    let failed = Some(FailureKind::TransitionFunction);
+    let cancelled = Some(FailureKind::Cancelled);
+    assert_eq!(
+        told,
+        [
+            (true, good, None),
+            (true, bad, failed),
+            (false, good, None),
+            (false, bad, failed),
+            (true, busy, cancelled),
+            (false, busy, cancelled),
+        ]
+    );
+    running.open();
+}

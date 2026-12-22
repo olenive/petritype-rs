@@ -177,8 +177,7 @@ fn walk_taken<'a, R>(
 }
 
 /// [`walk_taken`]'s step: the nets of the tokens `net`'s own firings in
-/// flight took, and those its reserved firings took, and every net inside
-/// each.
+/// flight, reserved and between tries took, and every net inside each.
 fn taken_in<'a, R>(
     net: &'a Net,
     levels: &mut Vec<Level>,
@@ -191,6 +190,11 @@ fn taken_in<'a, R>(
         .flat_map(|firing| firing.tokens)
         .chain(
             net.firings_reserved()
+                .into_iter()
+                .flat_map(|firing| firing.tokens),
+        )
+        .chain(
+            net.firings_between_tries()
                 .into_iter()
                 .flat_map(|firing| firing.tokens),
         )
@@ -265,6 +269,47 @@ fn find_taken(outer: &Net, number: u64) -> Option<Found> {
             })
         },
     )
+}
+
+/// The live inner net `id` below `outer`: in the marking as [`find`] finds
+/// it, else held by a firing ([`find_taken`]), whose levels lead there and
+/// whose path is the one its token would have in its place.
+pub(super) fn find_live(outer: &Net, id: NetId) -> Option<Found> {
+    find(outer, |net| net.id() == id)
+        .map(|(found, _)| found)
+        .or_else(|| find_taken(outer, id.get()))
+}
+
+/// The net each step of `path`, as [`Found`] gives it, leads to from
+/// `outer`, in order, as far as the way leads: a step through a token a
+/// firing holds is followed where the place keeps it.
+pub(super) fn along_path<'a>(outer: &'a Net, path: &[PathStep]) -> Vec<&'a Net> {
+    let mut nets = Vec::with_capacity(path.len());
+    let mut at = outer;
+    for step in path {
+        let next = match step {
+            PathStep::Token { place, token, net } => at
+                .place_named(place)
+                .zip(translate::token_id(token))
+                .and_then(|(place, token)| {
+                    step_into(
+                        at,
+                        &petritype::PathStep::Token {
+                            place,
+                            token,
+                            net: net.clone(),
+                        },
+                    )
+                }),
+            PathStep::Subnet { place } => at.place_named(place).and_then(|place| at.subnet(place)),
+        };
+        let Some(next) = next else {
+            break;
+        };
+        nets.push(next);
+        at = next;
+    }
+    nets
 }
 
 /// The first inner net below `outer`, at any depth, that `wanted` picks.

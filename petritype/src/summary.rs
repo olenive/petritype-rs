@@ -487,17 +487,21 @@ impl Net {
         for (index, slot) in self.transitions.iter().enumerate() {
             readiness.busy |= slot.in_flight() || self.kept_enabled(index);
         }
+        // One reading says both what is due and until when the answer holds:
+        // the clock may move meanwhile, and an instant it passed between two
+        // would be neither launched for nor asked again at.
+        let now = self.timed_now();
         readiness.can_launch = match self.uniform_priority() {
             Some(_) => !self.launchable().is_empty(),
             None => self
-                .ranking()
+                .ranking_at(now)
                 .map_or(true, |ranking| !ranking.offer().is_empty()),
         };
         // Once every answer it reads has been worked out.
         readiness.until = self.earliest_recheck().map(|(until, _)| until);
         // A timed transition not yet due waits for the clock, and the
         // readiness holds until it is due.
-        if let Some(now) = self.timed_now() {
+        if let Some(now) = now {
             for index in 0..self.transitions.len() {
                 match self.gate(index, now) {
                     crate::waits::Gate::Later(due) => {

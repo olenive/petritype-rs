@@ -933,7 +933,19 @@ impl Net {
     ///
     /// The first priority, in declaration order, that is not finite.
     pub(crate) fn ranking(&self) -> Result<Ranking, SelectionFailed> {
-        let now = self.timed_now();
+        self.ranking_at(self.timed_now())
+    }
+
+    /// [`ranking`](Net::ranking), what is due judged by `now`, the
+    /// [`timed_now`](Net::timed_now) its caller read and judges by as well.
+    ///
+    /// # Errors
+    ///
+    /// As `ranking`'s.
+    pub(crate) fn ranking_at(
+        &self,
+        now: Option<crate::SystemTime>,
+    ) -> Result<Ranking, SelectionFailed> {
         let each = (0..self.transitions.len())
             .map(|index| self.ranked_in_time(index, now))
             .collect::<Result<Vec<Ranked>, SelectionFailed>>()?;

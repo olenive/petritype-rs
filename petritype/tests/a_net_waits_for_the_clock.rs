@@ -216,7 +216,7 @@ fn the_reasons_a_net_waits_are_told_in_order() {
     let Some(Waiting::Held(held)) = net.waiting() else {
         panic!("the shelf's net is held still")
     };
-    assert_eq!(held.token.place, shelf.id());
+    assert_eq!(held.token.expect("the shelf's token").place, shelf.id());
     assert_eq!(held.holder.transition, peek);
     net.switch_on(hold).unwrap();
     assert!(net.fire(hold).unwrap().unwrap().is_reserved());

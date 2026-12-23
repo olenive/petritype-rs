@@ -100,7 +100,8 @@ pub struct Waiting {
     /// For a launch, what the net waits for on the clock beside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<Box<Waiting>>,
-    /// For a free token or a net held still, the token.
+    /// For a free token or a net held still, the token; absent of kind `held`
+    /// where the net whose state it is, at `path`, is itself held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<WaitingToken>,
     /// For a free token, what the transition would do with it.
@@ -128,7 +129,8 @@ pub enum WaitingKind {
     Switch,
     /// A transition waits for a token in use.
     FreeToken,
-    /// A net a firing holds still has something enabled.
+    /// A net a firing holds still has something enabled: one a token carries,
+    /// or, with no `token`, the net whose state it is.
     Held,
 }
 
@@ -207,11 +209,12 @@ pub enum WaitingHolderState {
     /// The firing's function, abandoned, keeps it.
     Keeps,
     /// A firing in flight in a net the token carries, or with the thread;
-    /// or, of a net something is due in, one that has taken the token that
-    /// carries it or has an arc on a port of its subnet.
+    /// or, of a net something is due or enabled in, one that has taken the
+    /// token that carries it or has an arc on a port of its subnet.
     InFlight,
     /// A firing reserved, or between tries, in a net the token carries; or,
-    /// of a net something is due in, holding it as one in flight does.
+    /// of a net something is due or enabled in, holding it as one in flight
+    /// does.
     Reserved,
 }
 

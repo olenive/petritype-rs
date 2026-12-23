@@ -47,7 +47,8 @@ pub enum Waiting {
     FreeToken(FreeTokenWaiting),
     /// A net a token carries has something enabled, at any depth, and is
     /// held still by a firing that reads the token, or whose abandoned
-    /// function keeps it.
+    /// function keeps it; or, asked from the net around, as the runner asks,
+    /// the net asked has, and is itself held.
     Held(HeldWaiting),
 }
 
@@ -196,23 +197,33 @@ pub struct FreeTokenWaiting {
     pub holder: Option<WaitingHolder>,
 }
 
-/// A net a token carries has something enabled and is held still by the
-/// firing that holds the token ([`Waiting::Held`]): it takes no turn of a
-/// deep step until that firing lands, or that function returns.
+/// A net has something enabled and is held still by a firing
+/// ([`Waiting::Held`]), so that nothing launches there until that firing lands
+/// or fails, or that function returns. Either a net a token carries, which
+/// takes no turn of a deep step meanwhile; or the net asked itself, which a
+/// firing around it holds with a token it is carried by, at any depth, or at a
+/// port: [`token`](HeldWaiting::token) is then `None`,
+/// [`path`](HeldWaiting::path) empty. [`Net::waiting`] sees no net around the
+/// one it is asked of and never says the latter, which the runner tells of a
+/// net inside.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct HeldWaiting {
     /// `a net of token 4 of place "Shelf" has something enabled and is held
     /// still: firing 3 of transition "Read" reads the token that carries
-    /// it, until it lands`, said where.
+    /// it, until it lands`, said where; of the net asked itself, `the net has
+    /// something enabled and is held by firing 1 of transition "Move" of net
+    /// "city", until it lands`.
     pub words: String,
     /// The way down from the net asked to the net the token rests in,
-    /// empty for that net.
+    /// empty for that net, and for the net asked itself held.
     pub path: Vec<PathStep>,
-    /// The token there.
-    pub token: WaitingToken,
-    /// The firing that holds it, which reads it or whose abandoned
-    /// function keeps it, the one launched first where several do.
+    /// The token there; `None` where the net asked is itself held.
+    pub token: Option<WaitingToken>,
+    /// The firing that holds it, the one launched first where several do: one
+    /// that reads the token, or whose abandoned function keeps it, and, of the
+    /// net asked itself, one that has taken it or has an arc on the port too,
+    /// its [`path`](WaitingHolder::path) `None`.
     pub holder: WaitingHolder,
 }
 
@@ -266,13 +277,13 @@ pub enum HolderState {
     /// The firing's function, abandoned, was handed it, until it returns.
     Keeps,
     /// The firing is in flight: in a net the token carries, at any depth,
-    /// or with the thread waited for; or, holding a net something is due in,
-    /// it has taken the token that carries the net or has an arc on a port
+    /// or with the thread waited for; or, holding a net something is due or
+    /// enabled in, it has taken the token that carries the net or has an arc on a port
     /// of its subnet.
     InFlight,
     /// The firing is reserved, or between tries, in a net the token
-    /// carries, at any depth; or, holding a net something is due in, as one
-    /// in flight does.
+    /// carries, at any depth; or, holding a net something is due or enabled
+    /// in, as one in flight does.
     Reserved,
 }
 
@@ -446,7 +457,8 @@ impl Net {
     ///   or else in a net a deep step enters, as a named `fire` of it is
     ///   refused ([`FreeTokenWaiting`]);
     /// - a net in a token a firing of its net holds, which takes no turn
-    ///   while it is held, has something enabled ([`HeldWaiting`]).
+    ///   while it is held, has something enabled ([`HeldWaiting`]). That a
+    ///   firing of a net around this one holds this one is not seen from here.
     ///
     /// It is one piece of work: what reads external state, here and inside,
     /// is asked again, once.
@@ -497,7 +509,9 @@ impl Net {
     /// but that a firing of a net around it, up to this one, that holds it
     /// is seen: what is due there and waits until that firing lets go is
     /// then the clock's answer, with that firing as its
-    /// [`holder`](ClockWaiting::holder). Such a holder's
+    /// [`holder`](ClockWaiting::holder); and where something is enabled there
+    /// and no kind before it holds, the answer is that the net is itself held
+    /// ([`HeldWaiting`] with no token), by that firing. Such a holder's
     /// [`path`](WaitingHolder::path) is `None`, no way down from `asked`
     /// leading to its net, whose id comes beside the answer.
     ///
@@ -529,14 +543,15 @@ impl Net {
 
     /// [`waiting`](Net::waiting), this net looked at from `seen`, with the
     /// net of a holder no way down from this one leads to. A net itself held
-    /// launches nothing, so that where something due in it waits, that is
-    /// its answer.
+    /// launches nothing, so that what is due in it, or else what would launch
+    /// there were it let go, is its answer.
     fn waiting_seen(&self, seen: Seen<'_>) -> Option<(Waiting, Option<NetId>)> {
         let _work = self.begin_need();
         if seen.held == HeldAs::Free || self.due_and_held(seen).is_none() {
+            let held = seen.from.net_holder(self.id, seen.held).is_some();
             match self.would_launch() {
                 Err(_) => return None,
-                Ok(true) if self.thread_waiting().is_none() => return None,
+                Ok(true) if !held && self.thread_waiting().is_none() => return None,
                 Ok(_) => {}
             }
         }
@@ -1031,13 +1046,22 @@ impl Net {
             Some(OnClock { clock, around }) => (Some(clock), around),
             None => (self.clock_waiting(), None),
         };
-        self.first_beside(clock, left_due)
+        let mut around = around;
+        self.first_beside(clock, left_due, seen, &mut around)
             .map(|waiting| (waiting, around))
     }
 
     /// [`first_waiting`](Net::first_waiting), the net waiting for `clock` on
-    /// the clock, for something due already where `left_due`.
-    fn first_beside(&self, clock: Option<ClockWaiting>, left_due: bool) -> Option<Waiting> {
+    /// the clock, for something due already where `left_due`: the one place
+    /// that keeps the order of the kinds (`time.md` 20). `around` becomes the
+    /// net of the firing that holds this net, where the answer names one.
+    fn first_beside(
+        &self,
+        clock: Option<ClockWaiting>,
+        left_due: bool,
+        seen: Seen<'_>,
+        around: &mut Option<NetId>,
+    ) -> Option<Waiting> {
         if let Some((path, (firing, transition, name))) = self.first_reserved() {
             return Some(Waiting::Launch(LaunchWaiting {
                 words: format!(
@@ -1064,7 +1088,27 @@ impl Net {
         if let Some(free) = self.tokens_within(self, &mut Vec::new()) {
             return Some(Waiting::FreeToken(free));
         }
+        if let Some((held, whose)) = self.held_itself(seen) {
+            *around = Some(whose);
+            return Some(Waiting::Held(held));
+        }
         self.held_within(self, &mut Vec::new()).map(Waiting::Held)
+    }
+
+    /// This net held, looked at from `seen`, by a firing around it, with
+    /// something enabled in it ([`enabled_deep`](Net::enabled_deep)): that
+    /// firing, and the net it is of. `None` where none is seen to hold it.
+    fn held_itself(&self, seen: Seen<'_>) -> Option<(HeldWaiting, NetId)> {
+        let NetHolder { net, holder, who } = seen.from.net_holder(self.id, seen.held)?;
+        self.enabled_deep().then(|| {
+            let held = HeldWaiting {
+                words: format!("the net has something enabled and is held by {who}"),
+                path: Vec::new(),
+                token: None,
+                holder,
+            };
+            (held, net)
+        })
     }
 
     /// The first firing reserved in this net, by id, or else in a net
@@ -1595,7 +1639,7 @@ impl Net {
                             top.where_said(path)
                         ),
                         path: path.clone(),
-                        token: self.waiting_token(place, token),
+                        token: Some(self.waiting_token(place, token)),
                         holder: found.under(path),
                     });
                 }

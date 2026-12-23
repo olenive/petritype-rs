@@ -9,7 +9,7 @@
 //! net, as a field and in the words; and it finds from the loaded net the
 //! firing that has the thread a net inside waits for, and names the net of
 //! one that holds the net asked, or a net around it, where something is
-//! due there.
+//! due or enabled there.
 
 use petritype::{Net, NetId, PlaceId};
 
@@ -70,7 +70,7 @@ pub(super) fn wire(
 }
 
 /// [`wire`], `whose` the net of the firing that holds the net something is
-/// due in, where that is around `asked`.
+/// due in, or `asked` itself, where that is around `asked`.
 pub(super) fn wire_held(
     asked: &Net,
     prefix: &[PathStep],
@@ -80,6 +80,22 @@ pub(super) fn wire_held(
 ) -> protocol::Waiting {
     let way = |steps: &[petritype::PathStep]| way(asked, prefix, steps);
     let named = |net: &Net| Named::in_tree(net, loaded);
+    // The firing that holds a net, which `words` name by its net, and the
+    // words with that net named as a request addresses it.
+    let of_the_net = |held: &petritype::WaitingHolder, words: &str| {
+        let (holder, named) = match whose {
+            Some(HolderAround { address, named }) => {
+                (holder(held, &|_| address.clone()), Some(named))
+            }
+            None => (holder(held, &way), None),
+        };
+        let inside = || named_at(asked, held.path.as_deref()?, loaded);
+        let words = match named.cloned().or_else(inside) {
+            Some(named) => renamed(words, &[("of ", named)]),
+            None => words.to_owned(),
+        };
+        (holder, words)
+    };
     let (path, nested_id) = way(found.path());
     let mut said = protocol::Waiting {
         kind: WaitingKind::Launch,
@@ -123,19 +139,10 @@ pub(super) fn wire_held(
                 _ => WaitingDue::Fire,
             });
             said.switched_off = Some(clock.switched_off);
-            said.holder = clock.holder.as_ref().map(|held| {
-                let (holder, named) = match whose {
-                    Some(HolderAround { address, named }) => {
-                        (holder(held, &|_| address.clone()), Some(named))
-                    }
-                    None => (holder(held, &way), None),
-                };
-                let inside = || named_at(asked, held.path.as_deref()?, loaded);
-                if let Some(named) = named.cloned().or_else(inside) {
-                    said.words = renamed(&said.words, &[("of ", named)]);
-                }
-                holder
-            });
+            if let Some(held) = &clock.holder {
+                let (holder, words) = of_the_net(held, &said.words);
+                (said.holder, said.words) = (Some(holder), words);
+            }
         }
         petritype::Waiting::Switch(switch) => {
             said.kind = WaitingKind::Switch;
@@ -174,8 +181,14 @@ pub(super) fn wire_held(
         }
         petritype::Waiting::Held(held) => {
             said.kind = WaitingKind::Held;
-            said.token = Some(token(&held.token));
-            said.holder = Some(holder(&held.holder, &way));
+            said.token = held.token.as_ref().map(token);
+            if held.token.is_some() {
+                said.holder = Some(holder(&held.holder, &way));
+            } else {
+                // The net asked is itself held, by a firing around it.
+                let (holder, words) = of_the_net(&held.holder, &said.words);
+                (said.holder, said.words) = (Some(holder), words);
+            }
         }
         _ => {}
     }

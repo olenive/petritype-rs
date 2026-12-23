@@ -199,7 +199,8 @@ net's own transitions; each returns at launch, and `net.wait(&[firing])`, `net.c
 - **Threads.** A transition function runs on a thread of its own unless its transition is `inline` or it is async.
   A tree of nets has one thread limit, 16 until a call states another; a call on a thread counts against it,
   `1 / per_thread` of a thread, until the net records how its firing ended. A transition has one firing under way at a
-  time unless it declares more: `.auto_concurrency(20).per_thread(10)` runs twenty on two threads.
+  time unless it declares more: `.auto_concurrency(20).per_thread(10)` runs twenty at once, each on a thread of its
+  own, which count as two against that limit.
 - **The real-time limit**, five minutes unless the transition or the net declares one. A firing out of time fails;
   a function on a thread cannot be stopped, so it runs on, abandoned, its result refused, and nothing launches in
   its tree until it returns (`net.abandoned()`). A run that would launch there ends with `FunctionStillRunning`, or

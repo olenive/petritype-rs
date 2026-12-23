@@ -1906,7 +1906,7 @@ impl TransitionBuilder<'_> {
     ///     .per_thread(10);
     /// let mut net = b.build()?;
     ///
-    /// // Two threads hold all twenty fetches at once.
+    /// // All twenty fetches run at once, each on a thread of its own, and count as two.
     /// let two = Mode::ConcurrentWith { threads: NonZeroUsize::new(2).unwrap() };
     /// let summary = drivers::run(&mut net, two, Limits::default())?;
     /// assert_eq!(summary.counts.landed, 20);

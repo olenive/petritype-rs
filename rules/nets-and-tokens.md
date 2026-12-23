@@ -6,11 +6,11 @@
    places, transitions, arcs, limits, keys and ports are fixed once it is
    built.
 2. Within one net no two of the places it declares share a name, nor two
-   transitions, parameters or controls, nor two keys of one place, nor
-   two input arcs or two output arcs of one transition. No place, key,
+   transitions, parameters or controls, nor two keys of one place, nor two
+   input arcs or two output arcs of one transition. No place, key,
    transition, arc, group, template, control or parameter has the empty
    name, nor does a designer's filter, guard, priority, selector, timing,
-   deadline, placement function or binding function.
+   deadline, wait between tries, placement function or binding function.
 3. A net may carry named parameters. Its guards, priorities, selector,
    timings, deadlines, binding functions and transition functions are
    handed the ones they name, and a standard filter may compare a key
@@ -95,11 +95,12 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
     whose guard says no is not enabled in that piece of work, and holds
     no lower priority back.
 15. Within one net, one name stands for one function among its filters,
-    guards, priorities, selector, timings, deadlines, placement functions
-    and binding functions. No designer's function takes the name of a
-    standard filter or guard, no designer's timing or deadline that of a
-    standard timing, and no designer's binding function that of a
-    standard binding function.
+    guards, priorities, selector, timings, deadlines, waits between tries,
+    placement functions and binding functions. No designer's function takes
+    the name of a standard filter or guard, no designer's timing or
+    deadline that of a standard timing, no designer's wait that of a
+    standard wait, and no designer's binding function that of a standard
+    binding function.
 
 Drawn: a row in the transition's box, `reads external state`, followed by
 `: the clock` where it says what it reads, and by `, rechecked every 1s`

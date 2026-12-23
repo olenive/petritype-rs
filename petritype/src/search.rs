@@ -1525,6 +1525,7 @@ impl<'s> Search<'s> {
         chosen: &[Option<Chosen>],
     ) -> Option<Vec<(usize, Vec<usize>)>> {
         use crate::binding_function::StandardKind;
+        use crate::shares::Sharer;
         let transition = self.transition;
         let binding = transition
             .binding
@@ -1543,159 +1544,59 @@ impl<'s> Search<'s> {
                 Err(refusal) => self.bound_failed(&refusal),
             }
         }
-        // What each arc takes, where known: the engine's picks, each arc of
-        // all left to the default at its least, and each it decides at what
-        // it is given so far.
-        let mut counts: Vec<Option<u32>> = chosen
+        // What each arc takes, where known: the engine's picks, and each arc
+        // of all left to the default at its least.
+        let mut known: Vec<Option<u32>> = chosen
             .iter()
             .map(|chosen| chosen.as_ref().map(crate::limits::chosen_count))
             .collect();
         for (arc, &(_, kind)) in transition.inputs.iter().enumerate() {
             if kind.takes_every() && !decides.contains(&arc) {
-                counts[arc] = Some(at_least(arc));
+                known[arc] = Some(at_least(arc));
             }
         }
-        let mut taking = leasts.clone();
-        let fits = |at: usize, taking: &[u32]| -> Option<u32> {
+        let aside: Vec<usize> = decides
+            .iter()
+            .map(|&arc| self.aside_in(transition.inputs[arc].0).len())
+            .collect();
+        // The most that fits an arc beside what each it decides takes.
+        let fits = |at: usize, taking: &[usize]| -> Option<usize> {
             if !self.limited {
                 return None;
             }
-            let mut counts = counts.clone();
+            let mut counts = known.clone();
             for (&arc, &count) in decides.iter().zip(taking) {
-                counts[arc] = Some(count);
+                counts[arc] = Some(crate::place::count_u32(count));
             }
-            let arc = decides[at];
             crate::limits::take_all_limit_after(
                 self.places,
                 transition,
-                arc,
-                self.aside_in(transition.inputs[arc].0).len(),
+                decides[at],
+                aside[at],
                 self.reserved,
                 &counts,
             )
-            .map(|(most, _, _)| most)
+            .map(|(most, _, _)| most as usize)
         };
         let place_of = |at: usize| transition.inputs[decides[at]].0;
-        // The positions given each place so far, and what each arc is given.
-        let mut given: Vec<(PlaceId, usize)> = Vec::new();
-        let mut answer: Vec<Vec<usize>> = vec![Vec::new(); decides.len()];
-        let pool = |at: usize, given: &[(PlaceId, usize)]| -> Vec<usize> {
-            handed[at]
-                .iter()
-                .map(|&(position, _)| position)
-                .filter(|&position| !given.contains(&(place_of(at), position)))
-                .collect()
-        };
-        if standard.kind == StandardKind::EvenShares {
-            for at in 0..decides.len() {
-                let free = pool(at, &given);
-                let least = leasts[at] as usize;
-                if free.len() < least {
-                    return None;
-                }
-                answer[at] = free[..least].to_vec();
-                given.extend(answer[at].iter().map(|&position| (place_of(at), position)));
-            }
-            for at in 0..decides.len() {
-                if fits(at, &taking).is_some_and(|bound| bound < taking[at]) {
-                    return None;
-                }
-            }
-            let mut moved = true;
-            while moved {
-                moved = false;
-                for at in 0..decides.len() {
-                    if fits(at, &taking).is_some_and(|bound| taking[at] >= bound) {
-                        continue;
-                    }
-                    let Some(&next) = pool(at, &given).first() else {
-                        continue;
-                    };
-                    answer[at].push(next);
-                    given.push((place_of(at), next));
-                    taking[at] += 1;
-                    moved = true;
-                }
-            }
+        let arcs: Vec<Sharer> = (0..decides.len())
+            .map(|at| Sharer {
+                place: (0..at)
+                    .find(|&first| place_of(first) == place_of(at))
+                    .unwrap_or(at),
+                candidates: handed[at].len(),
+                least: leasts[at] as usize,
+            })
+            .collect();
+        let candidate = |at: usize, n: usize| handed[at][n].0;
+        let shares = if standard.kind == StandardKind::EvenShares {
+            crate::shares::even_shares(&arcs, candidate, fits)
         } else {
-            for at in 0..decides.len() {
-                let free = pool(at, &given);
-                let mut count = fits(at, &taking).map_or(free.len(), |bound| {
-                    free.len().min(usize::try_from(bound).unwrap_or(usize::MAX))
-                });
-                if let Some(most) = most {
-                    count = count.min(most as usize);
-                }
-                // Each later arc it decides on a place this one shares is
-                // left its least of their candidates.
-                loop {
-                    if count < leasts[at] as usize {
-                        return None;
-                    }
-                    if self.leaves_leasts(at, &free[..count], handed, &given, &leasts) {
-                        break;
-                    }
-                    if count == 0 {
-                        return None;
-                    }
-                    count -= 1;
-                }
-                answer[at] = free[..count].to_vec();
-                given.extend(answer[at].iter().map(|&position| (place_of(at), position)));
-                taking[at] = u32::try_from(count).unwrap_or(u32::MAX);
-            }
-        }
-        Some(
-            decides
-                .iter()
-                .zip(answer)
-                .map(|(&arc, mut positions)| {
-                    positions.sort_unstable();
-                    (arc, positions)
-                })
-                .collect(),
-        )
-    }
-
-    /// Whether, once the arc at `at` among those the standard binding
-    /// function decides takes `taking` beside what `given` holds, each
-    /// later one it decides on a place it shares can still take its least
-    /// of the candidates it was `handed`, the oldest first.
-    fn leaves_leasts(
-        &self,
-        at: usize,
-        taking: &[usize],
-        handed: &[Vec<(usize, TokenId)>],
-        given: &[(PlaceId, usize)],
-        leasts: &[u32],
-    ) -> bool {
-        let transition = self.transition;
-        let decides = &transition
-            .binding
-            .as_ref()
-            .expect("the build checked a binding function")
-            .decides;
-        let place_of = |at: usize| transition.inputs[decides[at]].0;
-        let place = place_of(at);
-        if !(at + 1..decides.len()).any(|later| place_of(later) == place) {
-            return true;
-        }
-        let mut used: Vec<(PlaceId, usize)> = given.to_vec();
-        used.extend(taking.iter().map(|&position| (place, position)));
-        for later in at + 1..decides.len() {
-            let least = leasts[later] as usize;
-            let free: Vec<usize> = handed[later]
-                .iter()
-                .map(|&(position, _)| position)
-                .filter(|&position| !used.contains(&(place_of(later), position)))
-                .take(least)
-                .collect();
-            if free.len() < least {
-                return false;
-            }
-            used.extend(free.into_iter().map(|position| (place_of(later), position)));
-        }
-        true
+            let most = most.map(|most| most as usize);
+            crate::shares::declaration_order(&arcs, candidate, fits, most)
+        }?;
+        // Each arc's are in the order of its candidates, oldest first.
+        Some(decides.iter().copied().zip(shares).collect())
     }
 
     /// The free tokens the filter of the arc at `arc`, which the binding

@@ -598,6 +598,7 @@ pub mod routing;
 mod said;
 mod sealed;
 mod search;
+mod shares;
 mod sharing;
 mod snapshot;
 pub mod style;

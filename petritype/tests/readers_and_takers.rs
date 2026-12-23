@@ -1960,7 +1960,7 @@ fn a_port_token_being_read_is_refused_through_the_window_too() {
         matches!(
             &refused,
             NetError::BeingRead { reader: Some((reader, _)), path, .. }
-                if *reader == patrol && path == &[PathStep::Subnet { place: level_1.id() }]
+                if *reader == patrol && **path == [PathStep::Subnet { place: level_1.id() }]
         ),
         "{refused:?}"
     );

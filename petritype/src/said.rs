@@ -936,6 +936,7 @@ mod tests {
                 name: "Approve".to_owned(),
                 path,
                 reserved,
+                between_tries: false,
                 names,
             };
             let said = Said::of(&error, None).expect("the library's own error");
@@ -1071,11 +1072,13 @@ mod tests {
             (
                 Box::new(NetError::BeingRead {
                     place: PlaceId::new(1),
-                    name: "Inbox".to_owned(),
+                    name: "Inbox".into(),
                     token: TokenId::new(0),
                     act: "remove a token from",
                     reader: Some((TransitionId::new(0), "Peek".into())),
-                    path: path.clone(),
+                    firing: Some(FiringId::new(1)),
+                    abandoned: None,
+                    path: path.clone().into(),
                     names: names.clone(),
                 }),
                 vec![
@@ -1090,6 +1093,7 @@ mod tests {
                     name: "Turn".to_owned(),
                     path: path.clone(),
                     reserved: false,
+                    between_tries: false,
                     names: names.clone(),
                 }),
                 vec![own, ("\"Turn\" (TransitionId(0))", "\"Turn\"")],
@@ -1225,6 +1229,7 @@ mod tests {
             name: "Turn".to_owned(),
             path: path.clone(),
             reserved,
+            between_tries: false,
             names: None,
         };
         let stopped = FunctionStillRunning {
@@ -1529,6 +1534,7 @@ mod tests {
                     name: "Work".to_owned(),
                     path: path.clone(),
                     reserved: true,
+                    between_tries: false,
                     names: names.clone(),
                 }),
                 "place \"Yard\" is given a net that cannot come under this net's clock: transition \
@@ -1591,11 +1597,13 @@ mod tests {
     fn a_refusal_for_a_reader_outside_names_its_nets_in_its_own_words() {
         let error = NetError::BeingRead {
             place: PlaceId::new(1),
-            name: "Inbox".to_owned(),
+            name: "Inbox".into(),
             token: TokenId::new(0),
             act: "remove a token from",
             reader: Some((TransitionId::new(0), "Peek".into())),
-            path: way().0,
+            firing: Some(FiringId::new(1)),
+            abandoned: None,
+            path: way().0.into(),
             names: way().1,
         };
         assert_eq!(

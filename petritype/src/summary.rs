@@ -916,6 +916,7 @@ impl Net {
                 name: self.transitions[index].name.clone(),
                 path: Vec::new(),
                 reserved: !self.transitions[index].in_flight(),
+                between_tries: self.transitions[index].is_between_tries(),
                 names: None,
             }),
             None => Ok(()),
@@ -941,6 +942,7 @@ impl Net {
                 name,
                 path,
                 reserved,
+                between_tries,
                 ..
             }) = inside.net.check_landed_in_tree()
             {
@@ -952,6 +954,7 @@ impl Net {
                     names: self.way_names(&path),
                     path,
                     reserved,
+                    between_tries,
                 });
             }
         });

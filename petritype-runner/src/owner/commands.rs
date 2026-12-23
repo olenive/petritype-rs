@@ -493,8 +493,8 @@ impl Owner {
                 RpcError::new(
                     ErrorCode::InvalidParams,
                     format!(
-                        "a firing of the net is reserved or in flight ({said}), and a clock is \
-                         given only to a net at rest"
+                        "a firing of the net is reserved, in flight or between tries ({said}), \
+                         and a clock is given only to a net at rest"
                     ),
                 )
             }

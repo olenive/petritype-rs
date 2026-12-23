@@ -1482,6 +1482,7 @@ impl Net {
                     name,
                     path,
                     reserved,
+                    between_tries,
                     ..
                 }) => {
                     let step = crate::error::PathStep::Token {
@@ -1496,6 +1497,7 @@ impl Net {
                         names: self.way_names(&path),
                         path,
                         reserved,
+                        between_tries,
                     });
                 }
                 Err(refused) => return Err(refused),

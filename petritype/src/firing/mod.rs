@@ -122,7 +122,6 @@ use crate::erased::{
     ErasedFn, ErasedInput, ErasedInputs, ErasedOutcome, Function, OwnedInput, OwnedRead,
     OwnedTaken, TakenToken as ErasedTaken,
 };
-use crate::error::PathStep;
 use crate::error::{NetError, Panicked};
 use crate::event::Event;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
@@ -234,58 +233,6 @@ impl Net {
         transition.is_of(self.id) && (transition.0 as usize) < self.transitions.len()
     }
 
-    /// The transition of the firing that reads `token` of `place` launched
-    /// first, by the net's clock, and at the same instant the lower firing
-    /// id, by id and name, and the path to the net it is in when that is
-    /// not this one: a transition of this net, or, for a window, one of its
-    /// subnet's that reads the port. `None` with no path when no such firing
-    /// is found here, which leaves a firing of a net around this one.
-    pub(crate) fn reader_of(
-        &self,
-        place: PlaceId,
-        token: TokenId,
-    ) -> (Option<(TransitionId, String)>, Vec<PathStep>) {
-        let own = self
-            .transitions
-            .iter()
-            .enumerate()
-            .flat_map(|(index, slot)| {
-                slot.flights
-                    .iter()
-                    .filter(|flight| flight.reading.contains(&(place, token)))
-                    .map(move |flight| (flight.reserved_at, flight.id.0, index, slot))
-            })
-            .min_by_key(|&(at, firing, ..)| (at, firing))
-            .map(|(_, _, index, slot)| (index, slot));
-        if let Some((index, slot)) = own {
-            return (
-                Some((TransitionId::of(self.id, index), slot.name.clone())),
-                Vec::new(),
-            );
-        }
-        let subnet = self
-            .places
-            .get(place.0 as usize)
-            .and_then(|slot| slot.meta.window)
-            .and_then(|window| {
-                let holder = self.places[window.subnet.0 as usize].subnet.as_deref()?;
-                Some((window, &holder.net))
-            });
-        let Some((window, subnet)) = subnet else {
-            return (None, Vec::new());
-        };
-        let (reader, mut path) = subnet.reader_of(window.port, token);
-        if reader.is_some() {
-            path.insert(
-                0,
-                PathStep::Subnet {
-                    place: window.subnet,
-                },
-            );
-        }
-        (reader, path)
-    }
-
     /// Whether a launched firing, not one reserved, reads `token` of
     /// `place`, or a function this net abandoned keeps it: here, or, for a
     /// window, in its subnet. What a transition that waits for the token
@@ -327,18 +274,26 @@ impl Net {
         })
     }
 
-    /// The refusal of `act` on a token a firing in flight reads, naming the
-    /// firing ([`NetError::BeingRead`]).
+    /// The refusal of `act` on a token a firing in flight reads, or that an
+    /// abandoned function keeps, naming the firing ([`NetError::BeingRead`]).
     pub(crate) fn being_read(&self, place: PlaceId, token: TokenId, act: &'static str) -> NetError {
-        let (reader, path) = self.reader_of(place, token);
+        let found = self.token_holder(place, token);
+        let path = found
+            .as_ref()
+            .and_then(|found| found.holder.path.clone())
+            .unwrap_or_default();
         NetError::BeingRead {
             place,
-            name: self.place_name(place),
+            name: self.place_name(place).into_boxed_str(),
             token,
             act,
-            reader: reader.map(|(transition, name)| (transition, name.into_boxed_str())),
+            reader: found
+                .as_ref()
+                .map(|found| (found.holder.transition, found.holder.name.as_str().into())),
+            firing: found.as_ref().map(|found| found.holder.firing),
+            abandoned: found.as_ref().and_then(|found| found.abandoned),
             names: self.way_names(&path),
-            path,
+            path: path.into_boxed_slice(),
         }
     }
 }

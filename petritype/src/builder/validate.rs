@@ -1497,6 +1497,7 @@ fn under_no_clock(place: &str, refusal: NetError) -> BuildError {
             name,
             path,
             reserved,
+            between_tries,
             names,
         } => BuildError::InFlight {
             place: place.to_owned(),
@@ -1504,6 +1505,7 @@ fn under_no_clock(place: &str, refusal: NetError) -> BuildError {
             name,
             path,
             reserved,
+            between_tries,
             names,
         },
         other => unreachable!("only a firing reserved or in flight is refused: {other}"),

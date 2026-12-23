@@ -972,7 +972,7 @@ fn a_factory_s_net_with_a_firing_reserved_inside_is_named_as_not_loaded() {
             (
                 "invalid_params".to_owned(),
                 format!(
-                    "a firing of the net is reserved or in flight (transition \"Inspect\" is \
+                    "a firing of the net is reserved, in flight or between tries (transition \"Inspect\" is \
                      reserved in {ship}, which token 0 at place \"Yard\" carries), and a clock is \
                      given only to a net at rest"
                 )

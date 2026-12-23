@@ -351,7 +351,6 @@ pub(super) fn said_nets<'a>(
     match error {
         NetError::CarrierBusy { path, .. }
         | NetError::TokensBeingRead { path, .. }
-        | NetError::BeingRead { path, .. }
         | NetError::InFlight { path, .. } => way_nets(asked, path),
         // A function in a net around, whose way is empty, names no net.
         NetError::FunctionStillRunning(refused) => std::iter::once(refused)
@@ -367,6 +366,7 @@ pub(super) fn said_nets<'a>(
             }
             _ => Vec::new(),
         },
+        NetError::BeingRead { path, .. } => way_nets(asked, path),
         NetError::ThreadUnavailable(refused) => way_nets(asked, &refused.path),
         NetError::NoSpawner(refused) => way_nets(asked, &refused.path),
         NetError::WaitWouldBlock(refused) => way_nets(asked, &refused.path),

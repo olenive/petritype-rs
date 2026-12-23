@@ -799,8 +799,12 @@ pub enum BuildError {
         /// The way down to the transition from the net given, as
         /// [`NetError::InFlight`]'s `path`.
         path: Vec<PathStep>,
-        /// Whether its firings are all reserved, none launched.
+        /// Whether none of its firings is in flight, as
+        /// [`NetError::InFlight`]'s.
         reserved: bool,
+        /// Whether each of them is between tries, as
+        /// [`NetError::InFlight`]'s.
+        between_tries: bool,
         /// The way's places and nets by name, as [`NetError::InFlight`]'s.
         names: Option<Box<CarrierNames>>,
     },
@@ -2782,8 +2786,8 @@ pub enum NetError {
     /// the firing first, or cancel
     /// it ([`cancel_in_flight`](crate::Net::cancel_in_flight)), which a
     /// reservation needs; a driver never returns with one airborne. The
-    /// words say "is reserved" where the transition's firings are all
-    /// reserved, and "is in flight" otherwise.
+    /// words say "is in flight" where one of the transition's firings is, "is
+    /// between tries" where each is, and "is reserved" otherwise.
     #[error("{}", own_words(&in_flight_pieces(self)))]
     InFlight {
         /// The first transition with a firing in flight or reserved, in
@@ -2795,8 +2799,11 @@ pub enum NetError {
         /// step per level, outer to inner, as [`FiringFailed::path`] names
         /// them. Empty for one of the net's own.
         path: Vec<PathStep>,
-        /// Whether its firings are all reserved, none launched.
+        /// Whether none of its firings is in flight: each is reserved or
+        /// between tries.
         reserved: bool,
+        /// Whether each of them is between tries.
+        between_tries: bool,
         /// The way's places and nets by name, for the message; `None` for
         /// one of the net's own.
         names: Option<Box<CarrierNames>>,
@@ -3042,33 +3049,42 @@ pub enum NetError {
         removed: u32,
     },
     /// An act that needs a token alone, asked of a token a firing in flight
-    /// reads: removing or replacing it, setting the tokens of its place, or
-    /// reaching into the nets it carries
-    /// ([`Net::nested_scope`](crate::Net::nested_scope)), by the program, a
-    /// command or a transition function writing into a net it reaches. Any
-    /// number of firings may read a token, and it stays in its place, but
-    /// nothing changes it, takes it away or runs its nets until every
-    /// reader has landed. The net is unchanged.
+    /// reads, or that the abandoned function of a firing was handed: removing
+    /// or replacing it, setting the tokens of its place, or reaching into the
+    /// nets it carries ([`Net::nested_scope`](crate::Net::nested_scope)), by
+    /// the program, a command or a transition function writing into a net it
+    /// reaches. Any number of firings may read a token, and it stays in its
+    /// place, but nothing changes it, takes it away or runs its nets until
+    /// every reader has landed and every such function has returned. The net
+    /// is unchanged.
     #[error("{}", own_words(&being_read_pieces(self)))]
     BeingRead {
         /// The place, as the caller named it.
         place: PlaceId,
-        /// Its name, for the message.
-        name: String,
+        /// Its name, for the message, boxed to keep the error small.
+        name: Box<str>,
         /// The token being read.
         token: TokenId,
         /// What was asked: `"remove a token from"`, `"replace a token in"`,
         /// `"set the tokens of"` or `"reach into a token of"`.
         act: &'static str,
-        /// The transition of the firing that reads the token launched first
-        /// ([`token_held_by`](crate::Net::token_held_by)'s order), with its
-        /// name, boxed to keep the error small; `None` for a firing of a net
+        /// The transition of the firing that holds the token, the one
+        /// launched first where several do
+        /// ([`token_held_by`](crate::Net::token_held_by)'s order): one that
+        /// reads it, or whose abandoned function keeps it, with its name,
+        /// boxed to keep the error small; `None` for a firing of a net
         /// around the one asked, which it cannot name.
         reader: Option<(TransitionId, Box<str>)>,
+        /// That firing, in its net; `None` where `reader` is.
+        firing: Option<FiringId>,
+        /// Why that firing's function was abandoned, where its abandoned
+        /// function keeps the token, until it returns; `None` for a firing
+        /// that reads it, until it lands.
+        abandoned: Option<crate::event::FailureKind>,
         /// Where that transition is when it is not in the net asked: the
         /// subnet whose port holds the token, as [`FiringFailed::path`]
         /// names it.
-        path: Vec<PathStep>,
+        path: Box<[PathStep]>,
         /// The way's places and nets by name, for the message; `None` for
         /// the net asked.
         names: Option<Box<CarrierNames>>,
@@ -7185,8 +7201,19 @@ fn held_by_firings(held: u32, present: u32) -> String {
     }
 }
 
+/// What the firings of a transition are, in a refusal's words, the Python
+/// library's: in flight where one is, `reserved` where none is, and between
+/// tries where each is.
+fn stage(reserved: bool, between_tries: bool) -> &'static str {
+    match (reserved, between_tries) {
+        (false, _) => "in flight",
+        (true, false) => "reserved",
+        (true, true) => "between tries",
+    }
+}
+
 /// [`BuildError::InFlight`]'s message: the place, and the transition, by
-/// its name and its id, reserved or in flight, and where it is.
+/// its name and its id, what its firings are, and where it is.
 pub(crate) fn build_in_flight_pieces(error: &BuildError) -> Vec<Piece> {
     let BuildError::InFlight {
         place,
@@ -7194,12 +7221,13 @@ pub(crate) fn build_in_flight_pieces(error: &BuildError) -> Vec<Piece> {
         name,
         path,
         reserved,
+        between_tries,
         names,
     } = error
     else {
         unreachable!("the words of an InFlight");
     };
-    let stage = if *reserved { "reserved" } else { "in flight" };
+    let stage = stage(*reserved, *between_tries);
     let mut pieces = vec![
         Piece::text(format!(
             "place {place:?} is given a net that cannot come under this net's clock: transition \
@@ -7213,19 +7241,20 @@ pub(crate) fn build_in_flight_pieces(error: &BuildError) -> Vec<Piece> {
 }
 
 /// [`NetError::InFlight`]'s message: the transition, by its name and its
-/// id, whether it is reserved or in flight, and where it is.
+/// id, what its firings are, and where it is.
 pub(crate) fn in_flight_pieces(error: &NetError) -> Vec<Piece> {
     let NetError::InFlight {
         transition,
         name,
         path,
         reserved,
+        between_tries,
         names,
     } = error
     else {
         unreachable!("the words of an InFlight");
     };
-    let stage = if *reserved { "reserved" } else { "in flight" };
+    let stage = stage(*reserved, *between_tries);
     let mut pieces = vec![
         Piece::text(format!("transition {name:?}")),
         Piece::ids(format!(" ({transition:?})"), ""),
@@ -7244,6 +7273,8 @@ pub(crate) fn being_read_pieces(error: &NetError) -> Vec<Piece> {
         token,
         act,
         reader,
+        firing,
+        abandoned,
         path,
         names,
     } = error
@@ -7253,10 +7284,29 @@ pub(crate) fn being_read_pieces(error: &NetError) -> Vec<Piece> {
     let mut pieces = vec![
         Piece::text(format!("cannot {act} place {name:?}")),
         Piece::ids(format!(" ({place:?})"), ""),
-        Piece::text(": token "),
+        Piece::text(": "),
+    ];
+    if let (Some((_, reader)), Some(firing), Some(kind)) = (reader, firing, abandoned) {
+        pieces.push(Piece::text(format!(
+            "the function of {}",
+            firing_of(*firing, reader)
+        )));
+        pieces.extend(way_pieces(path, names.as_deref()));
+        pieces.extend([
+            Piece::text(format!(
+                ", abandoned when its firing {}, was handed token ",
+                abandoned_how(*kind)
+            )),
+            Piece::ids(format!("{token:?}"), token.to_string()),
+            Piece::text(format!(", until it returns, and {ABANDONED_TOKEN_WHY}")),
+        ]);
+        return pieces;
+    }
+    pieces.extend([
+        Piece::text("token "),
         Piece::ids(format!("{token:?}"), token.to_string()),
         Piece::text(" is being read by "),
-    ];
+    ]);
     pieces.extend(reader_pieces(
         reader.as_ref().map(|(_, name)| &**name),
         path,

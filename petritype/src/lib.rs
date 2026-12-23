@@ -558,6 +558,7 @@ struct Readme;
 
 mod arc;
 mod arity;
+mod aside;
 pub mod binding_function;
 mod builder;
 mod carried;

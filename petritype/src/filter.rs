@@ -1323,6 +1323,20 @@ impl<'f> Resolved<'f> {
             Some(node) => Node::AllOf(vec![node, pin]),
         });
     }
+
+    /// The values its keys are pinned to ([`pin`](Resolved::pin)), in the
+    /// order pinned; none where it is not.
+    pub(crate) fn pinned(&self) -> Vec<Option<KeyValue>> {
+        let pinned = |node: &Node<'_>| match node {
+            Node::Pin { value, .. } => Some(value.clone()),
+            _ => None,
+        };
+        match &self.node {
+            Some(Node::AllOf(nodes)) => nodes.iter().filter_map(pinned).collect(),
+            Some(node) => pinned(node).into_iter().collect(),
+            None => Vec::new(),
+        }
+    }
 }
 
 #[cfg(test)]

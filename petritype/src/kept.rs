@@ -72,6 +72,7 @@ use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::aside::Aside;
 use crate::clock::SystemTime;
 use crate::deep::Busy;
 use crate::error::{NotEnabledReason, SelectionFailed, SelectionFault};
@@ -79,7 +80,7 @@ use crate::filter_answers::FilterAnswers;
 use crate::ids::{PlaceId, TokenId, TransitionId};
 use crate::net::Net;
 use crate::priority::PriorityInfo;
-use crate::search::{Aside, Found, Notes, handed, question, search_setting_aside};
+use crate::search::{Found, Notes, handed, question, search_setting_aside};
 use crate::shared_answers::SharedAnswers;
 use crate::transition::TransitionSlot;
 
@@ -1306,10 +1307,7 @@ impl Net {
             self,
             slot,
             Busy::launching(),
-            Aside {
-                reserved: &held,
-                ..Aside::default()
-            },
+            &mut Aside::reserving(&held),
             notes,
         );
         // Where it cannot launch, the search counting the tokens in use:
@@ -1342,10 +1340,7 @@ impl Net {
             self,
             slot,
             Busy::enabling(),
-            Aside {
-                reserved: &self.held_room(),
-                ..Aside::default()
-            },
+            &mut Aside::reserving(&self.held_room()),
             notes,
         )
     }
@@ -1442,28 +1437,18 @@ impl Net {
             return (0, None);
         };
         let room = slot.room();
-        let mut aside: Vec<(PlaceId, usize)> = Vec::new();
-        let mut read: Vec<(PlaceId, usize)> = Vec::new();
-        // The room in places with a capacity the bindings found reserve,
-        // beside what a firing of a net around holds here.
-        let mut reserved: Vec<(PlaceId, u32)> = self.held_room();
+        // The tokens the bindings found take and read, and the room in
+        // places with a capacity they reserve, beside what a firing of a net
+        // around holds here.
+        let mut aside = Aside::reserving(&self.held_room());
+        aside.counting();
         let mut degree = 0;
         let mut next = Some(launch.clone());
         while degree < room {
             let found = match next.take() {
                 Some(found) => Some(found),
                 None => match catch_unwind(AssertUnwindSafe(|| {
-                    search_setting_aside(
-                        self,
-                        slot,
-                        Busy::launching(),
-                        Aside {
-                            taken: &aside,
-                            reserved: &reserved,
-                            read: &read,
-                        },
-                        notes,
-                    )
+                    search_setting_aside(self, slot, Busy::launching(), &mut aside, notes)
                 })) {
                     Ok(found) => found,
                     Err(payload) => return (degree, Some(Fault::of_payload(payload).0)),
@@ -1476,25 +1461,29 @@ impl Net {
             if degree == room {
                 break;
             }
-            let before = (aside.len(), reserved.len());
+            let mut nothing = true;
             for (&(place, kind), chosen) in slot.inputs.iter().zip(&found) {
-                let positions = chosen.positions().into_iter().map(|at| (place, at));
-                if kind.consumes() {
-                    aside.extend(positions);
-                } else {
-                    read.extend(positions);
+                for at in chosen.positions() {
+                    if kind.consumes() {
+                        aside.taken.mark(place, at);
+                        nothing = false;
+                    } else {
+                        aside.read.mark(place, at);
+                    }
                 }
             }
             if slot.limited {
                 let counts: Vec<u32> = found.iter().map(crate::limits::chosen_count).collect();
                 let times = crate::search::times_of(slot, &found);
+                let reserved = aside.reserved();
                 if let Ok(reserving) =
-                    crate::limits::reservation(&self.places, slot, &counts, &reserved, times)
+                    crate::limits::reservation(&self.places, slot, &counts, reserved, times)
                 {
-                    reserved.extend(reserving);
+                    nothing &= reserving.is_empty();
+                    aside.reserve(&reserving);
                 }
             }
-            if (aside.len(), reserved.len()) == before {
+            if nothing {
                 // A binding that takes nothing and reserves no room is found
                 // again, as often as there is room.
                 return (room, None);

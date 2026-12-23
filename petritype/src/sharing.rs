@@ -174,7 +174,7 @@ mod tests {
             net,
             &net.transitions[0],
             Busy::enabling(),
-            crate::search::Aside::default(),
+            &mut crate::aside::Aside::default(),
             &std::cell::RefCell::default(),
         )
     }

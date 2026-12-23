@@ -798,7 +798,8 @@ impl Owner {
     /// that a request's own firing held back until it was launched or
     /// cancelled, a try due whose transition a request switched on or whose
     /// wait it shortened, or one that a failure held back until it had
-    /// stopped the run.
+    /// stopped the run; and for a firing whose wait a request made fail, its
+    /// transition switched on or off.
     /// `None` while none is. Not running, the owner sets no
     /// timer for a timed transition, a recheck or `until`. A transition
     /// function's return is told by
@@ -855,7 +856,8 @@ impl Owner {
         // to launch it, and at its deadline, to fail it (PROTOCOL.md §6.3).
         // One due that a call since let go of, or made due, is launched at
         // once, and one past its deadline in a net a call since let go of
-        // fails, as does one whose wait a call since made fail.
+        // fails, as does one whose wait a call since made fail, its
+        // transition switched on or off.
         if !still
             && loaded.let_go
             && (net.a_due_try_would_launch() || net.a_firing_between_tries_would_fail())

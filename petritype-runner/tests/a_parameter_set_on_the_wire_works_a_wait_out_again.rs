@@ -7,10 +7,13 @@
 //! sooner (PROTOCOL.md §6.3). No test sleeps or polls: the clock stands
 //! still or reads a source moved by hand.
 
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use petritype::control::{Control, Value as Pressed};
-use petritype::{Clock, Command, FailureKind, Lent, ManualTime, Net, NetBuilder, TakeArc, Timing};
+use petritype::{
+    Clock, Command, FailureKind, Lent, Loan, ManualTime, Net, NetBuilder, TakeArc, Timing,
+};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -19,7 +22,10 @@ use serde_json::{Value, json};
 #[allow(dead_code)]
 mod gate;
 
-use gate::{Wakes, settle};
+use gate::{Gate, Wakes, refusing_executor, settle};
+
+/// The executor takes every task.
+static REFUSING: AtomicBool = AtomicBool::new(false);
 
 fn secs(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
@@ -174,15 +180,21 @@ struct H {
 
 impl H {
     fn load(moving: bool, failing: u32) -> H {
+        H::load_with(moving, move |b| till(b, failing))
+    }
+
+    /// The net `make` builds, loaded, its `Charge` fired once.
+    fn load_with(moving: bool, make: impl Fn(&mut NetBuilder) + Send + Sync + 'static) -> H {
         let hand = ManualTime::new(nine());
         let source = hand.clone();
         let entry = NetEntry::new("till", move |_: &Params| -> Result<Net, LoadError> {
             let mut b = NetBuilder::new();
             b.clock(Clock::real().source(source.clone()));
-            till(&mut b, failing);
+            make(&mut b);
             Ok(b.build()?)
         });
         let mut owner = Owner::new(vec![entry], Default::default(), secs(30));
+        owner.set_spawner(refusing_executor(&REFUSING));
         let wakes = Wakes::of(&mut owner);
         let mut h = H {
             owner,
@@ -215,8 +227,8 @@ impl H {
             method: method.into(),
             params,
         }));
-        let last = lines.last().expect("an answer");
-        assert!(last.get("result").is_some(), "{method}: {lines:#?}");
+        let answered = lines.iter().any(|line| line.get("result").is_some());
+        assert!(answered, "{method}: {lines:#?}");
         lines
     }
 
@@ -303,19 +315,76 @@ fn the_runner_wakes_for_a_firing_whose_wait_failed_as_a_request_set_it() {
     }
 }
 
-/// While its transition is switched off a wait that failed wakes nothing, as
-/// a try due then does not, and the next request that lands fails it.
+/// So does one whose transition is switched off, which holds back a try and
+/// no failure, before the wait failed or after; a running net stops on it.
+/// `Pour`, async, the run's own firing, holds the turn that would land the
+/// failure too.
 #[test]
-fn a_wait_that_failed_with_its_transition_switched_off_fails_at_the_next_call() {
-    let mut h = H::load(true, 1);
-    h.send("switch_off", json!({"transition": "Charge"}));
-    h.hand.move_on(secs(6));
-    h.input(Input::Tick);
-    h.pause("set_param", -1.0);
-    assert_eq!(h.owner.wake_in(), Some(secs(594)), "for its deadline alone");
-    let lines = h.send("step", json!({}));
-    assert_eq!(told(&lines)[0], "failed", "{lines:#?}");
-    assert_eq!(lines[0]["params"]["kind"], "net_function");
+fn the_runner_wakes_for_a_wait_that_failed_with_its_transition_switched_off() {
+    for (by, off_first) in [("set_param", true), ("press", true), ("set_param", false)] {
+        for running in [false, true] {
+            let case = format!("{by}, off first {off_first}, running {running}");
+            let gate = Gate::new();
+            let held = gate.clone();
+            let mut h = H::load_with(true, move |b| {
+                till(b, 1);
+                let cups = b.place::<u32>("Cups");
+                b.seed(cups, [1]);
+                let held = held.clone();
+                b.transition_async(
+                    "Pour",
+                    (TakeArc::new(cups).named("cup"),),
+                    (),
+                    move |_: Loan<u32>| {
+                        let held = held.clone();
+                        async move { held.pass() }
+                    },
+                );
+            });
+            if running {
+                h.send("start", json!({}));
+                gate.arrivals(1);
+            }
+            let off = json!({"transition": "Charge"});
+            if off_first {
+                h.send("switch_off", off.clone());
+            }
+            h.hand.move_on(secs(6));
+            h.input(Input::Tick);
+            h.pause(by, -1.0);
+            if !off_first {
+                h.send("switch_off", off);
+            }
+            assert_eq!(h.owner.wake_in(), Some(Duration::ZERO), "{case}");
+            let lines = h.input(Input::Tick);
+            let expected: &[&str] = if running {
+                &["failed", "execution_stopped"]
+            } else {
+                &["failed"]
+            };
+            assert_eq!(told(&lines), expected, "{case}");
+            assert_eq!(lines[0]["params"]["kind"], "net_function", "{case}");
+            assert_ne!(h.owner.wake_in(), Some(Duration::ZERO), "{case}: once");
+            gate.open();
+        }
+    }
+}
+
+/// On a clock that stands still no wake comes for it: the next request that
+/// lands fails it, its transition switched on or off.
+#[test]
+fn on_a_clock_that_stands_still_a_wait_that_failed_waits_for_the_next_request() {
+    for off in [false, true] {
+        let mut h = H::load(false, 1);
+        if off {
+            h.send("switch_off", json!({"transition": "Charge"}));
+        }
+        h.pause("set_param", -1.0);
+        assert_eq!(h.owner.wake_in(), None, "switched off {off}");
+        let lines = h.send("step", json!({}));
+        assert_eq!(told(&lines)[0], "failed", "{lines:#?}");
+        assert_eq!(lines[0]["params"]["kind"], "net_function");
+    }
 }
 
 /// A `reset` that comes first cancels what is under way, and tells the

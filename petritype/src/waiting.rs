@@ -651,8 +651,8 @@ impl Net {
 
     /// Whether a call that lands would fail a firing between tries, its
     /// net-time deadline read by the clock or passed, or its wait failed as
-    /// a parameter was set, its transition switched on, in this net or in a
-    /// net inside it, whatever holds that still but a firing, or its
+    /// a parameter was set, its transition switched on or off, in this net or
+    /// in a net inside it, whatever holds that still but a firing, or its
     /// abandoned function, that has the token it is carried by: there it
     /// waits until that lets go (`nets-inside-nets.md` 20).
     ///

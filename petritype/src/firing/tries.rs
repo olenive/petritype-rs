@@ -409,13 +409,12 @@ impl Net {
         passed
     }
 
-    /// Whether a firing of this net's own, its transition switched on, is
-    /// between tries with a wait that has failed, a parameter having
+    /// Whether a firing of this net's own, its transition switched on or
+    /// off, is between tries with a wait that has failed, a parameter having
     /// changed, which the next call that lands fails.
     pub(crate) fn has_a_failed_wait(&self) -> bool {
         self.transitions
             .iter()
-            .filter(|slot| slot.switched_on)
             .flat_map(|slot| slot.flights.iter())
             .any(|flight| {
                 matches!(&flight.stage, Stage::BetweenTries(between) if between.wait_failed.is_some())

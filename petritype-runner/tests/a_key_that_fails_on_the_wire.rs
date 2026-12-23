@@ -12,7 +12,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use petritype::{Filter, Lent, Net, NetBuilder, Stepping, TakeArc};
+use petritype::{Filter, Lent, Net, NetBuilder, NetError, Reach, Stepping, TakeArc};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Hosting, Input, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -172,6 +172,58 @@ fn port(shared: &Shared, reserves: bool) -> Net {
     net
 }
 
+/// A harbour whose `Enter` puts a crate into the bay it takes, and moves
+/// that through the port `Bays` of the dock it passes on to `Full`, both
+/// keyed as the places of [`port`] are.
+fn harbour(shared: &Shared) -> Net {
+    let counted = |place: &'static str| {
+        let shared = shared.clone();
+        move |net: &Net| {
+            let found = crates_in(net);
+            assert!(found == 0 || !shared.fails(place), "the {place} key broke");
+            i64::try_from(found).expect("a count")
+        }
+    };
+    let mut b = NetBuilder::new();
+    b.exposed();
+    b.place::<u32>("Crates");
+    let bay = b.build().expect("a bay");
+    let mut b = NetBuilder::new();
+    let bays = b.place_nested::<Net>("Bays");
+    b.port(bays);
+    b.key(bays, "crates", counted("Bays"));
+    let dock = b.build().expect("a dock");
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let quay = b.place_nested::<Net>("Quay");
+    let docks = b.place_nested::<Net>("Docks");
+    let full = b.place_nested::<Net>("Full");
+    b.key(full, "crates", counted("Full"));
+    b.seed(quay, [bay]);
+    b.seed(docks, [dock]);
+    b.transition(
+        "Enter",
+        (
+            TakeArc::new(quay).reaching(["Crates"]).named("bay"),
+            TakeArc::new(docks)
+                .reaching([Reach::new("Bays").passing_on("bay")])
+                .named("dock"),
+        ),
+        (full.named("out").passing_on("dock"),),
+        |bay: Lent<Net>, dock: Lent<Net>| -> Result<_, NetError> {
+            let crates = bay.place_ref::<u32>("Crates").expect("Crates");
+            bay.net().put(crates, 9)?;
+            let berth = dock.place_ref::<Net>("Bays").expect("Bays");
+            dock.net().put_lent(berth, bay)?;
+            Ok((dock.pass_on(),))
+        },
+    )
+    .inline();
+    let mut net = b.build().expect("a harbour");
+    net.check_kept_answers(false);
+    net
+}
+
 /// An owner of the nets here, each request followed while a firing is in
 /// flight.
 struct H {
@@ -192,6 +244,10 @@ impl H {
             NetEntry::new("port", {
                 let shared = shared.clone();
                 move |_: &Params| Ok(port(&shared, false))
+            }),
+            NetEntry::new("harbour", {
+                let shared = shared.clone();
+                move |_: &Params| Ok(harbour(&shared))
             }),
             NetEntry::new("dock", {
                 let shared = shared.clone();
@@ -423,6 +479,29 @@ fn a_fire_whose_firing_changes_a_carried_net_is_answered_key_failed() {
         let nested_id = address["nested_id"].as_str().expect("the yard").to_owned();
         assert_eq!(h.tokens("Bays", Some(&nested_id))[0]["keys"], json!({}));
     }
+}
+
+/// The firing itself moves the bay it changed into the dock it passes on:
+/// `data` names the bay's key here too, further in, and the message then
+/// the dock's.
+#[test]
+fn a_carrier_moved_into_the_one_passed_on_is_the_innermost_key_that_failed() {
+    let mut h = H::loaded("harbour");
+    h.shared.fail("Bays");
+    h.shared.fail("Full");
+    let lines = h.send("fire", json!({"transition": "Enter"}));
+    let error = &lines.last().expect("an answer")["error"];
+    assert_eq!(error["code"], "key_failed", "{error}");
+    let dock = h.tokens("Full", None)[0].clone();
+    let nested_id = dock["nets"][0]["nested_id"].clone();
+    let bay = h.tokens("Bays", nested_id.as_str())[0]["id"].clone();
+    assert_eq!(
+        error["data"],
+        json!({"key": "crates", "place": "Bays", "token": bay, "nested_id": nested_id,
+               "path": [{"place": "Full", "token": dock["id"], "net": ""}]})
+    );
+    let message = error["message"].as_str().expect("words");
+    assert!(message.contains("; then the key \"crates\""), "{message}");
 }
 
 /// A running net whose turn changes a carried net, and whose key fails

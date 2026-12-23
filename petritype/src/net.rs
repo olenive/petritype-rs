@@ -1916,7 +1916,7 @@ impl Net {
     /// nets have to tell after it: a transition function's write into a net
     /// it reaches, as its firing lands. With `changed`, its nets changed
     /// since its keys were read, which are worked out again
-    /// ([`keys_changed`](Net::keys_changed)).
+    /// ([`landed_keys_changed`](Net::landed_keys_changed)).
     pub(crate) fn push_read(
         &mut self,
         place: PlaceId,
@@ -1926,7 +1926,7 @@ impl Net {
     ) -> TokenId {
         let token = self.insert_read(place, value, values);
         if changed {
-            self.keys_changed(place, token);
+            self.landed_keys_changed(place, token);
         }
         self.emit(|| Event::Added {
             place,

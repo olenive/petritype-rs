@@ -213,6 +213,42 @@ impl Net {
         self.keys_changed_in_turn(place, token, None);
     }
 
+    /// [`keys_changed`](Net::keys_changed) for the token `token` that a
+    /// firing which changed its nets lands in `place`: its turn is after
+    /// what the firing left due inside them, a carrier it moved there
+    /// through a port say, which is handed out only as they are lifted.
+    pub(crate) fn landed_keys_changed(&mut self, place: PlaceId, token: TokenId) {
+        let fresh = self.keys_due.noted.first.is_none();
+        for (level, inside) in self.due_inside(place, token) {
+            self.join_due(&level, inside);
+        }
+        self.keys_changed(place, token);
+        let noted = &mut self.keys_due.noted;
+        if fresh && noted.first.is_some() {
+            noted.first = Some(noted.due.len());
+        }
+    }
+
+    /// What is due in each net the token `token` in `place` carries, taken,
+    /// with the level that leads there.
+    fn due_inside(&mut self, place: PlaceId, token: TokenId) -> Vec<(Level, Noted)> {
+        let (holder, at) = self.holder_mut(place);
+        let slot = &mut holder.places[at.0 as usize];
+        let (Some(nested), Some(index)) = (slot.meta.nested, slot.position(token)) else {
+            return Vec::new();
+        };
+        let Some(value) = exclusive(slot.tokens.value_mut(index)) else {
+            return Vec::new();
+        };
+        (nested.nets_mut)(value)
+            .into_iter()
+            .map(|(name, inner)| {
+                let level = Level::of_token(place, token, name.to_owned(), inner.id);
+                (level, inner.keys_due.take())
+            })
+            .collect()
+    }
+
     /// [`keys_changed`](Net::keys_changed), the token's turn among what is
     /// due `turn`, or the last.
     pub(crate) fn keys_changed_in_turn(

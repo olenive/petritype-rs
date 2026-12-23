@@ -674,6 +674,124 @@ fn a_read_of_what_the_call_then_uses_up_is_met_by_the_call() {
     }
 }
 
+/// A harbour whose `Enter` takes a bay, which it changes, a crate put into
+/// it or, where it `cancels`, its reservation cancelled, and moves it
+/// through the port `Bays` of the dock it passes on to `Full`, both keyed.
+fn harbour(keys: &Keys, cancels: bool, inline: bool) -> (Net, TransitionId) {
+    let mut b = NetBuilder::new();
+    let bays = b.place_nested::<Net>("Bays");
+    b.port(bays);
+    b.stepping(bays, Stepping::Passive);
+    b.key(bays, "crates", keys.counted("Bays"));
+    let dock = b.build().expect("a dock");
+
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let quay = b.place_nested::<Net>("Quay");
+    let docks = b.place_nested::<Net>("Docks");
+    let full = b.place_nested::<Net>("Full");
+    for place in [quay, docks, full] {
+        b.stepping(place, Stepping::Passive);
+    }
+    b.key(full, "crates", keys.counted("Full"));
+    b.seed(quay, [bay(3, cancels)]);
+    b.seed(docks, [dock]);
+    let mut entering = TakeArc::new(quay).reaching([Reach::new("Crates").at_least(0)]);
+    if cancels {
+        entering = entering.cancels_reserved();
+    }
+    let mut enter = b.transition(
+        "Enter",
+        (
+            entering.named("bay"),
+            TakeArc::new(docks)
+                .reaching([Reach::new("Bays").passing_on("bay")])
+                .named("dock"),
+        ),
+        (full.named("out").passing_on("dock"),),
+        move |bay: Lent<Net>, dock: Lent<Net>| -> Result<_, NetError> {
+            if !cancels {
+                let crates = bay.place_ref::<u32>("Crates").expect("Crates");
+                bay.net().put(crates, 9)?;
+            }
+            let berth = dock.place_ref::<Net>("Bays").expect("Bays");
+            dock.net().put_lent(berth, bay)?;
+            Ok((dock.pass_on(),))
+        },
+    );
+    if inline {
+        enter.inline();
+    }
+    let enter = enter.id();
+    let mut net = b.build().expect("a harbour");
+    net.check_kept_answers(false);
+    if cancels {
+        let (token, _) = net.tokens(quay.id()).next().expect("the bay");
+        net.nested_scope(quay.id(), token, |nets| {
+            let load = nets[0].1.transition_named("Load").expect("Load");
+            let load = nets[0].1.fire(load).expect("Load fires").expect("named");
+            assert!(load.is_reserved());
+        })
+        .expect("the bay");
+    }
+    (net, enter)
+}
+
+/// As the call that lands [`harbour`]'s `Enter` ends, the bay, further in,
+/// is asked before the dock, and where both fail the bay's failure goes on,
+/// the dock's beside it.
+#[test]
+fn a_bay_moved_into_the_dock_passed_on_is_asked_before_it() {
+    for (cancels, crates) in [(false, 4), (true, 3)] {
+        for fails in [false, true] {
+            let case = format!("cancels {cancels}, fails {fails}");
+            let keys = Keys::default();
+            let (mut net, enter) = harbour(&keys, cancels, true);
+            keys.asked();
+            let as_it_ends = [format!("Bays({crates})"), format!("Full({crates})")];
+            if fails {
+                keys.fail(&[&as_it_ends[0], &as_it_ends[1]]);
+            }
+            let came = met(|| net.fire(enter).expect("not refused").expect("named"));
+            let asked = keys.asked();
+            assert_eq!(asked.len(), 4, "{case}: {asked:?}");
+            assert_eq!(asked[2..], as_it_ends, "{case}: once the landing is made");
+            let broke = as_it_ends.each_ref().map(|call| format!("{call} broke"));
+            assert_eq!(
+                came.err().map(|refused| told(&refused)),
+                fails.then(|| words(&[("Bays", &broke[0]), ("Full", &broke[1])])),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// So where the harbour is itself carried, and a call on the net around it
+/// lands `Enter`: the harbour comes last.
+#[test]
+fn the_carrier_around_them_both_is_asked_last() {
+    let keys = Keys::default();
+    let (harbour, enter) = harbour(&keys, false, false);
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let harbours = b.place_nested::<Net>("Harbours");
+    b.stepping(harbours, Stepping::Passive);
+    b.key(harbours, "crates", keys.counted("Harbours"));
+    b.seed(harbours, [harbour]);
+    let mut sea = b.build().expect("a sea");
+    sea.check_kept_answers(false);
+    let returns = gate::Returns::of(&mut sea);
+    let (token, _) = sea.tokens(harbours.id()).next().expect("the harbour");
+    sea.nested_scope(harbours.id(), token, |nets| {
+        nets[0].1.fire(enter).expect("Enter fires").expect("named");
+    })
+    .expect("the harbour");
+    returns.next();
+    keys.asked();
+    sea.catch_up().expect("nothing is refused");
+    assert_eq!(keys.asked()[2..], ["Bays(4)", "Full(4)", "Harbours(0)"]);
+}
+
 /// The yard is in a firing's hold as the call ends, not used up: its bay
 /// rests in it, and is asked.
 #[test]

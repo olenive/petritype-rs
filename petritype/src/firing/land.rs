@@ -797,7 +797,7 @@ impl Net {
             // The keys read as the landing was checked are those from before
             // its nets were written, or what is reserved there cancelled.
             if changed {
-                self.keys_changed(place, token);
+                self.landed_keys_changed(place, token);
             }
             landed.push(PlacedToken {
                 arc,

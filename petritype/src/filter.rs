@@ -329,20 +329,15 @@ impl FilterOverAll {
             let mut used = vec![false; typed.len()];
             let mut positions = Vec::with_capacity(chosen.len());
             for token in chosen {
-                let mut same = typed
+                // Each token rests in an allocation of its own, one of a
+                // type of no size too, so its address tells which it is.
+                let at = typed
                     .iter()
-                    .enumerate()
-                    .filter(|(_, handed)| std::ptr::eq(**handed, token));
-                let Some((first, _)) = same.next() else {
-                    return Err("a token it was not handed");
-                };
-                // A token of a type of no size shares its address with
-                // every other: any one not used yet is as good.
-                let at = std::iter::once(first)
-                    .chain(same.map(|(at, _)| at))
-                    .find(|&at| !used[at])
-                    .ok_or("one token twice")?;
-                used[at] = true;
+                    .position(|handed| std::ptr::eq(*handed, token))
+                    .ok_or("a token it was not handed")?;
+                if std::mem::replace(&mut used[at], true) {
+                    return Err("one token twice");
+                }
                 positions.push(at);
             }
             positions.sort_unstable();

@@ -711,7 +711,7 @@ fn a_transition_not_yet_due_is_refused_not_due() {
 
 /// On a clock that stands still, `advance` is refused `due_first` past a
 /// timed transition's due instant, and past a firing's deadline, each named
-/// with its net and the instant.
+/// with its net, the loaded net by the name `load` gave it, and the instant.
 #[test]
 fn advance_is_refused_due_first_by_a_timed_transition_and_by_a_deadline() {
     let gate = Gate::new();
@@ -724,9 +724,14 @@ fn advance_is_refused_due_first_by_a_timed_transition_and_by_a_deadline() {
     let error = h.error("advance", json!({"to": at(301)}));
     let message = error["message"].as_str().unwrap();
     assert_eq!(error["code"], "due_first");
-    assert!(
-        message.contains("\"Bake\"") && message.contains(&at(300)),
-        "{message}"
+    assert_eq!(
+        message,
+        format!(
+            "the clock stands still, and transition \"Bake\" of net \"oven\" is due to fire at \
+             {}, before the instant asked: advance to that first, and it happens when its net \
+             next chooses",
+            at(300)
+        )
     );
     h.load("glazier", still());
     h.send("fire", json!({"transition": "Glaze"}));
@@ -734,9 +739,14 @@ fn advance_is_refused_due_first_by_a_timed_transition_and_by_a_deadline() {
     let error = h.error("advance", json!({"by": 11}));
     let message = error["message"].as_str().unwrap();
     assert_eq!(error["code"], "due_first");
-    assert!(
-        message.contains("net_time_deadline") && message.contains(&at(10)),
-        "{message}"
+    assert_eq!(
+        message,
+        format!(
+            "the clock stands still, and firing 1 of transition \"Glaze\" of net \"glazier\" \
+             reaches its net_time_deadline at {}, before the instant asked: advance to that \
+             first, and it ends when its net next lands or fails it",
+            at(10)
+        )
     );
     gate.open();
 }

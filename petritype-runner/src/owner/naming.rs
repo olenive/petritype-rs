@@ -30,9 +30,17 @@ impl Loaded {
     /// net `levels` lead to met: the core's, with each net inside that they
     /// name by the core's name for it, `net "NetId(9)"` or `net "Cabin"`,
     /// named as the wire names it (PROTOCOL.md §3), the loaded net by the
-    /// name `load` gave it ([`said_nets`]).
+    /// name `load` gave it ([`said_nets`]). Something due in the loaded net
+    /// itself, whose net the core's words leave out, is said to be of it.
     pub(super) fn said(&self, levels: &[Level], error: &NetError) -> String {
         let words = error.message_naming(None, None);
+        if let NetError::DueFirst(due) = error
+            && due.net == self.net.id()
+        {
+            let due = format!("transition {:?}", self.names.transition(due.transition));
+            let of = format!("{due} of {}", WireNet::Loaded(self.name));
+            return words.replacen(&due, &of, 1);
+        }
         let Some(asked) = descend(&self.net, levels) else {
             return words;
         };

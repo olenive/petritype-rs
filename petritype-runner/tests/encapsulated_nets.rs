@@ -160,7 +160,7 @@ fn an_inject_at_the_top_level_lands_at_a_port_and_is_encapsulated_net_anywhere_e
     let landed = h.result("inject", json!({"place": "Inbox", "token": "Dear Ada"}));
     assert_eq!(landed["status"], "injected");
 
-    let before = h.result("get_state", json!({}))["marking_version"].clone();
+    let before = h.result("get_state", json!({}))["marking_stamp"].clone();
     let (error, lines) = h.error("inject", json!({"place": "Ledger", "token": "IOU"}));
     assert_eq!(error["code"], "encapsulated_net");
     let message = error["message"].as_str().expect("a message");
@@ -178,7 +178,7 @@ fn an_inject_at_the_top_level_lands_at_a_port_and_is_encapsulated_net_anywhere_e
     assert_eq!(error["code"], "encapsulated_net");
 
     let state = h.result("get_state", json!({}));
-    assert_eq!(state["marking_version"], before, "nothing changed");
+    assert_eq!(state["marking_stamp"], before, "nothing changed");
     assert_eq!(labels(&state, "Ledger"), Vec::<String>::new());
     assert!(
         state["topology"].get("exposed").is_none(),
@@ -736,7 +736,7 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
         ],
         "{lines:#?}"
     );
-    for (at, held_by, version) in [
+    for (at, held_by, stamp) in [
         (1, json!([{"firing": 2, "transition": "Forge"}]), 1),
         (4, json!([]), 2),
     ] {
@@ -750,7 +750,7 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
             wrapper["event"],
             json!({"method": "held", "params": {
                 "held_by": held_by,
-                "marking_version": post_net["marking_version"].as_u64().unwrap() + version,
+                "marking_stamp": post_net["marking_stamp"].as_u64().unwrap() + stamp,
                 "running": false}})
         );
     }

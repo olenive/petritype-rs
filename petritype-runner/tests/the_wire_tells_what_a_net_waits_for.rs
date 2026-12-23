@@ -1,6 +1,6 @@
 //! What a net waits for, told over the wire (PROTOCOL.md §5 `waiting`):
 //! the library's answer as an object of its fields, carried by a stop, by
-//! `idle` and by a state, where a reading moves no version. A stop says
+//! `idle` and by a state, where a reading moves no stamp. A stop says
 //! `waiting` with the object, and `next_due` where that is the clock, or
 //! `no_enabled_transitions` where nothing waits; a started net stops as its
 //! library's run ends. Paths run from the loaded net down, with the nested
@@ -377,7 +377,7 @@ fn a_stop_says_what_the_net_waits_for() {
     let lines = h.send("start", json!({}));
     assert_eq!(
         first(&lines, "execution_stopped"),
-        &json!({"reason": "waiting", "waiting": hold(), "marking_version": 1, "running": false})
+        &json!({"reason": "waiting", "waiting": hold(), "marking_stamp": 1, "running": false})
     );
 
     let mut h = H::new(&Gate::new());
@@ -387,7 +387,7 @@ fn a_stop_says_what_the_net_waits_for() {
     with_clock["clock"] = ring("");
     assert_eq!(
         first(&lines, "execution_stopped"),
-        &json!({"reason": "waiting", "waiting": with_clock, "marking_version": 1,
+        &json!({"reason": "waiting", "waiting": with_clock, "marking_stamp": 1,
                 "running": false})
     );
 
@@ -397,7 +397,7 @@ fn a_stop_says_what_the_net_waits_for() {
     assert_eq!(
         first(&lines, "execution_stopped"),
         &json!({"reason": "waiting", "next_due": at(10), "waiting": ring(""),
-                "marking_version": 0, "running": false})
+                "marking_stamp": 0, "running": false})
     );
 }
 
@@ -520,7 +520,7 @@ fn idle_says_what_the_net_waits_for() {
     let lines = h.send("start", json!({}));
     assert_eq!(
         first(&lines, "idle"),
-        &json!({"idle_since": START, "waiting": hold(), "marking_version": 1, "running": true})
+        &json!({"idle_since": START, "waiting": hold(), "marking_stamp": 1, "running": true})
     );
     h.load("post-24/7");
     let lines = h.send("start", json!({}));
@@ -531,7 +531,7 @@ fn idle_says_what_the_net_waits_for() {
 // ----- states --------------------------------------------------------------------------
 
 /// A state tells what the net waits for as a reading, which moves no
-/// version; a net that waits for nothing has no `waiting`.
+/// stamp; a net that waits for nothing has no `waiting`.
 #[test]
 fn a_state_tells_what_the_net_waits_for() {
     let mut h = H::new(&Gate::new());
@@ -545,9 +545,9 @@ fn a_state_tells_what_the_net_waits_for() {
     let state = h.state();
     assert_eq!(state["waiting"], hold());
     assert_eq!(
-        h.state()["marking_version"],
-        state["marking_version"],
-        "a reading moves no version"
+        h.state()["marking_stamp"],
+        state["marking_stamp"],
+        "a reading moves no stamp"
     );
 
     h.load("till");

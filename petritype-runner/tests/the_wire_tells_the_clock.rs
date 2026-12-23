@@ -347,7 +347,7 @@ fn advance_moves_the_clock_and_tells_it() {
     assert_eq!(
         lines[0],
         json!({"method": "clock", "params": {"now": "2030-01-01T00:00:01.500Z", "rate": 0,
-               "next_due": "2030-01-01T00:00:11.500Z", "marking_version": 0, "running": false}}),
+               "next_due": "2030-01-01T00:00:11.500Z", "marking_stamp": 0, "running": false}}),
         "the look after the advance asked `Look` again"
     );
     assert_eq!(
@@ -443,7 +443,7 @@ fn set_clock_rate_changes_the_rate_and_tells_it() {
     assert_eq!(
         lines[0],
         json!({"method": "clock", "params": {"now": "2030-01-01T00:00:06.000Z", "rate": 1,
-               "next_due": "2030-01-01T00:00:16.000Z", "marking_version": 0, "running": false}}),
+               "next_due": "2030-01-01T00:00:16.000Z", "marking_stamp": 0, "running": false}}),
         "the look after the change asked `Look` again"
     );
     assert_eq!(

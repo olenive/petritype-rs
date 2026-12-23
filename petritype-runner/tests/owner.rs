@@ -451,10 +451,10 @@ fn find<'a>(lines: &'a [Value], method: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no {method} in {lines:#?}"))["params"]
 }
 
-fn versions(lines: &[Value]) -> Vec<u64> {
+fn stamps(lines: &[Value]) -> Vec<u64> {
     lines
         .iter()
-        .filter_map(|l| l["params"]["marking_version"].as_u64())
+        .filter_map(|l| l["params"]["marking_stamp"].as_u64())
         .collect()
 }
 
@@ -557,15 +557,15 @@ fn load_reports_progress_then_reloaded_then_answers() {
     assert_eq!(tags(&lines), ["load_progress", "reloaded", "#1"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"step": "build", "message": "building pipeline", "marking_version": 0, "running": false})
+        json!({"step": "build", "message": "building pipeline", "marking_stamp": 0, "running": false})
     );
     assert_eq!(
         lines[1]["params"],
-        json!({"generation": 1, "reason": "load", "marking_version": 0, "running": false})
+        json!({"generation": 1, "reason": "load", "marking_stamp": 0, "running": false})
     );
     assert_eq!(
         lines[2]["result"],
-        json!({"status": "loaded", "generation": 1, "marking_version": 0})
+        json!({"status": "loaded", "generation": 1, "marking_stamp": 0})
     );
 }
 
@@ -625,16 +625,13 @@ fn a_failed_load_keeps_the_previous_net() {
 }
 
 #[test]
-fn generation_and_marking_version_across_load_and_reset() {
+fn generation_and_marking_stamp_across_load_and_reset() {
     let mut h = H::loaded("pipeline");
-    h.send("fire", json!({"wait": true})); // launched, landed: version 2
+    h.send("fire", json!({"wait": true})); // launched, landed: stamp 2
     h.send("switch_off", json!({"transition": "Fail"})); // switched: 3
     let state = h.result("get_state", json!({}));
     assert_eq!(
-        (
-            state["generation"].clone(),
-            state["marking_version"].clone()
-        ),
+        (state["generation"].clone(), state["marking_stamp"].clone()),
         (json!(1), json!(3))
     );
     assert_eq!(
@@ -647,11 +644,11 @@ fn generation_and_marking_version_across_load_and_reset() {
     assert_eq!(tags(&lines), ["reloaded", "#5"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"generation": 2, "reason": "reset", "marking_version": 3, "running": false})
+        json!({"generation": 2, "reason": "reset", "marking_stamp": 3, "running": false})
     );
     assert_eq!(
         lines[1]["result"],
-        json!({"status": "reset", "generation": 2, "marking_version": 3})
+        json!({"status": "reset", "generation": 2, "marking_stamp": 3})
     );
     let state = h.result("get_state", json!({}));
     assert_eq!(state["marking"]["places"]["Inbox"]["count"], 2, "rebuilt");
@@ -667,7 +664,7 @@ fn generation_and_marking_version_across_load_and_reset() {
     assert_eq!(lines[1]["params"]["generation"], 3);
     assert_eq!(
         lines[2]["result"],
-        json!({"status": "loaded", "generation": 3, "marking_version": 5})
+        json!({"status": "loaded", "generation": 3, "marking_stamp": 5})
     );
 }
 
@@ -1225,7 +1222,7 @@ fn get_place_tokens_pages() {
     );
     assert_eq!(
         p,
-        json!({"place": "Inbox", "marking_version": 0, "count": 2, "offset": 1, "limit": 5,
+        json!({"place": "Inbox", "marking_stamp": 0, "count": 2, "offset": 1, "limit": 5,
                "tokens": [{"id": "1", "label": "2"}], "has_more": false})
     );
     let p = h.result("get_place_tokens", json!({"place": "Inbox", "limit": 1}));
@@ -1314,32 +1311,32 @@ fn a_fire_that_waits_reports_launched_and_landed_before_its_answer() {
         lines[0]["params"],
         json!({"firing": 1, "transition": "Double",
                "tokens": [{"arc": "inbox", "place": "Inbox", "id": "0", "does": "take"}],
-               "marking_version": 1, "running": false})
+               "marking_stamp": 1, "running": false})
     );
     assert_eq!(
         lines[1]["params"],
         json!({"transitions": {"Double": degree(0, false)},
                "threads": {"limit": 4, "in_use": [[1, 1]]},
-               "marking_version": 1, "running": false})
+               "marking_stamp": 1, "running": false})
     );
     assert!(took(&mut lines[2]["params"]) >= 0.0);
     assert_eq!(
         lines[2]["params"],
         json!({"firing": 1, "transition": "Double",
                "produced": [{"arc": "mid", "place": "Mid", "id": "4", "label": "2"}],
-               "marking_version": 2, "running": false})
+               "marking_stamp": 2, "running": false})
     );
     assert_eq!(
         lines[3]["params"],
         json!({"transitions": {"Double": degree(1, false), "Tally": degree(1, false)},
                "threads": {"limit": 4, "in_use": []},
-               "marking_version": 2, "running": false})
+               "marking_stamp": 2, "running": false})
     );
     assert_eq!(
         lines[4]["result"],
         json!({"firings": [{"firing": 1, "transition": "Double", "status": "landed",
                             "produced": [{"arc": "mid", "place": "Mid", "id": "4", "label": "2"}]}],
-               "marking_version": 2, "running": false})
+               "marking_stamp": 2, "running": false})
     );
     assert_eq!(
         *h.status.lock().unwrap(),
@@ -1390,7 +1387,7 @@ fn a_fire_with_nothing_enabled_fires_nothing() {
         assert_eq!(
             lines,
             [json!({"id": h.next.to_string(),
-                    "result": {"firings": [], "marking_version": 0, "running": false}})]
+                    "result": {"firings": [], "marking_stamp": 0, "running": false}})]
         );
     }
 }
@@ -1413,19 +1410,19 @@ fn a_reading_firing_is_launched_and_landed_as_any_other() {
                    {"arc": "ticks", "place": "Ticks", "id": "0", "does": "take"},
                    {"arc": "counter", "place": "Counter", "id": "3", "does": "take"},
                    {"arc": "increment", "place": "Increment", "id": "4", "does": "read"}],
-               "marking_version": 1, "running": false})
+               "marking_stamp": 1, "running": false})
     );
     assert_eq!(
         lines[1]["params"],
         json!({"transitions": {"Bump": degree(0, false)},
                "threads": {"limit": 4, "in_use": [[1, 1]]},
-               "marking_version": 1, "running": false}),
+               "marking_stamp": 1, "running": false}),
         "the counter is out, and the function uses a thread"
     );
     assert_eq!(
         lines[2]["result"],
         json!({"firings": [{"firing": 1, "transition": "Bump"}],
-               "marking_version": 1, "running": false}),
+               "marking_stamp": 1, "running": false}),
         "answered at launch, with no end yet"
     );
     let mut lines = h.let_go(&gate, 1);
@@ -1436,13 +1433,13 @@ fn a_reading_firing_is_launched_and_landed_as_any_other() {
         lines[0]["params"],
         json!({"firing": 1, "transition": "Bump",
                "produced": [{"arc": "counter", "place": "Counter", "id": "5", "label": "1"}],
-               "marking_version": 2, "running": false})
+               "marking_stamp": 2, "running": false})
     );
     assert_eq!(
         lines[1]["params"],
         json!({"transitions": {"Bump": degree(1, false)},
                "threads": {"limit": 4, "in_use": []},
-               "marking_version": 2, "running": false})
+               "marking_stamp": 2, "running": false})
     );
 }
 
@@ -1744,19 +1741,19 @@ fn every_request_is_answered_while_a_transition_function_runs() {
     );
     let lines = h.send("switch_off", json!({"transition": "Fail"}));
     assert_eq!(tags(&lines), ["switched", "#7"]);
-    assert_eq!(versions(&lines), [2]);
+    assert_eq!(stamps(&lines), [2]);
     // Double's one firing at a time is in flight and nothing else can
     // launch: the net's choice is answered at once, with no firing.
     let lines = h.send("fire", json!({}));
     assert_eq!(
         lines,
-        [json!({"id": "8", "result": {"firings": [], "marking_version": 2, "running": false}})]
+        [json!({"id": "8", "result": {"firings": [], "marking_stamp": 2, "running": false}})]
     );
     assert_eq!(h.send("describe", json!({})).len(), 1, "#9");
 
     let lines = h.let_one(&gate);
     assert_eq!(tags(&lines), ["landed", "enabled"]);
-    assert_eq!(versions(&lines), [3, 3]);
+    assert_eq!(stamps(&lines), [3, 3]);
     // The next firing launches Double again, on the inbox's other number.
     let lines = h.send("fire", json!({}));
     assert_eq!(tags(&lines), ["launched", "enabled", "#10"]);
@@ -1786,7 +1783,7 @@ fn reset_and_load_cancel_a_firing_in_flight_and_build_anew() {
         json!({"firing": 1, "transition": "Double", "kind": "cancelled",
                "error": "the firing was cancelled before it landed", "abandoned": true,
                "put_back": [{"arc": "inbox", "place": "Inbox", "id": "0"}],
-               "marking_version": 2, "running": false})
+               "marking_stamp": 2, "running": false})
     );
     assert_eq!(lines[3]["result"]["generation"], 2);
     let lines = h.send("load", json!({"net": "pipeline", "threads": 4}));
@@ -1815,10 +1812,10 @@ fn reset_and_load_cancel_a_firing_in_flight_and_build_anew() {
         [
             json!({"method": "function_returned", "params": {
                 "firing": 1, "transition": "Double", "generation": 1,
-                "marking_version": 3, "running": false}}),
+                "marking_stamp": 3, "running": false}}),
             json!({"method": "enabled", "params": {
                 "transitions": {}, "threads": {"limit": 4, "in_use": []},
-                "marking_version": 3, "running": false}})
+                "marking_stamp": 3, "running": false}})
         ],
         "of the first generation, its share free once its return is told"
     );
@@ -1836,16 +1833,16 @@ fn start_runs_to_quiescence_and_stops() {
     assert_eq!(t[0], "#2", "answered before the run's notifications");
     assert_eq!(
         lines[0]["result"],
-        json!({"status": "started", "marking_version": 0, "running": true})
+        json!({"status": "started", "marking_stamp": 0, "running": true})
     );
     // The whole run follows its answer: each transition function's return,
     // and each tick the run asks for, fed as they come.
     let all = lines;
     assert_eq!(tags(&all).last().unwrap(), "execution_stopped");
-    let last = versions(&all).into_iter().max().unwrap();
+    let last = stamps(&all).into_iter().max().unwrap();
     assert_eq!(
         all.last().unwrap()["params"],
-        json!({"reason": "no_enabled_transitions", "marking_version": last, "running": false})
+        json!({"reason": "no_enabled_transitions", "marking_stamp": last, "running": false})
     );
     let fired: Vec<_> = all
         .iter()
@@ -1872,7 +1869,7 @@ fn start_runs_to_quiescence_and_stops() {
         "2026-10-03T09:35:02.413Z"
     );
     // Notifications rose by exactly one each.
-    let v = versions(
+    let v = stamps(
         &all.into_iter()
             .filter(|l| {
                 l.get("method").is_some_and(|m| {
@@ -1919,9 +1916,7 @@ fn stop_is_answered_while_a_transition_function_runs_and_its_firing_lands_normal
     let lines = h.send("stop", json!({}));
     assert_eq!(
         lines,
-        [
-            json!({"id": "3", "result": {"status": "stopped", "marking_version": 1, "running": false}})
-        ]
+        [json!({"id": "3", "result": {"status": "stopped", "marking_stamp": 1, "running": false}})]
     );
     let lines = h.let_go(&gate, 1);
     assert_eq!(tags(&lines), ["landed", "enabled"]);
@@ -1937,7 +1932,7 @@ fn a_continuous_net_idles_once_per_spell() {
     assert_eq!(tags(&lines), ["#2", "idle"]);
     assert_eq!(
         lines[1]["params"],
-        json!({"idle_since": "2026-10-03T09:35:02.413Z", "marking_version": 0, "running": true})
+        json!({"idle_since": "2026-10-03T09:35:02.413Z", "marking_stamp": 0, "running": true})
     );
     assert!(h.tick().is_empty(), "same spell");
     assert!(h.tick().is_empty(), "same spell");
@@ -1988,7 +1983,7 @@ fn a_failing_transition_function_stops_a_run() {
         lines[3]["params"],
         json!({"firing": 1, "transition": "Fail", "kind": "transition_function", "error": "refused",
                "put_back": [{"arc": "bad", "place": "Bad", "id": "4"}],
-               "marking_version": 5, "running": true})
+               "marking_stamp": 5, "running": true})
     );
     assert_eq!(
         lines[4]["params"]["transitions"],
@@ -1998,7 +1993,7 @@ fn a_failing_transition_function_stops_a_run() {
     assert_eq!(
         lines[5]["params"],
         json!({"reason": "transition_failed", "error_type": "error", "message": "refused",
-               "marking_version": 5, "running": false})
+               "marking_stamp": 5, "running": false})
     );
     let launched = lines[1]["params"]["launched_at"].clone();
     let mut log = h.result("get_log", json!({}));
@@ -2218,11 +2213,11 @@ fn inject_adds_a_token_and_answers_with_its_id() {
     assert_eq!(tags(&lines), ["added", "#2"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"place": "Inbox", "id": "4", "label": "5", "marking_version": 1, "running": false})
+        json!({"place": "Inbox", "id": "4", "label": "5", "marking_stamp": 1, "running": false})
     );
     assert_eq!(
         lines[1]["result"],
-        json!({"status": "injected", "id": "4", "marking_version": 1})
+        json!({"status": "injected", "id": "4", "marking_stamp": 1})
     );
     assert_eq!(
         h.error("inject", json!({"place": "Nope", "token": 1})),
@@ -2408,18 +2403,15 @@ fn switch_on_and_switch_off_send_switched_only_on_change_and_enabled_only_on_cha
     assert_eq!(tags(&lines), ["switched", "enabled", "#2"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"transition": "Double", "switched_on": false, "marking_version": 1, "running": false})
+        json!({"transition": "Double", "switched_on": false, "marking_stamp": 1, "running": false})
     );
     assert_eq!(
         lines[1]["params"]["transitions"],
         json!({"Double": degree(0, false)})
     );
-    assert_eq!(lines[2]["result"], json!({"marking_version": 1}));
+    assert_eq!(lines[2]["result"], json!({"marking_stamp": 1}));
     let lines = h.send("switch_off", json!({"transition": "Double"}));
-    assert_eq!(
-        lines,
-        [json!({"id": "3", "result": {"marking_version": 1}})]
-    );
+    assert_eq!(lines, [json!({"id": "3", "result": {"marking_stamp": 1}})]);
 
     // Off and on again: switched twice, but the enabled set is sent each
     // time it differs from the last one sent.
@@ -2449,9 +2441,9 @@ fn set_param_reports_param_changed_under_the_request_name() {
     assert_eq!(tags(&lines), ["param_changed", "#2"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"param": "limit", "marking_version": 1, "running": false})
+        json!({"param": "limit", "marking_stamp": 1, "running": false})
     );
-    assert_eq!(lines[1]["result"], json!({"marking_version": 1}));
+    assert_eq!(lines[1]["result"], json!({"marking_stamp": 1}));
     assert_eq!(
         h.error(
             "set_param",
@@ -2838,13 +2830,9 @@ fn a_path_and_a_nested_id_name_the_same_inner_net() {
     let by_path = h.result("get_state", json!({"path": truck["path"]}));
     assert_eq!(by_id, by_path);
     assert_eq!(
-        (
-            &by_id["net"],
-            &by_id["generation"],
-            &by_id["marking_version"]
-        ),
+        (&by_id["net"], &by_id["generation"], &by_id["marking_stamp"]),
         (&json!("bin"), &json!(1), &json!(0)),
-        "its name in its token, its first generation, its own version"
+        "its name in its token, its first generation, its own stamp"
     );
     assert_eq!(
         (&by_id["path"], &by_id["nested_id"], &by_id["template"]),
@@ -2873,7 +2861,7 @@ fn a_path_and_a_nested_id_name_the_same_inner_net() {
     );
     assert_eq!(
         page,
-        json!({"place": "In", "marking_version": 0, "count": 2, "offset": 0, "limit": 200,
+        json!({"place": "In", "marking_stamp": 0, "count": 2, "offset": 0, "limit": 200,
                "tokens": [{"id": "0", "label": "1"}, {"id": "1", "label": "2"}],
                "has_more": false, "path": truck["path"], "nested_id": truck["nested_id"]})
     );
@@ -2912,7 +2900,7 @@ fn the_empty_path_names_the_loaded_net() {
             "inject",
             json!({"place": "Parcels", "token": 7, "path": []})
         ),
-        json!({"status": "injected", "id": "2", "marking_version": 1})
+        json!({"status": "injected", "id": "2", "marking_stamp": 1})
     );
     assert_eq!(
         h.error("step", json!({"path": []})),
@@ -3266,11 +3254,11 @@ fn switches_parameters_and_runs_are_the_outer_net_s_alone() {
 }
 
 #[test]
-fn an_inner_event_moves_its_own_net_s_version_and_not_the_outer_one() {
+fn an_inner_event_moves_its_own_net_s_stamp_and_not_the_outer_one() {
     let mut h = loaded_over("depot");
     let state = h.result("get_state", json!({}));
     let truck = held(&state, "Lot");
-    let outer = state["marking_version"].clone();
+    let outer = state["marking_stamp"].clone();
     let lines = h.send(
         "inject",
         json!({"place": "In", "token": 3, "nested_id": truck["nested_id"]}),
@@ -3280,20 +3268,20 @@ fn an_inner_event_moves_its_own_net_s_version_and_not_the_outer_one() {
         lines[0]["params"],
         json!({"path": truck["path"], "nested_id": truck["nested_id"],
                "event": {"method": "added", "params": {"place": "In", "id": "2", "label": "3",
-                                                       "marking_version": 1, "running": false}},
-               "marking_version": outer, "running": false})
+                                                       "marking_stamp": 1, "running": false}},
+               "marking_stamp": outer, "running": false})
     );
     assert_eq!(
         lines[1]["result"],
-        json!({"status": "injected", "id": "2", "marking_version": 1,
+        json!({"status": "injected", "id": "2", "marking_stamp": 1,
                "path": truck["path"], "nested_id": truck["nested_id"]}),
-        "the version of the net injected into, and its address (PROTOCOL.md §12.3)"
+        "the stamp of the net injected into, and its address (PROTOCOL.md §12.3)"
     );
     let lines = h.send(
         "inject",
         json!({"place": "In", "token": 4, "path": truck["path"]}),
     );
-    assert_eq!(lines[0]["params"]["event"]["params"]["marking_version"], 2);
+    assert_eq!(lines[0]["params"]["event"]["params"]["marking_stamp"], 2);
     assert_eq!(
         (
             &lines[1]["result"]["path"],
@@ -3302,19 +3290,16 @@ fn an_inner_event_moves_its_own_net_s_version_and_not_the_outer_one() {
         (&truck["path"], &truck["nested_id"]),
         "addressed by its path, it answers with both"
     );
-    assert_eq!(lines[0]["params"]["marking_version"], outer);
+    assert_eq!(lines[0]["params"]["marking_stamp"], outer);
     let state = h.result("get_state", json!({}));
-    assert_eq!(
-        state["marking_version"], outer,
-        "the outer net did not move"
-    );
+    assert_eq!(state["marking_stamp"], outer, "the outer net did not move");
     assert_eq!(
         held(&state, "Lot")["count"],
         4,
         "the hint, read with the outer state"
     );
     assert_eq!(
-        h.result("get_state", json!({"nested_id": truck["nested_id"]}))["marking_version"],
+        h.result("get_state", json!({"nested_id": truck["nested_id"]}))["marking_stamp"],
         2
     );
 }
@@ -3339,16 +3324,16 @@ fn but_threads(lines: Vec<Value>) -> Vec<Value> {
 /// The loaded net's threads in use as an `enabled` tells them when nothing
 /// else changed: a transition function inside took a thread, or gave it
 /// back.
-fn threads_told(in_use: Value, marking_version: &Value) -> Value {
+fn threads_told(in_use: Value, marking_stamp: &Value) -> Value {
     json!({"transitions": {}, "threads": {"limit": 4, "in_use": in_use},
-           "marking_version": marking_version, "running": false})
+           "marking_stamp": marking_stamp, "running": false})
 }
 
 #[test]
 fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
     let mut h = loaded_over("depot");
     let truck = held(&h.result("get_state", json!({})), "Lot");
-    let outer = h.result("switch_off", json!({"transition": "Drive"}))["marking_version"].clone();
+    let outer = h.result("switch_off", json!({"transition": "Drive"}))["marking_stamp"].clone();
 
     let lines = h.send("fire", json!({"wait": true}));
     // Both moments of the inner firing, each in a `nested` line and each
@@ -3374,14 +3359,14 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
                "event": {"method": "launched", "params": {
                    "firing": 1, "transition": "Move",
                    "tokens": [{"arc": "input", "place": "In", "id": "0", "does": "take"}],
-                   "marking_version": 1, "running": false}},
-               "marking_version": outer, "running": false})
+                   "marking_stamp": 1, "running": false}},
+               "marking_stamp": outer, "running": false})
     );
-    let enabled = |transitions: Value, version: u64| {
+    let enabled = |transitions: Value, stamp: u64| {
         json!({"path": truck["path"], "nested_id": truck["nested_id"],
                "event": {"method": "enabled", "params": {
-                   "transitions": transitions, "marking_version": version, "running": false}},
-               "marking_version": outer, "running": false})
+                   "transitions": transitions, "marking_stamp": stamp, "running": false}},
+               "marking_stamp": outer, "running": false})
     };
     assert_eq!(
         lines[1]["params"],
@@ -3399,8 +3384,8 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
                "event": {"method": "landed", "params": {
                    "firing": 1, "transition": "Move",
                    "produced": [{"arc": "output", "place": "Out", "id": "2", "label": "1"}],
-                   "marking_version": 2, "running": false}},
-               "marking_version": outer, "running": false})
+                   "marking_stamp": 2, "running": false}},
+               "marking_stamp": outer, "running": false})
     );
     assert_eq!(
         lines[3]["params"],
@@ -3413,7 +3398,7 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
                             "nested_id": truck["nested_id"], "status": "landed",
                             "produced": [{"arc": "output", "place": "Out", "id": "2",
                                           "label": "1"}]}],
-               "marking_version": outer, "running": false})
+               "marking_stamp": outer, "running": false})
     );
     let lines = h.send("fire", json!({"wait": true}));
     assert_eq!(
@@ -3432,7 +3417,7 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
     // The yard's bin holds 5, but the yard is passive.
     assert_eq!(
         h.result("fire", json!({"wait": true})),
-        json!({"firings": [], "marking_version": outer, "running": false})
+        json!({"firings": [], "marking_stamp": outer, "running": false})
     );
 
     let inner = h.result("get_state", json!({"nested_id": truck["nested_id"]}));
@@ -3597,14 +3582,14 @@ fn an_inner_enabled_set_follows_the_outer_one_and_only_when_it_changed() {
             "#6"
         ]
     );
-    for (at, held_by, version) in [
+    for (at, held_by, stamp) in [
         (1, json!([{"firing": 1, "transition": "Load"}]), 5),
         (5, json!([]), 7),
     ] {
         assert_eq!(
             lines[at]["params"]["event"],
             json!({"method": "held", "params": {
-                "held_by": held_by, "marking_version": version, "running": false}})
+                "held_by": held_by, "marking_stamp": stamp, "running": false}})
         );
     }
     let lines: Vec<Value> = [0, 2, 3, 4, 6, 7, 8]
@@ -3640,15 +3625,15 @@ fn an_inner_enabled_set_follows_the_outer_one_and_only_when_it_changed() {
     assert_eq!(
         lines[4]["params"],
         json!({"transitions": {}, "threads": {"limit": 4, "in_use": []},
-               "marking_version": 4, "running": false})
+               "marking_stamp": 4, "running": false})
     );
     // Two firings, each `launched` and `landed`, one `added` in the bin,
-    // and the bin held and let go: version 7. An `enabled` moves no
-    // version.
+    // and the bin held and let go: stamp 7. An `enabled` moves no
+    // stamp.
     assert_eq!(
         lines[5]["params"]["event"],
         json!({"method": "enabled", "params": {"transitions": {"Move": degree(1, false)},
-                                                "marking_version": 7, "running": false}})
+                                                "marking_stamp": 7, "running": false}})
     );
 }
 
@@ -3817,7 +3802,7 @@ fn reset_makes_every_old_nested_id_unknown() {
     assert_ne!(fresh["nested_id"], truck["nested_id"]);
     assert_eq!(fresh["path"], json!([step("Lot", "0", "bin")]));
     assert_eq!(
-        h.result("get_state", json!({"nested_id": fresh["nested_id"]}))["marking_version"],
+        h.result("get_state", json!({"nested_id": fresh["nested_id"]}))["marking_stamp"],
         0,
         "a new inner net starts its own count"
     );
@@ -3842,14 +3827,14 @@ fn a_run_fires_inner_nets_and_stops_only_when_nothing_is_enabled_anywhere() {
     assert_eq!(
         lines.last().unwrap(),
         &json!({"method": "execution_stopped", "params": {
-            "reason": "no_enabled_transitions", "marking_version": lines.last().unwrap()["params"]["marking_version"],
+            "reason": "no_enabled_transitions", "marking_stamp": lines.last().unwrap()["params"]["marking_stamp"],
             "running": false}})
     );
 }
 
 /// A read addressed into a net that a transition function holds is answered
 /// at once (PROTOCOL.md §12.3): by its nested id it reaches the bin in the
-/// truck `Drive` took, as it was at the launch, at its version, and says
+/// truck `Drive` took, as it was at the launch, at its stamp, and says
 /// which firing holds it; an inject by its nested id is `held_by_firing`,
 /// naming that firing; a path through the taken token names no net, since a
 /// path names a net as the marking stands; and an address that names
@@ -3874,7 +3859,7 @@ fn a_read_of_a_net_whose_token_a_transition_function_holds_is_answered_at_once()
         lines[1]["params"]["event"],
         json!({"method": "held", "params": {
             "held_by": [{"firing": 1, "transition": "Drive"}],
-            "marking_version": before["marking_version"].as_u64().unwrap() + 1,
+            "marking_stamp": before["marking_stamp"].as_u64().unwrap() + 1,
             "running": false}}),
         "the bin's own stream tells it is held"
     );
@@ -3898,8 +3883,8 @@ fn a_read_of_a_net_whose_token_a_transition_function_holds_is_answered_at_once()
         "as it was at the launch"
     );
     assert_eq!(
-        held_bin["marking_version"],
-        before["marking_version"].as_u64().unwrap() + 1,
+        held_bin["marking_stamp"],
+        before["marking_stamp"].as_u64().unwrap() + 1,
         "one more, for its `held`"
     );
     for read in [
@@ -3989,9 +3974,9 @@ fn a_read_of_a_net_whose_token_a_transition_function_holds_is_answered_at_once()
         (
             &after["path"],
             &json!({"method": "held", "params": {
-                "held_by": [], "marking_version": after["marking_version"], "running": false}})
+                "held_by": [], "marking_stamp": after["marking_stamp"], "running": false}})
         ),
-        "let go where it now rests, at the version a read gives"
+        "let go where it now rests, at the stamp a read gives"
     );
     assert!(
         after.get("held_by").is_none(),
@@ -4035,7 +4020,7 @@ fn an_inner_failure_is_a_failed_firing_and_stops_a_run() {
         json!({"firings": [{"firing": 3, "transition": "Move", "path": truck["path"],
                             "nested_id": truck["nested_id"], "status": "failed",
                             "kind": "transition_function", "error": "refused"}],
-               "marking_version": lines.last().unwrap()["result"]["marking_version"],
+               "marking_stamp": lines.last().unwrap()["result"]["marking_stamp"],
                "running": false})
     );
     let log = h.result("get_log", json!({"nested_id": truck["nested_id"]}));
@@ -4080,7 +4065,7 @@ fn get_log_keeps_one_ring_and_filters_it_by_the_chain_of_nets() {
         "a path through two bare nets, each step naming its net with the empty string"
     );
 
-    // Depth two: one wrapper, the full path, the innermost net's version.
+    // Depth two: one wrapper, the full path, the innermost net's stamp.
     let lines = h.send(
         "inject",
         json!({"place": "In", "token": 8, "path": leaf["path"]}),
@@ -4093,7 +4078,7 @@ fn get_log_keeps_one_ring_and_filters_it_by_the_chain_of_nets() {
         ),
         (&leaf["path"], &leaf["nested_id"])
     );
-    assert_eq!(lines[0]["params"]["event"]["params"]["marking_version"], 1);
+    assert_eq!(lines[0]["params"]["event"]["params"]["marking_stamp"], 1);
 
     // The middle net's own `Move` first, then its inner net's.
     let lines = h.send("fire", json!({"wait": true}));
@@ -4423,13 +4408,9 @@ fn equality_on_a_key_with_a_fraction_is_refused_and_distinct_lists_numbers() {
 #[test]
 fn under_a_filter_reads_list_and_count_the_matching_tokens() {
     let mut h = zoo_with(&[]);
-    let before = h.result("get_state", json!({}))["marking_version"].clone();
+    let before = h.result("get_state", json!({}))["marking_stamp"].clone();
     let set = h.result("set_filter", json!({ "filter": birds() }));
-    assert_eq!(
-        set,
-        json!({ "marking_version": before }),
-        "it moves nothing"
-    );
+    assert_eq!(set, json!({ "marking_stamp": before }), "it moves nothing");
     let state = h.result("get_state", json!({}));
     let pen = &state["marking"]["places"]["Pen"];
     assert_eq!((&pen["count"], &pen["matching"]), (&json!(4), &json!(2)));
@@ -4439,7 +4420,7 @@ fn under_a_filter_reads_list_and_count_the_matching_tokens() {
         json!({"count": 1, "matching": 0, "tokens": []}),
         "a place that does not declare the key contributes nothing"
     );
-    assert_eq!(state["marking_version"], before, "versions are the net's");
+    assert_eq!(state["marking_stamp"], before, "stamps are the net's");
     assert_eq!(
         ids(&h.result("get_state", json!({"token_limit": 1})), "Pen"),
         ["0"]
@@ -4450,7 +4431,7 @@ fn under_a_filter_reads_list_and_count_the_matching_tokens() {
     // Cleared: everything again, and no `matching`.
     assert_eq!(
         h.result("set_filter", json!({})),
-        json!({ "marking_version": before })
+        json!({ "marking_stamp": before })
     );
     let state = h.result("get_state", json!({}));
     assert_eq!(ids(&state, "Pen"), ["0", "1", "2", "3"]);
@@ -4507,14 +4488,14 @@ fn under_a_filter_firings_list_the_matching_tokens_and_hidden_stands_in() {
         (&lines[0]["params"]["firing"], &lines[2]["params"]["firing"]),
         (&json!(2), &json!(2))
     );
-    let v = lines[2]["params"]["marking_version"].as_u64().unwrap();
+    let v = lines[2]["params"]["marking_stamp"].as_u64().unwrap();
     assert_eq!(
-        lines[0]["params"]["marking_version"].as_u64().unwrap() + 1,
+        lines[0]["params"]["marking_stamp"].as_u64().unwrap() + 1,
         v,
-        "they move the version as ever"
+        "they move the stamp as ever"
     );
 
-    // An injected mammal is `hidden`, a bird `added`; each moves the version.
+    // An injected mammal is `hidden`, a bird `added`; each moves the stamp.
     let lines = h.send(
         "inject",
         json!({"place": "Pen", "token": {"name": "Mole", "class": "Mammal", "legs": 4}}),
@@ -4522,14 +4503,14 @@ fn under_a_filter_firings_list_the_matching_tokens_and_hidden_stands_in() {
     assert_eq!(
         lines[0],
         json!({"method": "hidden", "params": {"kind": "added", "place": "Pen",
-               "marking_version": v + 1, "running": false}})
+               "marking_stamp": v + 1, "running": false}})
     );
-    assert_eq!(lines[1]["result"]["marking_version"], v + 1);
+    assert_eq!(lines[1]["result"]["marking_stamp"], v + 1);
     let lines = h.send(
         "inject",
         json!({"place": "Pen", "token": {"name": "Kite", "class": "Bird", "legs": 2}}),
     );
-    assert_eq!(find(&lines, "added")["marking_version"], v + 2);
+    assert_eq!(find(&lines, "added")["marking_stamp"], v + 2);
     assert_eq!(find(&lines, "added")["keys"]["name"], "Kite");
 }
 
@@ -4609,12 +4590,12 @@ fn a_parameter_a_filter_names_brings_tokens_into_and_out_of_view() {
         "out of view first, then into view, each in id order"
     );
     assert_eq!(lines[3]["params"]["keys"]["name"], "Fox");
-    let v = versions(&lines);
+    let v = stamps(&lines);
     assert!(
         v.windows(2).all(|pair| pair[1] == pair[0] + 1),
         "each a state notification: {v:?}"
     );
-    assert_eq!(lines[5]["result"]["marking_version"], v[4]);
+    assert_eq!(lines[5]["result"]["marking_stamp"], v[4]);
     assert_eq!(ids(&h.result("get_state", json!({})), "Pen"), ["1", "3"]);
 
     // A filter that names no parameter: the change brings nothing.
@@ -4835,10 +4816,10 @@ fn query_uses_its_own_filter_or_else_the_connection_s() {
 #[test]
 fn distinct_lists_values_in_order_of_first_appearance() {
     let mut h = zoo_with(&[]);
-    let v = h.result("get_state", json!({}))["marking_version"].clone();
+    let v = h.result("get_state", json!({}))["marking_stamp"].clone();
     assert_eq!(
         h.result("distinct", json!({"key": "class"})),
-        json!({"marking_version": v, "key": "class", "values": ["Bird", "Mammal"]})
+        json!({"marking_stamp": v, "key": "class", "values": ["Bird", "Mammal"]})
     );
     h.send(
         "inject",
@@ -4979,11 +4960,7 @@ fn a_filter_on_an_inner_net_projects_that_net_alone() {
         "set_filter",
         json!({"nested_id": truck["nested_id"], "places": ["Out"]}),
     );
-    assert_eq!(
-        set,
-        json!({"marking_version": 0}),
-        "the inner net's version"
-    );
+    assert_eq!(set, json!({"marking_stamp": 0}), "the inner net's stamp");
     let inner = h.result("get_state", json!({"nested_id": truck["nested_id"]}));
     assert_eq!(
         inner["marking"]["places"]["In"],
@@ -5024,7 +5001,7 @@ fn a_filter_on_an_inner_net_projects_that_net_alone() {
     assert_eq!(
         lines[0]["params"]["event"],
         json!({"method": "hidden", "params": {"kind": "added", "place": "In",
-               "marking_version": 3, "running": false}})
+               "marking_stamp": 3, "running": false}})
     );
     let lines = h.send(
         "inject",
@@ -5116,10 +5093,10 @@ fn null_for_an_optional_field_counts_as_absent() {
         h.result("get_state", json!({})),
         "no address: the outer net"
     );
-    let version = h.result("get_state", json!({}))["marking_version"].clone();
+    let stamp = h.result("get_state", json!({}))["marking_stamp"].clone();
     assert_eq!(
         h.result("set_filter", json!({"filter": null})),
-        json!({ "marking_version": version }),
+        json!({ "marking_stamp": stamp }),
         "cleared"
     );
     assert_eq!(h.result("query", json!({}))["count"], 5);
@@ -5150,13 +5127,13 @@ fn null_for_an_optional_field_counts_as_absent() {
         Some(2),
         "Double and Tally"
     );
-    let version = h.result("get_state", json!({}))["marking_version"].clone();
+    let stamp = h.result("get_state", json!({}))["marking_stamp"].clone();
     assert_eq!(
         h.result(
             "set_param",
             json!({"param": "limit", "value": 3, "path": null})
-        )["marking_version"],
-        version.as_u64().unwrap() + 1
+        )["marking_stamp"],
+        stamp.as_u64().unwrap() + 1
     );
     // And `null` params are `{}`.
     let lines = h.send("get_state", Value::Null);
@@ -5213,7 +5190,7 @@ fn a_produced_tokens_inner_nets_are_known_from_its_landing_on() {
     );
     assert_eq!(
         lines[4]["params"],
-        threads_told(json!([]), &lines[3]["params"]["marking_version"]),
+        threads_told(json!([]), &lines[3]["params"]["marking_stamp"]),
         "the outer net's, for the thread given back"
     );
     assert_eq!(
@@ -5662,7 +5639,7 @@ fn get_state_lists_the_controls_and_the_styles() {
 }
 
 /// A press of a control that fires is a `fire` of its transition: its
-/// launch told first, then its answer at launch with the version after it,
+/// launch told first, then its answer at launch with the stamp after it,
 /// then the landing once the transition function returns; the firing is
 /// logged and counted as any firing is. A press of any other control tells
 /// its events first, as ordinary notifications, then its answer.
@@ -5700,7 +5677,7 @@ fn press_runs_the_control_and_tells_its_events_first() {
     assert_eq!(
         lines[2]["result"],
         json!({"status": "pressed", "firings": [{"firing": 1, "transition": "Flip"}],
-               "marking_version": launched["marking_version"]})
+               "marking_stamp": launched["marking_stamp"]})
     );
     let log = h.result("get_log", json!({}));
     assert_eq!(log["entries"][0]["transition"], "Flip");
@@ -5767,10 +5744,10 @@ fn a_press_that_does_nothing_says_why() {
         !message.contains("TransitionId"),
         "a transition is named by its name alone: {message}"
     );
-    assert_eq!(h.result("get_state", json!({}))["marking_version"], 0);
+    assert_eq!(h.result("get_state", json!({}))["marking_stamp"], 0);
     assert_eq!(
         h.result("press", json!({"control": "mode", "value": "b"})),
-        json!({"status": "nothing", "reason": "mode has nothing to do", "marking_version": 0})
+        json!({"status": "nothing", "reason": "mode has nothing to do", "marking_stamp": 0})
     );
 }
 

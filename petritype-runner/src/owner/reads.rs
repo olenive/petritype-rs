@@ -28,7 +28,7 @@ pub(super) struct View<'a> {
     topology: &'a Topology,
     names: &'a Names,
     progress: &'a ProgressKept,
-    pub(super) marking_version: u64,
+    pub(super) marking_stamp: u64,
     /// The net's wire path, empty for the outer one, which the paths of its
     /// tokens' `nets` extend.
     pub(super) path: Vec<PathStep>,
@@ -466,7 +466,7 @@ impl Owner {
             out,
             id,
             QueryResult {
-                marking_version: view.marking_version,
+                marking_stamp: view.marking_stamp,
                 count: found.len(),
                 matches,
             },
@@ -488,7 +488,7 @@ impl Owner {
                 topology: &loaded.topology,
                 names: &loaded.names,
                 progress: &loaded.progress,
-                marking_version: self.marking_version,
+                marking_stamp: self.marking_stamp,
                 path: Vec::new(),
                 inner: None,
                 projection: loaded.projection.as_ref(),
@@ -512,7 +512,7 @@ impl Owner {
             topology,
             names: &inner.names,
             progress: &inner.progress,
-            marking_version: inner.marking_version,
+            marking_stamp: inner.marking_stamp,
             path: found.path.clone(),
             inner: Some(InnerView {
                 nested_id: found.nested_id.to_string(),
@@ -691,7 +691,7 @@ impl Owner {
             } else {
                 self.generation
             },
-            marking_version: view.marking_version,
+            marking_stamp: view.marking_stamp,
             running: loaded.running,
             // The loaded net's clock, which every net inside it goes by,
             // and what is next due in its tree (§5).

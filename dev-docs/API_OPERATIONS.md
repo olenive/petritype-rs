@@ -30,7 +30,7 @@ Every operation on a net names it by its id.
 |---|---|---|---|
 | `get_definition` | A net | Its definition and structure version | Part of `get_state` |
 | `get_drawing`, `set_drawing` | A net; a drawing document | The drawing document | Part of `get_state` |
-| `get_state` | A net | What changes: its marking, each transition's state, its counts and versions, the clock, what it waits for | `get_state` |
+| `get_state` | A net | What changes: its marking, each transition's state, its counts and marking stamp, the clock, what it waits for | `get_state` |
 | `get_tokens` | A net, a place, a range | Tokens of one place | `get_place_tokens` |
 | `get_token` | A net, a token id | One token | Same |
 | `query`, `distinct` | A net, a filter or a key | Matching tokens; a key's values | Same |
@@ -69,7 +69,7 @@ Every operation on a net names it by its id.
 ## Events
 
 Every event belongs to one net and carries that net's id, its sequence
-number there, the net's marking version after it, and a time. An event in
+number there, the net's marking stamp after it, and a time. An event in
 an inner net is an ordinary event of that net; nothing wraps it.
 
 | Event | Carries | When |
@@ -105,12 +105,12 @@ One list, shared by the wire and both libraries: the error codes of
 `PROTOCOL.md` §3, each part adding its own before it builds them.
 `not_loaded` and `load_failed` go with `load` at stage 8.
 
-## Counts and versions
+## Counts, stamps and versions
 
 - **Four counts**, per transition and summed per net, one for each moment
   of a firing: reserved, launched, landed, failed. What has not ended is
   worked out, not stored.
-- **Marking version**: moves once at each event that changes a place.
+- **Marking stamp**: moves once at each event that changes a place.
 - **Structure version**: moves at `replace`.
 - **Generation**: moves at `reset`.
 

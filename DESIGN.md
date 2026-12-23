@@ -175,8 +175,8 @@ by its place's `style`, is its fill.
   string, `nested_id`, which a JSON reader that keeps numbers as doubles
   reads exactly at any size.
 - Two counters: `topology_counter` for connectivity, which nothing moves
-  while the topology cannot be edited (§11), and `state_counter`, the
-  net's version, one step per event whether or not anything observes the
+  while the topology cannot be edited (§11), and `state_counter`,
+  one step per event whether or not anything observes the
   net, 0 for a freshly built net however it was seeded. Neither counts
   firings: each transition has four counts, reserved, launched, landed and
   failed, one per moment of a firing. A save keeps landed and failed; a
@@ -1579,11 +1579,11 @@ decodes the parameters first. A factory that panics is `load_failed`.
 #### 19.3.3 What `Loaded` holds besides the net
 
 What the core dropped on purpose (§2) and the wire needs: the topology's
-name tables, the generation and `marking_version`, the firings told and
+name tables, the generation and `marking_stamp`, the firings told and
 not ended, the answers that wait, the abandoned functions carried over
 from the nets replaced, the last enabled sets sent, the log, a record per
 inner net, the connection's projection, progress, and the factory and
-parameters a `reset` rebuilds from. `marking_version` continues across
+parameters a `reset` rebuilds from. `marking_stamp` continues across
 `load` and `reset` and never decreases, the runner's reading of a spec
 that says both "sets a new value" and "does not move it".
 
@@ -1591,7 +1591,7 @@ that says both "sets a new value" and "does not move it".
 
 The owner keeps its net's record, and after every core call that can
 change the net it writes one notification per event, in order, each
-stamped with the `marking_version` it raised to, then compares the enabled
+stamped with the `marking_stamp` it raised to, then compares the enabled
 sets, and only then writes the response: the protocol's "notifications
 before the response". A token's label is its `debug` text cut at the
 protocol's 1000 characters, whatever the net's own `label_limit`; an
@@ -1646,16 +1646,16 @@ cache, because reads are answered from the live net.
 #### 19.3.10 As built, 2026-10-03
 
 Token ids start at 0 here and at 1 in Python; the protocol leaves ids and
-version steps to the runtime, and shared transcripts mask them. The crate
+the steps of a stamp to the runtime, and shared transcripts mask them. The crate
 is `#![forbid(unsafe_code)]`.
 
 #### 19.3.11 Nested nets on the wire, 2026-10-09
 
 An inner net is addressed by its path, a list of steps from the loaded
 net, or by its nested id (PROTOCOL.md §12). The runner keeps a record per
-inner net, its own version, topology, progress, enabled set and
+inner net, its own stamp, topology, progress, enabled set and
 projection, made when the net is first seen and dropped once its id no
-longer resolves; versions are per net. An inner net's events go out in one
+longer resolves; stamps are per net. An inner net's events go out in one
 `nested` wrapper whatever the depth, the inner notification built as the
 outer net's would be.
 
@@ -1664,7 +1664,7 @@ outer net's would be.
 Every question of many tokens is served from the key index
 (`Net::query_ids`), so a reader renders only the tokens it writes. A
 connection's filter gives each net a projection: a token event the filter
-hides is told as `hidden`, so the version moves exactly as it would
+hides is told as `hidden`, so the stamp moves exactly as it would
 unfiltered and a filtered client never sees a gap; the set of what was
 shown is kept, since a consumed token is gone by the time its event is
 read. Where something can come into view without a token event (a
@@ -1697,7 +1697,7 @@ sets one.
 
 A subnet is one more inner net, with a record of its own. A port is named
 by the pair of its subnet place and its name, a change of a port moves the
-versions of both nets that see it, and each token an event names goes
+stamps of both nets that see it, and each token an event names goes
 through the projection of the net whose place it is in.
 
 #### 19.3.18 Groups on the wire, 2026-11-22

@@ -122,11 +122,11 @@
 //!   [`protocol::PathStep`]), or a `nested_id` to act on one of them
 //!   (PROTOCOL.md §12). What happens inside arrives as one `nested`
 //!   notification around the inner net's own, with that net's own
-//!   `marking_version`, and the wrapper carries the outer net's, which
+//!   `marking_stamp`, and the wrapper carries the outer net's, which
 //!   moves when the inner event changes a port place of one of the outer
 //!   net's subnets (below). A firing that takes or reads a token tells
 //!   each net the token carries directly that it holds it, and lets it go,
-//!   in that net's own stream (`held`), each moving that net's version. An
+//!   in that net's own stream (`held`), each moving that net's stamp. An
 //!   unnamed `fire` and a running net fire one
 //!   transition in the order the nested places' stepping rules give
 //!   (`petritype::Stepping`, which the topology writes as each such place's
@@ -139,8 +139,8 @@
 //!   `{"place", "port"}` ([`protocol::PlaceName`]) where a place is named
 //!   by position. A port's tokens carry the subnet's ids, are projected by
 //!   the subnet's filter, and are told once, by the net that changed them;
-//!   that notification carries the other net's new version too, as
-//!   `subnet_marking_versions` or `outer_marking_version`.
+//!   that notification carries the other net's new stamp too, as
+//!   `subnet_marking_stamps` or `outer_marking_stamp`.
 //! - A net's groups (`NetBuilder::group`), a label on parts of one net that
 //!   only drawings read, are in its topology: `groups` lists them in
 //!   declared order, and each place, subnet place and transition in one

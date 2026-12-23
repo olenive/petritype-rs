@@ -431,7 +431,7 @@ fn an_advance_that_brings_a_transition_due_is_told_by_its_enabled() {
     assert_eq!(
         first(&lines, "clock"),
         &json!({"now": at(300), "rate": 0, "next_due": at(300),
-                "marking_version": 0, "running": false})
+                "marking_stamp": 0, "running": false})
     );
     assert_eq!(
         first(&lines, "enabled")["transitions"],
@@ -698,12 +698,12 @@ fn a_transition_not_yet_due_is_refused_not_due() {
     // Held back by a firable transition of higher priority, and not due:
     // not due comes first.
     h.load("counter", still());
-    let before = h.state()["marking_version"].clone();
+    let before = h.state()["marking_stamp"].clone();
     assert_eq!(
         h.error("fire", json!({"transition": "Bake"}))["code"],
         "not_due"
     );
-    assert_eq!(h.state()["marking_version"], before, "nothing changed");
+    assert_eq!(h.state()["marking_stamp"], before, "nothing changed");
 }
 
 /// On a clock that stands still, `advance` is refused `due_first` past a
@@ -971,14 +971,14 @@ fn a_run_on_a_still_clock_stops_or_idles_waiting_for_the_clock() {
     assert_eq!(
         first(&lines, "execution_stopped"),
         &json!({"reason": "waiting", "next_due": at(300), "waiting": bake,
-                "marking_version": 0, "running": false})
+                "marking_stamp": 0, "running": false})
     );
     h.load("oven-24/7", still());
     let lines = h.send("start", json!({}));
     assert_eq!(
         first(&lines, "idle"),
         &json!({"idle_since": START, "next_due": at(300), "waiting": bake,
-                "marking_version": 0, "running": true})
+                "marking_stamp": 0, "running": true})
     );
     let lines = h.send("advance", json!({}));
     assert_eq!(

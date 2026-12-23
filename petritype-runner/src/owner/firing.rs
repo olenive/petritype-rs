@@ -271,7 +271,7 @@ impl Owner {
     /// told as an unnamed `fire` tells a firing inside: its `launched`, the
     /// `enabled`s the launch left, and its end, for it runs and lands
     /// within the request, which is answered once it has ended. The answer
-    /// is about that net, as an `inject`'s is: its version, `path` and
+    /// is about that net, as an `inject`'s is: its stamp, `path` and
     /// `nested_id`, the firing listed with its end. The thread limit and
     /// its count are the loaded tree's, as for every call the library
     /// takes on a net a scope lends: the launch, the tries due there it
@@ -364,10 +364,10 @@ impl Owner {
         Ok(Firings {
             firings: vec![loaded.fired(key, &name)],
             reserved: None,
-            marking_version: loaded
+            marking_stamp: loaded
                 .inner
                 .get(&found.nested_id)
-                .map_or(0, |inner| inner.marking_version),
+                .map_or(0, |inner| inner.marking_stamp),
             running: loaded.running,
             path: Some(found.path.clone()),
             nested_id: Some(found.nested_id.to_string()),
@@ -416,10 +416,10 @@ impl Owner {
         Ok(Firings {
             firings: vec![loaded.fired((firing.net(), firing.id()), &name)],
             reserved: None,
-            marking_version: loaded
+            marking_stamp: loaded
                 .inner
                 .get(&found.nested_id)
-                .map_or(0, |inner| inner.marking_version),
+                .map_or(0, |inner| inner.marking_stamp),
             running: loaded.running,
             path: Some(found.path.clone()),
             nested_id: Some(found.nested_id.to_string()),
@@ -740,7 +740,7 @@ impl Owner {
     /// all ended, in arrival order, that of each that does not wait, and the
     /// error of each that waits for a firing whose try due did not launch.
     pub(super) fn answer_waits(&mut self, out: &mut Vec<Outgoing>) {
-        let marking_version = self.marking_version;
+        let marking_stamp = self.marking_stamp;
         let Some(loaded) = &mut self.loaded else {
             return;
         };
@@ -782,7 +782,7 @@ impl Owner {
                 loaded.waits.push(each);
             }
         }
-        self.respond_ready(ready, marking_version, out);
+        self.respond_ready(ready, marking_stamp, out);
     }
 
     /// Answers each of `ready`, as [`answer_waits`](Owner::answer_waits)
@@ -790,7 +790,7 @@ impl Owner {
     fn respond_ready(
         &mut self,
         ready: Vec<super::Waiting>,
-        marking_version: u64,
+        marking_stamp: u64,
         out: &mut Vec<Outgoing>,
     ) {
         for each in ready {
@@ -824,7 +824,7 @@ impl Owner {
                 Firings {
                     firings,
                     reserved: (!reserved.is_empty()).then_some(reserved),
-                    marking_version,
+                    marking_stamp,
                     running: loaded.running,
                     path: None,
                     nested_id: None,
@@ -1232,7 +1232,7 @@ impl Owner {
                 data,
                 error_type: super::KEY_FAILED.to_owned(),
                 message: refused.to_string(),
-                marking_version: self.marking_version,
+                marking_stamp: self.marking_stamp,
                 running: self.loaded_ref().running,
             },
         );
@@ -1251,7 +1251,7 @@ impl Owner {
         let message = unlaunched.message.clone();
         let firing = unlaunched.firing.1.get();
         let transition = unlaunched.transition.clone();
-        let marking_version = self.marking_version;
+        let marking_stamp = self.marking_stamp;
         let running = self.loaded_ref().running;
         let told = if unlaunched.code == ErrorCode::NoSpawner {
             Notification::NoSpawner {
@@ -1261,7 +1261,7 @@ impl Owner {
                 transition,
                 path,
                 nested_id,
-                marking_version,
+                marking_stamp,
                 running,
             }
         } else {
@@ -1272,7 +1272,7 @@ impl Owner {
                 transition,
                 path,
                 nested_id,
-                marking_version,
+                marking_stamp,
                 running,
             }
         };
@@ -1298,7 +1298,7 @@ impl Owner {
                 data,
                 next_due: None,
                 waiting: None,
-                marking_version: self.marking_version,
+                marking_stamp: self.marking_stamp,
                 running: false,
             },
         );
@@ -1324,7 +1324,7 @@ impl Owner {
                 data: None,
                 next_due,
                 waiting,
-                marking_version: self.marking_version,
+                marking_stamp: self.marking_stamp,
                 running: false,
             },
         );
@@ -1585,7 +1585,7 @@ impl Owner {
                 idle_since: iso8601(now),
                 next_due: next_due.map(iso8601),
                 waiting,
-                marking_version: self.marking_version,
+                marking_stamp: self.marking_stamp,
                 running: true,
             },
         );

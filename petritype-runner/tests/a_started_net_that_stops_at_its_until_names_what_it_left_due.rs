@@ -236,7 +236,7 @@ fn a_started_net_stops_at_until_saying_what_it_left_due_on_either_clock() {
                         "transition": "Hold",
                         "clock": ping,
                     },
-                    "marking_version": 1,
+                    "marking_stamp": 1,
                     "running": false,
                 })
             } else {
@@ -244,7 +244,7 @@ fn a_started_net_stops_at_until_saying_what_it_left_due_on_either_clock() {
                     "reason": "waiting",
                     "next_due": at(4),
                     "waiting": ping,
-                    "marking_version": 0,
+                    "marking_stamp": 0,
                     "running": false,
                 })
             };
@@ -361,7 +361,7 @@ fn a_started_net_with_a_firing_in_flight_at_until_stops_at_once_naming_what_was_
             "reason": "until_reached",
             "next_due": at(5),
             "waiting": bake,
-            "marking_version": 1,
+            "marking_stamp": 1,
             "running": false,
         })
     );
@@ -380,7 +380,7 @@ fn a_started_net_with_a_firing_in_flight_at_until_stops_at_once_naming_what_was_
                 "transition": "Hold",
                 "clock": bake,
             },
-            "marking_version": 2,
+            "marking_stamp": 2,
             "running": false,
         })
     );
@@ -395,10 +395,10 @@ fn a_started_net_with_a_firing_in_flight_and_nothing_left_due_names_nothing_at_u
         (stopped_in_flight(holding, (1, true, 10)), 2),
         (stopped_in_flight(baking, (1, false, 3)), 1),
     ];
-    for (found, version) in cases {
+    for (found, stamp) in cases {
         assert_eq!(
             found,
-            json!({"reason": "until_reached", "marking_version": version, "running": false})
+            json!({"reason": "until_reached", "marking_stamp": stamp, "running": false})
         );
     }
 }
@@ -645,7 +645,7 @@ fn a_deadline_that_passes_as_the_last_turn_looks_is_nothing_left_due() {
     assert!(slow.lock().unwrap().is_none(), "the guard was asked");
     assert_eq!(
         stopped(&lines),
-        json!({"reason": "until_reached", "marking_version": 1, "running": false})
+        json!({"reason": "until_reached", "marking_stamp": 1, "running": false})
     );
     gate.open();
 }
@@ -916,7 +916,7 @@ fn an_error_a_started_net_meets_at_until_stops_it_on_either_clock() {
                     .is_some_and(|message| message.contains(words)),
                 "{judged:?}, moving {moving}: {found}"
             );
-            found.as_object_mut().unwrap().remove("marking_version");
+            found.as_object_mut().unwrap().remove("marking_stamp");
             said.push(found);
         }
         assert_eq!(said[0], said[1], "{judged:?}: alike on either clock");

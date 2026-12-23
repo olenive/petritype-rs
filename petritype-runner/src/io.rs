@@ -70,7 +70,7 @@ const USAGE: &str = "usage: <binary> [--net <name>]              serve the net p
 ///
 /// The heartbeat goes out every 30 seconds, or every
 /// `PETRITYPE_RUNNER_HEARTBEAT_MS` milliseconds when that variable is set.
-/// A heartbeat's `marking_version` is that of the lines written before it,
+/// A heartbeat's `marking_stamp` is that of the lines written before it,
 /// so it never runs ahead of a notification or falls behind one. A request
 /// line is at most 4 MiB long without its newline, or
 /// `PETRITYPE_RUNNER_MAX_LINE_BYTES` bytes when that variable holds a
@@ -225,8 +225,8 @@ enum WriterMessage {
     /// Lines to write together, in order, then flush, and, for the owner's
     /// lines, the owner's state once they are written: what the heartbeats
     /// after them say.
-    Batch(Vec<String>, Option<Stamp>),
-    /// A heartbeat to write, if a net is loaded, with the version of the
+    Batch(Vec<String>, Option<Written>),
+    /// A heartbeat to write, if a net is loaded, with the stamp of the
     /// lines written before it.
     Heartbeat(Beat),
     /// Flush and stop.
@@ -235,16 +235,16 @@ enum WriterMessage {
 
 /// The owner's state after a batch of its lines, as the writer keeps it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Stamp {
+struct Written {
     loaded: bool,
-    marking_version: u64,
+    marking_stamp: u64,
 }
 
-impl Stamp {
-    fn of(owner: &Owner) -> Stamp {
-        Stamp {
+impl Written {
+    fn of(owner: &Owner) -> Written {
+        Written {
             loaded: owner.is_loaded(),
-            marking_version: owner.marking_version(),
+            marking_stamp: owner.marking_stamp(),
         }
     }
 }
@@ -258,15 +258,15 @@ struct Beat {
 }
 
 impl Beat {
-    /// The `heartbeat` line, after lines that left the owner as `stamp`
+    /// The `heartbeat` line, after lines that left the owner as `written`
     /// says; `None` while no net is loaded.
-    fn line(self, stamp: Stamp) -> Option<String> {
-        if !stamp.loaded {
+    fn line(self, written: Written) -> Option<String> {
+        if !written.loaded {
             return None;
         }
         let line = self
             .in_flight
-            .heartbeat(stamp.marking_version, self.running)
+            .heartbeat(written.marking_stamp, self.running)
             .to_line()
             .expect(HEARTBEAT_WRITES);
         Some(line)
@@ -354,8 +354,8 @@ fn serve(nets: Vec<NetEntry>, spawner: Option<petritype::Spawner>) -> ExitCode {
     }
 
     let mut tick_waiting = false;
-    // The stamp the writer has last been given.
-    let mut written = Stamp::default();
+    // What the writer has last been given.
+    let mut written = Written::default();
     while let Some(message) = next_message(&inbox, &mut tick_waiting, owner.wake_in()) {
         let input = match message {
             Message::Input(input) => input,
@@ -378,17 +378,17 @@ fn serve(nets: Vec<NetEntry>, spawner: Option<petritype::Spawner>) -> ExitCode {
                 Outgoing::Exit => exit = true,
             }
         }
-        // The version moves with the lines that tell of it, so a batch of
-        // none rarely changes the stamp; when it does, it goes all the same.
-        let stamp = Stamp::of(&owner);
-        if (!batch.is_empty() || stamp != written)
+        // The stamp moves with the lines that tell of it, so a batch of
+        // none rarely changes it; when it does, it goes all the same.
+        let after = Written::of(&owner);
+        if (!batch.is_empty() || after != written)
             && to_writer
-                .send(WriterMessage::Batch(batch, Some(stamp)))
+                .send(WriterMessage::Batch(batch, Some(after)))
                 .is_err()
         {
             break;
         }
-        written = stamp;
+        written = after;
         if exit {
             break;
         }
@@ -402,7 +402,7 @@ fn serve(nets: Vec<NetEntry>, spawner: Option<petritype::Spawner>) -> ExitCode {
 }
 
 /// The heartbeat thread: every `period`, a heartbeat to the writer, which
-/// writes it with the version of the lines before it, until the writer has
+/// writes it with the stamp of the lines before it, until the writer has
 /// gone. It is not waited for: while the writer is a full queue behind, the
 /// host is reading nothing and the heartbeat is let go. It reads the status
 /// cell, and tells the owner nothing.
@@ -544,20 +544,20 @@ fn read_lines(to_owner: &SyncSender<Message>, max: usize) {
 
 /// Writes whole batches, flushing after each, so that nothing can come
 /// between a request's notifications and its response, and the heartbeats
-/// between them, each with the marking version of the owner's last batch.
+/// between them, each with the marking stamp of the owner's last batch.
 /// Stops on [`WriterMessage::Done`], when every sender has gone, or when a
 /// write fails.
 fn write_lines(out: &mut dyn Write, inbox: &Receiver<WriterMessage>) {
-    let mut stamp = Stamp::default();
+    let mut written = Written::default();
     for message in inbox {
         let lines = match message {
             WriterMessage::Batch(lines, after) => {
                 if let Some(after) = after {
-                    stamp = after;
+                    written = after;
                 }
                 lines
             }
-            WriterMessage::Heartbeat(beat) => match beat.line(stamp) {
+            WriterMessage::Heartbeat(beat) => match beat.line(written) {
                 Some(line) => vec![line],
                 None => continue,
             },
@@ -651,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn a_heartbeat_carries_the_version_of_the_lines_written_before_it() {
+    fn a_heartbeat_carries_the_stamp_of_the_lines_written_before_it() {
         let (to_writer, inbox) = mpsc::sync_channel(16);
         let beat = || {
             WriterMessage::Heartbeat(Beat {
@@ -659,10 +659,10 @@ mod tests {
                 running: true,
             })
         };
-        let after = |version| {
-            Some(Stamp {
+        let after = |stamp| {
+            Some(Written {
                 loaded: true,
-                marking_version: version,
+                marking_stamp: stamp,
             })
         };
         let messages = [
@@ -691,7 +691,7 @@ mod tests {
         let told: Vec<String> = lines
             .iter()
             .map(|line| match line["method"].as_str() {
-                Some("heartbeat") => format!("heartbeat {}", line["params"]["marking_version"]),
+                Some("heartbeat") => format!("heartbeat {}", line["params"]["marking_stamp"]),
                 Some(method) => method.to_owned(),
                 None => "refusal".to_owned(),
             })

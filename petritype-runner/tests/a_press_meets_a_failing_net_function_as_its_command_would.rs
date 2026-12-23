@@ -333,13 +333,13 @@ fn a_press_that_writes_is_pressed_and_a_control_that_panics_is_internal() {
         "{pressed:#?}"
     );
 
-    let version = h.state()["marking_version"].clone();
+    let stamp = h.state()["marking_stamp"].clone();
     let (code, message) = h.error("press", json!({"control": "jam"}));
     assert_eq!(
         (code.as_str(), message.as_str()),
         ("internal", "control \"jam\" panicked: the button jammed")
     );
-    assert_eq!(h.state()["marking_version"], version, "nothing changed");
+    assert_eq!(h.state()["marking_stamp"], stamp, "nothing changed");
 }
 
 /// A fire control's press, and a button's whose own function gives the

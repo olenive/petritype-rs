@@ -196,7 +196,7 @@ fn the_net_is_loaded_from_the_start_and_running() {
     let state = result(&mut host, "get_state", json!({}));
     assert_eq!(state["net"], "doubler");
     assert_eq!(state["generation"], 1);
-    assert_eq!(state["marking_version"], 0);
+    assert_eq!(state["marking_stamp"], 0);
     assert_eq!(state["running"], true);
     assert_eq!(state["marking"]["places"]["Inbox"]["count"], 2);
 
@@ -218,7 +218,7 @@ fn what_the_host_fires_is_told_logged_and_counted() {
         launched,
         json!({"firing": 1, "transition": "Double",
                "tokens": [{"arc": "inbox", "place": "Inbox", "id": "0", "does": "take"}],
-               "marking_version": 1, "running": true})
+               "marking_stamp": 1, "running": true})
     );
     let mut landed = lines[1]["params"].clone();
     took(&mut landed);
@@ -226,7 +226,7 @@ fn what_the_host_fires_is_told_logged_and_counted() {
         landed,
         json!({"firing": 1, "transition": "Double",
                "produced": [{"arc": "out", "place": "Out", "id": "2", "label": "2"}],
-               "marking_version": 2, "running": true})
+               "marking_stamp": 2, "running": true})
     );
 
     // The second firing empties Inbox, so nothing is enabled any more.
@@ -240,7 +240,7 @@ fn what_the_host_fires_is_told_logged_and_counted() {
     );
 
     let state = result(&mut host, "get_state", json!({}));
-    assert_eq!(state["marking_version"], 4);
+    assert_eq!(state["marking_stamp"], 4);
     assert_eq!(state["marking"]["places"]["Out"]["count"], 2);
     assert_eq!(
         state["progress"]["counts"],
@@ -283,12 +283,7 @@ fn several_firings_in_one_change_are_told_in_order() {
     );
     let told: Vec<(&Value, &Value)> = lines[..4]
         .iter()
-        .map(|line| {
-            (
-                &line["params"]["firing"],
-                &line["params"]["marking_version"],
-            )
-        })
+        .map(|line| (&line["params"]["firing"], &line["params"]["marking_stamp"]))
         .collect();
     assert_eq!(
         told,
@@ -310,7 +305,7 @@ fn a_change_that_does_nothing_tells_nothing() {
     assert_eq!(count, 2);
     assert!(lines.is_empty(), "{lines:#?}");
     assert_eq!(
-        result(&mut host, "get_state", json!({}))["marking_version"],
+        result(&mut host, "get_state", json!({}))["marking_stamp"],
         0
     );
 }
@@ -530,7 +525,7 @@ fn a_firing_the_program_cancels_is_told_as_cancelled_and_its_return_later() {
         json!({"firing": 2, "transition": "Double", "kind": "cancelled",
                "error": "the firing was cancelled before it landed", "abandoned": true,
                "put_back": [{"arc": "inbox", "place": "Inbox", "id": "1"}],
-               "marking_version": 4, "running": true})
+               "marking_stamp": 4, "running": true})
     );
     assert_eq!(
         lines[1]["params"]["transitions"],
@@ -565,7 +560,7 @@ fn a_firing_the_program_cancels_is_told_as_cancelled_and_its_return_later() {
     assert_eq!(methods(&lines), ["function_returned", "enabled"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"firing": 2, "transition": "Double", "marking_version": 5, "running": true})
+        json!({"firing": 2, "transition": "Double", "marking_stamp": 5, "running": true})
     );
     assert_eq!(
         lines[1]["params"]["transitions"],
@@ -632,7 +627,7 @@ fn the_wire_cannot_load_drive_or_change_the_net() {
         "unknown_method"
     );
     let state = result(&mut host, "get_state", json!({}));
-    assert_eq!(state["marking_version"], 0);
+    assert_eq!(state["marking_stamp"], 0);
     assert_eq!(state["marking"]["places"]["Inbox"]["count"], 2);
 }
 
@@ -667,7 +662,7 @@ fn set_running_changes_what_every_later_line_says() {
     let heartbeat: Value = serde_json::from_str(&host.heartbeat()).expect("JSON");
     assert_eq!(heartbeat["method"], "heartbeat");
     assert_eq!(heartbeat["params"]["running"], false);
-    assert_eq!(heartbeat["params"]["marking_version"], 2);
+    assert_eq!(heartbeat["params"]["marking_stamp"], 2);
 }
 
 #[test]
@@ -690,8 +685,8 @@ fn a_firing_inside_a_token_is_told_nested_and_its_net_can_be_read() {
         .iter()
         .map(|line| {
             assert_eq!(line["params"]["nested_id"], nested_id.as_str());
-            // The outer net's version does not move for what happens inside.
-            assert_eq!(line["params"]["marking_version"], 0);
+            // The outer net's stamp does not move for what happens inside.
+            assert_eq!(line["params"]["marking_stamp"], 0);
             line["params"]["event"].clone()
         })
         .collect();
@@ -701,23 +696,23 @@ fn a_firing_inside_a_token_is_told_nested_and_its_net_can_be_read() {
         events[0],
         json!({"method": "launched", "params": {"firing": 1, "transition": "Move",
                "tokens": [{"arc": "input", "place": "In", "id": "0", "does": "take"}],
-               "marking_version": 1, "running": true}})
+               "marking_stamp": 1, "running": true}})
     );
     assert_eq!(
         events[1],
         json!({"method": "landed", "params": {"firing": 1, "transition": "Move",
                "produced": [{"arc": "output", "place": "Out", "id": "0", "label": "7"}],
-               "marking_version": 2, "running": true}})
+               "marking_stamp": 2, "running": true}})
     );
     assert_eq!(
         events[2],
         json!({"method": "enabled", "params": {"transitions": {"Move": degree(0, false)},
-               "marking_version": 2, "running": true}})
+               "marking_stamp": 2, "running": true}})
     );
 
     let inner = result(&mut host, "get_state", json!({"nested_id": nested_id}));
     assert_eq!(inner["marking"]["places"]["Out"]["count"], 1);
-    assert_eq!(inner["marking_version"], 2);
+    assert_eq!(inner["marking_stamp"], 2);
     assert_eq!(inner["progress"]["counts"]["landed"], 1);
 
     // Progress is per net (PROTOCOL.md §5.4): the outer net does not count
@@ -1597,18 +1592,18 @@ fn a_viewer_attaches_reads_the_state_and_follows_the_program() {
     let state = viewer.next(&mut server);
     assert_eq!(state["id"], "1");
     assert_eq!(state["result"]["net"], "doubler");
-    assert_eq!(state["result"]["marking_version"], 0);
+    assert_eq!(state["result"]["marking_stamp"], 0);
 
     let fired = server.change(|net| fire_and_wait(net, None));
     assert!(fired.expect("the function does not fail").is_some());
     let line = viewer.next(&mut server);
     assert_eq!(line["method"], "launched");
     assert_eq!(line["params"]["firing"], 1);
-    assert_eq!(line["params"]["marking_version"], 1);
+    assert_eq!(line["params"]["marking_stamp"], 1);
     let line = viewer.next(&mut server);
     assert_eq!(line["method"], "landed");
     assert_eq!(line["params"]["firing"], 1);
-    assert_eq!(line["params"]["marking_version"], 2);
+    assert_eq!(line["params"]["marking_stamp"], 2);
 
     viewer.send("2", "step");
     let refused = viewer.next(&mut server);
@@ -1639,7 +1634,7 @@ fn a_viewer_hears_nothing_before_its_first_request_and_answers_are_its_own() {
     second.send("1", "get_state");
     let state = second.next(&mut server);
     assert_eq!(state["id"], "1");
-    assert_eq!(state["result"]["marking_version"], 2);
+    assert_eq!(state["result"]["marking_stamp"], 2);
     // Its answer went to it alone: the first's next line answers the first.
     first.send("2", "get_state");
     assert_eq!(first.next(&mut server)["id"], "2");
@@ -1697,7 +1692,7 @@ fn double_all(server: &mut HostServer) {
 
 /// What a viewer that has just attached is told: the state after a long
 /// unwatched run, then the next change, with the enabled set it read.
-fn attach_and_follow(server: &mut HostServer, version: u64, fired: u64) {
+fn attach_and_follow(server: &mut HostServer, stamp: u64, fired: u64) {
     let mut viewer = Viewer::connect(server);
     wait_for_viewers(server, 1);
     // Connected and silent, it does not count as listening.
@@ -1705,7 +1700,7 @@ fn attach_and_follow(server: &mut HostServer, version: u64, fired: u64) {
 
     viewer.send("1", "get_state");
     let state = viewer.next(server);
-    assert_eq!(state["result"]["marking_version"], version);
+    assert_eq!(state["result"]["marking_stamp"], stamp);
     assert_eq!(state["result"]["progress"]["counts"]["landed"], fired);
     assert_eq!(state["result"]["marking"]["places"]["Out"]["count"], fired);
     assert_eq!(state["result"]["transitions"]["Double"]["enabled"], false);
@@ -1716,7 +1711,7 @@ fn attach_and_follow(server: &mut HostServer, version: u64, fired: u64) {
     put_in(server, 9);
     let added = viewer.next(server);
     assert_eq!(added["method"], "added");
-    assert_eq!(added["params"]["marking_version"], version + 1);
+    assert_eq!(added["params"]["marking_stamp"], stamp + 1);
     let enabled = viewer.next(server);
     assert_eq!(enabled["method"], "enabled");
     assert_eq!(
@@ -1742,7 +1737,7 @@ fn a_server_nobody_watches_is_quiet_until_a_viewer_asks_and_after_the_last_leave
             .expect("the function does not fail");
     }
     double_all(&mut server);
-    // A put moves the version by one, a firing by two: launched and landed.
+    // A put moves the stamp by one, a firing by two: launched and landed.
     attach_and_follow(&mut server, 1_504, 502);
 
     // Quiet again, and the next viewer is served as the first was.
@@ -1977,7 +1972,7 @@ fn the_heartbeat_comes_at_the_period_given() {
         .maybe_next(&mut server, PATIENCE)
         .expect("a heartbeat");
     assert_eq!(line["method"], "heartbeat");
-    assert_eq!(line["params"]["marking_version"], 0);
+    assert_eq!(line["params"]["marking_stamp"], 0);
 }
 
 #[test]

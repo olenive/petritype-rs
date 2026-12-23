@@ -464,7 +464,7 @@ fn the_topology_says_which_transitions_wait_for_their_launch() {
 
 /// A `fire` of a transition that waits for its launch reserves it: told as
 /// `reserved`, shaped as a `launched` with `reserved_at`, raising the
-/// version by one; listed in its transition's state under `reserved`,
+/// stamp by one; listed in its transition's state under `reserved`,
 /// beside `in_flight`, which lists the launched alone; a token it reads
 /// says it holds it; and counted as reserved and not launched, four counts
 /// in the state and the progress alike.
@@ -474,7 +474,7 @@ fn a_reservation_is_told_listed_before_the_firings_in_flight_and_counted() {
     let before = h.state();
     let car = first_token(&before, "Queue");
     let light = first_token(&before, "Light");
-    let version = before["marking_version"].as_u64().unwrap();
+    let stamp = before["marking_stamp"].as_u64().unwrap();
     let lines = h.raw("fire", json!({"transition": "Go"}));
     let reserved = raw_of(&lines, "reserved");
     let at = reserved.find("\"reserved_at\":").expect("a time");
@@ -484,8 +484,8 @@ fn a_reservation_is_told_listed_before_the_firings_in_flight_and_counted() {
     );
     assert!(
         reserved.ends_with(&format!(
-            r#","tokens":[{{"arc":"car","place":"Queue","id":"{car}","does":"take"}},{{"arc":"light","place":"Light","id":"{light}","does":"read"}}],"marking_version":{},"running":false}}}}"#,
-            version + 1
+            r#","tokens":[{{"arc":"car","place":"Queue","id":"{car}","does":"take"}},{{"arc":"light","place":"Light","id":"{light}","does":"read"}}],"marking_stamp":{},"running":false}}}}"#,
+            stamp + 1
         )),
         "{reserved}"
     );
@@ -495,7 +495,7 @@ fn a_reservation_is_told_listed_before_the_firings_in_flight_and_counted() {
     );
 
     let state = timeless(h.state());
-    assert_eq!(state["marking_version"], version + 1);
+    assert_eq!(state["marking_stamp"], stamp + 1);
     assert_eq!(
         state["transitions"]["Go"]["reserved"],
         json!([{"firing": 1, "reserved_at": "<time>", "tokens": [
@@ -588,18 +588,18 @@ fn a_reservation_takes_no_thread_and_its_launch_waits_for_one() {
 /// too, and its `reserved` says so as a `launched` would, the port beside
 /// its subnet place; the launch, which takes nothing, changes neither.
 #[test]
-fn a_reservation_at_a_port_carries_the_subnet_s_version() {
+fn a_reservation_at_a_port_carries_the_subnet_s_stamp() {
     let mut h = H::with("dock", dock, 4);
     let lines = h.send("fire", json!({"transition": "Unload"}));
     let reserved = told(&lines, "reserved");
     assert_eq!(reserved.len(), 1, "{lines:?}");
     assert_eq!(reserved[0]["tokens"][0]["place"], "Hold");
     assert_eq!(reserved[0]["tokens"][0]["port"], "Bay");
-    assert_eq!(reserved[0]["subnet_marking_versions"], json!({"Hold": 1}));
+    assert_eq!(reserved[0]["subnet_marking_stamps"], json!({"Hold": 1}));
     let lines = h.send("launch", json!({"transition": "Unload"}));
     let launched = told(&lines, "launched");
     assert!(
-        launched[0].get("subnet_marking_versions").is_none(),
+        launched[0].get("subnet_marking_stamps").is_none(),
         "{launched:?}"
     );
 }
@@ -616,7 +616,7 @@ fn a_launch_is_answered_as_a_named_fire_and_its_launched_tells_no_tokens() {
     let mut h = H::crossing();
     let car = first_token(&h.state(), "Queue");
     h.send("fire", json!({"transition": "Go"}));
-    let version = h.state()["marking_version"].as_u64().unwrap();
+    let stamp = h.state()["marking_stamp"].as_u64().unwrap();
     let lines = h.raw("launch", json!({"transition": "Go"}));
     let launched = raw_of(&lines, "launched");
     let at = launched.find("\"launched_at\":").expect("a time");
@@ -626,10 +626,10 @@ fn a_launch_is_answered_as_a_named_fire_and_its_launched_tells_no_tokens() {
     );
     assert!(
         launched.ends_with(&format!(
-            r#"Z","marking_version":{},"running":false}}}}"#,
-            version + 1
+            r#"Z","marking_stamp":{},"running":false}}}}"#,
+            stamp + 1
         )),
-        "no tokens, no launch_value, the version raised by one: {launched}"
+        "no tokens, no launch_value, the stamp raised by one: {launched}"
     );
     let values: Vec<Value> = lines
         .iter()
@@ -640,7 +640,7 @@ fn a_launch_is_answered_as_a_named_fire_and_its_launched_tells_no_tokens() {
         values.last().unwrap()["result"],
         json!({"firings": [{"firing": 1, "transition": "Go", "status": "landed",
                             "produced": [{"arc": "done", "place": "Done", "id": car, "label": "7"}]}],
-               "marking_version": version + 2, "running": false})
+               "marking_stamp": stamp + 2, "running": false})
     );
     let log = h.result("get_log", json!({}));
     let entry = &log["entries"][0];
@@ -687,7 +687,7 @@ fn a_launch_value_is_carried_by_the_launched() {
         let lines = h.raw("launch", json!({"firing": firing, "value": value}));
         let launched = raw_of(&lines, "launched");
         assert!(
-            launched.contains(&format!(r#"Z","launch_value":{written},"marking_version""#)),
+            launched.contains(&format!(r#"Z","launch_value":{written},"marking_stamp""#)),
             "{launched}"
         );
     }
@@ -709,7 +709,7 @@ fn a_launch_value_is_carried_by_the_launched() {
 fn a_launch_of_the_wrong_shape_is_invalid_params_and_changes_nothing() {
     let mut h = H::crossing();
     h.send("fire", json!({"transition": "Go"}));
-    let version = h.state()["marking_version"].clone();
+    let stamp = h.state()["marking_stamp"].clone();
     for params in [
         json!({}),
         json!({"transition": "Go", "firing": 1}),
@@ -726,7 +726,7 @@ fn a_launch_of_the_wrong_shape_is_invalid_params_and_changes_nothing() {
         assert_eq!(refused["code"], "invalid_params", "{params}: {refused}");
     }
     let state = h.state();
-    assert_eq!(state["marking_version"], version, "nothing changed");
+    assert_eq!(state["marking_stamp"], stamp, "nothing changed");
     assert_eq!(state["transitions"]["Go"]["reserved"][0]["firing"], 1);
 }
 
@@ -798,7 +798,7 @@ fn a_fire_or_step_answer_lists_its_reservations_apart_and_never_waits_for_them()
     assert_eq!(
         waited,
         json!({"firings": [], "reserved": [{"firing": 1, "transition": "Go"}],
-               "marking_version": 1, "running": false}),
+               "marking_stamp": 1, "running": false}),
         "answered at once"
     );
 
@@ -807,7 +807,7 @@ fn a_fire_or_step_answer_lists_its_reservations_apart_and_never_waits_for_them()
     assert_eq!(
         unnamed,
         json!({"firings": [], "reserved": [{"firing": 1, "transition": "Go"}],
-               "marking_version": 1, "running": false}),
+               "marking_stamp": 1, "running": false}),
         "the net's choice, the first declared, reserved"
     );
 
@@ -815,7 +815,7 @@ fn a_fire_or_step_answer_lists_its_reservations_apart_and_never_waits_for_them()
     let plain = h.result("fire", json!({"transition": "Plain"}));
     assert_eq!(
         plain,
-        json!({"firings": [{"firing": 1, "transition": "Plain"}], "marking_version": 1,
+        json!({"firings": [{"firing": 1, "transition": "Plain"}], "marking_stamp": 1,
                "running": false}),
         "no reservation, no key"
     );
@@ -827,7 +827,7 @@ fn a_fire_or_step_answer_lists_its_reservations_apart_and_never_waits_for_them()
         step,
         json!({"firings": [{"firing": 2, "transition": "Plain"}],
                "reserved": [{"firing": 1, "transition": "Go"}, {"firing": 3, "transition": "Slow"}],
-               "marking_version": 3, "running": false})
+               "marking_stamp": 3, "running": false})
     );
     h.let_go(1);
 }
@@ -878,7 +878,7 @@ fn a_reservation_inside_is_listed_with_its_net_s_address() {
         lines.last().unwrap()["result"],
         json!({"firings": [], "reserved": [{"firing": 1, "transition": "Sit", "path": path,
                                             "nested_id": nested_id}],
-               "marking_version": 0, "running": false})
+               "marking_stamp": 0, "running": false})
     );
     let inner = h.result("get_state", json!({"nested_id": nested_id}));
     assert_eq!(inner["transitions"]["Sit"]["reserved"][0]["firing"], 1);
@@ -888,7 +888,7 @@ fn a_reservation_inside_is_listed_with_its_net_s_address() {
 // ----- C2 on the wire: a net a reservation holds ------------------------------
 
 /// A net carried by a token a reservation took is held from the
-/// reservation: its state is read by its nested id, at the version it had,
+/// reservation: its state is read by its nested id, at the stamp it had,
 /// and says who holds it, and a change into it is refused naming the
 /// reserved firing as a firing.
 #[test]
@@ -903,7 +903,7 @@ fn a_net_a_reservation_took_is_read_and_held_as_a_firing_holds_it() {
         "inject",
         json!({"place": "In", "token": 3, "nested_id": bay}),
     );
-    assert_eq!(put["marking_version"], 1);
+    assert_eq!(put["marking_stamp"], 1);
     let tow = h.result("fire", json!({"transition": "Tow"}));
     assert_eq!(tow["reserved"][0]["firing"], 1);
     let held = h.result("get_state", json!({"nested_id": bay}));
@@ -912,7 +912,7 @@ fn a_net_a_reservation_took_is_read_and_held_as_a_firing_holds_it() {
         json!([{"firing": 1, "transition": "Tow", "reserved": true}])
     );
     assert_eq!(
-        held["marking_version"], 2,
+        held["marking_stamp"], 2,
         "the runner keeps its record of the net while the reservation holds \
          it, one more for its `held`"
     );
@@ -932,7 +932,7 @@ fn a_net_a_reservation_took_is_read_and_held_as_a_firing_holds_it() {
     let after = h.result("get_state", json!({"nested_id": bay}));
     assert!(after.get("held_by").is_none(), "{after}");
     assert_eq!(
-        after["marking_version"], 4,
+        after["marking_stamp"], 4,
         "one more as the launch drops `reserved`, one more as it lands"
     );
 }
@@ -942,7 +942,7 @@ fn a_net_a_reservation_took_is_read_and_held_as_a_firing_holds_it() {
 /// A launch addressed by a nested id, as an `inject` is, launches the
 /// reservation a deep step made in the net a token carries: its `launched`
 /// and its `landed` are told inside `nested` lines, as an inner firing's
-/// are, and the answer is about that net, as an `inject`'s is: its version,
+/// are, and the answer is about that net, as an `inject`'s is: its stamp,
 /// `path` and `nested_id`, the firing listed with its end, since it lands
 /// within the request.
 #[test]
@@ -977,14 +977,14 @@ fn a_launch_in_a_net_a_token_carries_is_told_and_answered_as_a_firing_inside() {
         (&json!("Sit"), &json!(2), None),
         "{launched}"
     );
-    let version = h.result("get_state", json!({"nested_id": nested_id}))["marking_version"].clone();
+    let stamp = h.result("get_state", json!({"nested_id": nested_id}))["marking_stamp"].clone();
     let answer = lines.last().unwrap()["result"].clone();
     assert_eq!(
         answer,
         json!({"firings": [{"firing": 1, "transition": "Sit", "path": path,
                             "nested_id": nested_id, "status": "landed",
                             "produced": answer["firings"][0]["produced"]}],
-               "marking_version": version, "running": false,
+               "marking_stamp": stamp, "running": false,
                "path": path, "nested_id": nested_id})
     );
     assert_eq!(answer["firings"][0]["produced"][0]["place"], "Seats");
@@ -1018,7 +1018,7 @@ fn a_launch_in_a_subnet_by_its_path_lands_within_the_request() {
     assert_eq!(answer["firings"][0]["transition"], "Rest");
     assert_eq!((&answer["path"], &answer["nested_id"]), (&path, &nested_id));
     let inner = h.result("get_state", json!({"nested_id": nested_id}));
-    assert_eq!(answer["marking_version"], inner["marking_version"]);
+    assert_eq!(answer["marking_stamp"], inner["marking_stamp"]);
     assert_eq!(inner["marking"]["places"]["Rested"]["count"], 1);
     assert_eq!(h.status().in_flight, 0, "nothing is left in flight");
 }
@@ -1166,7 +1166,7 @@ fn a_launch_control_s_press_is_answered_as_a_fire_control_s() {
     assert_eq!(
         fired,
         json!({"status": "pressed", "firings": [],
-               "reserved": [{"firing": 1, "transition": "Go"}], "marking_version": 1})
+               "reserved": [{"firing": 1, "transition": "Go"}], "marking_stamp": 1})
     );
     let lines = h.send("press", json!({"control": "go"}));
     assert!(
@@ -1178,7 +1178,7 @@ fn a_launch_control_s_press_is_answered_as_a_fire_control_s() {
         json!({"status": "pressed",
                "firings": [{"firing": 1, "transition": "Go", "status": "landed",
                             "produced": [{"arc": "done", "place": "Done", "id": car, "label": "7"}]}],
-               "marking_version": 3})
+               "marking_stamp": 3})
     );
     h.send("fire", json!({"transition": "Go"}));
     let lines = h.send("press", json!({"control": "go_with", "value": "left"}));
@@ -1220,7 +1220,7 @@ fn a_run_with_only_reservations_left_stops_waiting_for_a_launch() {
     let stopped = raw_of(&lines, "execution_stopped");
     assert_eq!(
         stopped,
-        r#"{"method":"execution_stopped","params":{"reason":"waiting","waiting":{"kind":"launch","words":"firing 1 of transition \"Go\" waits for a launch","firing":1,"transition":"Go"},"marking_version":1,"running":false}}"#
+        r#"{"method":"execution_stopped","params":{"reason":"waiting","waiting":{"kind":"launch","words":"firing 1 of transition \"Go\" waits for a launch","firing":1,"transition":"Go"},"marking_stamp":1,"running":false}}"#
     );
     let values: Vec<Value> = lines
         .iter()
@@ -1504,7 +1504,7 @@ fn a_reset_or_a_load_ends_a_reservation_as_a_cancelled_firing() {
 // ----- a net the host program owns --------------------------------------------
 
 /// A reservation and a launch the host program makes are told as the
-/// owner's are, and a host nobody listens to keeps the same versions and
+/// owner's are, and a host nobody listens to keeps the same stamps and
 /// the same log, whose entry names what the reservation took.
 #[test]
 fn a_host_s_reservation_and_launch_are_told_and_kept_listened_to_or_not() {
@@ -1560,13 +1560,10 @@ fn a_host_s_reservation_and_launch_are_told_and_kept_listened_to_or_not() {
         read(&mut quiet, "get_state"),
     );
     assert_eq!(
-        watched_state["marking_version"], 3,
+        watched_state["marking_stamp"], 3,
         "reserved, launched, landed"
     );
-    assert_eq!(
-        quiet_state["marking_version"],
-        watched_state["marking_version"]
-    );
+    assert_eq!(quiet_state["marking_stamp"], watched_state["marking_stamp"]);
     assert_eq!(
         watched_state["transitions"]["Go"]["counts"],
         json!({"reserved": 1, "launched": 1, "landed": 1, "failed": 0})
@@ -1764,14 +1761,14 @@ fn a_reservation_inside_is_cancelled_with_no_thread_free() {
 /// A `cancel` by firing id, the transition switched off, or by transition,
 /// fails the reservation as a reset does: the same `failed`, its passenger
 /// back with its id. It is answered as a `launch` is, the firing listed
-/// with its end, and moves the version as the `failed` does.
+/// with its end, and moves the stamp as the `failed` does.
 #[test]
 fn a_cancel_fails_a_reservation_as_a_reset_does_and_is_answered_as_a_launch() {
     let mut h = H::with("ferry", ferry, 4);
     let passenger = first_token(&h.state(), "Quay");
     h.send("fire", json!({"transition": "Board"}));
     h.send("switch_off", json!({"transition": "Board"}));
-    let version = h.state()["marking_version"].clone();
+    let stamp = h.state()["marking_stamp"].clone();
     let lines = h.send("cancel", json!({"firing": 1}));
     let failed = told(&lines, "failed");
     assert_eq!(failed.len(), 1, "{lines:?}");
@@ -1789,9 +1786,9 @@ fn a_cancel_fails_a_reservation_as_a_reset_does_and_is_answered_as_a_launch() {
         answer,
         &json!({"firings": [{"firing": 1, "transition": "Board", "status": "failed",
                              "kind": "cancelled", "error": failed[0]["error"]}],
-                "marking_version": failed[0]["marking_version"], "running": false})
+                "marking_stamp": failed[0]["marking_stamp"], "running": false})
     );
-    assert_ne!(answer["marking_version"], version);
+    assert_ne!(answer["marking_stamp"], stamp);
     assert_eq!(
         first_token(&h.state(), "Quay"),
         passenger,
@@ -1832,7 +1829,7 @@ fn a_cancel_control_s_press_is_answered_as_a_launch_control_s() {
         json!({"status": "pressed",
                "firings": [{"firing": 1, "transition": "Board", "status": "failed",
                             "kind": "cancelled", "error": failed[0]["error"]}],
-               "marking_version": failed[0]["marking_version"]})
+               "marking_stamp": failed[0]["marking_stamp"]})
     );
     h.send("switch_on", json!({"transition": "Board"}));
     let pressed = h.result("press", json!({"control": "hold"}));
@@ -1911,7 +1908,7 @@ fn a_cancel_inside_is_answered_and_refused_as_a_launch_there_is() {
     let inner = h.result("get_state", json!({"nested_id": nested_id}));
     assert_eq!(answer["nested_id"], json!(nested_id), "{answer}");
     assert_eq!(answer["path"], cabin["path"]);
-    assert_eq!(answer["marking_version"], inner["marking_version"]);
+    assert_eq!(answer["marking_stamp"], inner["marking_stamp"]);
     let firing = &answer["firings"][0];
     assert_eq!(
         json!([

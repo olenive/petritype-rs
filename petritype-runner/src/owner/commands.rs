@@ -34,7 +34,7 @@ impl Owner {
     /// into the port `port` of its subnet place `place` (§12.7), which the
     /// net that holds the subnet place tells of. Into an inner net it goes
     /// through `nested_scope` or `subnet_scope` at every level, so its
-    /// `added` comes out `nested`, and the answer carries that net's version
+    /// `added` comes out `nested`, and the answer carries that net's stamp
     /// and its address, `path` and `nested_id`. The scopes shield a net
     /// inside an encapsulated net, so such an inject answers `encapsulated_net`, after
     /// `unknown_place` and `invalid_token`. A `encapsulated_net` names each net as the
@@ -73,7 +73,7 @@ impl Owner {
                 respond(
                     out,
                     id,
-                    json!({"status": "injected", "id": added, "marking_version": self.marking_version}),
+                    json!({"status": "injected", "id": added, "marking_stamp": self.marking_stamp}),
                 );
             }
             Target::Inner(found) => {
@@ -105,17 +105,17 @@ impl Owner {
                         }
                     })
                     .ok_or_else(no_event)?;
-                let version = self
+                let stamp = self
                     .loaded_ref()
                     .inner
                     .get(&found.nested_id)
-                    .map_or(0, |inner| inner.marking_version);
+                    .map_or(0, |inner| inner.marking_stamp);
                 // A result about an inner net carries its address
                 // (PROTOCOL.md §12.3, §12.5).
                 respond(
                     out,
                     id,
-                    json!({"status": "injected", "id": added, "marking_version": version,
+                    json!({"status": "injected", "id": added, "marking_stamp": stamp,
                            "path": found.path, "nested_id": found.nested_id.to_string()}),
                 );
             }
@@ -293,7 +293,7 @@ impl Owner {
                 reason: Some(reason),
                 firings: None,
                 reserved: None,
-                marking_version: self.marking_version,
+                marking_stamp: self.marking_stamp,
             },
             // A fire control on a transition that waits for its launch
             // reserves, as a `fire` does, and its answer lists the firing
@@ -315,7 +315,7 @@ impl Owner {
                     reason: None,
                     firings: Some(firings),
                     reserved,
-                    marking_version: self.marking_version,
+                    marking_stamp: self.marking_stamp,
                 }
             }
             _ => protocol::Pressed {
@@ -323,7 +323,7 @@ impl Owner {
                 reason: None,
                 firings: None,
                 reserved: None,
-                marking_version: self.marking_version,
+                marking_stamp: self.marking_stamp,
             },
         };
         respond(out, id, answer);
@@ -412,7 +412,7 @@ impl Owner {
             Notification::LoadProgress {
                 step: "build".into(),
                 message: format!("building {name}"),
-                marking_version: self.marking_version,
+                marking_stamp: self.marking_stamp,
                 running,
             },
         );
@@ -420,7 +420,7 @@ impl Owner {
             respond(
                 out,
                 id,
-                json!({"status": "loaded", "generation": self.generation, "marking_version": self.marking_version}),
+                json!({"status": "loaded", "generation": self.generation, "marking_stamp": self.marking_stamp}),
             );
         }
     }
@@ -437,7 +437,7 @@ impl Owner {
             respond(
                 out,
                 id,
-                json!({"status": "reset", "generation": self.generation, "marking_version": self.marking_version}),
+                json!({"status": "reset", "generation": self.generation, "marking_stamp": self.marking_stamp}),
             );
         }
     }
@@ -457,7 +457,7 @@ impl Owner {
     /// is told by `function_returned` with the old generation.
     ///
     /// Every inner net goes with the old marking (PROTOCOL.md §12.6): the
-    /// new generation's are walked and recorded afresh, at version 0, its
+    /// new generation's are walked and recorded afresh, at stamp 0, its
     /// subnets among them (§12.7).
     ///
     /// At a `reset` the new net goes on with the old one's firing ids, so
@@ -564,7 +564,7 @@ impl Owner {
             Notification::Reloaded {
                 generation: self.generation,
                 reason: reason.to_owned(),
-                marking_version: self.marking_version,
+                marking_stamp: self.marking_stamp,
                 running: false,
             },
         );

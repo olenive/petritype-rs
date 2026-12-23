@@ -1,5 +1,5 @@
 //! The events a net logs, told as the notifications of the wire, in its
-//! order, through the connection's projections, with the versions they
+//! order, through the connection's projections, with the stamps they
 //! raise.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -193,11 +193,11 @@ impl Flushed {
 }
 
 /// Whether a net's own event is told as a state notification, one that
-/// raises that net's marking version: a firing's, its reservation
+/// raises that net's marking stamp: a firing's, its reservation
 /// included, an abandoned function's return, a token's, a `switched` or a
 /// `param_changed`. A resync, and an event this runner does not know, are
 /// told as a `reloaded`, which raises nothing. A `Nested` event raises the
-/// version of the net it happened in, which this does not answer for.
+/// stamp of the net it happened in, which this does not answer for.
 pub(super) fn is_state_event(event: &Event) -> bool {
     matches!(
         event,
@@ -316,19 +316,19 @@ fn token_line(
     lens: &mut Lens,
     event: &Event,
     noted: (Option<AsPlaced>, Option<bool>),
-    marking_version: u64,
+    marking_stamp: u64,
     running: bool,
 ) -> Option<Notification> {
     let (told, kept) = noted;
     let added = |place, token, firing: Option<FiringId>, told| {
-        let mut line = added_line(names, told, place, token, marking_version, running);
+        let mut line = added_line(names, told, place, token, marking_stamp, running);
         if let Notification::Added { firing: by, .. } = &mut line {
             *by = firing.map(FiringId::get);
         }
         line
     };
     let removed = |place, token, firing: Option<FiringId>| {
-        let mut line = removed_line(names, place, token, marking_version, running);
+        let mut line = removed_line(names, place, token, marking_stamp, running);
         if let Notification::Removed { firing: by, .. } = &mut line {
             *by = firing.map(FiringId::get);
         }
@@ -340,9 +340,9 @@ fn token_line(
             kind,
             place,
             port,
-            subnet_marking_versions: None,
-            outer_marking_version: None,
-            marking_version,
+            subnet_marking_stamps: None,
+            outer_marking_stamp: None,
+            marking_stamp,
             running,
         }
     };
@@ -384,9 +384,9 @@ fn token_line(
                     firing: firing.map(FiringId::get),
                     label,
                     keys,
-                    subnet_marking_versions: None,
-                    outer_marking_version: None,
-                    marking_version,
+                    subnet_marking_stamps: None,
+                    outer_marking_stamp: None,
+                    marking_stamp,
                     running,
                 }
             }
@@ -401,25 +401,25 @@ fn token_line(
 /// The lines that tell a connection which tokens went out of its view and
 /// which came into it although none of them moved (PROTOCOL.md §13.4): a
 /// `removed` for each of `gone`, then an `added` for each of `came`, each a
-/// state notification stamped from `version` upward, beside the place it
+/// state notification stamped from `stamp` upward, beside the place it
 /// changed.
 fn view_lines(
     names: &Names,
     net: &Net,
     gone: &[(PlaceId, TokenId)],
     came: &[(PlaceId, TokenId)],
-    version: &mut u64,
+    stamp: &mut u64,
     running: bool,
 ) -> Vec<(PlaceId, Notification)> {
     let mut lines = Vec::with_capacity(gone.len() + came.len());
     for &(place, token) in gone {
-        *version += 1;
-        lines.push((place, removed_line(names, place, token, *version, running)));
+        *stamp += 1;
+        lines.push((place, removed_line(names, place, token, *stamp, running)));
     }
     for &(place, token) in came {
-        *version += 1;
+        *stamp += 1;
         let told = translate::as_placed(net, place, token);
-        let line = added_line(names, told, place, token, *version, running);
+        let line = added_line(names, told, place, token, *stamp, running);
         lines.push((place, line));
     }
     lines
@@ -433,7 +433,7 @@ fn added_line(
     told: Option<AsPlaced>,
     place: PlaceId,
     token: TokenId,
-    marking_version: u64,
+    marking_stamp: u64,
     running: bool,
 ) -> Notification {
     let (where_, port) = names.split(place);
@@ -448,9 +448,9 @@ fn added_line(
         label,
         fill,
         keys,
-        subnet_marking_versions: None,
-        outer_marking_version: None,
-        marking_version,
+        subnet_marking_stamps: None,
+        outer_marking_stamp: None,
+        marking_stamp,
         running,
     }
 }
@@ -460,7 +460,7 @@ fn removed_line(
     names: &Names,
     place: PlaceId,
     token: TokenId,
-    marking_version: u64,
+    marking_stamp: u64,
     running: bool,
 ) -> Notification {
     let (place, port) = names.split(place);
@@ -469,9 +469,9 @@ fn removed_line(
         port,
         id: token.to_string(),
         firing: None,
-        subnet_marking_versions: None,
-        outer_marking_version: None,
-        marking_version,
+        subnet_marking_stamps: None,
+        outer_marking_stamp: None,
+        marking_stamp,
         running,
     }
 }
@@ -542,7 +542,7 @@ pub(super) struct Telling<'a> {
 impl Telling<'_> {
     /// The notification an event of the net's own is told as (PROTOCOL.md
     /// §7): a state notification carrying `at + 1`, `at` being the net's
-    /// version before it, or a `reloaded` carrying `at`. The tokens a firing
+    /// stamp before it, or a `reloaded` carrying `at`. The tokens a firing
     /// or a token event names go through the projections `lens` holds, and
     /// each token a `landed`, an `added` or a `mutated` tells is told as
     /// `placed` noted it at its event, taken out of it whether told or not,
@@ -562,7 +562,7 @@ impl Telling<'_> {
         carried: Option<(String, u64)>,
     ) -> Notification {
         let (names, net, running) = (self.names, self.net, self.running);
-        let version = at + 1;
+        let stamp = at + 1;
         let mut told = |place, token| match placed.take(self.id, place, token) {
             Some(noted) => (Some(noted.told), noted.kept),
             None => (
@@ -590,9 +590,9 @@ impl Telling<'_> {
                 room_reserved: names.room_reserved(room_reserved),
                 left_behind: names.left_behind(left_behind),
                 times: *times,
-                subnet_marking_versions: None,
-                outer_marking_version: None,
-                marking_version: version,
+                subnet_marking_stamps: None,
+                outer_marking_stamp: None,
+                marking_stamp: stamp,
                 running,
             },
             // A firing that was reserved took its tokens then, and its
@@ -622,9 +622,9 @@ impl Telling<'_> {
                 room_reserved: names.room_reserved(room_reserved),
                 left_behind: names.left_behind(left_behind),
                 times: *times,
-                subnet_marking_versions: None,
-                outer_marking_version: None,
-                marking_version: version,
+                subnet_marking_stamps: None,
+                outer_marking_stamp: None,
+                marking_stamp: stamp,
                 running,
             },
             // A firing lands with the time from its `launched` to its
@@ -659,9 +659,9 @@ impl Telling<'_> {
                 },
                 note: note.clone(),
                 duration_ms: took.map_or(0.0, millis),
-                subnet_marking_versions: None,
-                outer_marking_version: None,
-                marking_version: version,
+                subnet_marking_stamps: None,
+                outer_marking_stamp: None,
+                marking_stamp: stamp,
                 running,
             },
             Event::Failed {
@@ -678,9 +678,9 @@ impl Telling<'_> {
                 error: error.clone(),
                 put_back: names.put_back(*transition, &put_back_tokens(lens, put_back)),
                 abandoned: *abandoned,
-                subnet_marking_versions: None,
-                outer_marking_version: None,
-                marking_version: version,
+                subnet_marking_stamps: None,
+                outer_marking_stamp: None,
+                marking_stamp: stamp,
                 running,
             },
             Event::TryFailed {
@@ -699,7 +699,7 @@ impl Telling<'_> {
                 error: error.clone(),
                 next_try_at: iso8601(*next_try_at),
                 abandoned: *abandoned,
-                marking_version: version,
+                marking_stamp: stamp,
                 running,
             },
             Event::TryLaunched {
@@ -712,7 +712,7 @@ impl Telling<'_> {
                 transition: names.transition(*transition),
                 try_number: *try_number,
                 launched_at: iso8601(*launched_at),
-                marking_version: version,
+                marking_stamp: stamp,
                 running,
             },
             Event::FunctionReturned {
@@ -730,9 +730,9 @@ impl Telling<'_> {
                     transition,
                     generation,
                     error: error.clone(),
-                    subnet_marking_versions: None,
-                    outer_marking_version: None,
-                    marking_version: version,
+                    subnet_marking_stamps: None,
+                    outer_marking_stamp: None,
+                    marking_stamp: stamp,
                     running,
                 }
             }
@@ -741,10 +741,10 @@ impl Telling<'_> {
             // transition function may hold the inner net it is in.
             event @ (Event::Added { place, token, .. } | Event::Mutated { place, token, .. }) => {
                 let told = told(*place, *token);
-                token_line(names, net, lens, event, told, version, running).expect("a token event")
+                token_line(names, net, lens, event, told, stamp, running).expect("a token event")
             }
             event @ Event::Removed { .. } => {
-                token_line(names, net, lens, event, (None, None), version, running)
+                token_line(names, net, lens, event, (None, None), stamp, running)
                     .expect("a token event")
             }
             Event::Switched {
@@ -753,13 +753,13 @@ impl Telling<'_> {
             } => Notification::Switched {
                 transition: names.transition(*transition),
                 switched_on: *switched_on,
-                marking_version: version,
+                marking_stamp: stamp,
                 running,
             },
             // The parameter's name, which the event carries.
             Event::ParamChanged { name } => Notification::ParamChanged {
                 param: name.clone(),
-                marking_version: version,
+                marking_stamp: stamp,
                 running,
             },
             // An `import_marking`: the marking was replaced wholesale and is
@@ -769,7 +769,7 @@ impl Telling<'_> {
             Event::Resynced => Notification::Reloaded {
                 generation: self.generation,
                 reason: "resync".into(),
-                marking_version: at,
+                marking_stamp: at,
                 running,
             },
             // An event this runner does not know: say the marking moved in a
@@ -777,7 +777,7 @@ impl Telling<'_> {
             _ => Notification::Reloaded {
                 generation: self.generation,
                 reason: "resync".into(),
-                marking_version: at,
+                marking_stamp: at,
                 running,
             },
         }
@@ -852,22 +852,22 @@ impl Loaded {
         }
     }
 
-    /// Raises the versions on the far side of the port places a state
+    /// Raises the stamps on the far side of the port places a state
     /// notification of the net `of` (the loaded net for `None`) changed,
     /// `changed` being the places it changed as that net names them, and
     /// says what they became (PROTOCOL.md §12.7): for each subnet place one
-    /// of whose windows changed, its subnet's new version, by the subnet
-    /// place's name, the notification's `subnet_marking_versions`; and when
-    /// `of` is a subnet and one of its own ports changed, the new version of
-    /// the net around it, its `outer_marking_version`, which for the loaded
-    /// net is `loaded_version`. Each net moves once, however many of its
+    /// of whose windows changed, its subnet's new stamp, by the subnet
+    /// place's name, the notification's `subnet_marking_stamps`; and when
+    /// `of` is a subnet and one of its own ports changed, the new stamp of
+    /// the net around it, its `outer_marking_stamp`, which for the loaded
+    /// net is `loaded_stamp`. Each net moves once, however many of its
     /// ports changed, and is touched, so that its enabled set is compared.
-    /// The caller has raised `of`'s own version.
+    /// The caller has raised `of`'s own stamp.
     pub(super) fn cross(
         &mut self,
         of: Option<NetId>,
         changed: &[PlaceId],
-        loaded_version: &mut u64,
+        loaded_stamp: &mut u64,
     ) -> (Option<BTreeMap<String, u64>>, Option<u64>) {
         if changed.is_empty() {
             return (None, None);
@@ -905,25 +905,25 @@ impl Loaded {
                 .inner
                 .entry(id)
                 .or_insert_with(|| Inner::new(None, Vec::new(), None, Some(here)));
-            inner.marking_version += 1;
-            subnets.insert(name, inner.marking_version);
+            inner.marking_stamp += 1;
+            subnets.insert(name, inner.marking_stamp);
             self.touch(id);
         }
         let outer = match around {
             None => None,
             Some(Around::Loaded) => {
-                *loaded_version += 1;
-                Some(*loaded_version)
+                *loaded_stamp += 1;
+                Some(*loaded_stamp)
             }
             Some(Around::Inner(id)) => {
-                let version = self.inner.get_mut(&id).map(|inner| {
-                    inner.marking_version += 1;
-                    inner.marking_version
+                let stamp = self.inner.get_mut(&id).map(|inner| {
+                    inner.marking_stamp += 1;
+                    inner.marking_stamp
                 });
-                if version.is_some() {
+                if stamp.is_some() {
                     self.touch(id);
                 }
-                version
+                stamp
             }
         };
         ((!subnets.is_empty()).then_some(subnets), outer)
@@ -987,7 +987,7 @@ impl Loaded {
     /// net's, `nested`; each line a state notification of its own net.
     fn reproject(
         &mut self,
-        outer_version: &mut u64,
+        outer_stamp: &mut u64,
         params_changed: &[Option<NetId>],
         lifted_through: &[(Option<NetId>, PlaceId, TokenId)],
         out: &mut Vec<Outgoing>,
@@ -1025,9 +1025,9 @@ impl Loaded {
                     let (gone, came) =
                         projection.reconcile(&self.net, (!full).then_some(only.as_slice()));
                     let lines =
-                        view_lines(&self.names, &self.net, &gone, &came, outer_version, running);
+                        view_lines(&self.names, &self.net, &gone, &came, outer_stamp, running);
                     for (place, mut line) in lines {
-                        let (subnets, _) = self.cross(None, &[place], outer_version);
+                        let (subnets, _) = self.cross(None, &[place], outer_stamp);
                         line.across(subnets, None);
                         push(out, line);
                     }
@@ -1053,13 +1053,13 @@ impl Loaded {
                         net,
                         &gone,
                         &came,
-                        &mut inner.marking_version,
+                        &mut inner.marking_stamp,
                         running,
                     );
                     // A token of a subnet's port that comes into view or
                     // goes out of it is a change of the port (§12.7).
                     for (place, mut line) in lines {
-                        let (subnets, outer) = self.cross(Some(id), &[place], outer_version);
+                        let (subnets, outer) = self.cross(Some(id), &[place], outer_stamp);
                         line.across(subnets, outer);
                         push(
                             out,
@@ -1067,7 +1067,7 @@ impl Loaded {
                                 path: found.path.clone(),
                                 nested_id: id.to_string(),
                                 event: Box::new(line),
-                                marking_version: *outer_version,
+                                marking_stamp: *outer_stamp,
                                 running,
                             },
                         );
@@ -1085,12 +1085,12 @@ impl Loaded {
     /// [`compare_inner_enabled`]: Loaded::compare_inner_enabled
     fn compare_enabled(
         &mut self,
-        outer_version: u64,
+        outer_stamp: u64,
         after: Option<&AfterLaunch>,
         out: &mut Vec<Outgoing>,
     ) {
-        self.compare_outer_enabled(outer_version, after, out);
-        self.compare_inner_enabled(outer_version, after, out);
+        self.compare_outer_enabled(outer_stamp, after, out);
+        self.compare_inner_enabled(outer_stamp, after, out);
     }
 
     /// Whether the system began or ended a refusal of a thread in the
@@ -1110,7 +1110,7 @@ impl Loaded {
     /// `after`, as a launch left them. None is sent where nothing changed.
     pub(super) fn compare_outer_enabled(
         &mut self,
-        outer_version: u64,
+        outer_stamp: u64,
         after: Option<&AfterLaunch>,
         out: &mut Vec<Outgoing>,
     ) {
@@ -1134,7 +1134,7 @@ impl Loaded {
                 Notification::Enabled {
                     transitions: EnabledTransitions(changed),
                     threads,
-                    marking_version: outer_version,
+                    marking_stamp: outer_stamp,
                     running: self.running,
                 },
             );
@@ -1147,14 +1147,14 @@ impl Loaded {
     /// a net, at any depth, `nested`, when an entry changed since the last
     /// one told: after the outer net's, and a net's before those of the
     /// nets inside it, so shallower nets first (PROTOCOL.md §12.4). Not a
-    /// state notification, so no version moves. A net whose token is gone
+    /// state notification, so no stamp moves. A net whose token is gone
     /// is skipped; one a firing took is found where it keeps it. With
     /// `after`, each net's entries are those the launch left, and a net
     /// whose entries it did not take stays touched, to be compared after
     /// the landing.
     fn compare_inner_enabled(
         &mut self,
-        outer_version: u64,
+        outer_stamp: u64,
         after: Option<&AfterLaunch>,
         out: &mut Vec<Outgoing>,
     ) {
@@ -1215,10 +1215,10 @@ impl Loaded {
                     event: Box::new(Notification::Enabled {
                         transitions: EnabledTransitions(changed),
                         threads: None,
-                        marking_version: inner.marking_version,
+                        marking_stamp: inner.marking_stamp,
                         running,
                     }),
-                    marking_version: outer_version,
+                    marking_stamp: outer_stamp,
                     running,
                 },
             );
@@ -1248,13 +1248,13 @@ impl Owner {
     /// of the clock, which brings a timed transition due or a recheck that
     /// changes what is enabled (PROTOCOL.md §6.3, §7.2).
     pub(super) fn tell_enabled(&mut self, out: &mut Vec<Outgoing>) {
-        let marking_version = self.marking_version;
+        let marking_stamp = self.marking_stamp;
         let loaded = self.loaded_mut();
         let ids: Vec<NetId> = loaded.inner.keys().copied().collect();
         for id in ids {
             loaded.touch(id);
         }
-        loaded.compare_enabled(marking_version, None, out);
+        loaded.compare_enabled(marking_stamp, None, out);
     }
 
     /// Drains the loaded net's log and tells what it holds ([`tell_events`],
@@ -1346,7 +1346,7 @@ impl Owner {
 
     /// Writes one notification per event of `events`, a batch drained from
     /// the net's log, in the order logged: each state notification of the
-    /// outer net raising its `marking_version` by one, each inner event
+    /// outer net raising its `marking_stamp` by one, each inner event
     /// `nested` and raising its own net's, each token a line tells as
     /// `placed`, drained with the batch, found it at its event. Then, if
     /// anything happened, the outer `enabled` if an entry, the threads in
@@ -1379,7 +1379,7 @@ impl Owner {
     ) -> Flushed {
         let generation = self.generation;
         let hosted = self.hosted;
-        let marking_version = &mut self.marking_version;
+        let marking_stamp = &mut self.marking_stamp;
         let loaded = self.loaded.as_mut().expect("events need a net");
         // Every instant the runner tells is the net's clock's reading as
         // it tells it.
@@ -1425,12 +1425,12 @@ impl Owner {
                         .map(|(_, at)| loaded.net.real_time().elapsed().saturating_sub(at)),
                     _ => None,
                 };
-                let (line, moment) = loaded.lift(event, &mut placed, marking_version, now, took);
+                let (line, moment) = loaded.lift(event, &mut placed, marking_stamp, now, took);
                 loaded.keep_end_inside(&lifted, &line);
                 push(out, line);
-                loaded.tell_held(&moment, *marking_version, out, &mut unsettled);
+                loaded.tell_held(&moment, *marking_stamp, out, &mut unsettled);
                 if after.is_some() {
-                    loaded.compare_enabled(*marking_version, after, out);
+                    loaded.compare_enabled(*marking_stamp, after, out);
                 }
                 continue;
             }
@@ -1469,7 +1469,7 @@ impl Owner {
             let mut lens = loaded.lens(None);
             let names = &loaded.names;
             let net = &loaded.net;
-            let version = *marking_version + 1;
+            let stamp = *marking_stamp + 1;
             if matches!(event, Event::ParamChanged { .. }) {
                 params_changed.push(None);
             }
@@ -1484,40 +1484,40 @@ impl Owner {
                 &mut lens,
                 &mut placed,
                 event,
-                *marking_version,
+                *marking_stamp,
                 took,
                 returned,
             );
             loaded.restore(None, lens);
-            // The quiet path (`note_events`) raises the version by this
+            // The quiet path (`note_events`) raises the stamp by this
             // rule without building the notification: the two must agree.
             debug_assert_eq!(notification.is_state(), is_state_event(event));
             if notification.is_state() {
-                *marking_version = version;
+                *marking_stamp = stamp;
                 // A change of a window is a change of its subnet's port too
-                // (§12.7): the subnet's version rides along.
-                let (subnets, _) = loaded.cross(None, &changed, marking_version);
+                // (§12.7): the subnet's stamp rides along.
+                let (subnets, _) = loaded.cross(None, &changed, marking_stamp);
                 notification.across(subnets, None);
             }
             loaded.keep_own_end(event, &notification);
             push(out, notification);
-            loaded.tell_held(&moment, *marking_version, out, &mut unsettled);
+            loaded.tell_held(&moment, *marking_stamp, out, &mut unsettled);
             // Every firing of the loaded net is logged at its end, in order
             // with the inner ones, whoever launched it.
             loaded.record_firing(event, now, took);
             if after.is_some() {
-                loaded.compare_enabled(*marking_version, after, out);
+                loaded.compare_enabled(*marking_stamp, after, out);
             }
         }
         loaded.settle_held(unsettled, out);
-        loaded.reproject(marking_version, &params_changed, &lifted_through, out);
+        loaded.reproject(marking_stamp, &params_changed, &lifted_through, out);
         if hosted {
             reconcile(&mut loaded.flights, &loaded.net);
         }
         if !events.is_empty() {
-            loaded.compare_enabled(*marking_version, None, out);
+            loaded.compare_enabled(*marking_stamp, None, out);
         } else if loaded.refusal_moved() {
-            loaded.compare_outer_enabled(*marking_version, None, out);
+            loaded.compare_outer_enabled(*marking_stamp, None, out);
         }
         Flushed { events }
     }

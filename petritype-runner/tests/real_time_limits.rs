@@ -445,7 +445,7 @@ fn an_abandoned_function_s_return_is_told_and_frees_its_tokens() {
     assert_eq!(H::methods(&lines), ["function_returned", "enabled"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"firing": 1, "transition": "Dry", "marking_version": lines[0]["params"]["marking_version"],
+        json!({"firing": 1, "transition": "Dry", "marking_stamp": lines[0]["params"]["marking_stamp"],
                "running": false}),
         "a firing of this generation: no generation"
     );
@@ -479,7 +479,7 @@ fn an_abandoned_function_s_panic_is_told_with_its_return() {
         lines[0]["params"],
         json!({"firing": 1, "transition": "Dry",
                "error": "panicked: Cracked teapot broke as it cooled",
-               "marking_version": lines[0]["params"]["marking_version"], "running": false})
+               "marking_stamp": lines[0]["params"]["marking_stamp"], "running": false})
     );
     assert_eq!(
         lines[1]["params"]["transitions"],
@@ -566,7 +566,7 @@ fn without_a_thread_a_launch_is_refused_and_takes_nothing() {
     assert_eq!(
         state(&mut h),
         before,
-        "the marking, the counts and the version as they were"
+        "the marking, the counts and the stamp as they were"
     );
 
     // The first firing that launches is the first: no id was spent.
@@ -599,7 +599,7 @@ fn without_a_thread_a_running_net_stops_on_its_own_refusal_alone() {
             "reason": "transition_failed",
             "error_type": "error",
             "message": message,
-            "marking_version": lines[0]["result"]["marking_version"],
+            "marking_stamp": lines[0]["result"]["marking_stamp"],
             "running": false,
         })
     );

@@ -29,7 +29,7 @@
 //!   that ended its firing caused: an exchange whose lines are fewer than
 //!   it expects awaits it (PROTOCOL.md §11).
 //! - Masks may stand for any value in any position: `"<label>"`, `"<time>"`
-//!   and `"<id>"` match any string, `"<ms>"` and `"<version>"` any number (a
+//!   and `"<id>"` match any string, `"<ms>"` and `"<stamp>"` any number (a
 //!   boolean is not a number), `"<any>"` any value at all. `"<id:NAME>"`
 //!   matches any string and binds it to `NAME` for the rest of the
 //!   transcript: a later `"<id:NAME>"` in an `expect` must be that string,
@@ -161,7 +161,7 @@ impl Replayer {
 type Bindings = BTreeMap<String, String>;
 
 const STRING_MASKS: [&str; 3] = ["<label>", "<time>", "<id>"];
-const NUMBER_MASKS: [&str; 2] = ["<ms>", "<version>"];
+const NUMBER_MASKS: [&str; 2] = ["<ms>", "<stamp>"];
 const ANY: &str = "<any>";
 
 /// The `NAME` of a `"<id:NAME>"` mask, if `value` is one.
@@ -667,7 +667,7 @@ fn the_masks() {
     ));
     assert!(!matches(&json!({"a": "<ms>"}), &json!({"a": "1"}), b));
     assert!(
-        !matches(&json!({"a": "<version>"}), &json!({"a": true}), b),
+        !matches(&json!({"a": "<stamp>"}), &json!({"a": true}), b),
         "a boolean is not a number"
     );
     assert!(

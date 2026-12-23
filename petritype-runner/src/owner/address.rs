@@ -777,7 +777,7 @@ impl Loaded {
 
     /// Whether no firing of the tree holds a token: none reserved, in
     /// flight or between tries, in the loaded net or a net inside it. While
-    /// one does, the nets its tokens carry keep their records and versions,
+    /// one does, the nets its tokens carry keep their records and stamps,
     /// which a walk of the marking does not come to.
     pub(super) fn holds_no_token(&self) -> bool {
         let summary = self.net.in_flight_summary();
@@ -793,7 +793,7 @@ impl Loaded {
     /// now. Called when a firing lands and after an inner firing, never
     /// while a firing holds a token
     /// ([`holds_no_token`](Loaded::holds_no_token)), so that a vehicle in
-    /// transit keeps its record and version.
+    /// transit keeps its record and stamp.
     pub(super) fn prune(&mut self, live: &HashSet<NetId>) {
         self.inner.retain(|id, _| live.contains(id));
         self.touched.retain(|id| live.contains(id));

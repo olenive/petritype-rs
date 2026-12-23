@@ -271,7 +271,7 @@ fn two_firings_in_flight_land_as_their_functions_return_each_answered_at_launch(
     assert_eq!(tags(&first), ["launched", "enabled", "#2"]);
     assert_eq!(
         runner.answer(&first)["result"],
-        json!({"firings": [{"firing": 1, "transition": "Slow"}], "marking_version": 1,
+        json!({"firings": [{"firing": 1, "transition": "Slow"}], "marking_stamp": 1,
                "running": false}),
         "answered at launch, with no status: its function runs on"
     );
@@ -935,7 +935,7 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
     assert_eq!(
         returned[0]["params"],
         json!({"firing": 1, "transition": "Slow", "generation": 1,
-               "marking_version": returned[0]["params"]["marking_version"], "running": false})
+               "marking_stamp": returned[0]["params"]["marking_stamp"], "running": false})
     );
     assert_eq!(
         threads_told(&returned),
@@ -1082,7 +1082,7 @@ fn a_press_that_fires_is_answered_at_launch_and_refused_as_a_fire_is() {
     assert_eq!(
         runner.answer(&pressed)["result"],
         json!({"status": "pressed", "firings": [{"firing": 1, "transition": "Slow"}],
-               "marking_version": 1}),
+               "marking_stamp": 1}),
         "the press's function runs on, beyond the request"
     );
     gate.reached();

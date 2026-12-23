@@ -550,14 +550,14 @@ impl Loaded {
     }
 
     /// One `held` line per net `moment` names, each `nested` in that net's
-    /// stream and raising its version by one (PROTOCOL.md §7.1), the loaded
-    /// net's version `loaded_version` on the wrapper; each net touched, so
+    /// stream and raising its stamp by one (PROTOCOL.md §7.1), the loaded
+    /// net's stamp `loaded_stamp` on the wrapper; each net touched, so
     /// that its enabled set is compared. A line that tells room is kept in
     /// `unsettled` for [`settle_held`](Loaded::settle_held).
     pub(super) fn tell_held(
         &mut self,
         moment: &Moment,
-        loaded_version: u64,
+        loaded_stamp: u64,
         out: &mut Vec<Outgoing>,
         unsettled: &mut Vec<Unsettled>,
     ) {
@@ -565,7 +565,7 @@ impl Loaded {
         for (id, places, path) in &moment.nets {
             let held_by = self.holders(*id);
             let coming = (!places.is_empty()).then(|| self.coming(*id, places));
-            let Some(version) = self.raise(*id, path) else {
+            let Some(stamp) = self.raise(*id, path) else {
                 continue;
             };
             let line = Notification::Nested {
@@ -574,10 +574,10 @@ impl Loaded {
                 event: Box::new(Notification::Held {
                     held_by,
                     places: coming,
-                    marking_version: version,
+                    marking_stamp: stamp,
                     running,
                 }),
-                marking_version: loaded_version,
+                marking_stamp: loaded_stamp,
                 running,
             };
             if !places.is_empty() {
@@ -594,14 +594,14 @@ impl Loaded {
     }
 
     /// What [`tell_held`](Loaded::tell_held) keeps of `moment` when nobody
-    /// is listening: each net's version, raised as its line would.
+    /// is listening: each net's stamp, raised as its line would.
     pub(super) fn note_held(&mut self, moment: &Moment) {
         for (id, _, path) in &moment.nets {
             self.raise(*id, path);
         }
     }
 
-    /// Raises the version of the net `id`, told at `path`, and returns it:
+    /// Raises the stamp of the net `id`, told at `path`, and returns it:
     /// its record made silently if it has none, as a request naming it
     /// would.
     fn raise(&mut self, id: NetId, path: &[PathStep]) -> Option<u64> {
@@ -614,8 +614,8 @@ impl Loaded {
             self.inner.insert(id, record);
         }
         let record = self.inner.get_mut(&id)?;
-        record.marking_version += 1;
-        Some(record.marking_version)
+        record.marking_stamp += 1;
+        Some(record.marking_stamp)
     }
 
     /// The holders of the net `id` as the lines have told them, named as

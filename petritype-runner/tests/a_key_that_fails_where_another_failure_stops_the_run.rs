@@ -284,22 +284,22 @@ impl H {
         last["result"].clone()
     }
 
-    /// The `key_failed` notification of the bay's key, at the version of the
+    /// The `key_failed` notification of the bay's key, at the stamp of the
     /// last line of `told` before it, the net `running` or not.
     fn key_failed(&mut self, running: bool) -> Value {
         json!({"method": "key_failed", "params": {
             "data": data(),
             "error_type": "KeyRefused",
             "message": WORDS,
-            "marking_version": self.version(),
+            "marking_stamp": self.stamp(),
             "running": running,
         }})
     }
 
-    fn version(&mut self) -> u64 {
-        self.result("get_state", json!({}))["marking_version"]
+    fn stamp(&mut self) -> u64 {
+        self.result("get_state", json!({}))["marking_stamp"]
             .as_u64()
-            .expect("a version")
+            .expect("a stamp")
     }
 
     /// The `execution_stopped` of a run that failed.
@@ -308,7 +308,7 @@ impl H {
             "reason": reason,
             "error_type": error_type,
             "message": message,
-            "marking_version": self.version(),
+            "marking_stamp": self.stamp(),
             "running": false,
         });
         if reason == "key_failed" {

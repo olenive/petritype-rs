@@ -21,7 +21,7 @@ pub struct State {
     /// See PROTOCOL.md §4; always 1 for an inner net.
     pub generation: u64,
     /// See PROTOCOL.md §4.
-    pub marking_version: u64,
+    pub marking_stamp: u64,
     /// See PROTOCOL.md §4.
     pub running: bool,
     /// The clock the net goes by, the loaded net's for a net inside it.

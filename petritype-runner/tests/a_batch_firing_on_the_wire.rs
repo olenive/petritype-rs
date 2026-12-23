@@ -327,7 +327,7 @@ fn a_batch_firing_between_tries_keeps_its_times_in_its_entry() {
 /// read in `topology`'s own tests.
 #[test]
 fn a_reader_reads_times_in_a_first_moment_a_state_entry_and_a_log_entry() {
-    let stamp = json!({"marking_version": 3, "running": false});
+    let stamp = json!({"marking_stamp": 3, "running": false});
     let with_stamp = |params: Value| {
         let mut params = params;
         for (field, value) in stamp.as_object().unwrap() {

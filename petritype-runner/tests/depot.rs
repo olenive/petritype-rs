@@ -1136,7 +1136,7 @@ fn a_request_s_filter_that_is_refused_is_invalid_params() {
         "set_filter",
         json!({"filter": {"function": "present", "key": "courier"}, "places": ["Dock"]}),
     );
-    assert!(set.get("marking_version").is_some());
+    assert!(set.get("marking_stamp").is_some());
 }
 
 #[test]

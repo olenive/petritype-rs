@@ -61,8 +61,8 @@ pub struct PlaceTokens {
     /// The port asked for, beside its subnet place (§12.7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<String>,
-    /// The version the page reflects.
-    pub marking_version: u64,
+    /// The stamp the page reflects.
+    pub marking_stamp: u64,
     /// The true count.
     pub count: usize,
     /// How many tokens the connection's filter lets through, while one is
@@ -132,8 +132,8 @@ pub enum TokenBody {
 /// The answer to `query` (PROTOCOL.md §13.3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueryResult {
-    /// The version the answer reflects.
-    pub marking_version: u64,
+    /// The stamp the answer reflects.
+    pub marking_stamp: u64,
     /// How many tokens matched.
     pub count: usize,
     /// The first `token_limit` of them, in place order then token order.
@@ -158,8 +158,8 @@ pub struct QueryMatch {
 /// The answer to `distinct` (PROTOCOL.md §13.3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DistinctResult {
-    /// The version the answer reflects.
-    pub marking_version: u64,
+    /// The stamp the answer reflects.
+    pub marking_stamp: u64,
     /// The key asked about.
     pub key: String,
     /// Its values, in order of first appearance.
@@ -387,7 +387,7 @@ mod tests {
 /// The answer to `fire`, `step` and `launch` (PROTOCOL.md §6.3):
 /// the firings the request launched, in launch order, possibly none, and
 /// those it reserved. A `launch` in a net inside is answered about that
-/// net, as an `inject` there is (§12.3): its version, `path` and
+/// net, as an `inject` there is (§12.3): its stamp, `path` and
 /// `nested_id`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Firings {
@@ -398,9 +398,9 @@ pub struct Firings {
     /// was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved: Option<Vec<Fired>>,
-    /// The version of the net the answer is about as it is written: the
+    /// The stamp of the net the answer is about as it is written: the
     /// loaded net's, or for a launch in a net inside, that net's.
-    pub marking_version: u64,
+    pub marking_stamp: u64,
     /// Whether the net runs.
     pub running: bool,
     /// The path to the net inside a `launch` launched in; absent for the
@@ -428,8 +428,8 @@ pub struct Pressed {
     /// its launch, `firings` then empty; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved: Option<Vec<Fired>>,
-    /// The loaded net's version after the press's events.
-    pub marking_version: u64,
+    /// The loaded net's stamp after the press's events.
+    pub marking_stamp: u64,
 }
 
 /// One firing a request launched, as its answer names it (PROTOCOL.md

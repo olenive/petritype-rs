@@ -250,7 +250,7 @@ fn a_failure_a_wake_lands_stops_the_net_before_a_due_try_launches() {
     }
 }
 
-/// The lines of the wire, whole: no version is spent between the `failed`
+/// The lines of the wire, whole: no stamp is spent between the `failed`
 /// and the stop.
 #[test]
 fn the_lines_of_a_failure_that_stops_the_net_and_of_the_try_after_it() {
@@ -269,11 +269,11 @@ fn the_lines_of_a_failure_that_stops_the_net_and_of_the_try_after_it() {
                     "firing": 2, "transition": "Mix", "kind": "transition_function",
                     "error": "the oven is cold",
                     "put_back": [{"arc": "job", "place": "Jobs", "id": "0"}],
-                    "marking_version": 4, "running": true}}),
+                    "marking_stamp": 4, "running": true}}),
                 json!({"method": "execution_stopped", "params": {
                     "reason": "transition_failed", "error_type": "error",
                     "message": "the oven is cold",
-                    "marking_version": 4, "running": false}}),
+                    "marking_stamp": 4, "running": false}}),
             ],
             "moving {moving}"
         );
@@ -283,10 +283,10 @@ fn the_lines_of_a_failure_that_stops_the_net_and_of_the_try_after_it() {
                 json!({"method": "try_launched", "params": {
                     "firing": 1, "transition": "Other", "try_number": 2,
                     "launched_at": "2026-12-12T09:00:05.000Z",
-                    "marking_version": 5, "running": false}}),
+                    "marking_stamp": 5, "running": false}}),
                 json!({"method": "landed", "params": {
                     "firing": 1, "transition": "Other", "produced": [], "duration_ms": 0.0,
-                    "marking_version": 6, "running": false}}),
+                    "marking_stamp": 6, "running": false}}),
             ],
             "moving {moving}"
         );

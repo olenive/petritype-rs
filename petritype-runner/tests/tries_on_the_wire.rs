@@ -623,7 +623,7 @@ fn a_running_net_tries_again_and_carries_on() {
     assert_eq!(
         lines[3]["result"],
         json!({"firings": [], "reserved": [{"firing": 2, "transition": "Pack"}],
-               "marking_version": lines[3]["result"]["marking_version"], "running": false})
+               "marking_stamp": lines[3]["result"]["marking_stamp"], "running": false})
     );
     assert_eq!(H::methods(&h.send("start", json!({}))), ["result", "idle"]);
     let lines = h.send("inject", json!({"place": "Rough", "token": "Cracked bowl"}));

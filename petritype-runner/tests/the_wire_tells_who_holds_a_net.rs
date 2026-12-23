@@ -1,7 +1,7 @@
 //! A net a token carries, held by a firing of the net around, as the wire
 //! tells it (PROTOCOL.md §7.1, §12.3, §12.7): the `held` line in that net's
 //! own stream at each moment its holders or the room a firing holds in it
-//! change, raising its version by one; a net deeper inside a held net,
+//! change, raising its stamp by one; a net deeper inside a held net,
 //! whose state names no holder; a read at a port, a change of the port for
 //! the net on the other side; and the `enabled` of every net whose entries
 //! changed, a held net's own and the nets around a net that fired among
@@ -421,11 +421,11 @@ fn methods(lines: &[Value]) -> Vec<String> {
 }
 
 /// One net as a reader that follows its stream alone keeps it, from a
-/// `get_state` on: its version, its holders, what each place holds and has
+/// `get_state` on: its stamp, its holders, what each place holds and has
 /// coming, and its transitions' entries.
 struct Mirror {
     id: Value,
-    version: u64,
+    stamp: u64,
     path: Value,
     held_by: Value,
     places: BTreeMap<String, (u64, Value)>,
@@ -471,7 +471,7 @@ impl Mirror {
             .collect();
         Mirror {
             id: state["nested_id"].clone(),
-            version: state["marking_version"].as_u64().unwrap(),
+            stamp: state["marking_stamp"].as_u64().unwrap(),
             path: state["path"].clone(),
             held_by: state.get("held_by").cloned().unwrap_or(json!([])),
             places,
@@ -480,23 +480,19 @@ impl Mirror {
     }
 
     /// Applies the lines of `lines` about this net, each state line one
-    /// version beyond the last, each `enabled` at the version it follows.
+    /// stamp beyond the last, each `enabled` at the stamp it follows.
     fn follow(&mut self, lines: &[Value]) {
         for (method, params, path) in inside(lines, &self.id) {
-            let version = params["marking_version"].as_u64().unwrap();
+            let stamp = params["marking_stamp"].as_u64().unwrap();
             if method == "enabled" {
-                assert_eq!(version, self.version, "an enabled moves no version");
+                assert_eq!(stamp, self.stamp, "an enabled moves no stamp");
                 for (name, told) in params["transitions"].as_object().unwrap() {
                     self.entries.insert(name.clone(), told.clone());
                 }
                 continue;
             }
-            assert_eq!(
-                version,
-                self.version + 1,
-                "{method}: one more than the last"
-            );
-            self.version = version;
+            assert_eq!(stamp, self.stamp + 1, "{method}: one more than the last");
+            self.stamp = stamp;
             self.path = path;
             match method.as_str() {
                 "held" => {
@@ -526,7 +522,7 @@ impl Mirror {
     /// Whether what the stream told agrees with a fresh `get_state`.
     fn agrees(&self, state: &Value) {
         let fresh = Mirror::read(state);
-        assert_eq!(fresh.version, self.version, "the version");
+        assert_eq!(fresh.stamp, self.stamp, "the stamp");
         assert_eq!(fresh.path, self.path, "the path");
         assert_eq!(fresh.held_by, self.held_by, "who holds it");
         assert_eq!(fresh.places, self.places, "what each place holds");
@@ -564,7 +560,7 @@ fn a_held_net_s_own_transition_is_held_back_by_the_room_its_holder_reserved() {
 
 /// A reader that follows a held net's stream alone, from its `get_state`
 /// through the reservation that takes it, the launch and the landing,
-/// finds every version one more than the last, and the net as the stream
+/// finds every stamp one more than the last, and the net as the stream
 /// tells it equal to a fresh `get_state` after each: who holds it, the
 /// room its holder keeps there, what its transition function wrote, and its
 /// own transitions held back by that room, told by its `enabled`.
@@ -573,7 +569,7 @@ fn a_held_net_s_stream_alone_agrees_with_its_state_at_every_moment() {
     let mut h = H::with("field", field);
     let unit = carried(&h.result("get_state", json!({})), "Field");
     let mut mirror = Mirror::read(&h.state(&unit));
-    let start = mirror.version;
+    let start = mirror.stamp;
 
     let reserved = h.send("fire", json!({"transition": "Hand Over"}));
     assert_eq!(
@@ -593,7 +589,7 @@ fn a_held_net_s_stream_alone_agrees_with_its_state_at_every_moment() {
         [
             json!({"held_by": [{"firing": 1, "transition": "Hand Over", "reserved": true}],
                 "places": [{"place": "Orders In", "coming": 1}],
-                "marking_version": start + 1, "running": false})
+                "marking_stamp": start + 1, "running": false})
         ]
     );
 
@@ -608,7 +604,7 @@ fn a_held_net_s_stream_alone_agrees_with_its_state_at_every_moment() {
         held_lines(&launched, &unit),
         [
             json!({"held_by": [{"firing": 1, "transition": "Hand Over"}],
-                "marking_version": start + 2, "running": false})
+                "marking_stamp": start + 2, "running": false})
         ],
         "the reservation's `reserved` leaves; no room changed"
     );
@@ -626,7 +622,7 @@ fn a_held_net_s_stream_alone_agrees_with_its_state_at_every_moment() {
         held_lines(&landed, &unit),
         [
             json!({"held_by": [], "places": [{"place": "Orders In", "coming": 0}],
-                "marking_version": start + 4, "running": false})
+                "marking_stamp": start + 4, "running": false})
         ]
     );
 }
@@ -670,7 +666,7 @@ fn an_abandoned_function_gives_the_room_back_at_its_failure_and_the_net_at_its_r
     let mut h = H::with("slow-field", slow_field);
     let unit = carried(&h.result("get_state", json!({})), "Field");
     let mut mirror = Mirror::read(&h.state(&unit));
-    let start = mirror.version;
+    let start = mirror.stamp;
     let failed = h.fire_out_of_time("Hand Over");
     assert_eq!(
         methods(&failed),
@@ -695,10 +691,10 @@ fn an_abandoned_function_gives_the_room_back_at_its_failure_and_the_net_at_its_r
         [
             json!({"held_by": [{"firing": 1, "transition": "Hand Over"}],
                 "places": [{"place": "Orders In", "coming": 1}],
-                "marking_version": start + 1, "running": false}),
+                "marking_stamp": start + 1, "running": false}),
             json!({"held_by": [{"firing": 1, "transition": "Hand Over"}],
                 "places": [{"place": "Orders In", "coming": 0}],
-                "marking_version": start + 2, "running": false})
+                "marking_stamp": start + 2, "running": false})
         ]
     );
 
@@ -721,7 +717,7 @@ fn an_abandoned_function_gives_the_room_back_at_its_failure_and_the_net_at_its_r
     );
     assert_eq!(
         held_lines(&returned, &unit),
-        [json!({"held_by": [], "marking_version": start + 3, "running": false})],
+        [json!({"held_by": [], "marking_stamp": start + 3, "running": false})],
         "the holder leaves; the room came back at the failure"
     );
 }
@@ -776,7 +772,7 @@ fn a_net_consumed_within_its_batch_is_told_held_and_nothing_more() {
     assert_eq!(
         held_lines(&lines, &shed),
         [json!({"held_by": [{"firing": 1, "transition": "Scrap"}],
-                "marking_version": before["marking_version"].as_u64().unwrap() + 1,
+                "marking_stamp": before["marking_stamp"].as_u64().unwrap() + 1,
                 "running": false})]
     );
     let landed = lines
@@ -838,7 +834,7 @@ fn a_net_deeper_inside_a_held_net_names_no_holder_and_is_refused_all_the_same() 
     assert_eq!(
         held_lines(&lines, &cart),
         [json!({"held_by": [{"firing": 1, "transition": "Haul"}],
-                "marking_version": cart_state["marking_version"].as_u64().unwrap() + 1,
+                "marking_stamp": cart_state["marking_stamp"].as_u64().unwrap() + 1,
                 "running": false})]
     );
     for deeper in [&crate_net, &axle] {
@@ -866,7 +862,7 @@ fn a_net_deeper_inside_a_held_net_names_no_holder_and_is_refused_all_the_same() 
 // ----- rule 5: a read at a port is a change of it for the net across -------------
 
 /// A read of a token at a port changes who holds it, which the net on the
-/// other side sees: a read by the net around raises the subnet's version
+/// other side sees: a read by the net around raises the subnet's stamp
 /// at its launch and at its end, and one by the subnet raises the net
 /// around's, each told beside the reader's own. An abandoned function that
 /// read there moves the net across as it returns, not as it fails, since
@@ -876,36 +872,33 @@ fn a_read_at_a_port_moves_the_net_across_at_each_change_of_its_holders() {
     let mut h = H::with("harbour", harbour);
     let state = h.result("get_state", json!({}));
     let dock = state["marking"]["places"]["Harbour"]["subnet"]["nested_id"].clone();
-    let v = h.state(&dock)["marking_version"].as_u64().unwrap();
+    let v = h.state(&dock)["marking_stamp"].as_u64().unwrap();
 
     // The net around reads, its function abandoned.
     let lines = h.fire_out_of_time("Look");
     let launched = &lines[0]["params"];
     assert_eq!(lines[0]["method"], "launched");
-    assert_eq!(
-        launched["subnet_marking_versions"],
-        json!({"Harbour": v + 1})
-    );
+    assert_eq!(launched["subnet_marking_stamps"], json!({"Harbour": v + 1}));
     let failed = lines
         .iter()
         .find(|line| line["method"] == "failed")
         .expect("out of time");
     assert_eq!(failed["params"]["abandoned"], true);
     assert!(
-        failed["params"].get("subnet_marking_versions").is_none(),
+        failed["params"].get("subnet_marking_stamps").is_none(),
         "the function still holds what it read: {failed}"
     );
     let returned = h.let_go(1);
     assert_eq!(returned[0]["method"], "function_returned");
     assert_eq!(
-        returned[0]["params"]["subnet_marking_versions"],
+        returned[0]["params"]["subnet_marking_stamps"],
         json!({"Harbour": v + 2})
     );
-    assert_eq!(h.state(&dock)["marking_version"], v + 2);
+    assert_eq!(h.state(&dock)["marking_stamp"], v + 2);
 
     // The subnet reads its own port, chosen by a deep step, which runs its
     // transition function within the call.
-    let outer = h.result("get_state", json!({}))["marking_version"]
+    let outer = h.result("get_state", json!({}))["marking_stamp"]
         .as_u64()
         .unwrap();
     h.gate.let_one();
@@ -916,7 +909,7 @@ fn a_read_at_a_port_moves_the_net_across_at_each_change_of_its_holders() {
         .map(|(method, params, _)| {
             (
                 method,
-                json!([params["marking_version"], params["outer_marking_version"]]),
+                json!([params["marking_stamp"], params["outer_marking_stamp"]]),
             )
         })
         .collect();
@@ -929,7 +922,7 @@ fn a_read_at_a_port_moves_the_net_across_at_each_change_of_its_holders() {
         "{lines:#?}"
     );
     assert_eq!(
-        h.result("get_state", json!({}))["marking_version"],
+        h.result("get_state", json!({}))["marking_stamp"],
         outer + 2,
         "the net around moved with each"
     );
@@ -1001,8 +994,8 @@ fn the_net_around_a_net_that_fired_is_told_its_entries_changed() {
     assert!(
         inside(&lines, &middle)
             .iter()
-            .all(|(_, params, _)| params["marking_version"] == 0),
-        "an enabled moves no version"
+            .all(|(_, params, _)| params["marking_stamp"] == 0),
+        "an enabled moves no stamp"
     );
 }
 
@@ -1015,13 +1008,13 @@ fn a_token_taken_at_a_port_and_kept_by_an_abandoned_function_moves_the_net_acros
     let mut h = H::with("harbour", harbour);
     let state = h.result("get_state", json!({}));
     let dock = state["marking"]["places"]["Harbour"]["subnet"]["nested_id"].clone();
-    let v = h.state(&dock)["marking_version"].as_u64().unwrap();
+    let v = h.state(&dock)["marking_stamp"].as_u64().unwrap();
     let lines = h.fire_out_of_time("Haul");
     let across = |method: &str, lines: &[Value]| {
         lines
             .iter()
             .find(|line| line["method"] == method)
-            .unwrap_or_else(|| panic!("a {method}: {lines:#?}"))["params"]["subnet_marking_versions"]
+            .unwrap_or_else(|| panic!("a {method}: {lines:#?}"))["params"]["subnet_marking_stamps"]
             .clone()
     };
     assert_eq!(across("launched", &lines), json!({"Harbour": v + 1}));
@@ -1036,5 +1029,5 @@ fn a_token_taken_at_a_port_and_kept_by_an_abandoned_function_moves_the_net_acros
         json!({"Harbour": v + 3}),
         "let go"
     );
-    assert_eq!(h.state(&dock)["marking_version"], v + 3);
+    assert_eq!(h.state(&dock)["marking_stamp"], v + 3);
 }

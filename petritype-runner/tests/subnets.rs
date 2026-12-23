@@ -1,7 +1,7 @@
 //! Subnet places and port places on the wire (PROTOCOL.md §12.7, DESIGN
 //! §19.3.17), `Owner` and `Host` driven directly with a fixed clock: what the
 //! shared transcript `09_subnet_places.json` cannot show, chiefly the rule on
-//! versions in each of its cases, keys and filters on a port, two depths, a
+//! stamps in each of its cases, keys and filters on a port, two depths, a
 //! subnet inside a token's net and a token's net inside a port, the reads
 //! that wait while a firing touches a port, and a hosted net's subnets.
 
@@ -116,9 +116,9 @@ impl H {
             .to_owned()
     }
 
-    fn version(&mut self, path: &Value) -> u64 {
+    fn stamp(&mut self, path: &Value) -> u64 {
         let state = self.result("get_state", json!({ "path": path }));
-        state["marking_version"].as_u64().expect("a version")
+        state["marking_stamp"].as_u64().expect("a stamp")
     }
 }
 
@@ -930,7 +930,7 @@ fn a_subnet_inside_a_token_s_net() {
         json!([{"arc": "deck", "place": "Deck", "id": deck, "does": "take"}])
     );
     assert!(
-        launched[0].1.get("subnet_marking_versions").is_none(),
+        launched[0].1.get("subnet_marking_stamps").is_none(),
         "the deck is the ship's own"
     );
     let landed = inner(&lines, "landed");
@@ -949,13 +949,13 @@ fn a_subnet_inside_a_token_s_net() {
         json!([{"arc": "bay", "place": "Hold", "port": "Bay", "id": bay["tokens"][0]["id"],
                 "label": "\"crate\""}])
     );
-    let versions = load["subnet_marking_versions"].as_object().unwrap();
-    assert_eq!(versions.keys().collect::<Vec<_>>(), ["Hold"]);
+    let stamps = load["subnet_marking_stamps"].as_object().unwrap();
+    assert_eq!(stamps.keys().collect::<Vec<_>>(), ["Hold"]);
     assert_eq!(
-        wrapper["marking_version"], answer["marking_version"],
+        wrapper["marking_stamp"], answer["marking_stamp"],
         "the world sees no port of the hold"
     );
-    assert_eq!(h.version(&hold_path), versions["Hold"].as_u64().unwrap());
+    assert_eq!(h.stamp(&hold_path), stamps["Hold"].as_u64().unwrap());
 
     let lines = h.send("fire", json!({"wait": true})); // the hold's Stow, two levels down
     assert_eq!(
@@ -973,13 +973,13 @@ fn a_subnet_inside_a_token_s_net() {
         (&json!(1), &json!(1)),
         "the hold counts its own firings"
     );
-    let ship_now = h.version(&ship_path);
+    let ship_now = h.stamp(&ship_path);
     assert_eq!(
-        launched[0].1["outer_marking_version"], ship_now,
+        launched[0].1["outer_marking_stamp"], ship_now,
         "the ship sees its hold's bay"
     );
     assert!(
-        landed[0].1.get("outer_marking_version").is_none(),
+        landed[0].1.get("outer_marking_stamp").is_none(),
         "the deep is the hold's own"
     );
 }
@@ -1152,11 +1152,8 @@ fn added_removed_and_mutated_name_a_port_with_port_beside_place() {
             &json!({"name": "Ada", "role": "Lord"})
         )
     );
-    let level = h.version(&json!([{"place": "Level"}]));
-    assert_eq!(
-        mutated[0]["subnet_marking_versions"],
-        json!({"Level": level})
-    );
+    let level = h.stamp(&json!([{"place": "Level"}]));
+    assert_eq!(mutated[0]["subnet_marking_stamps"], json!({"Level": level}));
     // `Promote`, a firing, sends no `mutated`: it takes the lord at the
     // front and puts back a new token, the newest in the lobby.
     h.send("switch_on", json!({"transition": "Promote"}));
@@ -1219,7 +1216,7 @@ fn hidden_names_a_port_under_its_subnet_s_filter() {
         (&hidden[0]["kind"], &hidden[0]["place"], &hidden[0]["port"]),
         (&json!("added"), &json!("Level"), &json!("Lobby"))
     );
-    assert!(hidden[0]["subnet_marking_versions"].get("Level").is_some());
+    assert!(hidden[0]["subnet_marking_stamps"].get("Level").is_some());
     let lines = h.send(
         "inject",
         json!({"place": "Level", "port": "Lobby", "token": {"name": "Bo", "role": "Mage"}}),
@@ -1381,8 +1378,8 @@ fn a_port_s_tokens_are_read_and_put_both_ways_with_the_subnet_s_ids() {
         (&json!("Level 1"), &json!("Lobby"))
     );
     assert!(inside.get("port").is_none());
-    assert_eq!(outside["marking_version"], h.version(&json!([])));
-    assert_eq!(inside["marking_version"], h.version(&l1()));
+    assert_eq!(outside["marking_stamp"], h.stamp(&json!([])));
+    assert_eq!(inside["marking_stamp"], h.stamp(&l1()));
 }
 
 #[test]
@@ -1628,58 +1625,55 @@ fn a_net_s_enabled_precedes_the_nets_inside_it_at_two_depths() {
     assert_eq!(paths, [&floor_path(), &room_path()]);
 }
 
-// ----- versions ----------------------------------------------------------------
+// ----- stamps ----------------------------------------------------------------
 
 #[test]
-fn told_by_the_outer_net_the_subnet_s_version_rides_along_and_it_goes_on_from_there() {
+fn told_by_the_outer_net_the_subnet_s_stamp_rides_along_and_it_goes_on_from_there() {
     let mut h = loaded_levels();
-    let before = h.version(&l1());
+    let before = h.stamp(&l1());
     let lines = h.send("fire", json!({"wait": true})); // Enter, into level 1's lobby
     assert_eq!(
-        outer(&lines, "landed")[0]["subnet_marking_versions"],
+        outer(&lines, "landed")[0]["subnet_marking_stamps"],
         json!({"Level 1": before + 1})
     );
     assert!(
         outer(&lines, "launched")[0]
-            .get("subnet_marking_versions")
+            .get("subnet_marking_stamps")
             .is_none(),
         "Door is the world's"
     );
-    assert_eq!(inner(&lines, "enabled")[0].1["marking_version"], before + 1);
+    assert_eq!(inner(&lines, "enabled")[0].1["marking_stamp"], before + 1);
     let lines = h.send("fire", json!({"wait": true})); // Walk In, told by the level
     assert_eq!(
-        inner(&lines, "launched")[0].1["marking_version"],
+        inner(&lines, "launched")[0].1["marking_stamp"],
         before + 2,
-        "no version skipped"
+        "no stamp skipped"
     );
-    assert_eq!(inner(&lines, "landed")[0].1["marking_version"], before + 3);
+    assert_eq!(inner(&lines, "landed")[0].1["marking_stamp"], before + 3);
 }
 
 #[test]
-fn told_by_the_subnet_the_outer_version_rides_along_and_on_the_wrapper() {
+fn told_by_the_subnet_the_outer_stamp_rides_along_and_on_the_wrapper() {
     let mut h = loaded_levels();
     h.send("fire", json!({"wait": true})); // Enter
-    let world = h.version(&json!([]));
+    let world = h.stamp(&json!([]));
     // Walk In: its launch takes out of the lobby, which the world sees, and
     // its landing puts into the arena, which it does not.
     let lines = h.send("fire", json!({"wait": true}));
     let (wrapper, walk_in) = inner(&lines, "launched")[0];
-    assert_eq!(walk_in["outer_marking_version"], world + 1);
-    assert_eq!(wrapper["marking_version"], world + 1);
+    assert_eq!(walk_in["outer_marking_stamp"], world + 1);
+    assert_eq!(wrapper["marking_stamp"], world + 1);
     let (wrapper, walked_in) = inner(&lines, "landed")[0];
-    assert!(walked_in.get("outer_marking_version").is_none());
-    assert_eq!(wrapper["marking_version"], world + 1);
-    assert_eq!(
-        lines.last().unwrap()["result"]["marking_version"],
-        world + 1
-    );
+    assert!(walked_in.get("outer_marking_stamp").is_none());
+    assert_eq!(wrapper["marking_stamp"], world + 1);
+    assert_eq!(lines.last().unwrap()["result"]["marking_stamp"], world + 1);
     let lines = h.send("fire", json!({"wait": true})); // Fight, wholly inside
     for method in ["launched", "landed"] {
         let (wrapper, fight) = inner(&lines, method)[0];
-        assert!(fight.get("outer_marking_version").is_none(), "{method}");
-        assert_eq!(wrapper["marking_version"], world + 1, "{method}");
+        assert!(fight.get("outer_marking_stamp").is_none(), "{method}");
+        assert_eq!(wrapper["marking_stamp"], world + 1, "{method}");
     }
-    assert_eq!(h.version(&json!([])), world + 1);
+    assert_eq!(h.stamp(&json!([])), world + 1);
 }
 
 #[test]
@@ -1692,12 +1686,12 @@ fn one_notification_may_carry_both_fields() {
     let lines = h.send("fire", json!({"wait": true}));
     let (_, go_in) = inner(&lines, "launched")[0];
     assert_eq!(go_in["transition"], "Go In");
-    assert!(go_in.get("outer_marking_version").is_some());
-    assert!(go_in.get("subnet_marking_versions").is_none());
+    assert!(go_in.get("outer_marking_stamp").is_some());
+    assert!(go_in.get("subnet_marking_stamps").is_none());
     let (_, gone_in) = inner(&lines, "landed")[0];
     assert_eq!(gone_in["transition"], "Go In");
-    assert!(gone_in.get("outer_marking_version").is_none());
-    assert!(gone_in["subnet_marking_versions"].get("Room").is_some());
+    assert!(gone_in.get("outer_marking_stamp").is_none());
+    assert!(gone_in["subnet_marking_stamps"].get("Room").is_some());
     h.send("fire", json!({"wait": true})); // Enter Bo
     // The floor's Gather takes from its lobby and the room's den at once:
     // its `launched` carries both.
@@ -1705,38 +1699,38 @@ fn one_notification_may_carry_both_fields() {
     let (wrapper, gather) = inner(&lines, "launched")[0];
     assert_eq!(gather["transition"], "Gather");
     assert_eq!(
-        wrapper["marking_version"], gather["outer_marking_version"],
+        wrapper["marking_stamp"], gather["outer_marking_stamp"],
         "the world is the floor's outer net"
     );
-    let room = h.version(&room_path());
-    assert_eq!(gather["subnet_marking_versions"], json!({"Room": room}));
+    let room = h.stamp(&room_path());
+    assert_eq!(gather["subnet_marking_stamps"], json!({"Room": room}));
     let (_, gathered) = inner(&lines, "landed")[0];
     assert!(
-        gathered.get("outer_marking_version").is_none()
-            && gathered.get("subnet_marking_versions").is_none(),
+        gathered.get("outer_marking_stamp").is_none()
+            && gathered.get("subnet_marking_stamps").is_none(),
         "the hall is the floor's own: {gathered}"
     );
 }
 
 #[test]
-fn deeper_down_the_wrapper_carries_the_loaded_net_s_version_unchanged() {
+fn deeper_down_the_wrapper_carries_the_loaded_net_s_stamp_unchanged() {
     let mut h = loaded("tower", json!({"room": "inner_first"}));
     h.send("fire", json!({"wait": true})); // Enter
     h.send("fire", json!({"wait": true})); // Go In
-    let world = h.version(&json!([]));
-    let floor = h.version(&floor_path());
+    let world = h.stamp(&json!([]));
+    let floor = h.stamp(&floor_path());
     let lines = h.send("fire", json!({"wait": true})); // the room's Sit, out of its den, which the floor sees
     let (wrapper, sit) = inner(&lines, "launched")[0];
-    assert_eq!(sit["outer_marking_version"], floor + 1);
+    assert_eq!(sit["outer_marking_stamp"], floor + 1);
     assert_eq!(
-        wrapper["marking_version"], world,
+        wrapper["marking_stamp"], world,
         "the world does not see the den"
     );
     let (wrapper, sat) = inner(&lines, "landed")[0];
-    assert!(sat.get("outer_marking_version").is_none(), "into its seat");
-    assert_eq!(wrapper["marking_version"], world);
-    assert_eq!(h.version(&floor_path()), floor + 1);
-    assert_eq!(h.version(&json!([])), world);
+    assert!(sat.get("outer_marking_stamp").is_none(), "into its seat");
+    assert_eq!(wrapper["marking_stamp"], world);
+    assert_eq!(h.stamp(&floor_path()), floor + 1);
+    assert_eq!(h.stamp(&json!([])), world);
 }
 
 #[test]
@@ -1748,7 +1742,7 @@ fn a_failed_firing_puts_back_into_the_port_and_names_the_pair() {
         json!({"place": "Level", "port": "Lobby", "token": {"name": "Ada", "xp": 0, "fought": false}}),
     )["id"]
         .clone();
-    let before = h.version(&path);
+    let before = h.stamp(&path);
     h.send("switch_off", json!({"transition": "Look"}));
     let lines = h.send("fire", json!({"wait": true})); // Refuse: out of the lobby, and back
     let launched = outer(&lines, "launched");
@@ -1759,7 +1753,7 @@ fn a_failed_firing_puts_back_into_the_port_and_names_the_pair() {
         json!([{"arc": "lobby", "place": "Level", "port": "Lobby", "id": ada, "does": "take"}])
     );
     assert_eq!(
-        launched[0]["subnet_marking_versions"],
+        launched[0]["subnet_marking_stamps"],
         json!({"Level": before + 1})
     );
     assert_eq!(failed[0]["firing"], 1);
@@ -1774,16 +1768,16 @@ fn a_failed_firing_puts_back_into_the_port_and_names_the_pair() {
     assert!(failed[0].get("consumed").is_none());
     assert!(failed[0].get("restored").is_none());
     assert_eq!(
-        failed[0]["subnet_marking_versions"],
+        failed[0]["subnet_marking_stamps"],
         json!({"Level": before + 2})
     );
     let page = h.result("get_place_tokens", json!({"place": "Lobby", "path": path}));
     assert_eq!(page["tokens"][0]["id"], ada, "back with its id");
-    assert_eq!(page["marking_version"], before + 2);
+    assert_eq!(page["marking_stamp"], before + 2);
 }
 
 /// A read arc at a port changes who holds the token there, which the
-/// subnet sees: its launch and its landing each raise the subnet's version
+/// subnet sees: its launch and its landing each raise the subnet's stamp
 /// by one, told beside the outer one (PROTOCOL.md §12.7). A reset arc on an
 /// empty port takes nothing and changes nothing there.
 #[test]
@@ -1796,7 +1790,7 @@ fn a_read_arc_at_a_port_changes_it_and_a_reset_arc_on_an_empty_one_does_not() {
     )["id"]
         .clone();
     h.send("switch_off", json!({"transition": "Refuse"}));
-    let before = h.version(&path);
+    let before = h.stamp(&path);
     let state = h.result("get_state", json!({}));
     let tick = |place: &str| state["marking"]["places"][place]["tokens"][0]["id"].clone();
     // Look lists the hero it reads, where she stays; Sweep's reset arc finds
@@ -1824,12 +1818,12 @@ fn a_read_arc_at_a_port_changes_it_and_a_reset_arc_on_an_empty_one_does_not() {
         let told: Vec<Value> = outer(&lines, "launched")
             .into_iter()
             .chain(outer(&lines, "landed"))
-            .map(|line| line["subnet_marking_versions"].clone())
+            .map(|line| line["subnet_marking_stamps"].clone())
             .collect();
         assert_eq!(told, across, "{transition}");
     }
     assert_eq!(
-        h.version(&path),
+        h.stamp(&path),
         before + 2,
         "the level moved at Look's launch and landing alone"
     );
@@ -1858,12 +1852,12 @@ fn a_reader_that_follows_one_net_sees_a_change_told_by_the_other_as_a_gap() {
         }
     }
     let steps = |stamps: &[Value]| -> Vec<u64> {
-        let versions: Vec<u64> = stamps
+        let stamps: Vec<u64> = stamps
             .iter()
             .filter(|params| params.get("transitions").is_none())
-            .map(|params| params["marking_version"].as_u64().unwrap())
+            .map(|params| params["marking_stamp"].as_u64().unwrap())
             .collect();
-        versions.windows(2).map(|pair| pair[1] - pair[0]).collect()
+        stamps.windows(2).map(|pair| pair[1] - pair[0]).collect()
     };
     // Walk In and Win moved the world, told by the level; each Enter the
     // level, told by the world: each reader meets the next value more than
@@ -1873,7 +1867,7 @@ fn a_reader_that_follows_one_net_sees_a_change_told_by_the_other_as_a_gap() {
 }
 
 #[test]
-fn a_reader_that_follows_both_nets_sees_no_version_skipped_in_either() {
+fn a_reader_that_follows_both_nets_sees_no_stamp_skipped_in_either() {
     let mut h = loaded_levels();
     let level = h.nested_id(&l1());
     let (mut world, mut inside) = (0, 0);
@@ -1883,10 +1877,10 @@ fn a_reader_that_follows_both_nets_sees_no_version_skipped_in_either() {
             if line["method"] == "nested" && params["nested_id"] == level {
                 let event = &params["event"];
                 if event["method"] != "enabled" {
-                    assert_eq!(event["params"]["marking_version"], inside + 1);
+                    assert_eq!(event["params"]["marking_stamp"], inside + 1);
                     inside += 1;
                 }
-                if let Some(outer) = event["params"]["outer_marking_version"].as_u64() {
+                if let Some(outer) = event["params"]["outer_marking_stamp"].as_u64() {
                     assert_eq!(outer, world + 1);
                     world = outer;
                 }
@@ -1895,17 +1889,17 @@ fn a_reader_that_follows_both_nets_sees_no_version_skipped_in_either() {
             ]
             .contains(&line["method"].as_str().unwrap_or(""))
             {
-                assert_eq!(params["marking_version"], world + 1, "{line}");
+                assert_eq!(params["marking_stamp"], world + 1, "{line}");
                 world += 1;
-                if let Some(v) = params["subnet_marking_versions"]["Level 1"].as_u64() {
+                if let Some(v) = params["subnet_marking_stamps"]["Level 1"].as_u64() {
                     assert_eq!(v, inside + 1);
                     inside = v;
                 }
             }
         }
     }
-    assert_eq!(h.version(&json!([])), world);
-    assert_eq!(h.version(&l1()), inside);
+    assert_eq!(h.stamp(&json!([])), world);
+    assert_eq!(h.stamp(&l1()), inside);
 }
 
 // ----- reads during a firing ---------------------------------------------------
@@ -2115,7 +2109,7 @@ fn a_hosted_net_s_subnets_are_told_read_and_kept_quiet() {
         (&added[0]["place"], &added[0]["port"]),
         (&json!("Level 2"), &json!("Exit Hall"))
     );
-    assert!(added[0]["subnet_marking_versions"].get("Level 2").is_some());
+    assert!(added[0]["subnet_marking_stamps"].get("Level 2").is_some());
     quiet.change(|net| {
         let level = net.place_named("Level 2").unwrap();
         let exit = net.port_ref::<Hero>(level, "Exit Hall").unwrap();
@@ -2153,7 +2147,7 @@ fn the_program_may_change_a_subnet_through_its_scope_and_the_subnet_tells_it() {
     let (mut host, ids) = hosted();
     let before: Value =
         serde_json::from_str(&host.request(r#"{"id":"s","method":"get_state"}"#)[0]).unwrap();
-    let world = before["result"]["marking_version"].as_u64().unwrap();
+    let world = before["result"]["marking_stamp"].as_u64().unwrap();
     let (_, lines) = host.change(|net| {
         let level = net.place_named("Level 2").unwrap();
         net.subnet_scope(level, |inside| {
@@ -2177,8 +2171,8 @@ fn the_program_may_change_a_subnet_through_its_scope_and_the_subnet_tells_it() {
         added.get("port").is_none(),
         "the subnet names its own place alone"
     );
-    assert_eq!(added["outer_marking_version"], world + 1);
-    assert_eq!(wrapper["marking_version"], world + 1);
+    assert_eq!(added["outer_marking_stamp"], world + 1);
+    assert_eq!(wrapper["marking_stamp"], world + 1);
 }
 
 /// While a firing of the world with an arc on a port of `Level 1` is

@@ -536,7 +536,7 @@ fn a_running_net_stops_on_a_key_that_fails() {
             "error_type": "KeyRefused",
             "message": message,
             "data": {"key": "crates", "place": "Yards", "token": yard},
-            "marking_version": stopped["marking_version"],
+            "marking_stamp": stopped["marking_stamp"],
             "running": false,
         })
     );

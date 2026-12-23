@@ -348,7 +348,7 @@ impl Owner {
                 // Under the connection's filter the page is of the tokens it
                 // keeps, and `has_more` is relative to them (§13.4). A port
                 // is read in its subnet, under the subnet's filter (§12.7),
-                // and answered with the version of the net addressed.
+                // and answered with the stamp of the net addressed.
                 let (count, matching, tokens) = match view.port(place_id) {
                     Some(port) => port.page(offset, limit),
                     None => page(
@@ -365,7 +365,7 @@ impl Owner {
                 let page = PlaceTokens {
                     place: place.to_owned(),
                     port: port.map(str::to_owned),
-                    marking_version: view.marking_version,
+                    marking_stamp: view.marking_stamp,
                     count,
                     matching,
                     offset,
@@ -405,7 +405,7 @@ impl Owner {
                     out,
                     id,
                     DistinctResult {
-                        marking_version: view.marking_version,
+                        marking_stamp: view.marking_stamp,
                         key,
                         values,
                     },
@@ -428,12 +428,12 @@ impl Owner {
                 let query = projection
                     .as_ref()
                     .map(|projection| projection.query.clone());
-                let version = match &target {
+                let stamp = match &target {
                     Target::Outer => {
                         let loaded = self.loaded_mut();
                         placed::set_query(&loaded.placed, loaded.net.id(), query);
                         loaded.projection = projection;
-                        self.marking_version
+                        self.marking_stamp
                     }
                     Target::Inner(found) => {
                         let loaded = self.loaded_mut();
@@ -444,12 +444,12 @@ impl Owner {
                             )
                         })?;
                         inner.projection = projection;
-                        let version = inner.marking_version;
+                        let stamp = inner.marking_stamp;
                         placed::set_query(&loaded.placed, found.nested_id, query);
-                        version
+                        stamp
                     }
                 };
-                respond(out, id, json!({ "marking_version": version }));
+                respond(out, id, json!({ "marking_stamp": stamp }));
             }
             Method::GetToken => {
                 let token = string_arg(args, "id")?;
@@ -538,7 +538,7 @@ impl Owner {
                 respond(
                     out,
                     id,
-                    json!({"status": "started", "marking_version": self.marking_version, "running": true}),
+                    json!({"status": "started", "marking_stamp": self.marking_stamp, "running": true}),
                 );
             }
             Method::Stop => {
@@ -546,7 +546,7 @@ impl Owner {
                 respond(
                     out,
                     id,
-                    json!({"status": "stopped", "marking_version": self.marking_version, "running": false}),
+                    json!({"status": "stopped", "marking_stamp": self.marking_stamp, "running": false}),
                 );
             }
             Method::Inject => self.inject(id, args, out)?,
@@ -562,7 +562,7 @@ impl Owner {
                 })?;
                 self.loaded_mut().let_go |= method == Method::SwitchOn;
                 self.tell_now(None, None, out);
-                respond(out, id, json!({"marking_version": self.marking_version}));
+                respond(out, id, json!({"marking_stamp": self.marking_stamp}));
             }
             Method::SetParam => {
                 // A transition's constants are fixed when the net is built
@@ -581,7 +581,7 @@ impl Owner {
                 self.apply(JsonCommand::SetParam { param, value })?;
                 self.loaded_mut().let_go = true;
                 self.tell_now(None, None, out);
-                respond(out, id, json!({"marking_version": self.marking_version}));
+                respond(out, id, json!({"marking_stamp": self.marking_stamp}));
             }
             // Answered in `serve`, before a handler is looked for.
             Method::Describe | Method::Load | Method::Reset | Method::Shutdown => {

@@ -419,7 +419,7 @@ fn a_session_over_real_pipes() {
     // Once nothing runs, a heartbeat names nothing.
     let heartbeat = s.heartbeat_where(nothing_in_flight);
     assert_eq!(heartbeat["abandoned"], 0);
-    assert!(heartbeat["marking_version"].is_u64());
+    assert!(heartbeat["marking_stamp"].is_u64());
     assert_eq!(heartbeat["running"], false);
     let state = s.call("4", "get_state", json!({}));
     assert_eq!(state["result"]["marking"]["places"]["Tallied"]["count"], 1);
@@ -803,13 +803,13 @@ fn a_process_whose_output_nobody_reads_exits_when_its_input_closes() {
     assert!(status.success(), "{status}");
 }
 
-/// Every heartbeat carries the `marking_version` of the lines written
-/// before it, the highest any of them carried, so the versions a host
+/// Every heartbeat carries the `marking_stamp` of the lines written
+/// before it, the highest any of them carried, so the stamps a host
 /// reads never go back and no heartbeat is ahead of a notification. A run
-/// of quick functions moves the version thousands of times while the
+/// of quick functions moves the stamp thousands of times while the
 /// heartbeat beats every millisecond.
 #[test]
-fn every_heartbeat_carries_the_version_of_the_lines_before_it() {
+fn every_heartbeat_carries_the_stamp_of_the_lines_before_it() {
     let mut s = Session::start(common::example_named("slow_functions"), &[], "1");
     s.call(
         "1",
@@ -823,21 +823,21 @@ fn every_heartbeat_carries_the_version_of_the_lines_before_it() {
     let mut highest = 0;
     let mut beats = 0;
     for line in &s.seen[mark..] {
-        let version = line["params"]["marking_version"]
+        let stamp = line["params"]["marking_stamp"]
             .as_u64()
-            .or_else(|| line["result"]["marking_version"].as_u64());
-        let Some(version) = version else {
+            .or_else(|| line["result"]["marking_stamp"].as_u64());
+        let Some(stamp) = stamp else {
             continue;
         };
         if line["method"] == "heartbeat" {
             beats += 1;
             assert_eq!(
-                version, highest,
+                stamp, highest,
                 "a heartbeat after lines up to {highest}: {line}"
             );
         } else {
-            assert!(version >= highest, "{line}");
-            highest = version;
+            assert!(stamp >= highest, "{line}");
+            highest = stamp;
         }
     }
     assert_eq!(

@@ -290,13 +290,13 @@ fn quay(on_a_thread: bool, gate: &Gate) -> NetBuilder {
     b
 }
 
-/// The version of a net a firing holds goes on from its launch across its
+/// The stamp of a net a firing holds goes on from its launch across its
 /// wait between tries to its landing, one at each `held` line, whether the
 /// firing is the loaded net's or a net inside's, and whether its later try
 /// lands within the call or is in flight as another firing lands: its
 /// record is kept meanwhile.
 #[test]
-fn the_version_of_a_net_held_between_tries_goes_on() {
+fn the_stamp_of_a_net_held_between_tries_goes_on() {
     for inside in [false, true] {
         for on_a_thread in [false, true] {
             let case = format!("inside {inside}, on a thread {on_a_thread}");
@@ -349,18 +349,18 @@ fn the_version_of_a_net_held_between_tries_goes_on() {
             way.push(json!({"place": "Yards", "token": "0", "net": ""}));
             let yard = h.result("get_state", json!({"path": way}));
             let the_yard = yard["nested_id"].as_str().unwrap().to_owned();
-            let version = |h: &mut H, id: &str| {
-                h.result("get_state", json!({"nested_id": id}))["marking_version"]
+            let stamp = |h: &mut H, id: &str| {
+                h.result("get_state", json!({"nested_id": id}))["marking_stamp"]
                     .as_u64()
                     .unwrap()
             };
-            let before = version(&mut h, &the_yard);
+            let before = stamp(&mut h, &the_yard);
             let mut told = Vec::new();
             let mut hears = |lines: Vec<Value>| {
                 for line in lines {
                     let event = &line["params"]["event"];
                     if line["params"]["nested_id"] == json!(the_yard) && event["method"] == "held" {
-                        told.push(event["params"]["marking_version"].as_u64().unwrap());
+                        told.push(event["params"]["marking_stamp"].as_u64().unwrap());
                     }
                 }
             };
@@ -376,7 +376,7 @@ fn the_version_of_a_net_held_between_tries_goes_on() {
             }
             // A landing beside it, which takes a token that carries a net.
             hears(h.lines("fire", json!({"transition": "Tick"})));
-            let between = version(&mut h, &the_yard);
+            let between = stamp(&mut h, &the_yard);
             hand.move_on(Duration::from_secs(5));
             hears(h.input(Input::Tick));
             if on_a_thread {
@@ -390,7 +390,7 @@ fn the_version_of_a_net_held_between_tries_goes_on() {
             let expected: Vec<u64> = (before + 1..).take(told.len()).collect();
             assert_eq!(told, expected, "{case}: before {before}, between {between}");
             assert_eq!(between, before + 2, "{case}");
-            assert_eq!(version(&mut h, &the_yard), *told.last().unwrap(), "{case}");
+            assert_eq!(stamp(&mut h, &the_yard), *told.last().unwrap(), "{case}");
         }
     }
 }

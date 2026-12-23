@@ -98,9 +98,9 @@ pub struct LongestNow {
 }
 
 impl InFlightNow {
-    /// The heartbeat that tells this, with the version and whether the net
+    /// The heartbeat that tells this, with the stamp and whether the net
     /// runs.
-    pub(crate) fn heartbeat(self, marking_version: u64, running: bool) -> Notification {
+    pub(crate) fn heartbeat(self, marking_stamp: u64, running: bool) -> Notification {
         Notification::Heartbeat {
             reserved: self.reserved as u64,
             in_flight: self.in_flight as u64,
@@ -118,7 +118,7 @@ impl InFlightNow {
                     nested_id,
                 }
             }),
-            marking_version,
+            marking_stamp,
             running,
         }
     }
@@ -172,9 +172,9 @@ pub enum Outgoing {
 
 /// What the heartbeat thread reads besides the status cell: whether the
 /// net runs, mirrored after every [`Owner::handle`] and also just before a
-/// transition function runs inline. The marking version and whether a net
+/// transition function runs inline. The marking stamp and whether a net
 /// is loaded are not here: [`main`](crate::main) hands them to the writer
-/// with each batch of lines, so that a heartbeat carries the version of the
+/// with each batch of lines, so that a heartbeat carries the stamp of the
 /// lines written before it.
 #[derive(Debug, Default)]
 pub(crate) struct Gauges {
@@ -196,7 +196,7 @@ pub struct Owner {
     /// Loads and resets so far: 0 until the first `load`.
     generation: u64,
     /// Never decreases, and continues across `load` and `reset`.
-    marking_version: u64,
+    marking_stamp: u64,
     loaded: Option<Loaded>,
     /// Set when a run's turn ended within the last `handle`, an inline
     /// transition function or a firing inside, and it could take the next
@@ -388,7 +388,7 @@ fn seats_of(net: &Net) -> Vec<Seat> {
 }
 
 /// The net around a subnet: the net that holds its subnet place, which
-/// sees the subnet's ports too, so that a change of one moves its version
+/// sees the subnet's ports too, so that a change of one moves its stamp
 /// as well (PROTOCOL.md §12.7). It never changes: a subnet lives in its
 /// net for that net's whole life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,9 +411,9 @@ enum Around {
 /// (PROTOCOL.md §12.7): for the loaded net's subnets, from `load` or
 /// `reset` until the next.
 struct Inner {
-    /// Its own version: 0 when first seen, one more per state notification
+    /// Its own stamp: 0 when first seen, one more per state notification
     /// of this net. Never the outer net's.
-    marking_version: u64,
+    marking_stamp: u64,
     /// Its shape, which never changes once built (§12.6). `None` only for a
     /// net first heard of while its token was in a transition function's
     /// hands, until it is seen.
@@ -452,7 +452,7 @@ impl Inner {
         around: Option<Around>,
     ) -> Inner {
         let mut inner = Inner {
-            marking_version: 0,
+            marking_stamp: 0,
             topology: None,
             names: Names::default(),
             progress: ProgressKept::default(),
@@ -675,7 +675,7 @@ impl std::fmt::Debug for Owner {
         f.debug_struct("Owner")
             .field("nets", &self.nets)
             .field("generation", &self.generation)
-            .field("marking_version", &self.marking_version)
+            .field("marking_stamp", &self.marking_stamp)
             .field("loaded", &self.loaded.as_ref().map(|l| l.name))
             .field("listening", &self.listening)
             .finish_non_exhaustive()
@@ -705,7 +705,7 @@ impl Owner {
             gauges: Arc::default(),
             heartbeat,
             generation: 0,
-            marking_version: 0,
+            marking_stamp: 0,
             loaded: None,
             poke: false,
             hosted: false,
@@ -968,7 +968,7 @@ impl Owner {
     /// function runs inline: the heartbeat thread reads it while the
     /// function runs, and the first function of a run runs in the `handle`
     /// that started it, before [`mirror_gauges`](Owner::mirror_gauges)
-    /// would copy it. A heartbeat's version stays that of the lines written
+    /// would copy it. A heartbeat's stamp stays that of the lines written
     /// so far, which the writer keeps.
     fn mirror_running(&self) {
         self.gauges.running.store(
@@ -1304,7 +1304,7 @@ impl RpcError {
 
 /// A notification's line. One that cannot be written as JSON costs that
 /// line and not the owner: it is left out and said on stderr, as the
-/// Python runner does, and a host that counts versions meets the gap as
+/// Python runner does, and a host that counts stamps meets the gap as
 /// any gap (PROTOCOL.md §4).
 fn push(out: &mut Vec<Outgoing>, notification: Notification) {
     match notification.to_line() {
@@ -1404,7 +1404,7 @@ mod tests {
         };
         assert_eq!(
             now.heartbeat(7, true).to_line().unwrap(),
-            r#"{"method":"heartbeat","params":{"reserved":2,"in_flight":1,"between_tries":0,"abandoned":0,"longest":{"firing":3,"transition":"Plain","launched_at":"1970-01-01T00:00:00.000Z"},"marking_version":7,"running":true}}"#
+            r#"{"method":"heartbeat","params":{"reserved":2,"in_flight":1,"between_tries":0,"abandoned":0,"longest":{"firing":3,"transition":"Plain","launched_at":"1970-01-01T00:00:00.000Z"},"marking_stamp":7,"running":true}}"#
         );
     }
 

@@ -784,7 +784,7 @@ fn break_one_on_an_empty_shelf_does_nothing() {
     assert_eq!(
         lines[0]["result"],
         json!({"status": "nothing", "reason": "break_one has nothing to do",
-               "marking_version": 0})
+               "marking_stamp": 0})
     );
 }
 
@@ -826,7 +826,7 @@ fn glaze_one_glazes_the_oldest_pot_not_glazed_in_place() {
     assert_eq!(
         h.result("press", json!({"control": "glaze_one"})),
         json!({"status": "nothing", "reason": "glaze_one has nothing to do",
-               "marking_version": state["marking_version"]})
+               "marking_stamp": state["marking_stamp"]})
     );
 
     let mut h = H::loaded();

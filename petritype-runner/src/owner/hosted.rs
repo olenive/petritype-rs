@@ -52,11 +52,11 @@ impl Owner {
         &self.loaded.as_ref().expect(HOSTED).net
     }
 
-    /// The version the loaded net's marking is at: the version of the
+    /// The stamp the loaded net's marking is at: the stamp of the
     /// last line [`handle`](Owner::handle) or a hosted change made that
     /// moved it.
-    pub(crate) fn marking_version(&self) -> u64 {
-        self.marking_version
+    pub(crate) fn marking_stamp(&self) -> u64 {
+        self.marking_stamp
     }
 
     /// Whether the hosted net is reported as running.
@@ -112,7 +112,7 @@ impl Owner {
         if events.is_empty() {
             // A launch the system refused a thread may be all it did.
             if self.listening && loaded.refusal_moved() {
-                loaded.compare_outer_enabled(self.marking_version, None, &mut out);
+                loaded.compare_outer_enabled(self.marking_stamp, None, &mut out);
             }
             return (result, out);
         }
@@ -137,34 +137,34 @@ impl Owner {
     }
 
     /// Keeps what `events` changed, for a hosted net nobody is listening
-    /// to, and builds no notification: the marking version, raised once
+    /// to, and builds no notification: the marking stamp, raised once
     /// for each event a state notification would have told of, and the
-    /// versions across the port places it changed (§12.7); the log entry
+    /// stamps across the port places it changed (§12.7); the log entry
     /// and progress of every firing, the outer net's and the inner nets';
-    /// and the inner nets' records and versions, and which of them had
+    /// and the inner nets' records and stamps, and which of them had
     /// events. In the order logged, so that the log is the one a listener's
     /// would be. No enabled set is compared:
     /// [`set_listening`](Owner::set_listening) takes them afresh. A hosted
     /// net has no projection (`set_filter` is not served there), so there
     /// is no view to reconcile either.
     fn note_events(&mut self, events: &[Event]) {
-        let marking_version = &mut self.marking_version;
+        let marking_stamp = &mut self.marking_stamp;
         let loaded = self.loaded.as_mut().expect(HOSTED);
         // Every instant the runner tells is the net's clock's reading.
         let now = loaded.net.now();
         for event in events {
             if is_lifted(event) {
-                loaded.note_lifted(event, marking_version, now);
+                loaded.note_lifted(event, marking_stamp, now);
                 continue;
             }
             if is_state_event(event) {
-                *marking_version += 1;
+                *marking_stamp += 1;
                 let mut changed = changed_places(event);
                 changed.extend(loaded.room_changed(None, event));
                 // Nobody reads the lines, so nothing was read at the events.
                 let moment = loaded.hold(None, &[], event, &Placed::default());
                 changed.extend(moment.ports.iter().copied());
-                loaded.cross(None, &changed, marking_version);
+                loaded.cross(None, &changed, marking_stamp);
                 loaded.note_held(&moment);
             }
             loaded.record_firing(event, now, None);

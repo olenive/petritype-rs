@@ -114,7 +114,9 @@ what; `in-python.md` is its twin.
     `Lent` is; a list of loans where a function on a thread is handed a
     list (a list arc, a batch firing); a parameter's clone; and its
     firing. A loan moved out of the future keeps its token in use until
-    it is dropped.
+    it is dropped, and counts until then as its abandoned function does
+    for `firing.md` 23 and `nets-inside-nets.md` 20: what a cancel asked
+    in that token's net ends once the loan is back.
 17. A stopped async transition function's future is dropped
     (`firing.md` 18): at once if it is waiting, else as soon as the step
     it is in returns, the function abandoned until then. None of its code

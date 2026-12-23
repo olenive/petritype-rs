@@ -151,7 +151,7 @@ pub struct TransitionStatus {
     /// The priority of the binding a launch would take, the oldest, or of
     /// a transition that waits for a free token the oldest counting the
     /// tokens in use; `None` for a transition with no binding, and for one
-    /// whose guard, priority or timing failed.
+    /// whose guard or priority failed.
     pub priority: Option<f64>,
     /// Whether it is firable: enabled, and no transition of higher priority
     /// in its net firable or with a firing in flight.
@@ -159,7 +159,8 @@ pub struct TransitionStatus {
     /// What holds it back by priority, as the
     /// [`Outranked`](crate::Outranked) refusal names it, for a transition
     /// that is enabled, not firable and below a firable transition or a
-    /// firing in flight, a timed one not yet due included.
+    /// firing in flight, a timed one not yet due, or whose timing failed,
+    /// included.
     pub outranked_by: Option<Outranker>,
     /// Whether its guard or one of its filters panicked as its enabling was
     /// worked out: as its bindings were searched for, its enabling degree
@@ -193,8 +194,8 @@ pub struct TransitionStatus {
     pub due: Option<crate::SystemTime>,
     /// Whether its timing failed: it is enabled, and its timing function
     /// failed, or a parameter its standard timing reads holds a value it
-    /// cannot use. It is then not firable, as with a priority function
-    /// that failed.
+    /// cannot use. It is then not firable and holds nothing back, and tells
+    /// its priority and what outranks it.
     pub timing_failed: bool,
 }
 
@@ -645,7 +646,8 @@ impl Net {
                         return TransitionStatus::failed_enabling(self.binding_failed(index));
                     };
                     // By the priority it is told, so that a timed transition not
-                    // yet due is held back as it will be once due.
+                    // yet due is held back as it will be once due, and one whose
+                    // timing failed as it will be once that answers.
                     let outranked = !ranking.is_firable(index)
                         && priority
                             .zip(ranking.top)
@@ -679,7 +681,7 @@ impl Net {
     /// Whether it is firable, and what outranks it, turn on the rest of the
     /// net, so of the other transitions it asks only those whose priority
     /// could be above its own: none where it has no priority, being not
-    /// enabled or its guard, filters, priority or timing having failed;
+    /// enabled or its guard, filters or priority having failed;
     /// else each whose priority is a function, then of those that declare a
     /// higher number, highest first, each until the highest firable one is
     /// known. Of those it asks for a binding and its priority, never its
@@ -867,10 +869,9 @@ impl Net {
     /// no priority, the panic caught here.
     ///
     /// With it, the priority a reader is told, which a timed transition not
-    /// yet due has though it holds nothing back, and whether its timing
-    /// failed, which leaves it with no priority in the choice too. Where
-    /// `alone`, its wait is read as [`wait_alone`](Net::wait_alone) reads
-    /// it.
+    /// yet due has, and one whose timing failed, though each holds nothing
+    /// back; and whether its timing failed. Where `alone`, its wait is read
+    /// as [`wait_alone`](Net::wait_alone) reads it.
     fn stands(
         &self,
         index: usize,
@@ -908,7 +909,7 @@ impl Net {
             Some(Gate::Later(_) | Gate::NotEnabled) => {
                 (Ranked::NONE, ranked.priority, false, false)
             }
-            Some(Gate::Failed) => (Ranked::NONE, None, false, true),
+            Some(Gate::Failed) => (Ranked::NONE, ranked.priority, false, true),
         }
     }
 

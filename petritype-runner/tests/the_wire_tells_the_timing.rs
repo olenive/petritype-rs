@@ -807,6 +807,48 @@ fn a_timing_that_fails_is_told_as_a_failing_priority() {
     assert_eq!(stopped["reason"], "transition_failed", "{lines:#?}");
 }
 
+/// A transition whose timing failed tells its priority, and what outranks
+/// it, as the Python runner writes them (PROTOCOL.md §5.2): in a state and
+/// in an `enabled`.
+#[test]
+fn a_transition_whose_timing_failed_tells_its_priority_and_what_outranks_it() {
+    let entry = NetEntry::new("bakery", |_: &Params| {
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let coal = b.place::<u32>("Coal");
+        b.serializable(coal);
+        b.transition("Bake", (), (), || ())
+            .inline()
+            .timing(Timing::function("never", (), |_: SystemTime| None))
+            .priority(1.0);
+        b.transition(
+            "Stoke",
+            (TakeArc::new(coal).named("coal"),),
+            (),
+            |_: Lent<u32>| (),
+        )
+        .inline()
+        .priority(2.0);
+        Ok(b.build()?)
+    });
+    let mut h = H::over(vec![entry]);
+    h.load("bakery", still());
+    let zeros = json!({"reserved": 0, "launched": 0, "landed": 0, "failed": 0});
+    let mut bake = json!({
+        "switched_on": true, "enabled": true, "enabling_degree": 1,
+        "waiting_for_free_token": false, "firable": false, "waiting_for_thread": false,
+        "reserved": [], "in_flight": [], "between_tries": [], "counts": zeros,
+        "priority": 1.0, "enabled_since": START, "timing_failed": true,
+    });
+    assert_eq!(h.state()["transitions"]["Bake"], bake);
+    let lines = h.send("inject", json!({"place": "Coal", "token": 1}));
+    let by = json!({"transition": "Stoke", "priority": 2.0});
+    bake["outranked_by"] = by.clone();
+    assert_eq!(h.state()["transitions"]["Bake"], bake);
+    let enabled = first(&lines, "enabled");
+    assert_eq!(enabled["transitions"]["Bake"]["outranked_by"], by);
+}
+
 /// An instant after the last a clock keeps, 9999-12-31T23:59:59.999Z, is
 /// `invalid_params` wherever a request gives one: a clock's start in
 /// `load`, an `advance` and a run's `until`.

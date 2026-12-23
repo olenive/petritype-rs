@@ -783,6 +783,63 @@ fn a_timing_past_the_last_instant_a_clock_keeps_fails() {
     assert!(matches!(net.advance(), Err(NetError::NothingDue)));
 }
 
+/// A transition whose timing failed keeps the priority of its binding,
+/// and is told what outranks it, in the listing and in its own status: a
+/// firable transition of higher priority, or a firing in flight there. It
+/// is not firable, and holds a lower one back no more than one not yet due
+/// does.
+#[test]
+fn a_transition_whose_timing_failed_tells_its_priority_and_what_outranks_it() {
+    type Answers = fn(SystemTime) -> Option<SystemTime>;
+    let none: Answers = |_| None;
+    let panics: Answers = |_| panic!("no oven");
+    for answers in [none, panics] {
+        for coal in [vec![1_u32], Vec::new()] {
+            let mut b = still();
+            let bunker = b.place::<u32>("Coal");
+            b.seed(bunker, coal.clone());
+            let bake = b
+                .transition("Bake", (), (), || ())
+                .timing(Timing::function("oven", (), answers))
+                .priority(1.0)
+                .id();
+            let stoke = b
+                .transition(
+                    "Stoke",
+                    (TakeArc::new(bunker).named("coal"),),
+                    (),
+                    |_: Lent<u32>| (),
+                )
+                .priority(2.0)
+                .waits_for_launch()
+                .id();
+            let sweep = b.transition("Sweep", (), (), || ()).id();
+            let mut net = b.build().unwrap();
+            let told = |net: &Net| {
+                let one = net.transition_status(bake).unwrap();
+                let all = net.transition_statuses();
+                assert_eq!(all[bake.index() as usize], one, "alike in both");
+                assert!(one.enabled && one.timing_failed && !one.firable);
+                assert_eq!((one.priority, one.due), (Some(1.0), None));
+                one.outranked_by
+                    .map(|by| (by.transition, by.priority, by.firing))
+            };
+            if coal.is_empty() {
+                assert_eq!(told(&net), None, "nothing firable is above it");
+                assert!(net.transition_status(sweep).unwrap().firable);
+                continue;
+            }
+            assert_eq!(told(&net), Some((stoke, 2.0, None)));
+            let firing = net.fire(stoke).unwrap().expect("reserved");
+            assert_eq!(told(&net), None, "a reservation holds nothing back");
+            net.launch(firing.id(), petritype::control::Value::None)
+                .unwrap();
+            // In flight until a call lands it, and no reading does.
+            assert_eq!(told(&net), Some((stoke, 2.0, Some(firing.id()))));
+        }
+    }
+}
+
 /// A timing that fails, whether its function answers none, panics, or a
 /// parameter it reads holds a value it cannot use, is treated as a failing
 /// priority function is: its transition is not firable, its standing says
@@ -807,7 +864,7 @@ fn a_timing_that_fails_is_treated_as_a_failing_priority() {
         let stood = &statuses[failing.index() as usize];
         assert!(stood.timing_failed, "{name}");
         assert!(!stood.firable && !stood.priority_failed, "{name}");
-        assert_eq!((stood.priority, stood.due), (None, None), "{name}");
+        assert_eq!((stood.priority, stood.due), (Some(0.0), None), "{name}");
         assert_eq!(stood.enabled_since, Some(nine()), "{name}");
         let is_timing_failed = |why: &SelectionFault| {
             matches!(why, SelectionFault::TimingFailed { transition, name: said }

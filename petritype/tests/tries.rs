@@ -1678,6 +1678,46 @@ fn a_wait_named_by_the_empty_string_is_refused_at_build() {
     ));
 }
 
+/// A doubling wait goes on for as many tries as its instant is one the
+/// clock keeps, up to 9999-12-31T23:59:59.999Z, and only then fails the
+/// firing (`rules/time.md` 23): from a millisecond after 47 tries, from a
+/// second after 37.
+#[test]
+fn a_doubling_wait_doubles_until_its_instant_is_past_the_clock_s_last() {
+    for (length, waits) in [(millis(1), 47), (secs(1), 37)] {
+        let start = SystemTime::UNIX_EPOCH + secs(1_767_225_600);
+        let mut till = till(&[false; 60], Clock::simulated(start), nothing, |charge| {
+            charge
+                .inline()
+                .tries(60)
+                .wait_between_tries(Timing::doubling(length));
+        });
+        let firing = till.net.fire(till.charge).unwrap().unwrap();
+        let mut wait = length;
+        for number in 1..=waits {
+            let failed_at = till.net.now();
+            let due = till.net.advance().unwrap();
+            assert_eq!(
+                due.duration_since(failed_at).unwrap(),
+                wait,
+                "after try {number}"
+            );
+            wait *= 2;
+            till.net.catch_up().unwrap();
+        }
+        let failed = firing.outcome().and_then(Outcome::failure).expect("failed");
+        assert_eq!(failed.kind, FailureKind::NetFunction);
+        assert_eq!(
+            failed.error_text(),
+            format!(
+                "the wait_between_tries of firing 1 of transition \"Charge\" answered no instant a \
+                 clock keeps; its try had failed: declined on call {}",
+                waits + 1
+            )
+        );
+    }
+}
+
 /// A designer's wait may not take the name of a standard timing, `doubling`
 /// among them, nor of a standard filter or guard, a transition's nor the
 /// net's: refused when the net is built, as a timing function's is.

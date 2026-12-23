@@ -566,8 +566,7 @@ impl Timing {
                 if length.is_zero() {
                     return None;
                 }
-                let doubled = 2u32.checked_pow(try_number?.checked_sub(1)?)?;
-                start.checked_add(length.checked_mul(doubled)?)?
+                start.checked_add(doubled(length, try_number?.checked_sub(1)?)?)?
             }
             Kind::Function(function) => function.ask(start, try_number, params)?,
         };
@@ -614,6 +613,15 @@ impl Timing {
             Kind::Function(_) => Ok(()),
         }
     }
+}
+
+/// `length` doubled `times` times; `None` where a [`Duration`] does not hold
+/// it, longer than any time a clock keeps.
+fn doubled(length: Duration, times: u32) -> Option<Duration> {
+    const SECOND: u128 = 1_000_000_000;
+    let nanos = length.as_nanos().checked_mul(2u128.checked_pow(times)?)?;
+    let seconds = u64::try_from(nanos / SECOND).ok()?;
+    Some(Duration::new(seconds, (nanos % SECOND) as u32))
 }
 
 /// A length in a drawing's words, or a parameter in angle brackets.
@@ -1220,7 +1228,16 @@ mod tests {
         assert_eq!(wait(&doubling, 2), Some(at(7)));
         assert_eq!(wait(&doubling, 3), Some(at(9)));
         assert_eq!(wait(&doubling, 11), Some(at(5 + 1024)));
-        assert_eq!(wait(&doubling, 64), None, "past what a length holds");
+        assert_eq!(wait(&doubling, 38), Some(at(5 + (1 << 37))));
+        assert_eq!(wait(&doubling, 39), None, "after the last a clock keeps");
+        let from_a_nanosecond = Timing::doubling(Duration::from_nanos(1));
+        assert_eq!(
+            wait(&from_a_nanosecond, 41),
+            Some(at(5) + Duration::from_millis(1_099_512))
+        );
+        assert_eq!(wait(&from_a_nanosecond, u32::MAX), None);
+        let longest = Timing::doubling(Duration::MAX);
+        assert_eq!((wait(&longest, 1), wait(&longest, 200)), (None, None));
         assert_eq!(wait(&doubling, 0), None, "there is no try 0");
         assert_eq!(wait(&Timing::doubling(Duration::ZERO), 1), None);
         assert_eq!(wait(&Timing::after(secs(30)), 4), Some(at(35)));

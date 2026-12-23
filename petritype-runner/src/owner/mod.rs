@@ -316,7 +316,9 @@ struct Loaded {
     /// cancelled a firing, or a request switched a transition on: what it
     /// let go of may have held back a try due before, or a deadline passed
     /// in a net it held, which the call, looking for those first, left
-    /// ([`Owner::wake_in`]).
+    /// ([`Owner::wake_in`]). Or whether that call or a turn met a failure
+    /// that ends the run, which holds back the tries due until it has
+    /// stopped.
     let_go: bool,
     /// Once a run's turn has fired nothing, when an answer of what reads
     /// outside the net that the turn went by is to be asked again
@@ -793,7 +795,8 @@ impl Owner {
     /// since the owner last looked for what was due, while it served a
     /// request say, and for a try due, or a deadline passed between tries,
     /// that a request's own firing held back until it was launched or
-    /// cancelled, or a try due whose transition a request switched on.
+    /// cancelled, a try due whose transition a request switched on, or one
+    /// that a failure held back until it had stopped the run.
     /// `None` while none is. Not running, the owner sets no
     /// timer for a timed transition, a recheck or `until`. A transition
     /// function's return is told by

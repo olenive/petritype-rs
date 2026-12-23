@@ -613,31 +613,37 @@ fn with_a_try_that_gets_no_thread<const AT: usize>() -> H {
 }
 
 /// A runner's catch-up that fails a key and is refused a thread tells the
-/// key, then the try; in a net that runs, the key stops it.
+/// key, then the try; in a net that runs, the key stops it, launching
+/// nothing more, and the wake it then asks for at once tells the try.
 #[test]
 fn in_a_catch_up_refused_a_thread() {
     for runs in [false, true] {
         let mut h = with_a_try_that_gets_no_thread::<1>();
-        let lines = if runs {
+        let mut lines = if runs {
             h.send("start", json!({}))
         } else {
             h.input(Input::Tick)
         };
         assert_eq!(h.key.asked(), ["Yards(0)"], "running {runs}: {lines:#?}");
-        // The try is told by a notification, since neither an answer nor
-        // the stop, the key's, tells it.
+        if runs {
+            let stop = h.stopped("key_failed", "KeyRefused", WORDS);
+            assert_eq!(lines.last(), Some(&stop), "{lines:#?}");
+            assert_eq!(h.owner.wake_in(), Some(Duration::ZERO), "a wake at once");
+            lines.extend(h.input(Input::Tick));
+        }
+        // The try is told by a notification, since no answer does, and the
+        // stop, the key's, came before it.
         let no_thread = lines
             .iter()
             .position(|line| line["method"] == "thread_unavailable")
             .expect("the try is told");
-        assert_eq!(lines[no_thread]["params"]["running"], runs, "{lines:#?}");
-        let (told, at) = if runs {
-            let stop = h.stopped("key_failed", "KeyRefused", WORDS);
-            (stop, no_thread + 1)
+        assert_eq!(lines[no_thread]["params"]["running"], false, "{lines:#?}");
+        let told = if runs {
+            h.stopped("key_failed", "KeyRefused", WORDS)
         } else {
-            (h.key_failed(false), no_thread - 1)
+            h.key_failed(false)
         };
-        assert_eq!(lines[at], told, "running {runs}: {lines:#?}");
+        assert_eq!(lines[no_thread - 1], told, "running {runs}: {lines:#?}");
         assert!(
             order(&lines).contains(&"nested landed".to_owned()),
             "{lines:#?}"

@@ -1,8 +1,11 @@
 //! A failure in its tree that ends a run is the last thing before its end:
 //! the run launches nothing more, a due try included (`rules/firing.md` 4),
 //! also where the run waits for a firing of its own as it learns of the
-//! failure. No test sleeps or polls: the clock reads a source moved by hand,
-//! and functions wait at gates.
+//! failure. A key that fails as a net its token carries changes ends a run
+//! as a failed firing does (`rules/nets-and-tokens.md` 12), and is followed
+//! by nothing either, in the turn of the protocol runner's started net too.
+//! No test sleeps or polls: the clock reads a source moved by hand, and
+//! functions wait at gates.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,11 +13,12 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    Clock, Event, Lent, ManualTime, Net, NetBuilder, Stepping, TakeArc, Timing, TransitionBuilder,
+    Clock, Event, KeyRefused, Launch, Lent, ManualTime, Net, NetBuilder, PlaceRef, Stepping,
+    TakeArc, Timing, TransitionBuilder,
 };
 
 mod support;
-use support::gate::{Gate, patiently};
+use support::gate::{Gate, Returns, patiently};
 
 fn secs(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
@@ -181,4 +185,118 @@ fn a_try_that_fails_for_good_in_a_run_is_followed_by_no_other() {
         assert!(error.to_string().contains("\"First\""), "{error}");
         assert_eq!(*told.lock().unwrap(), ["First"], "waiting {waiting}");
     }
+}
+
+/// A passive bay in `Bays`, in which `Mix` waits at `gate`; its key counts
+/// what `Mix` takes, and fails once that is used up.
+fn bay(b: &mut NetBuilder, gate: &Gate) -> PlaceRef<Net> {
+    let mut inner = NetBuilder::new();
+    inner.exposed();
+    let held = gate.clone();
+    doing(&mut inner, "Mix", move |_| {
+        held.pass();
+        true
+    });
+    let bays = b.place_nested::<Net>("Bays");
+    b.stepping(bays, Stepping::Passive);
+    b.key(bays, "jobs", |bay: &Net| {
+        let jobs = bay.place_named("In Mix").expect("declared");
+        let left = bay.count(jobs) + bay.in_flight().len();
+        assert!(left > 0, "the key broke");
+        1_i64
+    });
+    b.seed(bays, [inner.build().unwrap()]);
+    bays
+}
+
+/// `Mix` launched by the program in the bay of `bays`.
+fn mix(net: &mut Net, bays: PlaceRef<Net>) {
+    let (token, _) = net.tokens(bays.id()).next().unwrap();
+    net.nested_scope(bays.id(), token, |nets| fire(nets[0].1, "Mix"))
+        .unwrap();
+}
+
+/// `Mix` has returned as the turn of a started net begins: its landing fails
+/// the bay's key, and the turn neither tries `Charge` again, due, nor fires
+/// `Free`. The key is what the turn meets.
+#[test]
+fn a_key_that_fails_as_a_started_net_s_turn_lands_is_followed_by_no_launch() {
+    for due in [false, true] {
+        let (hand, gate) = (ManualTime::new(SystemTime::UNIX_EPOCH), Gate::new());
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.clock(Clock::real().source(hand.clone()));
+        let bays = bay(&mut b, &gate);
+        if due {
+            doing(&mut b, "Charge", |call| call > 1)
+                .inline()
+                .tries(2)
+                .wait_between_tries(Timing::after(secs(5)));
+        }
+        doing(&mut b, "Free", |_| true).inline();
+        let mut net = b.build().unwrap();
+        if due {
+            fire(&mut net, "Charge");
+        }
+        mix(&mut net, bays);
+        let returns = Returns::of(&mut net);
+        gate.arrivals(1);
+        gate.open();
+        returns.take(1);
+        hand.move_on(secs(5));
+        let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            net.fire_turn_with(Launch::default(), |_, _| {})
+        }));
+        let refused = turn.expect_err("the key goes on");
+        let refused = refused.downcast::<KeyRefused>().expect("a key's failure");
+        assert_eq!(refused.key, "jobs", "due {due}");
+        let free = net.place_named("In Free").unwrap();
+        assert_eq!(net.count(free), 1, "due {due}: nothing chosen after it");
+        let between = net.in_flight_summary().between_tries;
+        assert_eq!(between, usize::from(due), "due {due}: nothing tried");
+    }
+}
+
+/// `Mix` lands as a sequential run waits for `Own`, its own, and fails the
+/// bay's key; told of the landing, an observer moves the time on, so that
+/// `Charge`'s next try is due, and lets `Own` go. The run lands `Own` and
+/// ends with the key's failure, `Charge` still between tries.
+#[test]
+fn a_key_that_fails_as_a_sequential_run_waits_for_its_own_firing_launches_no_due_try() {
+    let hand = ManualTime::new(SystemTime::UNIX_EPOCH);
+    let (own, gate) = (Gate::new(), Gate::new());
+    let mut b = NetBuilder::new();
+    b.exposed();
+    b.clock(Clock::real().source(hand.clone()));
+    let bays = bay(&mut b, &gate);
+    doing(&mut b, "Charge", |call| call > 1)
+        .inline()
+        .tries(2)
+        .wait_between_tries(Timing::after(secs(5)));
+    let (held, lets_go) = (own.clone(), gate.clone());
+    doing(&mut b, "Own", move |_| {
+        lets_go.open();
+        held.pass();
+        true
+    });
+    let mut net = b.build().unwrap();
+    let ticks = hand.clone();
+    net.wake_on_return(move || ticks.move_on(Duration::from_millis(1)));
+    fire(&mut net, "Charge");
+    mix(&mut net, bays);
+    gate.arrivals(1);
+    let told = tried(&mut net);
+    net.observe(move |event, _, _| {
+        if matches!(event, Event::Landed { .. }) {
+            hand.move_on(secs(5));
+            own.open();
+        }
+    });
+    let ended = patiently("the run", &mut net, |net| {
+        drivers::run(net, Mode::Sequential, Limits::default())
+    });
+    let error = ended.expect_err("the key ends the run");
+    assert!(error.to_string().contains("the key broke"), "{error}");
+    assert!(told.lock().unwrap().is_empty(), "nothing more launched");
+    assert_eq!(net.in_flight_summary().between_tries, 1);
 }

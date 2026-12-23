@@ -9,7 +9,7 @@
 //! runner alone has. No test sleeps or polls: the clock reads a source
 //! moved by hand.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -31,12 +31,18 @@ thread_local! {
     /// Whether the system refuses the threads asked for by the net of the
     /// test on this thread, which launches every transition function.
     static REFUSING: Cell<bool> = const { Cell::new(false) };
+    /// What the system waits for before it refuses one, if anything: as many
+    /// functions come to the gate.
+    static ONCE: RefCell<Option<(Gate, usize)>> = const { RefCell::new(None) };
 }
 
 /// Starts a thread for a transition function, unless [`REFUSING`] says the
 /// system refuses one.
 fn refusing_starter(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     if REFUSING.get() {
+        if let Some((gate, calls)) = ONCE.take() {
+            gate.arrivals(calls);
+        }
         return Err(std::io::Error::other("no threads here"));
     }
     std::thread::spawn(work);
@@ -483,10 +489,11 @@ fn a_turn_s_own_fire_refused_a_thread_answers_before_the_net_stops() {
 }
 
 /// `Break`, whose only try fails as the same catch-up finds `Charge`'s try
-/// due: that failure stops the running net, and a notification before it
-/// tells the try, `running`.
+/// due: that failure stops the running net, launching nothing more, and the
+/// wake it then asks for at once tells the try by a notification, the net
+/// not running.
 #[test]
-fn a_try_refused_a_thread_beside_a_failure_that_stops_the_net_is_told_by_a_notification() {
+fn a_try_refused_a_thread_once_another_failure_stopped_the_net_is_told_after_the_stop() {
     let gate = Gate::new();
     let held = gate.clone();
     let mut h = H::load(move |b| {
@@ -516,16 +523,92 @@ fn a_try_refused_a_thread_beside_a_failure_that_stops_the_net_is_told_by_a_notif
     let lines = h.due_with_no_thread();
     assert_eq!(
         told(&lines),
-        [
-            "failed",
-            "enabled",
-            "thread_unavailable",
-            "execution_stopped"
-        ],
+        ["failed", "enabled", "execution_stopped"],
         "{lines:#?}"
     );
-    assert_eq!(lines[2]["params"]["running"], true);
-    assert_eq!(lines[3]["params"]["message"], "broke");
+    assert_eq!(lines[2]["params"]["message"], "broke");
+    assert_eq!(h.owner.wake_in(), Some(Duration::ZERO), "a wake at once");
+    REFUSING.set(true);
+    let lines = h.input(Input::Tick);
+    REFUSING.set(false);
+    assert_eq!(
+        lines,
+        [json!({"method": "thread_unavailable", "params": {
+            "error_type": "ThreadUnavailable",
+            "message": refused(),
+            "firing": 1,
+            "transition": "Charge",
+            "marking_version": 4,
+            "running": false,
+        }})]
+    );
+    assert_eq!(h.owner.wake_in(), None, "and no wake comes for it again");
+}
+
+/// An executor that runs each task on a thread of its own, one that never
+/// waits, and has the thread come to `done`, open, once the task has ended.
+fn telling_executor(done: Gate) -> petritype::Spawner {
+    petritype::Spawner::on_own_threads(move |task| {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            gate::run_to_its_end(task);
+            done.pass();
+        });
+        Ok(())
+    })
+}
+
+/// `Break`, async, whose last try, due as `Charge`'s is and before it, has
+/// failed as the same catch-up is refused a thread for `Charge`'s: it lands
+/// as that call ends. Its failure stops the net, and the thread is told
+/// after the stop here too, by the answer that waits for the firing where
+/// one does.
+#[test]
+fn a_try_refused_a_thread_before_another_s_failure_lands_is_told_after_the_stop_too() {
+    for wait in [false, true] {
+        let gone = Gate::new();
+        gone.open();
+        let dropped = gone.clone();
+        let mut h = H::load(move |b| {
+            let cups = b.place::<u32>("Cups");
+            b.seed(cups, [1]);
+            b.transition_async(
+                "Break",
+                (TakeArc::new(cups).named("cup"),),
+                (),
+                |_: Loan<u32>| async { Err::<(), _>(std::io::Error::other("broke")) },
+            )
+            .tries(2)
+            .wait_between_tries(Timing::after(secs(5)));
+            charging(b);
+        });
+        h.owner.set_spawner(telling_executor(dropped));
+        h.send("fire", json!({"transition": "Break"}));
+        h.returned();
+        h.charged(wait);
+        h.send("start", json!({}));
+        ONCE.set(Some((gone, 2)));
+        let lines = h.due_with_no_thread();
+        assert_eq!(
+            told(&lines)
+                .into_iter()
+                .filter(|told| *told != "enabled")
+                .collect::<Vec<_>>(),
+            ["try_launched", "failed", "execution_stopped"],
+            "waited for {wait}: {lines:#?}"
+        );
+        assert_eq!(lines.last().unwrap()["params"]["message"], "broke");
+        assert_eq!(h.owner.wake_in(), Some(Duration::ZERO), "{wait}");
+        REFUSING.set(true);
+        let lines = h.input(Input::Tick);
+        REFUSING.set(false);
+        let expected = if wait { "error" } else { "thread_unavailable" };
+        assert_eq!(told(&lines), [expected], "waited for {wait}: {lines:#?}");
+        if !wait {
+            assert_eq!(lines[0]["params"]["running"], false);
+        }
+        assert_eq!(h.owner.wake_in(), None, "{wait}: told once");
+    }
 }
 
 /// Why `Fetch`'s second try did not launch.
@@ -554,11 +637,12 @@ fn fetching(b: &mut NetBuilder) {
 
 /// What the runner tells of `Fetch`'s try, due, no executor taking it, in
 /// a loaded net of `make`, after `before`: its request waits where `wait`.
+/// With what the wake tells that the owner then asks for at once, if any.
 fn due_with_no_executor(
     make: impl Fn(&mut NetBuilder) + Send + Sync + 'static,
     wait: bool,
     before: impl FnOnce(&mut H),
-) -> Vec<Value> {
+) -> (Vec<Value>, Vec<Value>) {
     NO_TASKS.store(false, Ordering::SeqCst);
     let mut h = H::load(make);
     h.owner.set_spawner(refusing_executor(&NO_TASKS));
@@ -568,32 +652,36 @@ fn due_with_no_executor(
     NO_TASKS.store(true, Ordering::SeqCst);
     h.hand.move_on(secs(5));
     let lines = h.input(Input::Tick);
+    let then = match h.owner.wake_in() {
+        Some(Duration::ZERO) => h.input(Input::Tick),
+        _ => Vec::new(),
+    };
     NO_TASKS.store(false, Ordering::SeqCst);
-    lines
+    (lines, then)
 }
 
 /// The `no_spawner` notification of `Fetch`'s try.
-fn no_spawner(version: u64, running: bool) -> Value {
+fn no_spawner(version: u64) -> Value {
     json!({"method": "no_spawner", "params": {
         "error_type": "NoSpawner",
         "message": NOT_TAKEN,
         "firing": 1,
         "transition": "Fetch",
         "marking_version": version,
-        "running": running,
+        "running": false,
     }})
 }
 
 /// `Fetch`'s second try, which no executor takes: the answer that waits is
 /// `no_spawner`, and a running net stops; with neither, a `no_spawner`
 /// notification tells it, as `thread_unavailable` tells a thread, also
-/// before the stop another failure makes. One test, since its tries share
+/// after the stop another failure makes. One test, since its tries share
 /// one executor's refusal.
 #[test]
 fn a_try_no_executor_takes_is_told_the_same_way() {
     for (wait, running) in [(true, false), (false, true), (true, true), (false, false)] {
         let case = format!("wait {wait}, running {running}");
-        let lines = due_with_no_executor(fetching, wait, |h| {
+        let (lines, then) = due_with_no_executor(fetching, wait, |h| {
             if running {
                 h.send("start", json!({}));
             }
@@ -613,17 +701,18 @@ fn a_try_no_executor_takes_is_told_the_same_way() {
             }}));
         }
         if !wait && !running {
-            expected.push(no_spawner(2, false));
+            expected.push(no_spawner(2));
             let read: Notification = serde_json::from_value(lines[0].clone()).unwrap();
             assert!(!read.is_state(), "it moves no version");
             assert_eq!(serde_json::to_value(&read).unwrap(), lines[0]);
         }
         assert_eq!(lines, expected, "{case}");
+        assert_eq!(then, [Value::Null; 0], "{case}: no wake for it again");
     }
 
     let gate = Gate::new();
     let held = gate.clone();
-    let lines = due_with_no_executor(
+    let (lines, then) = due_with_no_executor(
         move |b| {
             fetching(b);
             let cups = b.place::<u32>("Cups");
@@ -653,16 +742,13 @@ fn a_try_no_executor_takes_is_told_the_same_way() {
             .into_iter()
             .filter(|told| *told != "enabled")
             .collect::<Vec<_>>(),
-        ["failed", "no_spawner", "execution_stopped"],
+        ["failed", "execution_stopped"],
         "{lines:#?}"
     );
-    let line = lines
-        .iter()
-        .find(|line| line["method"] == "no_spawner")
-        .unwrap();
-    let version = line["params"]["marking_version"].as_u64().unwrap();
-    assert_eq!(*line, no_spawner(version, true));
-    assert_eq!(lines.last().unwrap()["params"]["message"], "broke");
+    let stop = &lines.last().unwrap()["params"];
+    assert_eq!(stop["message"], "broke");
+    let version = stop["marking_version"].as_u64().unwrap();
+    assert_eq!(then, [no_spawner(version)]);
 }
 
 /// The answer of request `id` as `Charge`'s try gets no thread: its own

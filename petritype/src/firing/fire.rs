@@ -113,7 +113,7 @@ pub(crate) trait Seats {
 
 /// Whether one of `ended` failed so that a run it is in ends (`firing.md`
 /// 4).
-fn one_ends_a_run(ended: &[Firing]) -> bool {
+pub(super) fn one_ends_a_run(ended: &[Firing]) -> bool {
     ended.iter().any(|firing| {
         firing
             .outcome()
@@ -431,7 +431,8 @@ impl Net {
     /// What the unnamed fire of a run's turn lands and launches: what has
     /// returned lands and what is out of time fails, then the tries due
     /// launch, and then the net's choice. Where a firing failed so far that
-    /// ends the run, nothing launches after it, `Ok(None)` (`firing.md` 4).
+    /// ends the run, or a key did as a net its token carries changed, nothing
+    /// launches after it, `Ok(None)` (`firing.md` 4).
     fn turn(
         &mut self,
         launch: Launch,
@@ -444,7 +445,7 @@ impl Net {
             return Ok(None);
         }
         let (thread_limit, tried) = self.launch_due_first(launch.threads, launched, true)?;
-        if one_ends_a_run(&tried) {
+        if one_ends_a_run(&tried) || self.a_key_failed_so_far() {
             return Ok(None);
         }
         self.fire_choice(thread_limit, launch.wait, at_inner_launch, blown, launched)
@@ -453,8 +454,9 @@ impl Net {
     /// The turn of the run that the protocol runner drives, its started net:
     /// [`fire_choice_with`](Net::fire_choice_with), but that nothing
     /// launches where a firing fails as the call lands what has returned,
-    /// or as a try due it launches lands, unless that failure ends no run
-    /// (`firing.md` 4): `Ok(None)` then too, the failure told as any is.
+    /// or as a try due it launches lands, unless that failure ends no run,
+    /// nor where a key fails so (`firing.md` 4): `Ok(None)` then too, the
+    /// failure told as any is, and a key's met as the call ends.
     ///
     /// # Errors
     ///
@@ -1546,7 +1548,8 @@ impl Net {
     /// due meanwhile is the next call's. An inline try lands as it
     /// launches, and one that fails with its next due at once is tried
     /// again before any other. For a run, `for_a_run`, none launches after a
-    /// firing has failed here so that the run ends (`firing.md` 4). None
+    /// firing has failed here so that the run ends, or a key has in the call
+    /// so far (`firing.md` 4). None
     /// launches while a
     /// function the engine abandoned runs in the tree, or in a net around
     /// it that lent it (`firing.md` 19). Each firing whose try launches is
@@ -1581,7 +1584,9 @@ impl Net {
         let mut tried: Vec<Firing> = Vec::new();
         let mut refused = None;
         let late = self.each_try_due(&mut above, &mut |_| {}, &mut |net, due, late| {
-            if for_a_run && (one_ends_a_run(late) || one_ends_a_run(&tried)) {
+            if for_a_run
+                && (one_ends_a_run(late) || one_ends_a_run(&tried) || net.a_key_failed_so_far())
+            {
                 return Went::Stop;
             }
             // A net no longer where the walk found it launches nothing.

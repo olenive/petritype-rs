@@ -1287,10 +1287,11 @@ impl Owner {
     /// they do, for the caller to stop it. Where they do not, those no
     /// answer tells are told by a `key_failed` notification. The try
     /// `unlaunched` names, due, that the change could not launch is told by
-    /// each answer that waits for its firing, and else, where nothing but it
-    /// stops the running net, by that stop, which the caller makes, or by a
-    /// notification ([`tell_unlaunched`](Owner::tell_unlaunched)). Beside
-    /// it, how many launches the change made.
+    /// each answer that waits for its firing, and else by the stop of a
+    /// running net, which the caller makes, or by a notification
+    /// ([`tell_unlaunched`](Owner::tell_unlaunched)); but where another
+    /// failure stops the net, by the next call that comes to the try, once
+    /// the net has stopped. Beside it, how many launches the change made.
     pub(super) fn tell_unasked(
         &mut self,
         (after, started): (Option<&AfterLaunch>, InnerStart),
@@ -1303,13 +1304,14 @@ impl Owner {
         let untold = keys.and_then(|keys| loaded.keys_to_answers(keys, &flushed.events));
         let stop =
             keys.is_some() && loaded.running && !stopped && loaded.failed_while_running.is_none();
+        let other = stop || stopped || loaded.failed_while_running.is_some();
+        let running = loaded.running;
+        let unlaunched = unlaunched.filter(|_| !(running && other));
         let answered = unlaunched.is_some_and(|unlaunched| loaded.tell_waits(unlaunched));
-        let stopped_by_it =
-            loaded.running && !stop && !stopped && loaded.failed_while_running.is_none();
         if !stop && let Some(untold) = untold {
             self.tell_key_failed(&untold, out);
         }
-        if let Some(unlaunched) = unlaunched.filter(|_| !answered && !stopped_by_it) {
+        if let Some(unlaunched) = unlaunched.filter(|_| !answered && !running) {
             self.tell_unlaunched(unlaunched, out);
         }
         self.answer_waits(out);

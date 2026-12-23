@@ -582,7 +582,10 @@ impl Owner {
             self.loaded_mut().tell_waits(&unlaunched);
         }
         let met = (keys.as_ref(), stopped);
-        let (_, launches) = self.tell_unasked((after.as_ref(), started), met, None, out);
+        let (key, launches) = self.tell_unasked((after.as_ref(), started), met, None, out);
+        if !stopped {
+            self.may_have_held_back(key);
+        }
         self.came_to(act, (called, before + launches))
     }
 
@@ -854,8 +857,11 @@ impl Owner {
     /// ends the library's run; where neither tells it, a notification does
     /// ([`tell_unasked`](Owner::tell_unasked)). A running net past its
     /// `until` launches none, and holds back those due (`rules/time.md` 21):
-    /// its last turn's own fire launches those due by it. Gives how many
-    /// tries it launched.
+    /// its last turn's own fire launches those due by it. Nor does a running
+    /// net launch one after a failure that ends its run
+    /// ([`Net::catch_up_of_a_run`]): that waits for the next call that lands once
+    /// the net has stopped ([`may_have_held_back`](Owner::may_have_held_back)).
+    /// Gives how many tries it launched.
     pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) -> usize {
         self.land(true, out)
     }
@@ -867,9 +873,11 @@ impl Owner {
         if self.hosted || self.loaded.is_none() {
             return 0;
         }
-        let act = |net: &mut Net| match tries {
-            true => net.catch_up_deep(),
-            false => Ok(net.land_deep()),
+        let runs = self.loaded_ref().running;
+        let act = |net: &mut Net| match (tries, runs) {
+            (true, true) => net.catch_up_of_a_run(),
+            (true, false) => net.catch_up_deep(),
+            (false, _) => Ok(net.land_deep()),
         };
         let loaded = self.loaded_mut();
         loaded.tried_at = loaded.net.now();
@@ -896,6 +904,7 @@ impl Owner {
         let unlaunched = refused.and_then(|refused| self.loaded_ref().unlaunched(&[], refused));
         let met = (keys.as_ref(), own_panic);
         let (stops, launches) = self.tell_unasked((None, None), met, unlaunched.as_ref(), out);
+        self.may_have_held_back(stops);
         if let Some(refused) = refused {
             let loaded = self.loaded_ref();
             if loaded.running && !stops && loaded.failed_while_running.is_none() {
@@ -929,6 +938,17 @@ impl Owner {
             );
         }
         launches
+    }
+
+    /// Notes, once a call of a running net's own is told, whether it met a
+    /// failure that ends the run, a firing's or, where `key`, a key's: the
+    /// tries due that it then left are free to launch once the net has
+    /// stopped, as in any net not running, which on a clock that moves the
+    /// owner wakes for at once ([`wake_in`](Owner::wake_in), PROTOCOL.md
+    /// §6.3).
+    fn may_have_held_back(&mut self, key: bool) {
+        let loaded = self.loaded_mut();
+        loaded.let_go |= loaded.running && (key || loaded.failed_while_running.is_some());
     }
 
     /// Keeps a running net going (PROTOCOL.md §6.3): once the run's own

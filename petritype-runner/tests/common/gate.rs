@@ -192,19 +192,22 @@ pub fn refusing_executor(refusing: &'static AtomicBool) -> Spawner {
                 reason: "it takes no task here".to_owned(),
             });
         }
-        std::thread::spawn(move || {
-            let mut task = std::pin::pin!(task);
-            let waker = Arc::new(Unpark(std::thread::current())).into();
-            while task
-                .as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending()
-            {
-                std::thread::park();
-            }
-        });
+        std::thread::spawn(move || run_to_its_end(task));
         Ok(())
     })
+}
+
+/// Polls `task` to its end on this thread, which sleeps until it is woken.
+pub fn run_to_its_end(task: impl Future<Output = ()>) {
+    let mut task = std::pin::pin!(task);
+    let waker = Arc::new(Unpark(std::thread::current())).into();
+    while task
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending()
+    {
+        std::thread::park();
+    }
 }
 
 /// What `input` makes `owner` do, and what follows it: a tick

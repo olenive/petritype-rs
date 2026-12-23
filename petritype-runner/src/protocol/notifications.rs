@@ -540,9 +540,9 @@ pub enum Notification {
     /// the runner launched of its own, at a wake or a run's turn, and
     /// neither an answer nor a stop tells it: the firing stays between
     /// tries, its try due, until a later call launches it
-    /// (`rules/firing.md` 27). Written after what that catch-up changed: in
-    /// a net that does not run, or, `running`, before the
-    /// `execution_stopped` of a run another failure stops.
+    /// (`rules/firing.md` 27). Written after what that catch-up changed, the
+    /// net not running: a run another failure stops launches nothing after
+    /// it, and its due tries are the next call's.
     ThreadUnavailable {
         /// The runtime's word for the error: this runner's is
         /// `ThreadUnavailable`.

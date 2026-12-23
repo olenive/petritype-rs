@@ -21,6 +21,7 @@ use crate::net::Net;
 use crate::observe::resume;
 use crate::transition::{BetweenTries, Flight, FlightMark, Stage};
 
+use super::fire::one_ends_a_run;
 use super::hand_over::SharedError;
 use super::{Arg, Firing, FunctionWatch, Holding, Launched, Seat, Seats, Unseated};
 
@@ -996,7 +997,27 @@ impl Net {
     /// As [`catch_up`](Net::catch_up)'s.
     pub fn catch_up_deep(&mut self) -> Result<Vec<Firing>, NetError> {
         self.one_call(Result::is_err, |net| {
-            net.landing_where_it_fails(Net::land_and_launch_due_deep)
+            net.landing_where_it_fails(|net, launched| {
+                net.land_and_launch_due_deep(launched, false)
+            })
+        })
+    }
+
+    /// [`catch_up_deep`](Net::catch_up_deep) of the run that the protocol
+    /// runner drives, its started net: no try launches where a firing fails
+    /// here so that the run ends, as what has returned lands, by a limit, or
+    /// at a try this launched before, nor where a key fails as a net its
+    /// token carries changes (`firing.md` 4). Such a try stays due.
+    ///
+    /// # Errors
+    ///
+    /// As [`catch_up`](Net::catch_up)'s.
+    ///
+    /// Hidden: for the runner crate.
+    #[doc(hidden)]
+    pub fn catch_up_of_a_run(&mut self) -> Result<Vec<Firing>, NetError> {
+        self.one_call(Result::is_err, |net| {
+            net.landing_where_it_fails(|net, launched| net.land_and_launch_due_deep(launched, true))
         })
     }
 
@@ -1047,14 +1068,20 @@ impl Net {
     }
 
     /// [`catch_up_deep`](Net::catch_up_deep), within its call, each firing
-    /// whose later try it launches added to `launched`.
+    /// whose later try it launches added to `launched`; `for_a_run` as in
+    /// [`catch_up_of_a_run`](Net::catch_up_of_a_run).
     fn land_and_launch_due_deep(
         &mut self,
         launched: &mut Vec<Firing>,
+        for_a_run: bool,
     ) -> Result<Vec<Firing>, NetError> {
         let mut ended = self.land_down();
-        for firing in self
-            .launch_tries_due(launched, false)?
+        let tried = if for_a_run && ended.iter().any(|(_, own)| one_ends_a_run(own)) {
+            Vec::new()
+        } else {
+            self.launch_tries_due(launched, for_a_run)?
+        };
+        for firing in tried
             .into_iter()
             .filter(|firing| firing.outcome().is_some())
         {

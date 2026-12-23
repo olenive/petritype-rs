@@ -410,6 +410,14 @@ impl KeptKeys {
         let refused = stale.worked.get()?.as_ref().err()?;
         (!stale.told.swap(true, Ordering::Relaxed)).then(|| (**refused).clone())
     }
+
+    /// Whether [`untold_failure`](KeptKeys::untold_failure) would hand one
+    /// on: a look, after which it is still to be told.
+    pub(crate) fn has_untold_failure(&self) -> bool {
+        matches!(self, KeptKeys::Stale(stale)
+            if stale.worked.get().is_some_and(Result::is_err)
+                && !stale.told.load(Ordering::Relaxed))
+    }
 }
 
 impl Taken {

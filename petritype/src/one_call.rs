@@ -427,6 +427,41 @@ impl Net {
         refused
     }
 
+    /// Whether a key has failed in the call under way so far: those its
+    /// changes noted are worked out now, in the order noted, as the first
+    /// read of them would, until one is found failed. Each is still told as
+    /// the call ends, and none is asked again unless its nets change again.
+    /// For a call of a run, which launches nothing after such a failure
+    /// (`firing.md` 4, `nets-and-tokens.md` 12).
+    pub(crate) fn a_key_failed_so_far(&self) -> bool {
+        self.keys_due.noted.due.iter().any(|each| {
+            each.refused.is_some()
+                || self
+                    .way_now(&each.way)
+                    .and_then(|way| self.follow(&way))
+                    .is_some_and(|net| net.key_has_failed(each.place, each.token))
+        })
+    }
+
+    /// Whether a key of the token `token` of `place` has failed and is still
+    /// to be told, worked out here first where the token rests there; one
+    /// a firing holds is asked nothing.
+    fn key_has_failed(&self, place: PlaceId, token: TokenId) -> bool {
+        let Some(slot) = self.places.get(place.0 as usize) else {
+            return false;
+        };
+        let Some(at) = slot.position(token) else {
+            return slot
+                .taken
+                .iter()
+                .any(|taken| taken.token == token && taken.keys.has_untold_failure());
+        };
+        slot.keys_at(at);
+        slot.tokens
+            .kept_at(at)
+            .is_some_and(KeptKeys::has_untold_failure)
+    }
+
     /// The failure of a key of the token `token` of `place`, not told yet:
     /// of keys to be worked out again, worked out here first where `work`
     /// says so and it rests in the place, or by a read before. A token a

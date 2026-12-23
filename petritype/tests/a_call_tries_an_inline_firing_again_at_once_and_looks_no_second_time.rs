@@ -14,8 +14,8 @@ use std::time::{Duration, SystemTime};
 use petritype::control::Value;
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    Clock, Event, FailureKind, Firing, Lent, ManualTime, Net, NetBuilder, Outcome, PlaceId,
-    ReadArc, TakeArc, Timing, TransitionBuilder, TransitionId,
+    Clock, Command, DueKind, Event, FailureKind, Firing, Lent, ManualTime, Net, NetBuilder,
+    Outcome, PlaceId, ReadArc, TakeArc, Timing, TransitionBuilder, TransitionId, Waiting,
 };
 
 /// 2026-12-22T09:00:00Z.
@@ -729,5 +729,180 @@ fn a_run_whose_limit_on_launches_is_spent_tries_its_last_firing_again_at_once() 
                 cases.check(&case, &take(&told), &[&LAUNCHED[..], &AGAIN].concat());
             }
         }
+    }
+}
+
+/// `Mine`'s tries end 10, 20 and 30 seconds past nine, each next one due
+/// then: one due exactly at the run's instant launches, and one due after it
+/// does not. `Other`'s try, due at 5, waits until `Mine` has gone as far as
+/// it may, and is named, the instant having come and gone meanwhile.
+#[test]
+fn a_run_given_an_instant_tries_its_inline_firing_again_at_once_until_that_has_passed() {
+    let mut cases = Cases::default();
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        for inside in [false, true] {
+            for (until, tried) in [(9, 0), (10, 1), (19, 1), (20, 2)] {
+                let mut desk = desk(Make {
+                    moving: true,
+                    inside,
+                    ..Make::default()
+                });
+                desk.between("Other");
+                let told = listen(&mut desk.net);
+                let limits = Limits {
+                    until: Some(nine() + secs(until)),
+                    ..Limits::default()
+                };
+                let summary = drivers::run(&mut desk.net, mode, limits).unwrap();
+                let case = format!("{mode:?}, inside {inside}, until {until}");
+                let expected = [&LAUNCHED[..], &AGAIN].concat();
+                cases.check(&case, &take(&told), &expected[..2 + 2 * tried]);
+                let Some(Waiting::Clock(clock)) = &summary.waiting else {
+                    panic!("{case}: {:?}", summary.waiting);
+                };
+                assert!(matches!(clock.what, DueKind::Try(_)), "{case}");
+                assert_eq!(clock.name, "Other", "{case}");
+            }
+        }
+    }
+}
+
+/// On a clock that stands still, `Mine`'s next try due a second after its
+/// first failed: the run leaves it between its tries, and waits for it.
+#[test]
+fn a_run_leaves_an_inline_firing_whose_next_try_is_not_due_at_once_between_its_tries() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        for inside in [false, true] {
+            let mut desk = desk(Make {
+                first: 1,
+                inside,
+                ..Make::default()
+            });
+            let told = listen(&mut desk.net);
+            let summary = drivers::run(&mut desk.net, mode, Limits::default()).unwrap();
+            let mut told = take(&told);
+            told.retain(|word| word.starts_with("Mine"));
+            assert_eq!(told, LAUNCHED, "{mode:?}, inside {inside}");
+            let Some(Waiting::Clock(clock)) = &summary.waiting else {
+                panic!("{:?}", summary.waiting);
+            };
+            assert_eq!(clock.name, "Mine");
+        }
+    }
+}
+
+/// Input reaches a run through its program's `each_round`, whose call runs
+/// `Mine` to its end within itself, before the run launches `Other`'s try,
+/// which came due meanwhile.
+#[test]
+fn an_inline_firing_a_run_s_input_launches_goes_before_all_the_run_launches() {
+    let mut cases = Cases::default();
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let mut desk = desk(Make {
+            moving: true,
+            booked: true,
+            ..Make::default()
+        });
+        desk.between("Other");
+        let mine = named(&desk.net, "Mine");
+        desk.net.fire(mine).unwrap();
+        let told = listen(&mut desk.net);
+        let signal = drivers::RunSignal::new();
+        let stops = signal.clone();
+        let mut input = Some(Command::launch(mine, Value::None));
+        let ended = Arc::clone(&told);
+        drivers::run_indefinitely(&mut desk.net, mode, None, &signal, |net: &mut Net| {
+            if let Some(command) = input.take() {
+                net.apply(command).unwrap();
+            }
+            if ended.lock().unwrap().iter().any(|word| word == OTHER[1]) {
+                stops.stop();
+            }
+        })
+        .unwrap();
+        cases.check(
+            &format!("{mode:?}"),
+            &take(&told),
+            &[&LAUNCHED[..], &AGAIN, &OTHER].concat(),
+        );
+    }
+}
+
+/// Two inline firings of one step fail, the clock going on in each: a
+/// concurrent round lands both, then tries the first until it lands, then
+/// the second.
+#[test]
+fn a_concurrent_round_lands_what_it_launched_and_then_tries_each_inline_firing_again() {
+    let hand = ManualTime::new(nine());
+    let mut b = NetBuilder::new();
+    b.exposed();
+    b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+    for name in ["One", "Two"] {
+        let moves = hand.clone();
+        doing(&mut b, name, 1, move |call| {
+            moves.move_on(secs(1));
+            call > 2
+        })
+        .tries(3)
+        .wait_between_tries(Timing::after(secs(0)));
+    }
+    let mut net = b.build().unwrap();
+    let told = listen(&mut net);
+    let summary = drivers::run(&mut net, Mode::Concurrent, Limits::default()).unwrap();
+    assert!(summary.quiesced);
+    let round = [
+        "One launched",
+        "Two launched",
+        "One failed try",
+        "Two failed try",
+    ];
+    let words = ["try", "failed try", "try", "landed"];
+    let mut expected = round.map(str::to_owned).to_vec();
+    for name in ["One", "Two"] {
+        expected.extend(words.map(|word| format!("{name} {word}")));
+    }
+    assert_eq!(take(&told), expected);
+}
+
+/// `Mill`, on a thread, takes 10 seconds and fails, its next try due then:
+/// `Other`'s, due at 5, goes first.
+#[test]
+fn a_run_s_firing_on_a_thread_is_tried_again_in_its_turn() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let hand = ManualTime::new(nine());
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
+        doing(&mut b, "Other", 1, |call| call > 1)
+            .tries(2)
+            .wait_between_tries(Timing::after(secs(5)));
+        let mills = b.place::<u32>("In Mill");
+        b.seed(mills, [1]);
+        let calls = AtomicU32::new(0);
+        b.transition(
+            "Mill",
+            (TakeArc::new(mills).named("x"),),
+            (),
+            move |_: Lent<u32>| {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    hand.move_on(secs(10));
+                    return Err(std::io::Error::other("not yet"));
+                }
+                Ok(())
+            },
+        )
+        .real_time_limit(secs(600))
+        .tries(2)
+        .wait_between_tries(Timing::after(secs(0)));
+        let mut net = b.build().unwrap();
+        let other = named(&net, "Other");
+        net.fire(other).unwrap();
+        let told = listen(&mut net);
+        drivers::run(&mut net, mode, Limits::default()).unwrap();
+        let tries: Vec<String> = take(&told)
+            .into_iter()
+            .filter(|word| word.ends_with(" try") && !word.ends_with("failed try"))
+            .collect();
+        assert_eq!(tries, ["Other try", "Mill try"], "{mode:?}");
     }
 }

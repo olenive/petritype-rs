@@ -214,21 +214,24 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     call launched before it has landed or is left in flight (rule 2).
 23. Cancelling a net's firings, and those of every net inside it, lands
     what has returned and fails what is out of time and each firing
-    whose wait between tries has failed (`time.md` 23), then fails every
-    other firing reserved, between tries or in flight as cancelled; a
-    function still running on a thread is abandoned, and an async one
-    stopped (rule 18). In a net a firing holds, those fail once the
-    cancel has ended that firing (`nets-inside-nets.md` 20). It asks
-    every other firing's cancel before it ends any, and hands back each
-    firing it ended or whose cancel it asked, but one that another
-    cancel or a catch-up ended and hands back: first those that landed
-    or failed before the cancel, then the others, each net's in the
-    order launched. Cancelling a run lands nothing first: a firing whose
-    function had failed fails with that failure, and one out of time by
-    its limit. Once a firing's cancel is asked, whichever call lands it
-    ends it as the cancel would and launches no try of it: its result
-    refused, its tokens back, and its function's own failure told after
-    the cancel.
+    whose wait between tries has failed (`time.md` 23), in a net a
+    firing holds once the cancel has ended that firing
+    (`nets-inside-nets.md` 20). It then asks the cancel of every other
+    firing reserved, between tries or in flight there, before it ends
+    any, and ends those as cancelled and no others: a firing another
+    call launches after that is not the cancel's, in whichever net it
+    is, and stays. A function still running on a thread is abandoned,
+    and an async one stopped (rule 18). It launches no try, in the nets
+    it cancels or in the nets around them; the tries due there wait for
+    the next call that lands. It hands back each firing it ended or
+    whose cancel it asked, but one that another cancel or a catch-up
+    ended and hands back: first those that landed or failed before the
+    cancel, then the others, each net's in the order launched.
+    Cancelling a run lands nothing first: a firing whose function had
+    failed fails with that failure, and one out of time by its limit.
+    Once a firing's cancel is asked, whichever call lands it ends it as
+    the cancel would and launches no try of it: its result refused, its
+    tokens back, and its function's own failure told after the cancel.
 
 ## Tries
 

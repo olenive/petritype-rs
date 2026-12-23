@@ -1,9 +1,10 @@
 //! How often the key of a token whose net several due tries change in one
 //! call is asked, and of what (`rules/nets-and-tokens.md` 9): a catch-up,
 //! the library's or the runner's own at a wake, asks it once, as it ends, of
-//! the net as the call left it; and whatever launches the tries, a run of
-//! either mode and the turns of a started net among them, never asks it
-//! twice of one state of that net. No test sleeps or polls: the clock
+//! the net as the call left it; a run of either mode and a started net ask
+//! it once each try has landed, never with an inline one between its launch
+//! and its own landing; and whatever launches the tries never asks it twice
+//! of one state of that net. No test sleeps or polls: the clock
 //! stands still, or reads a source moved by hand.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -34,6 +35,7 @@ fn nine() -> SystemTime {
 #[derive(Debug, Clone, PartialEq)]
 struct State {
     done: usize,
+    in_flight: usize,
     under_way: String,
 }
 
@@ -77,6 +79,7 @@ fn yards(b: &mut NetBuilder, jobs: u32, declined: u32, asked: &Asked) {
             .collect();
         asked.lock().unwrap().push(State {
             done,
+            in_flight: yard.firings_in_flight().len(),
             under_way: format!(
                 "{tries:?} {:?} {:?}",
                 yard.firings_in_flight(),
@@ -184,6 +187,28 @@ fn a_catch_up_asks_once_of_the_net_as_every_try_due_left_it() {
             let mut expected = vec![vec![0]; declined as usize - 1];
             expected.push(vec![jobs as usize]);
             assert_eq!(done, expected, "{how}, {jobs} tries, {declined} declined");
+        }
+    }
+}
+
+/// A run launches nothing after a key that failed, so it asks before each
+/// launch that follows a change, and as the last try lands.
+#[test]
+fn a_run_asks_once_each_try_has_landed_and_with_none_in_flight() {
+    for (jobs, declined) in CASES {
+        for how in ["a sequential run", "a concurrent run", "a started net"] {
+            let asked = match how {
+                "a started net" => asked_by_the_runner(jobs, declined, true),
+                _ => asked_by_the_library(jobs, declined, how),
+            };
+            let states: Vec<Vec<(usize, usize)>> = asked
+                .iter()
+                .map(|round| round.iter().map(|it| (it.done, it.in_flight)).collect())
+                .collect();
+            // Each declined once more, and then each done.
+            let mut expected = vec![vec![(0, 0); jobs as usize]; declined as usize - 1];
+            expected.push((1..=jobs as usize).map(|done| (done, 0)).collect());
+            assert_eq!(states, expected, "{how}, {jobs} tries, {declined} declined");
         }
     }
 }

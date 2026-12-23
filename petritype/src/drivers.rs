@@ -1643,7 +1643,7 @@ impl Tries<'_> {
     /// earliest due first, then the net a walk down the tree comes to
     /// first, then the lower firing id. Each is kept by the crew with the
     /// way down to its net, but an inline one, which lands here, and is
-    /// tried again at once where it says so ([`Crew::land_and_try_again`]).
+    /// tried again at once where it says so ([`Crew::try_again`]).
     /// Each net the look comes to first fails what is
     /// out of time there ([`Net::sweep_firings`]), a firing between tries past its
     /// deadline among them, whose try is then not launched; a failure is
@@ -1677,14 +1677,13 @@ impl Tries<'_> {
                 transition: each.transition,
                 way: each.way.clone(),
             };
-            let Some(launch) = crew.launch_try(net, &tried, limits, tally, ending) else {
+            let Some(launch) = crew.launch_and_land_try(net, &tried, limits, tally, ending) else {
                 return Went::On;
             };
             launched += 1;
             if !launch.inline {
                 return Went::On;
             }
-            crew.land_tried(net, launch.net, tried.firing, tally, ending);
             launched += crew.try_again(net, &tried, limits, tally, ending);
             Went::Moved
         });
@@ -3369,6 +3368,31 @@ impl Crew {
         true
     }
 
+    /// [`launch_try`](Crew::launch_try), and, of an inline try,
+    /// [`land_tried`](Crew::land_tried): one call on the net run, so that the
+    /// keys the two change are asked for once, as it has landed, and no key
+    /// is asked with the try in flight between them. A key that failed is
+    /// told to the run then, before anything else launches (`firing.md` 4).
+    fn launch_and_land_try(
+        &mut self,
+        net: &mut Net,
+        tried: &Tried,
+        limits: Limits,
+        tally: &mut Tally,
+        ending: &mut Ending,
+    ) -> Option<TryLaunch> {
+        net.one_call(
+            |_| false,
+            |net| {
+                let launch = self.launch_try(net, tried, limits, tally, ending)?;
+                if launch.inline {
+                    self.land_tried(net, launch.net, tried.firing, tally, ending);
+                }
+                Some(launch)
+            },
+        )
+    }
+
     /// Launches the next try of `tried`, due, whose firing the crew keeps
     /// from then on, an inline one's function having run. `None` where it
     /// did not launch, a thread it could not have, or no executor for its
@@ -3443,11 +3467,11 @@ impl Crew {
     ) -> usize {
         let mut launched = 0;
         while !ending.is_stopped() && tries_again_at_once(net, tried) {
-            let Some(launch) = self.launch_try(net, tried, limits, tally, ending) else {
+            let launch = self.launch_and_land_try(net, tried, limits, tally, ending);
+            if launch.is_none() {
                 break;
-            };
+            }
             launched += 1;
-            self.land_tried(net, launch.net, tried.firing, tally, ending);
         }
         launched
     }

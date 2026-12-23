@@ -275,6 +275,31 @@ fn a_load_gives_a_clock_only_to_a_net_at_rest() {
     );
 }
 
+/// An instant the wire gives is accepted when given back, whatever its
+/// year, up to the last a clock keeps: the one a clock is loaded at, and
+/// `next_due`, ten seconds on, as `Look` is asked again.
+#[test]
+fn an_instant_given_is_accepted_when_given_back() {
+    let mut h = H::lookout();
+    for (from, due) in [
+        ("2255-06-05T23:47:34.741Z", "2255-06-05T23:47:44.741Z"),
+        ("4255-11-25T01:22:57.663Z", "4255-11-25T01:23:07.663Z"),
+        ("6400-02-29T23:59:59.999Z", "6400-03-01T00:00:09.999Z"),
+        ("9999-12-31T23:59:49.999Z", "9999-12-31T23:59:59.999Z"),
+    ] {
+        h.load("lookout", Some(json!({"kind": "simulated", "start": from})));
+        let clock = h.clock();
+        assert_eq!(
+            (&clock["now"], &clock["next_due"]),
+            (&json!(from), &json!(due))
+        );
+        let moved = h.result("advance", json!({"to": clock["next_due"]}));
+        assert_eq!(moved["now"], due);
+        let moved = h.result("advance", json!({"to": moved["now"]}));
+        assert_eq!(moved["now"], due, "to where it is");
+    }
+}
+
 /// A `reset` makes the clock again as it was loaded: a simulated one back
 /// at its start, at the rate it was loaded with. Real time is a
 /// `ManualTime` that never moves, so the clock at rate 0.5 still reads its

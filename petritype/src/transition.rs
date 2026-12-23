@@ -580,6 +580,14 @@ impl Flight {
         !matches!(self.stage, Stage::Launched(_))
     }
 
+    /// Whether a cancel of all under way asked its cancel and left it waiting,
+    /// its net held by its token then: it never launches, and the first call
+    /// that lands once the token is let go ends it as cancelled
+    /// (`firing.md` 23).
+    pub(crate) fn is_left(&self) -> bool {
+        self.is_waiting() && self.watch.cancel_asked()
+    }
+
     /// When it was launched, its first try, or `None` while it is
     /// reserved.
     pub(crate) fn launched_at(&self) -> Option<SystemTime> {

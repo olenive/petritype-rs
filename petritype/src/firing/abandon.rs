@@ -22,9 +22,10 @@ use crate::thread_limit::Counted;
 use crate::transition::{Abandoned, AbandonedFunction, Flight, Stage, Unreleased};
 
 use super::hand_over::{CameTo, Limit, Overdue, SharedError, own_failure, told_after};
+use super::land::put_back;
 use super::tries::along;
 use super::{Firing, FunctionWatch, Outcome, Reservation};
-use crate::observe::resume;
+use crate::observe::{Lifted, resume};
 
 /// A failure's error, erased.
 type BoxedError = Box<dyn std::error::Error + Send + Sync>;
@@ -146,6 +147,22 @@ enum Ending {
     ParameterCopy(crate::error::Panicked),
 }
 
+/// How `flight`, reserved or between tries, ends now, if it does: as
+/// cancelled where a cancel left it, else by its deadline where the clock
+/// reads it, else by its wait where that failed.
+fn over(flight: &Flight) -> Option<Ending> {
+    if flight.is_left() {
+        return Some(Ending::Cancelled);
+    }
+    let Stage::BetweenTries(between) = &flight.stage else {
+        return None;
+    };
+    if flight.watch.overdue() != Overdue::No {
+        return Some(Ending::RanOut);
+    }
+    between.wait_failed.clone().map(Ending::WaitFailed)
+}
+
 impl Net {
     /// Ends every firing of this net found dropped or out of time, and
     /// logs [`Event::FunctionReturned`] for each function the engine
@@ -159,6 +176,7 @@ impl Net {
     /// its deadline and its transition function has not returned, or
     /// returned late, also where it was then dropped, or when it was given
     /// up at a limit and then dropped: a landing would have told it so.
+    /// One a cancel left in a net then held is ended as that cancel ends it.
     /// Each has the tokens it took put back where they were, with their
     /// ids, as a failure puts them back; an [`Event::Failed`] of kind
     /// [`FailureKind::Cancelled`], or [`FailureKind::TimedOut`] or
@@ -203,8 +221,10 @@ impl Net {
                 // lapsed where the first found it not, a firing let go of
                 // taken for one dropped.
                 let dropped = flight.mark.strong_count() == 0;
-                let ending = if flight.watch.given_up() || (dropped && flight.watch.returned_late())
-                {
+                let ending = if flight.is_left() {
+                    // Before its deadline is read, which may have passed since.
+                    Ending::Cancelled
+                } else if flight.watch.given_up() || (dropped && flight.watch.returned_late()) {
                     Ending::RanOut
                 } else if dropped && flight.watch.let_go_in_time() {
                     Ending::LetGo
@@ -290,6 +310,19 @@ impl Net {
     ) -> Option<Firing> {
         self.past_deadline(id, transition)
             .then(|| self.end_flight(id, transition, Ending::RanOut))
+    }
+
+    /// Ends firing `id` of `transition`, which waits, where its wait is over
+    /// ([`waits_over_by`](Net::waits_over_by)): as cancelled where a cancel
+    /// left it, else by its deadline, else by its wait that failed.
+    pub(super) fn end_if_wait_over(
+        &mut self,
+        id: FiringId,
+        transition: TransitionId,
+    ) -> Option<Firing> {
+        let flight = self.transitions[transition.0 as usize].flight(id)?;
+        let ending = over(flight)?;
+        Some(self.end_flight(id, transition, ending))
     }
 
     /// Whether the net's clock reads the deadline of firing `id` of
@@ -605,14 +638,23 @@ impl Net {
     /// each net, its own firings first, then the nets inside it, listed
     /// once those are cancelled, so that a carrier a cancelled firing held
     /// is looked into where it stands again, in walk order, each with
-    /// everything inside it before the next. A net whose token an abandoned
-    /// function not yet returned keeps is not changed under it: what is
-    /// reserved or in flight there stands. An observer attached to stop
-    /// that panics does so once every firing asked has ended. Hands back
-    /// every firing it ended: first those landed or failed, each net's as
-    /// `catch_up` gives them, then those cancelled, each net's in the order
-    /// launched, the nets in walk order, those of a net inside with the
-    /// way down to it ([`Firing::path`]). In a net a firing held, what is out
+    /// everything inside it before the next.
+    ///
+    /// The nets of a token that an abandoned function not yet returned keeps
+    /// are not changed under it, at any depth. Each firing reserved or
+    /// between tries there has its cancel asked and is handed back still
+    /// under way, its [`outcome`](Firing::outcome) `None`: it launches no
+    /// more, and the first call that lands once the function has returned
+    /// ends it as cancelled, this one again among them, which until then
+    /// hands it back again. One already past its net-time deadline there is
+    /// not asked and not handed back: it fails by the deadline then.
+    ///
+    /// An observer attached to stop that panics does so once every firing it
+    /// ends has ended. Hands back every firing it ended or whose cancel it
+    /// asked: first those landed or failed, each net's as `catch_up` gives
+    /// them, then the others, each net's in the order launched, the nets in
+    /// walk order, those of a net inside with the way down to it
+    /// ([`Firing::path`]). In a net a firing held, what is out
     /// of time fails once the cancel has ended that firing, and comes among
     /// the cancelled. No other call comes between a cancel being asked and
     /// the firing's end, since this one borrows the net, so none ends a
@@ -726,12 +768,14 @@ impl Net {
     }
 
     /// [`cancel_in_flight`](Net::cancel_in_flight) of this net once every
-    /// cancel is asked, `way` the way down to it from the net asked, into
-    /// `ended`: its own firings first; then, listed once those are
+    /// cancel in flight is asked, `way` the way down to it from the net asked,
+    /// into `ended`: its own firings first; then, listed once those are
     /// cancelled, so that a carrier a cancelled firing held is looked into
     /// where it stands again, each net inside it with a firing in flight,
     /// reserved or between tries there or below, in walk order, depth
-    /// first, each with everything inside it before the next. A net not in
+    /// first, each with everything inside it before the next, a net a function
+    /// keeps by its token only asked
+    /// ([`ask_and_leave`](Net::ask_and_leave)). A net not in
     /// `landed`, found only once a firing that held its token was cancelled,
     /// lands and fails first, as every other did before the cancels were
     /// asked, and gives those among the cancelled in the order launched.
@@ -754,16 +798,207 @@ impl Net {
         let mut first = None;
         for level in self.nets_to_cancel() {
             let deeper: Way = way.iter().cloned().chain([level.clone()]).collect();
-            let _ = self.within_way(
-                std::slice::from_ref(&level),
-                |inner: &mut Net, _: &[Level]| {
-                    let (kept, panicked) =
-                        inner.keeping_panics(|inner| inner.cancel_from(&deeper, landed, ended));
-                    first = first.take().or(panicked).or(kept);
-                },
-            );
+            let reached = self
+                .within_way(
+                    std::slice::from_ref(&level),
+                    |inner: &mut Net, _: &[Level]| {
+                        let (kept, panicked) =
+                            inner.keeping_panics(|inner| inner.cancel_from(&deeper, landed, ended));
+                        first = first.take().or(panicked).or(kept);
+                    },
+                )
+                .is_ok();
+            // Every firing of this net's has ended, so a net not reached is
+            // kept by what a function of one still holds.
+            if !reached && let Some(kept) = self.step_into(&level.step) {
+                kept.ask_and_leave(&deeper, ended);
+            }
         }
         first
+    }
+
+    /// Asks the cancel of each firing reserved or between tries in this net,
+    /// whose token a function keeps, and in every net inside it, at any
+    /// depth, those of the tokens its reservations took included, and leaves
+    /// them so, for the first call that lands once the token is let go to
+    /// end ([`Flight::is_left`]): nothing here changes meanwhile
+    /// (`nets-inside-nets.md` 20). One whose deadline has passed, or whose
+    /// wait has failed, is not asked, and ends by that then. Each asked,
+    /// here or by a cancel before, goes into `ended`, a net's own first in
+    /// the order launched, `way` the way down to this net.
+    fn ask_and_leave(&self, way: &[Level], ended: &mut Vec<Firing>) {
+        if self.summary().waiting() == 0 {
+            return;
+        }
+        let mut own: Vec<(TransitionId, &Flight)> = self
+            .transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| {
+                let transition = TransitionId::of(self.id, index);
+                slot.flights.iter().map(move |flight| (transition, flight))
+            })
+            .filter(|(_, flight)| flight.is_waiting())
+            .filter(|(_, flight)| matches!(over(flight), None | Some(Ending::Cancelled)))
+            .collect();
+        own.sort_unstable_by_key(|(_, flight)| flight.id.0);
+        for (transition, flight) in own {
+            flight.watch.ask_cancel();
+            let asked = Firing::own(self.id, flight.id, transition, Arc::clone(&flight.end));
+            ended.push(along(way, asked));
+        }
+        self.each_net_within(&mut |step, inner| {
+            let deeper: Way = way
+                .iter()
+                .cloned()
+                .chain([Level { step, id: inner.id }])
+                .collect();
+            inner.ask_and_leave(&deeper, ended);
+        });
+    }
+
+    /// Ends every firing [`cancel_in_flight`](Net::cancel_in_flight) left
+    /// waiting in a net an abandoned function keeps, one past its deadline
+    /// there among them: for a net about to be replaced, in which no later
+    /// call lands. Each has its outcome set and its [`Event::Failed`] told to
+    /// the observers and to this net's record, as a call that ended it once
+    /// the function had returned would tell it, but the kept nets themselves
+    /// do not change, since the function may still read them: there the firing
+    /// stands reserved, its tokens out. So this net is not to be called again.
+    ///
+    /// Hidden: for the runner crate, at a `reset` or a `load`.
+    #[doc(hidden)]
+    pub fn end_left(&mut self) {
+        self.one_call(|_| false, |net| resume(net.end_left_down()));
+    }
+
+    /// [`end_left`](Net::end_left), within its call, in every net inside
+    /// this one: the first panic of an observer, kept until all is told.
+    fn end_left_down(&mut self) -> Option<crate::observe::Panic> {
+        // A firing past its deadline says which function held its net, as it
+        // would once that had returned.
+        for each in self.abandoned.iter().filter(|each| each.net == self.id) {
+            let firing = (each.firing, each.transition);
+            self.lets_go(each.held.iter().copied(), firing, Some(each.kind));
+        }
+        let mut first = None;
+        for level in self.nets_to_cancel() {
+            let within = self.within_way(
+                std::slice::from_ref(&level),
+                |inner: &mut Net, _: &[Level]| inner.end_left_down(),
+            );
+            let panicked = match within {
+                Ok(panicked) => panicked,
+                Err(_) => {
+                    let mut told = None;
+                    let lifted = self
+                        .step_into(&level.step)
+                        .map(|kept| kept.tell_left_ended(&mut told))
+                        .unwrap_or_default();
+                    let ((), lifting) = self.keeping_panics(|net| net.lift_in(lifted, &level));
+                    told.or(lifting)
+                }
+            };
+            first = first.or(panicked);
+        }
+        first
+    }
+
+    /// Ends each firing that waits in this net, which a function keeps, and
+    /// in every net inside it, this net's own first by firing id, changing
+    /// nothing here: what the net around lifts of it. A panic of an observer
+    /// goes to `first`, where none is there.
+    fn tell_left_ended(&self, first: &mut Option<crate::observe::Panic>) -> Lifted {
+        let mut lifted = Lifted::default();
+        if self.summary().waiting() == 0 {
+            return lifted;
+        }
+        let mut own: Vec<(usize, &Flight)> = self
+            .transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| slot.flights.iter().map(move |flight| (index, flight)))
+            .collect();
+        own.sort_unstable_by_key(|(_, flight)| flight.id.0);
+        let mut switched_off = Vec::new();
+        for (index, flight) in own {
+            let Some(ending) = over(flight) else {
+                continue;
+            };
+            let failed = self.failed_waiting(index, flight, ending);
+            let transition = TransitionId::of(self.id, index);
+            let said = crate::said::Said::of_failure(
+                (&*failed.error, None),
+                failed.later.as_deref().map(|later| (later, None)),
+            );
+            let event = Event::Failed {
+                firing: flight.id,
+                transition,
+                kind: failed.kind,
+                error: failed.error_text(),
+                put_back: put_back(flight.consumed.iter().copied(), flight.arcs.iter().copied()),
+                abandoned: false,
+            };
+            let switches = failed.switched_off
+                && self.transitions[index].switched_on
+                && !switched_off.contains(&index);
+            flight.end.ended(Outcome::Failed(failed));
+            self.tell_unchanged((event, said.map(Box::new)), &mut lifted, first);
+            if switches {
+                switched_off.push(index);
+                let event = Event::Switched {
+                    transition,
+                    switched_on: false,
+                };
+                self.tell_unchanged((event, None), &mut lifted, first);
+            }
+        }
+        self.each_net_within(&mut |step, inner| {
+            let level = Level { step, id: inner.id };
+            let inside = inner.tell_left_ended(first);
+            lifted.wrap_in(inside, &level, |event| {
+                let panicked = self.tell_lifted(event);
+                *first = first.take().or(panicked);
+            });
+        });
+        lifted
+    }
+
+    /// The failure of `flight`, of the transition at `index`, which waits,
+    /// ended as `ending` says ([`over`]): as
+    /// [`end_in_flight`](Net::end_in_flight) words it.
+    fn failed_waiting(&self, index: usize, flight: &Flight, ending: Ending) -> FiringFailed {
+        let transition = TransitionId::new(index as u32);
+        let name = self.transitions[index].name.clone();
+        let last_try = match &flight.stage {
+            Stage::BetweenTries(between) => Some(Box::new(between.tried.clone())),
+            _ => None,
+        };
+        let (kind, error, later): (_, BoxedError, _) = match ending {
+            Ending::WaitFailed(failed) => (FailureKind::NetFunction, Box::new(failed), None),
+            Ending::RanOut => {
+                let (kind, error) =
+                    flight
+                        .watch
+                        .ran_out_failure(transition, name.clone(), (false, true));
+                (kind, error, last_try)
+            }
+            _ => (FailureKind::Cancelled, unlanded(CANCELLED, None), last_try),
+        };
+        let mut failed = FiringFailed {
+            firing: flight.id,
+            transition,
+            name: name.into_boxed_str(),
+            kind,
+            error: Arc::from(error),
+            later,
+            path: Vec::new(),
+            nested_ids: Vec::new(),
+            names: None,
+            switched_off: false,
+        };
+        self.marks_switch(transition, &mut failed);
+        failed
     }
 
     /// The nets one level inside this one with a firing in flight, reserved

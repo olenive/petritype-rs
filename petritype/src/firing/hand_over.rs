@@ -707,10 +707,16 @@ impl FunctionWatch {
 
     /// A cancel of the firing is asked: from now every write of its
     /// function is refused as cancelled, and the firing reads abandoned.
-    /// Asked only of a firing in flight that no limit has ended, which the
-    /// cancel then ends.
+    /// Asked of a firing in flight that no limit has ended, which the
+    /// cancel then ends, and of one that waits in a net held by its token,
+    /// which a later call ends ([`Flight::is_left`](crate::transition::Flight::is_left)).
     pub(crate) fn ask_cancel(&self) {
         self.phase().cancelled = true;
+    }
+
+    /// Whether a cancel of the firing was asked.
+    pub(crate) fn cancel_asked(&self) -> bool {
+        self.phase().cancelled
     }
 
     /// Why the firing is [`abandoned`](FunctionWatch::abandoned), as its

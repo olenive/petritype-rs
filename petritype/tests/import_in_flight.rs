@@ -515,9 +515,10 @@ fn an_import_waits_for_a_firing_of_any_net_inside() {
 
 /// A firing cancelled while its function still runs leaves standing what
 /// is reserved in the net whose token that function keeps, reads or
-/// passes on, since no net changes under a running function. An import is
-/// refused for that reservation, and a second cancel does not end it; once
-/// the function has returned, a cancel ends it and the import goes ahead.
+/// passes on, its cancel asked, since no net changes under a running
+/// function. An import is refused for that reservation, and a second cancel
+/// does not end it; once the function has returned, a cancel ends it and the
+/// import goes ahead.
 #[test]
 fn an_import_waits_for_a_reservation_a_running_function_keeps_from_the_cancel() {
     for reads in [false, true] {
@@ -569,7 +570,11 @@ fn an_import_waits_for_a_reservation_a_running_function_keeps_from_the_cancel() 
         gate.arrivals(1);
 
         let ended = net.cancel_in_flight();
-        assert_eq!(ended, [holder], "{case}: only the holder is cancelled");
+        assert_eq!(ended, [holder, reservation.clone()], "{case}");
+        assert!(
+            reservation.is_reserved(),
+            "{case}: only its cancel is asked"
+        );
         assert_eq!(net.abandoned().len(), 1, "{case}: its function still runs");
         let refused_with = |net: &mut Net| match net.import_marking(&Marking::new()) {
             Err(CommandError::Net(NetError::InFlight {
@@ -586,8 +591,13 @@ fn an_import_waits_for_a_reservation_a_running_function_keeps_from_the_cancel() 
             net: String::new(),
         }];
         assert_eq!(refused_with(&mut net), ("Work".to_owned(), at.clone()));
+        assert_eq!(
+            net.cancel_in_flight(),
+            std::slice::from_ref(&reservation),
+            "{case}"
+        );
         assert!(
-            net.cancel_in_flight().is_empty(),
+            reservation.outcome().is_none(),
             "{case}: the reservation stands while the function runs"
         );
         assert_eq!(refused_with(&mut net), ("Work".to_owned(), at.clone()));

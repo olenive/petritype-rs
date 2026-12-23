@@ -575,13 +575,16 @@ impl Owner {
     /// lands, no try due launching, and every firing still in flight is
     /// cancelled
     /// (`Net::cancel_in_flight`), each told as it ends, the requests that
-    /// waited for them answered and the reads that waited served.
+    /// waited for them answered and the reads that waited served. One the
+    /// cancel left in a net an abandoned function keeps ends here too
+    /// (`Net::end_left`), since no call lands in this net again.
     fn done_with(&mut self, out: &mut Vec<Outgoing>) {
         self.land(false, out);
         let net = &mut self.loaded_mut().net;
-        let cancelled = catch_unwind(AssertUnwindSafe(|| net.cancel_in_flight()));
+        let cancelled = catch_unwind(AssertUnwindSafe(|| drop(net.cancel_in_flight())));
+        let left = catch_unwind(AssertUnwindSafe(|| net.end_left()));
         self.tell_now(None, None, out);
-        if let Err(panic) = cancelled {
+        for panic in [cancelled, left].into_iter().filter_map(Result::err) {
             eprintln!(
                 "petritype-runner: the net's own code panicked cancelling its firings: {}",
                 panic_message(panic.as_ref())

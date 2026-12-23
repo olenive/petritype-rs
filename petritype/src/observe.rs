@@ -292,6 +292,17 @@ impl Lifted {
         std::mem::take(&mut self.due)
     }
 
+    /// Adds what a net one step further in had to tell, `inner`, `level`
+    /// leading to it, each event handed to `tell` as this net's terms word it.
+    pub(crate) fn wrap_in(&mut self, inner: Lifted, level: &Level, mut tell: impl FnMut(&Event)) {
+        self.count += inner.count;
+        for ((event, said), told) in inner.events {
+            let event = level.wrap(event);
+            tell(&event);
+            self.events.push(((event, said), told));
+        }
+    }
+
     /// The events that wait to be told to the observers around.
     pub(crate) fn untold(&self) -> impl Iterator<Item = Event> + '_ {
         self.events
@@ -541,16 +552,16 @@ fn locate<'n>(
             nested_id,
             event,
         } => {
-            let inner = net
-                .nested(*place, *token)?
-                .into_iter()
-                .find(|(_, inner)| inner.id() == *nested_id)?
-                .1;
-            way.push(PathStep::Token {
+            let step = PathStep::Token {
                 place: *place,
                 token: *token,
                 net: name.clone(),
-            });
+            };
+            // At rest, or taken by a reservation that `Net::end_left` ends.
+            let inner = net
+                .step_into(&step)
+                .filter(|inner| inner.id() == *nested_id)?;
+            way.push(step);
             locate(inner, event, way)
         }
         Event::Subnet {
@@ -855,6 +866,22 @@ impl Net {
         if let Some(panic) = panicked {
             self.observer_panicked(panic);
         }
+    }
+
+    /// An event of this net, told though the net does not change, since a
+    /// function keeps it: to the net's own observers now, a panic of one to
+    /// `first`, and into `lifted` for the net around. This net's own record
+    /// does not hold it.
+    pub(crate) fn tell_unchanged(
+        &self,
+        logged: Logged,
+        lifted: &mut Lifted,
+        first: &mut Option<Panic>,
+    ) {
+        let panicked = self.observation.tell_own(&logged.0, self);
+        *first = first.take().or(panicked);
+        lifted.count += 1;
+        lifted.events.push((logged, false));
     }
 
     /// An observer's panic: kept while

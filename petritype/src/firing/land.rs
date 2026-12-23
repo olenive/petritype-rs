@@ -1866,21 +1866,12 @@ impl Net {
         // The text and the list are made only for a net something observes.
         let told = TransitionId::of(self.id, transition.0 as usize);
         self.emit_said(|| {
-            let put_back = consumed
-                .into_iter()
-                .zip(arcs)
-                .map(|((place, token), arc)| PlacedToken {
-                    arc,
-                    place,
-                    id: token,
-                })
-                .collect();
             let event = Event::Failed {
                 firing: id,
                 transition: told,
                 kind,
                 error: failed.error_text(),
-                put_back,
+                put_back: put_back(consumed.into_iter(), arcs.into_iter()),
                 abandoned,
             };
             (event, said())
@@ -1946,6 +1937,18 @@ impl Net {
         }
         Ok(at)
     }
+}
+
+/// The tokens `consumed` a failed firing puts back, beside the `arcs` that
+/// took them, as its [`Failed`](Event::Failed) tells them.
+pub(super) fn put_back(
+    consumed: impl Iterator<Item = (PlaceId, TokenId)>,
+    arcs: impl Iterator<Item = usize>,
+) -> Vec<PlacedToken> {
+    consumed
+        .zip(arcs)
+        .map(|((place, id), arc)| PlacedToken { arc, place, id })
+        .collect()
 }
 
 /// Swaps the nets of `old`, a token taken, with those of `new`, the token

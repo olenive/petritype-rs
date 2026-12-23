@@ -2363,14 +2363,14 @@ fn a_reset_and_a_load_tell_the_reservation_inside_a_held_carrier_cancelled() {
 /// A `reset` and a `load` while a firing holds a carrier whose net has a
 /// firing reserved, the holder in flight and its function still running,
 /// taking or reading the carrier: the holder is told `failed`, kind
-/// `cancelled`, and its function is abandoned; the reservation is not told,
-/// since no net changes under a running function, and goes with the old
-/// net. Neither loads into the old net, so neither meets the library's
+/// `cancelled`, and its function is abandoned; then the reservation is told
+/// so too, before `reloaded`, though no net changes under a running
+/// function, since it goes with the old net. Neither loads into the old net, so neither meets the library's
 /// refusal of a load while a firing is reserved inside: each builds the new
 /// net, which has nothing reserved and waits for the function, and the
 /// function's return is told with the old generation.
 #[test]
-fn a_reset_and_a_load_leave_a_reservation_a_running_function_keeps_to_the_old_net() {
+fn a_reset_and_a_load_end_a_reservation_in_a_net_a_running_function_keeps() {
     for method in ["reset", "load"] {
         for reads in [false, true] {
             let case = format!("{method}, reads {reads}");
@@ -2398,16 +2398,11 @@ fn a_reset_and_a_load_leave_a_reservation_a_running_function_keeps_to_the_old_ne
                 .iter()
                 .map(|(method, _)| method.as_str())
                 .collect();
-            let holder = methods.iter().position(|m| *m == "failed");
-            let reloaded = methods.iter().position(|m| *m == "reloaded");
-            assert!(
-                matches!((holder, reloaded), (Some(a), Some(b)) if a < b),
-                "{case}: {methods:?}"
-            );
-            assert!(
-                !methods.iter().any(|m| m.starts_with("nested failed")),
-                "{case}: the reservation is not told: {methods:?}"
-            );
+            let ends: Vec<&str> = methods
+                .into_iter()
+                .filter(|m| m.ends_with("failed") || *m == "reloaded")
+                .collect();
+            assert_eq!(ends, ["failed", "nested failed", "reloaded"], "{case}");
             let failed = told(&lines, "failed");
             assert_eq!(
                 (&failed[0]["transition"], &failed[0]["kind"]),

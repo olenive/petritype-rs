@@ -731,6 +731,9 @@ impl DeepAudit {
 
 /// Verifies uniqueness, ended state, path/nested_ids, and completeness of a
 /// `Vec<Firing>` returned by `catch_up_deep` or `cancel_in_flight`.
+/// A cancel also hands back, still waiting, each firing whose cancel it asked
+/// in a net an abandoned function keeps: `ended_events` are those that ended,
+/// and `may_wait` says whether a function is abandoned.
 /// When `allow_side_effect_inner_cancel` is true (because a `cancels_reserved`
 /// outer firing landed in the same step), inner `Cancelled` events from that
 /// landing may be omitted from the returned list; otherwise the sets must match
@@ -738,7 +741,7 @@ impl DeepAudit {
 fn check_ended_return_list(
     returned: &[Firing],
     ended_events: &[(EndedKey, bool, Option<TransitionId>)],
-    allow_side_effect_inner_cancel: bool,
+    (allow_side_effect_inner_cancel, may_wait): (bool, bool),
     label: &str,
 ) -> Result<(), TestCaseError> {
     let mut returned_set: HashSet<EndedKey> = HashSet::new();
@@ -750,6 +753,15 @@ fn check_ended_return_list(
             label,
             (f.net(), f.id())
         );
+        if may_wait && f.outcome().is_none() {
+            prop_assert!(
+                !f.path().is_empty() && (f.is_reserved() || f.is_between_tries()),
+                "{}: firing {:?} handed back under way waits in a net inside",
+                label,
+                f.id()
+            );
+            continue;
+        }
         prop_assert!(
             f.outcome().is_some(),
             "{}: returned firing {:?} has no outcome",
@@ -1142,7 +1154,7 @@ fn check_subnet_invariants(
 ) -> Result<(), TestCaseError> {
     let ended_events = f.audit.process_events(&mut f.outer, hub, label)?;
     if let Some(returned) = ended_returns {
-        check_ended_return_list(returned, &ended_events, false, label)?;
+        check_ended_return_list(returned, &ended_events, (false, false), label)?;
     }
 
     // 1. Shared clock, port window synchronization, and place limits.
@@ -2271,7 +2283,9 @@ fn check_carried_invariants(
         !*is_inner_cancel && k.path.is_empty() && *trans == Some(f.take_cancel_reserved)
     });
     if let Some(returned) = ended_returns {
-        check_ended_return_list(returned, &ended_events, cancel_reserved_landed, label)?;
+        let may_wait = !f.outer.abandoned().is_empty();
+        let allowed = (cancel_reserved_landed, may_wait);
+        check_ended_return_list(returned, &ended_events, allowed, label)?;
     }
 
     // 1. Place limits and kept checks on outer net.
@@ -2684,6 +2698,7 @@ fn run_carried_case(ops: Vec<CarriedOp>) -> Result<(), TestCaseError> {
             CarriedOp::CatchUpDeep => {
                 let ended = f.outer.catch_up_deep().unwrap();
                 for firing in &ended {
+                    prop_assert!(firing.outcome().is_some(), "{}: {:?}", label, firing);
                     if firing.net() == f.outer.id() {
                         prop_assert!(firing.path().is_empty());
                     } else {
@@ -2750,6 +2765,26 @@ fn run_carried_case(ops: Vec<CarriedOp>) -> Result<(), TestCaseError> {
                         "{}: post-cancel between_tries != 0",
                         label
                     );
+                }
+                // What still waits in a carrier had its cancel asked and was
+                // handed back, unless its deadline had passed.
+                for (tok, _) in f.outer.tokens(f.yard.id()) {
+                    let cabin = f.outer.nested(f.yard.id(), tok).expect("a carrier")[0].1;
+                    let reserved = cabin.firings_reserved().into_iter().map(|it| it.firing);
+                    let between = cabin.firings_between_tries().into_iter();
+                    let between = between
+                        .filter(|it| it.deadline_at.is_none_or(|at| cabin.now() < at))
+                        .map(|it| it.firing);
+                    for left in reserved.chain(between) {
+                        prop_assert!(
+                            ended
+                                .iter()
+                                .any(|it| (it.net(), it.id()) == (cabin.id(), left)),
+                            "{}: {:?} waits and was not handed back",
+                            label,
+                            left
+                        );
+                    }
                 }
                 ended_returns = Some(ended);
             }

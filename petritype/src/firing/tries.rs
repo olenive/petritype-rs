@@ -409,6 +409,47 @@ impl Net {
         passed
     }
 
+    /// Each firing of this net's own that waits and that a call that lands
+    /// ends, though no function of it runs, by firing id: one a cancel left
+    /// ([`Flight::is_left`]), and one between tries whose net-time deadline is
+    /// at or before `by`, or whose wait failed, whatever its transition's
+    /// switch says.
+    fn waits_over_by(&self, by: SystemTime) -> Vec<(FiringId, TransitionId)> {
+        let mut over: Vec<(FiringId, TransitionId)> = self
+            .transitions
+            .iter()
+            .enumerate()
+            .flat_map(|(index, slot)| slot.flights.iter().map(move |flight| (index, flight)))
+            .filter(|(_, flight)| {
+                flight.is_left()
+                    || matches!(&flight.stage, Stage::BetweenTries(between)
+                        if between.wait_failed.is_some()
+                            || flight.watch.deadline_at().is_some_and(|at| at <= by))
+            })
+            .map(|(index, flight)| (flight.id, TransitionId::new(index as u32)))
+            .collect();
+        over.sort_unstable_by_key(|(id, _)| id.0);
+        over
+    }
+
+    /// Whether a cancel left a firing waiting ([`Flight::is_left`]) in this
+    /// net or in a net inside it, at any depth. Read afresh, since a cancel
+    /// leaves one under a function that still reads its net, which marks
+    /// nothing there; a net where nothing waits is not walked into.
+    pub(crate) fn has_left(&self) -> bool {
+        if self.summary().waiting() == 0 {
+            return false;
+        }
+        let own = self
+            .transitions
+            .iter()
+            .flat_map(|slot| slot.flights.iter())
+            .any(Flight::is_left);
+        let mut left = own;
+        self.each_net_within(&mut |_, inner| left = left || inner.has_left());
+        left
+    }
+
     /// Whether a firing of this net's own, its transition switched on or
     /// off, is between tries with a wait that has failed, a parameter having
     /// changed, which the next call that lands fails.
@@ -624,9 +665,10 @@ impl Net {
     /// meanwhile, the clock going on, is not looked for: the next call that
     /// lands finds it. Nor does a deadline that passed meanwhile fail a
     /// firing here, but one whose try was due as the look began, whose try
-    /// then does not launch. One that had passed as the look began, in a net
-    /// a firing then held with its token, fails its firing once a try has
-    /// let that net go (`nets-inside-nets.md` 20). Hands back those firings,
+    /// then does not launch. In a net a firing held with its token as the
+    /// look began, a firing whose deadline had passed then, whose wait had
+    /// failed or that a cancel left ends once a try has let that net go
+    /// (`nets-inside-nets.md` 20). Hands back those firings,
     /// ended, each with the way down to its net; `launch` is handed those
     /// ended so far.
     pub(crate) fn each_try_due(
@@ -650,7 +692,7 @@ impl Net {
             let mut late = false;
             for each in past.iter().chain(due.iter().filter(|each| each.late)) {
                 let failed = self.within_way(&each.way, |inner: &mut Net, _: &[_]| {
-                    inner.end_if_past_deadline(each.firing, each.transition)
+                    inner.end_if_wait_over(each.firing, each.transition)
                 });
                 if let Ok(Some(firing)) = failed {
                     late = true;
@@ -674,9 +716,10 @@ impl Net {
 
     /// Every try due by `looked` that [`each_try_due`](Net::each_try_due)
     /// comes to, in the order it hands them over: `held` says whether this
-    /// net is held still. Then every firing between tries it comes to whose
-    /// deadline had passed by `looked`, whatever holds its net still, but
-    /// for a firing that has its token, whose net the walk passes over.
+    /// net is held still. Then every firing it comes to whose wait is over by
+    /// `looked` ([`waits_over_by`](Net::waits_over_by)), whatever holds its
+    /// net still, but for a firing that has its token, whose net the walk
+    /// passes over.
     fn tries_due_down(
         &mut self,
         held: bool,
@@ -712,16 +755,18 @@ impl Net {
         let here = *order;
         *order += 1;
         sweep(self);
-        past.extend(self.deadlines_passed_by(looked).into_iter().map(
-            |(at, firing, transition)| DueTry {
-                at,
-                order: here,
-                late: true,
-                firing,
-                transition,
-                way: way.clone(),
-            },
-        ));
+        past.extend(
+            self.waits_over_by(looked)
+                .into_iter()
+                .map(|(firing, transition)| DueTry {
+                    at: looked,
+                    order: here,
+                    late: true,
+                    firing,
+                    transition,
+                    way: way.clone(),
+                }),
+        );
         if !held
             && self.has_between_tries()
             && self.refuse_while_abandoned().is_ok()
@@ -742,7 +787,7 @@ impl Net {
         }
         let mut inside = Vec::new();
         self.each_net_within(&mut |step, inner| {
-            if inner.summary().between_tries > 0 {
+            if inner.summary().between_tries > 0 || inner.has_left() {
                 let still = held || self.holds_still(&step, inner.id, above);
                 inside.push((crate::deep::Level { step, id: inner.id }, still));
             }
@@ -1142,7 +1187,11 @@ impl Net {
         let mut inside = Vec::new();
         self.each_net_within(&mut |step, inner| {
             let summary = inner.summary();
-            if summary.flights > 0 || summary.between_tries > 0 || !summary.abandoned.is_empty() {
+            if summary.flights > 0
+                || summary.between_tries > 0
+                || !summary.abandoned.is_empty()
+                || inner.has_left()
+            {
                 inside.push(crate::deep::Level { step, id: inner.id });
             }
         });

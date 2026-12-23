@@ -182,3 +182,58 @@ fn a_write_refused_twice_over_names_the_minimum_or_the_token_in_use() {
     let set = net.try_set_tokens(books, []).unwrap_err();
     assert!(matches!(set, NetError::BeingRead { .. }), "{set}");
 }
+
+/// `Net::recheck_in` is real time: the time left on the net's clock divided
+/// by its rate, and none on a clock that stands still; and a timed
+/// transition that comes due counts too. Python's is the time left on the
+/// clock, of what reads external state alone.
+#[test]
+fn the_time_until_a_recheck_is_real_time_and_counts_a_timed_transition() {
+    use petritype::{Clock, ExternalState, Guard, ManualTime};
+    let start = std::time::SystemTime::UNIX_EPOCH;
+    let ten = Duration::from_secs(10);
+    for timed in [false, true] {
+        for (rate, left) in [(1.0, Some(ten)), (2.0, Some(ten / 2)), (0.0, None)] {
+            let mut b = NetBuilder::new();
+            b.clock(
+                Clock::simulated(start)
+                    .rate(rate)
+                    .source(ManualTime::new(start)),
+            );
+            let sky = b.place::<u32>("Sky");
+            b.seed(sky, [1]);
+            let take = (TakeArc::new(sky).named("sky"),);
+            let mut look = b.transition("Look", take, (), |_: Lent<u32>| ());
+            if timed {
+                look.timing(Timing::after(ten));
+            } else {
+                look.guard(Guard::function("clear", ("sky",), |_: &u32| false))
+                    .reads_external_state(ExternalState::new().recheck_every(ten));
+            }
+            let net = b.build().expect("it builds");
+            assert_eq!(net.enabled().len(), usize::from(timed), "asked");
+            assert_eq!(net.recheck_in(), left, "timed {timed}, rate {rate}");
+        }
+    }
+}
+
+/// An output arc of a least of 2 and a most of as many as an arc of one
+/// token took, which no firing could keep to, is refused when the net is
+/// built, where Python builds it.
+#[test]
+fn a_least_above_what_an_arc_of_one_token_takes_is_refused_at_build() {
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<u32>("Inbox");
+    let out = b.place::<u32>("Out");
+    b.transition(
+        "Copy",
+        (TakeArc::new(inbox).named("letter"),),
+        (out.named("copies").at_least(2).at_most_as_many_as("letter"),),
+        |letter: Lent<u32>| (vec![*letter],),
+    );
+    let refused = b.build().expect_err("no firing could keep to it");
+    assert!(
+        matches!(&refused, BuildError::InvalidOutputCount { arc, .. } if arc == "copies"),
+        "{refused:?}"
+    );
+}

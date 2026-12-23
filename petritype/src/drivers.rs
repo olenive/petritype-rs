@@ -244,11 +244,12 @@
 //! [`Limits`] holds two caps, and both count **launches** (attempts,
 //! including ones that go on to fail, inside inner nets as well as in the net
 //! itself) rather than successes, as [`RunSummary::counts`]' `launched` does.
-//! A firing reserved, waiting for its launch, is no launch, and neither cap
-//! counts or stops it.
+//! A firing reserved, waiting for its launch, is no launch, and neither is a
+//! later try, its firing carrying on: neither cap counts or stops them.
 //!
 //! - [`stop_after_n_firings`](Limits::stop_after_n_firings) is a *limit*: the
-//!   driver stops launching and returns `Ok`, with
+//!   driver chooses nothing new, lands what is in flight, launches the tries
+//!   due until none is due that can launch, and returns `Ok`, with
 //!   [`quiesced`](RunSummary::quiesced) false to say that work may remain.
 //!   Call again to continue; nothing resumes by itself, because everything
 //!   that survives the call is in the net.
@@ -476,9 +477,13 @@ pub struct Limits {
     /// reservation is not counted.
     ///
     /// The net keeps whatever is left, so calling [`run`] again continues
-    /// from exactly here. In [`Mode::Concurrent`] the cap is on *launches*:
-    /// firings already airborne are waited for and landed before the
-    /// call returns.
+    /// from exactly here. The cap is on *launches*, and a later try is its
+    /// firing carrying on, not a new one (`rules/firing.md` 27): in either
+    /// mode the firings in flight are waited for and landed, and each try due
+    /// in the net and the nets inside it launches, until none is due that can
+    /// launch, before the call returns. One due later is left between tries,
+    /// as is one held up, by its transition's switch say; one that fails its
+    /// last try ends the call with that failure.
     pub stop_after_n_firings: Option<u64>,
     /// The fuse: once this many firings have been launched in this call, the
     /// next launch, in the net or a net inside it, is
@@ -1281,9 +1286,6 @@ fn run_sequential_with(
             if crew.blocked.is_some() {
                 return Ok(None);
             }
-            if tally.capped(limits) {
-                return Ok(end_capped(net, crew, limits, tally, ending));
-            }
             let since = net.now();
             let last = until_reached(net, limits);
             let fired = sequential_round(net, crew, (limits, last), tally, ending)?.1;
@@ -1300,6 +1302,17 @@ fn run_sequential_with(
                 }
                 Fired::InFlight => crew.wait_for_its_own(net, since),
                 Fired::Moved => {}
+                // At its limit on launches it carries on what is under way, and
+                // ends once none of that is in flight and no try is due that
+                // can launch, by its last round where the clock has come to
+                // its instant meanwhile.
+                Fired::Nothing { since } if tally.capped(limits) => {
+                    if crew.airborne() > 0 {
+                        crew.wait_at_its_limit(net, limits.until, since);
+                    } else if !until_reached(net, limits) {
+                        return Ok(Some(Ended::Capped));
+                    }
+                }
                 // Nothing could fire: what it took over may still free
                 // something when it lands.
                 Fired::Nothing { since } if crew.airborne() > 0 => {
@@ -1324,7 +1337,8 @@ fn run_sequential_with(
 
 /// How the rounds of a [`run`] ended where nothing stopped them.
 enum Ended {
-    /// At its limit on launches.
+    /// At its limit on launches, nothing in flight and no try due that can
+    /// launch.
     Capped,
     /// Nothing it can launch or land remains.
     AtRest,
@@ -1375,7 +1389,9 @@ enum Fired {
 /// the run, and then, with none of the net run in flight
 /// ([`Crew::in_flight_in`]), one unnamed [`fire`](Net::fire), waited for,
 /// what it launched and did not wait for kept by the run as well; a spent
-/// fuse blows at that fire's choice of a firing that would launch. `last`
+/// fuse blows at that fire's choice of a firing that would launch. A run at
+/// its limit on launches launches the tries due all the same, each its firing
+/// carrying on (`firing.md` 27), and chooses nothing. `last`
 /// says that it is the last round of a run given an instant. Returns
 /// how many firings it landed or failed, and how it went.
 ///
@@ -1390,10 +1406,14 @@ fn sequential_round(
     tally: &mut Tally,
     ending: &mut Ending,
 ) -> Result<(u64, Fired), StepError> {
-    // A firing of the net run in flight has held the run until now.
-    let held = crew.in_flight_in(net.id());
+    // The firings of the net run in flight have held the run until now. Once
+    // each has returned, its landing says whether that was past the run's
+    // instant ([`landing`](crate::clock::SharedClock::landing)), however late
+    // the clock reads as it lands; one that has not, still out or out of time,
+    // has held the run past it where the clock reads later.
+    let held = crew.watches_in(net.id());
     let landed = crew.land_tree(net, tally, ending);
-    if held {
+    if crew.in_flight_in(net.id()) || held.iter().any(|watch| !watch.returned()) {
         crew.clock.held_the_run();
     }
     // A failure in the tree stops it, whoever launched or landed the
@@ -1412,8 +1432,11 @@ fn sequential_round(
     }
     // A function the engine abandoned whose transition is switched off when
     // its firing fails is waited for; another ends the run, naming each
-    // such.
+    // such. At its limit on launches the run has nothing new to launch, and
+    // so neither waits for one nor ends with it: it leaves the tries so held up.
+    let capped = tally.capped(limits);
     match net.run_blocked() {
+        Some(_) if capped => {}
         Some(Ok(watches)) => return Ok((landed, Fired::WaitsFor(watches))),
         Some(Err(refused)) => return Err(StepError::FunctionStillRunning(refused)),
         None => {}
@@ -1421,6 +1444,7 @@ fn sequential_round(
     // The tries due in every net of the tree that is not held still launch
     // before anything new is chosen, kept by the run, judged by the count
     // the tree keeps.
+    let looked = net.now();
     let tries = Tries {
         crew: &mut *crew,
         limits,
@@ -1448,6 +1472,9 @@ fn sequential_round(
     if crew.in_flight_in(net.id()) {
         let waits = if tried { Fired::Moved } else { Fired::InFlight };
         return Ok((landed, waits));
+    }
+    if capped {
+        return Ok((landed, nothing(looked)));
     }
     let since = net.now();
     // A spent fuse blows at the fire's choice of a firing that would
@@ -1491,8 +1518,8 @@ fn until_reached(net: &Net, limits: Limits) -> bool {
 }
 
 /// How a run on a clock that moves ends once the round that began at
-/// [`Limits::until`] is done, or once a firing held it past that instant,
-/// or its limit on launches was spent by then: what is airborne lands, or
+/// [`Limits::until`] is done, or once a firing held it past that instant:
+/// what is airborne lands, or
 /// runs out of time, as at the end of any run, and nothing more launches.
 /// Then it names what was due by the instant and did not launch, whether
 /// or not a round more would launch it; with nothing left due it ends as a
@@ -1524,33 +1551,6 @@ fn end_at_until(
             ending.fail(StepError::SelectionFailed(failed));
             None
         }
-    }
-}
-
-/// How a run whose limit on launches is spent ends: what is airborne
-/// lands, an inline firing's next tries due at once run, being no launches of
-/// new firings ([`Crew::try_landed_again`]), and where the clock, one that moves, reads its instant by then,
-/// it names what was due by it as [`end_at_until`] does (`time.md` 21).
-/// `None` as there.
-fn end_capped(
-    net: &mut Net,
-    crew: &mut Crew,
-    limits: Limits,
-    tally: &mut Tally,
-    ending: &mut Ending,
-) -> Option<Ended> {
-    if let Some(panic) = crew.land_all(net, tally, ending) {
-        resume_unwind(panic);
-    }
-    if crew.blocked.is_none() && !ending.is_stopped() {
-        crew.try_landed_again(net, limits, tally, ending);
-    }
-    if crew.blocked.is_some() || ending.is_stopped() {
-        None
-    } else if until_reached(net, limits) {
-        end_at_until(net, crew, limits, tally, ending)
-    } else {
-        Some(Ended::Capped)
     }
 }
 
@@ -1668,12 +1668,9 @@ impl Tries<'_> {
             inner.sweep_firings();
         };
         net.each_try_due(&mut above, &mut sweep, &mut |net, each, _| {
-            // The limits, the fuse or a failure end the launching.
-            if !ending.is_clear() || !crew.clock.run_launches() {
-                return Went::Stop;
-            }
-            if tally.capped(limits) {
-                ending.capped = true;
+            // The fuse or a failure ends the launching; the limit on
+            // launches does not, a later try being no new launch.
+            if ending.is_stopped() || !crew.clock.run_launches() {
                 return Went::Stop;
             }
             let tried = Tried {
@@ -1794,9 +1791,9 @@ fn step_error(error: NetError) -> StepError {
 ///
 /// The rounds are [`run_rounds`], with the [`Crew`]. However they end, the
 /// firings still airborne, in the net and in the nets inside it, are landed
-/// before the call returns: when the net is at rest there are none; when a
-/// limit, the fuse, a failure or a choice that cannot be made said to stop
-/// launching, they are waited for and landed and then the call reports;
+/// before the call returns: when the net is at rest or the limit is spent
+/// there are none; when the fuse, a failure or a choice that cannot be made
+/// said to stop launching, they are waited for and landed and then the call reports;
 /// and when the net's own code panicked on this thread, they are waited for
 /// and landed and then the panic goes on.
 fn run_concurrent(
@@ -1818,12 +1815,7 @@ fn run_concurrent_with(
 ) -> Result<RunSummary, DriverError> {
     let (ended, ending) = with_crew(net, tally, crew, |net, crew, tally, ending| {
         let _instant = limits.until.map(|until| crew.clock.run_until(until));
-        let ended = run_rounds(net, crew, limits, tally, ending);
-        // Its limit on launches is spent.
-        if ended.is_none() && !ending.is_stopped() && crew.blocked.is_none() {
-            return end_capped(net, crew, limits, tally, ending);
-        }
-        ended
+        run_rounds(net, crew, limits, tally, ending)
     });
 
     if let Some(fuse) = ending.fuse {
@@ -1857,11 +1849,14 @@ fn stopped(net: &mut Net, tally: &Tally) -> RunSummary {
 /// run out of time or the next instant due ([`Crew::wait_in_flight`]). On a
 /// clock that moves, the round that begins at
 /// [`Limits::until`] is the last, whatever is in flight, but where the
-/// instant passed while an inline firing held the run.
+/// instant passed while an inline firing held the run. Once the limit on
+/// launches is spent the rounds choose nothing: they land what is in flight and
+/// launch the tries due, until nothing is in flight and none is due that can
+/// launch (`firing.md` 27).
 ///
 /// How it ended, where the net came to rest, a round having changed nothing
-/// with nothing airborne, or at its instant ([`end_at_until`]). `None` when
-/// a limit, the fuse, a failure or a choice that
+/// with nothing airborne, at its limit, or at its instant
+/// ([`end_at_until`]). `None` when the fuse, a failure or a choice that
 /// cannot be made said to stop launching, which `ending` records; what is
 /// still airborne is the caller's to land.
 fn run_rounds(
@@ -1881,21 +1876,21 @@ fn run_rounds(
         // last.
         let last = until_reached(net, limits);
         let first = crew.land_tree(net, tally, ending);
-        if !ending.is_clear() {
+        if ending.is_stopped() {
             return None;
         }
         crew.clock.last_launches(last);
         let launched = launch_phase(net, crew, limits, tally, ending);
         crew.clock.last_launches(false);
-        if !ending.is_clear() {
+        if ending.is_stopped() {
             return None;
         }
         let after = crew.land_phase(net, tally, ending);
-        if !ending.is_clear() {
+        if ending.is_stopped() {
             return None;
         }
         let tried = launch_tries_landed(net, crew, limits, tally, ending);
-        if !ending.is_clear() {
+        if ending.is_stopped() {
             return None;
         }
         if last || crew.clock.run_is_over() {
@@ -1904,7 +1899,16 @@ fn run_rounds(
         if launched > 0 || after > 0 || tried > 0 {
             continue;
         }
-        if first > 0 && !ends_with_its_round(net, crew) {
+        let capped = tally.capped(limits);
+        if first > 0 && (capped || !ends_with_its_round(net, crew)) {
+            continue;
+        }
+        if capped {
+            if crew.airborne() > 0 {
+                crew.wait_at_its_limit(net, limits.until, since);
+            } else if !until_reached(net, limits) {
+                return Some(Ended::Capped);
+            }
             continue;
         }
         // A function the engine abandoned whose transition is switched off
@@ -1946,9 +1950,10 @@ fn ends_with_its_round(net: &Net, crew: &Crew) -> bool {
 /// It is judged by the count the tree keeps ([`Net::threads_in_use`]): a
 /// function come home since the round's first landing holds its share
 /// until the land phase lands its firing. The
-/// phase launches nothing once a limit, the fuse, a failure or a choice
+/// phase launches nothing once the fuse, a failure or a choice
 /// that cannot be made has ended the launching, nor while a function the
-/// engine abandoned has not returned ([`may_launch`]).
+/// engine abandoned has not returned ([`may_launch`]); and the tries due
+/// alone once the limit on launches is spent.
 fn launch_phase(
     net: &mut Net,
     crew: &mut Crew,
@@ -1957,10 +1962,7 @@ fn launch_phase(
     ending: &mut Ending,
 ) -> u64 {
     crew.collect();
-    if tally.capped(limits) {
-        ending.capped = true;
-    }
-    if !ending.is_clear() || !may_launch(net, crew, ending) {
+    if ending.is_stopped() || !may_launch(net, crew, tally.capped(limits), ending) {
         return 0;
     }
     // The tries due in every net of the tree that is not held still launch
@@ -1974,6 +1976,9 @@ fn launch_phase(
         above: net.held_from_around(),
     };
     let mut launched = tries.launch(net) as u64;
+    if tally.capped(limits) {
+        return launched;
+    }
     let mut timed = Vec::new();
     loop {
         let mut pass = Pass {
@@ -2002,7 +2007,7 @@ fn launch_phase(
         // A pass a function abandoned meanwhile stopped: the phase goes on
         // only as one beginning now would, and else ends as that one would,
         // failing the run where it does not wait for the function.
-        if blocked && !may_launch(net, crew, ending) {
+        if blocked && !may_launch(net, crew, false, ending) {
             return launched;
         }
         if this == 0 && !lapsed {
@@ -2017,8 +2022,10 @@ fn launch_phase(
 /// but while a firing of the run's own is out of time, its function
 /// abandoned or about to be, the round launches nothing and fails for
 /// nothing here: its land phase fails that firing, as timed out, and that
-/// is the error the run stops with.
-fn may_launch(net: &mut Net, crew: &Crew, ending: &mut Ending) -> bool {
+/// is the error the run stops with. Nor does one fail a run whose limit on
+/// launches is spent, `capped`, which would launch nothing new: it leaves the
+/// tries so held up.
+fn may_launch(net: &mut Net, crew: &Crew, capped: bool, ending: &mut Ending) -> bool {
     net.sweep_firings();
     net.tell_returned_within();
     match net.run_blocked() {
@@ -2027,7 +2034,7 @@ fn may_launch(net: &mut Net, crew: &Crew, ending: &mut Ending) -> bool {
         // the run waits for their return.
         Some(Ok(_)) => false,
         Some(Err(refused)) => {
-            if !crew.overdue() {
+            if !capped && !crew.overdue() {
                 ending.fail(StepError::FunctionStillRunning(refused));
             }
             false
@@ -2040,8 +2047,9 @@ fn may_launch(net: &mut Net, crew: &Crew, ending: &mut Ending) -> bool {
 /// ([`Crew::try_landed_again`]), and then the tries due
 /// in every net of the tree that is not held still launch, judged by the
 /// count the landings left, so that a try waiting for a thread launches in
-/// the round whose landing gave that thread back. None launches once a
-/// limit, the fuse or a failure has ended the launching, nor while a
+/// the round whose landing gave that thread back, the limit on launches spent
+/// or not. None launches once the fuse or a failure has ended the launching,
+/// nor while a
 /// function the engine abandoned has not returned anywhere in the tree,
 /// judged as at a launch phase ([`may_launch`]). Returns how many it
 /// launched.
@@ -2052,7 +2060,7 @@ fn launch_tries_landed(
     tally: &mut Tally,
     ending: &mut Ending,
 ) -> u64 {
-    if !ending.is_clear() || !may_launch(net, crew, ending) {
+    if ending.is_stopped() || !may_launch(net, crew, tally.capped(limits), ending) {
         return 0;
     }
     let again = crew.try_landed_again(net, limits, tally, ending);
@@ -2906,8 +2914,10 @@ impl Crew {
     /// `each_round`. The run lands them in its rounds, and their functions
     /// count against its thread limit. Each counts as landed or failed in its
     /// summary, not as launched by the run: one `each_round` launched was
-    /// counted as it was made ([`each_round_counted`]).
+    /// counted as it was made ([`each_round_counted`]). A later try of a
+    /// firing the run has on a try since over is taken over in its place.
     fn take_over(&mut self, net: &Net) {
+        self.let_go_of_tries_over();
         self.take_over_in(net, &mut Way::new());
     }
 
@@ -3044,6 +3054,13 @@ impl Crew {
         self.airborne.keys().any(|&(net, _)| net == id)
     }
 
+    /// The watch of the try of each firing [`in_flight_in`](Crew::in_flight_in)
+    /// the net `id`.
+    fn watches_in(&self, id: NetId) -> Vec<Arc<FunctionWatch>> {
+        let own = self.airborne.iter().filter(|((net, _), _)| *net == id);
+        own.map(|(_, each)| Arc::clone(&each.watch)).collect()
+    }
+
     /// Waits, blocked, until one of the functions the engine abandoned
     /// that `watches` watch returns, or the run is woken: what a run with
     /// nothing airborne does while such functions keep its net from
@@ -3126,6 +3143,17 @@ impl Crew {
     /// (`time.md` 21).
     fn wait_in_flight(&mut self, net: &Net, until: Option<SystemTime>, since: SystemTime) {
         let wake = net.waking(since).at.into_iter().chain(until).min();
+        self.wait_for_change_or(None, wake, &[]);
+    }
+
+    /// What a run at its limit on launches does with firings airborne once its
+    /// round, which looked at `since`, has nothing to do: it waits as
+    /// [`wait_in_flight`](Crew::wait_in_flight) says, but for a try or the
+    /// deadline of a firing between tries alone, since it launches nothing
+    /// else, which asks no function of a designer's.
+    fn wait_at_its_limit(&mut self, net: &Net, until: Option<SystemTime>, since: SystemTime) {
+        let next_try = net.next_try_wake_since(since);
+        let wake = next_try.into_iter().chain(until).min();
         self.wait_for_change_or(None, wake, &[]);
     }
 
@@ -3499,6 +3527,23 @@ impl Crew {
         launched as u64
     }
 
+    /// Forgets every try airborne that is over, its firing between tries or on
+    /// a later try, which is taken over anew while in flight
+    /// ([`take_over`](Crew::take_over)). Returns how many.
+    fn let_go_of_tries_over(&mut self) -> u64 {
+        let over: Vec<(NetId, FiringId)> = self
+            .airborne
+            .iter()
+            .filter(|(_, each)| each.firing.outcome().is_none() && each.tried())
+            .map(|(&key, _)| key)
+            .collect();
+        for &key in &over {
+            self.home.retain(|&(_, home)| home != key);
+            self.taken(key);
+        }
+        over.len() as u64
+    }
+
     /// Accounts for every firing airborne that has ended already, in the
     /// order the firings were launched: what a call of the program's
     /// `each_round` ended, by a wait, a catch-up or a cancel, or a round's
@@ -3507,19 +3552,7 @@ impl Crew {
     /// launches again. Returns how many it accounted for, a try over among
     /// them.
     fn account_ended(&mut self, net: &mut Net, tally: &mut Tally, ending: &mut Ending) -> u64 {
-        // A try that ended, its firing between tries or on a later try, is
-        // no longer airborne: a later try in flight is taken over again.
-        let tried: Vec<(NetId, FiringId)> = self
-            .airborne
-            .iter()
-            .filter(|(_, each)| each.firing.outcome().is_none() && each.tried())
-            .map(|(&key, _)| key)
-            .collect();
-        let mut accounted = tried.len() as u64;
-        for key in tried {
-            self.home.retain(|&(_, home)| home != key);
-            self.taken(key);
-        }
+        let mut accounted = self.let_go_of_tries_over();
         let mut ended: Vec<(u64, (NetId, FiringId))> = self
             .airborne
             .iter()
@@ -4388,7 +4421,8 @@ mod tests {
 
     /// A concurrent round looks for tries due once its landings are over,
     /// asking nothing after: a try that comes due as the run then waits for
-    /// `Slow` wakes it, and so does the run's instant (`time.md` 21). What
+    /// `Slow` wakes it, and so does the run's instant (`time.md` 21), at its
+    /// limit on launches too. What
     /// was due at the look wakes nothing: the wait then waits for `Slow`.
     #[test]
     fn a_wait_with_a_firing_in_flight_ends_as_a_try_or_the_run_s_instant_is_due() {
@@ -4433,8 +4467,10 @@ mod tests {
             let two = looked + Duration::from_secs(2);
             hand.move_on(Duration::from_secs(2));
             crew.wait_in_flight(&net, Some(two), looked);
+            crew.wait_at_its_limit(&net, Some(two), looked);
             hand.move_on(Duration::from_secs(3));
             crew.wait_in_flight(&net, None, looked);
+            crew.wait_at_its_limit(&net, None, looked);
             // `Slow` is the net's own: a sequential run chooses nothing.
             crew.wait_for_its_own(&net, looked);
             assert!(crew.home.is_empty(), "Slow's function runs still");

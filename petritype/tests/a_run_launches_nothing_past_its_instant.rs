@@ -358,8 +358,10 @@ enum Due {
 
 /// So does one whose limit is spent on `Tick`, at nine, before its instant,
 /// and which lands `Mix`, of a net no run fires in, once that has passed; a
-/// try as a timed transition, in both modes. It names nothing where nothing
-/// was due by the instant, nor where `Mix` lands before it.
+/// try as a timed transition, in both modes: `Tick` holds the run until `Mix`
+/// has returned, so that it makes no last round. It names nothing where nothing
+/// was due by the instant, nor where `Mix` lands before it: `Charge`'s try,
+/// due then, launches, no launch of a new firing.
 #[test]
 fn a_run_whose_limit_is_spent_names_what_came_due_as_it_landed_what_was_in_flight() {
     for mode in MODES {
@@ -381,8 +383,11 @@ fn a_run_whose_limit_is_spent_names_what_came_due_as_it_landed_what_was_in_fligh
                 b.clock(Clock::simulated(nine()).rate(1.0).source(hand.clone()));
                 let place = b.subnet_place("Lot", lot.build().unwrap());
                 b.stepping(place, Stepping::Passive);
+                let returns: Arc<Mutex<Option<Returns>>> = Arc::default();
+                let hears = Arc::clone(&returns);
                 doing(&mut b, "Tick", move || {
                     gate.open();
+                    hears.lock().unwrap().as_ref().unwrap().next();
                     nothing()
                 })
                 .inline();
@@ -401,6 +406,7 @@ fn a_run_whose_limit_is_spent_names_what_came_due_as_it_landed_what_was_in_fligh
                 net.subnet_scope(place.id(), |lot| lot.fire(None).unwrap())
                     .unwrap()
                     .expect("Mix");
+                *returns.lock().unwrap() = Some(Returns::of(&mut net));
                 let (_, limits) = until_ten(1);
                 let limits = Limits {
                     stop_after_n_firings: Some(1),
@@ -411,14 +417,8 @@ fn a_run_whose_limit_is_spent_names_what_came_due_as_it_landed_what_was_in_fligh
                 })
                 .unwrap();
                 assert_eq!(summary.counts.launched, 1, "{case}");
-                // Where the clock reads 8 as the run waits for `Tick`, that
-                // wait finds `Charge`'s try due and launches it, no launch
-                // of a new firing.
                 let tried_too = u64::from(lands == 8 && due == Due::Try);
-                assert!(
-                    (2..=2 + tried_too).contains(&summary.counts.landed),
-                    "{case}: {summary:?}"
-                );
+                assert_eq!(summary.counts.landed, 2 + tried_too, "{case}");
                 let expected = match due {
                     Due::Timed if lands == 15 => names("Bake", 5),
                     Due::Try if lands == 15 => names("Charge", 5),

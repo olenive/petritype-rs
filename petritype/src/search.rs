@@ -80,7 +80,7 @@
 //! has one only where its least fit.
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -537,6 +537,9 @@ struct Search<'s> {
     /// Each designer's filter this search asked of tokens, by the place
     /// they are in.
     asking: RefCell<Vec<(PlaceId, Asking<'s>)>>,
+    /// Whether no choice at all would find room
+    /// ([`note_whether_it_never_fits`](Search::note_whether_it_never_fits)).
+    never_fits: Cell<bool>,
 }
 
 impl<'s> Search<'s> {
@@ -571,6 +574,7 @@ impl<'s> Search<'s> {
             plain: std::cell::OnceCell::new(),
             works: std::cell::OnceCell::new(),
             asking: RefCell::default(),
+            never_fits: Cell::new(false),
         };
         if search.limited {
             search.take_all = transition
@@ -680,6 +684,38 @@ impl<'s> Search<'s> {
                 crate::place::count_u32(count),
                 self.reserved,
             )
+    }
+
+    /// Notes where no choice of the arcs beside the arc of every token at
+    /// `arc`, which the room in its place just refused, would find room, so
+    /// that the search does not try each. The arc takes every token it
+    /// would alone but those the others choose, so from all of them to that
+    /// many fewer, and the room needed only grows, or only shrinks, with
+    /// their number: where neither end fits, nothing between does. Not told
+    /// of an arc another limit bounds, or one with a filter over all.
+    fn note_whether_it_never_fits(&self, arc: usize, busy: Option<Busy>) {
+        let (place, _) = self.transition.inputs[arc];
+        let over_all = self.transition.filters[arc]
+            .as_ref()
+            .is_some_and(|filter| filter.over_all().is_some());
+        let (false, Some(slot)) = (over_all, slot_of(self.places, place)) else {
+            return;
+        };
+        let alone = self
+            .free_matches(arc, place, busy, &self.aside_in(place), usize::MAX)
+            .into_iter()
+            .filter(|&(at, _)| self.fits(arc, slot, at))
+            .count();
+        let others: u32 = self
+            .transition
+            .inputs
+            .iter()
+            .filter(|&&(other, kind)| other == place && !kind.inhibits())
+            .filter_map(|(_, kind)| kind.count.weight())
+            .sum();
+        let fewest = alone.saturating_sub(others as usize);
+        let fits = |count| self.own_place_fits(arc, count);
+        self.never_fits.set(!fits(alone) && !fits(fewest));
     }
 
     /// The filter of the arc at `arc`, its parameters read, never pinned.
@@ -1120,6 +1156,9 @@ impl<'s> Search<'s> {
             {
                 return true;
             }
+            if self.never_fits.get() {
+                break;
+            }
         }
         chosen[arc] = None;
         false
@@ -1249,7 +1288,11 @@ impl<'s> Search<'s> {
                 if nets_matter {
                     all.retain(|&(at, _)| self.fits(arc, slot, at));
                 }
-                if all.len() < at_least as usize || !self.own_place_fits(arc, all.len()) {
+                if all.len() < at_least as usize {
+                    return Candidates::none();
+                }
+                if !self.own_place_fits(arc, all.len()) {
+                    self.note_whether_it_never_fits(arc, busy);
                     return Candidates::none();
                 }
                 return Candidates::list(vec![Chosen::Many(all)]);

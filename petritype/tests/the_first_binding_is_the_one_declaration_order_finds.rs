@@ -18,8 +18,8 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     BindingFunction, Candidates, Clock, Event, Filter, Guard, InhibitorArc, Lent, Net, NetBuilder,
-    PlaceId, PlaceRef, Reach, ReadArc, ResetArc, Stepping, SurveyArc, TakeArc, Timing, TokenId,
-    TransitionId,
+    NotEnabledReason, PlaceId, PlaceRef, Reach, ReadArc, ResetArc, Stepping, SurveyArc, TakeArc,
+    Timing, TokenId, TransitionId,
 };
 
 // ----- a carrier whose room another arc's number follows --------------------
@@ -1086,6 +1086,43 @@ fn a_room_that_depends_on_the_tokens_chosen_sends_the_search_back() {
         }
     }
     assert!(compared > 500, "{compared} nets were compared");
+}
+
+/// Where no choice would find room, the first refusal is the last: the
+/// guard is asked of one token of a full place, not of each.
+#[test]
+fn a_room_that_no_choice_finds_is_refused_once() {
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut b = NetBuilder::new();
+    let p = b.place::<u32>("P");
+    b.capacity(p, 100);
+    b.seed(p, (0..100).map(|n| 2 * n + 1));
+    let calls = std::sync::Arc::clone(&asked);
+    let t = b
+        .transition(
+            "T",
+            (
+                TakeArc::new(p).named("a"),
+                ResetArc::new(p).filter(filter("even", even)).named("evens"),
+            ),
+            (p.named("new").at_most(2),),
+            |_: Lent<u32>, _: Vec<Lent<u32>>| (Vec::<u32>::new(),),
+        )
+        .guard(Guard::function("any", ("a",), move |a: &u32| {
+            calls.lock().expect("no panic").push(*a);
+            true
+        }))
+        .id();
+    let mut net = b.build().expect("the net builds");
+    net.check_kept_answers(false);
+    asked.lock().expect("no panic").clear();
+    let status = net.transition_status(t).expect("T");
+    assert!(!status.enabled);
+    assert!(
+        matches!(status.held_back, Some(NotEnabledReason::NoRoom { .. })),
+        "{status:?}"
+    );
+    assert_eq!(*asked.lock().expect("no panic"), [1]);
 }
 
 /// What the output arcs of [`room_case`] carry.

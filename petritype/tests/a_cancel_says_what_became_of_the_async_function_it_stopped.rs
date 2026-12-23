@@ -344,45 +344,70 @@ fn a_function_that_ended_before_the_cancel_came_to_it_is_not_said_to_have_stoppe
 }
 
 /// Nor is one whose executor let go of it as the cancel landed a firing in
-/// a net inside, before the cancel asked for its end.
+/// a net inside, before the cancel asked for its end: the letting go is told
+/// after the cancel, and is its source, as one after the asking is; and a
+/// panic of the future as it was dropped is the source of that.
 #[test]
-fn a_function_let_go_of_as_the_cancel_lands_is_not_said_to_have_stopped() {
-    let mut b = NetBuilder::new();
-    let bench = b.place::<u32>("Bench");
-    b.seed(bench, [1]);
-    let inputs = (TakeArc::new(bench).named("pot"),);
-    let glaze = b.transition("Glaze", inputs, (), |_: Lent<u32>| ()).id();
-    let shed = b.build().unwrap();
-    let mut b = NetBuilder::new();
-    let shed = b.subnet_place("Shed", shed);
-    let rack = b.place::<u32>("Rack");
-    b.seed(rack, [7]);
-    let inputs = (TakeArc::new(rack).named("pot"),);
-    let dry = b
-        .transition_async("Dry", inputs, (), |_: Loan<u32>| {
-            std::future::pending::<()>()
-        })
-        .id();
-    let mut net = b.build().unwrap();
-    let by_hand = ByHand::new();
-    net.set_spawner(by_hand.spawner()).unwrap();
-    let returns = Returns::of(&mut net);
-    let firing = net.fire(dry).unwrap().expect("named");
-    by_hand.run_until_stalled();
-    let glazed = net.subnet_scope(shed.id(), |shed| shed.fire(glaze));
-    glazed.unwrap().unwrap().expect("named");
-    returns.next();
-    let executor = by_hand.clone();
-    net.observe(move |event, _, _| {
-        if matches!(event, Event::Landed { .. }) {
-            executor.let_go_of_all();
+fn a_function_let_go_of_as_the_cancel_lands_is_told_so_after_the_cancel() {
+    /// Panics as it is dropped, where it does.
+    struct Dropped(bool);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            assert!(!self.0, "the pot fell");
         }
-    });
-    assert_eq!(net.cancel_in_flight().len(), 2);
-    assert_eq!(by_hand.tasks(), 0, "let go of");
-    let failed = failure(&firing);
-    assert_eq!(failed.kind, FailureKind::Cancelled);
-    assert_eq!(failed.error_text(), CANCELLED);
+    }
+    for falls in [false, true] {
+        let mut b = NetBuilder::new();
+        let bench = b.place::<u32>("Bench");
+        b.seed(bench, [1]);
+        let inputs = (TakeArc::new(bench).named("pot"),);
+        let glaze = b.transition("Glaze", inputs, (), |_: Lent<u32>| ()).id();
+        let shed = b.build().unwrap();
+        let mut b = NetBuilder::new();
+        let shed = b.subnet_place("Shed", shed);
+        let rack = b.place::<u32>("Rack");
+        b.seed(rack, [7]);
+        let inputs = (TakeArc::new(rack).named("pot"),);
+        let dry = b
+            .transition_async("Dry", inputs, (), move |_: Loan<u32>| async move {
+                let _held = Dropped(falls);
+                std::future::pending::<()>().await;
+            })
+            .id();
+        let mut net = b.build().unwrap();
+        let by_hand = ByHand::new();
+        net.set_spawner(by_hand.spawner()).unwrap();
+        let returns = Returns::of(&mut net);
+        let firing = net.fire(dry).unwrap().expect("named");
+        by_hand.run_until_stalled();
+        let glazed = net.subnet_scope(shed.id(), |shed| shed.fire(glaze));
+        glazed.unwrap().unwrap().expect("named");
+        returns.next();
+        let executor = by_hand.clone();
+        net.observe(move |event, _, _| {
+            if matches!(event, Event::Landed { .. }) {
+                executor.let_go_of_all();
+            }
+        });
+        assert_eq!(net.cancel_in_flight().len(), 2, "falls {falls}");
+        assert_eq!(by_hand.tasks(), 0, "let go of");
+        let failed = failure(&firing);
+        assert_eq!(failed.kind, FailureKind::Cancelled);
+        let let_go = "the executor of its async function let go of its task before the function \
+                      returned";
+        assert_eq!(
+            failed.error_text(),
+            format!("{CANCELLED}; then its transition function failed: {let_go}"),
+            "falls {falls}"
+        );
+        let cause = std::error::Error::source(&*failed.error).expect("why it has no result");
+        assert_eq!(cause.to_string(), let_go, "falls {falls}");
+        let panicked = cause.source().map(ToString::to_string);
+        assert_eq!(
+            panicked.as_deref(),
+            falls.then_some("panicked: the pot fell")
+        );
+    }
 }
 
 /// A cancel of a firing between tries stops nothing: the try, stopped at

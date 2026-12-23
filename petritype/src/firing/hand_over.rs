@@ -1251,6 +1251,21 @@ impl FunctionWatch {
         self.phase().let_go_in_time()
     }
 
+    /// Where the executor of an async function let go of its task before
+    /// its firing ran out of a limit or a cancel of it was asked: that, as
+    /// what a cancel that then ends the firing tells after itself, a panic
+    /// of its future as it was dropped its source.
+    pub(crate) fn let_go_failure(&self) -> Option<SharedError> {
+        if !self.let_go_in_time() {
+            return None;
+        }
+        let let_go = LetGo::default();
+        if let Some(panicked) = self.failed_late() {
+            let _ = let_go.panicked.set(panicked);
+        }
+        Some(Arc::new(let_go))
+    }
+
     /// Whether the executor of an async function let go of its task
     /// unfinished, its firing out of a limit by then: the firing fails by
     /// that limit, whatever tries remain.

@@ -448,6 +448,10 @@ impl Net {
             }
         };
         self.mark_transition(transition);
+        // Asked before the cancel abandons the function here.
+        let let_go = matches!(ending, Ending::Cancelled)
+            .then(|| watch.let_go_failure())
+            .flatten();
         // A dropped firing's function does not run on: `start` keeps the
         // firing's mark with its transition function, and `run` returns
         // only once the function returned or was given up at a limit, which
@@ -503,11 +507,22 @@ impl Net {
         let in_time = watch.take_in_time();
         let mut away = waiting.is_none() && !dropped;
         let mut own = None;
-        let came_to = match kind {
+        let came_to = match (kind, &let_go) {
+            // Its executor let go of its task before the cancel was asked.
+            (_, Some(let_go)) => {
+                own = Some(Arc::clone(let_go));
+                Some(CameTo {
+                    later: LaterFailure::shared(
+                        FailureKind::TransitionFunction,
+                        Arc::clone(let_go),
+                    ),
+                    nets: None,
+                })
+            }
             // A wait that failed between tries follows no function but
             // the try it was asked for, and a try whose parameter could not
             // be copied follows none.
-            FailureKind::NetFunction | FailureKind::ParameterCopy if !after_try => None,
+            (FailureKind::NetFunction | FailureKind::ParameterCopy, _) if !after_try => None,
             // The result of a function abandoned as it ran, which returned
             // before this call ended its firing, is told with its return.
             _ => watch.take_came_to().or_else(|| {

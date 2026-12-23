@@ -270,7 +270,7 @@ fn a_load_gives_a_clock_only_to_a_net_at_rest() {
     assert_eq!(error["code"], "invalid_params", "{lines:#?}");
     let message = error["message"].as_str().unwrap();
     assert!(
-        message.contains("reserved or in flight") && message.contains("at rest"),
+        message.contains("reserved, in flight or between tries") && message.contains("at rest"),
         "{message}"
     );
 }

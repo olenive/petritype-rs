@@ -817,6 +817,52 @@ fn a_timing_that_fails_is_told_as_a_failing_priority() {
     assert_eq!(stopped["reason"], "transition_failed", "{lines:#?}");
 }
 
+/// A timing whose function panics is told with the panic's words, of the
+/// loaded net or one inside, as a panicking guard is: in the answer to a
+/// `fire` and in the stop of a run.
+#[test]
+fn a_timing_that_panics_is_told_with_the_panic_s_words() {
+    fn oven() -> NetBuilder {
+        let mut b = NetBuilder::new();
+        b.transition("Bake", (), (), || ())
+            .inline()
+            .timing(Timing::function(
+                "sundial",
+                (),
+                |_: SystemTime| -> Option<SystemTime> { panic!("no sun") },
+            ));
+        b
+    }
+    for inside in [false, true] {
+        let entry = NetEntry::new("bakery", move |_: &Params| {
+            if !inside {
+                return Ok(oven().build()?);
+            }
+            let mut b = NetBuilder::new();
+            b.subnet_place("Oven", oven().build()?);
+            Ok(b.build()?)
+        });
+        let mut h = H::over(vec![entry]);
+        h.load("bakery", still());
+        let net = if inside {
+            let id = &h.state()["marking"]["places"]["Oven"]["subnet"]["nested_id"];
+            let id = id.as_str().expect("its nested id").to_owned();
+            format!(" inside the net with nested_id {id}")
+        } else {
+            String::new()
+        };
+        let words = format!("the timing of transition \"Bake\"{net} panicked: no sun");
+        let refused = h.error("fire", json!({}));
+        assert_eq!(refused["code"], "net_function_failed");
+        let message = refused["message"].as_str().expect("words");
+        assert!(message.ends_with(&words), "{message}");
+        let lines = h.send("start", json!({}));
+        let stopped = first(&lines, "execution_stopped");
+        let message = stopped["message"].as_str().expect("words");
+        assert!(message.ends_with(&words), "{message}");
+    }
+}
+
 /// A transition whose timing failed tells its priority, and what outranks
 /// it, as the Python runner writes them (PROTOCOL.md §5.2): in a state and
 /// in an `enabled`.

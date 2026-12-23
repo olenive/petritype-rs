@@ -880,8 +880,8 @@ fn judging(b: &mut NetBuilder, judged: Judged) {
 }
 
 /// `Move`, due at the instant, is the last turn's firing, and enables
-/// `Judge`, whose function fails: the net stops with that, as the library's
-/// run ends with it. On a clock that moves it stopped `until_reached`. The
+/// `Judge`, whose function fails: the net stops with that, in the panic's
+/// words, as the library's run ends with it. On a clock that moves it stopped `until_reached`. The
 /// stop there does not ask the function again: it failed as `Move`'s
 /// landing was told.
 #[test]
@@ -906,14 +906,10 @@ fn an_error_a_started_net_meets_at_until_stops_it_on_either_clock() {
                 found["reason"], "transition_failed",
                 "{judged:?}, moving {moving}: {found}"
             );
-            let words = match judged {
-                Judged::Timing => "the timing of transition \"Judge\" failed",
-                _ => "cannot read it",
-            };
             assert!(
                 found["message"]
                     .as_str()
-                    .is_some_and(|message| message.contains(words)),
+                    .is_some_and(|message| message.contains("cannot read it")),
                 "{judged:?}, moving {moving}: {found}"
             );
             found.as_object_mut().unwrap().remove("marking_stamp");

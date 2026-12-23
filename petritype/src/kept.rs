@@ -65,7 +65,7 @@
 use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::clock::SystemTime;
 use crate::deep::Busy;
@@ -409,6 +409,9 @@ pub(crate) struct Waits {
     /// ([`Net::pend_external`]), and then only a reading notes it
     /// ([`Net::note_waits`]), the change of an event not.
     pub(crate) pending: Vec<(usize, bool)>,
+    /// Per transition, by index: what its timing's function panicked with
+    /// as the due instant of its wait was last worked out, if it did.
+    pub(crate) panics: Vec<Option<Arc<str>>>,
 }
 
 impl Waits {
@@ -503,6 +506,7 @@ impl Kept {
             // Each timed transition is noted when the net is made.
             waits: Mutex::new(Waits {
                 each: vec![None; transitions.len()],
+                panics: vec![None; transitions.len()],
                 pending: transitions
                     .iter()
                     .enumerate()

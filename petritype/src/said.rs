@@ -573,7 +573,7 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
 /// What a [`SelectionFailed`] says, the net that chose known by its id.
 fn selection(failed: &SelectionFailed) -> Said {
     Said::of_pieces(
-        selection_pieces(&failed.why, inside_net(&failed.path), false),
+        selection_pieces(failed.fault(), inside_net(&failed.path), false),
         &[(failed.nested_id(), None)],
     )
 }

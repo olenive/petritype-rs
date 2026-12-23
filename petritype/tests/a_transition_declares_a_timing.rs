@@ -874,10 +874,21 @@ fn a_timing_that_fails_is_treated_as_a_failing_priority() {
             Err(failed) => assert!(is_timing_failed(&failed.why), "{name}: {failed}"),
             other => panic!("{name}: the choice cannot be made, not {other:?}"),
         }
+        // A panic is told in its own words, as a panicking wait's is.
+        let words = match name {
+            "Panics" => " panicked: a timing that panics",
+            _ => {
+                " failed: it answered no instant it is due, so no transition can be chosen \
+                  until it does"
+            }
+        };
         match net.fire(None) {
             Err(NetError::SelectionFailed(failed)) => {
                 assert!(is_timing_failed(&failed.why), "{name}: {failed}");
-                assert!(failed.to_string().contains("timing"), "{failed}");
+                assert_eq!(
+                    failed.to_string(),
+                    format!("the timing of transition {name:?} ({failing:?}){words}")
+                );
             }
             other => panic!("{name}: the choice cannot be made, not {other:?}"),
         }
@@ -888,12 +899,43 @@ fn a_timing_that_fails_is_treated_as_a_failing_priority() {
         match drivers::run(&mut net, Mode::Sequential, Limits::default()) {
             Err(DriverError::SelectionFailed { error, summary }) => {
                 assert!(is_timing_failed(&error.why), "{name}: {error}");
+                assert!(error.to_string().ends_with(words), "{name}: {error}");
                 assert_eq!(summary.counts.launched, 0);
             }
             other => panic!("{name}: the run stops on the choice, not {other:?}"),
         }
         assert_eq!(net.counts().launched, 0, "{name}: nothing fired");
     }
+
+    // One whose parameter's value it panicked at tells the panic no longer
+    // once it answers no instant at another.
+    let mut b = still();
+    b.param("proof", 0_u32);
+    timed(
+        &mut b,
+        "Prove",
+        Timing::function(
+            "proof",
+            ("proof",),
+            |_: SystemTime, &proof: &u32| -> Option<SystemTime> {
+                assert!(proof > 0, "no proof");
+                None
+            },
+        ),
+    );
+    let mut net = b.build().unwrap();
+    let said = |net: &Net| net.firable().unwrap_err().to_string();
+    assert!(
+        said(&net).ends_with(" panicked: no proof"),
+        "{}",
+        said(&net)
+    );
+    net.set_param("proof", 1_u32).unwrap();
+    assert!(
+        said(&net).contains("it answered no instant"),
+        "{}",
+        said(&net)
+    );
 
     // A parameter that holds what the timing cannot use: fixed, it fires.
     let mut b = still();

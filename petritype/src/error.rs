@@ -5884,7 +5884,7 @@ fn reach_sentence(transition: &str, arc: &str, place: &str, why: &OutputFault) -
 /// [`FiringFailed`] does.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("{}", selection_message(.why, .path, .names.as_deref()))]
+#[error("{}", selection_message((.why, .panic.as_deref()), .path, .names.as_deref()))]
 pub struct SelectionFailed {
     /// Which choice could not be made.
     pub why: SelectionFault,
@@ -5898,6 +5898,9 @@ pub struct SelectionFailed {
     /// The way's places and nets by name, for the message; `None` for the
     /// net's own choice.
     pub names: Option<Box<CarrierNames>>,
+    /// What the function of a timing that failed panicked with, if it did,
+    /// for the message.
+    panic: Option<std::sync::Arc<str>>,
 }
 
 /// The nested id of the net that chose, kept in eight bytes, as one more
@@ -5934,7 +5937,26 @@ impl SelectionFailed {
             why,
             path: Vec::new(),
             chose: None,
+            panic: None,
         }
+    }
+
+    /// [`new`](SelectionFailed::new) for `why`, a timing that failed, its
+    /// function having panicked with `panic` where it did.
+    pub(crate) fn of_timing(
+        why: SelectionFault,
+        panic: Option<std::sync::Arc<str>>,
+    ) -> SelectionFailed {
+        SelectionFailed {
+            panic,
+            ..SelectionFailed::new(why)
+        }
+    }
+
+    /// The fault, with what a timing's function panicked with, as
+    /// [`selection_pieces`] says them.
+    pub(crate) fn fault(&self) -> (&SelectionFault, Option<&str>) {
+        (&self.why, self.panic.as_deref())
     }
 
     /// The nested id of the net that chose, the one
@@ -5978,7 +6000,7 @@ impl SelectionFailed {
     /// ```
     pub fn message_naming(&self, net: &str) -> String {
         worded(
-            &selection_pieces(&self.why, inside_net(&self.path), false),
+            &selection_pieces(self.fault(), inside_net(&self.path), false),
             &[Wording::Given(net, net)],
         )
     }
@@ -6009,9 +6031,10 @@ pub enum SelectionFault {
     },
     /// An enabled transition's [timing](crate::timing) failed: its
     /// function answered no instant or panicked, or a parameter its
-    /// standard timing reads holds a value it cannot use. Which
-    /// transitions are firable needs it, as it needs every priority, so
-    /// this names the first, in declaration order.
+    /// standard timing reads holds a value it cannot use. The message says
+    /// what a function that panicked panicked with. Which transitions are
+    /// firable needs it, as it needs every priority, so this names the
+    /// first, in declaration order.
     TimingFailed {
         /// The transition whose timing failed.
         transition: TransitionId,
@@ -6040,7 +6063,7 @@ pub enum SelectionFault {
 
 /// The message of a [`SelectionFailed`].
 fn selection_message(
-    why: &SelectionFault,
+    why: (&SelectionFault, Option<&str>),
     path: &[PathStep],
     names: Option<&CarrierNames>,
 ) -> String {
@@ -6058,8 +6081,13 @@ fn selection_message(
 
 /// The pieces of the message of a [`SelectionFailed`], `inside` saying
 /// where the net that chose is, and each transition's id beside its name
-/// when `ids` is true.
-pub(crate) fn selection_pieces(why: &SelectionFault, inside: Vec<Piece>, ids: bool) -> Vec<Piece> {
+/// when `ids` is true. `why` is the fault, with what a timing's function
+/// panicked with, if it did.
+pub(crate) fn selection_pieces(
+    (why, panic): (&SelectionFault, Option<&str>),
+    inside: Vec<Piece>,
+    ids: bool,
+) -> Vec<Piece> {
     let named = |name: &str, transition: TransitionId| {
         if ids {
             format!("{name:?} ({transition:?})")
@@ -6088,9 +6116,12 @@ pub(crate) fn selection_pieces(why: &SelectionFault, inside: Vec<Piece>, ids: bo
         ),
         SelectionFault::TimingFailed { transition, name } => (
             format!("the timing of transition {}", named(name, *transition)),
-            " failed: it answered no instant it is due, so no transition can be chosen until \
-             it does"
-                .to_owned(),
+            match panic {
+                Some(panic) => format!(" panicked: {panic}"),
+                None => " failed: it answered no instant it is due, so no transition can be \
+                         chosen until it does"
+                    .to_owned(),
+            },
         ),
         SelectionFault::Declined { offered } => (
             "the selector".to_owned(),

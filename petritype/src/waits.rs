@@ -26,8 +26,11 @@
 //! start, kept until the start or a parameter the timing reads changes.
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::Arc;
 
 use crate::clock::SystemTime;
+use crate::error::{Panicked, SelectionFailed, SelectionFault};
+use crate::ids::TransitionId;
 use crate::kept::Wait;
 use crate::net::Net;
 
@@ -183,9 +186,15 @@ impl Net {
                 (true, Some(wait @ Wait { due: Some(_), .. })) => Some(wait),
                 (true, wait) => {
                     let start = wait.map_or(now, |wait| wait.start);
+                    let due = self.due_from(index, start);
+                    let (due, panic) = match due {
+                        Ok(due) => (Ok(due), None),
+                        Err(panic) => (Err(()), panic),
+                    };
+                    self.kept.waits().panics[index] = panic;
                     Some(Wait {
                         start,
-                        due: Some(self.due_from(index, start)),
+                        due: Some(due),
                     })
                 }
             };
@@ -194,15 +203,26 @@ impl Net {
     }
 
     /// The due instant of the timed transition at `index` for `start`, or
-    /// `Err` where its timing fails.
-    fn due_from(&self, index: usize, start: SystemTime) -> Result<SystemTime, ()> {
+    /// `Err` where its timing fails, with the panic's message where its
+    /// function panicked.
+    fn due_from(&self, index: usize, start: SystemTime) -> Result<SystemTime, Option<Arc<str>>> {
         let Some(timing) = &self.transitions[index].timing else {
-            return Err(());
+            return Err(None);
         };
-        catch_unwind(AssertUnwindSafe(|| timing.due(start, &self.params)))
-            .ok()
-            .flatten()
-            .ok_or(())
+        match catch_unwind(AssertUnwindSafe(|| timing.due(start, &self.params))) {
+            Ok(due) => due.ok_or(None),
+            Err(payload) => Err(Some(Panicked::from_payload(payload).message.into())),
+        }
+    }
+
+    /// Why the timing of the transition at `index` failed, as the choice
+    /// that met [`Gate::Failed`] tells it.
+    pub(crate) fn timing_failed(&self, index: usize) -> SelectionFailed {
+        let fault = SelectionFault::TimingFailed {
+            transition: TransitionId::of(self.id, index),
+            name: self.transitions[index].name.clone(),
+        };
+        SelectionFailed::of_timing(fault, self.kept.waits().panics[index].clone())
     }
 
     /// The wait of the transition at `index`, noted afresh first outside a

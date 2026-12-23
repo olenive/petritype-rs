@@ -1000,10 +1000,7 @@ impl Net {
                 ..ranked
             }),
             Gate::Later(_) | Gate::NotEnabled => Ok(Ranked::NONE),
-            Gate::Failed => Err(SelectionFailed::new(SelectionFault::TimingFailed {
-                transition: TransitionId::of(self.id, index),
-                name: self.transitions[index].name.clone(),
-            })),
+            Gate::Failed => Err(self.timing_failed(index)),
         }
     }
 

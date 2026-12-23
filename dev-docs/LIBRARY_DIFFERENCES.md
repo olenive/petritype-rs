@@ -81,7 +81,7 @@ level.
 | A write refused by encapsulation, by an arc's reach or by a firing that holds the net (2026-12-23) | `… the net is encapsulated, so from outside it only its ports may be written. To make it land, …`. | `… from outside net "Post" (nested_id 0), which is encapsulated: from outside it, tokens are written only at its ports, and "Ledger" is not one. …`. | None. |
 | A result an output arc does not allow, and most refusals when a net is built (2026-12-23) | `output arc 'soups_out' to 'Counter' declares as many as soups, 2 here for each firing, and this firing produced 1 along it: …`. | `output arc "soups_out" of transition "Line Up" carries as many tokens as soups took, … and the firing produced 1: …`. | None. |
 | A request's params, a filter or a control's value not of the shape asked (2026-12-23) | Mostly with the value given: `'by' is a number of seconds, 0 or more, not 'x'`. | Mostly what is asked alone: `"by" is a number of seconds, 0 or more`; a key's value in its `Debug` form, `Int(3)`. | None. |
-| A deadline or a wait between tries whose function fails (2026-12-23) | The error alone: `RuntimeError: it broke`. | With what failed: `the net_time_deadline of firing 1 of transition "T" panicked: it broke`. | None. |
+| A deadline, a wait between tries or a timing whose function fails (2026-12-23) | The error alone: `RuntimeError: it broke`. | With what failed: `the net_time_deadline of firing 1 of transition "T" panicked: it broke`. | None. |
 | A selector that declines, a priority not finite (2026-12-23) | Names the function: `the selector 'sd' declined among ['T']; …`. | Does not: `the selector chose nothing; it was offered the firable transitions ["T"], …`. | None. |
 
 ## DOT drawings
@@ -108,5 +108,4 @@ The rules' Drawn lines give only what both libraries write.
 | Defect | Confirmed in | The other library |
 |---|---|---|
 | A restored net counts its firings on from those the template's factory made while building it, not from 1 as a duplicate does (2026-12-23). | Rust (`petritype/tests/where_the_two_libraries_differ.rs`). | The same. The rules say nothing of it: `from-outside.md` 15 speaks of a duplicate. |
-| A timing whose function panics is told as one that `answered no instant it is due`, its own words lost but to the panic hook (2026-12-23). | Rust: `SelectionFault::TimingFailed` holds no cause. | Python raises what the function raised, as Rust does for a deadline. |
 | An observer attached with `stop_on_failure` that fails as told of a `Launched` or a `Reserved` in a net inside, by an unnamed fire or a run, stops nothing: the call goes on, the failure logged and counted alone (2026-12-23). | Python, against what `NetOperations.observe` says; one told of a `Landed` or a `TryLaunched` there does stop it. | Rust's panic goes on once the firing has landed. |

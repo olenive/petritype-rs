@@ -285,7 +285,8 @@ impl H {
     }
 
     /// The `key_failed` notification of the bay's key, at the stamp of the
-    /// last line of `told` before it, the net `running` or not.
+    /// last line of `told` before it, the net `running`, for the first time,
+    /// or not yet.
     fn key_failed(&mut self, running: bool) -> Value {
         json!({"method": "key_failed", "params": {
             "data": data(),
@@ -293,6 +294,7 @@ impl H {
             "message": WORDS,
             "marking_stamp": self.stamp(),
             "running": running,
+            "running_stamp": u64::from(running),
         }})
     }
 
@@ -309,7 +311,7 @@ impl H {
             "error_type": error_type,
             "message": message,
             "marking_stamp": self.stamp(),
-            "running": false,
+            "running": false, "running_stamp": 2,
         });
         if reason == "key_failed" {
             params["data"] = data();

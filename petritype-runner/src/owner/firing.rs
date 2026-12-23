@@ -368,7 +368,8 @@ impl Owner {
                 .inner
                 .get(&found.nested_id)
                 .map_or(0, |inner| inner.marking_stamp),
-            running: loaded.running,
+            running: loaded.running.is,
+            running_stamp: loaded.running.stamp,
             path: Some(found.path.clone()),
             nested_id: Some(found.nested_id.to_string()),
         })
@@ -420,7 +421,8 @@ impl Owner {
                 .inner
                 .get(&found.nested_id)
                 .map_or(0, |inner| inner.marking_stamp),
-            running: loaded.running,
+            running: loaded.running.is,
+            running_stamp: loaded.running.stamp,
             path: Some(found.path.clone()),
             nested_id: Some(found.nested_id.to_string()),
         })
@@ -825,7 +827,8 @@ impl Owner {
                     firings,
                     reserved: (!reserved.is_empty()).then_some(reserved),
                     marking_stamp,
-                    running: loaded.running,
+                    running: loaded.running.is,
+                    running_stamp: loaded.running.stamp,
                     path: None,
                     nested_id: None,
                 },
@@ -853,7 +856,7 @@ impl Owner {
         if self.hosted || self.loaded.is_none() {
             return 0;
         }
-        let runs = self.loaded_ref().running;
+        let runs = self.loaded_ref().running.is;
         let act = |net: &mut Net| match runs {
             true => net.catch_up_of_a_run(),
             false => net.catch_up_deep(),
@@ -862,7 +865,7 @@ impl Owner {
         loaded.tried_at = loaded.net.now();
         loaded.let_go = false;
         let net = &mut loaded.net;
-        let caught = match loaded.until.filter(|_| loaded.running) {
+        let caught = match loaded.until.filter(|_| loaded.running.is) {
             Some(until) => {
                 let (caught, past) = net.in_a_run_until(until, false, act);
                 loaded.keep_past(past);
@@ -886,7 +889,7 @@ impl Owner {
         self.may_have_held_back(stops);
         if let Some(refused) = refused {
             let loaded = self.loaded_ref();
-            if loaded.running && !stops && loaded.failed_while_running.is_none() {
+            if loaded.running.is && !stops && loaded.failed_while_running.is_none() {
                 let refusal = self.refusal("the run's next firing", &[], (refused, launches));
                 self.stop_refused(refusal, out);
             }
@@ -896,7 +899,7 @@ impl Owner {
                 "petritype-runner: the net's own code panicked landing a firing: {}",
                 panic_message(panic.as_ref())
             );
-            if own_panic && self.loaded_ref().running {
+            if own_panic && self.loaded_ref().running.is {
                 self.stop_on(
                     "panic",
                     format!(
@@ -935,7 +938,7 @@ impl Owner {
     /// §6.3).
     fn may_have_held_back(&mut self, key: bool) {
         let loaded = self.loaded_mut();
-        loaded.let_go |= loaded.running && (key || loaded.failed_while_running.is_some());
+        loaded.let_go |= loaded.running.is && (key || loaded.failed_while_running.is_some());
     }
 
     /// Keeps a running net going (PROTOCOL.md §6.3): once the run's own
@@ -960,7 +963,7 @@ impl Owner {
             return;
         };
         // A hosted net is the host program's to fire, running or not.
-        if self.hosted || !loaded.running {
+        if self.hosted || !loaded.running.is {
             return;
         }
         loaded.recheck_at = None;
@@ -1018,7 +1021,7 @@ impl Owner {
         if self.loaded_ref().net.in_flight_summary().between_tries > 0 {
             launches = self.catch_up(out);
             // A key that failed in it stopped the run, or a firing does.
-            if !self.loaded_ref().running || self.stop_on_told(None, out) {
+            if !self.loaded_ref().running.is || self.stop_on_told(None, out) {
                 return;
             }
             // An inline try ran as `until` passed.
@@ -1098,7 +1101,7 @@ impl Owner {
                 }
                 // A failure the turn's call met, landing what had returned
                 // before it launched, stops the run now.
-                if self.loaded_ref().running {
+                if self.loaded_ref().running.is {
                     self.stop_on_told(Some(&firing), out);
                 }
             }
@@ -1233,7 +1236,8 @@ impl Owner {
                 error_type: super::KEY_FAILED.to_owned(),
                 message: refused.to_string(),
                 marking_stamp: self.marking_stamp,
-                running: self.loaded_ref().running,
+                running: self.loaded_ref().running.is,
+                running_stamp: self.loaded_ref().running.stamp,
             },
         );
     }
@@ -1262,7 +1266,8 @@ impl Owner {
                 path,
                 nested_id,
                 marking_stamp,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             }
         } else {
             Notification::ThreadUnavailable {
@@ -1273,7 +1278,8 @@ impl Owner {
                 path,
                 nested_id,
                 marking_stamp,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             }
         };
         push(out, told);
@@ -1289,6 +1295,7 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) {
         self.halt();
+        let running = self.running();
         push(
             out,
             Notification::ExecutionStopped {
@@ -1299,7 +1306,8 @@ impl Owner {
                 next_due: None,
                 waiting: None,
                 marking_stamp: self.marking_stamp,
-                running: false,
+                running: running.is,
+                running_stamp: running.stamp,
             },
         );
     }
@@ -1315,6 +1323,7 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) {
         self.halt();
+        let running = self.running();
         push(
             out,
             Notification::ExecutionStopped {
@@ -1325,7 +1334,8 @@ impl Owner {
                 next_due,
                 waiting,
                 marking_stamp: self.marking_stamp,
-                running: false,
+                running: running.is,
+                running_stamp: running.stamp,
             },
         );
     }
@@ -1363,7 +1373,7 @@ impl Owner {
     /// A running net's `until` and its clock's reading, on a clock that
     /// moves.
     fn run_clock(&self) -> Option<(petritype::SystemTime, petritype::SystemTime)> {
-        let loaded = self.loaded.as_ref().filter(|loaded| loaded.running)?;
+        let loaded = self.loaded.as_ref().filter(|loaded| loaded.running.is)?;
         let until = loaded.until?;
         (loaded.net.clock_rate() != Some(0.0)).then(|| (until, loaded.net.now()))
     }
@@ -1470,7 +1480,7 @@ impl Owner {
     /// it had yet to stop on go with it.
     pub(super) fn halt(&mut self) {
         let loaded = self.loaded_mut();
-        loaded.running = false;
+        loaded.running.set(false);
         loaded.until = None;
         loaded.until_turn = None;
         loaded.over = false;
@@ -1576,7 +1586,7 @@ impl Owner {
         let loaded = self.loaded_mut();
         loaded.idle = true;
         let now = loaded.net.now();
-        let named = (loaded.net.id(), loaded.name);
+        let (named, running) = ((loaded.net.id(), loaded.name), loaded.running);
         let waiting =
             waiting.map(|waiting| super::waiting::wire(&loaded.net, &[], None, named, &waiting));
         push(
@@ -1586,7 +1596,8 @@ impl Owner {
                 next_due: next_due.map(iso8601),
                 waiting,
                 marking_stamp: self.marking_stamp,
-                running: true,
+                running: running.is,
+                running_stamp: running.stamp,
             },
         );
     }

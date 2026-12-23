@@ -24,6 +24,8 @@ pub struct State {
     pub marking_stamp: u64,
     /// See PROTOCOL.md §4.
     pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
     /// The clock the net goes by, the loaded net's for a net inside it.
     pub clock: Clock,
     /// The shape, by names.

@@ -218,7 +218,7 @@ fn what_the_host_fires_is_told_logged_and_counted() {
         launched,
         json!({"firing": 1, "transition": "Double",
                "tokens": [{"arc": "inbox", "place": "Inbox", "id": "0", "does": "take"}],
-               "marking_stamp": 1, "running": true})
+               "marking_stamp": 1, "running": true, "running_stamp": 1})
     );
     let mut landed = lines[1]["params"].clone();
     took(&mut landed);
@@ -226,7 +226,7 @@ fn what_the_host_fires_is_told_logged_and_counted() {
         landed,
         json!({"firing": 1, "transition": "Double",
                "produced": [{"arc": "out", "place": "Out", "id": "2", "label": "2"}],
-               "marking_stamp": 2, "running": true})
+               "marking_stamp": 2, "running": true, "running_stamp": 1})
     );
 
     // The second firing empties Inbox, so nothing is enabled any more.
@@ -525,7 +525,7 @@ fn a_firing_the_program_cancels_is_told_as_cancelled_and_its_return_later() {
         json!({"firing": 2, "transition": "Double", "kind": "cancelled",
                "error": "the firing was cancelled before it landed", "abandoned": true,
                "put_back": [{"arc": "inbox", "place": "Inbox", "id": "1"}],
-               "marking_stamp": 4, "running": true})
+               "marking_stamp": 4, "running": true, "running_stamp": 1})
     );
     assert_eq!(
         lines[1]["params"]["transitions"],
@@ -560,7 +560,7 @@ fn a_firing_the_program_cancels_is_told_as_cancelled_and_its_return_later() {
     assert_eq!(methods(&lines), ["function_returned", "enabled"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"firing": 2, "transition": "Double", "marking_stamp": 5, "running": true})
+        json!({"firing": 2, "transition": "Double", "marking_stamp": 5, "running": true, "running_stamp": 1})
     );
     assert_eq!(
         lines[1]["params"]["transitions"],
@@ -665,6 +665,26 @@ fn set_running_changes_what_every_later_line_says() {
     assert_eq!(heartbeat["params"]["marking_stamp"], 2);
 }
 
+/// `running_stamp` rises as the program says otherwise than before, and
+/// stays where it says the same again (PROTOCOL.md §4).
+#[test]
+fn set_running_raises_running_stamp_only_where_it_changes_running() {
+    let mut host = Host::new("doubler", doubler());
+    let mut told = Vec::new();
+    for running in [true, false, false, true] {
+        host.set_running(running);
+        let heartbeat: Value = serde_json::from_str(&host.heartbeat()).expect("JSON");
+        for said in [
+            &heartbeat["params"],
+            &result(&mut host, "get_state", json!({})),
+        ] {
+            assert_eq!(said["running"], running);
+            told.push(said["running_stamp"].as_u64().expect("a stamp"));
+        }
+    }
+    assert_eq!(told, [1, 1, 2, 2, 2, 2, 3, 3], "running from the start: 1");
+}
+
 #[test]
 fn a_firing_inside_a_token_is_told_nested_and_its_net_can_be_read() {
     let mut host = Host::new("shelf", shelf());
@@ -696,18 +716,18 @@ fn a_firing_inside_a_token_is_told_nested_and_its_net_can_be_read() {
         events[0],
         json!({"method": "launched", "params": {"firing": 1, "transition": "Move",
                "tokens": [{"arc": "input", "place": "In", "id": "0", "does": "take"}],
-               "marking_stamp": 1, "running": true}})
+               "marking_stamp": 1, "running": true, "running_stamp": 1}})
     );
     assert_eq!(
         events[1],
         json!({"method": "landed", "params": {"firing": 1, "transition": "Move",
                "produced": [{"arc": "output", "place": "Out", "id": "0", "label": "7"}],
-               "marking_stamp": 2, "running": true}})
+               "marking_stamp": 2, "running": true, "running_stamp": 1}})
     );
     assert_eq!(
         events[2],
         json!({"method": "enabled", "params": {"transitions": {"Move": degree(0, false)},
-               "marking_stamp": 2, "running": true}})
+               "marking_stamp": 2, "running": true, "running_stamp": 1}})
     );
 
     let inner = result(&mut host, "get_state", json!({"nested_id": nested_id}));

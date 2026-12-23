@@ -286,9 +286,9 @@ fn a_heartbeat_names_the_transition_function_that_runs_and_the_inner_net_it_runs
     assert_eq!(shutdown["result"]["status"], "ok");
 }
 
-/// The heartbeat's `running` is true while the first transition function of
-/// a run runs, which it does inside the `start` that began the run, before
-/// `start` is answered. The heartbeats that come before that answer and
+/// The heartbeat's `running` is true, at its raised `running_stamp`, while
+/// the first transition function of a run runs, which it does inside the
+/// `start` that began the run, before `start` is answered. The heartbeats that come before that answer and
 /// name the function are of the first function alone: the second starts
 /// only after the answer has gone to the writer.
 #[test]
@@ -307,6 +307,7 @@ fn running_is_true_during_the_first_firing_of_a_run() {
     assert!(!first.is_empty(), "a heartbeat while the first File ran");
     for params in first {
         assert_eq!(params["running"], true, "{params}");
+        assert_eq!(params["running_stamp"], 1, "{params}");
     }
 
     s.until("execution_stopped");

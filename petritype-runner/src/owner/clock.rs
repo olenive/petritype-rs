@@ -199,7 +199,8 @@ impl Owner {
                     rate,
                     next_due: clock.next_due.clone(),
                     marking_stamp: self.marking_stamp,
-                    running: loaded.running,
+                    running: loaded.running.is,
+                    running_stamp: loaded.running.stamp,
                 },
             );
         }

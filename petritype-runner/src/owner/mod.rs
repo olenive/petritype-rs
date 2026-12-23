@@ -33,7 +33,7 @@ mod waiting;
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -98,9 +98,9 @@ pub struct LongestNow {
 }
 
 impl InFlightNow {
-    /// The heartbeat that tells this, with the stamp and whether the net
-    /// runs.
-    pub(crate) fn heartbeat(self, marking_stamp: u64, running: bool) -> Notification {
+    /// The heartbeat that tells this, with the loaded net's marking stamp
+    /// and whether it runs.
+    pub(crate) fn heartbeat(self, marking_stamp: u64, running: Running) -> Notification {
         Notification::Heartbeat {
             reserved: self.reserved as u64,
             in_flight: self.in_flight as u64,
@@ -119,7 +119,8 @@ impl InFlightNow {
                 }
             }),
             marking_stamp,
-            running,
+            running: running.is,
+            running_stamp: running.stamp,
         }
     }
 }
@@ -170,15 +171,57 @@ pub enum Outgoing {
     Exit,
 }
 
+/// Whether the loaded net runs, and how often that has changed since the
+/// process began: the `running` and `running_stamp` that every line and
+/// every answer that tells one tells together (PROTOCOL.md §4). One value,
+/// so that no line pairs one with an older or a newer other.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Running {
+    pub(crate) is: bool,
+    pub(crate) stamp: u64,
+}
+
+impl Running {
+    /// Says whether the net runs: the one way it changes, which raises the
+    /// stamp by one, and leaves it where nothing changes, at a `stop` of a
+    /// net at rest say.
+    fn set(&mut self, running: bool) {
+        if self.is != running {
+            self.is = running;
+            self.stamp += 1;
+        }
+    }
+}
+
 /// What the heartbeat thread reads besides the status cell: whether the
 /// net runs, mirrored after every [`Owner::handle`] and also just before a
 /// transition function runs inline. The marking stamp and whether a net
 /// is loaded are not here: [`main`](crate::main) hands them to the writer
-/// with each batch of lines, so that a heartbeat carries the stamp of the
-/// lines written before it.
+/// with each batch of lines, so that a heartbeat carries the marking stamp
+/// of the lines written before it.
 #[derive(Debug, Default)]
 pub(crate) struct Gauges {
-    pub(crate) running: AtomicBool,
+    /// The [`Running`] last told, its stamp above its lowest bit and
+    /// whether the net runs in it: one number, so that the two are read as
+    /// they were told, together.
+    running: AtomicU64,
+}
+
+impl Gauges {
+    /// Keeps `running` for the heartbeat.
+    fn tell(&self, running: Running) {
+        let told = running.stamp << 1 | u64::from(running.is);
+        self.running.store(told, Ordering::Relaxed);
+    }
+
+    /// What was last told.
+    pub(crate) fn running(&self) -> Running {
+        let told = self.running.load(Ordering::Relaxed);
+        Running {
+            is: told & 1 == 1,
+            stamp: told >> 1,
+        }
+    }
 }
 
 /// The runner's state machine: the registry, the loaded net and everything
@@ -233,7 +276,9 @@ struct Loaded {
     clock: petritype::Clock,
     topology: Topology,
     names: Names,
-    running: bool,
+    /// Whether the net runs, and how often that has changed, which goes on
+    /// from the net this one replaced.
+    running: Running,
     /// The thread limit `load` stated (PROTOCOL.md §6.2), which a `reset`
     /// states again; `None` where it stated none. The limit in force and
     /// the threads in use are the library's to tell ([`Room::of`]).
@@ -782,7 +827,7 @@ impl Owner {
             && self
                 .loaded
                 .as_ref()
-                .is_some_and(|l| l.running && l.turn.is_none())
+                .is_some_and(|l| l.running.is && l.turn.is_none())
     }
 
     /// How long until the earliest real-time limit or net-time deadline of
@@ -868,7 +913,7 @@ impl Owner {
             .next_try_wake_since(since(loaded.tried_at))
             .and_then(|at| clock::real_time_until(net, at));
         let out = [out, deadline, tried].into_iter().flatten().min();
-        if !loaded.running {
+        if !loaded.running.is {
             return out;
         }
         // A run asks again what reads outside the net when its answer's time
@@ -951,7 +996,7 @@ impl Owner {
         // A try a run held back past its `until` launches once the run has
         // stopped, as a wake launches one of a net not running.
         if let Some(loaded) = &mut self.loaded
-            && !loaded.running
+            && !loaded.running.is
             && std::mem::take(&mut loaded.tries_held)
         {
             self.catch_up(&mut out);
@@ -968,18 +1013,30 @@ impl Owner {
     /// function runs inline: the heartbeat thread reads it while the
     /// function runs, and the first function of a run runs in the `handle`
     /// that started it, before [`mirror_gauges`](Owner::mirror_gauges)
-    /// would copy it. A heartbeat's stamp stays that of the lines written
-    /// so far, which the writer keeps.
+    /// would copy it. A heartbeat's marking stamp stays that of the lines
+    /// written so far, which the writer keeps.
     fn mirror_running(&self) {
-        self.gauges.running.store(
-            self.loaded.as_ref().is_some_and(|l| l.running),
-            Ordering::Relaxed,
-        );
+        self.gauges.tell(self.running());
+    }
+
+    /// Whether the loaded net runs, and how often that has changed: at rest
+    /// and never, before the first `load`.
+    pub(crate) fn running(&self) -> Running {
+        self.loaded.as_ref().map(|l| l.running).unwrap_or_default()
     }
 
     /// Copies what the heartbeat thread reads into the gauges.
     fn mirror_gauges(&self) {
         self.mirror_running();
+    }
+
+    /// The answer `result`, an object, to request `id`, whether the net
+    /// runs and how often that has changed added to it.
+    fn respond_with_run(&self, out: &mut Vec<Outgoing>, id: &str, mut result: serde_json::Value) {
+        let running = self.running();
+        result["running"] = running.is.into();
+        result["running_stamp"] = running.stamp.into();
+        respond(out, id, result);
     }
 
     /// Whether a net is loaded: a heartbeat is written only then.
@@ -1386,6 +1443,20 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    /// The gauge the heartbeat reads gives back what it was told, whole.
+    #[test]
+    fn the_gauge_keeps_whether_the_net_runs_and_its_stamp_together() {
+        let gauges = Gauges::default();
+        assert_eq!(gauges.running(), Running::default(), "before any load");
+        let mut running = Running::default();
+        for (runs, stamp) in [(true, 1), (true, 1), (false, 2), (false, 2), (true, 3)] {
+            running.set(runs);
+            assert_eq!(running, Running { is: runs, stamp });
+            gauges.tell(running);
+            assert_eq!(gauges.running(), running);
+        }
+    }
+
     /// The heartbeat writes the reservations counted, directly before the
     /// firings in flight, and the firing launched earliest.
     #[test]
@@ -1403,8 +1474,10 @@ mod tests {
             }),
         };
         assert_eq!(
-            now.heartbeat(7, true).to_line().unwrap(),
-            r#"{"method":"heartbeat","params":{"reserved":2,"in_flight":1,"between_tries":0,"abandoned":0,"longest":{"firing":3,"transition":"Plain","launched_at":"1970-01-01T00:00:00.000Z"},"marking_stamp":7,"running":true}}"#
+            now.heartbeat(7, Running { is: true, stamp: 3 })
+                .to_line()
+                .unwrap(),
+            r#"{"method":"heartbeat","params":{"reserved":2,"in_flight":1,"between_tries":0,"abandoned":0,"longest":{"firing":3,"transition":"Plain","launched_at":"1970-01-01T00:00:00.000Z"},"marking_stamp":7,"running":true,"running_stamp":3}}"#
         );
     }
 

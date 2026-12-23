@@ -519,7 +519,7 @@ impl Owner {
                     return Err(self.loaded_ref().refused(&[], &refused));
                 }
                 let loaded = self.loaded_mut();
-                loaded.running = true;
+                loaded.running.set(true);
                 loaded.idle = false;
                 loaded.until = until;
                 loaded.until_turn = None;
@@ -535,18 +535,18 @@ impl Owner {
                 {
                     loaded.turn = None;
                 }
-                respond(
+                self.respond_with_run(
                     out,
                     id,
-                    json!({"status": "started", "marking_stamp": self.marking_stamp, "running": true}),
+                    json!({"status": "started", "marking_stamp": self.marking_stamp}),
                 );
             }
             Method::Stop => {
                 self.halt();
-                respond(
+                self.respond_with_run(
                     out,
                     id,
-                    json!({"status": "stopped", "marking_stamp": self.marking_stamp, "running": false}),
+                    json!({"status": "stopped", "marking_stamp": self.marking_stamp}),
                 );
             }
             Method::Inject => self.inject(id, args, out)?,

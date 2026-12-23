@@ -26,8 +26,8 @@ impl Owner {
     /// The net is loaded from the start, as generation 1, under `name`. The
     /// wire reads it (`describe` and the reads) and nothing else: every
     /// other method is `unsupported`, and the owner never fires it. It
-    /// reports `running: true` until [`set_running`](Owner::set_running)
-    /// says otherwise.
+    /// reports `running: true`, at `running_stamp` 1, until
+    /// [`set_running`](Owner::set_running) says otherwise.
     pub(crate) fn hosted(
         name: &'static str,
         net: Net,
@@ -42,7 +42,7 @@ impl Owner {
         owner.hosted = true;
         // The thread limit is the host program's to state.
         owner.install(0, Params::new(), None, net);
-        owner.loaded.as_mut().expect(HOSTED).running = true;
+        owner.loaded.as_mut().expect(HOSTED).running.set(true);
         owner.mirror_gauges();
         owner
     }
@@ -59,15 +59,11 @@ impl Owner {
         self.marking_stamp
     }
 
-    /// Whether the hosted net is reported as running.
-    pub(crate) fn running(&self) -> bool {
-        self.loaded.as_ref().is_some_and(|l| l.running)
-    }
-
     /// What every later line says of the hosted net's `running`: whether
-    /// the host program is firing it.
+    /// the host program is firing it. Its `running_stamp` rises where that
+    /// changes.
     pub(crate) fn set_running(&mut self, running: bool) {
-        self.loaded.as_mut().expect(HOSTED).running = running;
+        self.loaded.as_mut().expect(HOSTED).running.set(running);
         self.mirror_gauges();
     }
 

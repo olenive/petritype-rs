@@ -406,14 +406,15 @@ impl Owner {
                 return;
             }
         };
-        let running = self.loaded.as_ref().is_some_and(|l| l.running);
+        let running = self.running();
         push(
             out,
             Notification::LoadProgress {
                 step: "build".into(),
                 message: format!("building {name}"),
                 marking_stamp: self.marking_stamp,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             },
         );
         if self.build(id, entry, params, (threads, clock), "load", out) {
@@ -448,13 +449,13 @@ impl Owner {
     /// was, and returns false.
     ///
     /// The net it replaces is done with at once, whatever is in flight
-    /// (PROTOCOL.md §6.3): what has returned lands, and every firing still
-    /// in flight is cancelled and told `failed`, kind `cancelled`, with its
-    /// `put_back`, then the `enabled` that changed, the answers of the
-    /// requests that waited for those firings, and the reads that waited
-    /// for a landing. A function of such a firing that has not returned is
-    /// abandoned, and the new net launches nothing until it returns, which
-    /// is told by `function_returned` with the old generation.
+    /// (PROTOCOL.md §6.3): its run ends, what has returned lands, and every
+    /// firing still in flight is cancelled and told `failed`, kind
+    /// `cancelled`, with its `put_back`, then the `enabled` that changed, the
+    /// answers of the requests that waited for those firings, and the reads
+    /// that waited for a landing. A function of such a firing that has not
+    /// returned is abandoned, and the new net launches nothing until it
+    /// returns, which is told by `function_returned` with the old generation.
     ///
     /// Every inner net goes with the old marking (PROTOCOL.md §12.6): the
     /// new generation's are walked and recorded afresh, at stamp 0, its
@@ -559,21 +560,24 @@ impl Owner {
         let loaded = self.loaded_mut();
         loaded.carried = carried;
         loaded.clock = clock;
+        let running = loaded.running;
         push(
             out,
             Notification::Reloaded {
                 generation: self.generation,
                 reason: reason.to_owned(),
                 marking_stamp: self.marking_stamp,
-                running: false,
+                running: running.is,
+                running_stamp: running.stamp,
             },
         );
         true
     }
 
-    /// Done with the loaded net, about to be replaced: what has returned
-    /// lands, no try due launching, and every firing still in flight is
-    /// cancelled
+    /// Done with the loaded net, about to be replaced: its run ends first,
+    /// so that every line from here on says it no longer runs and no
+    /// failure told stops it again; what has returned lands, no try due
+    /// launching, and every firing still in flight is cancelled
     /// (`Net::cancel_in_flight`), each told as it ends, the requests that
     /// waited for them answered and the reads that waited served. One the
     /// cancel left in a net an abandoned function keeps ends here too
@@ -581,28 +585,25 @@ impl Owner {
     /// fails as they end is told as one at a landing is
     /// ([`tell_unasked`](Owner::tell_unasked)).
     fn done_with(&mut self, out: &mut Vec<Outgoing>) {
+        self.halt();
         let ((cancelled, left), keys) = self.as_one_call(|owner| {
             let net = &mut owner.loaded_mut().net;
             let cancelled = catch_unwind(AssertUnwindSafe(|| drop(net.cancel_in_flight())));
             (cancelled, catch_unwind(AssertUnwindSafe(|| net.end_left())))
         });
-        let (stops, _) = self.tell_unasked((None, None), (keys.as_ref(), false), None, out);
-        if stops && let Some(refused) = keys {
-            self.stop_on_key(&refused, out);
-        }
+        self.tell_unasked((None, None), (keys.as_ref(), false), None, out);
         for panic in [cancelled, left].into_iter().filter_map(Result::err) {
             eprintln!(
                 "petritype-runner: the net's own code panicked cancelling its firings: {}",
                 panic_message(panic.as_ref())
             );
         }
-        let loaded = self.loaded_mut();
-        loaded.running = false;
-        loaded.turn = None;
+        self.loaded_mut().turn = None;
     }
 
     /// Installs `net` as the next generation of the entry at `entry`, with
-    /// nothing running and every inner net recorded afresh. `threads`,
+    /// nothing running and every inner net recorded afresh; how often
+    /// `running` has changed goes on. `threads`,
     /// where given, is stated as the thread limit of its tree
     /// ([`Net::set_thread_limit`]), so that it is in force before anything
     /// launches; where none is given, the limit in force there stands, 16
@@ -647,6 +648,8 @@ impl Owner {
         let last_enabled = enablings(&net, &names, &room);
         let seats = seats_of(&net);
         self.generation += 1;
+        let mut running = self.running();
+        running.set(false);
         let now = net.now();
         let mut loaded = Loaded {
             holding: holding(&topology),
@@ -659,7 +662,7 @@ impl Owner {
             clock: Clock::real(),
             topology,
             names,
-            running: false,
+            running,
             threads,
             last_in_use: room.in_use(),
             last_refused: room.refused(),

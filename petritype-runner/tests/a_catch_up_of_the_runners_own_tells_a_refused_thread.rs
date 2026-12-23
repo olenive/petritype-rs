@@ -221,7 +221,7 @@ fn stop(stamp: u64) -> Value {
         "error_type": "error",
         "message": format!("the run's next firing is refused: {}", refused()),
         "marking_stamp": stamp,
-        "running": false,
+        "running": false, "running_stamp": 2,
     }})
 }
 
@@ -341,7 +341,7 @@ fn with_no_request_waiting_and_no_run_a_notification_tells_it() {
             "firing": 1,
             "transition": "Charge",
             "marking_stamp": 2,
-            "running": false,
+            "running": false, "running_stamp": 0,
         }})]
     );
     let read: Notification = serde_json::from_value(lines[0].clone()).unwrap();
@@ -381,7 +381,7 @@ fn a_try_in_a_net_inside_is_told_with_its_address() {
             "path": [{"place": "Till"}],
             "nested_id": subnet,
             "marking_stamp": 0,
-            "running": false,
+            "running": false, "running_stamp": 0,
         }})]
     );
 }
@@ -539,7 +539,7 @@ fn a_try_refused_a_thread_once_another_failure_stopped_the_net_is_told_after_the
             "firing": 1,
             "transition": "Charge",
             "marking_stamp": 4,
-            "running": false,
+            "running": false, "running_stamp": 2,
         }})]
     );
     assert_eq!(h.owner.wake_in(), None, "and no wake comes for it again");
@@ -660,15 +660,16 @@ fn due_with_no_executor(
     (lines, then)
 }
 
-/// The `no_spawner` notification of `Fetch`'s try.
-fn no_spawner(stamp: u64) -> Value {
+/// The `no_spawner` notification of `Fetch`'s try, `running` having changed
+/// `runs` times.
+fn no_spawner(stamp: u64, runs: u64) -> Value {
     json!({"method": "no_spawner", "params": {
         "error_type": "NoSpawner",
         "message": NOT_TAKEN,
         "firing": 1,
         "transition": "Fetch",
         "marking_stamp": stamp,
-        "running": false,
+        "running": false, "running_stamp": runs,
     }})
 }
 
@@ -697,11 +698,11 @@ fn a_try_no_executor_takes_is_told_the_same_way() {
                 "error_type": "error",
                 "message": format!("the run's next firing is refused: {NOT_TAKEN}"),
                 "marking_stamp": 2,
-                "running": false,
+                "running": false, "running_stamp": 2,
             }}));
         }
         if !wait && !running {
-            expected.push(no_spawner(2));
+            expected.push(no_spawner(2, 0));
             let read: Notification = serde_json::from_value(lines[0].clone()).unwrap();
             assert!(!read.is_state(), "it moves no stamp");
             assert_eq!(serde_json::to_value(&read).unwrap(), lines[0]);
@@ -748,7 +749,7 @@ fn a_try_no_executor_takes_is_told_the_same_way() {
     let stop = &lines.last().unwrap()["params"];
     assert_eq!(stop["message"], "broke");
     let stamp = stop["marking_stamp"].as_u64().unwrap();
-    assert_eq!(then, [no_spawner(stamp)]);
+    assert_eq!(then, [no_spawner(stamp, 2)]);
 }
 
 /// The answer of request `id` as `Charge`'s try gets no thread: its own

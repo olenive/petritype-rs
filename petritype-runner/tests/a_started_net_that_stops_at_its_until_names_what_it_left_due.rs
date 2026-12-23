@@ -237,7 +237,7 @@ fn a_started_net_stops_at_until_saying_what_it_left_due_on_either_clock() {
                         "clock": ping,
                     },
                     "marking_stamp": 1,
-                    "running": false,
+                    "running": false, "running_stamp": 2,
                 })
             } else {
                 json!({
@@ -245,7 +245,7 @@ fn a_started_net_stops_at_until_saying_what_it_left_due_on_either_clock() {
                     "next_due": at(4),
                     "waiting": ping,
                     "marking_stamp": 0,
-                    "running": false,
+                    "running": false, "running_stamp": 2,
                 })
             };
             assert_eq!(found, expected, "{case}");
@@ -362,7 +362,7 @@ fn a_started_net_with_a_firing_in_flight_at_until_stops_at_once_naming_what_was_
             "next_due": at(5),
             "waiting": bake,
             "marking_stamp": 1,
-            "running": false,
+            "running": false, "running_stamp": 2,
         })
     );
     let make = |b: &mut NetBuilder| {
@@ -381,7 +381,7 @@ fn a_started_net_with_a_firing_in_flight_at_until_stops_at_once_naming_what_was_
                 "clock": bake,
             },
             "marking_stamp": 2,
-            "running": false,
+            "running": false, "running_stamp": 2,
         })
     );
 }
@@ -398,7 +398,7 @@ fn a_started_net_with_a_firing_in_flight_and_nothing_left_due_names_nothing_at_u
     for (found, stamp) in cases {
         assert_eq!(
             found,
-            json!({"reason": "until_reached", "marking_stamp": stamp, "running": false})
+            json!({"reason": "until_reached", "marking_stamp": stamp, "running": false, "running_stamp": 2})
         );
     }
 }
@@ -645,7 +645,7 @@ fn a_deadline_that_passes_as_the_last_turn_looks_is_nothing_left_due() {
     assert!(slow.lock().unwrap().is_none(), "the guard was asked");
     assert_eq!(
         stopped(&lines),
-        json!({"reason": "until_reached", "marking_stamp": 1, "running": false})
+        json!({"reason": "until_reached", "marking_stamp": 1, "running": false, "running_stamp": 2})
     );
     gate.open();
 }

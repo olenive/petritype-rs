@@ -259,7 +259,7 @@ fn a_started_net_whose_own_firing_passes_until_launches_nothing_and_names_what_w
                 "next_due": at(5),
                 "waiting": bake(),
                 "marking_stamp": 2,
-                "running": false,
+                "running": false, "running_stamp": 2,
             }),
             "{looks}"
         );
@@ -484,7 +484,7 @@ fn the_last_turn_launches_only_what_was_due_by_until() {
     assert_eq!(fired.load(Ordering::SeqCst), 1);
     assert_eq!(
         *stopped(&lines),
-        json!({"reason": "until_reached", "marking_stamp": 4, "running": false})
+        json!({"reason": "until_reached", "marking_stamp": 4, "running": false, "running_stamp": 2})
     );
 }
 

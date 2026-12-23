@@ -575,10 +575,12 @@ impl Loaded {
                     held_by,
                     places: coming,
                     marking_stamp: stamp,
-                    running,
+                    running: running.is,
+                    running_stamp: running.stamp,
                 }),
                 marking_stamp: loaded_stamp,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             };
             if !places.is_empty() {
                 unsettled.push(Unsettled {

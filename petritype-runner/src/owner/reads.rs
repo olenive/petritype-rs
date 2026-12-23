@@ -692,7 +692,8 @@ impl Owner {
                 self.generation
             },
             marking_stamp: view.marking_stamp,
-            running: loaded.running,
+            running: loaded.running.is,
+            running_stamp: loaded.running.stamp,
             // The loaded net's clock, which every net inside it goes by,
             // and what is next due in its tree (§5).
             clock: clock_of(net, next_due_of(&loaded.net)),

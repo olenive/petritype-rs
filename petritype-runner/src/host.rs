@@ -60,7 +60,7 @@ const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(30);
 ///
 /// The net is generation 1 from the start, and a viewer's first request is
 /// `get_state`: there is nothing to `load`. `running` is `true` on every
-/// line, the program firing the net, until
+/// line, at `running_stamp` 1, the program firing the net, until
 /// [`set_running`](Host::set_running) says otherwise.
 ///
 /// A program with no viewer attached can say so with
@@ -183,7 +183,9 @@ impl Host {
     }
 
     /// Says whether the program is firing the net: the `running` of every
-    /// later line. A paused game says `false`.
+    /// later line. A paused game says `false`. The `running_stamp` beside it
+    /// rises by one where this changes it, and stays where it says the same
+    /// again.
     pub fn set_running(&mut self, running: bool) {
         self.owner.set_running(running);
     }

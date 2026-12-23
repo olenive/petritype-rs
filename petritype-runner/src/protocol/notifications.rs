@@ -13,9 +13,9 @@ use super::{Does, HeldBack, Holder, LeftBehind, PathStep, RoomReserved, to_line}
 /// A notification line: `{"method": ..., "params": {...}}`.
 ///
 /// Every notification carries `marking_stamp` (after the change, if it made
-/// one) and `running` (PROTOCOL.md §7). The state notifications are the ones
-/// that raise `marking_stamp` by one each; see
-/// [`is_state`](Notification::is_state).
+/// one), `running` and `running_stamp`, how often `running` has changed
+/// (PROTOCOL.md §4, §7). The state notifications are the ones that raise
+/// `marking_stamp` by one each; see [`is_state`](Notification::is_state).
 ///
 /// A port place is in the markings of two nets, its subnet and the net
 /// around it, so a state notification that changes one raises both nets'
@@ -72,6 +72,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A firing was launched: its tokens are taken and its transition
     /// function runs (PROTOCOL.md §7.1).
@@ -129,6 +131,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A firing landed: its transition function returned and its outputs
     /// are placed.
@@ -156,6 +160,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A firing failed, and the tokens it took went back.
     Failed {
@@ -186,6 +192,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A try of a firing failed and another follows: the firing is between
     /// tries, its tokens with it (PROTOCOL.md §7.1). The last try's failure
@@ -212,6 +220,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A try of a firing after its first was launched (PROTOCOL.md §7.1).
     TryLaunched {
@@ -227,6 +237,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// The function of a failed firing, which the engine abandoned, returned
     /// (PROTOCOL.md §6.3, §7.1): the net's `abandoned` no
@@ -258,6 +270,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A net a token carries directly was taken hold of or let go by a
     /// firing of the net around it, or the room that firing holds in it
@@ -278,6 +292,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A token arrived from outside; or, under the connection's filter, a
     /// token came into its view (PROTOCOL.md §13.4).
@@ -313,6 +329,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A token was removed from outside; or, under the connection's
     /// filter, a token went out of its view (PROTOCOL.md §13.4).
@@ -337,6 +355,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A token changed in place.
     Mutated {
@@ -366,6 +386,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// Stands in for an `added`, `removed` or `mutated` about a token the
     /// connection's filter hides (PROTOCOL.md §13.4): a state notification,
@@ -389,6 +411,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A transition's switch changed.
     Switched {
@@ -400,6 +424,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// `set_param` took effect.
     ParamChanged {
@@ -409,6 +435,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// The marking was replaced wholesale: refetch state.
     Reloaded {
@@ -420,6 +448,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// Each transition whose entry changed since the last `enabled` told
     /// it, after a batch of changes, a launch included (PROTOCOL.md §7.2),
@@ -441,6 +471,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// The loaded net's clock was moved or given a new rate, by an
     /// `advance` or a `set_clock_rate` that was done, or by a run's own
@@ -460,6 +492,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A `"24/7"` net found nothing to launch, nothing in flight; once per
     /// idle spell.
@@ -477,6 +511,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// The net stopped running on its own.
     ExecutionStopped {
@@ -514,6 +550,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A key of a token whose net a change made could not be worked out
     /// again, and neither an answer nor a stop tells it: the change stands,
@@ -535,6 +573,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// The system gave no thread for the next try of a firing, due, that
     /// the runner launched of its own, at a wake or a run's turn, and
@@ -563,6 +603,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// No executor took the task of the next try of a firing, due, that the
     /// runner launched of its own, and neither an answer nor a stop tells
@@ -588,6 +630,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// Periodic while loaded: how many firings are reserved, how many are
     /// in flight and how many abandoned functions have not returned in the
@@ -614,6 +658,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// Progress of a `load`.
     LoadProgress {
@@ -625,6 +671,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// An event inside an inner net (PROTOCOL.md §12.4): the notification
     /// that net would send on its own, wrapped once whatever the depth.
@@ -646,6 +694,8 @@ pub enum Notification {
         marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
 }
 
@@ -1212,7 +1262,7 @@ mod tests {
     /// version 3 did is refused, naming the field it lacks.
     #[test]
     fn a_line_carries_its_net_s_marking_stamp_and_one_that_says_marking_version_is_refused() {
-        let line = r#"{"method":"switched","params":{"transition":"T","switched_on":false,"marking_stamp":4,"running":true}}"#;
+        let line = r#"{"method":"switched","params":{"transition":"T","switched_on":false,"marking_stamp":4,"running":true,"running_stamp":1}}"#;
         let read: Notification = serde_json::from_str(line).unwrap();
         assert_eq!(read.to_line().unwrap(), line);
         let of_version_3 = line.replace("marking_stamp", "marking_version");
@@ -1245,6 +1295,7 @@ mod tests {
             }]),
             marking_stamp: 3,
             running: false,
+            running_stamp: 0,
         };
         assert!(held.is_state(), "it moves the stamp of the net held");
         assert_eq!(held.method(), "held");
@@ -1253,7 +1304,7 @@ mod tests {
             json!({"method": "held", "params": {
                 "held_by": [{"firing": 1, "transition": "Hand Over", "reserved": true}],
                 "places": [{"place": "Orders In", "coming": 1}],
-                "marking_stamp": 3, "running": false}})
+                "marking_stamp": 3, "running": false, "running_stamp": 0}})
         );
         let back: Notification = serde_json::from_value(to_value(&held)).unwrap();
         assert_eq!(back, held);
@@ -1262,17 +1313,18 @@ mod tests {
             places: None,
             marking_stamp: 4,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             to_value(&let_go),
             json!({"method": "held", "params": {"held_by": [], "marking_stamp": 4,
-                                                "running": false}}),
+                                                "running": false, "running_stamp": 0}}),
             "`[]` once none holds it; no `places` where no room changed"
         );
         let back: Notification = serde_json::from_value(to_value(&let_go)).unwrap();
         assert_eq!(back, let_go);
         let refused = serde_json::from_value::<Notification>(json!({"method": "held",
-            "params": {"marking_stamp": 4, "running": false}}));
+            "params": {"marking_stamp": 4, "running": false, "running_stamp": 0}}));
         assert!(
             refused.unwrap_err().to_string().contains("held_by"),
             "a reader names the field left out"
@@ -1292,13 +1344,14 @@ mod tests {
             outer_marking_stamp: None,
             marking_stamp: 7,
             running: false,
+            running_stamp: 0,
         };
         returned.across(Some(BTreeMap::from([("Harbour".to_owned(), 5)])), None);
         assert_eq!(
             to_value(&returned),
             json!({"method": "function_returned", "params": {
                 "firing": 2, "transition": "Look", "subnet_marking_stamps": {"Harbour": 5},
-                "marking_stamp": 7, "running": false}})
+                "marking_stamp": 7, "running": false, "running_stamp": 0}})
         );
         let back: Notification = serde_json::from_value(to_value(&returned)).unwrap();
         assert_eq!(back, returned);
@@ -1319,18 +1372,19 @@ mod tests {
             outer_marking_stamp: None,
             marking_stamp: 9,
             running: false,
+            running_stamp: 0,
         };
         let line = returned.to_line().unwrap();
         assert_eq!(
             line,
             "{\"method\":\"function_returned\",\"params\":{\"firing\":4,\"transition\":\"Dry\",\
              \"generation\":2,\"error\":\"panicked: Cracked dish broke as it cooled\",\
-             \"subnet_marking_stamps\":{\"Kiln\":5},\"marking_stamp\":9,\"running\":false}}"
+             \"subnet_marking_stamps\":{\"Kiln\":5},\"marking_stamp\":9,\"running\":false,\"running_stamp\":0}}"
         );
         let back: Notification = serde_json::from_str(&line).unwrap();
         assert_eq!(back, returned);
         let went_well: Notification = serde_json::from_value(json!({"method": "function_returned",
-            "params": {"firing": 4, "transition": "Dry", "marking_stamp": 9, "running": false}}))
+            "params": {"firing": 4, "transition": "Dry", "marking_stamp": 9, "running": false, "running_stamp": 0}}))
         .unwrap();
         assert!(
             matches!(
@@ -1365,7 +1419,7 @@ mod tests {
                 "{{\"method\":\"failed\",\"params\":{{\"firing\":3,\"transition\":\"Polish\",\
                  \"kind\":\"{word}\",\"error\":\"{error}\",\
                  \"put_back\":[{{\"arc\":\"pot\",\"place\":\"Rough\",\"id\":\"2\"}}],\
-                 \"marking_stamp\":11,\"running\":false}}}}"
+                 \"marking_stamp\":11,\"running\":false,\"running_stamp\":0}}}}"
             );
             let failed: Notification = serde_json::from_str(&line).unwrap();
             assert!(
@@ -1398,9 +1452,11 @@ mod tests {
                 outer_marking_stamp: None,
                 marking_stamp: 4,
                 running: false,
+                running_stamp: 0,
             }),
             marking_stamp: 42,
             running: false,
+            running_stamp: 0,
         };
         assert!(!n.is_state(), "the outer stamp does not move");
         assert_eq!(
@@ -1409,8 +1465,8 @@ mod tests {
                 "path": [{"place": "Depot", "token": "17", "net": "cabin"}], "nested_id": "3",
                 "event": {"method": "added", "params": {
                     "place": "Door", "id": "1", "label": "\"Ada\"",
-                    "marking_stamp": 4, "running": false}},
-                "marking_stamp": 42, "running": false}})
+                    "marking_stamp": 4, "running": false, "running_stamp": 0}},
+                "marking_stamp": 42, "running": false, "running_stamp": 0}})
         );
         let back: Notification = serde_json::from_value(to_value(&n)).unwrap();
         assert_eq!(back, n);
@@ -1479,10 +1535,11 @@ mod tests {
             outer_marking_stamp: None,
             marking_stamp: 5,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             reserved.to_line().unwrap(),
-            r#"{"method":"reserved","params":{"firing":3,"transition":"Go","reserved_at":"2026-12-10T10:00:00.000Z","tokens":[{"arc":"car","place":"Queue","id":"1","does":"take"}],"marking_stamp":5,"running":false}}"#
+            r#"{"method":"reserved","params":{"firing":3,"transition":"Go","reserved_at":"2026-12-10T10:00:00.000Z","tokens":[{"arc":"car","place":"Queue","id":"1","does":"take"}],"marking_stamp":5,"running":false,"running_stamp":0}}"#
         );
         assert_eq!(reserved.method(), "reserved");
         let launched = |launch_value| Notification::Launched {
@@ -1500,9 +1557,10 @@ mod tests {
             outer_marking_stamp: None,
             marking_stamp: 6,
             running: false,
+            running_stamp: 0,
         };
         let head = r#"{"method":"launched","params":{"firing":3,"transition":"Go","launched_at":"2026-12-10T10:01:00.000Z","#;
-        let tail = r#""marking_stamp":6,"running":false}}"#;
+        let tail = r#""marking_stamp":6,"running":false,"running_stamp":0}}"#;
         for (value, written) in [
             (None, ""),
             (Some(LaunchValue::Bool(true)), r#""launch_value":true,"#),
@@ -1574,6 +1632,7 @@ mod tests {
             outer_marking_stamp: None,
             marking_stamp: 12,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             to_value(&launched),
@@ -1581,7 +1640,7 @@ mod tests {
                 "launched_at": "2026-12-08T10:00:00.000Z", "tokens": [
                     {"arc": "parcel", "place": "Receiving", "id": "1", "does": "take"},
                     {"arc": "rates", "place": "Level 3", "port": "Rates", "id": "3", "does": "read"}],
-                "marking_stamp": 12, "running": false}})
+                "marking_stamp": 12, "running": false, "running_stamp": 0}})
         );
         let landed = Notification::Landed {
             firing: 7,
@@ -1601,6 +1660,7 @@ mod tests {
             outer_marking_stamp: None,
             marking_stamp: 13,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             to_value(&landed),
@@ -1608,7 +1668,7 @@ mod tests {
                 "produced": [{"arc": "sorted", "place": "Sorting", "id": "1", "label": "1",
                     "fill": "#d94f4f", "keys": {"species": "Robin", "legs": 2, "flies": true}}],
                 "note": "a robin at hub 2",
-                "duration_ms": 12.5, "marking_stamp": 13, "running": false}})
+                "duration_ms": 12.5, "marking_stamp": 13, "running": false, "running_stamp": 0}})
         );
         let failed = Notification::Failed {
             firing: 8,
@@ -1626,13 +1686,14 @@ mod tests {
             outer_marking_stamp: None,
             marking_stamp: 14,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             to_value(&failed),
             json!({"method": "failed", "params": {"firing": 8, "transition": "Glaze",
                 "kind": "transition_function", "error": "cracked",
                 "put_back": [{"arc": "cup", "place": "Bench", "id": "2"}],
-                "marking_stamp": 14, "running": false}})
+                "marking_stamp": 14, "running": false, "running_stamp": 0}})
         );
         for n in [launched, landed, failed] {
             assert!(n.is_state());
@@ -1695,11 +1756,12 @@ mod tests {
             outer_marking_stamp: None,
             marking_stamp: 2,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             to_value(&added),
             json!({"method": "added", "params": {"place": "Light", "id": "1", "label": "Red",
-                   "fill": "#ff6347", "marking_stamp": 2, "running": false}})
+                   "fill": "#ff6347", "marking_stamp": 2, "running": false, "running_stamp": 0}})
         );
         let back: Notification = serde_json::from_value(to_value(&added)).unwrap();
         assert_eq!(back, added);
@@ -1715,12 +1777,13 @@ mod tests {
             outer_marking_stamp: None,
             marking_stamp: 9,
             running: false,
+            running_stamp: 0,
         };
         assert!(n.is_state(), "it moves the stamp as the hidden one would");
         assert_eq!(
             to_value(&n),
             json!({"method": "hidden", "params": {"kind": "mutated", "place": "Savanna",
-                   "marking_stamp": 9, "running": false}})
+                   "marking_stamp": 9, "running": false, "running_stamp": 0}})
         );
     }
 
@@ -1735,13 +1798,14 @@ mod tests {
             outer_marking_stamp: None,
             marking_stamp: 43,
             running: false,
+            running_stamp: 0,
         };
         n.across(Some(BTreeMap::from([("Level 3".to_owned(), 8)])), None);
         assert_eq!(
             to_value(&n),
             json!({"method": "removed", "params": {"place": "Level 3", "port": "Lobby", "id": "4",
                    "subnet_marking_stamps": {"Level 3": 8},
-                   "marking_stamp": 43, "running": false}})
+                   "marking_stamp": 43, "running": false, "running_stamp": 0}})
         );
         let back: Notification = serde_json::from_value(to_value(&n)).unwrap();
         assert_eq!(back, n);
@@ -1750,6 +1814,7 @@ mod tests {
             threads: None,
             marking_stamp: 1,
             running: false,
+            running_stamp: 0,
         };
         let before = enabled.clone();
         enabled.across(None, Some(9));
@@ -1765,7 +1830,7 @@ mod tests {
             "reserved_at": "2026-12-12T10:00:00.000Z", "tokens": [],
             "room_reserved": [{"place": "Shelf", "room": 1}],
             "left_behind": [{"arc": "all", "left": 2, "place": "Shelf", "limit": "room"}],
-            "marking_stamp": 3, "running": false}});
+            "marking_stamp": 3, "running": false, "running_stamp": 0}});
         let read: Notification = serde_json::from_value(reserved.clone()).unwrap();
         let Notification::Reserved {
             room_reserved,
@@ -1780,14 +1845,14 @@ mod tests {
         let launched = json!({"method": "launched", "params": {"firing": 2, "transition": "Pass",
             "launched_at": "2026-12-12T10:00:00.000Z", "tokens": [],
             "room_reserved": [{"place": "Orders In", "nested_id": "4", "room": 1}],
-            "marking_stamp": 4, "running": false}});
+            "marking_stamp": 4, "running": false, "running_stamp": 0}});
         let read: Notification = serde_json::from_value(launched.clone()).unwrap();
         assert_eq!(to_value(&read), launched);
         let enabled = json!({"method": "enabled", "params": {"transitions": {"Stock": {
             "enabling_degree": 0, "waiting_for_free_token": false, "firable": false,
             "waiting_for_thread": false,
             "held_back": {"limit": "minimum", "arc": "n", "place": "Inbox"}}},
-            "marking_stamp": 4, "running": false}});
+            "marking_stamp": 4, "running": false, "running_stamp": 0}});
         let read: Notification = serde_json::from_value(enabled.clone()).unwrap();
         let Notification::Enabled { transitions, .. } = &read else {
             panic!("an enabled")
@@ -1829,6 +1894,7 @@ mod tests {
             threads: None,
             marking_stamp: 4,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             n.to_line().unwrap(),
@@ -1837,7 +1903,7 @@ mod tests {
                 r#""Sort":{"enabling_degree":2,"waiting_for_free_token":false,"firable":false,"waiting_for_thread":false},"#,
                 r#""Change":{"enabling_degree":0,"waiting_for_free_token":true,"firable":true,"waiting_for_thread":false},"#,
                 r#""Ack":{"enabling_degree":1,"waiting_for_free_token":false,"firable":true,"waiting_for_thread":true}},"#,
-                r#""marking_stamp":4,"running":false}}"#
+                r#""marking_stamp":4,"running":false,"running_stamp":0}}"#
             ),
             "in the order given, not by name, and no threads where the threads in use are unchanged"
         );
@@ -1856,12 +1922,13 @@ mod tests {
             }),
             marking_stamp: 5,
             running: true,
+            running_stamp: 1,
         };
         assert_eq!(
             to_value(&n),
             json!({"method": "enabled", "params": {"transitions": {},
                    "threads": {"limit": 4, "in_use": [[1, 2], [10, 3]]},
-                   "marking_stamp": 5, "running": true}})
+                   "marking_stamp": 5, "running": true, "running_stamp": 1}})
         );
         let back: Notification = serde_json::from_value(to_value(&n)).unwrap();
         assert_eq!(back, n);
@@ -2006,7 +2073,7 @@ mod tests {
         let line = json!({"method": "enabled", "params": {"transitions": {"Sort":
             {"enabling_degree": 1, "waiting_for_free_token": false, "firable": true,
              "waiting_for_thread": false}},
-            "marking_stamp": 4, "running": false}});
+            "marking_stamp": 4, "running": false, "running_stamp": 0}});
         serde_json::from_value::<Notification>(line.clone()).expect("whole");
         for field in [
             "enabling_degree",
@@ -2034,6 +2101,7 @@ mod tests {
             abandoned: true,
             marking_stamp: 5,
             running: true,
+            running_stamp: 1,
         };
         let launched = Notification::TryLaunched {
             firing: 3,
@@ -2042,6 +2110,7 @@ mod tests {
             launched_at: "2027-01-15T08:00:01.000Z".into(),
             marking_stamp: 6,
             running: true,
+            running_stamp: 1,
         };
         assert!(failed.is_state() && launched.is_state());
         assert_eq!(
@@ -2053,13 +2122,13 @@ mod tests {
             json!({"method": "try_failed", "params": {"firing": 3, "transition": "Charge",
                 "try_number": 1, "kind": "timed_out", "error": "too slow",
                 "next_try_at": "2027-01-15T08:00:01.000Z", "abandoned": true,
-                "marking_stamp": 5, "running": true}})
+                "marking_stamp": 5, "running": true, "running_stamp": 1}})
         );
         assert_eq!(
             to_value(&launched),
             json!({"method": "try_launched", "params": {"firing": 3, "transition": "Charge",
                 "try_number": 2, "launched_at": "2027-01-15T08:00:01.000Z",
-                "marking_stamp": 6, "running": true}})
+                "marking_stamp": 6, "running": true, "running_stamp": 1}})
         );
         for line in [failed, launched] {
             let back: Notification = serde_json::from_value(to_value(&line)).unwrap();
@@ -2069,7 +2138,7 @@ mod tests {
             "params": {"firing": 3, "transition": "Charge", "try_number": 1,
             "kind": "placement_function", "error": "declined",
             "next_try_at": "2027-01-15T08:00:01.000Z",
-            "marking_stamp": 5, "running": false}}))
+            "marking_stamp": 5, "running": false, "running_stamp": 0}}))
         .unwrap();
         assert!(matches!(
             quiet,
@@ -2087,7 +2156,7 @@ mod tests {
     #[test]
     fn a_heartbeat_tells_four_counts_and_the_longest_firing() {
         let idle = json!({"method": "heartbeat", "params": {"reserved": 2, "in_flight": 0,
-            "between_tries": 1, "abandoned": 1, "marking_stamp": 4, "running": true}});
+            "between_tries": 1, "abandoned": 1, "marking_stamp": 4, "running": true, "running_stamp": 1}});
         let read: Notification = serde_json::from_value(idle.clone()).unwrap();
         let Notification::Heartbeat {
             reserved,
@@ -2106,7 +2175,7 @@ mod tests {
         assert_eq!(to_value(&read), idle);
         assert_eq!(
             read.to_line().unwrap(),
-            r#"{"method":"heartbeat","params":{"reserved":2,"in_flight":0,"between_tries":1,"abandoned":1,"marking_stamp":4,"running":true}}"#
+            r#"{"method":"heartbeat","params":{"reserved":2,"in_flight":0,"between_tries":1,"abandoned":1,"marking_stamp":4,"running":true,"running_stamp":1}}"#
         );
         for field in ["reserved", "in_flight", "between_tries", "abandoned"] {
             refused_without(&idle, &["params", field]);
@@ -2125,6 +2194,7 @@ mod tests {
             }),
             marking_stamp: 42,
             running: true,
+            running_stamp: 1,
         };
         assert_eq!(
             to_value(&busy),
@@ -2134,7 +2204,7 @@ mod tests {
                             "launched_at": "2026-12-08T10:00:00.000Z",
                             "path": [{"place": "Depot", "token": "17", "net": "cabin"}],
                             "nested_id": "3"},
-                "marking_stamp": 42, "running": true}})
+                "marking_stamp": 42, "running": true, "running_stamp": 1}})
         );
     }
 }

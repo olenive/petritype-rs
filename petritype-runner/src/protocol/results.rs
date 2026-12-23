@@ -403,6 +403,8 @@ pub struct Firings {
     pub marking_stamp: u64,
     /// Whether the net runs.
     pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
     /// The path to the net inside a `launch` launched in; absent for the
     /// loaded net.
     #[serde(default, skip_serializing_if = "Option::is_none")]

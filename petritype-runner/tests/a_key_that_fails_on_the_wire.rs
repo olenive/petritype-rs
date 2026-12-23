@@ -537,7 +537,7 @@ fn a_running_net_stops_on_a_key_that_fails() {
             "message": message,
             "data": {"key": "crates", "place": "Yards", "token": yard},
             "marking_stamp": stopped["marking_stamp"],
-            "running": false,
+            "running": false, "running_stamp": 2,
         })
     );
     assert!(

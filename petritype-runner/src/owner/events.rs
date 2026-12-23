@@ -23,7 +23,7 @@ use super::hosted::reconcile;
 use super::lifted::Lifted;
 use super::placed::Placed;
 use super::room::Room;
-use super::{Around, End, Inner, Loaded, Outgoing, Owner, Seat, millis, push};
+use super::{Around, End, Inner, Loaded, Outgoing, Owner, Running, Seat, millis, push};
 
 /// The places a state notification made of `event` changed, as its own net
 /// names them (PROTOCOL.md §12.7): what a firing took or put, what a failed
@@ -317,7 +317,7 @@ fn token_line(
     event: &Event,
     noted: (Option<AsPlaced>, Option<bool>),
     marking_stamp: u64,
-    running: bool,
+    running: Running,
 ) -> Option<Notification> {
     let (told, kept) = noted;
     let added = |place, token, firing: Option<FiringId>, told| {
@@ -343,7 +343,8 @@ fn token_line(
             subnet_marking_stamps: None,
             outer_marking_stamp: None,
             marking_stamp,
-            running,
+            running: running.is,
+            running_stamp: running.stamp,
         }
     };
     Some(match *event {
@@ -387,7 +388,8 @@ fn token_line(
                     subnet_marking_stamps: None,
                     outer_marking_stamp: None,
                     marking_stamp,
-                    running,
+                    running: running.is,
+                    running_stamp: running.stamp,
                 }
             }
             Seen::Added => added(place, token, firing, told),
@@ -409,7 +411,7 @@ fn view_lines(
     gone: &[(PlaceId, TokenId)],
     came: &[(PlaceId, TokenId)],
     stamp: &mut u64,
-    running: bool,
+    running: Running,
 ) -> Vec<(PlaceId, Notification)> {
     let mut lines = Vec::with_capacity(gone.len() + came.len());
     for &(place, token) in gone {
@@ -434,7 +436,7 @@ fn added_line(
     place: PlaceId,
     token: TokenId,
     marking_stamp: u64,
-    running: bool,
+    running: Running,
 ) -> Notification {
     let (where_, port) = names.split(place);
     let (label, fill, keys) = told.map_or((String::new(), None, None), |told| {
@@ -451,7 +453,8 @@ fn added_line(
         subnet_marking_stamps: None,
         outer_marking_stamp: None,
         marking_stamp,
-        running,
+        running: running.is,
+        running_stamp: running.stamp,
     }
 }
 
@@ -461,7 +464,7 @@ fn removed_line(
     place: PlaceId,
     token: TokenId,
     marking_stamp: u64,
-    running: bool,
+    running: Running,
 ) -> Notification {
     let (place, port) = names.split(place);
     Notification::Removed {
@@ -472,7 +475,8 @@ fn removed_line(
         subnet_marking_stamps: None,
         outer_marking_stamp: None,
         marking_stamp,
-        running,
+        running: running.is,
+        running_stamp: running.stamp,
     }
 }
 
@@ -536,7 +540,7 @@ pub(super) struct Telling<'a> {
     /// which is in its first generation for as long as it exists.
     pub(super) generation: u64,
     /// Whether the loaded net runs.
-    pub(super) running: bool,
+    pub(super) running: Running,
 }
 
 impl Telling<'_> {
@@ -593,7 +597,8 @@ impl Telling<'_> {
                 subnet_marking_stamps: None,
                 outer_marking_stamp: None,
                 marking_stamp: stamp,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             },
             // A firing that was reserved took its tokens then, and its
             // launch tells none of them again.
@@ -625,7 +630,8 @@ impl Telling<'_> {
                 subnet_marking_stamps: None,
                 outer_marking_stamp: None,
                 marking_stamp: stamp,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             },
             // A firing lands with the time from its `launched` to its
             // landing; one the owner did not time, the host program's
@@ -662,7 +668,8 @@ impl Telling<'_> {
                 subnet_marking_stamps: None,
                 outer_marking_stamp: None,
                 marking_stamp: stamp,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             },
             Event::Failed {
                 firing,
@@ -681,7 +688,8 @@ impl Telling<'_> {
                 subnet_marking_stamps: None,
                 outer_marking_stamp: None,
                 marking_stamp: stamp,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             },
             Event::TryFailed {
                 firing,
@@ -700,7 +708,8 @@ impl Telling<'_> {
                 next_try_at: iso8601(*next_try_at),
                 abandoned: *abandoned,
                 marking_stamp: stamp,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             },
             Event::TryLaunched {
                 firing,
@@ -713,7 +722,8 @@ impl Telling<'_> {
                 try_number: *try_number,
                 launched_at: iso8601(*launched_at),
                 marking_stamp: stamp,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             },
             Event::FunctionReturned {
                 firing,
@@ -733,7 +743,8 @@ impl Telling<'_> {
                     subnet_marking_stamps: None,
                     outer_marking_stamp: None,
                     marking_stamp: stamp,
-                    running,
+                    running: running.is,
+                    running_stamp: running.stamp,
                 }
             }
             // The token as its event found it: by the time the line is
@@ -754,13 +765,15 @@ impl Telling<'_> {
                 transition: names.transition(*transition),
                 switched_on: *switched_on,
                 marking_stamp: stamp,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             },
             // The parameter's name, which the event carries.
             Event::ParamChanged { name } => Notification::ParamChanged {
                 param: name.clone(),
                 marking_stamp: stamp,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             },
             // An `import_marking`: the marking was replaced wholesale and is
             // not told as events (DESIGN §8.1), so a reader refetches. Inside
@@ -770,7 +783,8 @@ impl Telling<'_> {
                 generation: self.generation,
                 reason: "resync".into(),
                 marking_stamp: at,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             },
             // An event this runner does not know: say the marking moved in a
             // way it cannot describe.
@@ -778,7 +792,8 @@ impl Telling<'_> {
                 generation: self.generation,
                 reason: "resync".into(),
                 marking_stamp: at,
-                running,
+                running: running.is,
+                running_stamp: running.stamp,
             },
         }
     }
@@ -1068,7 +1083,8 @@ impl Loaded {
                                 nested_id: id.to_string(),
                                 event: Box::new(line),
                                 marking_stamp: *outer_stamp,
-                                running,
+                                running: running.is,
+                                running_stamp: running.stamp,
                             },
                         );
                     }
@@ -1135,7 +1151,8 @@ impl Loaded {
                     transitions: EnabledTransitions(changed),
                     threads,
                     marking_stamp: outer_stamp,
-                    running: self.running,
+                    running: self.running.is,
+                    running_stamp: self.running.stamp,
                 },
             );
         }
@@ -1216,10 +1233,12 @@ impl Loaded {
                         transitions: EnabledTransitions(changed),
                         threads: None,
                         marking_stamp: inner.marking_stamp,
-                        running,
+                        running: running.is,
+                        running_stamp: running.stamp,
                     }),
                     marking_stamp: outer_stamp,
-                    running,
+                    running: running.is,
+                    running_stamp: running.stamp,
                 },
             );
         }
@@ -1302,10 +1321,12 @@ impl Owner {
         let flushed = self.tell_change(after, started, out);
         let loaded = self.loaded_mut();
         let untold = keys.and_then(|keys| loaded.keys_to_answers(keys, &flushed.events));
-        let stop =
-            keys.is_some() && loaded.running && !stopped && loaded.failed_while_running.is_none();
+        let stop = keys.is_some()
+            && loaded.running.is
+            && !stopped
+            && loaded.failed_while_running.is_none();
         let other = stop || stopped || loaded.failed_while_running.is_some();
-        let running = loaded.running;
+        let running = loaded.running.is;
         let unlaunched = unlaunched.filter(|_| !(running && other));
         let answered = unlaunched.is_some_and(|unlaunched| loaded.tell_waits(unlaunched));
         if !stop && let Some(untold) = untold {
@@ -1396,7 +1417,7 @@ impl Owner {
             // The first failure told while the net runs stops the run,
             // whoever launched the firing (PROTOCOL.md §6.3): a hosted net's
             // run is the host program's.
-            if running && !hosted && loaded.failed_while_running.is_none() {
+            if running.is && !hosted && loaded.failed_while_running.is_none() {
                 loaded.failed_while_running = failure_told(event, &loaded.net);
             }
             // The entries a launch left go with the batch's first `Launched`.

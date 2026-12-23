@@ -126,8 +126,8 @@
 //!   moves when the inner event changes a port place of one of the outer
 //!   net's subnets (below). A firing that takes or reads a token tells
 //!   each net the token carries directly that it holds it, and lets it go,
-//!   in that net's own stream (`held`), each moving that net's stamp. An
-//!   unnamed `fire` and a running net fire one
+//!   in that net's own stream (`held`), each moving that net's
+//!   `marking_stamp`. An unnamed `fire` and a running net fire one
 //!   transition in the order the nested places' stepping rules give
 //!   (`petritype::Stepping`, which the topology writes as each such place's
 //!   `stepping`). Progress is per net: an inner firing is counted in the
@@ -139,7 +139,7 @@
 //!   `{"place", "port"}` ([`protocol::PlaceName`]) where a place is named
 //!   by position. A port's tokens carry the subnet's ids, are projected by
 //!   the subnet's filter, and are told once, by the net that changed them;
-//!   that notification carries the other net's new stamp too, as
+//!   that notification carries the other net's new one too, as
 //!   `subnet_marking_stamps` or `outer_marking_stamp`.
 //! - A net's groups (`NetBuilder::group`), a label on parts of one net that
 //!   only drawings read, are in its topology: `groups` lists them in

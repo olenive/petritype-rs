@@ -1579,13 +1579,13 @@ decodes the parameters first. A factory that panics is `load_failed`.
 #### 19.3.3 What `Loaded` holds besides the net
 
 What the core dropped on purpose (§2) and the wire needs: the topology's
-name tables, the generation and `marking_stamp`, the firings told and
-not ended, the answers that wait, the abandoned functions carried over
-from the nets replaced, the last enabled sets sent, the log, a record per
-inner net, the connection's projection, progress, and the factory and
-parameters a `reset` rebuilds from. `marking_stamp` continues across
-`load` and `reset` and never decreases, the runner's reading of a spec
-that says both "sets a new value" and "does not move it".
+name tables, whether the net runs with its `running_stamp`, one value so
+that no line pairs one with an older other, the firings told and not
+ended, the answers that wait, the abandoned functions carried over from
+the nets replaced, the last enabled sets sent, the log, a record per inner
+net, the connection's projection, progress, and the factory and parameters
+a `reset` rebuilds from. `marking_stamp`, kept beside the generation, and
+`running_stamp` continue across `load` and `reset` and never decrease.
 
 #### 19.3.4 Translating events
 
@@ -1743,8 +1743,8 @@ Every arc carries its name and what it declares, a place its keys with
 their kinds, and a filter is one object with `"function"` first. Version 4,
 which the next release speaks, carries a transition's `runs` and placement
 function, a failure's kind by the function that failed, an abandoned
-function's error, what a net waits for, and the thread limit as `threads`;
-PROTOCOL.md §10 lists the differences.
+function's error, what a net waits for, the thread limit as `threads`, and
+the stamps of PROTOCOL.md §4, whose §10 lists the differences.
 
 ### 19.4 Who spawns it
 

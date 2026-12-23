@@ -484,7 +484,7 @@ fn a_reservation_is_told_listed_before_the_firings_in_flight_and_counted() {
     );
     assert!(
         reserved.ends_with(&format!(
-            r#","tokens":[{{"arc":"car","place":"Queue","id":"{car}","does":"take"}},{{"arc":"light","place":"Light","id":"{light}","does":"read"}}],"marking_stamp":{},"running":false}}}}"#,
+            r#","tokens":[{{"arc":"car","place":"Queue","id":"{car}","does":"take"}},{{"arc":"light","place":"Light","id":"{light}","does":"read"}}],"marking_stamp":{},"running":false,"running_stamp":0}}}}"#,
             stamp + 1
         )),
         "{reserved}"
@@ -626,7 +626,7 @@ fn a_launch_is_answered_as_a_named_fire_and_its_launched_tells_no_tokens() {
     );
     assert!(
         launched.ends_with(&format!(
-            r#"Z","marking_stamp":{},"running":false}}}}"#,
+            r#"Z","marking_stamp":{},"running":false,"running_stamp":0}}}}"#,
             stamp + 1
         )),
         "no tokens, no launch_value, the stamp raised by one: {launched}"
@@ -640,7 +640,7 @@ fn a_launch_is_answered_as_a_named_fire_and_its_launched_tells_no_tokens() {
         values.last().unwrap()["result"],
         json!({"firings": [{"firing": 1, "transition": "Go", "status": "landed",
                             "produced": [{"arc": "done", "place": "Done", "id": car, "label": "7"}]}],
-               "marking_stamp": stamp + 2, "running": false})
+               "marking_stamp": stamp + 2, "running": false, "running_stamp": 0})
     );
     let log = h.result("get_log", json!({}));
     let entry = &log["entries"][0];
@@ -798,7 +798,7 @@ fn a_fire_or_step_answer_lists_its_reservations_apart_and_never_waits_for_them()
     assert_eq!(
         waited,
         json!({"firings": [], "reserved": [{"firing": 1, "transition": "Go"}],
-               "marking_stamp": 1, "running": false}),
+               "marking_stamp": 1, "running": false, "running_stamp": 0}),
         "answered at once"
     );
 
@@ -807,7 +807,7 @@ fn a_fire_or_step_answer_lists_its_reservations_apart_and_never_waits_for_them()
     assert_eq!(
         unnamed,
         json!({"firings": [], "reserved": [{"firing": 1, "transition": "Go"}],
-               "marking_stamp": 1, "running": false}),
+               "marking_stamp": 1, "running": false, "running_stamp": 0}),
         "the net's choice, the first declared, reserved"
     );
 
@@ -816,7 +816,7 @@ fn a_fire_or_step_answer_lists_its_reservations_apart_and_never_waits_for_them()
     assert_eq!(
         plain,
         json!({"firings": [{"firing": 1, "transition": "Plain"}], "marking_stamp": 1,
-               "running": false}),
+               "running": false, "running_stamp": 0}),
         "no reservation, no key"
     );
     h.let_go(1);
@@ -827,7 +827,7 @@ fn a_fire_or_step_answer_lists_its_reservations_apart_and_never_waits_for_them()
         step,
         json!({"firings": [{"firing": 2, "transition": "Plain"}],
                "reserved": [{"firing": 1, "transition": "Go"}, {"firing": 3, "transition": "Slow"}],
-               "marking_stamp": 3, "running": false})
+               "marking_stamp": 3, "running": false, "running_stamp": 0})
     );
     h.let_go(1);
 }
@@ -878,7 +878,7 @@ fn a_reservation_inside_is_listed_with_its_net_s_address() {
         lines.last().unwrap()["result"],
         json!({"firings": [], "reserved": [{"firing": 1, "transition": "Sit", "path": path,
                                             "nested_id": nested_id}],
-               "marking_stamp": 0, "running": false})
+               "marking_stamp": 0, "running": false, "running_stamp": 0})
     );
     let inner = h.result("get_state", json!({"nested_id": nested_id}));
     assert_eq!(inner["transitions"]["Sit"]["reserved"][0]["firing"], 1);
@@ -984,7 +984,7 @@ fn a_launch_in_a_net_a_token_carries_is_told_and_answered_as_a_firing_inside() {
         json!({"firings": [{"firing": 1, "transition": "Sit", "path": path,
                             "nested_id": nested_id, "status": "landed",
                             "produced": answer["firings"][0]["produced"]}],
-               "marking_stamp": stamp, "running": false,
+               "marking_stamp": stamp, "running": false, "running_stamp": 0,
                "path": path, "nested_id": nested_id})
     );
     assert_eq!(answer["firings"][0]["produced"][0]["place"], "Seats");
@@ -1220,7 +1220,7 @@ fn a_run_with_only_reservations_left_stops_waiting_for_a_launch() {
     let stopped = raw_of(&lines, "execution_stopped");
     assert_eq!(
         stopped,
-        r#"{"method":"execution_stopped","params":{"reason":"waiting","waiting":{"kind":"launch","words":"firing 1 of transition \"Go\" waits for a launch","firing":1,"transition":"Go"},"marking_stamp":1,"running":false}}"#
+        r#"{"method":"execution_stopped","params":{"reason":"waiting","waiting":{"kind":"launch","words":"firing 1 of transition \"Go\" waits for a launch","firing":1,"transition":"Go"},"marking_stamp":1,"running":false,"running_stamp":2}}"#
     );
     let values: Vec<Value> = lines
         .iter()
@@ -1786,7 +1786,7 @@ fn a_cancel_fails_a_reservation_as_a_reset_does_and_is_answered_as_a_launch() {
         answer,
         &json!({"firings": [{"firing": 1, "transition": "Board", "status": "failed",
                              "kind": "cancelled", "error": failed[0]["error"]}],
-                "marking_stamp": failed[0]["marking_stamp"], "running": false})
+                "marking_stamp": failed[0]["marking_stamp"], "running": false, "running_stamp": 0})
     );
     assert_ne!(answer["marking_stamp"], stamp);
     assert_eq!(

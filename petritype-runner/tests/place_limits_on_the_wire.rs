@@ -595,7 +595,7 @@ fn room_in_a_carried_net_is_named_by_its_nested_id() {
         json!({"method": "held", "params": {
             "held_by": [{"firing": 1, "transition": "Hand Over", "reserved": true}],
             "places": [{"place": "Orders In", "coming": 1}],
-            "marking_stamp": stamp, "running": false}})
+            "marking_stamp": stamp, "running": false, "running_stamp": 0}})
     );
     let state = h.state();
     assert_eq!(

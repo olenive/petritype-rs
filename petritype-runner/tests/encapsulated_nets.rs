@@ -751,7 +751,7 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
             json!({"method": "held", "params": {
                 "held_by": held_by,
                 "marking_stamp": post_net["marking_stamp"].as_u64().unwrap() + stamp,
-                "running": false}})
+                "running": false, "running_stamp": 0}})
         );
     }
     // The rest as before the post's own lines, the answer last.

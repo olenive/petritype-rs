@@ -387,12 +387,13 @@ mod tests {
             switched_on: false,
             marking_stamp: 3,
             running: false,
+            running_stamp: 0,
         };
         assert!(n.is_state());
         assert_eq!(
             to_value(&n),
             json!({"method": "switched", "params": {
-                "transition": "T", "switched_on": false, "marking_stamp": 3, "running": false}})
+                "transition": "T", "switched_on": false, "marking_stamp": 3, "running": false, "running_stamp": 0}})
         );
         let back: Notification = serde_json::from_value(to_value(&n)).unwrap();
         assert_eq!(back, n);
@@ -462,6 +463,7 @@ mod tests {
                 waiting: None,
                 marking_stamp: 5,
                 running: false,
+                running_stamp: 0,
             },
             Notification::KeyFailed {
                 data: failure.clone(),
@@ -469,6 +471,7 @@ mod tests {
                 message: "words".into(),
                 marking_stamp: 5,
                 running: false,
+                running_stamp: 0,
             },
         ] {
             let written = to_value(&notification);
@@ -483,6 +486,7 @@ mod tests {
                 message: "words".into(),
                 marking_stamp: 5,
                 running: false,
+                running_stamp: 0,
             }
             .method(),
             "key_failed"

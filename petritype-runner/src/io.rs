@@ -4,7 +4,6 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -12,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::host::refusal;
 use crate::lines::{self, Line, Lines, MAX_LINE_ENV};
-use crate::owner::{Gauges, InFlightNow, Input, Outgoing, Owner, StatusCell};
+use crate::owner::{Gauges, InFlightNow, Input, Outgoing, Owner, Running, StatusCell};
 use crate::protocol::{self, HEARTBEAT_WRITES, Request};
 use crate::registry::NetEntry;
 
@@ -226,8 +225,8 @@ enum WriterMessage {
     /// lines, the owner's state once they are written: what the heartbeats
     /// after them say.
     Batch(Vec<String>, Option<Written>),
-    /// A heartbeat to write, if a net is loaded, with the stamp of the
-    /// lines written before it.
+    /// A heartbeat to write, if a net is loaded, with the marking stamp of
+    /// the lines written before it.
     Heartbeat(Beat),
     /// Flush and stop.
     Done,
@@ -254,7 +253,7 @@ impl Written {
 #[derive(Debug, Clone, Default)]
 struct Beat {
     in_flight: InFlightNow,
-    running: bool,
+    running: Running,
 }
 
 impl Beat {
@@ -378,7 +377,7 @@ fn serve(nets: Vec<NetEntry>, spawner: Option<petritype::Spawner>) -> ExitCode {
                 Outgoing::Exit => exit = true,
             }
         }
-        // The stamp moves with the lines that tell of it, so a batch of
+        // The marking stamp moves with the lines that tell of it, so a batch of
         // none rarely changes it; when it does, it goes all the same.
         let after = Written::of(&owner);
         if (!batch.is_empty() || after != written)
@@ -402,9 +401,9 @@ fn serve(nets: Vec<NetEntry>, spawner: Option<petritype::Spawner>) -> ExitCode {
 }
 
 /// The heartbeat thread: every `period`, a heartbeat to the writer, which
-/// writes it with the stamp of the lines before it, until the writer has
-/// gone. It is not waited for: while the writer is a full queue behind, the
-/// host is reading nothing and the heartbeat is let go. It reads the status
+/// writes it with the marking stamp of the lines before it, until the
+/// writer has gone. It is not waited for: while the writer is a full queue
+/// behind, the host is reading nothing and the heartbeat is let go. It reads the status
 /// cell, and tells the owner nothing.
 fn beat(
     period: Duration,
@@ -416,7 +415,7 @@ fn beat(
         thread::sleep(period);
         let beat = Beat {
             in_flight: lock(status).clone(),
-            running: gauges.running.load(Ordering::Relaxed),
+            running: gauges.running(),
         };
         if let Err(TrySendError::Disconnected(_)) =
             to_writer.try_send(WriterMessage::Heartbeat(beat))
@@ -651,12 +650,12 @@ mod tests {
     }
 
     #[test]
-    fn a_heartbeat_carries_the_stamp_of_the_lines_written_before_it() {
+    fn a_heartbeat_carries_the_marking_stamp_of_the_lines_written_before_it() {
         let (to_writer, inbox) = mpsc::sync_channel(16);
         let beat = || {
             WriterMessage::Heartbeat(Beat {
                 in_flight: InFlightNow::default(),
-                running: true,
+                running: Running { is: true, stamp: 1 },
             })
         };
         let after = |stamp| {

@@ -589,7 +589,7 @@ fn a_held_net_s_stream_alone_agrees_with_its_state_at_every_moment() {
         [
             json!({"held_by": [{"firing": 1, "transition": "Hand Over", "reserved": true}],
                 "places": [{"place": "Orders In", "coming": 1}],
-                "marking_stamp": start + 1, "running": false})
+                "marking_stamp": start + 1, "running": false, "running_stamp": 0})
         ]
     );
 
@@ -604,7 +604,7 @@ fn a_held_net_s_stream_alone_agrees_with_its_state_at_every_moment() {
         held_lines(&launched, &unit),
         [
             json!({"held_by": [{"firing": 1, "transition": "Hand Over"}],
-                "marking_stamp": start + 2, "running": false})
+                "marking_stamp": start + 2, "running": false, "running_stamp": 0})
         ],
         "the reservation's `reserved` leaves; no room changed"
     );
@@ -622,7 +622,7 @@ fn a_held_net_s_stream_alone_agrees_with_its_state_at_every_moment() {
         held_lines(&landed, &unit),
         [
             json!({"held_by": [], "places": [{"place": "Orders In", "coming": 0}],
-                "marking_stamp": start + 4, "running": false})
+                "marking_stamp": start + 4, "running": false, "running_stamp": 0})
         ]
     );
 }
@@ -691,10 +691,10 @@ fn an_abandoned_function_gives_the_room_back_at_its_failure_and_the_net_at_its_r
         [
             json!({"held_by": [{"firing": 1, "transition": "Hand Over"}],
                 "places": [{"place": "Orders In", "coming": 1}],
-                "marking_stamp": start + 1, "running": false}),
+                "marking_stamp": start + 1, "running": false, "running_stamp": 0}),
             json!({"held_by": [{"firing": 1, "transition": "Hand Over"}],
                 "places": [{"place": "Orders In", "coming": 0}],
-                "marking_stamp": start + 2, "running": false})
+                "marking_stamp": start + 2, "running": false, "running_stamp": 0})
         ]
     );
 
@@ -717,7 +717,7 @@ fn an_abandoned_function_gives_the_room_back_at_its_failure_and_the_net_at_its_r
     );
     assert_eq!(
         held_lines(&returned, &unit),
-        [json!({"held_by": [], "marking_stamp": start + 3, "running": false})],
+        [json!({"held_by": [], "marking_stamp": start + 3, "running": false, "running_stamp": 0})],
         "the holder leaves; the room came back at the failure"
     );
 }
@@ -773,7 +773,7 @@ fn a_net_consumed_within_its_batch_is_told_held_and_nothing_more() {
         held_lines(&lines, &shed),
         [json!({"held_by": [{"firing": 1, "transition": "Scrap"}],
                 "marking_stamp": before["marking_stamp"].as_u64().unwrap() + 1,
-                "running": false})]
+                "running": false, "running_stamp": 0})]
     );
     let landed = lines
         .iter()
@@ -835,7 +835,7 @@ fn a_net_deeper_inside_a_held_net_names_no_holder_and_is_refused_all_the_same() 
         held_lines(&lines, &cart),
         [json!({"held_by": [{"firing": 1, "transition": "Haul"}],
                 "marking_stamp": cart_state["marking_stamp"].as_u64().unwrap() + 1,
-                "running": false})]
+                "running": false, "running_stamp": 0})]
     );
     for deeper in [&crate_net, &axle] {
         assert!(inside(&lines, deeper).is_empty(), "{lines:#?}");

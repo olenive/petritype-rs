@@ -231,7 +231,8 @@ impl Loaded {
             nested_id: nested_id.to_string(),
             event: Box::new(notification),
             marking_stamp: *loaded_stamp,
-            running,
+            running: running.is,
+            running_stamp: running.stamp,
         };
         (line, moment)
     }

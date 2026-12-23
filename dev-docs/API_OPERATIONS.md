@@ -111,6 +111,7 @@ One list, shared by the wire and both libraries: the error codes of
   of a firing: reserved, launched, landed, failed. What has not ended is
   worked out, not stored.
 - **Marking stamp**: moves once at each event that changes a place.
+- **Running stamp**: moves as the net begins or ceases firing on its own.
 - **Structure version**: moves at `replace`.
 - **Generation**: moves at `reset`.
 

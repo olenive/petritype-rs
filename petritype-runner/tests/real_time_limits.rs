@@ -446,7 +446,7 @@ fn an_abandoned_function_s_return_is_told_and_frees_its_tokens() {
     assert_eq!(
         lines[0]["params"],
         json!({"firing": 1, "transition": "Dry", "marking_stamp": lines[0]["params"]["marking_stamp"],
-               "running": false}),
+               "running": false, "running_stamp": 0}),
         "a firing of this generation: no generation"
     );
     assert_eq!(
@@ -479,7 +479,7 @@ fn an_abandoned_function_s_panic_is_told_with_its_return() {
         lines[0]["params"],
         json!({"firing": 1, "transition": "Dry",
                "error": "panicked: Cracked teapot broke as it cooled",
-               "marking_stamp": lines[0]["params"]["marking_stamp"], "running": false})
+               "marking_stamp": lines[0]["params"]["marking_stamp"], "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[1]["params"]["transitions"],
@@ -600,7 +600,7 @@ fn without_a_thread_a_running_net_stops_on_its_own_refusal_alone() {
             "error_type": "error",
             "message": message,
             "marking_stamp": lines[0]["result"]["marking_stamp"],
-            "running": false,
+            "running": false, "running_stamp": 2,
         })
     );
 

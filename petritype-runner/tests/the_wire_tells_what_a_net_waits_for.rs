@@ -377,7 +377,7 @@ fn a_stop_says_what_the_net_waits_for() {
     let lines = h.send("start", json!({}));
     assert_eq!(
         first(&lines, "execution_stopped"),
-        &json!({"reason": "waiting", "waiting": hold(), "marking_stamp": 1, "running": false})
+        &json!({"reason": "waiting", "waiting": hold(), "marking_stamp": 1, "running": false, "running_stamp": 2})
     );
 
     let mut h = H::new(&Gate::new());
@@ -388,7 +388,7 @@ fn a_stop_says_what_the_net_waits_for() {
     assert_eq!(
         first(&lines, "execution_stopped"),
         &json!({"reason": "waiting", "waiting": with_clock, "marking_stamp": 1,
-                "running": false})
+                "running": false, "running_stamp": 2})
     );
 
     let mut h = H::new(&Gate::new());
@@ -397,7 +397,7 @@ fn a_stop_says_what_the_net_waits_for() {
     assert_eq!(
         first(&lines, "execution_stopped"),
         &json!({"reason": "waiting", "next_due": at(10), "waiting": ring(""),
-                "marking_stamp": 0, "running": false})
+                "marking_stamp": 0, "running": false, "running_stamp": 2})
     );
 }
 
@@ -520,7 +520,7 @@ fn idle_says_what_the_net_waits_for() {
     let lines = h.send("start", json!({}));
     assert_eq!(
         first(&lines, "idle"),
-        &json!({"idle_since": START, "waiting": hold(), "marking_stamp": 1, "running": true})
+        &json!({"idle_since": START, "waiting": hold(), "marking_stamp": 1, "running": true, "running_stamp": 1})
     );
     h.load("post-24/7");
     let lines = h.send("start", json!({}));

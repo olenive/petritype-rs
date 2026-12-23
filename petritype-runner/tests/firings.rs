@@ -272,7 +272,7 @@ fn two_firings_in_flight_land_as_their_functions_return_each_answered_at_launch(
     assert_eq!(
         runner.answer(&first)["result"],
         json!({"firings": [{"firing": 1, "transition": "Slow"}], "marking_stamp": 1,
-               "running": false}),
+               "running": false, "running_stamp": 0}),
         "answered at launch, with no status: its function runs on"
     );
     assert_eq!(
@@ -935,7 +935,7 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
     assert_eq!(
         returned[0]["params"],
         json!({"firing": 1, "transition": "Slow", "generation": 1,
-               "marking_stamp": returned[0]["params"]["marking_stamp"], "running": false})
+               "marking_stamp": returned[0]["params"]["marking_stamp"], "running": false, "running_stamp": 0})
     );
     assert_eq!(
         threads_told(&returned),

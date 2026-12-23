@@ -423,7 +423,8 @@ fn a_started_net_asks_before_each_launch_that_follows_a_change() {
 /// A `reset` and a `load` end what waits in the net they replace: each
 /// `Load` fails by its deadline and `Pack` is cancelled, and each key is
 /// asked once for them all. One that fails is told once, before `reloaded`,
-/// by a notification, or by the stop of a running net.
+/// by a notification, in a running net too, whose run ends first
+/// (PROTOCOL.md §6.3).
 #[test]
 fn a_reset_and_a_load_ask_each_key_of_the_net_they_replace_once() {
     for (request, params) in [("reset", json!({})), ("load", json!({"net": "docks"}))] {
@@ -447,14 +448,9 @@ fn a_reset_and_a_load_ask_each_key_of_the_net_they_replace_once() {
                     gate.open();
                 }
                 assert_eq!(h.shared.asked(), once(0, 0), "{case}");
-                let by = if running {
-                    "execution_stopped"
-                } else {
-                    "key_failed"
-                };
                 let told: Vec<_> = fails
                     .first()
-                    .map(|place| (by.to_owned(), (*place).to_owned()))
+                    .map(|place| ("key_failed".to_owned(), (*place).to_owned()))
                     .into_iter()
                     .collect();
                 assert_eq!(keys_told(&lines), told, "{case}: {lines:#?}");

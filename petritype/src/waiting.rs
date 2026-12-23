@@ -99,7 +99,7 @@ pub struct ThreadWaiting {
     /// the tree is walked, a net before the nets inside it, each net's by
     /// firing id, [`InFlight`](HolderState::InFlight). It is in no net that a way
     /// down from the net asked leads to, so that its
-    /// [`path`](WaitingHolder::path) is empty here; `words` name its net.
+    /// [`path`](WaitingHolder::path) is `None` here; `words` name its net.
     pub holder: WaitingHolder,
 }
 
@@ -245,9 +245,11 @@ pub struct WaitingHolder {
     pub transition: TransitionId,
     /// That transition's name.
     pub name: String,
-    /// The way down to its net from the net asked, empty for that net, and
-    /// for a [`ThreadWaiting`]'s, whose net no way down leads to.
-    pub path: Vec<PathStep>,
+    /// The way down to its net from the net asked, empty for that net;
+    /// `None` where no way down leads there, its net being around the net
+    /// asked or beside it, as a [`ThreadWaiting`]'s always is. `words` name
+    /// its net then.
+    pub path: Option<Vec<PathStep>>,
     /// How it holds the token, the thread or the net.
     pub state: HolderState,
 }
@@ -493,7 +495,7 @@ impl Net {
     /// is seen: what is due there and waits until that firing lets go is
     /// then the clock's answer, with that firing as its
     /// [`holder`](ClockWaiting::holder). Such a holder's
-    /// [`path`](WaitingHolder::path) is empty, no way down from `asked`
+    /// [`path`](WaitingHolder::path) is `None`, no way down from `asked`
     /// leading to its net, whose id comes beside the answer.
     ///
     /// Hidden: for the runner crate, which tells what each net of a tree
@@ -747,7 +749,7 @@ impl Net {
                 firing: has.firing,
                 transition: has.transition,
                 name: has.name,
-                path: Vec::new(),
+                path: None,
                 state: HolderState::InFlight,
             },
         })
@@ -1180,7 +1182,7 @@ impl Net {
             false => self.find_way_in_hold(whose),
         };
         let around = way.is_none().then_some(whose);
-        holder.path = way.into_iter().flatten().map(|level| level.step).collect();
+        holder.path = way.map(|way| way.into_iter().map(|level| level.step).collect());
         Some(OnClock {
             clock: ClockWaiting {
                 holder: Some(holder),
@@ -1352,7 +1354,7 @@ impl Net {
                 firing,
                 transition: TransitionId::of(side.id, index),
                 name: slot.name.clone(),
-                path: Vec::new(),
+                path: None,
                 state,
             },
             who,
@@ -1469,7 +1471,6 @@ impl Net {
         held: Held,
     ) -> FreeTokenWaiting {
         let name = self.transitions[index].name.clone();
-        let below = |way: &[PathStep]| path.iter().chain(way).cloned().collect::<Vec<_>>();
         let (place, id, token_use, holder, who, why) = match held {
             Held::Read(place, id, takes) => {
                 let token_use = if takes {
@@ -1502,10 +1503,7 @@ impl Net {
                     (true, false) => crate::error::TAKER_WHY.to_owned(),
                     (true, true) => crate::error::ABANDONED_TOKEN_WHY.to_owned(),
                 };
-                let holder = found.map(|found| WaitingHolder {
-                    path: below(&found.holder.path),
-                    ..found.holder
-                });
+                let holder = found.map(|found| found.under(path));
                 (place, id, token_use, holder, who, why)
             }
             Held::Inside {
@@ -1534,7 +1532,7 @@ impl Net {
                     firing: inside.firing,
                     transition: inside.transition,
                     name: inside.name,
-                    path: below(&self.way_by_ports(inside.path)),
+                    path: Some(below(path, &self.way_by_ports(inside.path))),
                     state: if reserved {
                         HolderState::Reserved
                     } else {
@@ -1592,10 +1590,7 @@ impl Net {
                         ),
                         path: path.clone(),
                         token: self.waiting_token(place, token),
-                        holder: WaitingHolder {
-                            path: path.iter().chain(&found.holder.path).cloned().collect(),
-                            ..found.holder
-                        },
+                        holder: found.under(path),
                     });
                 }
                 _ if self.held(&member) => continue,
@@ -1636,7 +1631,7 @@ impl Net {
                 firing,
                 transition: TransitionId::of(self.id, index),
                 name: self.transitions[index].name.clone(),
-                path: Vec::new(),
+                path: Some(Vec::new()),
                 state: if abandoned.is_some() {
                     HolderState::Keeps
                 } else {
@@ -1675,13 +1670,11 @@ impl Net {
         let window = self.places.get(place.0 as usize)?.meta.window?;
         let subnet = &self.places[window.subnet.0 as usize].subnet.as_deref()?.net;
         let mut found = subnet.token_holder(window.port, token)?;
-        found.holder.path.insert(
-            0,
-            PathStep::Subnet {
-                place: window.subnet,
-            },
-        );
+        let seat = [PathStep::Subnet {
+            place: window.subnet,
+        }];
         found.of = format!(" of net {:?}", subnet.display_name());
+        found.holder = found.under(&seat);
         Some(found)
     }
 
@@ -1766,7 +1759,21 @@ impl Net {
     }
 }
 
+/// The way `way` from a net that `above` leads to, from the net above.
+fn below(above: &[PathStep], way: &[PathStep]) -> Vec<PathStep> {
+    above.iter().chain(way).cloned().collect()
+}
+
 impl TokenHolder {
+    /// The holder as the net `above` leads down from tells it: always with a
+    /// way down, as it is found in the token's net or a subnet of that.
+    fn under(&self, above: &[PathStep]) -> WaitingHolder {
+        WaitingHolder {
+            path: self.holder.path.as_deref().map(|way| below(above, way)),
+            ..self.holder.clone()
+        }
+    }
+
     /// Who holds `what`, a token, in words: `firing 1 of transition "Look"
     /// reads a token it would take, until it lands`, or `the function of
     /// firing 1 of transition "Look", abandoned when its firing ran out of
@@ -1840,11 +1847,11 @@ mod tests {
         );
         assert_eq!(
             holder.path,
-            [PathStep::Token {
+            Some(vec![PathStep::Token {
                 place: yard.id(),
                 token: carrier,
                 net: String::new()
-            }]
+            }])
         );
         let ship_net = net.nested(yard.id(), carrier).unwrap()[0].1.id();
         assert_eq!(

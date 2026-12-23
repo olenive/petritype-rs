@@ -571,7 +571,7 @@ fn a_token_a_firing_reads_is_told_with_its_holder() {
             (reading.id(), light.look, "Look", HolderState::Reads),
             "{shape:?}"
         );
-        assert_eq!(holder.path, placed.path(), "{shape:?}");
+        assert_eq!(holder.path, Some(placed.path()), "{shape:?}");
         assert_eq!(
             free.words,
             format!(
@@ -611,7 +611,7 @@ fn a_token_an_abandoned_function_keeps_is_told_so() {
             (reading.id(), light.look, HolderState::Keeps),
             "{shape:?}"
         );
-        assert_eq!(holder.path, placed.path(), "{shape:?}");
+        assert_eq!(holder.path, Some(placed.path()), "{shape:?}");
         assert_eq!(
             free.words,
             format!(
@@ -824,7 +824,7 @@ fn a_token_a_filter_over_all_would_be_handed_is_told_so() {
         let holder = free.holder.expect("Hold holds it");
         assert_eq!(
             (holder.transition, holder.state, holder.path),
-            (hold, HolderState::Reads, placed.path()),
+            (hold, HolderState::Reads, Some(placed.path())),
             "{shape:?}"
         );
         assert_eq!(
@@ -959,7 +959,7 @@ fn a_carrier_whose_net_has_a_firing_in_flight_is_told_with_that_firing() {
                 token: ship,
                 net: String::new(),
             });
-            assert_eq!(holder.path, way, "{case}: through the ship");
+            assert_eq!(holder.path, Some(way), "{case}: through the ship");
             let ship_net = placed.inner().nested(harbour.yard, ship).unwrap()[0].1.id();
             assert_eq!(
                 free.words,
@@ -1111,14 +1111,14 @@ fn a_carrier_at_a_port_is_told_with_the_way_through_the_subnet() {
     );
     assert_eq!(
         holder.path,
-        [
+        Some(vec![
             PathStep::Subnet { place: desk.id() },
             PathStep::Token {
                 place: yard.id(),
                 token: carrier,
                 net: String::new()
             }
-        ]
+        ])
     );
     let ship_net = net
         .subnet(desk.id())
@@ -1231,7 +1231,10 @@ fn a_holder_across_a_port_two_subnets_down_is_named_with_its_own_subnet() {
         (holder.firing, holder.transition, holder.state),
         (reading.id(), peek, HolderState::Reads)
     );
-    assert_eq!(holder.path, [floor_step.clone(), desk_step.clone()]);
+    assert_eq!(
+        holder.path,
+        Some(vec![floor_step.clone(), desk_step.clone()])
+    );
     assert_eq!(
         free.words,
         format!("{who} (in the net of the subnet place \"Floor\")")
@@ -1246,7 +1249,7 @@ fn a_holder_across_a_port_two_subnets_down_is_named_with_its_own_subnet() {
     };
     assert!(free.path.is_empty());
     let holder = free.holder.expect("Peek holds it");
-    assert_eq!(holder.path, [desk_step]);
+    assert_eq!(holder.path, Some(vec![desk_step]));
     assert_eq!(free.words, who);
 
     gate.open();
@@ -1318,9 +1321,9 @@ fn a_token_at_a_port_is_told_from_either_side() {
     );
     assert_eq!(
         holder.path,
-        [PathStep::Subnet {
+        Some(vec![PathStep::Subnet {
             place: desk_place.id()
-        }]
+        }])
     );
     let desk_net = net.subnet(desk_place.id()).unwrap().id();
     assert_eq!(

@@ -1250,7 +1250,7 @@ impl Net {
                 let found = self.token_holder(place, token);
                 let path = found
                     .as_ref()
-                    .map(|found| found.holder.path.clone())
+                    .and_then(|found| found.holder.path.clone())
                     .unwrap_or_default();
                 NetError::TokensBeingRead {
                     transition,

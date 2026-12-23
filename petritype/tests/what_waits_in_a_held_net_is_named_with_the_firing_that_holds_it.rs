@@ -137,7 +137,10 @@ fn what_is_due_in_a_held_net_is_named_with_its_instant_and_the_firing_that_holds
                         "{case}"
                     );
                     assert_eq!(holder.state, state_of(holds, how), "{case}");
-                    assert_eq!(holder.path, [], "{case}");
+                    // In the net asked itself, or around it, where no way
+                    // down leads.
+                    let path = is_around.then(Vec::new);
+                    assert_eq!(holder.path, path, "{case}");
                     let said = format!(
                         "waits for the clock: {words}, its net held by firing 1 of transition \
                          \"Move\" of net \"{:?}\", {}",
@@ -424,7 +427,7 @@ fn a_net_inside_the_held_net_says_it_too() {
             (holder.name.as_str(), holder.state),
             ("Look", HolderState::Reads)
         );
-        assert_eq!((holder.path, whose), (Vec::new(), Some(net.id())));
+        assert_eq!((holder.path, whose), (None, Some(net.id())));
     }
 }
 
@@ -442,7 +445,7 @@ fn the_net_a_token_was_reached_in_through_a_port_says_it_too() {
             assert_eq!(places(desk, &found.path), ["Bay"], "{holds:?}");
             let holder = found.holder.unwrap();
             assert_eq!(holder.state, state_of(holds, how), "{holds:?}");
-            assert_eq!((holder.path, whose), (Vec::new(), Some(yard.net.id())));
+            assert_eq!((holder.path, whose), (None, Some(yard.net.id())));
             yard.gate.open();
         }
     }
@@ -463,10 +466,13 @@ fn a_holder_in_a_net_inside_is_named_by_the_way_to_it() {
     net.advance().unwrap();
     let way = [PathStep::Subnet { place: seat.id() }];
     let holder = on_clock(net.waiting()).unwrap().holder.unwrap();
-    assert_eq!((holder.name.as_str(), &holder.path[..]), ("Look", &way[..]));
+    assert_eq!(
+        (holder.name.as_str(), holder.path),
+        ("Look", Some(way.into()))
+    );
     let yard = net.subnet(seat.id()).unwrap();
     let (found, whose) = net.waiting_inside(inner(yard)).unwrap();
-    assert_eq!(on_clock(Some(found)).unwrap().holder.unwrap().path, []);
+    assert_eq!(on_clock(Some(found)).unwrap().holder.unwrap().path, None);
     assert_eq!(whose, Some(yard.id()));
 }
 

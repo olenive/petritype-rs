@@ -130,7 +130,7 @@ pub(super) fn wire_held(
                     }
                     None => (holder(held, &way), None),
                 };
-                let inside = || named_at(asked, &held.path, loaded);
+                let inside = || named_at(asked, held.path.as_deref()?, loaded);
                 if let Some(named) = named.cloned().or_else(inside) {
                     said.words = renamed(&said.words, &[("of ", named)]);
                 }
@@ -274,12 +274,13 @@ fn token(token: &petritype::WaitingToken) -> protocol::WaitingToken {
     }
 }
 
-/// The firing that holds a token, its path by `way`.
+/// The firing that holds a token, its path by `way`, handed an empty one
+/// where no way down leads to its net.
 fn holder(
     holder: &petritype::WaitingHolder,
     way: &dyn Fn(&[petritype::PathStep]) -> Address,
 ) -> protocol::WaitingHolder {
-    let (path, nested_id) = way(&holder.path);
+    let (path, nested_id) = way(holder.path.as_deref().unwrap_or_default());
     protocol::WaitingHolder {
         firing: Some(holder.firing.get()),
         transition: holder.name.clone(),
@@ -409,15 +410,18 @@ const KEPT_WHY: &str = "a firing that ran out of time, passed its deadline or wa
 /// and where it is deeper, the net the token carries,
 /// `, a net inside net "Ship"`; where it reads the token across a port, the
 /// subnet, ` of net "Desk"`. None where the holder is in the net of the
-/// transition that waits, or where its path leads to no net.
+/// transition that waits, or where no path leads to its net.
 fn holder_nets<'a>(
     asked: &'a Net,
     free: &petritype::FreeTokenWaiting,
     holder: &petritype::WaitingHolder,
 ) -> Vec<(&'static str, &'a Net)> {
     let here = free.path.len();
-    let nets = along(asked, &holder.path);
-    if nets.len() != holder.path.len() || nets.len() <= here {
+    let Some(path) = holder.path.as_deref() else {
+        return Vec::new();
+    };
+    let nets = along(asked, path);
+    if nets.len() != path.len() || nets.len() <= here {
         return Vec::new();
     }
     match holder.state {
@@ -425,7 +429,7 @@ fn holder_nets<'a>(
             let busy = nets[nets.len() - 1];
             // The net the token carries is the one its token's step leads
             // to, after a step into a subnet where the token is at a port.
-            let carrier = holder.path[here..]
+            let carrier = path[here..]
                 .iter()
                 .position(|step| matches!(step, petritype::PathStep::Token { .. }))
                 .map(|at| nets[here + at])

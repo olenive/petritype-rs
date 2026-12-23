@@ -227,10 +227,7 @@ impl House {
             (holder.firing, holder.transition, holder.name.as_str()),
             (mix.id(), mix.transition(), "Mix")
         );
-        assert_eq!(
-            (holder.state, holder.path.len()),
-            (HolderState::InFlight, 0)
-        );
+        assert_eq!((holder.state, &holder.path), (HolderState::InFlight, &None));
         assert_eq!(self.net.waiting(), None, "the net around waits for nothing");
         waiting.expect("just matched")
     }
@@ -788,7 +785,7 @@ fn of_several_firings_that_have_a_thread_the_first_in_walk_order_is_named() {
         };
         assert_eq!(thread.name, "Ring", "{case}");
         assert_eq!(thread.holder.name, named, "{case}");
-        assert!(thread.holder.path.is_empty(), "{case}");
+        assert_eq!(thread.holder.path, None, "{case}: no way down");
         assert!(
             thread.words.contains(&format!("transition {named:?}")),
             "{case}: {}",

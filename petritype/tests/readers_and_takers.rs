@@ -1041,11 +1041,11 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
         (
             inspect,
             HolderState::InFlight,
-            vec![PathStep::Token {
+            Some(vec![PathStep::Token {
                 place: yard.id(),
                 token: carrier,
                 net: String::new()
-            }]
+            }])
         )
     );
     assert_eq!(ids(&net, yard), [carrier], "nothing moved");

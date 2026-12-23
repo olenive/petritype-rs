@@ -19,6 +19,7 @@ use crate::error::{
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::net::Net;
 use crate::observe::resume;
+use crate::one_call::Part;
 use crate::thread_limit::{Call, Counted, ThreadLimit};
 
 use super::tries::{Again, Went, along};
@@ -390,7 +391,7 @@ impl Net {
         let _work = self.begin_need();
         self.landing_where_it_fails(|net, launched| {
             let thread_limit = net.begin_launching(launch.threads, launched)?;
-            net.own_change.begins(launched);
+            net.own_part_begins(launched);
             let fired = match transition {
                 Some(transition) => {
                     Some(net.fire_named(transition, &thread_limit, launch.wait, launched)?)
@@ -481,7 +482,7 @@ impl Net {
         if one_ends_a_run(&tried) || self.a_key_failed_so_far() {
             return Ok(None);
         }
-        self.own_change.begins(launched);
+        self.own_part_begins(launched);
         self.fire_choice(thread_limit, launch.wait, at_inner_launch, blown, launched)
     }
 
@@ -570,7 +571,7 @@ impl Net {
             let _work = net.begin_need();
             net.landing_where_it_fails(|net, launched| {
                 let thread_limit = net.begin_launching(launch.threads, launched)?;
-                net.own_change.begins(launched);
+                net.own_part_begins(launched);
                 let hook = Some(&mut at_inner_launch as &mut dyn FnMut(&Firing, &Net));
                 let fired = net.fire_choice(thread_limit, launch.wait, hook, None, launched)?;
                 if launch.wait
@@ -687,7 +688,7 @@ impl Net {
         let _work = self.begin_need();
         self.landing_where_it_fails(|net, launched| {
             let thread_limit = net.begin_launching(launch.threads, launched)?;
-            net.own_change.begins(launched);
+            net.own_part_begins(launched);
             let own = net.launch_step(thread_limit, launch.wait, launched)?;
             if launch.wait {
                 net.wait_through(&own, true, launched)?;
@@ -753,6 +754,7 @@ impl Net {
     ) -> Result<R, NetError> {
         self.failed_beside.clear();
         self.own_change = OwnChange::default();
+        self.keys_due.is_at(Some(Part::Finds));
         let mut launched = Vec::new();
         let made = catch_unwind(AssertUnwindSafe(|| call(&mut *self, &mut launched)));
         if matches!(made, Ok(Ok(_))) {
@@ -762,7 +764,15 @@ impl Net {
             self.land_launched(&launched);
             self.keep_failed_beside(&launched);
         }
+        self.keys_due.is_at(None);
         made.unwrap_or_else(|panic| resume_unwind(panic))
+    }
+
+    /// The call under way has landed what it found and launched the tries
+    /// due, `launched`: what it does from here on is its own.
+    fn own_part_begins(&mut self, launched: &[Firing]) {
+        self.own_change.begins(launched);
+        self.keys_due.is_at(Some(Part::Own));
     }
 
     /// What the last fire, step, launch or cancel asked of this net did
@@ -996,7 +1006,7 @@ impl Net {
         self.one_call(Result::is_err, |net| {
             net.landing_where_it_fails(|net, launched| {
                 let thread_limit = net.begin_launching(launch.threads, launched)?;
-                net.own_change.begins(launched);
+                net.own_part_begins(launched);
                 let firing =
                     net.launch_named(reserved, value, &thread_limit, launch.wait, launched)?;
                 if launch.wait {
@@ -1174,7 +1184,11 @@ impl Net {
     /// as a [`fire`](Net::fire) does.
     pub fn wait(&mut self, firings: &[Firing]) -> Result<Vec<Waited>, NetError> {
         self.one_call(Result::is_err, |net| {
-            net.landing_where_it_fails(|net, launched| net.wait_through(firings, true, launched))
+            net.landing_where_it_fails(|net, launched| {
+                // It was asked for the firings it lands.
+                net.keys_due.is_at(None);
+                net.wait_through(firings, true, launched)
+            })
         })
     }
 

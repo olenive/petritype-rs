@@ -49,6 +49,77 @@ pub(crate) struct Due {
     /// The failure a read met, where the token has left its place, or its
     /// nets changed again, since.
     refused: Option<Box<KeyRefused>>,
+    /// Which parts of the call changed the token's nets.
+    by: ChangedBy,
+}
+
+/// The part a launching or cancelling call is at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// It lands what has returned, fails what is out of time and launches
+    /// the tries due: what it finds.
+    Finds,
+    /// It does what it was asked.
+    Own,
+}
+
+/// Which parts of a call changed the nets of a token.
+#[derive(Clone, Copy)]
+struct ChangedBy {
+    finds: bool,
+    own: bool,
+    /// A change made at no part of a call of the net that noted it: in a net
+    /// the library reached into for a call on a net around, which says as it
+    /// takes the note over ([`at`](ChangedBy::at)), or by a scope or a
+    /// program's put, which are what was asked.
+    at_none: bool,
+}
+
+impl ChangedBy {
+    fn of(part: Option<Part>) -> ChangedBy {
+        ChangedBy {
+            finds: part == Some(Part::Finds),
+            own: part == Some(Part::Own),
+            at_none: part.is_none(),
+        }
+    }
+
+    /// This, taken over by a net whose call is at `part`.
+    fn at(self, part: Option<Part>) -> ChangedBy {
+        if !self.at_none || part.is_none() {
+            return self;
+        }
+        let mut said = ChangedBy {
+            at_none: false,
+            ..self
+        };
+        said.join(ChangedBy::of(part));
+        said
+    }
+
+    fn join(&mut self, other: ChangedBy) {
+        self.finds |= other.finds;
+        self.own |= other.own;
+        self.at_none |= other.at_none;
+    }
+}
+
+/// A key that failed in calls made one ([`Net::end_one_call`]).
+///
+/// Hidden: for the runner crate, which tells by it whose answer names the
+/// key.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct FailedKey {
+    /// The key, with none beside it.
+    pub refused: KeyRefused,
+    /// Whether what a fire, step, launch, cancel or catch-up found to land,
+    /// to fail or to try changed a net its token carries.
+    pub landed: bool,
+    /// Whether what a call was asked changed one: always where nothing it
+    /// found did.
+    pub own: bool,
 }
 
 impl Due {
@@ -91,6 +162,9 @@ pub(crate) struct KeysDue {
     /// is under way, and works out what is due as it ends.
     open: bool,
     noted: Noted,
+    /// The part the launching or cancelling call asked of this net is at;
+    /// `None` outside one.
+    part: Option<Part>,
     /// The keys that failed beside the last call's own failure, which went
     /// on in their place, until taken or the next call
     /// ([`Net::take_keys_failed_beside`]).
@@ -106,6 +180,12 @@ impl KeysDue {
     /// Notes a change of the net's own, which reaches no token inside it.
     pub(crate) fn changed_here(&mut self) {
         self.noted.first.get_or_insert(0);
+    }
+
+    /// The launching or cancelling call asked of this net comes to `part`,
+    /// or ends.
+    pub(crate) fn is_at(&mut self, part: Option<Part>) {
+        self.part = part;
     }
 }
 
@@ -131,7 +211,7 @@ impl Net {
         self.keys_due.beside.clear();
         let made = catch_unwind(AssertUnwindSafe(|| call(&mut *self)));
         self.keys_due.open = false;
-        let refused = self.keys_failed();
+        let refused = self.refused_keys();
         match made {
             Ok(made) if refused.is_empty() => made,
             Ok(made) if failed(&made) => {
@@ -184,17 +264,27 @@ impl Net {
     }
 
     /// Ends what [`begin_one_call`](Net::begin_one_call) began: the keys that
-    /// failed in it, the first, each other in its
-    /// [`also`](KeyRefused::also), for the caller to tell.
+    /// failed in it, in order, for the caller to tell.
     ///
     /// Hidden: for the runner crate.
     #[doc(hidden)]
-    pub fn end_one_call(&mut self) -> Option<KeyRefused> {
+    pub fn end_one_call(&mut self) -> Vec<FailedKey> {
         self.keys_due.open = false;
-        let mut refused = self.keys_failed().into_iter();
-        let mut first = refused.next()?;
-        refused.for_each(|each| first.beside(each));
-        Some(first)
+        let failed = self.keys_failed().into_iter();
+        failed
+            .map(|(refused, by)| FailedKey {
+                refused,
+                landed: by.finds,
+                own: by.own || by.at_none,
+            })
+            .collect()
+    }
+
+    /// The keys that failed in the call that ends
+    /// ([`keys_failed`](Net::keys_failed)).
+    fn refused_keys(&mut self) -> Vec<KeyRefused> {
+        let failed = self.keys_failed().into_iter();
+        failed.map(|(refused, _)| refused).collect()
     }
 
     /// Has a program's calls on this net, which a scope of a net around
@@ -235,7 +325,7 @@ impl Net {
             Vec::new()
         } else {
             self.keys_due.beside.clear();
-            self.keys_failed()
+            self.refused_keys()
         };
         match result {
             Ok(result) if refused.is_empty() => result,
@@ -339,15 +429,22 @@ impl Net {
         (waited, turn): (bool, Option<Turn>),
         refused: Option<KeyRefused>,
     ) {
-        let due = |refused| Due {
+        let by = ChangedBy::of(self.keys_due.part);
+        let due = |refused, by| Due {
             way: way.clone(),
             place,
             token,
             refused,
+            by,
         };
-        let noted = due(None);
+        let noted = due(None, by);
         let Noted { due: kept, first } = &mut self.keys_due.noted;
         let before = kept.iter().position(|each| each.notes_the_token_of(&noted));
+        // What a read met before this change is of the changes before.
+        let read_after = before.map_or(by, |before| kept[before].by);
+        if let Some(before) = before.filter(|_| waited) {
+            kept[before].by.join(by);
+        }
         if before.is_none() || !waited {
             let at = turn.map_or(kept.len(), |turn| turn.at.min(kept.len()));
             kept.insert(at, noted);
@@ -362,7 +459,7 @@ impl Net {
             }
         }
         if let Some(refused) = refused {
-            kept.push(due(Some(Box::new(refused))));
+            kept.push(due(Some(Box::new(refused)), read_after));
         }
     }
 
@@ -388,6 +485,7 @@ impl Net {
             place: at,
             token,
             refused: Some(Box::new(refused)),
+            by: ChangedBy::of(self.keys_due.part),
         });
     }
 
@@ -398,12 +496,17 @@ impl Net {
     pub(crate) fn join_due(&mut self, level: &Level, inside: Noted) -> Turn {
         let Noted { due, first } = inside;
         let into = (!due.is_empty()).then(|| self.in_its_net(level));
+        let part = self.keys_due.part;
         let kept = &mut self.keys_due.noted;
         let mut turn = kept.due.len();
         for (at, mut each) in due.into_iter().enumerate() {
             each.way
                 .splice(0..0, into.iter().flat_map(|into| into.iter().cloned()));
-            if !kept.due.iter().any(|kept| kept.notes_the_token_of(&each)) {
+            each.by = each.by.at(part);
+            let mut before = kept.due.iter_mut();
+            if let Some(before) = before.find(|kept| kept.notes_the_token_of(&each)) {
+                before.by.join(each.by);
+            } else {
                 kept.due.push(each);
                 turn += usize::from(first.is_some_and(|first| at < first));
             }
@@ -467,7 +570,8 @@ impl Net {
     /// the innermost first ([`innermost_first`]). A token no longer in the
     /// net it was noted in, or gone with it,
     /// is asked nothing. Those a run hears are told to it and left out.
-    fn keys_failed(&mut self) -> Vec<KeyRefused> {
+    /// Beside each, which parts of the call changed its token's nets.
+    fn keys_failed(&mut self) -> Vec<(KeyRefused, ChangedBy)> {
         let due = self.keys_due.take().due;
         if due.is_empty() {
             return Vec::new();
@@ -478,31 +582,32 @@ impl Net {
         for each in due {
             let now = self.way_now(&each.way);
             if let Some(failure) = each.refused {
-                refused.push(failure.along(&now.unwrap_or(each.way), self.id));
+                let failure = failure.along(&now.unwrap_or(each.way), self.id);
+                refused.push((failure, each.by));
                 continue;
             }
             let Some((net, way)) = now.and_then(|way| Some((self.follow(&way)?, way))) else {
                 continue;
             };
             match net.key_refused_at(each.place, each.token, false) {
-                Some(failure) => refused.push(failure.along(&way, self.id)),
-                None => rest.push((way.clone(), each.place, each.token)),
+                Some(failure) => refused.push((failure.along(&way, self.id), each.by)),
+                None => rest.push((way.clone(), each.place, each.token, each.by)),
             }
             if !ways.contains(&way) {
                 ways.push(way);
             }
         }
-        for (way, place, token) in innermost_first(self.id, rest) {
+        for (way, place, token, by) in innermost_first(self.id, rest) {
             if let Some(net) = self.follow(&way)
                 && let Some(failure) = net.key_refused_at(place, token, true)
             {
-                refused.push(failure.along(&way, self.id));
+                refused.push((failure.along(&way, self.id), by));
             }
         }
         for way in ways {
             self.index_down(&way);
         }
-        refused.retain(|each| !self.tell_listeners_key(each));
+        refused.retain(|(each, _)| !self.tell_listeners_key(each));
         refused
     }
 
@@ -519,11 +624,11 @@ impl Net {
         }
         let resting = due
             .iter()
-            .filter_map(|each| Some((self.way_now(&each.way)?, each.place, each.token)))
+            .filter_map(|each| Some((self.way_now(&each.way)?, each.place, each.token, each.by)))
             .collect();
         innermost_first(self.id, resting)
             .iter()
-            .any(|(way, place, token)| {
+            .any(|(way, place, token, _)| {
                 self.follow(way)
                     .is_some_and(|net| net.key_has_failed(*place, *token))
             })
@@ -622,8 +727,9 @@ impl Net {
 }
 
 /// A token whose keys are to be worked out, where it rests: the way down
-/// to the net that holds it, its place there and its id.
-type Resting = (Way, PlaceId, TokenId);
+/// to the net that holds it, its place there and its id, and which parts of
+/// the call changed its nets.
+type Resting = (Way, PlaceId, TokenId, ChangedBy);
 
 /// `due`, tokens in the tree of the net `outer`, in the order given, but
 /// each after those inside it, at any depth. A change is noted from the net
@@ -636,7 +742,7 @@ fn innermost_first(outer: NetId, due: Vec<Resting>) -> Vec<Resting> {
     let at: HashMap<(NetId, PlaceId, TokenId), usize> = due
         .iter()
         .enumerate()
-        .map(|(index, (way, place, token))| {
+        .map(|(index, (way, place, token, _))| {
             let holder = way.last().map_or(outer, |level| level.id);
             ((holder, *place, *token), index)
         })

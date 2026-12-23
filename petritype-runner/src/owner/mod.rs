@@ -331,6 +331,10 @@ struct Loaded {
     /// running: what an entry of `abandoned` and a `function_returned` of
     /// one name, which the library cannot, the nets being gone.
     carried: Vec<Carried>,
+    /// The keys that what a request found to land failed while the net ran,
+    /// on which the run stops once the request is answered
+    /// ([`drive`](Owner::drive)).
+    key_landed: Option<petritype::KeyRefused>,
     /// Every transition's entry as the last `enabled` left it, or as it
     /// stood at `load` or `reset`.
     last_enabled: Vec<(String, protocol::Enabling)>,
@@ -677,8 +681,8 @@ struct Waiting {
     /// soon as what its call told is told.
     wait: bool,
     /// The keys that failed as one of `firings` ended in a net their token
-    /// carries, where no request made that change: the answer is
-    /// `key_failed` once each has ended (PROTOCOL.md §13.1).
+    /// carries, whatever call landed it: the answer is `key_failed` once each
+    /// has ended (PROTOCOL.md §13.1).
     keys_failed: Vec<petritype::KeyRefused>,
     /// Why the next try of one of `firings`, due, did not launch as the
     /// runner's own catch-up came to it: the answer is this error, at once,
@@ -1168,43 +1172,39 @@ impl Loaded {
     }
 
     /// Keeps each key that failed in a change no request made, `refused` and
-    /// those beside it, that an answer that waits tells: on the first
-    /// answer, in the order asked, that waits for a firing whose end
-    /// `events` tell in a net the key's token carries, at any depth, since
-    /// that end changed the net (PROTOCOL.md §13.1). Gives the others.
+    /// those beside it, that an answer that waits tells
+    /// ([`key_to_an_answer`](Loaded::key_to_an_answer)), the change having
+    /// `ended` firings. Gives the others.
     fn keys_to_answers(
         &mut self,
         refused: &petritype::KeyRefused,
-        events: &[petritype::Event],
+        ended: &[(NetId, FiringId)],
     ) -> Option<petritype::KeyRefused> {
-        let ended: Vec<(NetId, FiringId)> = events
-            .iter()
-            .filter_map(|event| {
-                let (net, event) = match lifted::Lifted::of(event) {
-                    Some(lifted) => (lifted.nested_id(), lifted.event),
-                    None => (self.net.id(), event),
-                };
-                match event {
-                    petritype::Event::Landed { firing, .. }
-                    | petritype::Event::Failed { firing, .. } => Some((net, *firing)),
-                    _ => None,
-                }
-            })
-            .collect();
-        let Loaded { net, waits, .. } = self;
-        let mut untold = Vec::new();
-        for key in keys_apart(refused) {
-            let answer = waits.iter_mut().find(|each| {
-                each.firings
-                    .iter()
-                    .any(|(firing, _)| ended.contains(firing) && carries(net, &key, firing.0))
-            });
-            match answer {
-                Some(answer) => answer.keys_failed.push(key),
-                None => untold.push(key),
-            }
-        }
+        let mut untold = keys_apart(refused);
+        untold.retain(|key| !self.key_to_an_answer(key, ended));
         keys_together(untold)
+    }
+
+    /// Keeps `key`, which failed in a change that `ended` firings, on the
+    /// first answer, in the order asked, that waits for one of those in a net
+    /// the key's token carries, at any depth, since that end changed the net
+    /// (PROTOCOL.md §13.1): whether one does.
+    fn key_to_an_answer(
+        &mut self,
+        key: &petritype::KeyRefused,
+        ended: &[(NetId, FiringId)],
+    ) -> bool {
+        let Loaded { net, waits, .. } = self;
+        let answer = waits.iter_mut().find(|each| {
+            each.firings
+                .iter()
+                .any(|(firing, _)| ended.contains(firing) && carries(net, key, firing.0))
+        });
+        let told = answer.is_some();
+        if let Some(answer) = answer {
+            answer.keys_failed.push(key.clone());
+        }
+        told
     }
 
     /// Forgets how each firing ended that no request waits for any more:

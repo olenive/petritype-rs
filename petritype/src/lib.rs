@@ -635,6 +635,8 @@ pub use marking::Marking;
 pub use nested::{Nested, Stepping};
 pub use net::{Net, PlaceInfo};
 pub use observe::{Inside, ObserverId, Observing};
+#[doc(hidden)]
+pub use one_call::FailedKey;
 pub use param::Param;
 pub use placement::{Placement, PlacementError, PlacementFunction, WithPlacementFunction};
 pub use priority::{

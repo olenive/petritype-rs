@@ -191,6 +191,26 @@ impl Flushed {
             .count()
     }
 
+    /// The firings the events tell the end of, each by its net, `outer` the
+    /// loaded net's, and its id there.
+    pub(super) fn ended(&self, outer: NetId) -> Vec<(NetId, FiringId)> {
+        self.events
+            .iter()
+            .filter_map(|event| {
+                let (net, event) = match Lifted::of(event) {
+                    Some(lifted) => (lifted.nested_id(), lifted.event),
+                    None => (outer, event),
+                };
+                match event {
+                    Event::Landed { firing, .. } | Event::Failed { firing, .. } => {
+                        Some((net, *firing))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     /// Whether the events tell a change that no firing made, in the loaded
     /// net or a net inside it: a token put in, taken out or replaced, a
     /// switch, or a parameter.
@@ -1339,7 +1359,10 @@ impl Owner {
     ) -> (bool, usize) {
         let flushed = self.tell_change(after, started, out);
         let loaded = self.loaded_mut();
-        let untold = keys.and_then(|keys| loaded.keys_to_answers(keys, &flushed.events));
+        let untold = keys.and_then(|keys| {
+            let ended = flushed.ended(loaded.net.id());
+            loaded.keys_to_answers(keys, &ended)
+        });
         let stop = keys.is_some()
             && loaded.running.is
             && !stopped
@@ -1359,7 +1382,7 @@ impl Owner {
     }
 
     /// [`tell_now`](Owner::tell_now), but for the answers.
-    fn tell_change(
+    pub(super) fn tell_change(
         &mut self,
         after: Option<&AfterLaunch>,
         started: InnerStart,

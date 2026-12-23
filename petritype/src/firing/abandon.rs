@@ -26,6 +26,7 @@ use super::land::put_back;
 use super::tries::along;
 use super::{Firing, FunctionWatch, Outcome, Reservation};
 use crate::observe::{Lifted, resume};
+use crate::one_call::Part;
 
 /// A failure's error, erased.
 type BoxedError = Box<dyn std::error::Error + Send + Sync>;
@@ -1100,6 +1101,7 @@ impl Net {
             let named = Firing::own(self.id, id, transition, Arc::clone(&flight.end));
             self.own_change.cancels(named);
         }
+        self.keys_due.is_at(Some(Part::Own));
         self.end_flight(id, transition, Ending::Cancelled)
     }
 

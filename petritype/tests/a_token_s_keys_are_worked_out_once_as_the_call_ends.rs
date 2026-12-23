@@ -613,7 +613,7 @@ fn several_calls_made_one_ask_each_key_once_as_the_last_ends() {
         assert_eq!(put(&mut net), Vec::<String>::new());
         assert_eq!(put(&mut net), Vec::<String>::new());
         assert_eq!(keys.asked(), Vec::<String>::new());
-        assert!(net.end_one_call().is_none(), "none fails");
+        assert!(net.end_one_call().is_empty(), "none fails");
         assert_eq!(keys.asked(), ["Bays(3)", "Docks(3)"]);
 
         assert_eq!(put(&mut net), within(4), "each on its own again");
@@ -621,11 +621,14 @@ fn several_calls_made_one_ask_each_key_once_as_the_last_ends() {
         keys.fail(&["Bays", "Docks"]);
         net.begin_one_call();
         assert_eq!(put(&mut net), Vec::<String>::new());
-        let refused = net.end_one_call().expect("both fail");
-        assert_eq!(
-            told(&refused),
-            words(&[("Bays", "Bays(5) broke"), ("Docks", "Docks(5) broke")])
-        );
+        let [bay, dock] = &net.end_one_call()[..] else {
+            panic!("both fail");
+        };
+        assert_eq!(told(&bay.refused), words(&[("Bays", "Bays(5) broke")]));
+        assert_eq!(told(&dock.refused), words(&[("Docks", "Docks(5) broke")]));
+        for each in [bay, dock] {
+            assert_eq!((each.landed, each.own), (false, true), "nothing landed");
+        }
         assert_eq!(keys.asked(), ["Bays(5)", "Docks(5)"]);
         assert!(net.take_keys_failed_beside().is_none(), "told once");
 

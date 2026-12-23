@@ -202,17 +202,21 @@ impl Owner {
             )))
         );
         let cancels = matches!(&asked, Ok(Ok(Some(Command::Cancel { .. }))));
+        let mut keys = Vec::new();
         let (pressed, launches) = match asked {
             Ok(Ok(command)) => {
                 let launches = matches!(
                     command,
                     Some(Command::Fire { .. } | Command::Launch { .. } | Command::Cancel { .. })
                 );
-                let net = &mut self.loaded_mut().net;
-                let applied = catch_unwind(AssertUnwindSafe(|| {
-                    net.press_applied(&control, command, LAUNCH)
-                        .map_err(Box::new)
-                }));
+                let (applied, failed) = self.as_one_call(|owner| {
+                    let net = &mut owner.loaded_mut().net;
+                    catch_unwind(AssertUnwindSafe(|| {
+                        net.press_applied(&control, command, LAUNCH)
+                            .map_err(Box::new)
+                    }))
+                });
+                keys = failed;
                 (applied, launches)
             }
             Ok(Err(error)) => (Ok(Err(error)), false),
@@ -221,7 +225,7 @@ impl Owner {
         // A command's every change of a token is in the log, so the nets a
         // token it wrote carries are found as an inject's are.
         let own = self.loaded_mut().net.take_own_change();
-        let flushed = self.tell_now(None, None, out);
+        let (pressed, flushed) = self.tell_requested((pressed, &keys), (None, None), out);
         let wrote = flushed.wrote();
         let done = Done::of(flushed.launches(), &own, cancels);
         let act = format!("a press of {control:?}");
@@ -262,7 +266,7 @@ impl Owner {
             },
             // The net's own code its fire, launch or cancel met, as the
             // request's would be answered, naming the press.
-            Err(panic) if launches => {
+            Err(panic) if launches || panic.is::<petritype::KeyRefused>() => {
                 return Err(panicked(self.loaded_ref(), &act, (panic.as_ref(), done)).answer);
             }
             Err(panic) => {
@@ -561,6 +565,7 @@ impl Owner {
             let cancelled = catch_unwind(AssertUnwindSafe(|| drop(net.cancel_in_flight())));
             (cancelled, catch_unwind(AssertUnwindSafe(|| net.end_left())))
         });
+        let keys = super::keys_together(keys.into_iter().map(|key| key.refused).collect());
         self.tell_unasked((None, None), (keys.as_ref(), false), None, out);
         for panic in [cancelled, left].into_iter().filter_map(Result::err) {
             eprintln!(
@@ -646,6 +651,7 @@ impl Owner {
             turn: None,
             failed_while_running: None,
             carried: Vec::new(),
+            key_landed: None,
             last_enabled,
             log: VecDeque::new(),
             log_seq: 0,

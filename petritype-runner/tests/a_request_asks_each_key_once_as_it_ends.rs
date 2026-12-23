@@ -2,8 +2,8 @@
 //! what: once, as the request ends, of the net as it left it, whatever calls
 //! of the library the request makes (`rules/nets-and-tokens.md` 9), the
 //! innermost first. A key that fails is told once, by the request's answer
-//! or, where that is an error of its own, by a `key_failed` notification
-//! (PROTOCOL.md §13.1). A started net asks before each launch that follows a
+//! or, where that is an error of its own or the request only landed what
+//! failed the key, by a `key_failed` notification (PROTOCOL.md §13.1). A started net asks before each launch that follows a
 //! change, since it launches nothing after a key that failed. No test sleeps
 //! or polls: the clock stands still.
 
@@ -370,17 +370,20 @@ fn a_request_asks_each_key_once_as_it_ends() {
             h.shared.fail(fails);
             let lines = request(&mut h);
             assert_eq!(h.shared.asked(), once(bays, docks), "{case}");
+            // A request that only launched the tries due left the change to
+            // a notification, and has its result (PROTOCOL.md §13.1).
+            let own = name.starts_with("a launch") || name.starts_with("a cancel");
+            let by = if own { "answer" } else { "key_failed" };
             let told: Vec<_> = first
-                .map(|place| ("answer".to_owned(), place.to_owned()))
+                .map(|place| (by.to_owned(), place.to_owned()))
                 .into_iter()
                 .collect();
             assert_eq!(keys_told(&lines), told, "{case}: {lines:#?}");
             let answer = lines.last().expect("an answer");
-            assert_eq!(
-                answer["error"]["code"],
-                first.map_or(Value::Null, |_| json!("key_failed")),
-                "{case}: {answer}"
-            );
+            let error = first
+                .filter(|_| own)
+                .map_or(Value::Null, |_| json!("key_failed"));
+            assert_eq!(answer["error"]["code"], error, "{case}: {answer}");
         }
     }
 }

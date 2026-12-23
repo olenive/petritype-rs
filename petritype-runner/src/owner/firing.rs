@@ -929,6 +929,7 @@ impl Owner {
             }
         }
         if stops && let Some(refused) = keys {
+            let refused = super::innermost_first(&refused);
             let data = self.loaded_ref().key_failure(&refused);
             self.stop_failing(
                 "key_failed",
@@ -1230,13 +1231,15 @@ impl Owner {
 
     /// Tells a key that failed as a net a token carries changed where no
     /// request is answered with it (PROTOCOL.md §13.1): `key_failed`, after
-    /// the change's own notifications.
+    /// the change's own notifications, naming the innermost
+    /// ([`innermost_first`](super::innermost_first)).
     pub(super) fn tell_key_failed(
         &mut self,
         refused: &petritype::KeyRefused,
         out: &mut Vec<Outgoing>,
     ) {
-        let data = self.loaded_ref().key_failure(refused);
+        let refused = super::innermost_first(refused);
+        let data = self.loaded_ref().key_failure(&refused);
         push(
             out,
             Notification::KeyFailed {

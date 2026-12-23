@@ -5542,8 +5542,8 @@ pub struct KeyRefused {
     pub nested_ids: Vec<NetId>,
     /// The keys of other tokens that could not be worked out again in the
     /// same call, each its own error: first those a read met during the
-    /// call, then in the order the changes reached the tokens, each change
-    /// going from the net it was made in outward.
+    /// call, then in the order the changes reached the tokens, but each
+    /// after those of the tokens inside its own.
     pub also: Vec<KeyRefused>,
     /// The net `path` leads down from.
     root: NetId,

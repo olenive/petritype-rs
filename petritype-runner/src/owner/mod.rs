@@ -1042,13 +1042,15 @@ impl Loaded {
     }
 
     /// The answer to a request whose change failed a key, in place of its
-    /// result: `key_failed`, the error's type and words, each other key
-    /// that failed after it among them, and the key as `data`.
+    /// result: `key_failed`, the words of the innermost key's error
+    /// ([`innermost_first`]), each other key that failed after it among
+    /// them, and that key as `data`.
     fn key_failed(&self, refused: &petritype::KeyRefused) -> RpcError {
+        let refused = innermost_first(refused);
         RpcError {
             code: ErrorCode::KeyFailed,
             message: format!("{KEY_FAILED}: {refused}"),
-            data: Some(Box::new(self.key_failure(refused))),
+            data: Some(Box::new(self.key_failure(&refused))),
             unlaunched: None,
         }
     }
@@ -1174,6 +1176,50 @@ fn keys_together(keys: Vec<petritype::KeyRefused>) -> Option<petritype::KeyRefus
     let mut first = keys.next()?;
     first.also.extend(keys);
     Some(first)
+}
+
+/// `refused` and each key beside it, in their order, but each after those
+/// of the tokens inside its own, at any depth: as the wire tells them
+/// (PROTOCOL.md §13.1). The library puts first one that a read met in the
+/// middle of the call, a notification's say, which may be an outer one.
+fn innermost_first(refused: &petritype::KeyRefused) -> petritype::KeyRefused {
+    fn take(
+        at: usize,
+        keys: &mut [Option<petritype::KeyRefused>],
+        ordered: &mut Vec<petritype::KeyRefused>,
+    ) {
+        let Some(key) = keys[at].take() else {
+            return;
+        };
+        for each in 0..keys.len() {
+            if keys[each]
+                .as_ref()
+                .is_some_and(|other| is_inside(other, &key))
+            {
+                take(each, keys, ordered);
+            }
+        }
+        ordered.push(key);
+    }
+    let mut keys: Vec<_> = keys_apart(refused).into_iter().map(Some).collect();
+    let mut ordered = Vec::with_capacity(keys.len());
+    for at in 0..keys.len() {
+        take(at, &mut keys, &mut ordered);
+    }
+    keys_together(ordered).expect("one key at least")
+}
+
+/// Whether the token whose key `inner` names rests in a net that the token
+/// whose key `outer` names carries, at any depth.
+fn is_inside(inner: &petritype::KeyRefused, outer: &petritype::KeyRefused) -> bool {
+    inner
+        .path
+        .strip_prefix(outer.path.as_slice())
+        .and_then(<[_]>::first)
+        .is_some_and(|step| {
+            matches!(step, petritype::PathStep::Token { place, token, .. }
+                if *place == outer.place && Some(*token) == outer.token)
+        })
 }
 
 /// Whether the token whose key `refused` names, resting in its place,

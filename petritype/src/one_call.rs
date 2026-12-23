@@ -13,7 +13,9 @@
 //! leaves the key index. The nets one level inside hand their notes out with
 //! what they lift ([`Lifted`](crate::observe::Lifted)), each with the way
 //! down to its net, so the net the call was made on holds them all, in the
-//! order the changes reached them, the innermost first. A read before the
+//! order the changes reached them. They are worked out in that order, but
+//! each after those of the tokens inside its own, wherever the tokens rest
+//! by then ([`innermost_first`]). A read before the
 //! call ends, a filter's or an observer's, works the keys it reads out then,
 //! once ([`KeptKeys::read`]), and they are not asked again as the call ends.
 //!
@@ -25,6 +27,7 @@
 //! A key that fails stops the call nowhere: it does all it would have done,
 //! and then meets the failures ([`Net::one_call`]).
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use crate::deep::{Level, Way, keep_key, one_level_out};
@@ -421,8 +424,9 @@ impl Net {
 
     /// Works out what the call that ends left due, and gives the failures,
     /// each naming the way from this net to where its token rests now: first
-    /// those a read met during the call, then the rest, each in the order
-    /// noted. A token no longer in the net it was noted in, or gone with it,
+    /// those a read met during the call, in the order noted, then the rest,
+    /// the innermost first ([`innermost_first`]). A token no longer in the
+    /// net it was noted in, or gone with it,
     /// is asked nothing. Those a run hears are told to it and left out.
     fn keys_failed(&mut self) -> Vec<KeyRefused> {
         let due = self.keys_due.take().due;
@@ -449,7 +453,7 @@ impl Net {
                 ways.push(way);
             }
         }
-        for (way, place, token) in rest {
+        for (way, place, token) in innermost_first(self.id, rest) {
             if let Some(net) = self.follow(&way)
                 && let Some(failure) = net.key_refused_at(place, token, true)
             {
@@ -464,19 +468,26 @@ impl Net {
     }
 
     /// Whether a key has failed in the call under way so far: those its
-    /// changes noted are worked out now, in the order noted, as the first
+    /// changes noted are worked out now, the innermost first, as the first
     /// read of them would, until one is found failed. Each is still told as
     /// the call ends, and none is asked again unless its nets change again.
     /// For a call of a run, which launches nothing after such a failure
     /// (`firing.md` 4, `nets-and-tokens.md` 12).
     pub(crate) fn a_key_failed_so_far(&self) -> bool {
-        self.keys_due.noted.due.iter().any(|each| {
-            each.refused.is_some()
-                || self
-                    .way_now(&each.way)
-                    .and_then(|way| self.follow(&way))
-                    .is_some_and(|net| net.key_has_failed(each.place, each.token))
-        })
+        let due = &self.keys_due.noted.due;
+        if due.iter().any(|each| each.refused.is_some()) {
+            return true;
+        }
+        let resting = due
+            .iter()
+            .filter_map(|each| Some((self.way_now(&each.way)?, each.place, each.token)))
+            .collect();
+        innermost_first(self.id, resting)
+            .iter()
+            .any(|(way, place, token)| {
+                self.follow(way)
+                    .is_some_and(|net| net.key_has_failed(*place, *token))
+            })
     }
 
     /// Whether a key of the token `token` of `place` has failed and is still
@@ -569,6 +580,60 @@ impl Net {
             }
         }
     }
+}
+
+/// A token whose keys are to be worked out, where it rests: the way down
+/// to the net that holds it, its place there and its id.
+type Resting = (Way, PlaceId, TokenId);
+
+/// `due`, tokens in the tree of the net `outer`, in the order given, but
+/// each after those inside it, at any depth. A change is noted from the net
+/// it is made in outward, but a call may change a net inside, or move one
+/// in, after it noted the token around.
+fn innermost_first(outer: NetId, due: Vec<Resting>) -> Vec<Resting> {
+    if due.len() < 2 {
+        return due;
+    }
+    let at: HashMap<(NetId, PlaceId, TokenId), usize> = due
+        .iter()
+        .enumerate()
+        .map(|(index, (way, place, token))| {
+            let holder = way.last().map_or(outer, |level| level.id);
+            ((holder, *place, *token), index)
+        })
+        .collect();
+    let mut inside: Vec<Vec<usize>> = vec![Vec::new(); due.len()];
+    for (index, (way, ..)) in due.iter().enumerate() {
+        let mut holder = outer;
+        for level in way {
+            if let PathStep::Token { place, token, .. } = &level.step
+                && let Some(&around) = at.get(&(holder, *place, *token))
+            {
+                inside[around].push(index);
+            }
+            holder = level.id;
+        }
+    }
+    fn take(
+        index: usize,
+        inside: &[Vec<usize>],
+        due: &mut [Option<Resting>],
+        ordered: &mut Vec<Resting>,
+    ) {
+        if due[index].is_none() {
+            return;
+        }
+        for &each in &inside[index] {
+            take(each, inside, due, ordered);
+        }
+        ordered.extend(due[index].take());
+    }
+    let mut due: Vec<Option<Resting>> = due.into_iter().map(Some).collect();
+    let mut ordered = Vec::with_capacity(due.len());
+    for index in 0..due.len() {
+        take(index, &inside, &mut due, &mut ordered);
+    }
+    ordered
 }
 
 /// The level that leads into the subnet `id` of the subnet place `place`.

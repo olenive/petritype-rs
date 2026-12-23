@@ -119,8 +119,8 @@ fn crates_in(net: &Net) -> usize {
 /// while its place fails. The bay's `Load` moves one of its two crates to
 /// `Loaded`, inline, or, with `reserves`, waits for its launch; the port's
 /// `Turn` takes a yard, cancelling what is reserved inside it, and puts it
-/// back, on a thread.
-fn port(shared: &Shared, reserves: bool) -> Net {
+/// back, on a thread, or `inline`.
+fn port(shared: &Shared, reserves: bool, inline: bool) -> Net {
     let counted = |place: &'static str| {
         let shared = shared.clone();
         move |net: &Net| {
@@ -160,12 +160,15 @@ fn port(shared: &Shared, reserves: bool) -> Net {
     b.key(yards, "crates", counted("Yards"));
     b.seed(yards, [yard]);
     if reserves {
-        b.transition(
+        let mut turn = b.transition(
             "Turn",
             (TakeArc::new(yards).cancels_reserved().named("yard"),),
             (yards.named("back").passing_on("yard"),),
             |yard: Lent<Net>| (yard.pass_on(),),
         );
+        if inline {
+            turn.inline();
+        }
     }
     let mut net = b.build().expect("a port");
     net.check_kept_answers(false);
@@ -243,7 +246,7 @@ impl H {
             }),
             NetEntry::new("port", {
                 let shared = shared.clone();
-                move |_: &Params| Ok(port(&shared, false))
+                move |_: &Params| Ok(port(&shared, false, false))
             }),
             NetEntry::new("harbour", {
                 let shared = shared.clone();
@@ -251,7 +254,11 @@ impl H {
             }),
             NetEntry::new("dock", {
                 let shared = shared.clone();
-                move |_: &Params| Ok(port(&shared, true))
+                move |_: &Params| Ok(port(&shared, true, false))
+            }),
+            NetEntry::new("dock, inline", {
+                let shared = shared.clone();
+                move |_: &Params| Ok(port(&shared, true, true))
             }),
             NetEntry::new("tanks, kept running", {
                 let shared = shared.clone();
@@ -607,6 +614,51 @@ fn a_landing_no_request_answers_is_told_by_a_notification() {
     );
     let nested_id = address["nested_id"].as_str().expect("the yard").to_owned();
     assert_eq!(h.tokens("Bays", Some(&nested_id))[0]["keys"], json!({}));
+}
+
+/// Where the yard's key fails too, asked first, as the landing's own line
+/// tells the yard with its keys, `data` names the bay's all the same, the
+/// innermost, and the message the bay's and then the yard's: in the answer
+/// of the `fire`, in a running net's stop and in a notification.
+#[test]
+fn the_innermost_key_is_named_though_an_event_read_the_outer_first() {
+    for (net, request, told_by) in [
+        ("dock, inline", "fire", "answer"),
+        ("dock, inline", "start", "execution_stopped"),
+        ("dock", "start", "execution_stopped"),
+        ("dock", "fire", "key_failed"),
+    ] {
+        let mut h = H::loaded(net);
+        h.send("fire", json!({}));
+        let (address, _, bay) = yard_and_bay(&mut h);
+        h.shared.asked();
+        h.shared.fail("Bays");
+        h.shared.fail("Yards");
+        let lines = h.send(request, json!({}));
+        let case = format!("{net}, {request}");
+        assert_eq!(h.shared.asked(), ["Yards(1)", "Bays(1)"], "{case}");
+        let found: Vec<&Value> = lines
+            .iter()
+            .filter_map(|line| {
+                let by = line["method"].as_str().unwrap_or("answer");
+                let body = if by == "answer" { "error" } else { "params" };
+                (by == told_by && line[body].get("data").is_some()).then(|| &line[body])
+            })
+            .collect();
+        let [found] = found[..] else {
+            panic!("{case}, told once: {lines:#?}");
+        };
+        let mut data = json!({"key": "crates", "place": "Bays", "token": bay});
+        data["path"] = address["path"].clone();
+        data["nested_id"] = address["nested_id"].clone();
+        assert_eq!(found["data"], data, "{case}");
+        let message = found["message"].as_str().expect("words");
+        let at = |words: &str| message.find(words).expect(words);
+        assert!(
+            at("the Bays key broke") < at("the Yards key broke"),
+            "{case}: {message}"
+        );
+    }
 }
 
 /// A request that fails a key while the net runs is answered `key_failed`,

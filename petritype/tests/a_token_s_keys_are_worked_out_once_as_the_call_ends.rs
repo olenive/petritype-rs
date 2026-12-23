@@ -415,11 +415,12 @@ fn a_step_that_lands_first_asks_each_carrier_once() {
 }
 
 /// Several carriers changed in one call: their keys are worked out in the
-/// order the changes reached them, a change going from the net it is made
-/// in outward, so the first bay, the yard, then the second bay; the first
-/// that fails goes on, each other beside it in that order.
+/// order the changes reached them, but each after those inside it, so both
+/// bays, then the yard, though the change in the first bay reached the yard
+/// before the second bay changed; the first that fails goes on, each other
+/// beside it in that order.
 #[test]
-fn several_carriers_are_asked_in_the_order_the_changes_reached_them() {
+fn several_carriers_are_asked_in_the_order_changed_each_after_those_inside_it() {
     for (fails, expected) in [
         (&[][..], &[][..]),
         (
@@ -430,13 +431,13 @@ fn several_carriers_are_asked_in_the_order_the_changes_reached_them() {
             &["Bays", "Yards"],
             &[
                 ("Bays", "Bays(2) broke"),
-                ("Yards", "Yards(6) broke"),
                 ("Bays", "Bays(4) broke"),
+                ("Yards", "Yards(6) broke"),
             ],
         ),
         (
             &["Yards", "Bays(4)"],
-            &[("Yards", "Yards(6) broke"), ("Bays", "Bays(4) broke")],
+            &[("Bays", "Bays(4) broke"), ("Yards", "Yards(6) broke")],
         ),
     ] {
         let mut f = port(vec![bay(3, false), bay(5, false)], Act::Move, false);
@@ -445,7 +446,7 @@ fn several_carriers_are_asked_in_the_order_the_changes_reached_them() {
         let came = met(|| drop(f.net.catch_up().unwrap()));
         assert_eq!(
             f.keys.asked(),
-            ["Bays(2)", "Yards(6)", "Bays(4)"],
+            ["Bays(2)", "Bays(4)", "Yards(6)"],
             "{fails:?}"
         );
         assert_eq!(f.loaded(), [1, 1], "{fails:?}: both landed");
@@ -454,6 +455,100 @@ fn several_carriers_are_asked_in_the_order_the_changes_reached_them() {
             words(expected),
             "{fails:?}"
         );
+    }
+}
+
+/// A net whose `Docks` holds a dock whose `Bays` holds a bay, both keyed,
+/// in each of which `Load` has returned and not landed.
+fn docks(keys: &Keys) -> Net {
+    let load = |b: &mut NetBuilder| {
+        b.exposed();
+        let held = b.place::<u32>("Crates");
+        let loaded = b.place::<u32>("Loaded");
+        b.seed(held, [1]);
+        b.transition(
+            "Load",
+            (TakeArc::new(held).named("crate"),),
+            (loaded.named("out"),),
+            |crate_: Lent<u32>| (*crate_,),
+        );
+    };
+    let carrying = |b: &mut NetBuilder, name: &'static str, net: Net| {
+        let place = b.place_nested::<Net>(name);
+        b.stepping(place, Stepping::Passive);
+        b.key(place, "crates", keys.counted(name));
+        b.seed(place, [net]);
+        place.id()
+    };
+    let mut b = NetBuilder::new();
+    load(&mut b);
+    let bay = b.build().expect("a bay");
+    let mut b = NetBuilder::new();
+    load(&mut b);
+    let bays = carrying(&mut b, "Bays", bay);
+    let mut dock = b.build().expect("a dock");
+    dock.check_kept_answers(false);
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let docks = carrying(&mut b, "Docks", dock);
+    let mut net = b.build().expect("docks");
+    net.check_kept_answers(false);
+    let returns = gate::Returns::of(&mut net);
+    let fire = |net: &mut Net| {
+        let load = net.transition_named("Load").expect("Load");
+        net.fire(load).expect("Load fires").expect("named");
+    };
+    let (dock, _) = net.tokens(docks).next().expect("the dock");
+    net.nested_scope(docks, dock, |nets| {
+        let dock = &mut *nets[0].1;
+        fire(dock);
+        let (bay, _) = dock.tokens(bays).next().expect("the bay");
+        dock.nested_scope(bays, bay, |nets| fire(&mut *nets[0].1))
+            .expect("the bay");
+    })
+    .expect("the dock");
+    returns.next();
+    returns.next();
+    keys.asked();
+    net
+}
+
+/// A call lands in the dock first, and then in the bay inside it: the bay's
+/// key is asked first all the same, and its failure goes on, in a call of
+/// the program's, in the turn of a started net, which asks before it
+/// chooses, and in a run.
+#[test]
+fn a_call_that_lands_around_a_carrier_and_then_in_it_asks_the_inner_key_first() {
+    use petritype::drivers::{DriverError, Limits, Mode, run};
+    for by in ["catch-up", "turn", "sequential run", "concurrent run"] {
+        for fails in [false, true] {
+            let case = format!("{by}, fails {fails}");
+            let keys = Keys::default();
+            let mut net = docks(&keys);
+            if fails {
+                keys.fail(&["Bays", "Docks"]);
+            }
+            let mut runs = |mode| match run(&mut net, mode, Limits::default()) {
+                Ok(_) => Ok(()),
+                Err(DriverError::KeyRefused { error, .. }) => Err(error),
+                Err(other) => panic!("{case}: {other}"),
+            };
+            let came = match by {
+                "catch-up" => met(|| drop(net.catch_up().expect("nothing is refused"))),
+                "turn" => met(|| {
+                    let fired = net.fire_turn_with(petritype::Launch::default(), |_, _| {});
+                    assert!(fired.expect("nothing is refused").is_none(), "{case}");
+                }),
+                "sequential run" => runs(Mode::Sequential),
+                _ => runs(Mode::Concurrent),
+            };
+            assert_eq!(keys.asked(), ["Bays(0)", "Docks(0)"], "{case}");
+            assert_eq!(
+                came.err().map(|refused| told(&refused)),
+                fails.then(|| words(&[("Bays", "Bays(0) broke"), ("Docks", "Docks(0) broke")])),
+                "{case}"
+            );
+        }
     }
 }
 

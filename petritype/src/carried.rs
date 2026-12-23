@@ -133,28 +133,31 @@ impl<'a> CarriedNet<'a> {
     /// The checks every write makes first: the firing has not been
     /// abandoned ([`NetError::FiringAbandoned`]), the place is this net's, and
     /// the rule of encapsulated nets takes the write there. A place of a
-    /// net inside this one is refused as
-    /// [`EncapsulatedRefusal::Deeper`], since an arc's reach names ports of
-    /// the net it hands over alone, and a place of any other net as
-    /// [`NetError::NoSuchPlace`]. A refusal fails the firing.
+    /// net inside this one, named by its own handle or by this net's window
+    /// onto it, is refused as [`EncapsulatedRefusal::Deeper`], since an
+    /// arc's reach names ports of the net it hands over alone, and a place
+    /// of any other net as [`NetError::NoSuchPlace`]. A refusal fails the
+    /// firing.
     fn admit<T>(&self, hold: &Hold, place: PlaceRef<T>, act: &'static str) -> Result<(), NetError> {
+        // The net that holds the place's tokens, and the place there: a
+        // window's are its subnet's.
+        let held_in = this_or_inside(self.net, place.net()).map(|net| net.holder_of(place.id()));
         // A transition function the engine abandoned writes nothing, the
         // place it names looked up only to name it.
-        hold.refuse_if_abandoned(act, place.id(), || {
-            match this_or_inside(self.net, place.net()) {
-                Some(net) => (net.place_name(place.id()), net.id(), net.display_name()),
-                None => (
-                    format!("{:?}", place.id()),
-                    place.net(),
-                    format!("{:?}", place.net()),
-                ),
-            }
+        let at = held_in.map_or(place.id(), |(_, at)| at);
+        hold.refuse_if_abandoned(act, at, || match held_in {
+            Some((net, at)) => (net.place_name(at), net.id(), net.display_name()),
+            None => (
+                format!("{:?}", place.id()),
+                place.net(),
+                format!("{:?}", place.net()),
+            ),
         })?;
-        if place.net() != self.net.id() {
-            return Err(match inside(self.net, place.net()) {
-                Some(inner) => hold.refuse_write(inner.id(), || NetError::EncapsulatedNet {
+        if held_in.is_none_or(|(net, _)| net.id() != self.net.id()) {
+            return Err(match held_in {
+                Some((inner, at)) => hold.refuse_write(inner.id(), || NetError::EncapsulatedNet {
                     net: inner.display_name(),
-                    place: Some(inner.place_name(place.id())),
+                    place: Some(inner.place_name(at)),
                     act,
                     why: EncapsulatedRefusal::Deeper,
                 }),

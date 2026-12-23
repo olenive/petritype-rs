@@ -14,8 +14,10 @@
 //!      (the net carries the firing's mark), changes only the places the
 //!      arc names in its [`reaching`](crate::TakeArc::reaching): in an
 //!      encapsulated net those that are ports, in an exposed net any of
-//!      them but a window onto an encapsulated subnet. Nothing around the
-//!      net counts: the transition function is on its side of it;
+//!      them. A window is a place of the subnet behind it, a net inside
+//!      the one it holds, and refused before this check
+//!      ([`CarriedNet`](crate::CarriedNet)). Nothing around the net
+//!      counts: the transition function is on its side of it;
 //!   3. anyone else, the program, its drivers, the runner, and a transition
 //!      function at a net no arc handed it, writes an encapsulated net at
 //!      its ports only and an exposed one anywhere, unless the net is
@@ -617,10 +619,10 @@ impl Net {
     ///   lacks, is no error.
     /// - **A transition function writes no net inside the one it holds**, a
     ///   net one of its tokens carries or a subnet, at any depth, at a port
-    ///   or not: through a handle to its place, encapsulated or exposed,
-    ///   and through a window of the held net, an encapsulated subnet
-    ///   behind it ([`EncapsulatedRefusal::Deeper`]): an arc names ports of
-    ///   the net it hands over only.
+    ///   or not, encapsulated or exposed, through a handle to its place or
+    ///   through a window of the held net
+    ///   ([`EncapsulatedRefusal::Deeper`]): an arc names ports of the net
+    ///   it hands over only.
     /// - **An encapsulated net shields the nets inside it.** Lent by
     ///   [`nested_scope`](Net::nested_scope) or
     ///   [`subnet_scope`](Net::subnet_scope) from inside an encapsulated net, at
@@ -637,8 +639,8 @@ impl Net {
     /// at it from outside is judged by the holding net's rule first, so it
     /// is refused when the holding net is encapsulated, and lands, the subnet's
     /// port taking it, when the holding net is exposed (and not shielded). A
-    /// transition function that holds the exposed net is refused a window
-    /// onto an encapsulated subnet, a net inside the one it holds.
+    /// transition function that holds the net is refused every window of
+    /// it, since the subnet is a net inside the one it holds.
     ///
     /// ```
     /// use petritype::{NetBuilder, NetError};
@@ -815,20 +817,13 @@ impl Net {
         };
         let refused = match (self.live_mark(), self.is_encapsulated()) {
             (Some(_), true) if !slot.meta.port => Some(here(EncapsulatedRefusal::NotAPort)),
-            (Some(mark), true) => {
+            (Some(mark), _) => {
                 let named = mark
                     .hold
                     .upgrade()
                     .is_some_and(|hold| hold.reaches(mark.arc, &slot.meta.name));
                 (!named).then(|| here(EncapsulatedRefusal::Undeclared))
             }
-            (Some(mark), false) => self.behind_encapsulated_window(slot).or_else(|| {
-                let named = mark
-                    .hold
-                    .upgrade()
-                    .is_some_and(|hold| hold.reaches(mark.arc, &slot.meta.name));
-                (!named).then(|| here(EncapsulatedRefusal::Undeclared))
-            }),
             (None, true) if !slot.meta.port => Some(here(EncapsulatedRefusal::NotAPort)),
             (None, _) => self.around(slot),
         };
@@ -846,23 +841,6 @@ impl Net {
                 why: why.clone(),
             })),
         }
-    }
-
-    /// For a transition function, a window of this exposed net onto an
-    /// encapsulated subnet: a net inside the one it holds, named with its
-    /// port.
-    fn behind_encapsulated_window(&self, slot: &PlaceSlot) -> Option<Refused> {
-        let window = slot.meta.window?;
-        let subnet = self.subnet_at(window);
-        subnet.is_encapsulated().then(|| Refused {
-            net: subnet.display_name(),
-            place: subnet.places[window.port.0 as usize].meta.name.clone(),
-            why: EncapsulatedRefusal::Deeper,
-            ids: RefusedNets {
-                net: subnet.id,
-                around: None,
-            },
-        })
     }
 
     /// The shield's refusal at `slot`, while a scope lends this net from

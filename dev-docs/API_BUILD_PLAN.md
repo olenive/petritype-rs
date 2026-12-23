@@ -76,10 +76,8 @@ what each part must settle when it is specified.
   - A transition function writes only in the net its own token carries,
     never in one inside it: decided for now (the owner, 2026-12-05) and looked
     at again here (the owner, 2026-12-06). Meanwhile what goes deeper is put at
-    a port and moved on by the carried net's own transitions. Rust allows a
-    write through a window where both nets are exposed
-    (`LIBRARY_DIFFERENCES.md`). A window of a carried net is not found by
-    name by a reach.
+    a port and moved on by the carried net's own transitions. A window of a
+    carried net is not found by name by a reach.
   - A failure on the other side of a port, logged there as a removal and
     an addition, so that net's history shows the token at the back.
   - A launch that fails before taking anything, in a net inside a net,

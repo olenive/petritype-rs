@@ -913,7 +913,8 @@ them; the tokens its definition starts it with (seeds, a template's
 tokens); and the engine's own moves (a firing's outputs, a failed firing's
 restore, a deep step's inner firings). A write at a window from outside is
 judged by the holding net's rule first; this is the strict, literal
-reading the owner asked for.
+reading the owner asked for. A transition function writes at no window of a
+net it holds: the subnet is a net inside the one it holds.
 
 **Knobs stay with the program.** Setting a parameter, a switch or a
 stepping rule, firing, pressing a control, importing a marking and

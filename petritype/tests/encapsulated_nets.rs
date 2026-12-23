@@ -28,8 +28,8 @@ use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     CarriedNet, Command, CommandError, Does, EncapsulatedRefusal, Event, FailureKind, Filter,
     FiringFailed, FiringId, InhibitorArc, InputToken, Lent, Nested, Net, NetBuilder, NetError,
-    NetId, PassOn, PathStep, PlaceRef, PlacedToken, PlacementFunction, ReadArc, ResetArc, Stepping,
-    TakeArc, TieBreak, TransitionId, Waited,
+    NetId, PassOn, PathStep, PlaceRef, PlacedToken, PlacementFunction, Reach, ReadArc, ResetArc,
+    Stepping, TakeArc, TieBreak, TransitionId, Waited,
 };
 
 mod support;
@@ -2982,71 +2982,152 @@ fn a_function_reads_the_subnet_of_a_net_it_holds_and_the_program_is_shielded_fro
     assert_eq!(strings(branch, "Inbox"), ["Letter"]);
 }
 
-/// A transition function's write through a window of a net it holds, the
-/// window named in its arc's reach, lands only where the held net and the
-/// subnet behind the window are both exposed.
+/// A transition function writes through no window of a net it holds,
+/// whatever its arc names and whichever of the held net and the subnet
+/// behind the window are exposed: the subnet is a net inside the one it
+/// holds, named with its port, as through a handle to the port itself. The
+/// firing fails with it though the function lets the refusal go. The
+/// program writes there where every net around is exposed.
 #[test]
-fn a_window_through_a_held_net_reaches_no_encapsulated_subnet() {
-    let write = |unit: &CarriedNet<'_>| {
-        let window = unit
-            .port_ref::<String>(unit.place_named("Branch").unwrap(), "Inbox")
-            .expect("a window");
-        let _ = unit.put(window, "Letter".to_owned());
-    };
-    // An encapsulated held net: the window is no port of it.
-    let mut net = office(branch_office(post(), false), &["Inbox"], write, false);
-    assert_eq!(failure(&mut net).0, EncapsulatedRefusal::NotAPort);
-    // An exposed held net: the window leads into the encapsulated post, a net inside
-    // the one the transition function holds, named with its port.
-    let branch = post();
-    let branch_name = name(&branch);
-    let mut net = office(branch_office(branch, true), &["Inbox"], write, false);
-    assert_eq!(
-        failure(&mut net),
-        (
-            EncapsulatedRefusal::Deeper,
-            Some("Inbox".to_owned()),
-            branch_name
-        )
-    );
+fn a_window_of_a_held_net_takes_no_write_from_a_transition_function() {
+    fn window(unit: &Net) -> PlaceRef<String> {
+        unit.port_ref::<String>(unit.place_named("Branch").unwrap(), "Inbox")
+            .expect("a window")
+    }
+    let writes: [fn(&CarriedNet<'_>); 2] = [
+        |unit| {
+            let refused = unit.put(window(unit), "Letter".to_owned());
+            assert_eq!(
+                why(&refused.expect_err("deeper")).0,
+                EncapsulatedRefusal::Deeper
+            );
+        },
+        |unit| {
+            let inbox = window(unit);
+            let (letter, _) = unit.tokens(inbox.id()).next().expect("its letter");
+            let refused = unit.remove(inbox, letter);
+            assert_eq!(
+                why(&refused.expect_err("deeper")).0,
+                EncapsulatedRefusal::Deeper
+            );
+        },
+    ];
+    for write in writes {
+        for (held_exposed, subnet_exposed) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let mut post = post_of(true, subnet_exposed, &[]);
+            put_at(&mut post, "Inbox").expect("a port");
+            let post_name = name(&post);
+            let mut net = office(branch_office(post, held_exposed), &["Inbox"], write, false);
+            assert_eq!(
+                failure(&mut net),
+                (
+                    EncapsulatedRefusal::Deeper,
+                    Some("Inbox".to_owned()),
+                    post_name
+                ),
+                "held exposed {held_exposed}, subnet exposed {subnet_exposed}"
+            );
+            let branch = subnet_of(token_net(&net, "Posts"), "Branch");
+            assert_eq!(strings(branch, "Inbox"), ["Letter"], "as it was");
+        }
+    }
     // The program at the same window: refused inside the encapsulated office,
     // landing inside an exposed one.
+    let program = |net: &mut Net| {
+        in_token(net, "Posts", |unit| {
+            unit.try_put(window(unit), "From the program".to_owned())
+        })
+    };
+    let mut net = office(branch_office(post(), true), &["Inbox"], |_| {}, false);
     let office_name = name(&net);
-    let refused = in_token(&mut net, "Posts", |unit| {
-        let window = unit
-            .port_ref::<String>(unit.place_named("Branch").unwrap(), "Inbox")
-            .unwrap();
-        unit.try_put(window, "From the program".to_owned())
-    })
-    .expect_err("shielded");
+    let refused = program(&mut net).expect_err("shielded");
     assert_eq!(
         why(&refused).0,
         EncapsulatedRefusal::Around { net: office_name }
     );
-    let mut net = office(branch_office(post(), true), &["Inbox"], write, true);
-    assert_eq!(
-        failure(&mut net).0,
-        EncapsulatedRefusal::Deeper,
-        "the function as before"
+    let mut net = office(branch_office(post(), true), &["Inbox"], |_| {}, true);
+    program(&mut net).expect("every net around is exposed");
+}
+
+/// A token the firing took is moved through no window of a net it holds
+/// either: the firing fails, and the token is back where it was.
+#[test]
+fn a_window_of_a_held_net_takes_no_token_its_firing_took() {
+    let mut b = NetBuilder::new();
+    let letters = b.place::<String>("Letters");
+    let posts = b.place_nested::<Net>("Posts");
+    b.seed(letters, ["Letter".to_owned()]);
+    b.seed(posts, [branch_office(post_of(true, true, &[]), true)]);
+    b.stepping(posts, Stepping::Passive);
+    b.transition(
+        "Use",
+        (
+            TakeArc::new(letters).named("letter"),
+            TakeArc::new(posts)
+                .reaching([Reach::new("Inbox").passing_on("letter")])
+                .named("post"),
+        ),
+        (posts.named("posts").passing_on("post"),),
+        |letter: Lent<String>, unit: Lent<Net>| {
+            let branch = unit.place_named("Branch").expect("a subnet place");
+            let window = unit.port_ref::<String>(branch, "Inbox").expect("a window");
+            let _ = unit.net().put_lent(window, letter);
+            (unit.pass_on(),)
+        },
     );
-    in_token(&mut net, "Posts", |unit| {
-        let window = unit
-            .port_ref::<String>(unit.place_named("Branch").unwrap(), "Inbox")
-            .unwrap();
-        unit.try_put(window, "From the program".to_owned())
-    })
-    .expect("every net around is exposed");
-    // An exposed subnet of an exposed held net takes the transition
-    // function's write.
-    let mut net = office(
-        branch_office(post_of(true, true, &[]), true),
-        &["Inbox"],
-        write,
-        false,
-    );
-    net.step_one().expect("lands").expect("Use");
+    let mut net = b.build().expect("an office");
+    assert_eq!(failure(&mut net).0, EncapsulatedRefusal::Deeper);
+    assert_eq!(strings(&net, "Letters"), ["Letter"]);
     let branch = subnet_of(token_net(&net, "Posts"), "Branch");
-    assert_eq!(strings(branch, "Inbox"), ["Letter"]);
+    assert_eq!(strings(branch, "Inbox"), Vec::<String>::new());
+}
+
+/// A write through a window once the firing has ended names the subnet
+/// behind it and its port, as one through a handle to the port does.
+#[test]
+fn a_write_through_a_window_once_abandoned_names_the_subnet_and_its_port() {
+    let post = post_of(true, true, &[]);
+    let (post_id, inbox) = (post.id(), post.place_named("Inbox").expect("a port"));
+    let gate = Gate::new();
+    let held = gate.clone();
+    let (told, heard) = std::sync::mpsc::channel();
+    let mut b = NetBuilder::new();
+    let posts = b.place_nested::<Net>("Posts");
+    b.seed(posts, [branch_office(post, true)]);
+    b.transition(
+        "Use",
+        (TakeArc::new(posts).reaching(["Inbox"]).named("post"),),
+        (posts.named("posts").passing_on("post"),),
+        move |unit: Lent<Net>| {
+            held.pass();
+            let branch = unit.place_named("Branch").expect("a subnet place");
+            let window = unit.port_ref::<String>(branch, "Inbox").expect("a window");
+            told.send(unit.net().put(window, "Letter".to_owned()))
+                .expect("heard");
+            (unit.pass_on(),)
+        },
+    );
+    let mut net = b.build().expect("an office");
+    let returns = Returns::of(&mut net);
+    net.fire(None).expect("it fires").expect("Use");
+    gate.arrivals(1);
+    net.cancel_in_flight();
+    gate.open();
+    let refused = heard.recv().expect("told").expect_err("abandoned");
+    let NetError::FiringAbandoned {
+        place,
+        place_name,
+        net: of,
+        ..
+    } = &refused
+    else {
+        panic!("not {refused:?}");
+    };
+    assert_eq!((*of, *place, &**place_name), (post_id, inbox, "Inbox"));
+    returns.next();
+    net.catch_up().expect("it has returned");
 }
 
 #[test]

@@ -6514,12 +6514,11 @@ pub enum EncapsulatedRefusal {
     /// any the arc names already.
     Undeclared,
     /// A transition function wrote a net inside the net it holds, a net one
-    /// of its tokens carries or a subnet, at any depth, at a port or not:
-    /// through a handle to the inner net's place, any such net,
-    /// encapsulated or exposed; and through a window of the net it holds,
-    /// an encapsulated subnet behind it. An arc names ports of the net it
-    /// hands over, not of the nets inside it. Put the token at a port of
-    /// the net the function holds, and let a transition of that net carry
+    /// of its tokens carries or a subnet, at any depth, at a port or not,
+    /// encapsulated or exposed: through a handle to the inner net's place,
+    /// or through a window of the net it holds. An arc names ports of the
+    /// net it hands over, not of the nets inside it. Put the token at a port
+    /// of the net the function holds, and let a transition of that net carry
     /// it further in.
     Deeper,
     /// The net is inside `net`, which is encapsulated, and the writer is outside

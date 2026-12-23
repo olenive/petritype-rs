@@ -97,6 +97,7 @@ use crate::net::{Net, slot_of};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
 use crate::sealed::{BindingInput, GuardInput};
+use crate::shared_answers::{Given, Part};
 use crate::transition::TransitionSlot;
 
 /// What one input arc chose, by position in its place's queue (its port's,
@@ -157,8 +158,9 @@ pub(crate) struct Pin {
 /// ([`Answer`](crate::kept::Answer)) and go with it: an answer is dropped
 /// at any change that could change what they say. What another transition's
 /// working-out, or an earlier one, asked of a filter in the same piece of
-/// work is read beside them
-/// ([`filter_answers`](crate::filter_answers)).
+/// work is read beside them ([`filter_answers`](crate::filter_answers)),
+/// and so is what was asked of a guard or a binding function that several
+/// transitions are given ([`shared_answers`](crate::shared_answers)).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Notes {
     /// Whether every function is asked, whatever it answered in the piece
@@ -1863,11 +1865,8 @@ impl<'s> Search<'s> {
                 self.reserved,
             )
         };
-        // What each name hands, before it is lent: an arc's tokens by
-        // position, and a level.
         let mut key: Vec<u64> = Vec::new();
-        let mut handed: Vec<(Option<Chosen>, Option<crate::Level<i64>>)> =
-            Vec::with_capacity(binding.inputs.len());
+        let mut handed: Vec<Handing> = Vec::with_capacity(binding.inputs.len());
         let figures = |key: &mut Vec<u64>, level: &crate::Level<i64>| {
             let figure = |value: Option<i64>| value.map_or(u64::MAX, |value| value.unsigned_abs());
             key.extend([
@@ -1955,9 +1954,8 @@ impl<'s> Search<'s> {
             })
             .collect();
         let asked = catch_unwind(AssertUnwindSafe(|| {
-            function
-                .ask(&inputs)
-                .map(|answer| self.judged(&handed, answer))
+            self.given(function, &handed, &inputs)
+                .map(|given| self.judged(&handed, given))
         }));
         let answer = match asked {
             Ok(answer) => answer,
@@ -1967,21 +1965,68 @@ impl<'s> Search<'s> {
         answer
     }
 
-    /// Where each token the binding function answered stands, `answer`
-    /// giving each token's address, arc by arc in the order of its gives:
-    /// found among the candidates `handed` for that arc, as a filter over
-    /// all's tokens are, each once, and ascending.
+    /// What `function`, the binding function, gives of `inputs`, which hand
+    /// it `handed`: each token it answered by its position among the
+    /// candidates of the arc it answered it for. Asked once of what it is
+    /// handed in a piece of work, whichever transitions are given it
+    /// ([`shared_answers`](crate::shared_answers)).
+    fn given(
+        &self,
+        function: &crate::BindingFunction,
+        handed: &[Handing],
+        inputs: &[BindingInput<'_>],
+    ) -> Given {
+        use crate::binding_function::Asked;
+        let transition = self.transition;
+        let binding = transition
+            .binding
+            .as_ref()
+            .expect("the build checked a binding function");
+        let id = function.id().expect("a designer's function is asked");
+        let ask = || {
+            let answer = function.ask(inputs)?;
+            let given = answer.into_iter().zip(&binding.gives);
+            Some(
+                given
+                    .map(|(answered, &asked)| match &inputs[asked] {
+                        BindingInput::Candidates(tokens, _) => found_among(tokens, &answered),
+                        _ => unreachable!("the build checked it gives the arcs it decides"),
+                    })
+                    .collect(),
+            )
+        };
+        let question = || {
+            let parts = binding
+                .inputs
+                .iter()
+                .zip(handed)
+                .flat_map(|(input, (tokens, level))| {
+                    let tokens = match input {
+                        Asked::Arc(arc) | Asked::Decided(arc) => {
+                            Some(tokens_of(self.places, transition, *arc, tokens.as_ref()))
+                        }
+                        Asked::Param(name) => Some(Part::Param(name.clone())),
+                        Asked::Level(_) => None,
+                    };
+                    tokens.into_iter().chain(level.map(Part::Level))
+                });
+            (parts.collect(), binding.gives.clone())
+        };
+        let shared = &self.net.kept.shared_answers;
+        shared.once(id, self.works(), question, ask)
+    }
+
+    /// Where each token the binding function answered stands, `given`
+    /// giving each by its position among the candidates `handed` for its
+    /// arc, arc by arc in the order of its gives: in the same order,
+    /// ascending in each arc.
     ///
     /// # Panics
     ///
     /// Where it answered a token it was not handed for that arc, or one
     /// token twice, or one token for two arcs: its error, which goes on to
     /// the caller as its panic does.
-    fn judged(
-        &self,
-        handed: &[(Option<Chosen>, Option<crate::Level<i64>>)],
-        answer: Vec<Vec<*const ()>>,
-    ) -> Vec<Vec<usize>> {
+    fn judged(&self, handed: &[Handing], given: Vec<Vec<Option<usize>>>) -> Vec<Vec<usize>> {
         use crate::binding_function::Asked;
         let transition = self.transition;
         let binding = transition
@@ -1999,8 +2044,8 @@ impl<'s> Search<'s> {
             )
         };
         let mut taken: Vec<(PlaceId, usize)> = Vec::new();
-        let mut judged = Vec::with_capacity(answer.len());
-        for (addresses, &asked) in answer.into_iter().zip(&binding.gives) {
+        let mut judged = Vec::with_capacity(given.len());
+        for (found, &asked) in given.into_iter().zip(&binding.gives) {
             let Asked::Decided(arc) = binding.inputs[asked] else {
                 unreachable!("the build checked it gives the arcs it decides");
             };
@@ -2011,16 +2056,9 @@ impl<'s> Search<'s> {
                 .as_ref()
                 .map(Chosen::positions)
                 .unwrap_or_default();
-            let address =
-                |at: usize| std::ptr::from_ref::<dyn Any>(&*slot.tokens[at].1).cast::<()>();
-            let mut used = vec![false; free.len()];
-            let mut positions = Vec::with_capacity(addresses.len());
-            for wanted in addresses {
-                // A token of a type of no size shares its address with
-                // every other: any one not used yet is as good.
-                let Some(found) =
-                    (0..free.len()).find(|&j| !used[j] && std::ptr::eq(address(free[j]), wanted))
-                else {
+            let mut positions = Vec::with_capacity(found.len());
+            for at in found {
+                let Some(at) = at.map(|at| free[at]) else {
                     panic!(
                         "{} answered for input arc {:?} a token it was not handed for that arc, \
                          or one token twice; it answers some of the tokens it was handed, each \
@@ -2029,8 +2067,7 @@ impl<'s> Search<'s> {
                         transition.input_names[arc]
                     );
                 };
-                used[found] = true;
-                if taken.contains(&(place, free[found])) {
+                if taken.contains(&(place, at)) {
                     panic!(
                         "{} answered one token for two arcs on place {:?}; a token is taken along \
                          one arc",
@@ -2038,8 +2075,8 @@ impl<'s> Search<'s> {
                         slot.meta.name
                     );
                 }
-                taken.push((place, free[found]));
-                positions.push(free[found]);
+                taken.push((place, at));
+                positions.push(at);
             }
             if let Some(number) = transition.inputs[arc].1.count.weight()
                 && positions.len() != number as usize
@@ -2098,17 +2135,62 @@ impl<'s> Search<'s> {
         if let Some(&said) = self.notes.borrow().said.get(&key) {
             return said;
         }
-        let inputs = handed(
-            self.places,
-            self.params,
-            self.transition,
-            &asked.inputs,
-            |arc| chosen[arc].as_ref(),
+        let chose = |arc: usize| chosen[arc].as_ref();
+        let said = self.net.kept.shared_answers.once(
+            asked.function.id(),
+            self.works(),
+            || {
+                let handed = question(self.places, self.transition, &asked.inputs, chose);
+                (handed, Vec::new())
+            },
+            || {
+                asked.function.passes(&handed(
+                    self.places,
+                    self.params,
+                    self.transition,
+                    &asked.inputs,
+                    chose,
+                ))
+            },
         );
-        let said = asked.function.passes(&inputs);
         self.notes.borrow_mut().said.insert(key, said);
         said
     }
+}
+
+/// What [`handed`] hands a function that names `asked`, as a question that
+/// two transitions may ask alike ([`shared_answers`](crate::shared_answers)).
+pub(crate) fn question<'c>(
+    places: &[PlaceSlot],
+    transition: &TransitionSlot,
+    asked: &[AskedInput],
+    chosen: impl Fn(usize) -> Option<&'c Chosen>,
+) -> Vec<Part> {
+    asked
+        .iter()
+        .map(|input| match input {
+            AskedInput::Arc(arc) => tokens_of(places, transition, *arc, chosen(*arc)),
+            AskedInput::Param(name) => Part::Param(name.clone()),
+        })
+        .collect()
+}
+
+/// The tokens the arc at `arc` of `transition` chose, `chosen`, as a
+/// question names them.
+fn tokens_of(
+    places: &[PlaceSlot],
+    transition: &TransitionSlot,
+    arc: usize,
+    chosen: Option<&Chosen>,
+) -> Part {
+    let (place, _) = transition.inputs[arc];
+    let window = places[place.0 as usize].meta.window;
+    let tokens = match chosen {
+        Some(Chosen::One(_, token)) => vec![*token],
+        Some(Chosen::Many(list)) => list.iter().map(|&(_, token)| token).collect(),
+        _ => Vec::new(),
+    };
+    Part::Tokens(window.map(|window| window.subnet), tokens)
 }
 
 /// What a designer's function of a transition's inputs is handed, one per
@@ -2148,6 +2230,28 @@ pub(crate) fn handed<'a, 'c>(
                     .expect("the build checked the net has the parameter")
                     .value,
             ),
+        })
+        .collect()
+}
+
+/// What one name hands a binding function, before it is lent: an arc's
+/// tokens by position, and a level.
+type Handing = (Option<Chosen>, Option<crate::Level<i64>>);
+
+/// Where each token a binding function answered for an arc, by its address
+/// in `answered`, stands among `tokens`, the arc's candidates, as
+/// [`Given`] says. Each token rests in an allocation of its own, one of a
+/// type of no size too, so its address tells it from every other.
+fn found_among(tokens: &[&dyn Any], answered: &[*const ()]) -> Vec<Option<usize>> {
+    let mut used = vec![false; tokens.len()];
+    answered
+        .iter()
+        .map(|&wanted| {
+            let at = (0..tokens.len()).find(|&at| {
+                !used[at] && std::ptr::eq(std::ptr::from_ref(tokens[at]).cast::<()>(), wanted)
+            })?;
+            used[at] = true;
+            Some(at)
         })
         .collect()
 }

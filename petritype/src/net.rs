@@ -2169,8 +2169,8 @@ impl Net {
             }
             *slot.tokens.value_mut(index) = value;
             slot.tokens.set_keys(index, KeptKeys::Known(values));
-            holder.kept.filter_answers.forget(token);
         }
+        self.forget_answers(place, token);
         self.touch(place);
         self.emit(|| Event::Mutated {
             place,
@@ -2210,6 +2210,7 @@ impl Net {
         }
         self.params[index].set(value);
         self.kept.mark_param(index);
+        self.kept.shared_answers.forget_param(name);
         // A wait between tries that reads it works its due instant out
         // again, from the same start.
         self.rework_waits();

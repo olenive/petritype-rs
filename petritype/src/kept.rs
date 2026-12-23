@@ -39,7 +39,10 @@
 //! function is asked once of the same tokens, and its one answer stands.
 //! The notes go with the answer. A filter is asked once of a token in a
 //! piece of work, whichever transitions carry it: what it answered is read
-//! beside the notes ([`filter_answers`](crate::filter_answers)).
+//! beside the notes ([`filter_answers`](crate::filter_answers)). So is a
+//! guard, a priority function or a binding function that several transitions
+//! are given, of the same tokens, parameters and levels
+//! ([`shared_answers`](crate::shared_answers)).
 //!
 //! An answer of a transition that reads external state holds for the piece
 //! of work it was asked in ([`Work`](crate::clock::Work)): a call into the
@@ -76,7 +79,8 @@ use crate::filter_answers::FilterAnswers;
 use crate::ids::{PlaceId, TokenId, TransitionId};
 use crate::net::Net;
 use crate::priority::PriorityInfo;
-use crate::search::{Aside, Found, Notes, handed, search_setting_aside};
+use crate::search::{Aside, Found, Notes, handed, question, search_setting_aside};
+use crate::shared_answers::SharedAnswers;
 use crate::transition::TransitionSlot;
 
 /// One transition's answer, as far as it has been worked out: one
@@ -347,6 +351,15 @@ pub(crate) struct Kept {
     /// piece of work under way, whichever transition or net asked
     /// ([`filter_answers`](crate::filter_answers)).
     pub(crate) filter_answers: FilterAnswers,
+    /// What the guards, priority functions and binding functions several
+    /// transitions of this net are given answered in the piece of work
+    /// under way ([`shared_answers`](crate::shared_answers)).
+    pub(crate) shared_answers: SharedAnswers,
+    /// The tokens of ports of this net whose nets a change of its own
+    /// reached, or whose value it replaced, since the net around last
+    /// lifted it, which then forgets what its functions answered of them;
+    /// with the piece of work they are of, the only one that needs them.
+    changed_at_ports: (u64, Vec<TokenId>),
     /// The ports of this net a change of its own reached since the net
     /// around last lifted it.
     ports: Vec<PlaceId>,
@@ -491,6 +504,8 @@ impl Kept {
             on_param,
             on_level,
             filter_answers: FilterAnswers::default(),
+            shared_answers: SharedAnswers::new(transitions),
+            changed_at_ports: (0, Vec::new()),
             ports: Vec::new(),
             level_ports: Vec::new(),
             check: cfg!(feature = "check-kept-answers"),
@@ -583,6 +598,7 @@ impl Kept {
     #[cfg(feature = "serde")]
     pub(crate) fn mark_all(&mut self) {
         self.filter_answers.clear();
+        self.shared_answers.clear();
         self.answers_mut()
             .iter_mut()
             .for_each(|answer| *answer = None);
@@ -857,6 +873,34 @@ impl Net {
         }
     }
 
+    /// Forgets what the functions of this net, and of the subnet whose port
+    /// `place` is a window on, answered of the token `token` there in the
+    /// piece of work under way: its value was replaced, or a net it carries
+    /// changed, which a filter, a guard, a priority or a binding function may
+    /// read. Of a token in a port of this net, the net around forgets it as
+    /// it lifts this one ([`Net::lift_ports`]).
+    pub(crate) fn forget_answers(&mut self, place: PlaceId, token: TokenId) {
+        let work = self.clock.work();
+        let (window, port) = self
+            .places
+            .get(place.0 as usize)
+            .map_or((None, false), |slot| (slot.meta.window, slot.meta.port));
+        let (holder, _) = self.holder_mut(place);
+        holder.kept.filter_answers.forget(token);
+        holder.kept.shared_answers.forget(None, token);
+        if let Some(window) = window {
+            self.kept.shared_answers.forget(Some(window.subnet), token);
+        } else if port {
+            let (of, tokens) = &mut self.kept.changed_at_ports;
+            if *of != work {
+                (*of, *tokens) = (work, Vec::new());
+            }
+            if !tokens.contains(&token) {
+                tokens.push(token);
+            }
+        }
+    }
+
     /// Marks the windows on the ports of the subnet at `place` that a change
     /// of the subnet's own reached: the subnet was just lifted. Where a
     /// landing of the subnet's own let go of tokens out of a port, the
@@ -872,6 +916,9 @@ impl Net {
         };
         let ports = subnet.net.kept.take_ports();
         let level_ports = subnet.net.kept.take_level_ports();
+        for token in std::mem::take(&mut subnet.net.kept.changed_at_ports.1) {
+            self.kept.shared_answers.forget(Some(place), token);
+        }
         let windows = |places: &[crate::place::PlaceSlot], port: PlaceId| -> Vec<PlaceId> {
             places
                 .iter()
@@ -1175,7 +1222,7 @@ impl Net {
                 if answer.priority.is_none() {
                     match answer
                         .binding()
-                        .map(|binding| self.priority_now(index, binding))
+                        .map(|binding| self.priority_once(index, binding))
                     {
                         None => answer.priority = Some(None),
                         Some(Ok(priority)) => answer.priority = Some(Some(priority)),
@@ -1310,19 +1357,47 @@ impl Net {
         index: usize,
         binding: &Found,
     ) -> Result<f64, SelectionFailed> {
+        self.priority_in(index, binding, None)
+    }
+
+    /// [`priority_now`](Net::priority_now), a function that several
+    /// transitions are given asked once of the same tokens and parameters in
+    /// the piece of work under way
+    /// ([`shared_answers`](crate::shared_answers)).
+    fn priority_once(&self, index: usize, binding: &Found) -> Result<f64, SelectionFailed> {
+        self.priority_in(index, binding, self.clock.works_under_way().as_ref())
+    }
+
+    /// The priority of `binding` for the transition at `index`, read among
+    /// the answers of the pieces of work `works`, or asked for `None`.
+    fn priority_in(
+        &self,
+        index: usize,
+        binding: &Found,
+        works: Option<&RangeInclusive<u64>>,
+    ) -> Result<f64, SelectionFailed> {
         let slot = &self.transitions[index];
         let priority = match &slot.priority {
             PriorityInfo::Number(number) => *number,
             PriorityInfo::Function(function) => {
                 // Of a batch firing, the first time's binding.
                 let binding = crate::search::first_time(slot, binding);
-                function.ask(&handed(
-                    &self.places,
-                    &self.params,
-                    slot,
-                    &slot.priority_asked,
-                    |arc| binding.get(arc),
-                ))
+                let asked = &slot.priority_asked;
+                self.kept.shared_answers.once(
+                    function.id(),
+                    works,
+                    || {
+                        (
+                            question(&self.places, slot, asked, |arc| binding.get(arc)),
+                            Vec::new(),
+                        )
+                    },
+                    || {
+                        function.ask(&handed(&self.places, &self.params, slot, asked, |arc| {
+                            binding.get(arc)
+                        }))
+                    },
+                )
             }
         };
         let transition = TransitionId::new(index as u32);
@@ -1532,12 +1607,13 @@ impl Net {
 
     /// Forgets what this net's designer's functions failed with, kept for
     /// a piece of work of the tree it went by ([`Raised`]), and what its
-    /// filters answered there ([`FilterAnswers`]): a net that comes
+    /// functions answered there ([`FilterAnswers`], [`SharedAnswers`]): a net that comes
     /// to go by another clock counts its pieces of work there, so the call
     /// that failed is asked again in its next one there, whatever its
     /// number, and what answered before it stands.
     pub(crate) fn forget_raised(&self) {
         self.kept.filter_answers.clear();
+        self.kept.shared_answers.clear();
         for answer in self.kept.lock().iter_mut().flatten() {
             answer.raised = None;
             // A count that stopped at a failure is counted again.

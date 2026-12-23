@@ -83,6 +83,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::arity::for_each_arity;
+use crate::filter::FunctionId;
 use crate::ids::TransitionId;
 use crate::sealed::{
     ErasedPriority, ErasedPriorityFn, ErasedSelector, ErasedSelectorFn, GuardArg, GuardInput,
@@ -133,6 +134,7 @@ impl Priority {
                 asks,
                 handed,
                 function: TypeId::of::<F>(),
+                captures_nothing: size_of::<F>() == 0,
                 call,
             }),
         }
@@ -246,6 +248,9 @@ pub struct PriorityFunction {
     /// The type of the function itself: what tells two functions under one
     /// name apart, which a build refuses.
     pub(crate) function: TypeId,
+    /// Whether the function captures nothing, so that its type alone says
+    /// which function it is.
+    captures_nothing: bool,
     call: Arc<ErasedPriorityFn>,
 }
 
@@ -259,6 +264,11 @@ impl PriorityFunction {
     /// the function's arguments.
     pub fn asks(&self) -> &[String] {
         &self.asks
+    }
+
+    /// Which function it is.
+    pub(crate) fn id(&self) -> FunctionId {
+        FunctionId::of(self.function, self.captures_nothing, &self.call)
     }
 
     /// Asks it of these inputs, one per name it asks for, in that order.

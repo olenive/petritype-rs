@@ -70,6 +70,7 @@ use std::sync::Arc;
 
 use crate::arity::for_each_arity;
 use crate::error::{FunctionRefusal, GuardRefusal};
+use crate::filter::FunctionId;
 use crate::keys::KeyKind;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
@@ -112,6 +113,7 @@ impl Guard {
             asks,
             handed,
             function: TypeId::of::<F>(),
+            captures_nothing: size_of::<F>() == 0,
             call,
         }))
     }
@@ -238,6 +240,9 @@ pub struct GuardFunction {
     /// The type of the function itself: what tells two functions under one
     /// name apart, which a build refuses.
     function: TypeId,
+    /// Whether the function captures nothing, so that its type alone says
+    /// which function it is.
+    captures_nothing: bool,
     call: Arc<ErasedGuardFn>,
 }
 
@@ -251,6 +256,11 @@ impl GuardFunction {
     /// the function's arguments.
     pub fn asks(&self) -> &[String] {
         &self.asks
+    }
+
+    /// Which function it is.
+    pub(crate) fn id(&self) -> FunctionId {
+        FunctionId::of(self.function, self.captures_nothing, &self.call)
     }
 
     /// Asks it of these inputs, one per name it asks for, in that order.

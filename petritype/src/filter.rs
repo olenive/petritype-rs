@@ -224,22 +224,29 @@ pub struct FilterFunction {
     accepts: Arc<AcceptsFn>,
 }
 
-/// Which function a designer's filter asks: what tells whether two arcs ask
-/// one function, whose answer about a token is then one answer. A function
-/// that captures nothing is known by its type, wherever its filter was
-/// made. One that captures something is known by where the filter keeps it,
-/// which clones of the filter share: two made in one place in the program
-/// may have captured different things, which their type does not tell.
+/// Which function a designer's filter, guard, priority or binding function
+/// asks: what tells whether two arcs or two transitions ask one function,
+/// whose answer of the same inputs is then one answer. A function that
+/// captures nothing is known by its type, wherever its filter was made. One
+/// that captures something is known by where the filter keeps it, which
+/// clones of the filter share: two made in one place in the program may
+/// have captured different things, which their type does not tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum FunctionId {
     /// A function that captures nothing, by its type.
     Type(TypeId),
-    /// A function kept at this address, for as long as a filter holds it.
+    /// A function kept at this address, for as long as what it was given to
+    /// holds it.
     At(usize),
 }
 
 impl FunctionId {
-    fn of<F: ?Sized>(function: TypeId, captures_nothing: bool, kept: &Arc<F>) -> FunctionId {
+    /// The function of the type `function`, kept behind `kept`.
+    pub(crate) fn of<F: ?Sized>(
+        function: TypeId,
+        captures_nothing: bool,
+        kept: &Arc<F>,
+    ) -> FunctionId {
         if captures_nothing {
             FunctionId::Type(function)
         } else {

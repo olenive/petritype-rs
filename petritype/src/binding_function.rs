@@ -155,7 +155,7 @@ use std::sync::Arc;
 use crate::arc::Count;
 use crate::arity::for_each_arity;
 use crate::error::{BindingFunctionRefusal, LevelRefusal};
-use crate::filter::Parameter;
+use crate::filter::{FunctionId, Parameter};
 use crate::ids::PlaceId;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
@@ -444,6 +444,9 @@ pub struct BindingFunction {
     /// The type of the function itself: what tells two functions under one
     /// name apart, which a build refuses.
     function: TypeId,
+    /// Whether the function captures nothing, so that its type alone says
+    /// which function it is.
+    captures_nothing: bool,
     /// A designer's function, erased; `None` for a standard one.
     call: Option<Arc<ErasedBindingFn>>,
     /// What a standard one decides and how; `None` for a designer's.
@@ -498,6 +501,7 @@ impl BindingFunction {
             handed,
             given,
             function: TypeId::of::<F>(),
+            captures_nothing: size_of::<F>() == 0,
             call: Some(call),
             standard: None,
         }
@@ -574,6 +578,7 @@ impl BindingFunction {
             handed: Vec::new(),
             given: Vec::new(),
             function: TypeId::of::<Standard>(),
+            captures_nothing: true,
             call: None,
             standard: Some(standard),
         }
@@ -647,6 +652,13 @@ impl BindingFunction {
     /// one name apart.
     pub(crate) fn type_id(&self) -> TypeId {
         self.function
+    }
+
+    /// Which function it is; `None` for a standard one, which is worked out
+    /// and never asked.
+    pub(crate) fn id(&self) -> Option<FunctionId> {
+        let call = self.call.as_ref()?;
+        Some(FunctionId::of(self.function, self.captures_nothing, call))
     }
 
     /// Whether it is one of the standard binding functions, which has no

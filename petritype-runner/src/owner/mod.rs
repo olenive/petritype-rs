@@ -342,6 +342,14 @@ struct Loaded {
     /// Every transition's entry as the last `enabled` left it, or as it
     /// stood at `load` or `reset`.
     last_enabled: Vec<(String, protocol::Enabling)>,
+    /// Whether a run's turn is telling what its first call did, the tries
+    /// due that it launched and what it landed, and goes on to its own
+    /// firing: the `enabled`s wait for what that comes to, and with them the
+    /// answers, so that a turn tells each once
+    /// ([`turn_told`](Owner::turn_told)).
+    turn_goes_on: bool,
+    /// Whether a turn has told such changes whose `enabled`s it has not.
+    enabled_owed: bool,
     log: VecDeque<Logged>,
     log_seq: u64,
     progress: ProgressKept,

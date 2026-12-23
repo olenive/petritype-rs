@@ -1377,8 +1377,22 @@ impl Owner {
         if let Some(unlaunched) = unlaunched.filter(|_| !answered && !running) {
             self.tell_unlaunched(unlaunched, out);
         }
-        self.answer_waits(out);
+        if !self.loaded_ref().enabled_owed {
+            self.answer_waits(out);
+        }
         (stop, flushed.launches())
+    }
+
+    /// Tells what a run's turn left owed as it was to go on to its own
+    /// firing and makes none: the `enabled`s of what its first call changed,
+    /// then the answers that completes.
+    pub(super) fn turn_told(&mut self, out: &mut Vec<Outgoing>) {
+        let marking_stamp = self.marking_stamp;
+        let loaded = self.loaded_mut();
+        if std::mem::take(&mut loaded.enabled_owed) {
+            loaded.compare_enabled(marking_stamp, None, out);
+            self.answer_waits(out);
+        }
     }
 
     /// [`tell_now`](Owner::tell_now), but for the answers.
@@ -1416,7 +1430,9 @@ impl Owner {
     /// use or the refusal of a thread changed, and each touched inner net's
     /// after it; with no event, the outer `enabled` alone where the system
     /// began or ended a refusal of a thread
-    /// ([`refusal_moved`](Loaded::refusal_moved)).
+    /// ([`refusal_moved`](Loaded::refusal_moved)). While a run's turn goes on
+    /// to its own firing they are left to that
+    /// ([`turn_goes_on`](Loaded::turn_goes_on)).
     ///
     /// Each firing is kept from its `launched` for its log entry, and its
     /// end kept for an answer that names it. One that landed carries the
@@ -1577,7 +1593,12 @@ impl Owner {
         if hosted {
             reconcile(&mut loaded.flights, &loaded.net);
         }
-        if !events.is_empty() {
+        // A turn that goes on tells them once, after its last change; one
+        // that a failure ends has made it.
+        if loaded.turn_goes_on && loaded.failed_while_running.is_none() {
+            loaded.enabled_owed |= !events.is_empty() || loaded.refusal_moved();
+        } else if !events.is_empty() || std::mem::take(&mut loaded.enabled_owed) {
+            loaded.enabled_owed = false;
             loaded.compare_enabled(*marking_stamp, None, out);
         } else if loaded.refusal_moved() {
             loaded.compare_outer_enabled(*marking_stamp, None, out);

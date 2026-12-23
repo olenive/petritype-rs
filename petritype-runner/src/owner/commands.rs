@@ -656,6 +656,8 @@ impl Owner {
             carried: Vec::new(),
             key_landed: None,
             last_enabled,
+            turn_goes_on: false,
+            enabled_owed: false,
             log: VecDeque::new(),
             log_seq: 0,
             progress: ProgressKept::default(),

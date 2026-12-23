@@ -554,9 +554,8 @@ fn a_key_a_choice_read_is_told_by_the_answer_that_waits_for_the_firing_landed() 
 }
 
 /// The choice read it, and then the fire launched `Load` again in the bay
-/// itself, which has it asked twice more, as the `enabled` of the launch is
-/// told and as the call ends: the request's answer tells those two failures,
-/// and not the first.
+/// itself, inline, which has it asked once more, as the call ends: the
+/// request's answer tells that failure, and not the first.
 #[test]
 fn a_key_read_before_the_request_changed_its_net_is_no_failure_of_that_change() {
     let declared = Declared {
@@ -568,10 +567,10 @@ fn a_key_read_before_the_request_changed_its_net_is_no_failure_of_that_change() 
     h.keys.breaks(&["first"]);
     let lines = h.send("fire", json!({}));
     let (answer, waited, keys) = h.both(&lines);
-    assert_eq!(h.keys.asked(), ["first(1)", "first(0)", "first(0)"]);
+    assert_eq!(h.keys.asked(), ["first(1)", "first(0)"]);
     assert_eq!(answer["data"], data("first"));
     let said = answer["message"].as_str().expect("words");
-    assert_eq!(said.matches("cannot be read").count(), 2, "{said}");
+    assert_eq!(said.matches("cannot be read").count(), 1, "{said}");
     assert_eq!(waited["data"], data("first"));
     assert_eq!(keys, Vec::<String>::new());
 }

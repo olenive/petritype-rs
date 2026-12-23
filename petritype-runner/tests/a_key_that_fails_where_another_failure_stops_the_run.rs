@@ -376,9 +376,7 @@ fn with_a_failed_firing_of_the_turn_that_stops_the_run() {
         [
             "answer 2",
             "nested launched",
-            "nested enabled",
             "nested failed",
-            "nested enabled",
             "key_failed",
             "execution_stopped"
         ]

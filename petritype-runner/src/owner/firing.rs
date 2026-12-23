@@ -775,9 +775,9 @@ impl Owner {
     /// The call of an unnamed `fire`, with what is told of it. Where the
     /// turn falls to a net inside, the sets the launch left are taken just
     /// before that transition function runs, to be told after its
-    /// `launched`, and the heartbeat reads the tree as that launch left it
-    /// while the function runs within the call. A run's turn says whether it
-    /// is its last, `turn`.
+    /// `launched`, unless it is inline, and the heartbeat reads the tree as
+    /// that launch left it while the function runs within the call. A run's
+    /// turn says whether it is its last, `turn`.
     fn choose(
         &mut self,
         turn: Option<bool>,
@@ -799,16 +799,20 @@ impl Owner {
             let hook = |firing: &Firing, outer: &Net| {
                 let key = (firing.net(), firing.id());
                 // The library's count as the launch left it, before the
-                // function runs within the call.
-                let room = Room::of(outer);
-                after = Some(AfterLaunch::take(
-                    outer,
-                    names,
-                    seats,
-                    inner,
-                    Some((firing.net(), firing.id())),
-                    &room,
-                ));
+                // function runs within the call. An inline one lands before
+                // anything is told, as in the Python runner's call.
+                let known = inner.get(&firing.net()).map(|each| &each.last_path[..]);
+                if !runs_inline(outer, firing, known) {
+                    let room = Room::of(outer);
+                    after = Some(AfterLaunch::take(
+                        outer,
+                        names,
+                        seats,
+                        inner,
+                        Some((firing.net(), firing.id())),
+                        &room,
+                    ));
+                }
                 *lock(status) = in_flight_now(outer, names, inner);
                 started = Some((key, outer.real_time().elapsed()));
             };
@@ -1077,6 +1081,8 @@ impl Owner {
             Ok(Err(refused)) => Some(refused),
             _ => None,
         };
+        // A call that met an error is the turn's last.
+        self.loaded_mut().turn_goes_on &= matches!(caught, Ok(Ok(_)));
         let unlaunched = refused.and_then(|refused| self.loaded_ref().unlaunched(&[], refused));
         let met = (keys.as_ref(), own_panic);
         let (stops, launches) = self.tell_unasked((None, None), met, unlaunched.as_ref(), out);
@@ -1145,9 +1151,11 @@ impl Owner {
     /// unless a turn more would launch what a hold its choice ended kept
     /// back, when it takes that turn, once ([`a_turn_more`](Owner::a_turn_more)).
     /// With nothing to launch and something in flight anywhere in the
-    /// tree, a passive place's net included, it waits for a landing. A turn
-    /// that ended within its call, inline or inside, or an advance of the
-    /// clock, asks for a tick before the next
+    /// tree, a passive place's net included, it waits for a landing. What the
+    /// tries due that a turn launches first change is told with what its own
+    /// firing changes, one `enabled` for each net after the turn's last
+    /// change (PROTOCOL.md §7.2). A turn that ended within its call, inline
+    /// or inside, or an advance of the clock, asks for a tick before the next
     /// ([`wants_tick`](Owner::wants_tick)).
     pub(super) fn drive(&mut self, out: &mut Vec<Outgoing>) {
         let Some(loaded) = &mut self.loaded else {
@@ -1214,18 +1222,25 @@ impl Owner {
         // enters it.
         let mut launches = 0;
         if self.loaded_ref().net.in_flight_summary().between_tries > 0 {
+            self.loaded_mut().turn_goes_on = true;
             launches = self.catch_up(out);
+            self.loaded_mut().turn_goes_on = false;
             // A key that failed in it stopped the run, or a firing does.
             if !self.loaded_ref().running.is || self.stop_on_told(None, out) {
                 return;
             }
             // An inline try ran as `until` passed.
             if self.loaded_ref().over {
+                self.turn_told(out);
                 self.ends_past_until(out);
                 return;
             }
         }
         let at_until = self.until_reached();
+        if self.loaded_ref().net.function_still_running().is_some() {
+            // It launches nothing (below).
+            self.turn_told(out);
+        }
         let Some(loaded) = &mut self.loaded else {
             return;
         };
@@ -1871,6 +1886,15 @@ fn try_waits_for_a_thread(
         && !held
         && Room::of(outer).waits(false, info.per_thread, true, 1)
         && outer.in_flight_summary().in_flight > 0
+}
+
+/// Whether the transition function of `firing`, just launched in a net
+/// inside `outer`, last found at `known`, runs inline.
+fn runs_inline(outer: &Net, firing: &Firing, known: Option<&[crate::protocol::PathStep]>) -> bool {
+    super::address::locate(outer, firing.net(), known).is_some_and(|(_, net)| {
+        net.transitions()
+            .any(|(id, info)| id == firing.transition() && info.runs == petritype::Runs::Inline)
+    })
 }
 
 /// What is in flight in the tree of the loaded net `outer`, as the library

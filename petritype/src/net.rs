@@ -845,8 +845,10 @@ impl Net {
             .map_or_else(Counts::default, |slot| slot.counts)
     }
 
-    /// The id the next firing launched in this net will get. A net built,
-    /// restored or duplicated gives its first firing `FiringId::new(1)`.
+    /// The id the next firing chosen in this net will get, at its
+    /// reservation or else its launch: `FiringId::new(1)` in a net that has
+    /// had none. A duplicate starts there whatever its template's factory
+    /// fired as it built it; a restored net goes on from those firings.
     ///
     /// ```
     /// # use petritype::{FiringId, Lent, NetBuilder, TakeArc};

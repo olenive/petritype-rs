@@ -5971,8 +5971,9 @@ impl SelectionFailed {
     /// that chose, when it is not the net that was asked, written as
     /// `net` says in place of its [`path`](SelectionFailed::path)
     /// (`the net with nested_id 7`, say), and each transition by its name
-    /// alone where it has one. A transition the net does not have keeps its
-    /// id, having no name.
+    /// alone. One the net does not have, which a selector answered, is `a
+    /// transition this net does not have`: it has no name, and its id is the
+    /// program's.
     ///
     /// ```
     /// use petritype::{Lent, Net, NetBuilder, NetError, Priority, TakeArc};

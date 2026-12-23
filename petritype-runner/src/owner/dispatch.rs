@@ -14,9 +14,12 @@ use super::args::{
     Args, filter_error, not_place_names, optional, page_limit, port_arg, string_arg, u64_arg,
     usize_arg,
 };
+use super::numbers::Numbered;
 use super::placed;
 use super::reads::page;
-use super::{LOG_CAPACITY, Outgoing, Owner, RpcError, path_text, respond, respond_error};
+use super::{
+    ErrorData, LOG_CAPACITY, Outgoing, Owner, RpcError, path_text, respond, respond_error,
+};
 
 /// A method of protocol version 4, read off a request by its wire name.
 ///
@@ -203,6 +206,37 @@ impl Method {
         }
     }
 
+    /// Whether it is a driving request (PROTOCOL.md §6.7): one that changes
+    /// the net or whether it runs, which a viewer may number.
+    fn is_driving(self) -> bool {
+        match self {
+            Method::Load
+            | Method::Fire
+            | Method::Step
+            | Method::Launch
+            | Method::Cancel
+            | Method::Start
+            | Method::Stop
+            | Method::Reset
+            | Method::Inject
+            | Method::SwitchOn
+            | Method::SwitchOff
+            | Method::SetParam
+            | Method::Press
+            | Method::Advance
+            | Method::SetClockRate => true,
+            Method::Describe
+            | Method::GetState
+            | Method::GetPlaceTokens
+            | Method::GetToken
+            | Method::GetLog
+            | Method::Query
+            | Method::Distinct
+            | Method::SetFilter
+            | Method::Shutdown => false,
+        }
+    }
+
     /// Whether a hosted owner answers it ([`Owner::hosted`]): `describe` and
     /// the reads do. The net is the host program's to load, fire and change,
     /// so every other method is `unsupported` there. `set_filter` is among
@@ -246,7 +280,12 @@ impl Owner {
         self.serve(request, out);
     }
 
-    /// Answers one request.
+    /// Answers one request. A driving request with a number is judged by it
+    /// before anything else it asks, and takes it once it is applied:
+    /// answered with a result, now or as its firings end, or with an error
+    /// that leaves its change or a launch standing ([`RpcError::applied`]).
+    /// A net a host program owns is not driven over the wire, so its owner
+    /// looks at no number.
     fn serve(&mut self, request: Request, out: &mut Vec<Outgoing>) {
         let Request { id, method, params } = request;
         let Some(known) = Method::parse(&method) else {
@@ -273,51 +312,103 @@ impl Owner {
                 return;
             }
         };
-        match known {
-            _ if self.hosted && !known.is_served_when_hosted() => respond_error(
-                out,
-                &id,
-                RpcError::new(
-                    ErrorCode::Unsupported,
-                    format!(
-                        "the host program owns this net: it is read over the wire, and {method} is not served"
-                    ),
+        if self.hosted && !known.is_served_when_hosted() {
+            let error = RpcError::new(
+                ErrorCode::Unsupported,
+                format!(
+                    "the host program owns this net: it is read over the wire, and {method} is not served"
                 ),
-            ),
-            Method::Describe => respond(out, &id, self.describe()),
+            );
+            respond_error(out, &id, error);
+            return;
+        }
+        let numbered = match self.judge_number(known, &args) {
+            Ok(numbered) => numbered,
+            Err(error) => {
+                respond_error(out, &id, error);
+                return;
+            }
+        };
+        let applied = match known {
+            Method::Describe => {
+                respond(out, &id, self.describe());
+                true
+            }
             Method::Shutdown => {
                 respond(out, &id, json!({"status": "ok"}));
                 out.push(Outgoing::Exit);
+                true
             }
-            Method::Load => self.load(&id, &args, out),
-            _ if self.loaded.is_none() => respond_error(
-                out,
-                &id,
-                RpcError::new(ErrorCode::NotLoaded, format!("{method} needs a loaded net")),
-            ),
+            Method::Load => is_applied(self.load(&id, &args, out), &id, out),
+            _ if self.loaded.is_none() => {
+                let error =
+                    RpcError::new(ErrorCode::NotLoaded, format!("{method} needs a loaded net"));
+                is_applied(Err(error), &id, out)
+            }
             _ if known.is_outer_only()
                 && (optional(&args, "path").is_some()
                     || optional(&args, "nested_id").is_some()) =>
             {
-                respond_error(
-                    out,
-                    &id,
-                    RpcError::new(
-                        ErrorCode::InvalidParams,
-                        format!(
-                            "{method} acts on the outer net only (PROTOCOL.md §12.3): \
+                let error = RpcError::new(
+                    ErrorCode::InvalidParams,
+                    format!(
+                        "{method} acts on the outer net only (PROTOCOL.md §12.3): \
                          it takes no path or nested_id"
-                        ),
                     ),
                 );
+                is_applied(Err(error), &id, out)
             }
-            Method::Reset => self.reset(&id, out),
-            _ => {
-                if let Err(error) = self.serve_loaded(&id, known, &args, out) {
+            Method::Reset => is_applied(self.reset(&id, out), &id, out),
+            _ => match self.serve_loaded(&id, known, &args, out) {
+                Ok(()) => true,
+                Err(error) => {
+                    let applied = error.applied;
                     self.refused(&id, error, out);
+                    applied
                 }
-            }
+            },
+        };
+        if let Some(numbered) = numbered.filter(|_| applied) {
+            self.numbers.take(&numbered);
         }
+    }
+
+    /// The number a driving request carries (PROTOCOL.md §6.7), `None` for
+    /// one with neither param and for any other method, whose params of
+    /// those names say nothing. One a request of its viewer applied already
+    /// has overtaken is refused `overtaken`, its `data` saying which that is
+    /// and whether the net runs.
+    fn judge_number<'a>(
+        &self,
+        method: Method,
+        args: &'a Args,
+    ) -> Result<Option<Numbered<'a>>, RpcError> {
+        if !method.is_driving() {
+            return Ok(None);
+        }
+        let Some(numbered) = Numbered::of(args)? else {
+            return Ok(None);
+        };
+        let last_applied = self.numbers.last_applied(numbered.viewer);
+        if numbered.number > last_applied {
+            return Ok(Some(numbered));
+        }
+        let running = self.running();
+        Err(RpcError {
+            data: Some(Box::new(ErrorData::Overtaken {
+                last_applied,
+                running: running.is,
+                running_stamp: running.stamp,
+            })),
+            ..RpcError::new(
+                ErrorCode::Overtaken,
+                format!(
+                    "request {} of viewer {:?} is overtaken: its request {last_applied} is \
+                     applied already",
+                    numbered.number, numbered.viewer
+                ),
+            )
+        })
     }
 
     fn serve_loaded(
@@ -624,6 +715,19 @@ impl Owner {
     }
 }
 
+/// Writes the error of a request that came to `done`, where it has one:
+/// whether the request is applied (PROTOCOL.md §6.7).
+fn is_applied(done: Result<(), RpcError>, id: &str, out: &mut Vec<Outgoing>) -> bool {
+    match done {
+        Ok(()) => true,
+        Err(error) => {
+            let applied = error.applied;
+            respond_error(out, id, error);
+            applied
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,6 +811,26 @@ mod tests {
                 "start",
                 "stop",
                 "reset",
+                "switch_on",
+                "switch_off",
+                "set_param",
+                "press",
+                "advance",
+                "set_clock_rate",
+            ]
+        );
+        assert_eq!(
+            picked(Method::is_driving),
+            [
+                "load",
+                "fire",
+                "step",
+                "launch",
+                "cancel",
+                "start",
+                "stop",
+                "reset",
+                "inject",
                 "switch_on",
                 "switch_off",
                 "set_param",
@@ -810,6 +934,24 @@ mod tests {
         said
     }
 
+    /// An owner of the desk, `Sign` reserved, running or not.
+    fn at_the_desk(running: bool) -> Owner {
+        let nets = vec![crate::NetEntry::new("desk", desk).hosting(crate::Hosting::Continuous)];
+        let mut owner = Owner::new(nets, Default::default(), std::time::Duration::from_secs(30));
+        let clock = json!({"kind": "simulated", "start": "2026-12-12T09:00:00.000Z"});
+        lines(&mut owner, "load", json!({"net": "desk", "clock": clock}));
+        let (reserve, of) = match running {
+            true => ("start", json!({})),
+            false => ("fire", json!({"transition": "Sign"})),
+        };
+        let told = lines(&mut owner, reserve, of);
+        assert!(
+            told.iter().any(|line| line["method"] == "reserved"),
+            "{told:#?}"
+        );
+        owner
+    }
+
     /// Whatever is asked, the answer says whether the net runs once that is
     /// done, and how often that has changed (PROTOCOL.md §6); of a method
     /// that looks at no net, `describe` or `shutdown`, it says neither.
@@ -819,25 +961,7 @@ mod tests {
             for method in NAMES {
                 for params in asked(method) {
                     let case = format!("{method} {params}, running {running}");
-                    let nets = vec![
-                        crate::NetEntry::new("desk", desk).hosting(crate::Hosting::Continuous),
-                    ];
-                    let mut owner =
-                        Owner::new(nets, Default::default(), std::time::Duration::from_secs(30));
-                    let clock = json!({"kind": "simulated", "start": "2026-12-12T09:00:00.000Z"});
-                    lines(&mut owner, "load", json!({"net": "desk", "clock": clock}));
-                    let reserve = if running { "start" } else { "fire" };
-                    let of = if running {
-                        json!({})
-                    } else {
-                        json!({"transition": "Sign"})
-                    };
-                    let told = lines(&mut owner, reserve, of);
-                    assert!(
-                        told.iter().any(|line| line["method"] == "reserved"),
-                        "{case}"
-                    );
-
+                    let mut owner = at_the_desk(running);
                     let told = lines(&mut owner, method, params);
                     let answers: Vec<&Value> =
                         told.iter().filter_map(|line| line.get("result")).collect();
@@ -857,6 +981,86 @@ mod tests {
                     assert_eq!(said, (Some(&json!(runs)), Some(&json!(stamp))), "{case}");
                 }
             }
+        }
+    }
+
+    /// `params` numbered `number` by the viewer `anna`.
+    fn numbered(mut params: Value, number: u64) -> Value {
+        params["viewer"] = "anna".into();
+        params["request_number"] = number.into();
+        params
+    }
+
+    /// The `error` of the last of `lines`, `null` for a result.
+    fn error(lines: &[Value]) -> Value {
+        lines.last().expect("an answer")["error"].clone()
+    }
+
+    /// Whichever driving request it is, it takes its number, and sent again
+    /// under that number it is refused, the state as it left it (PROTOCOL.md
+    /// §6.7).
+    #[test]
+    fn every_driving_request_takes_its_number_and_changes_nothing_once_overtaken() {
+        let driving = NAMES
+            .into_iter()
+            .filter(|name| Method::parse(name).expect(name).is_driving());
+        for method in driving {
+            for mut params in asked(method) {
+                if method == "load" {
+                    // On a clock that stands still, as the desk's does, so
+                    // that two readings of a state are alike.
+                    params["clock"] =
+                        json!({"kind": "simulated", "start": "2026-12-12T09:00:00.000Z"});
+                }
+                let case = format!("{method} {params}");
+                let mut owner = at_the_desk(true);
+                let told = lines(&mut owner, method, numbered(params.clone(), 4));
+                assert!(
+                    told.iter().any(|line| line.get("result").is_some()),
+                    "{case}: {told:#?}"
+                );
+                let before = lines(&mut owner, "get_state", json!({}));
+                let state = &before[0]["result"];
+
+                let told = lines(&mut owner, method, numbered(params, 4));
+                assert_eq!(told.len(), 1, "{case}: {told:#?}");
+                assert_eq!(told[0]["error"]["code"], "overtaken", "{case}");
+                assert_eq!(
+                    told[0]["error"]["data"],
+                    json!({"last_applied": 4, "running": state["running"],
+                           "running_stamp": state["running_stamp"]}),
+                    "{case}"
+                );
+                assert_eq!(lines(&mut owner, "get_state", json!({})), before, "{case}");
+            }
+        }
+    }
+
+    /// Any other method ignores both params, of the wrong kind too, and
+    /// takes no number.
+    #[test]
+    fn a_request_that_drives_nothing_ignores_both() {
+        let others = NAMES
+            .into_iter()
+            .filter(|name| *name != "shutdown" && !Method::parse(name).expect(name).is_driving());
+        for method in others {
+            let mut owner = at_the_desk(false);
+            lines(&mut owner, "stop", numbered(json!({}), 3));
+            for both in [
+                json!({"viewer": "anna", "request_number": 1}),
+                json!({"viewer": "anna", "request_number": 9}),
+                json!({"viewer": 7}),
+                json!({"request_number": "x"}),
+            ] {
+                let mut params = asked(method).remove(0);
+                for (key, value) in both.as_object().expect("an object") {
+                    params[key] = value.clone();
+                }
+                let told = lines(&mut owner, method, params);
+                assert_eq!(error(&told), Value::Null, "{method} {both}");
+            }
+            let told = lines(&mut owner, "stop", numbered(json!({}), 3));
+            assert_eq!(error(&told)["data"]["last_applied"], 3, "{method}");
         }
     }
 }

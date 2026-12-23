@@ -25,7 +25,7 @@ use super::reads::resolve_place;
 use super::room::Room;
 use super::{
     Carried, Loaded, Outgoing, Owner, ProgressKept, RpcError, comes_due, holding, panic_message,
-    path_text, push, respond, respond_error, seats_of,
+    path_text, push, respond, seats_of,
 };
 
 impl Owner {
@@ -345,74 +345,43 @@ impl Owner {
             .map_err(|error| RpcError::core(CoreError::Command(&error)))
     }
 
-    pub(super) fn load(&mut self, id: &str, args: &Args, out: &mut Vec<Outgoing>) {
+    pub(super) fn load(
+        &mut self,
+        id: &str,
+        args: &Args,
+        out: &mut Vec<Outgoing>,
+    ) -> Result<(), RpcError> {
+        let invalid = |why: &str| RpcError::new(ErrorCode::InvalidParams, why);
         if optional(args, "net").is_none()
             && ["module", "function", "factory_params"]
                 .iter()
                 .any(|key| optional(args, key).is_some())
         {
-            respond_error(
-                out,
-                id,
-                RpcError::new(
-                    ErrorCode::InvalidParams,
-                    "the {module, function} form of load is Python's; a Rust runner loads {net, params, threads}",
-                ),
-            );
-            return;
+            return Err(invalid(
+                "the {module, function} form of load is Python's; a Rust runner loads {net, params, threads}",
+            ));
         }
         let name = match args.get("net") {
             Some(Value::String(name)) => name.clone(),
-            _ => {
-                respond_error(
-                    out,
-                    id,
-                    RpcError::new(ErrorCode::InvalidParams, "load needs a string \"net\""),
-                );
-                return;
-            }
+            _ => return Err(invalid("load needs a string \"net\"")),
         };
-        let Some(entry) = self.nets.iter().position(|e| e.name == name) else {
-            respond_error(
-                out,
-                id,
-                RpcError::new(ErrorCode::UnknownNet, format!("no net named {name:?}")),
-            );
-            return;
-        };
+        let entry = self
+            .nets
+            .iter()
+            .position(|e| e.name == name)
+            .ok_or_else(|| {
+                RpcError::new(ErrorCode::UnknownNet, format!("no net named {name:?}"))
+            })?;
         let given = match optional(args, "params") {
             None => Params::new(),
             Some(Value::Object(params)) => params.clone(),
-            Some(_) => {
-                respond_error(
-                    out,
-                    id,
-                    RpcError::new(ErrorCode::InvalidParams, "\"params\" must be an object"),
-                );
-                return;
-            }
+            Some(_) => return Err(invalid("\"params\" must be an object")),
         };
-        let threads = match threads_arg(args) {
-            Ok(threads) => threads,
-            Err(error) => {
-                respond_error(out, id, error);
-                return;
-            }
-        };
-        let clock = match clock_arg(args) {
-            Ok(clock) => clock,
-            Err(error) => {
-                respond_error(out, id, error);
-                return;
-            }
-        };
-        let params = match self.nets[entry].complete(given) {
-            Ok(params) => params,
-            Err(message) => {
-                respond_error(out, id, RpcError::new(ErrorCode::InvalidParams, message));
-                return;
-            }
-        };
+        let threads = threads_arg(args)?;
+        let clock = clock_arg(args)?;
+        let params = self.nets[entry]
+            .complete(given)
+            .map_err(|message| RpcError::new(ErrorCode::InvalidParams, message))?;
         let running = self.running();
         push(
             out,
@@ -424,16 +393,16 @@ impl Owner {
                 running_stamp: running.stamp,
             },
         );
-        if self.build(id, entry, params, (threads, clock), "load", out) {
-            self.respond_with_run(
-                out,
-                id,
-                json!({"status": "loaded", "generation": self.generation, "marking_stamp": self.marking_stamp}),
-            );
-        }
+        self.build(entry, params, (threads, clock), "load", out)?;
+        self.respond_with_run(
+            out,
+            id,
+            json!({"status": "loaded", "generation": self.generation, "marking_stamp": self.marking_stamp}),
+        );
+        Ok(())
     }
 
-    pub(super) fn reset(&mut self, id: &str, out: &mut Vec<Outgoing>) {
+    pub(super) fn reset(&mut self, id: &str, out: &mut Vec<Outgoing>) -> Result<(), RpcError> {
         let loaded = self.loaded_ref();
         let (entry, params) = (loaded.entry, loaded.params.clone());
         // The thread limit `load` stated is stated again, where it stated one.
@@ -441,19 +410,18 @@ impl Owner {
         // The clock made again as it was loaded: a simulated one back at
         // its start, at the rate it was loaded with.
         let clock = loaded.clock.clone();
-        if self.build(id, entry, params, (threads, clock), "reset", out) {
-            self.respond_with_run(
-                out,
-                id,
-                json!({"status": "reset", "generation": self.generation, "marking_stamp": self.marking_stamp}),
-            );
-        }
+        self.build(entry, params, (threads, clock), "reset", out)?;
+        self.respond_with_run(
+            out,
+            id,
+            json!({"status": "reset", "generation": self.generation, "marking_stamp": self.marking_stamp}),
+        );
+        Ok(())
     }
 
     /// Runs the factory and, if it gives a net, gives it the clock `load`
-    /// named, installs it as the next generation and writes `reloaded`. On
-    /// failure writes the error response, leaves the previous net as it
-    /// was, and returns false.
+    /// named, installs it as the next generation and writes `reloaded`. A
+    /// failure leaves the previous net as it was.
     ///
     /// The net it replaces is done with at once, whatever is in flight
     /// (PROTOCOL.md §6.3): its run ends, what has returned lands, and every
@@ -472,64 +440,43 @@ impl Owner {
     /// that no id is used twice in the net a reader knows by its name; a
     /// `load` builds a new net, which counts from 1. The nets inside it are
     /// new either way, and count from 1.
-    #[allow(clippy::too_many_arguments)]
     fn build(
         &mut self,
-        id: &str,
         entry: usize,
         params: Params,
         (threads, clock): (Option<NonZeroUsize>, Clock),
         reason: &str,
         out: &mut Vec<Outgoing>,
-    ) -> bool {
+    ) -> Result<(), RpcError> {
         let factory = &self.nets[entry].factory;
-        let built = catch_unwind(AssertUnwindSafe(|| factory(&params)));
-        let mut net = match built {
-            Ok(Ok(mut net)) => match net.set_clock(clock.clone()) {
-                Ok(()) => net,
-                // A net the factory hands back with a firing reserved or in
-                // flight cannot be given the clock the request names. The
-                // nets inside it are named as nets that are not loaded.
-                Err(error @ NetError::InFlight { .. }) => {
-                    let nets: Vec<(&str, Named)> = super::naming::said_nets(&net, &net, &error)
-                        .into_iter()
-                        .map(|(lead, inner)| (lead, Named::not_loaded(inner)))
-                        .collect();
-                    let said = renamed(&error.message_naming(None, None), &nets);
-                    respond_error(
-                        out,
-                        id,
-                        RpcError::new(
-                            ErrorCode::InvalidParams,
-                            format!(
-                                "a firing of the net is reserved or in flight ({said}), and a \
-                                 clock is given only to a net at rest"
-                            ),
-                        ),
-                    );
-                    return false;
-                }
-                Err(error) => {
-                    respond_error(out, id, RpcError::core(CoreError::Net(&error)));
-                    return false;
-                }
-            },
-            Ok(Err(error)) => {
-                respond_error(out, id, RpcError::core(CoreError::Load(&error)));
-                return false;
-            }
-            Err(payload) => {
-                respond_error(
-                    out,
-                    id,
-                    RpcError::new(
-                        ErrorCode::LoadFailed,
-                        format!("the factory panicked: {}", panic_message(payload.as_ref())),
+        let mut net = catch_unwind(AssertUnwindSafe(|| factory(&params)))
+            .map_err(|payload| {
+                RpcError::new(
+                    ErrorCode::LoadFailed,
+                    format!("the factory panicked: {}", panic_message(payload.as_ref())),
+                )
+            })?
+            .map_err(|error| RpcError::core(CoreError::Load(&error)))?;
+        net.set_clock(clock.clone()).map_err(|error| match error {
+            // A net the factory hands back with a firing reserved or in
+            // flight cannot be given the clock the request names. The nets
+            // inside it are named as nets that are not loaded.
+            NetError::InFlight { .. } => {
+                let nets: Vec<(&str, Named)> = super::naming::said_nets(&net, &net, &error)
+                    .into_iter()
+                    .map(|(lead, inner)| (lead, Named::not_loaded(inner)))
+                    .collect();
+                let said = renamed(&error.message_naming(None, None), &nets);
+                RpcError::new(
+                    ErrorCode::InvalidParams,
+                    format!(
+                        "a firing of the net is reserved or in flight ({said}), and a clock is \
+                         given only to a net at rest"
                     ),
-                );
-                return false;
+                )
             }
-        };
+            _ => RpcError::core(CoreError::Net(&error)),
+        })?;
         let mut carried = Vec::new();
         if self.loaded.is_some() {
             self.done_with(out);
@@ -578,7 +525,7 @@ impl Owner {
                 running_stamp: running.stamp,
             },
         );
-        true
+        Ok(())
     }
 
     /// Done with the loaded net, about to be replaced: its run ends first,

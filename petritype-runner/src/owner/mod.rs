@@ -25,6 +25,7 @@ mod held;
 mod hosted;
 mod lifted;
 mod naming;
+mod numbers;
 mod placed;
 mod reads;
 mod room;
@@ -49,6 +50,7 @@ use crate::time::iso8601;
 use crate::translate::Names;
 
 use events::enablings;
+use numbers::Numbers;
 use room::Room;
 
 /// What the heartbeat thread reads: what is in flight in the loaded net's
@@ -241,6 +243,9 @@ pub struct Owner {
     /// Never decreases, and continues across `load` and `reset`.
     marking_stamp: u64,
     loaded: Option<Loaded>,
+    /// The highest number applied from each viewer (PROTOCOL.md §6.7),
+    /// which continues across `load` and `reset`.
+    numbers: Numbers,
     /// Set when a run's turn ended within the last `handle`, an inline
     /// transition function or a firing inside, and it could take the next
     /// at once.
@@ -752,6 +757,7 @@ impl Owner {
             generation: 0,
             marking_stamp: 0,
             loaded: None,
+            numbers: Numbers::default(),
             poke: false,
             hosted: false,
             wake: None,
@@ -1107,7 +1113,8 @@ impl Loaded {
         RpcError {
             code: ErrorCode::KeyFailed,
             message: format!("{KEY_FAILED}: {refused}"),
-            data: Some(Box::new(self.key_failure(&refused))),
+            data: Some(Box::new(ErrorData::Key(self.key_failure(&refused)))),
+            applied: true,
             unlaunched: None,
         }
     }
@@ -1316,14 +1323,32 @@ fn carries(outer: &Net, refused: &petritype::KeyRefused, id: NetId) -> bool {
 struct RpcError {
     code: ErrorCode,
     message: String,
-    /// What a program reads beyond the code: the key that failed, for
-    /// `key_failed`. Boxed, to keep every `Result` with an `RpcError`
-    /// small.
-    data: Option<Box<protocol::KeyFailure>>,
+    /// What a program reads beyond the code, where the code has it. Boxed,
+    /// to keep every `Result` with an `RpcError` small.
+    data: Option<Box<ErrorData>>,
+    /// Whether the request left something standing though it is answered
+    /// with an error, a launch say, so that it takes its number (PROTOCOL.md
+    /// §6.7).
+    applied: bool,
     /// The try due that the request found and could not launch, off the
     /// wire: each request that waits for its firing is answered so too,
     /// after this one (PROTOCOL.md §6.3).
     unlaunched: Option<Box<Unlaunched>>,
+}
+
+/// The `data` of an error answer (PROTOCOL.md §3).
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+enum ErrorData {
+    /// Of `key_failed`: the key that failed.
+    Key(protocol::KeyFailure),
+    /// Of `overtaken`: the highest number applied from the request's viewer,
+    /// and whether the net runs, as a result says it.
+    Overtaken {
+        last_applied: u64,
+        running: bool,
+        running_stamp: u64,
+    },
 }
 
 impl RpcError {
@@ -1333,6 +1358,7 @@ impl RpcError {
             code,
             message: message.into(),
             data: None,
+            applied: false,
             unlaunched: None,
         }
     }

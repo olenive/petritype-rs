@@ -22,8 +22,8 @@ use super::dispatch::Method;
 use super::events::AfterLaunch;
 use super::room::Room;
 use super::{
-    Loaded, Outgoing, Owner, RpcError, Waiting, lock, panic_message, path_text, push, respond,
-    respond_error,
+    ErrorData, Loaded, Outgoing, Owner, RpcError, Waiting, lock, panic_message, path_text, push,
+    respond, respond_error,
 };
 
 /// A launching call that launched nothing: the answer that says why, and,
@@ -495,7 +495,8 @@ impl Owner {
     /// after what was refused, each net inside named as the wire names it
     /// ([`said`](Loaded::said)); a failure of the net's own code is
     /// `net_function_failed`, saying after how many `launches` of the
-    /// request or the turn it was met. A try due that did not launch goes
+    /// request or the turn it was met; after one, the request is applied
+    /// ([`RpcError::applied`]). A try due that did not launch goes
     /// with it, for the requests that wait for its firing
     /// ([`refused`](Owner::refused)).
     pub(super) fn refusal(
@@ -517,14 +518,15 @@ impl Owner {
             }
             other => (self.loaded_ref().said(levels, other), "error"),
         };
-        let message = if code == ErrorCode::NetFunctionFailed {
-            met_an_error(act, launches, &text)
+        let (message, applied) = if code == ErrorCode::NetFunctionFailed {
+            (met_an_error(act, launches, &text), launches > 0)
         } else {
-            format!("{act} is refused: {text}")
+            (format!("{act} is refused: {text}"), false)
         };
         let unlaunched = self.loaded_ref().unlaunched(levels, error).map(Box::new);
         Refusal {
             answer: RpcError {
+                applied,
                 unlaunched,
                 ..RpcError::new(code, message)
             },
@@ -1206,7 +1208,10 @@ impl Owner {
                 ..
             },
         ) = (refusal.error_type, refusal.answer);
-        let data = data.map(|data| *data);
+        let data = data.and_then(|data| match *data {
+            ErrorData::Key(key) => Some(key),
+            ErrorData::Overtaken { .. } => None,
+        });
         if code != ErrorCode::KeyFailed {
             self.stop_failing("transition_failed", (error_type, message), data, out);
             return;
@@ -1797,8 +1802,9 @@ fn met_an_error(act: &str, launches: usize, text: &str) -> String {
 
 /// The refusal of a launch `act` whose net's own code panicked: a guard, a
 /// filter, a priority, a selector, a token's copy or an observer, after
-/// `launches`; or, for a key that failed as the change was made,
-/// [`Refusal::key_failed`].
+/// `launches`, the request applied where there was one
+/// ([`RpcError::applied`]); or, for a key that failed as the change was
+/// made, [`Refusal::key_failed`].
 pub(super) fn panicked(
     loaded: &Loaded,
     act: &str,
@@ -1808,14 +1814,17 @@ pub(super) fn panicked(
         return Refusal::key_failed(loaded, refused);
     }
     Refusal {
-        answer: RpcError::new(
-            ErrorCode::NetFunctionFailed,
-            met_an_error(
-                act,
-                launches,
-                &format!("the net's own code panicked: {}", panic_message(payload)),
-            ),
-        ),
+        answer: RpcError {
+            applied: launches > 0,
+            ..RpcError::new(
+                ErrorCode::NetFunctionFailed,
+                met_an_error(
+                    act,
+                    launches,
+                    &format!("the net's own code panicked: {}", panic_message(payload)),
+                ),
+            )
+        },
         error_type: "panic",
     }
 }

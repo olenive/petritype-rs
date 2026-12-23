@@ -105,6 +105,10 @@ One list, shared by the wire and both libraries: the error codes of
 `PROTOCOL.md` §3, each part adding its own before it builds them.
 `not_loaded` and `load_failed` go with `load` at stage 8.
 
+A viewer may number the operations that change a net or whether it runs, and
+one it sent before another already applied is refused `overtaken`
+(`PROTOCOL.md` §6.7): a relay may deliver them out of order.
+
 ## Counts, stamps and versions
 
 - **Four counts**, per transition and summed per net, one for each moment

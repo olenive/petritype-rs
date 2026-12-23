@@ -106,7 +106,8 @@ pub struct ErrorBody {
     pub code: ErrorCode,
     /// What a program reads of the error beyond its code, written only
     /// where the code has it: for `key_failed`, the key that failed
-    /// ([`KeyFailure`](super::KeyFailure)).
+    /// ([`KeyFailure`](super::KeyFailure)); for `overtaken`, an object of
+    /// `last_applied`, `running` and `running_stamp` (§6.7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
 }
@@ -226,6 +227,10 @@ pub enum ErrorCode {
     /// without keys (PROTOCOL.md §13.1): `data` names it
     /// ([`KeyFailure`](super::KeyFailure)).
     KeyFailed,
+    /// A driving request from a viewer that has had one of the same or a
+    /// higher number applied (§6.7): `data` says which, `last_applied`, and
+    /// whether the net runs. Nothing changed.
+    Overtaken,
     /// Anything else.
     Internal,
     /// A code this version does not know, by the name it was written with,
@@ -270,6 +275,7 @@ impl ErrorCode {
             ErrorCode::PlaceFull => "place_full",
             ErrorCode::BelowMinimum => "below_minimum",
             ErrorCode::KeyFailed => "key_failed",
+            ErrorCode::Overtaken => "overtaken",
             ErrorCode::Internal => "internal",
             ErrorCode::Other(code) => code,
         }
@@ -434,6 +440,7 @@ mod tests {
             ErrorCode::PlaceFull,
             ErrorCode::BelowMinimum,
             ErrorCode::KeyFailed,
+            ErrorCode::Overtaken,
             ErrorCode::Internal,
         ] {
             assert_eq!(to_value(&code), json!(code.as_str()));

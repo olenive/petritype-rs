@@ -1584,7 +1584,11 @@ ended, the answers that wait, the abandoned functions carried over from
 the nets replaced, the last enabled sets sent, the log, a record per inner
 net, the connection's projection, progress, and the factory and parameters
 a `reset` rebuilds from. `marking_stamp`, kept beside the generation, and
-`running_stamp` continue across `load` and `reset` and never decrease.
+`running_stamp` continue across `load` and `reset` and never decrease. The
+highest request number applied from each viewer (PROTOCOL.md §6.7) is the
+`Owner`'s too, for the last 1000 viewers to have a request applied: a net
+replaced must not let an overtaken request through. An owner whose net is a
+host program's looks at no number, since the wire drives nothing there.
 
 #### 19.3.4 Translating events
 

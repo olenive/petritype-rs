@@ -631,6 +631,43 @@ fn the_wire_cannot_load_drive_or_change_the_net() {
     assert_eq!(state["marking"]["places"]["Inbox"]["count"], 2);
 }
 
+/// The program orders what drives its net, so a viewer's numbers are never
+/// looked at: a driving request is `unsupported` whatever it carries of them
+/// (PROTOCOL.md §6.7), and a read ignores both.
+#[test]
+fn a_host_looks_at_no_viewer_s_number() {
+    let mut host = Host::new("doubler", doubler());
+    for method in [
+        "load",
+        "reset",
+        "start",
+        "stop",
+        "fire",
+        "step",
+        "launch",
+        "cancel",
+        "inject",
+        "switch_on",
+        "switch_off",
+        "set_param",
+        "press",
+        "advance",
+        "set_clock_rate",
+    ] {
+        for params in [
+            json!({"viewer": "anna", "request_number": 2}),
+            json!({"viewer": "anna", "request_number": 1}),
+            json!({"viewer": "anna"}),
+            json!({"viewer": 7, "request_number": "x"}),
+        ] {
+            let line = ask(&mut host, method, params.clone());
+            assert_eq!(line["error"]["code"], "unsupported", "{method} {params}");
+            assert_eq!(line["error"].get("data"), None, "{method} {params}");
+        }
+    }
+    result(&mut host, "get_state", json!({"viewer": "anna"}));
+}
+
 #[test]
 fn a_read_never_fires_the_net() {
     // `running` is true, and a runner's own net would take a firing after

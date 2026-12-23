@@ -206,6 +206,104 @@ fn export_wants_every_place_serializable_and_names_the_first_that_is_not() {
     );
 }
 
+/// A duplicate numbers its firings from 1 (`rules/from-outside.md` 15),
+/// and so does each net inside it, at any depth, whatever the templates'
+/// factories fired as they built them: a net a token carries, a subnet, and
+/// a subnet of the carried net. The original goes on as it was.
+#[test]
+fn a_duplicate_numbers_its_firings_from_1_and_so_does_each_net_inside_it() {
+    /// Adds `Ring`, which passes the one bell back.
+    fn ringing(b: &mut NetBuilder) {
+        let bells = b.place::<u32>("Bells");
+        b.serializable(bells);
+        b.seed(bells, [1]);
+        b.transition(
+            "Ring",
+            (TakeArc::new(bells).named("bell"),),
+            (bells.named("out").passing_on("bell"),),
+            |bell: Lent<u32>| (bell.pass_on(),),
+        )
+        .inline();
+    }
+    /// The next `Ring` of `net`: its firing's id.
+    fn rings(net: &mut Net) -> u64 {
+        let ring = net.transition_named("Ring").expect("declared");
+        let fired = net.fire(ring).expect("it may fire").expect("named");
+        fired.id().get()
+    }
+    /// `net`, once `Ring` has fired twice.
+    fn rung(mut net: Net) -> Net {
+        for _ in 0..2 {
+            rings(&mut net);
+        }
+        net
+    }
+    /// The next `Ring` of `net`, of its subnet, of the net its token
+    /// carries, and of that one's subnet.
+    fn each(net: &mut Net) -> [u64; 4] {
+        let level = net.place_named("Level").expect("a subnet place");
+        let sheds = net.place_named("Sheds").expect("a nested place");
+        let (shed, _) = net.tokens(sheds).next().expect("a shed");
+        let in_level = net.subnet_scope(level, rings).expect("a subnet");
+        let [in_shed, in_its_level] = net
+            .nested_scope(sheds, shed, |nets| {
+                let shed = &mut *nets[0].1;
+                let level = shed.place_named("Level").expect("a subnet place");
+                let own = rings(shed);
+                [own, shed.subnet_scope(level, rings).expect("a subnet")]
+            })
+            .expect("a nested place");
+        [rings(net), in_level, in_shed, in_its_level]
+    }
+    let mut templates = Templates::new();
+    templates.register(
+        "Level",
+        |_: &Params| -> Result<Net, petritype::BuildError> {
+            let mut b = NetBuilder::new();
+            ringing(&mut b);
+            Ok(rung(b.build()?))
+        },
+    );
+    let levels = templates.clone();
+    templates.register(
+        "Shed",
+        move |_: &Params| -> Result<Net, petritype::BuildError> {
+            let mut b = NetBuilder::new();
+            ringing(&mut b);
+            b.subnet_place(
+                "Level",
+                levels.build("Level", &Params::new()).expect("it builds"),
+            );
+            Ok(rung(b.build()?))
+        },
+    );
+    let sheds = templates.clone();
+    templates.register(
+        "Yard",
+        move |_: &Params| -> Result<Net, petritype::BuildError> {
+            let mut b = NetBuilder::new();
+            ringing(&mut b);
+            b.templates(&sheds);
+            let place = b.place_nested::<Net>("Sheds");
+            b.serializable(place);
+            b.seed(
+                place,
+                [sheds.build("Shed", &Params::new()).expect("it builds")],
+            );
+            b.subnet_place(
+                "Level",
+                sheds.build("Level", &Params::new()).expect("it builds"),
+            );
+            Ok(rung(b.build()?))
+        },
+    );
+    let mut net = templates.build("Yard", &Params::new()).expect("it builds");
+    let mut copy = net.duplicate().expect("it duplicates");
+    assert_eq!(copy.next_firing_id().get(), 1);
+    assert_eq!(each(&mut copy), [1, 1, 1, 1]);
+    assert_eq!(each(&mut net), [3, 3, 3, 3], "the original goes on");
+}
+
 /// What serde keeps as text of a saved net that does not load names each
 /// place by its name alone, and a net by none: their ids are of a net that
 /// was not made.

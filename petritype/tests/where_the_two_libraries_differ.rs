@@ -11,26 +11,14 @@ use petritype::{
 use serde_json::json;
 use std::time::Duration;
 
-/// `rules/from-outside.md` 15 has a duplicate number its firings from 1.
-/// It counts on from the firings its template's factory made, and so does
-/// a restored net, of which the rules say nothing.
+/// A restored net counts its firings on from those its template's factory
+/// made, as Python's does, of which the rules say nothing.
 #[test]
-fn a_duplicate_counts_on_from_the_firings_its_template_made() {
+fn a_restored_net_counts_on_from_the_firings_its_template_made() {
     let mut templates = Templates::new();
     templates.register("Fired", |_: &Params| -> Result<Net, BuildError> {
         let mut b = NetBuilder::new();
-        let bells = b.place::<u32>("Bells");
-        b.serializable(bells);
-        b.seed(bells, [1]);
-        let ring = b
-            .transition(
-                "Ring",
-                (TakeArc::new(bells).named("bell"),),
-                (bells.named("out").passing_on("bell"),),
-                |bell: Lent<u32>| (bell.pass_on(),),
-            )
-            .inline()
-            .id();
+        let ring = b.transition("Ring", (), (), || ()).inline().id();
         let mut net = b.build()?;
         for _ in 0..2 {
             net.fire_with(ring, Launch::WAIT).expect("Ring fires");
@@ -38,15 +26,10 @@ fn a_duplicate_counts_on_from_the_firings_its_template_made() {
         Ok(net)
     });
     let net = templates.build("Fired", &Params::new()).expect("it builds");
-    let saved = net.to_json().expect("it saves");
-    let copies = [
-        net.duplicate().expect("it duplicates"),
-        templates.restore(saved).expect("it restores"),
-    ];
-    for copy in copies {
-        assert_eq!(copy.next_firing_id(), net.next_firing_id());
-        assert_ne!(copy.next_firing_id().get(), 1);
-    }
+    let restored = templates
+        .restore(net.to_json().expect("it saves"))
+        .expect("it restores");
+    assert_eq!(restored.next_firing_id().get(), 3);
 }
 
 /// A parameter declared with `param` alone is left out of a save, which

@@ -107,6 +107,6 @@ The rules' Drawn lines give only what both libraries write.
 
 | Defect | Confirmed in | The other library |
 |---|---|---|
-| A duplicate counts its firings on from those the template's factory made while building it, not from 1 as `from-outside.md` 15 says (2026-12-23). | Rust (`petritype/tests/where_the_two_libraries_differ.rs`). | Python numbers a duplicate from 1. A restored net counts on in both, of which the rules say nothing. |
+| A restored net counts its firings on from those the template's factory made while building it, not from 1 as a duplicate does (2026-12-23). | Rust (`petritype/tests/where_the_two_libraries_differ.rs`). | The same. The rules say nothing of it: `from-outside.md` 15 speaks of a duplicate. |
 | A timing whose function panics is told as one that `answered no instant it is due`, its own words lost but to the panic hook (2026-12-23). | Rust: `SelectionFault::TimingFailed` holds no cause. | Python raises what the function raised, as Rust does for a deadline. |
 | An observer attached with `stop_on_failure` that fails as told of a `Launched` or a `Reserved` in a net inside, by an unnamed fire or a run, stops nothing: the call goes on, the failure logged and counted alone (2026-12-23). | Python, against what `NetOperations.observe` says; one told of a `Landed` or a `TryLaunched` there does stop it. | Rust's panic goes on once the firing has landed. |

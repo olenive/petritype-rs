@@ -21,9 +21,11 @@ use serde::ser::Error as _;
 
 use crate::command::JsonCommand;
 use crate::error::{CommandError, NetError, TemplateError};
+use crate::ids::FiringId;
 use crate::marking::Marking;
 use crate::net::Net;
 use crate::param::param_slot_index;
+use crate::place::exclusive;
 use crate::said::words_without_ids;
 use crate::transition::Counts;
 
@@ -470,6 +472,7 @@ impl Net {
             .import_marking(&marking)
             .map_err(|error| rebuild(error.into()))?;
         duplicate.copy_settings(self);
+        duplicate.number_firings_from_1();
         // A clock of its own, a copy of the one the net goes by, which the
         // nets inside the duplicate go by.
         duplicate.clock.take_copy_of(&self.clock);
@@ -550,6 +553,31 @@ impl Net {
         for slot in &mut self.places {
             if let Some(subnet) = slot.subnet.as_deref_mut() {
                 subnet.net.forget_setup();
+            }
+        }
+    }
+
+    /// The next firing launched here is firing 1, and so in every net
+    /// inside, at any depth: what a factory fired as it built a net that is
+    /// duplicated is setup, and is not counted. Nothing is in flight in a
+    /// net just made.
+    fn number_firings_from_1(&mut self) {
+        self.next_firing = FiringId::new(1);
+        for slot in &mut self.places {
+            if let Some(subnet) = slot.subnet.as_deref_mut() {
+                subnet.net.number_firings_from_1();
+            }
+            let Some(nested) = slot.meta.nested else {
+                continue;
+            };
+            for at in 0..slot.tokens.len() {
+                // No firing reads a token of a net just made.
+                let Some(value) = exclusive(slot.tokens.value_mut(at)) else {
+                    continue;
+                };
+                for (_, inner) in (nested.nets_mut)(value) {
+                    inner.number_firings_from_1();
+                }
             }
         }
     }

@@ -107,7 +107,7 @@ impl H {
         };
         let lines = h.send("load", json!({"net": net}));
         assert_eq!(tags(&lines), ["load_progress", "reloaded", "result"]);
-        assert_eq!(runs(&lines), vec![(false, 0); told(&lines)], "{lines:#?}");
+        assert_eq!(runs(&lines), [(false, 0); 3], "{lines:#?}");
         h
     }
 
@@ -150,30 +150,28 @@ fn tags(lines: &[Value]) -> Vec<&str> {
         .collect()
 }
 
-/// `running` and `running_stamp` as each of `lines` that tells them does,
-/// both or neither: a notification, or an answer. A `nested` line and the
-/// event in it say the same.
+/// `running` and `running_stamp` as each of `lines` tells them: every
+/// notification and every answer here but a refusal does. A `nested` line
+/// and the event in it say the same.
 fn runs(lines: &[Value]) -> Vec<(bool, u64)> {
     let pair = |body: &Value| {
-        let running = body["running"].as_bool()?;
+        let running = body["running"].as_bool();
         let stamp = body["running_stamp"].as_u64();
-        Some((running, stamp.unwrap_or_else(|| panic!("no stamp: {body}"))))
+        running
+            .zip(stamp)
+            .unwrap_or_else(|| panic!("not both told: {body}"))
     };
     lines
         .iter()
-        .filter_map(|line| {
-            let found = pair(line.get("params").unwrap_or(&line["result"]));
+        .filter(|line| line.get("error").is_none())
+        .map(|line| {
+            let told = pair(line.get("params").unwrap_or(&line["result"]));
             if line["method"] == "nested" {
-                assert_eq!(pair(&line["params"]["event"]["params"]), found, "{line}");
+                assert_eq!(pair(&line["params"]["event"]["params"]), told, "{line}");
             }
-            found
+            told
         })
         .collect()
-}
-
-/// How many of `lines` tell whether the net runs.
-fn told(lines: &[Value]) -> usize {
-    runs(lines).len()
 }
 
 /// 0 until the first `start`; a `start` of a running net and a `stop` of
@@ -225,7 +223,7 @@ fn a_reset_or_a_load_ends_the_run_before_it_tells_anything_else() {
         }
         assert_eq!(tags(&lines), ["failed", "enabled", "reloaded", "result"]);
         assert_eq!(lines[0]["params"]["kind"], "cancelled");
-        assert_eq!(runs(&lines), vec![(false, 2); told(&lines)], "{lines:#?}");
+        assert_eq!(runs(&lines), vec![(false, 2); lines.len()], "{lines:#?}");
         assert_eq!(h.answered("start"), (true, 3), "it goes on in the next net");
     }
 }
@@ -241,7 +239,7 @@ fn a_reset_ends_the_run_before_an_answer_that_waited_is_written() {
     let told_of = tags(&lines);
     let count = |tag| told_of.iter().filter(|each| **each == tag).count();
     assert_eq!((count("failed"), count("result")), (2, 2), "{told_of:?}");
-    assert_eq!(runs(&lines), vec![(false, 2); told(&lines)], "{lines:#?}");
+    assert_eq!(runs(&lines), vec![(false, 2); lines.len()], "{lines:#?}");
     h.gate.open();
     h.wakes.take(2);
 }

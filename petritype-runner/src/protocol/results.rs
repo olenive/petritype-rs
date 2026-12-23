@@ -63,6 +63,10 @@ pub struct PlaceTokens {
     pub port: Option<String>,
     /// The stamp the page reflects.
     pub marking_stamp: u64,
+    /// Whether the loaded net runs (PROTOCOL.md §4).
+    pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
     /// The true count.
     pub count: usize,
     /// How many tokens the connection's filter lets through, while one is
@@ -97,6 +101,10 @@ pub struct TokenValue {
     /// The value, as JSON or as text.
     #[serde(flatten)]
     pub value: TokenBody,
+    /// Whether the loaded net runs (PROTOCOL.md §4).
+    pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
     /// The inner net's path, for a token of an inner net.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<Vec<PathStep>>,
@@ -134,6 +142,10 @@ pub enum TokenBody {
 pub struct QueryResult {
     /// The stamp the answer reflects.
     pub marking_stamp: u64,
+    /// Whether the loaded net runs (PROTOCOL.md §4).
+    pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
     /// How many tokens matched.
     pub count: usize,
     /// The first `token_limit` of them, in place order then token order.
@@ -160,6 +172,10 @@ pub struct QueryMatch {
 pub struct DistinctResult {
     /// The stamp the answer reflects.
     pub marking_stamp: u64,
+    /// Whether the loaded net runs (PROTOCOL.md §4).
+    pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
     /// The key asked about.
     pub key: String,
     /// Its values, in order of first appearance.
@@ -401,7 +417,7 @@ pub struct Firings {
     /// The stamp of the net the answer is about as it is written: the
     /// loaded net's, or for a launch in a net inside, that net's.
     pub marking_stamp: u64,
-    /// Whether the net runs.
+    /// Whether the loaded net runs (PROTOCOL.md §4).
     pub running: bool,
     /// How often `running` has changed (PROTOCOL.md §4).
     pub running_stamp: u64,
@@ -432,6 +448,10 @@ pub struct Pressed {
     pub reserved: Option<Vec<Fired>>,
     /// The loaded net's stamp after the press's events.
     pub marking_stamp: u64,
+    /// Whether the loaded net runs (PROTOCOL.md §4).
+    pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
 }
 
 /// One firing a request launched, as its answer names it (PROTOCOL.md

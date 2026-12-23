@@ -1166,7 +1166,8 @@ fn a_launch_control_s_press_is_answered_as_a_fire_control_s() {
     assert_eq!(
         fired,
         json!({"status": "pressed", "firings": [],
-               "reserved": [{"firing": 1, "transition": "Go"}], "marking_stamp": 1})
+               "reserved": [{"firing": 1, "transition": "Go"}], "marking_stamp": 1,
+               "running": false, "running_stamp": 0})
     );
     let lines = h.send("press", json!({"control": "go"}));
     assert!(
@@ -1178,7 +1179,7 @@ fn a_launch_control_s_press_is_answered_as_a_fire_control_s() {
         json!({"status": "pressed",
                "firings": [{"firing": 1, "transition": "Go", "status": "landed",
                             "produced": [{"arc": "done", "place": "Done", "id": car, "label": "7"}]}],
-               "marking_stamp": 3})
+               "marking_stamp": 3, "running": false, "running_stamp": 0})
     );
     h.send("fire", json!({"transition": "Go"}));
     let lines = h.send("press", json!({"control": "go_with", "value": "left"}));
@@ -1829,7 +1830,7 @@ fn a_cancel_control_s_press_is_answered_as_a_launch_control_s() {
         json!({"status": "pressed",
                "firings": [{"firing": 1, "transition": "Board", "status": "failed",
                             "kind": "cancelled", "error": failed[0]["error"]}],
-               "marking_stamp": failed[0]["marking_stamp"]})
+               "marking_stamp": failed[0]["marking_stamp"], "running": false, "running_stamp": 0})
     );
     h.send("switch_on", json!({"transition": "Board"}));
     let pressed = h.result("press", json!({"control": "hold"}));

@@ -347,12 +347,13 @@ fn advance_moves_the_clock_and_tells_it() {
     assert_eq!(
         lines[0],
         json!({"method": "clock", "params": {"now": "2030-01-01T00:00:01.500Z", "rate": 0,
-               "next_due": "2030-01-01T00:00:11.500Z", "marking_stamp": 0, "running": false, "running_stamp": 0}}),
+               "next_due": "2030-01-01T00:00:11.500Z", "marking_stamp": 0,
+               "running": false, "running_stamp": 0}}),
         "the look after the advance asked `Look` again"
     );
     assert_eq!(
         lines.last().unwrap()["result"],
-        json!({"now": "2030-01-01T00:00:01.500Z"})
+        json!({"now": "2030-01-01T00:00:01.500Z", "running": false, "running_stamp": 0})
     );
     assert_eq!(lines.len(), 2, "{lines:#?}");
     let lines = h.send("advance", json!({"to": "2030-01-01T00:00:12.000Z"}));
@@ -365,17 +366,17 @@ fn advance_moves_the_clock_and_tells_it() {
     );
     assert_eq!(
         h.result("advance", json!({})),
-        json!({"now": "2030-01-01T00:00:11.500Z"}),
+        json!({"now": "2030-01-01T00:00:11.500Z", "running": false, "running_stamp": 0}),
         "to the next time anything is due"
     );
     assert_eq!(
         h.result("advance", json!({"by": 0.001})),
-        json!({"now": "2030-01-01T00:00:11.501Z"}),
+        json!({"now": "2030-01-01T00:00:11.501Z", "running": false, "running_stamp": 0}),
         "the recheck the clock came to was asked at the look after it"
     );
     assert_eq!(
         h.result("advance", json!({"to": "2030-01-01T00:00:20Z"})),
-        json!({"now": "2030-01-01T00:00:20.000Z"})
+        json!({"now": "2030-01-01T00:00:20.000Z", "running": false, "running_stamp": 0})
     );
     h.result("get_state", json!({}));
     for params in [
@@ -430,10 +431,9 @@ fn set_clock_rate_changes_the_rate_and_tells_it() {
         "{lines:#?}"
     );
     assert!(
-        lines
-            .last()
-            .unwrap()
-            .contains(&format!(r#""result":{{"now":"{START}","rate":60}}"#)),
+        lines.last().unwrap().contains(&format!(
+            r#""result":{{"now":"{START}","rate":60,"running":false,"running_stamp":0}}"#
+        )),
         "{lines:#?}"
     );
     assert_eq!(lines.len(), 2, "{lines:#?}");
@@ -443,12 +443,14 @@ fn set_clock_rate_changes_the_rate_and_tells_it() {
     assert_eq!(
         lines[0],
         json!({"method": "clock", "params": {"now": "2030-01-01T00:00:06.000Z", "rate": 1,
-               "next_due": "2030-01-01T00:00:16.000Z", "marking_stamp": 0, "running": false, "running_stamp": 0}}),
+               "next_due": "2030-01-01T00:00:16.000Z", "marking_stamp": 0,
+               "running": false, "running_stamp": 0}}),
         "the look after the change asked `Look` again"
     );
     assert_eq!(
         lines[1]["result"],
-        json!({"now": "2030-01-01T00:00:06.000Z", "rate": 1})
+        json!({"now": "2030-01-01T00:00:06.000Z", "rate": 1,
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(lines.len(), 2, "{lines:#?}");
     for params in [json!({}), json!({"rate": -1}), json!({"rate": "fast"})] {

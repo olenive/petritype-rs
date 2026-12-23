@@ -13,7 +13,7 @@ use crate::protocol::{self, ClockKind, ErrorCode, Notification, Rate};
 use crate::time::{iso8601, parse_iso8601};
 
 use super::args::{Args, optional};
-use super::{Outgoing, Owner, RpcError, push, respond};
+use super::{Outgoing, Owner, RpcError, push};
 
 /// The clock `net` goes by, as a state tells it, with `next_due`, the
 /// loaded net's ([`next_due_of`]).
@@ -149,7 +149,7 @@ impl Owner {
         };
         let reading = advanced.map_err(|error| self.loaded_ref().refused(&[], &error))?;
         self.tell_advanced(out);
-        respond(out, id, serde_json::json!({ "now": iso8601(reading) }));
+        self.respond_with_run(out, id, serde_json::json!({ "now": iso8601(reading) }));
         Ok(())
     }
 
@@ -177,7 +177,7 @@ impl Owner {
         // One reading for the line and the answer, which on a clock that
         // moves would otherwise each read their own.
         let clock = self.tell_advanced(out);
-        respond(
+        self.respond_with_run(
             out,
             id,
             serde_json::json!({ "now": clock.now, "rate": clock.rate }),

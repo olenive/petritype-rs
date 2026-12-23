@@ -70,7 +70,7 @@ impl Owner {
                         _ => None,
                     })
                     .ok_or_else(no_event)?;
-                respond(
+                self.respond_with_run(
                     out,
                     id,
                     json!({"status": "injected", "id": added, "marking_stamp": self.marking_stamp}),
@@ -112,7 +112,7 @@ impl Owner {
                     .map_or(0, |inner| inner.marking_stamp);
                 // A result about an inner net carries its address
                 // (PROTOCOL.md §12.3, §12.5).
-                respond(
+                self.respond_with_run(
                     out,
                     id,
                     json!({"status": "injected", "id": added, "marking_stamp": stamp,
@@ -287,6 +287,7 @@ impl Owner {
             }
         };
         self.loaded_mut().let_go |= makes_due;
+        let running = self.running();
         let answer = match pressed {
             Pressed::Nothing(reason) => protocol::Pressed {
                 status: "nothing".into(),
@@ -294,6 +295,8 @@ impl Owner {
                 firings: None,
                 reserved: None,
                 marking_stamp: self.marking_stamp,
+                running: running.is,
+                running_stamp: running.stamp,
             },
             // A fire control on a transition that waits for its launch
             // reserves, as a `fire` does, and its answer lists the firing
@@ -316,6 +319,8 @@ impl Owner {
                     firings: Some(firings),
                     reserved,
                     marking_stamp: self.marking_stamp,
+                    running: running.is,
+                    running_stamp: running.stamp,
                 }
             }
             _ => protocol::Pressed {
@@ -324,6 +329,8 @@ impl Owner {
                 firings: None,
                 reserved: None,
                 marking_stamp: self.marking_stamp,
+                running: running.is,
+                running_stamp: running.stamp,
             },
         };
         respond(out, id, answer);
@@ -418,7 +425,7 @@ impl Owner {
             },
         );
         if self.build(id, entry, params, (threads, clock), "load", out) {
-            respond(
+            self.respond_with_run(
                 out,
                 id,
                 json!({"status": "loaded", "generation": self.generation, "marking_stamp": self.marking_stamp}),
@@ -435,7 +442,7 @@ impl Owner {
         // its start, at the rate it was loaded with.
         let clock = loaded.clock.clone();
         if self.build(id, entry, params, (threads, clock), "reset", out) {
-            respond(
+            self.respond_with_run(
                 out,
                 id,
                 json!({"status": "reset", "generation": self.generation, "marking_stamp": self.marking_stamp}),

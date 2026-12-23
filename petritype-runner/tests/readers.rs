@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use petritype::{Lent, Net, NetBuilder, TakeArc};
 use petritype_runner::protocol::{
-    Describe, NetDescription, Notification, Request, Response, State, Topology, Transition,
-    TransitionDetail,
+    Describe, DistinctResult, Firings, NetDescription, Notification, PlaceTokens, Pressed,
+    QueryResult, Request, Response, State, TokenValue, Topology, Transition, TransitionDetail,
 };
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, ParamSpec, Params};
 use serde::de::DeserializeOwned;
@@ -240,4 +240,61 @@ fn a_reader_takes_a_missing_mode_detail_or_detail_params_as_absent() {
             .unwrap_or_else(|error| panic!("{transition}: {error}"));
         assert_eq!(read.detail, TransitionDetail::default(), "{transition}");
     }
+}
+
+/// Reads `value`, whole, as `T` and writes it back the same, and refuses it
+/// where it leaves out one of `fields`, which the protocol always sends,
+/// naming the field.
+fn needs<T: DeserializeOwned + serde::Serialize>(value: Value, fields: &[&str]) {
+    let read: T = serde_json::from_value(value.clone())
+        .unwrap_or_else(|error| panic!("{value}, whole, refused: {error}"));
+    assert_eq!(serde_json::to_value(&read).unwrap(), value);
+    for field in fields {
+        let mut without = value.clone();
+        without.as_object_mut().unwrap().remove(*field).unwrap();
+        let refused = serde_json::from_value::<T>(without)
+            .err()
+            .unwrap_or_else(|| panic!("{value} is read without {field:?}"));
+        assert!(
+            refused
+                .to_string()
+                .contains(&format!("missing field `{field}`")),
+            "{refused}"
+        );
+    }
+}
+
+/// An answer always says whether the net runs and how often that has
+/// changed (PROTOCOL.md §4, §6), so a reader refuses one that does not.
+#[test]
+fn a_reader_refuses_an_answer_without_running_or_its_stamp() {
+    let fields = ["marking_stamp", "running", "running_stamp"];
+    needs::<PlaceTokens>(
+        json!({"place": "Inbox", "marking_stamp": 3, "running": true, "running_stamp": 1,
+               "count": 0, "offset": 0, "limit": 200, "tokens": [], "has_more": false}),
+        &fields,
+    );
+    needs::<TokenValue>(
+        json!({"id": "1", "place": "Inbox", "type_name": "u32", "kind": "json", "value": 21,
+               "running": true, "running_stamp": 1}),
+        &fields[1..],
+    );
+    needs::<QueryResult>(
+        json!({"marking_stamp": 3, "running": true, "running_stamp": 1, "count": 0,
+               "matches": []}),
+        &fields,
+    );
+    needs::<DistinctResult>(
+        json!({"marking_stamp": 3, "running": true, "running_stamp": 1, "key": "size",
+               "values": []}),
+        &fields,
+    );
+    needs::<Pressed>(
+        json!({"status": "pressed", "marking_stamp": 3, "running": true, "running_stamp": 1}),
+        &fields,
+    );
+    needs::<Firings>(
+        json!({"firings": [], "marking_stamp": 3, "running": true, "running_stamp": 1}),
+        &fields,
+    );
 }

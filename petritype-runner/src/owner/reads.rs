@@ -462,11 +462,14 @@ impl Owner {
                 }
             })
             .collect();
+        let running = self.running();
         respond(
             out,
             id,
             QueryResult {
                 marking_stamp: view.marking_stamp,
+                running: running.is,
+                running_stamp: running.stamp,
                 count: found.len(),
                 matches,
             },
@@ -819,11 +822,14 @@ impl Owner {
             },
         };
         let (path, nested_id) = view.address();
+        let running = self.running();
         Ok(TokenValue {
             id: wanted.to_owned(),
             place: place.name.clone(),
             type_name: place.type_name.to_owned(),
             value,
+            running: running.is,
+            running_stamp: running.stamp,
             path,
             nested_id,
             nets: translate::nets(net, &view.path, place.id, &place.name, token),

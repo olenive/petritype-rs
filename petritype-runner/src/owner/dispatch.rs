@@ -362,10 +362,13 @@ impl Owner {
                     ),
                 };
                 let (path, nested_id) = view.address();
+                let running = self.running();
                 let page = PlaceTokens {
                     place: place.to_owned(),
                     port: port.map(str::to_owned),
                     marking_stamp: view.marking_stamp,
+                    running: running.is,
+                    running_stamp: running.stamp,
                     count,
                     matching,
                     offset,
@@ -401,11 +404,14 @@ impl Owner {
                     Some(_) => return Err(not_place_names()),
                 };
                 let values = view.net.distinct_values(&key, places.as_deref());
+                let running = self.running();
                 respond(
                     out,
                     id,
                     DistinctResult {
                         marking_stamp: view.marking_stamp,
+                        running: running.is,
+                        running_stamp: running.stamp,
                         key,
                         values,
                     },
@@ -449,7 +455,7 @@ impl Owner {
                         stamp
                     }
                 };
-                respond(out, id, json!({ "marking_stamp": stamp }));
+                self.respond_with_run(out, id, json!({ "marking_stamp": stamp }));
             }
             Method::GetToken => {
                 let token = string_arg(args, "id")?;
@@ -478,7 +484,7 @@ impl Owner {
                     .take(limit)
                     .map(|logged| &logged.entry)
                     .collect();
-                respond(out, id, json!({ "entries": entries }));
+                self.respond_with_run(out, id, json!({ "entries": entries }));
             }
             Method::Fire => self.fire(id, args, out)?,
             Method::Step => self.step(id, args, out)?,
@@ -562,7 +568,7 @@ impl Owner {
                 })?;
                 self.loaded_mut().let_go |= method == Method::SwitchOn;
                 self.tell_now(None, None, out);
-                respond(out, id, json!({"marking_stamp": self.marking_stamp}));
+                self.respond_with_run(out, id, json!({"marking_stamp": self.marking_stamp}));
             }
             Method::SetParam => {
                 // A transition's constants are fixed when the net is built
@@ -581,7 +587,7 @@ impl Owner {
                 self.apply(JsonCommand::SetParam { param, value })?;
                 self.loaded_mut().let_go = true;
                 self.tell_now(None, None, out);
-                respond(out, id, json!({"marking_stamp": self.marking_stamp}));
+                self.respond_with_run(out, id, json!({"marking_stamp": self.marking_stamp}));
             }
             // Answered in `serve`, before a handler is looked for.
             Method::Describe | Method::Load | Method::Reset | Method::Shutdown => {
@@ -721,5 +727,136 @@ mod tests {
                 "distinct",
             ]
         );
+    }
+
+    /// `Shelf` keyed by its tokens' size, `In -Move-> Out`, inline, and
+    /// `Forms -Sign-> Signed`, inline once launched: a run fires `Move`,
+    /// reserves `Sign` and idles.
+    fn desk(_: &crate::Params) -> Result<petritype::Net, crate::LoadError> {
+        use petritype::control::Control;
+        use petritype::{Lent, NetBuilder, TakeArc};
+        let mut b = NetBuilder::new();
+        let shelf = b.place::<u32>("Shelf");
+        let (input, out) = (b.place::<u32>("In"), b.place::<u32>("Out"));
+        let (forms, signed) = (b.place::<u32>("Forms"), b.place::<u32>("Signed"));
+        b.key(shelf, "size", |size: &u32| i64::from(*size));
+        b.serializable(input);
+        b.port(input);
+        b.serializable_param("offset", 0_u32);
+        b.seed(shelf, [1]);
+        b.seed(input, [2]);
+        b.seed(forms, [4]);
+        b.transition(
+            "Move",
+            (TakeArc::new(input).named("x"),),
+            (out.named("y"),),
+            |x: Lent<u32>| (*x,),
+        )
+        .inline();
+        let sign = b
+            .transition(
+                "Sign",
+                (TakeArc::new(forms).named("x"),),
+                (signed.named("y"),),
+                |x: Lent<u32>| (*x,),
+            )
+            .inline()
+            .waits_for_launch()
+            .id();
+        b.control(Control::inject("add", "Add", input, |_, _| 3));
+        b.control(Control::launch("sign", "Sign", sign));
+        b.control(Control::button("idle", "Idle", |_, _| Ok(None)));
+        Ok(b.build()?)
+    }
+
+    /// What `method` is asked with at the desk, each answered with a result
+    /// whether or not the net runs: a `press` for each shape of answer.
+    fn asked(method: &str) -> Vec<Value> {
+        match method {
+            "load" => vec![json!({"net": "desk"})],
+            "get_place_tokens" => vec![json!({"place": "Shelf"})],
+            "get_token" => vec![json!({"id": "0"})],
+            "launch" | "cancel" => vec![json!({"transition": "Sign"})],
+            "inject" => vec![json!({"place": "In", "token": 5})],
+            "switch_on" | "switch_off" => vec![json!({"transition": "Move"})],
+            "set_param" => vec![json!({"param": "offset", "value": 1})],
+            "distinct" => vec![json!({"key": "size"})],
+            "press" => ["add", "sign", "idle"]
+                .map(|control| json!({"control": control}))
+                .to_vec(),
+            "advance" => vec![json!({"by": 1})],
+            "set_clock_rate" => vec![json!({"rate": 0})],
+            _ => vec![json!({})],
+        }
+    }
+
+    /// The lines of `method` asked of `owner`, and of the ticks a run then
+    /// asks for.
+    fn lines(owner: &mut Owner, method: &str, params: Value) -> Vec<Value> {
+        let mut said = Vec::new();
+        let mut next = Some(crate::Input::Request(Request {
+            id: "1".into(),
+            method: method.into(),
+            params,
+        }));
+        while let Some(input) = next.take() {
+            for outgoing in owner.handle(input) {
+                if let Outgoing::Line(line) = outgoing {
+                    said.push(serde_json::from_str(&line).expect("a JSON line"));
+                }
+            }
+            next = owner.wants_tick().then_some(crate::Input::Tick);
+        }
+        said
+    }
+
+    /// Whatever is asked, the answer says whether the net runs once that is
+    /// done, and how often that has changed (PROTOCOL.md §6); of a method
+    /// that looks at no net, `describe` or `shutdown`, it says neither.
+    #[test]
+    fn every_result_but_those_of_describe_and_shutdown_says_whether_the_net_runs() {
+        for running in [false, true] {
+            for method in NAMES {
+                for params in asked(method) {
+                    let case = format!("{method} {params}, running {running}");
+                    let nets = vec![
+                        crate::NetEntry::new("desk", desk).hosting(crate::Hosting::Continuous),
+                    ];
+                    let mut owner =
+                        Owner::new(nets, Default::default(), std::time::Duration::from_secs(30));
+                    let clock = json!({"kind": "simulated", "start": "2026-12-12T09:00:00.000Z"});
+                    lines(&mut owner, "load", json!({"net": "desk", "clock": clock}));
+                    let reserve = if running { "start" } else { "fire" };
+                    let of = if running {
+                        json!({})
+                    } else {
+                        json!({"transition": "Sign"})
+                    };
+                    let told = lines(&mut owner, reserve, of);
+                    assert!(
+                        told.iter().any(|line| line["method"] == "reserved"),
+                        "{case}"
+                    );
+
+                    let told = lines(&mut owner, method, params);
+                    let answers: Vec<&Value> =
+                        told.iter().filter_map(|line| line.get("result")).collect();
+                    let [answer] = answers[..] else {
+                        panic!("{case}: {told:#?}");
+                    };
+                    let said = (answer.get("running"), answer.get("running_stamp"));
+                    let (runs, stamp) = match (method, running) {
+                        ("describe" | "shutdown", _) => {
+                            assert_eq!(said, (None, None), "{case}");
+                            continue;
+                        }
+                        ("load" | "reset" | "stop", true) => (false, 2),
+                        ("start", false) | (_, true) => (true, 1),
+                        _ => (false, 0),
+                    };
+                    assert_eq!(said, (Some(&json!(runs)), Some(&json!(stamp))), "{case}");
+                }
+            }
+        }
     }
 }

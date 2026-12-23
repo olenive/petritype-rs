@@ -562,7 +562,10 @@ fn a_firing_past_its_deadline_fails_deadline_passed() {
         at(10),
         "the deadline is due"
     );
-    assert_eq!(h.result("advance", json!({})), json!({"now": at(10)}));
+    assert_eq!(
+        h.result("advance", json!({})),
+        json!({"now": at(10), "running": false, "running_stamp": 0})
+    );
     let lines = h.raw(Input::Tick);
     let failed = first(&lines, "failed");
     assert_eq!(
@@ -748,15 +751,18 @@ fn zero_advance_succeeds_over_the_wire_when_what_is_due_lies_before_now() {
         oven(params, None)
     })]);
     h.load("oven", still());
-    assert_eq!(h.result("advance", json!({})), json!({"now": at(300)}));
+    assert_eq!(
+        h.result("advance", json!({})),
+        json!({"now": at(300), "running": false, "running_stamp": 0})
+    );
     h.result("set_param", json!({"param": "proof", "value": 0}));
     assert_eq!(
         h.result("advance", json!({"by": 0})),
-        json!({"now": at(300)})
+        json!({"now": at(300), "running": false, "running_stamp": 0})
     );
     assert_eq!(
         h.result("advance", json!({"to": at(300)})),
-        json!({"now": at(300)})
+        json!({"now": at(300), "running": false, "running_stamp": 0})
     );
     assert_eq!(h.error("advance", json!({}))["code"], "due_first");
     assert_eq!(
@@ -897,7 +903,10 @@ fn start_checks_its_until_before_a_function_still_running() {
     h.load("glazier", still());
     h.send("fire", json!({"transition": "Glaze"}));
     gate.arrivals(1);
-    assert_eq!(h.result("advance", json!({})), json!({"now": at(10)}));
+    assert_eq!(
+        h.result("advance", json!({})),
+        json!({"now": at(10), "running": false, "running_stamp": 0})
+    );
     let lines = h.raw(Input::Tick);
     assert_eq!(first(&lines, "failed")["abandoned"], true, "{lines:#?}");
     for until in [

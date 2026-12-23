@@ -935,7 +935,8 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
     assert_eq!(
         returned[0]["params"],
         json!({"firing": 1, "transition": "Slow", "generation": 1,
-               "marking_stamp": returned[0]["params"]["marking_stamp"], "running": false, "running_stamp": 0})
+               "marking_stamp": returned[0]["params"]["marking_stamp"],
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(
         threads_told(&returned),
@@ -1082,7 +1083,7 @@ fn a_press_that_fires_is_answered_at_launch_and_refused_as_a_fire_is() {
     assert_eq!(
         runner.answer(&pressed)["result"],
         json!({"status": "pressed", "firings": [{"firing": 1, "transition": "Slow"}],
-               "marking_stamp": 1}),
+               "marking_stamp": 1, "running": false, "running_stamp": 0}),
         "the press's function runs on, beyond the request"
     );
     gate.reached();

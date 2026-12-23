@@ -132,14 +132,16 @@ as any arc.
     transition function changes the nets the token carries, at any
     depth: a write, a setting, a fire, a launch, a cancel, a control's
     press and a load there are refused, and nothing there launches or
-    fails. A firing there past its deadline between tries, or whose
-    cancel was asked (`firing.md` 23), fails at the first call that
-    lands once the token is let go, the former saying when its deadline
-    passed and which firing held its net. As a firing whose arc cancels
-    what is reserved lands, and before its landing is told, every firing
-    reserved or between tries in the nets of the tokens that arc took,
-    at any depth, is cancelled, whether they are consumed or passed on;
-    a firing that fails cancels nothing.
+    fails. A run going on in a net so held, or held at a port (rule 5),
+    launches nothing until it is let go, and waits for that where it has
+    something to launch. A firing there past its deadline between tries,
+    or whose cancel was asked (`firing.md` 23), fails at the first call
+    that lands once the token is let go, the former saying when its
+    deadline passed and which firing held its net. As a firing whose arc
+    cancels what is reserved lands, and before its landing is told,
+    every firing reserved or between tries in the nets of the tokens
+    that arc took, at any depth, is cancelled, whether they are consumed
+    or passed on; a firing that fails cancels nothing.
 21. A token whose net has a firing in flight, at any depth, is in use. A
     step, or a fire with no transition named, in the net around that
     finds a firable transition waiting for such a token holds the nets
@@ -164,10 +166,10 @@ as any arc.
 23. Each place that holds nets, and each subnet place, has a stepping
     rule: inner first, the default, where the net around fires only once
     its nets have nothing to launch and what a run launched in them has
-    landed; take turns, where the net around and
-    each of its nets fire in turn; outer first, where its nets fire only
-    when the net around has nothing to fire and nothing in flight; or
-    passive, where only the program fires them. The program may change it
-    while the net lives. A net of a take-turns place whose turn fires has
-    had its turn whatever comes of the firing, what no firing catches
-    (`in-python.md` 22) included.
+    ended its first try; take turns, where the net around and each of
+    its nets fire in turn; outer first, where its nets fire only when
+    the net around has nothing to fire and nothing in flight; or
+    passive, where only the program fires them. The program may change
+    it while the net lives. A net of a take-turns place whose turn fires
+    has had its turn whatever comes of the firing, what no firing
+    catches (`in-python.md` 22) included.

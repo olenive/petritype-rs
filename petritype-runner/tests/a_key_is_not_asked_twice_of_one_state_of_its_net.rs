@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use petritype::drivers::{self, Limits, Mode};
-use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, TakeArc, Timing};
+use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, PlaceRef, TakeArc, Timing};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Owner, Params};
 use serde_json::{Value, json};
@@ -44,7 +44,7 @@ type Asked = Arc<Mutex<Vec<State>>>;
 /// `Yards` holds a yard whose `Work`, inline, moves each of `jobs` jobs to
 /// `Done`, the first `declined` tries of each declined, the next 5 seconds
 /// on; its key records each state it is asked of.
-fn yards(b: &mut NetBuilder, jobs: u32, declined: u32, asked: &Asked) {
+fn yards(b: &mut NetBuilder, jobs: u32, declined: u32, asked: &Asked) -> PlaceRef<Net> {
     let mut yard = NetBuilder::new();
     yard.exposed();
     let todo = yard.place::<u32>("Todo");
@@ -89,6 +89,7 @@ fn yards(b: &mut NetBuilder, jobs: u32, declined: u32, asked: &Asked) {
         done as i64
     });
     b.seed(yards, [yard.build().unwrap()]);
+    yards
 }
 
 /// What was asked since the last take.
@@ -164,6 +165,31 @@ fn asked_by_the_runner(jobs: u32, declined: u32, running: bool) -> Vec<Vec<State
         take(&asked)
     };
     (0..declined).map(round).collect()
+}
+
+/// The first of three due tries to land fails the yard's key: the run of
+/// either mode ends with that, and the other two stay due.
+#[test]
+fn a_run_launches_no_due_try_after_one_whose_landing_failed_a_key() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(nine()));
+        let yards = yards(&mut b, 3, 1, &Asked::default());
+        b.key(yards, "breaks", |yard: &Net| {
+            match yard.count(yard.place_named("Done").unwrap()) {
+                1 => f64::NAN,
+                done => done as f64,
+            }
+        });
+        let mut net = b.build().unwrap();
+        for _ in 0..3 {
+            net.fire(None).unwrap().expect("a job");
+        }
+        net.advance_by(WAIT).unwrap();
+        let error = drivers::run(&mut net, mode, Limits::default()).expect_err("the key ends it");
+        assert!(error.to_string().contains("breaks"), "{mode:?}: {error}");
+        assert_eq!(net.in_flight_summary().between_tries, 2, "{mode:?}");
+    }
 }
 
 /// `jobs`, then how many tries of each are declined: the tries due land, or

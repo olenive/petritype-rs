@@ -440,6 +440,121 @@ fn every_transcript_holds() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
 }
 
+/// `running` and `running_stamp` as `line` says them (PROTOCOL.md §4): in a
+/// notification, once more in the event a `nested` wraps, in a result and in
+/// the `data` of an `overtaken`. None for a line that says neither, and
+/// `null` for one of the two left out.
+fn running_told(line: &Value) -> Vec<(&Value, &Value)> {
+    let body = line
+        .get("params")
+        .or_else(|| line.get("result"))
+        .unwrap_or(&line["error"]["data"]);
+    let mut said = Vec::new();
+    if body.get("running").is_some() || body.get("running_stamp").is_some() {
+        said.push((&body["running"], &body["running_stamp"]));
+    }
+    if line["method"] == "nested" {
+        said.extend(running_told(&body["event"]));
+    }
+    said
+}
+
+/// Where the `running_stamp` of `exchanges` is not the count of the changes
+/// of `running` from 0 at rest (PROTOCOL.md §4): from line to line it rises
+/// by one where `running` changes and stays where it does not, a `nested`
+/// and the event it wraps saying the same.
+fn out_of_step(exchanges: &[Value]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut last = (json!(false), json!(0));
+    for (index, exchange) in exchanges.iter().enumerate() {
+        let lines = exchange["expect"].as_array().expect("expect");
+        for (line, told) in lines.iter().enumerate() {
+            for (running, stamp) in running_told(told) {
+                let changes = u64::from(*running != last.0);
+                let expected = last.1.as_u64().map(|last| last + changes);
+                if !running.is_boolean() || stamp.as_u64() != expected {
+                    problems.push(format!(
+                        "exchange {index}, line {line}: running {running} at {stamp}, not {expected:?}"
+                    ));
+                }
+                last = (running.clone(), stamp.clone());
+            }
+        }
+    }
+    problems
+}
+
+#[test]
+fn a_transcript_s_running_stamp_rises_where_running_changes_and_nowhere_else() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/protocol");
+    let paths = transcripts_in(&dir);
+    assert!(
+        paths.len() >= 32,
+        "the transcripts are missing from {dir:?}"
+    );
+    for path in paths {
+        let Ok(Transcript {
+            file, exchanges, ..
+        }) = Transcript::read(&path)
+        else {
+            panic!("{path:?} is no transcript");
+        };
+        let tells = exchanges
+            .iter()
+            .flat_map(|exchange| exchange["expect"].as_array().expect("expect"))
+            .any(|line| !running_told(line).is_empty());
+        assert!(tells, "{file} never says whether the net runs");
+        let problems = out_of_step(&exchanges);
+        assert!(problems.is_empty(), "{file}:\n{}", problems.join("\n"));
+    }
+}
+
+/// Whichever stamp it is, a notification's, one inside a `nested`, a
+/// result's or an `overtaken`'s; and whichever `running`.
+#[test]
+fn a_transcript_with_one_stamp_altered_is_out_of_step() {
+    let told = |is: bool, stamp: u64| json!({"running": is, "running_stamp": stamp});
+    let mut nested = told(true, 1);
+    nested["event"] = json!({"method": "landed", "params": told(true, 1)});
+    let mut overtaken = told(true, 1);
+    overtaken["last_applied"] = json!(2);
+    let exchanges = [
+        json!({"expect": [{"method": "reloaded", "params": told(false, 0)},
+                          {"id": "1", "result": told(false, 0)}]}),
+        json!({"expect": [{"id": "2", "result": told(true, 1)},
+                          {"method": "nested", "params": nested}]}),
+        json!({"expect": [{"id": "3", "error": {"code": "overtaken", "data": overtaken}}]}),
+        json!({"expect": [{"id": "4", "error": {"code": "not_enabled"}},
+                          {"id": "5", "result": {"status": "ok"}}]}),
+        json!({"expect": [{"id": "6", "result": told(false, 2)}]}),
+    ];
+    assert_eq!(out_of_step(&exchanges), Vec::<String>::new());
+    for (exchange, body) in [
+        (0, "/expect/0/params"),
+        (0, "/expect/1/result"),
+        (1, "/expect/0/result"),
+        (1, "/expect/1/params"),
+        (1, "/expect/1/params/event/params"),
+        (2, "/expect/0/error/data"),
+        (4, "/expect/0/result"),
+    ] {
+        let kept = exchanges[exchange].pointer(body).expect("a pair");
+        let stamp = kept["running_stamp"].as_i64().expect("a stamp");
+        for (key, value) in [
+            ("running_stamp", json!(stamp + 1)),
+            ("running_stamp", json!(stamp - 1)),
+            ("running", json!(kept["running"] == false)),
+        ] {
+            let mut exchanges = exchanges.clone();
+            exchanges[exchange].pointer_mut(body).expect("a pair")[key] = value.clone();
+            assert!(
+                !out_of_step(&exchanges).is_empty(),
+                "exchange {exchange}, {body}: {key} {value}"
+            );
+        }
+    }
+}
+
 /// Starts a transition function's thread, which waits four of `Dry`'s
 /// real-time limits before it calls its function: a machine slow to begin
 /// one.

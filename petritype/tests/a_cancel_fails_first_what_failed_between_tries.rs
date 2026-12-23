@@ -176,11 +176,11 @@ fn a_firing_whose_wait_failed_fails_by_it_in_any_call_that_lands() {
             match call {
                 "catch_up" => {
                     let ended = net.catch_up().unwrap();
-                    assert_eq!(ended, [charging.clone()], "{case}");
+                    assert_eq!(ended, std::slice::from_ref(&charging), "{case}");
                 }
                 "catch_up_deep" => {
                     let ended = net.catch_up_deep().unwrap();
-                    assert_eq!(ended, [charging.clone()], "{case}");
+                    assert_eq!(ended, std::slice::from_ref(&charging), "{case}");
                 }
                 "fire" => drop(net.fire(None).unwrap()),
                 "step" => drop(net.step().unwrap()),
@@ -444,7 +444,8 @@ fn a_cancel_of_a_net_a_scope_lends_lands_and_cancels_in_it_and_inside() {
             .collect();
         assert_eq!(told, expected, "busy {busy}");
         assert!(mixing.outcome().is_none(), "busy {busy}: not reached");
-        assert_eq!(net.catch_up().unwrap(), [mixing.clone()], "busy {busy}");
+        let ended = net.catch_up().unwrap();
+        assert_eq!(ended, std::slice::from_ref(&mixing), "busy {busy}");
         assert_eq!(kind(&mixing), None);
     }
 }

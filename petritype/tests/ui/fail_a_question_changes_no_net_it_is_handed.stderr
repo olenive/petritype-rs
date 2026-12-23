@@ -1,0 +1,137 @@
+warning: variable does not need to be mutable
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:56:9
+   |
+56 |     let mut other = NetBuilder::new().build().unwrap();
+   |         ----^^^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:58:9
+   |
+58 |     let mut other = NetBuilder::new().build().unwrap();
+   |         ----^^^^^
+   |         |
+   |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:63:9
+   |
+63 |     let mut other = NetBuilder::new().build().unwrap();
+   |         ----^^^^^
+   |         |
+   |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:65:9
+   |
+65 |     let mut other = NetBuilder::new().build().unwrap();
+   |         ----^^^^^
+   |         |
+   |         help: remove this `mut`
+
+error[E0596]: cannot borrow `*unit` as mutable, as it is behind a `&` reference
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:19:38
+   |
+19 |     b.key(units, "key", |unit: &Net| unit.step().is_ok());
+   |                                      ^^^^ `unit` is a `&` reference, so it cannot be borrowed as mutable
+
+error[E0596]: cannot borrow `*units[_]` as mutable, as it is behind a `&` reference
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:21:17
+   |
+21 |         let _ = units[0].step();
+   |                 ^^^^^^^^ cannot borrow as mutable
+
+error[E0596]: cannot borrow `*unit` as mutable, as it is behind a `&` reference
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:24:53
+   |
+24 |     let _ = Filter::function("filter", |unit: &Net| unit.step().is_ok());
+   |                                                     ^^^^ `unit` is a `&` reference, so it cannot be borrowed as mutable
+
+error[E0596]: cannot borrow `*unit` as mutable, as it is behind a `&` reference
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:25:62
+   |
+25 |     let _ = Guard::function("guard", ("unit",), |unit: &Net| unit.step().is_ok());
+   |                                                              ^^^^ `unit` is a `&` reference, so it cannot be borrowed as mutable
+
+error[E0596]: cannot borrow `*unit` as mutable, as it is behind a `&` reference
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:27:17
+   |
+27 |         let _ = unit.step();
+   |                 ^^^^ `unit` is a `&` reference, so it cannot be borrowed as mutable
+
+error[E0596]: cannot borrow data in dereference of `Candidates<'_, petritype::Net>` as mutable
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:35:21
+   |
+35 |             let _ = units[0].step();
+   |                     ^^^^^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `Candidates<'_, petritype::Net>`
+
+error[E0596]: cannot borrow `*net` as mutable, as it is behind a `&` reference
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:40:17
+   |
+40 |         let _ = net.step();
+   |                 ^^^ `net` is a `&` reference, so it cannot be borrowed as mutable
+
+error[E0594]: cannot assign to `*count`, which is behind a `&` reference
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:44:9
+   |
+44 |         *count += 1;
+   |         ^^^^^^^^^^^ `count` is a `&` reference, so it cannot be written to
+
+error[E0594]: cannot assign to `*count`, which is behind a `&` reference
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:48:9
+   |
+48 |         *count += 1;
+   |         ^^^^^^^^^^^ `count` is a `&` reference, so it cannot be written to
+
+error[E0594]: cannot assign to `*count`, which is behind a `&` reference
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:52:9
+   |
+52 |         *count += 1;
+   |         ^^^^^^^^^^^ `count` is a `&` reference, so it cannot be written to
+
+error[E0596]: cannot borrow `other` as mutable, as it is a captured variable in a `Fn` closure
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:57:46
+   |
+57 |     b.key(units, "key again", move |_: &Net| other.step().is_ok());
+   |       ---------------------------------------^^^^^----------------
+   |       |                       |              |
+   |       |                       |              cannot borrow as mutable
+   |       |                       in this closure
+   |       expects `Fn` instead of `FnMut`
+
+error[E0596]: cannot borrow `other` as mutable, as it is a captured variable in a `Fn` closure
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:60:17
+   |
+59 |       let _ = ResetArc::new(units).filter_all("filter over all again", move |_: &[&Net]| {
+   |                                    -                                   ----------------- in this closure
+   |  __________________________________|
+   | |
+60 | |         let _ = other.step();
+   | |                 ^^^^^ cannot borrow as mutable
+61 | |         Vec::new()
+62 | |     });
+   | |______- expects `Fn` instead of `FnMut`
+
+error[E0596]: cannot borrow `other` as mutable, as it is a captured variable in a `Fn` closure
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:64:61
+   |
+64 |     let _ = Filter::function("filter again", move |_: &Net| other.step().is_ok());
+   |             ----------------                 -------------- ^^^^^ cannot borrow as mutable
+   |             |                                |
+   |             |                                in this closure
+   |             expects `Fn` instead of `FnMut`
+
+error[E0596]: cannot borrow `other` as mutable, as it is a captured variable in a `Fn` closure
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:67:17
+   |
+66 |     let _ = Control::button("control again", "Control", move |_, _| {
+   |             ---------------                             ----------- in this closure
+   |             |
+   |             expects `Fn` instead of `FnMut`
+67 |         let _ = other.step();
+   |                 ^^^^^ cannot borrow as mutable

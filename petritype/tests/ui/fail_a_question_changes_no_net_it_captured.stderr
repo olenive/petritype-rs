@@ -1,0 +1,177 @@
+error[E0525]: expected a closure that implements the `Fn` trait, but this closure only implements `FnMut`
+  --> tests/ui/fail_a_question_changes_no_net_it_captured.rs:23:46
+   |
+23 |     let _ = Guard::function("guard", ("n",), move |_: &u32| net.step().is_ok());
+   |             ---------------                  ^^^^^^^^^^^^^^-------------------
+   |             |                                |              |
+   |             |                                |              closure is `FnMut` because it mutates the variable `net` here
+   |             |                                this closure implements `FnMut`, not `Fn`
+   |             |                                the requirement to implement `Fn` derives from here
+   |             required by a bound introduced by this call
+   |
+   = note: required for `{closure@$DIR/tests/ui/fail_a_question_changes_no_net_it_captured.rs:23:46: 23:60}` to implement `GuardFn<(&str,), (&u32,)>`
+note: required by a bound in `Guard::function`
+  --> src/guard.rs
+   |
+   | impl Guard {
+...
+   |     pub fn function<Names, Args, F>(name: impl Into<String>, asks: Names, f: F) -> Guard
+   |     where
+   |         F: GuardFn<Names, Args> + 'static,
+   |            ^^^^^^^^^^^^^^^^^^^^ required by this bound in `Guard::function`
+
+error[E0525]: expected a closure that implements the `Fn` trait, but this closure only implements `FnMut`
+  --> tests/ui/fail_a_question_changes_no_net_it_captured.rs:25:52
+   |
+25 |       let _ = Priority::function("priority", ("n",), move |_: &u32| {
+   |               ------------------                     -^^^^^^^^^^^^^
+   |               |                                      |
+   |  _____________|______________________________________this closure implements `FnMut`, not `Fn`
+   | |             |
+   | |             required by a bound introduced by this call
+26 | |         let _ = net.step();
+   | |                 --- closure is `FnMut` because it mutates the variable `net` here
+27 | |         1.0
+28 | |     });
+   | |_____- the requirement to implement `Fn` derives from here
+   |
+   = note: required for `{closure@$DIR/tests/ui/fail_a_question_changes_no_net_it_captured.rs:25:52: 25:66}` to implement `PriorityFn<(&str,), (&u32,)>`
+note: required by a bound in `Priority::function`
+  --> src/priority.rs
+   |
+   | impl Priority {
+...
+   |     pub fn function<Names, Args, F>(name: impl Into<String>, asks: Names, f: F) -> Priority
+   |     where
+   |         F: PriorityFn<Names, Args> + 'static,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Priority::function`
+
+error[E0525]: expected a closure that implements the `Fn` trait, but this closure only implements `FnMut`
+  --> tests/ui/fail_a_question_changes_no_net_it_captured.rs:30:48
+   |
+30 |       let _ = Selector::function("selector", (), move |_: &[Offered<'_>]| {
+   |               ------------------                 -^^^^^^^^^^^^^^^^^^^^^^^
+   |               |                                  |
+   |  _____________|__________________________________this closure implements `FnMut`, not `Fn`
+   | |             |
+   | |             required by a bound introduced by this call
+31 | |         let _ = net.step();
+   | |                 --- closure is `FnMut` because it mutates the variable `net` here
+32 | |         None
+33 | |     });
+   | |_____- the requirement to implement `Fn` derives from here
+   |
+   = note: required for `{closure@$DIR/tests/ui/fail_a_question_changes_no_net_it_captured.rs:30:48: 30:72}` to implement `SelectorFn<(), ()>`
+note: required by a bound in `Selector::function`
+  --> src/priority.rs
+   |
+   | impl Selector {
+...
+   |     pub fn function<Names, Args, F>(name: impl Into<String>, asks: Names, f: F) -> Selector
+   |     where
+   |         F: SelectorFn<Names, Args> + 'static,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Selector::function`
+
+error[E0525]: expected a closure that implements the `Fn` trait, but this closure only implements `FnMut`
+  --> tests/ui/fail_a_question_changes_no_net_it_captured.rs:35:71
+   |
+35 |       let _ = BindingFunction::function("binding function", ("n",), (), move |_: &u32| {
+   |               -------------------------                                 -^^^^^^^^^^^^^
+   |               |                                                         |
+   |  _____________|_________________________________________________________this closure implements `FnMut`, not `Fn`
+   | |             |
+   | |             required by a bound introduced by this call
+36 | |         let _ = net.step();
+   | |                 --- closure is `FnMut` because it mutates the variable `net` here
+37 | |         Some(())
+38 | |     });
+   | |_____- the requirement to implement `Fn` derives from here
+   |
+   = note: required for `{closure@$DIR/tests/ui/fail_a_question_changes_no_net_it_captured.rs:35:71: 35:85}` to implement `BindingFn<(&str,), (), (&u32,), ()>`
+note: required by a bound in `BindingFunction::function`
+  --> src/binding_function.rs
+   |
+   | impl BindingFunction {
+...
+   |     pub fn function<Names, Gives, Args, Answer, F>(
+...
+   |         F: BindingFn<Names, Gives, Args, Answer> + 'static,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `BindingFunction::function`
+
+error[E0277]: transition function parameters do not match its input arcs
+  --> tests/ui/fail_a_question_changes_no_net_it_captured.rs:40:7
+   |
+40 |       b.transition(
+   |         ^^^^^^^^^^ this transition function cannot be called with what `(NamedArc<TakeArc<u32>>,)` produces
+...
+44 | /         (|n: Lent<'_, u32>| *n).placement_function("placement function", move |_: u32| {
+45 | |             let _ = net.step();
+46 | |             Placement::new()
+47 | |         }),
+   | |__________- `WithPlacementFunction<{closure@$DIR/tests/ui/fail_a_question_changes_no_net_it_captured.rs:44:10: 44:28}, {closure@$DIR/tests/ui/fail_a_question_changes_no_net_it_captured.rs:44:74: 44:87}>` doesn't satisfy the trait bound
+   |
+   = help: the trait `TransitionFn<(NamedArc<TakeArc<u32>>,), (), (Placed, u32, Plain)>` is not implemented for `WithPlacementFunction<{closure@$DIR/tests/ui/fail_a_question_changes_no_net_it_captured.rs:44:10: 44:28}, {closure@$DIR/tests/ui/fail_a_question_changes_no_net_it_captured.rs:44:74: 44:87}>`
+   = note: one parameter per input, in order: `TakeArc` gives `Lent<T>`, `ResetArc` gives `Vec<Lent<T>>`, `ReadArc` gives `&T` and `SurveyArc` gives `Vec<&T>`, whatever their filter, least or reach; `Param::<T>::named(..)` gives `T`; a struct of arcs from `#[derive(Inputs)]` gives the struct it was derived from
+   = note: with `.placement_function("name", f)`, the placement function `f` takes exactly what the transition function returns (the value inside the `Ok` if that is a `Result`) and answers a `Placement`, and nothing else
+   = note: a transition function must be `Fn` and `Send + Sync + 'static`: it keeps no state between firings, so what it must remember is a token, and it captures an `Arc`, a `Mutex` or an atomic rather than an `Rc` or a `RefCell`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0525]: expected a closure that implements the `Fn` trait, but this closure only implements `FnMut`
+  --> tests/ui/fail_a_question_changes_no_net_it_captured.rs:50:56
+   |
+50 |       let _ = Timing::function("timing or deadline", (), move |start: SystemTime| {
+   |               ----------------                           -^^^^^^^^^^^^^^^^^^^^^^^
+   |               |                                          |
+   |  _____________|__________________________________________this closure implements `FnMut`, not `Fn`
+   | |             |
+   | |             required by a bound introduced by this call
+51 | |         let _ = net.step();
+   | |                 --- closure is `FnMut` because it mutates the variable `net` here
+52 | |         Some(start)
+53 | |     });
+   | |_____- the requirement to implement `Fn` derives from here
+   |
+   = note: required for `{closure@$DIR/tests/ui/fail_a_question_changes_no_net_it_captured.rs:50:56: 50:80}` to implement `TimingFn<(), ()>`
+note: required by a bound in `Timing::function`
+  --> src/timing.rs
+   |
+   | impl Timing {
+...
+   |     pub fn function<Names, Args, F>(name: impl Into<String>, asks: Names, f: F) -> Timing
+   |     where
+   |         F: TimingFn<Names, Args> + 'static,
+   |            ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Timing::function`
+
+error[E0525]: expected a closure that implements the `Fn` trait, but this closure only implements `FnMut`
+  --> tests/ui/fail_a_question_changes_no_net_it_captured.rs:55:47
+   |
+55 |       let _ = Timing::wait_function("wait", (), move |start: SystemTime, _: u32| {
+   |               ---------------------             -^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |               |                                 |
+   |  _____________|_________________________________this closure implements `FnMut`, not `Fn`
+   | |             |
+   | |             required by a bound introduced by this call
+56 | |         let _ = net.step();
+   | |                 --- closure is `FnMut` because it mutates the variable `net` here
+57 | |         Some(start)
+58 | |     });
+   | |_____- the requirement to implement `Fn` derives from here
+   |
+   = note: required for `{closure@$DIR/tests/ui/fail_a_question_changes_no_net_it_captured.rs:55:47: 55:79}` to implement `WaitFn<(), ()>`
+note: required by a bound in `Timing::wait_function`
+  --> src/timing.rs
+   |
+   | impl Timing {
+...
+   |     pub fn wait_function<Names, Args, F>(name: impl Into<String>, asks: Names, f: F) -> Timing
+   |     where
+   |         F: WaitFn<Names, Args> + 'static,
+   |            ^^^^^^^^^^^^^^^^^^^ required by this bound in `Timing::wait_function`

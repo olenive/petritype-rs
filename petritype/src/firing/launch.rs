@@ -736,6 +736,15 @@ impl Net {
     fn launch_inputs(&mut self, index: usize, watch: &Arc<FunctionWatch>, reserve: bool) -> Launch {
         // Every arc's tokens, as the net keeps them chosen for a launch.
         let found = self.kept_launch(index).expect(MATCHING);
+        // The tokens its limits leave behind.
+        let left_behind = if self.transitions[index].limited {
+            let counts: Vec<u32> = found.iter().map(crate::limits::chosen_count).collect();
+            self.with_notes(index, |notes| {
+                left_behind(self, &self.transitions[index], &found, &counts, notes)
+            })
+        } else {
+            Vec::new()
+        };
         let mut took = Took {
             observed: self.observed(),
             ..Took::default()
@@ -759,16 +768,14 @@ impl Net {
         let transition = &transitions[index];
         // A batch firing's times, fixed from here.
         let times = crate::search::times_of(transition, &found);
-        // The room it reserves and the tokens its limits leave behind, read
-        // off the marking the binding was found in.
-        let (room, left_behind) = if transition.limited {
+        // The room it reserves, read off the marking the binding was found
+        // in.
+        let room = if transition.limited {
             let counts: Vec<u32> = found.iter().map(crate::limits::chosen_count).collect();
-            let room = crate::limits::reservation(places, transition, &counts, &[], times)
-                .expect("a firing that can launch has the room it reserves");
-            let left_behind = left_behind(places, params, key_index, transition, &found, &counts);
-            (room, left_behind)
+            crate::limits::reservation(places, transition, &counts, &[], times)
+                .expect("a firing that can launch has the room it reserves")
         } else {
-            (Vec::new(), Vec::new())
+            Vec::new()
         };
         let bound = binding(places, params, transition, found, reserve, times);
         // As it is told: its own net's places in output order, then those
@@ -807,15 +814,16 @@ impl Net {
 
 /// Each arc of every token of `transition` that a place's limit held to
 /// fewer tokens than its filter accepts, with how many it leaves and why:
-/// `counts` is what each arc chose.
+/// `counts` is what each arc chose. A filter is asked of no token `notes`
+/// hold its answer about.
 fn left_behind(
-    places: &[PlaceSlot],
-    params: &[ParamSlot],
-    key_index: &KeyIndex,
+    firing_net: &Net,
     transition: &TransitionSlot,
     found: &Found,
     counts: &[u32],
+    notes: &std::cell::RefCell<crate::search::Notes>,
 ) -> Vec<crate::limits::LeftBehind> {
+    let places = &firing_net.places[..];
     // With a binding function, what an arc of all left to the default may
     // take is worked out once the others chose, its answer among them, and
     // an arc it decides is never held to fewer tokens.
@@ -837,7 +845,7 @@ fn left_behind(
         .iter()
         .enumerate()
         .filter(|&(arc, (_, kind))| kind.takes_every() && !decides.contains(&arc))
-        .filter_map(|(arc, &(place, _))| {
+        .filter_map(|(arc, _)| {
             let own = if transition.binding.is_some() {
                 crate::limits::take_all_limit_after(places, transition, arc, 0, &[], &known)
             } else {
@@ -878,30 +886,8 @@ fn left_behind(
             // A token whose nets do not fit the arc's reach was passed
             // over as one its filter refuses, and one another arc on its
             // place chose is no candidate, so neither is left behind.
-            let slot = slot_of(places, place);
-            let others: Vec<usize> = transition
-                .inputs
-                .iter()
-                .zip(found)
-                .enumerate()
-                .filter(|&(other, ((on, _), _))| other != arc && *on == place)
-                .flat_map(|(_, (_, chosen))| chosen.positions())
-                .collect();
-            let accepted = crate::index::free_matches(
-                places,
-                params,
-                key_index,
-                place,
-                transition.filters[arc].as_ref(),
-                None,
-                &others,
-                usize::MAX,
-            )
-            .into_iter()
-            .filter(|&(at, _)| {
-                slot.is_none_or(|slot| crate::search::reach_fits(transition, arc, slot, at, true))
-            })
-            .count();
+            let accepted =
+                crate::search::accepted_beside(firing_net, transition, arc, found, notes);
             let left = crate::place::count_u32(accepted).saturating_sub(counts[arc]);
             (left > 0).then(|| crate::limits::LeftBehind {
                 arc: transition.input_names[arc].clone(),

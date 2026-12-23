@@ -1606,6 +1606,7 @@ impl NetBuilder {
             inputs: arcs,
             input_names,
             filters,
+            repeats_a_filter: false,
             reaches: reaches.into(),
             reach_rules: std::sync::Arc::from([]),
             reach_room: false,

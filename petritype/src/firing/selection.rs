@@ -1444,14 +1444,7 @@ impl Net {
         if !slot.limited {
             return None;
         }
-        let found = search_without_limits(
-            &self.places,
-            &self.params,
-            &self.index,
-            slot,
-            Busy::enabling(),
-            notes,
-        )?;
+        let found = search_without_limits(self, slot, Busy::enabling(), notes)?;
         let input = |arc: usize| slot.input_names[arc].clone();
         Some(
             match held_back(

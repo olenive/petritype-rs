@@ -337,10 +337,10 @@ impl Net {
         }
     }
 
-    /// Notes that a net the token `token` in `place` carries changed: its
-    /// keys are to be worked out again as the call ends, or by the first
-    /// read before that. Nothing for a place that declares no keys, and for
-    /// no such token at rest.
+    /// Notes that a net the token `token` in `place` carries changed: what
+    /// the filters answered about it is forgotten, and its keys are to be
+    /// worked out again as the call ends, or by the first read before that.
+    /// No keys for a place that declares none, and for no such token at rest.
     pub(crate) fn keys_changed(&mut self, place: PlaceId, token: TokenId) {
         self.keys_changed_in_turn(place, token, None);
     }
@@ -392,6 +392,8 @@ impl Net {
         let (way, _) = self.where_held(place);
         let (holder, at) = self.holder_mut(place);
         let id = holder.id;
+        // A filter may read the token's nets, as a key may.
+        holder.kept.filter_answers.forget(token);
         let slot = &mut holder.places[at.0 as usize];
         let Some(index) = slot.position(token) else {
             return;

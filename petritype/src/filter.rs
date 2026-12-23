@@ -218,7 +218,34 @@ pub struct FilterFunction {
     /// The type of the function itself: what tells two functions under one
     /// name apart, which a build refuses.
     function: TypeId,
+    /// Whether the function captures nothing, so that its type alone says
+    /// which function it is.
+    captures_nothing: bool,
     accepts: Arc<AcceptsFn>,
+}
+
+/// Which function a designer's filter asks: what tells whether two arcs ask
+/// one function, whose answer about a token is then one answer. A function
+/// that captures nothing is known by its type, wherever its filter was
+/// made. One that captures something is known by where the filter keeps it,
+/// which clones of the filter share: two made in one place in the program
+/// may have captured different things, which their type does not tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum FunctionId {
+    /// A function that captures nothing, by its type.
+    Type(TypeId),
+    /// A function kept at this address, for as long as a filter holds it.
+    At(usize),
+}
+
+impl FunctionId {
+    fn of<F: ?Sized>(function: TypeId, captures_nothing: bool, kept: &Arc<F>) -> FunctionId {
+        if captures_nothing {
+            FunctionId::Type(function)
+        } else {
+            FunctionId::At(Arc::as_ptr(kept).cast::<()>().addr())
+        }
+    }
 }
 
 /// The erased form of a designer's filter: whether it accepts a token, no
@@ -236,8 +263,13 @@ impl FilterFunction {
         self.type_name
     }
 
+    /// Which function it is.
+    pub(crate) fn id(&self) -> FunctionId {
+        FunctionId::of(self.function, self.captures_nothing, &self.accepts)
+    }
+
     /// Whether it accepts this token; no for a token of another type.
-    fn accepts(&self, value: &dyn Any) -> bool {
+    pub(crate) fn accepts(&self, value: &dyn Any) -> bool {
         (self.accepts)(value)
     }
 }
@@ -254,8 +286,10 @@ pub struct FilterOverAll {
     name: String,
     type_id: TypeId,
     type_name: &'static str,
-    /// The type of the function itself, as [`FilterFunction`] keeps it.
+    /// The type of the function itself, and whether it captures nothing, as
+    /// [`FilterFunction`] keeps them.
     function: TypeId,
+    captures_nothing: bool,
     choose: Arc<ChooseFn>,
 }
 
@@ -312,6 +346,7 @@ impl FilterOverAll {
             type_id: TypeId::of::<T>(),
             type_name: type_name::<T>(),
             function: TypeId::of::<F>(),
+            captures_nothing: size_of::<F>() == 0,
             choose: Arc::new(choose),
         }
     }
@@ -324,6 +359,11 @@ impl FilterOverAll {
     /// The type of token it is handed, `std::any::type_name::<T>()`.
     pub fn type_name(&self) -> &'static str {
         self.type_name
+    }
+
+    /// Which function it is.
+    pub(crate) fn id(&self) -> FunctionId {
+        FunctionId::of(self.function, self.captures_nothing, &self.choose)
     }
 
     /// The positions, in `tokens`, of the tokens it chose, ascending.
@@ -491,9 +531,13 @@ impl Filter {
     /// ([`FilterRefusal::FunctionOfAnotherType`]); in a query, a place of
     /// another type contributes nothing. Like a guard it gives the same
     /// answer for the same token, and a panic in it goes on to the caller
-    /// of whatever asked it, as a guard's does. Changing the token through interior mutability here, a lock or an atomic
-    /// reached through `&T`, is bad practice and at the designer's own risk:
-    /// nothing undoes it.
+    /// of whatever asked it, as a guard's does. In one piece of work, a
+    /// choice, a step or a state told, it is asked once of a token, whichever
+    /// arcs carry it. Give those arcs clones of one filter where the function
+    /// captures something: two made apart are two functions, each asked.
+    /// Changing the token through interior mutability here, a lock or an
+    /// atomic reached through `&T`, is bad practice and at the designer's own
+    /// risk: nothing undoes it.
     ///
     /// ```
     /// use petritype::{Filter, Launch, Lent, NetBuilder, TakeArc};
@@ -524,6 +568,7 @@ impl Filter {
             type_id: TypeId::of::<T>(),
             type_name: type_name::<T>(),
             function: TypeId::of::<F>(),
+            captures_nothing: size_of::<F>() == 0,
             accepts: Arc::new(move |value: &dyn Any| {
                 value.downcast_ref::<T>().is_some_and(&accepts)
             }),
@@ -611,6 +656,17 @@ impl Filter {
         self.visit(&mut |filter| match filter {
             Filter::Function(f) => found.push((f.name(), (f.function, f.type_id, false))),
             Filter::OverAll(f) => found.push((f.name(), (f.function, f.type_id, true))),
+            _ => {}
+        });
+        found
+    }
+
+    /// Which function each designer's filter in this one asks.
+    pub(crate) fn function_ids(&self) -> Vec<FunctionId> {
+        let mut found = Vec::new();
+        self.visit(&mut |filter| match filter {
+            Filter::Function(function) => found.push(function.id()),
+            Filter::OverAll(over_all) => found.push(over_all.id()),
             _ => {}
         });
         found
@@ -1129,7 +1185,9 @@ impl<'f> Node<'f> {
         }
     }
 
-    fn accepts(&self, keys: &Keys, value: &dyn Any) -> bool {
+    /// Whether a token with these keys passes, `ask` answering for each
+    /// designer's filter.
+    fn accepts(&self, keys: &Keys, ask: &mut dyn FnMut(&FilterFunction) -> bool) -> bool {
         match self {
             Node::Compare {
                 key,
@@ -1145,10 +1203,10 @@ impl<'f> Node<'f> {
                 _ => *comparison == Comparison::NotEqual,
             },
             Node::OneOf { key, values } => keys.get(key).is_some_and(|have| values.contains(have)),
-            Node::AllOf(nodes) => nodes.iter().all(|node| node.accepts(keys, value)),
+            Node::AllOf(nodes) => nodes.iter().all(|node| node.accepts(keys, ask)),
             Node::Absent(key) => keys.get(key).is_none(),
             Node::Present(key) => keys.get(key).is_some(),
-            Node::Function(function) => function.accepts(value),
+            Node::Function(function) => ask(function),
             Node::OverAll => false,
             Node::Pin { key, value } => value
                 .as_ref()
@@ -1208,11 +1266,23 @@ impl<'f> Resolved<'f> {
         self.node.is_none()
     }
 
-    /// Whether a token with these keys and this value passes.
+    /// Whether a token with these keys and this value passes, each
+    /// designer's filter asked.
     pub(crate) fn accepts(&self, keys: &Keys, value: &dyn Any) -> bool {
+        self.accepts_by(keys, &mut |function| function.accepts(value))
+    }
+
+    /// Whether a token with these keys passes, `ask` answering for each
+    /// designer's filter, in the order an arc asks them, none asked once one
+    /// part refuses.
+    pub(crate) fn accepts_by(
+        &self,
+        keys: &Keys,
+        ask: &mut dyn FnMut(&FilterFunction) -> bool,
+    ) -> bool {
         self.node
             .as_ref()
-            .is_none_or(|node| node.accepts(keys, value))
+            .is_none_or(|node| node.accepts(keys, ask))
     }
 
     /// Whether the index alone decides: every part of the filter asks a

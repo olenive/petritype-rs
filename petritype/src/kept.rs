@@ -37,7 +37,9 @@
 //! which carries on from the launch binding, and what a place's limit holds
 //! it back by. No stage asks what an earlier one asked, so a designer's
 //! function is asked once of the same tokens, and its one answer stands.
-//! The notes go with the answer.
+//! The notes go with the answer. A filter is asked once of a token in a
+//! piece of work, whichever transitions carry it: what it answered is read
+//! beside the notes ([`filter_answers`](crate::filter_answers)).
 //!
 //! An answer of a transition that reads external state holds for the piece
 //! of work it was asked in ([`Work`](crate::clock::Work)): a call into the
@@ -70,6 +72,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::clock::SystemTime;
 use crate::deep::Busy;
 use crate::error::{NotEnabledReason, SelectionFailed, SelectionFault};
+use crate::filter_answers::FilterAnswers;
 use crate::ids::{PlaceId, TokenId, TransitionId};
 use crate::net::Net;
 use crate::priority::PriorityInfo;
@@ -340,6 +343,10 @@ pub(crate) struct Kept {
     /// handed its level: what a landing that lets go of tokens out of it
     /// marks ([`Net::touch_levels`]).
     on_level: Vec<Vec<TransitionId>>,
+    /// What the designer's filters answered about this net's tokens in the
+    /// piece of work under way, whichever transition or net asked
+    /// ([`filter_answers`](crate::filter_answers)).
+    pub(crate) filter_answers: FilterAnswers,
     /// The ports of this net a change of its own reached since the net
     /// around last lifted it.
     ports: Vec<PlaceId>,
@@ -483,6 +490,7 @@ impl Kept {
             on_place,
             on_param,
             on_level,
+            filter_answers: FilterAnswers::default(),
             ports: Vec::new(),
             level_ports: Vec::new(),
             check: cfg!(feature = "check-kept-answers"),
@@ -574,6 +582,7 @@ impl Kept {
     /// Marks every answer.
     #[cfg(feature = "serde")]
     pub(crate) fn mark_all(&mut self) {
+        self.filter_answers.clear();
         self.answers_mut()
             .iter_mut()
             .for_each(|answer| *answer = None);
@@ -1067,6 +1076,21 @@ impl Net {
         result
     }
 
+    /// `f` of the working notes of the answer kept of the transition at
+    /// `index`, which it reads and adds to: none, where no answer is kept.
+    /// They are kept again whatever `f` comes to.
+    pub(crate) fn with_notes<R>(&self, index: usize, f: impl FnOnce(&RefCell<Notes>) -> R) -> R {
+        let noted = self.kept.lock()[index]
+            .as_mut()
+            .and_then(|answer| answer.notes.take());
+        let notes = RefCell::new(unboxed(noted));
+        let done = catch_unwind(AssertUnwindSafe(|| f(&notes)));
+        if let Some(answer) = self.kept.lock()[index].as_mut() {
+            answer.notes = boxed(notes.into_inner());
+        }
+        done.unwrap_or_else(|payload| resume_unwind(payload))
+    }
+
     /// Whether the binding function of the transition at `index` failed as
     /// its answer was worked out in the piece of work under way, as the
     /// net keeps it: what a status tells as `binding_failed`.
@@ -1194,7 +1218,7 @@ impl Net {
     /// launch would take, and when there is none, the one that makes it
     /// enabled.
     pub(crate) fn bindings_now(&self, index: usize) -> Answer {
-        self.bindings_from(index, &RefCell::new(Notes::default()))
+        self.bindings_from(index, &RefCell::new(Notes::default().afresh()))
     }
 
     /// [`bindings_now`](Net::bindings_now), a stage that asks nothing
@@ -1232,9 +1256,7 @@ impl Net {
         // places count it (PROTOCOL.md §12.3).
         let held = self.held_room();
         answer.launch = search_setting_aside(
-            &self.places,
-            &self.params,
-            &self.index,
+            self,
             slot,
             Busy::launching(),
             Aside {
@@ -1270,9 +1292,7 @@ impl Net {
             return None;
         }
         search_setting_aside(
-            &self.places,
-            &self.params,
-            &self.index,
+            self,
             slot,
             Busy::enabling(),
             Aside {
@@ -1359,9 +1379,7 @@ impl Net {
                 Some(found) => Some(found),
                 None => match catch_unwind(AssertUnwindSafe(|| {
                     search_setting_aside(
-                        &self.places,
-                        &self.params,
-                        &self.index,
+                        self,
                         slot,
                         Busy::launching(),
                         Aside {
@@ -1513,11 +1531,13 @@ impl Net {
     }
 
     /// Forgets what this net's designer's functions failed with, kept for
-    /// a piece of work of the tree it went by ([`Raised`]): a net that comes
+    /// a piece of work of the tree it went by ([`Raised`]), and what its
+    /// filters answered there ([`FilterAnswers`]): a net that comes
     /// to go by another clock counts its pieces of work there, so the call
     /// that failed is asked again in its next one there, whatever its
     /// number, and what answered before it stands.
     pub(crate) fn forget_raised(&self) {
+        self.kept.filter_answers.clear();
         for answer in self.kept.lock().iter_mut().flatten() {
             answer.raised = None;
             // A count that stopped at a failure is counted again.
@@ -1663,7 +1683,7 @@ impl Net {
         if enabled != answer.enabled() {
             differ("enabled", &answer.enabled(), &enabled);
         }
-        let notes = RefCell::new(unboxed(fresh.notes.take()));
+        let notes = RefCell::new(unboxed(fresh.notes.take()).afresh());
         if let Some(enabling) = &answer.enabling {
             let now = match &fresh.enabling {
                 Some(now) => now.clone(),

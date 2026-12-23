@@ -644,6 +644,18 @@ impl NetBuilder {
                 .flatten()
                 .any(|reach| reach.removes_least() > 0);
             slot.reach_rules = reach_rules.into();
+            // Each designer's filter an arc carries, with the arc's place.
+            let carried: Vec<_> = slot
+                .inputs
+                .iter()
+                .zip(&slot.filters)
+                .flat_map(|(&(place, _), filter)| {
+                    let functions = filter.iter().flat_map(crate::Filter::function_ids);
+                    functions.map(move |function| (place, function))
+                })
+                .collect();
+            slot.repeats_a_filter =
+                (1..carried.len()).any(|at| carried[..at].contains(&carried[at]));
             slot.limited = crate::limits::concerns(&self.places, slot) || slot.reach_room;
             slot.frees_room = slot.inputs.iter().any(|&(place, kind)| {
                 kind.consumes() && self.places[place.0 as usize].meta.capacity.is_some()

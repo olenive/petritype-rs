@@ -2165,6 +2165,7 @@ impl Net {
             }
             *slot.tokens.value_mut(index) = value;
             slot.tokens.set_keys(index, KeptKeys::Known(values));
+            holder.kept.filter_answers.forget(token);
         }
         self.touch(place);
         self.emit(|| Event::Mutated {

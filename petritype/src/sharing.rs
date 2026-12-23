@@ -171,9 +171,7 @@ mod tests {
     /// The binding the search finds for the net's first transition.
     fn found(net: &Net) -> Option<Vec<Chosen>> {
         search_setting_aside(
-            &net.places,
-            &net.params,
-            &net.index,
+            net,
             &net.transitions[0],
             Busy::enabling(),
             crate::search::Aside::default(),

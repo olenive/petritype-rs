@@ -87,6 +87,10 @@ pub(crate) struct TransitionSlot {
     /// inside the kind so that the kind stays `Copy` and everything that
     /// reads only places reads on unchanged.
     pub(crate) filters: Vec<Option<Filter>>,
+    /// Whether one designer's filter stands twice among those of its input
+    /// arcs on one place, on two arcs or within one arc's, which share its
+    /// answers; set when the net is built.
+    pub(crate) repeats_a_filter: bool,
     /// One entry per input arc, beside [`inputs`](TransitionSlot::inputs):
     /// the places of its tokens' nets the arc says its transition function
     /// changes ([`reaching`](crate::TakeArc::reaching)), empty for an arc

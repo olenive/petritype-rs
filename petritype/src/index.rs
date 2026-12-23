@@ -68,13 +68,14 @@
 //! their ids, since a token passed on keeps its id. A posting finds its
 //! token in the place by binary search on arrival.
 
+#[cfg(test)]
 use std::any::Any;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use crate::deep::Busy;
-use crate::filter::{Filter, FilterOverAll, Query, Resolved, resolve};
+use crate::filter::{Filter, Query, Resolved, resolve};
 use crate::ids::{PlaceId, TokenId};
 use crate::keys::{KeyValue, Match, keys_at, match_of};
 use crate::net::{Net, slot_of};
@@ -447,77 +448,6 @@ pub(crate) fn first_resolved(
         return index.first_in(slot, place, &resolved.equalities());
     }
     all_resolved(places, index, place, resolved).next()
-}
-
-/// Up to `most` tokens of `place` in queue order that `filter` accepts
-/// (every token, for an arc without one), that `busy` does not hold and
-/// that do not stand at a position in `aside`, as `(position, token)`: the
-/// tokens an arc of several chooses, oldest first, and the tokens a least
-/// or an inhibitor arc counts. For a filter over all, the tokens it chose
-/// from the free ones, oldest first. Positions are as [`first_resolved`]
-/// gives them, a window's in its port.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn free_matches(
-    places: &[PlaceSlot],
-    params: &[ParamSlot],
-    index: &KeyIndex,
-    place: PlaceId,
-    filter: Option<&Filter>,
-    busy: Option<Busy>,
-    aside: &[usize],
-    most: usize,
-) -> Vec<(usize, TokenId)> {
-    if let Some(over_all) = filter.and_then(Filter::over_all) {
-        let mut chosen = over_all_matches(places, place, over_all, busy, aside);
-        chosen.truncate(most);
-        return chosen;
-    }
-    let resolved = resolve(filter, params);
-    let slot = slot_of(places, place);
-    all_resolved(places, index, place, &resolved)
-        .filter(|&(at, _)| !aside.contains(&at))
-        .filter(|&(at, _)| match (busy, slot) {
-            (Some(busy), Some(slot)) => !busy.holds(slot, at),
-            _ => true,
-        })
-        .take(most)
-        .collect()
-}
-
-/// The tokens a filter over all chooses from the tokens of `place` that
-/// `busy` does not hold and that do not stand at a position in `aside`,
-/// handed to it oldest first, as `(position, token)` in queue order
-/// whatever order it returned them in.
-///
-/// # Panics
-///
-/// When the filter returns a token it was not handed, or one twice, as
-/// [`FilterOverAll::choose`] says; and when it panics itself.
-fn over_all_matches(
-    places: &[PlaceSlot],
-    place: PlaceId,
-    over_all: &FilterOverAll,
-    busy: Option<Busy>,
-    aside: &[usize],
-) -> Vec<(usize, TokenId)> {
-    let Some(slot) = slot_of(places, place) else {
-        return Vec::new();
-    };
-    let free: Vec<usize> = (0..slot.tokens.len())
-        .filter(|&at| !aside.contains(&at) && busy.is_none_or(|busy| !busy.holds(slot, at)))
-        .collect();
-    let handed: Vec<&dyn Any> = free
-        .iter()
-        .map(|&at| &*slot.tokens[at].1 as &dyn Any)
-        .collect();
-    over_all
-        .choose(&handed)
-        .into_iter()
-        .map(|chosen| {
-            let at = free[chosen];
-            (at, slot.tokens[at].0)
-        })
-        .collect()
 }
 
 /// [`first_resolved`] for an arc that passes over busy tokens: the first

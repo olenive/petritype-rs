@@ -2,8 +2,8 @@
 
 What one firing costs, measured alike in both libraries: one small net
 that uses what an ordinary net uses at every firing, run from N tokens to
-quiescence; and what a run and a firing of a tiny net cost, from many short
-runs. Rust runs it with `just bench` (`petritype/benches/firing.rs`); the
+quiescence; what a run and a firing of a tiny net cost, from many short
+runs; and what a firing costs in a net that carries other nets. Rust runs it with `just bench` (`petritype/benches/firing.rs`); the
 Python library builds the same nets and cases from this description.
 
 Decided 2026-12-21: a report only. Nothing in either library changes for
@@ -106,6 +106,26 @@ and what a firing cost, in microseconds.
 | `small-thread` | on a thread |
 | `small-async` | async: in Rust on a Tokio runtime with threads of its own, made once and not timed; in Python on the run's own event loop |
 | `small-observed` | inline, with an observer that keeps each event (Rust keeps a clone), checked to hold one launch and one landing for each firing |
+
+## Nets inside nets
+
+What a call pays to look through the nets inside its own, in Rust; Python
+has no such case yet. The echo net, inline, from 1 000 tokens, with one more
+place, Desks, of the default stepping, which holds nets. Each has a place
+Forms, holding R tokens, and Sign, which takes one, waits for its launch and
+has an auto-concurrency of R, so that a step reserves R firings and leaves
+nothing enabled. Building and reserving are not timed. After each run the
+case checks that every token of Inputs was echoed in order and that every
+reservation stands.
+
+| Case | How the net is driven | Desks holds |
+|---|---|---|
+| `fire-1x100`, `fire-10x100`, `fire-100x10` | `fire` naming Echo, once a token | 1 net with 100 reservations, 10 with 100, 100 with 10 |
+| `run-1x100`, `run-10x100`, `run-100x10` | a sequential run | the same |
+
+A call looks through the nets inside its own, so a firing costs more beside
+more nets. Costing more for more reservations in each would be a fault, and
+was one once: a run beside 10 nets took over three times as long.
 
 ## Output
 

@@ -11,6 +11,10 @@
 //! fires, 1 and 5, each checked as it ends. From the two sizes the report
 //! works out what a run costs and what a firing costs.
 //!
+//! The carrying cases (`fire-...`, `run-...`) time a firing of the echo net
+//! while a place beside it holds nets, in each of which firings are
+//! reserved, so that what a call costs to look through the nets inside shows.
+//!
 //! `just bench` runs it in release mode and prints a table of nanoseconds
 //! per firing; `just bench --json PATH` also writes the figures as JSON, a
 //! relative path read from where `just` was started.
@@ -50,6 +54,8 @@ const REPEATS: usize = 11;
 const SMALL_TOKENS: [u64; 2] = [1, 5];
 /// The runs of a small net in each sample unless `--runs` says otherwise.
 const RUNS: usize = 200;
+/// The tokens, and so the firings, of each run of a carrying case.
+const CARRYING_TOKENS: [u64; 1] = [1_000];
 
 // The transition functions, which the net and the plain loop share.
 
@@ -107,10 +113,33 @@ enum Case {
     SmallThread,
     SmallAsync,
     SmallObserved,
+    /// Named fires of the echo net beside the nets it carries.
+    CarryingFire(Carried),
+    /// Runs of it.
+    CarryingRun(Carried),
+}
+
+/// The nets a carrying case's net carries, and the firings reserved in each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Carried {
+    OneBy100,
+    TenBy100,
+    HundredBy10,
+}
+
+impl Carried {
+    /// How many nets, and how many firings are reserved in each.
+    fn counts(self) -> (usize, usize) {
+        match self {
+            Carried::OneBy100 => (1, 100),
+            Carried::TenBy100 => (10, 100),
+            Carried::HundredBy10 => (100, 10),
+        }
+    }
 }
 
 impl Case {
-    const ALL: [Case; 12] = [
+    const ALL: [Case; 18] = [
         Case::Run,
         Case::Step,
         Case::Fire,
@@ -123,6 +152,12 @@ impl Case {
         Case::SmallThread,
         Case::SmallAsync,
         Case::SmallObserved,
+        Case::CarryingFire(Carried::OneBy100),
+        Case::CarryingFire(Carried::TenBy100),
+        Case::CarryingFire(Carried::HundredBy10),
+        Case::CarryingRun(Carried::OneBy100),
+        Case::CarryingRun(Carried::TenBy100),
+        Case::CarryingRun(Carried::HundredBy10),
     ];
 
     fn name(self) -> &'static str {
@@ -139,6 +174,12 @@ impl Case {
             Case::SmallThread => "small-thread",
             Case::SmallAsync => "small-async",
             Case::SmallObserved => "small-observed",
+            Case::CarryingFire(Carried::OneBy100) => "fire-1x100",
+            Case::CarryingFire(Carried::TenBy100) => "fire-10x100",
+            Case::CarryingFire(Carried::HundredBy10) => "fire-100x10",
+            Case::CarryingRun(Carried::OneBy100) => "run-1x100",
+            Case::CarryingRun(Carried::TenBy100) => "run-10x100",
+            Case::CarryingRun(Carried::HundredBy10) => "run-100x10",
         }
     }
 
@@ -156,6 +197,18 @@ impl Case {
             Case::SmallThread => "runs of the echo net, the function on a thread",
             Case::SmallAsync => "runs of the echo net, an async function",
             Case::SmallObserved => "runs of the echo net, inline, an observer keeping events",
+            Case::CarryingFire(Carried::OneBy100) => "fire beside 1 net with 100 reservations",
+            Case::CarryingFire(Carried::TenBy100) => {
+                "fire beside 10 nets with 100 reservations each"
+            }
+            Case::CarryingFire(Carried::HundredBy10) => {
+                "fire beside 100 nets with 10 reservations each"
+            }
+            Case::CarryingRun(Carried::OneBy100) => "run beside 1 net with 100 reservations",
+            Case::CarryingRun(Carried::TenBy100) => "run beside 10 nets with 100 reservations each",
+            Case::CarryingRun(Carried::HundredBy10) => {
+                "run beside 100 nets with 10 reservations each"
+            }
         }
     }
 
@@ -167,9 +220,17 @@ impl Case {
         )
     }
 
+    /// What its net carries, for a carrying case.
+    fn carried(self) -> Option<Carried> {
+        match self {
+            Case::CarryingFire(carried) | Case::CarryingRun(carried) => Some(carried),
+            _ => None,
+        }
+    }
+
     /// The firings of one run from `tokens` tokens.
     fn firings(self, tokens: u64) -> u64 {
-        if self.is_small() {
+        if self.is_small() || self.carried().is_some() {
             tokens
         } else {
             tokens * FIRINGS_PER_TOKEN
@@ -290,7 +351,7 @@ fn drive(case: Case, bench: &mut Bench, tokens: u64) {
             }
         }
         Case::Plain => unreachable!("the plain loop has no net"),
-        _ => unreachable!("a small-net case drives the echo net"),
+        _ => unreachable!("a small-net or a carrying case drives the echo net"),
     }
 }
 
@@ -372,6 +433,7 @@ fn check(case: Case, bench: &Bench, tokens: u64, expected: &[u64]) {
 /// The echo net, the small net of the small-net cases.
 struct Echo {
     net: Net,
+    echo: TransitionId,
     inputs: PlaceRef<u64>,
     outputs: PlaceRef<u64>,
 }
@@ -388,20 +450,25 @@ fn echo_net(tokens: u64, case: Case, spawner: Option<&Spawner>) -> Echo {
     b.assert_acyclic();
     let arcs = (TakeArc::new(inputs).named("value"),);
     let along = (outputs.named("echoed").at_most_any(),);
-    match case {
-        Case::SmallAsync => {
-            b.transition_async("Echo", arcs, along, |value: Loan<u64>| async move {
-                (echo(*value),)
-            });
-        }
-        Case::SmallThread => {
-            b.transition("Echo", arcs, along, |value: Lent<u64>| (echo(*value),));
-        }
-        _ => {
-            b.transition("Echo", arcs, along, |value: Lent<u64>| (echo(*value),))
-                .inline();
-        }
+    if let Some(carried) = case.carried() {
+        let (nets, reserved) = carried.counts();
+        let desks = b.place_nested::<Net>("Desks");
+        b.seed(desks, (0..nets).map(|_| desk(reserved)));
     }
+    let echo = match case {
+        Case::SmallAsync => b
+            .transition_async("Echo", arcs, along, |value: Loan<u64>| async move {
+                (echo(*value),)
+            })
+            .id(),
+        Case::SmallThread => b
+            .transition("Echo", arcs, along, |value: Lent<u64>| (echo(*value),))
+            .id(),
+        _ => b
+            .transition("Echo", arcs, along, |value: Lent<u64>| (echo(*value),))
+            .inline()
+            .id(),
+    };
     let mut net = b.build().expect("the echo net builds");
     if let Some(spawner) = spawner {
         net.set_spawner(spawner.clone())
@@ -409,9 +476,72 @@ fn echo_net(tokens: u64, case: Case, spawner: Option<&Spawner>) -> Echo {
     }
     Echo {
         net,
+        echo,
         inputs,
         outputs,
     }
+}
+
+/// A net the echo net of a carrying case carries: `Forms`, holding `reserved`
+/// tokens, and `Sign`, which takes one, waits for its launch and may have a
+/// firing for each at once.
+fn desk(reserved: usize) -> Net {
+    let mut b = NetBuilder::new();
+    let forms = b.place::<u64>("Forms");
+    b.seed(forms, 0..reserved as u64);
+    b.transition(
+        "Sign",
+        (TakeArc::new(forms).named("form"),),
+        (),
+        |_: Lent<u64>| {},
+    )
+    .auto_concurrency(u32::try_from(reserved).expect("a few"))
+    .waits_for_launch()
+    .inline();
+    b.build().expect("the desk builds")
+}
+
+/// Reserves, by a step of each net in `Desks` of `net`, the firings of its
+/// `Sign`: a net with one is seeded in no place.
+fn reserve(net: &mut Net) {
+    let desks = net.place_named("Desks").expect("Desks");
+    let tokens: Vec<_> = net.tokens(desks).map(|(token, _)| token).collect();
+    for token in tokens {
+        net.nested_scope(desks, token, |nets| {
+            nets[0].1.step().expect("a step is refused nothing");
+        })
+        .expect("nothing holds a desk");
+    }
+}
+
+/// One run of a carrying case, a fresh net from `tokens` tokens, checked: how
+/// long its fires or its run took. What the carried nets hold reserved stays
+/// so.
+fn time_carrying(case: Case, carried: Carried, tokens: u64) -> Duration {
+    let name = case.name();
+    let mut bench = echo_net(tokens, case, None);
+    reserve(&mut bench.net);
+    let started = Instant::now();
+    if matches!(case, Case::CarryingFire(_)) {
+        for _ in 0..tokens {
+            bench
+                .net
+                .fire(bench.echo)
+                .expect("a named fire is refused nothing");
+        }
+    } else {
+        drivers::run(&mut bench.net, Mode::Sequential, Limits::default())
+            .expect("the run fails nothing");
+    }
+    let elapsed = started.elapsed();
+    let counts = bench.net.counts();
+    assert_eq!((counts.landed, counts.failed), (tokens, 0), "{name}");
+    let echoed: Vec<u64> = (0..tokens).collect();
+    assert_eq!(values(&bench.net, bench.outputs), echoed, "{name}: Outputs");
+    let (nets, reserved) = carried.counts();
+    let held = bench.net.in_flight_summary().reserved;
+    assert_eq!(held, nets * reserved, "{name}: firings reserved");
+    elapsed
 }
 
 /// The spawner of a Tokio runtime with threads of its own, for the async
@@ -599,6 +729,8 @@ fn measure(case: Case, tokens: u64, repeats: usize, runs: usize, spawner: Option
     let sample = || {
         if case.is_small() {
             time_small(case, tokens, runs, spawner)
+        } else if let Some(carried) = case.carried() {
+            time_carrying(case, carried, tokens)
         } else {
             time_once(case, tokens, &expected)
         }
@@ -904,7 +1036,8 @@ struct Asked {
 
 const USAGE: &str = "usage: firing [--case NAME] [--tokens N] [--runs R] [--repeats R] [--json PATH]\n\
      cases: run, step, fire, concurrent, observed, recorded, threads, plain, small-inline,\n\
-     small-thread, small-async, small-observed\n\
+     small-thread, small-async, small-observed, fire-1x100, fire-10x100, fire-100x10,\n\
+     run-1x100, run-10x100, run-100x10\n\
      N, the benchmark net's tokens, is even and at least 2; R is at least 1";
 
 fn asked(arguments: impl IntoIterator<Item = String>) -> Result<Asked, String> {
@@ -988,6 +1121,8 @@ fn main() -> ExitCode {
     for &case in &asked.cases {
         let tokens: &[u64] = if case.is_small() {
             &SMALL_TOKENS
+        } else if case.carried().is_some() {
+            &CARRYING_TOKENS
         } else {
             &asked.tokens
         };

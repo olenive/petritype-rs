@@ -61,8 +61,8 @@ place.
   the path visible in the drawing and the log.
 - **One stepping rule per place that holds nets**, inner first by default.
   Inner first gives nesting a meaning that fits in one line: whenever the
-  outer net fires, the inside is at rest. An inside that never comes to
-  rest stops the outer net under inner first, so such a place is set to
+  outer net fires, the inside has nothing to launch. An inside that always
+  has stops the outer net under inner first, so such a place is set to
   take turns or passive. The rule per place replaced one policy for a whole
   tree, with nothing kept of the old one.
 - **In Rust, a port is a window**: the outer net has a slot and a `PlaceId`

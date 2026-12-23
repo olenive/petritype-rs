@@ -186,14 +186,16 @@
 //! the nets a rule lets go go together:
 //!
 //! - the nets of the **inner-first** places launch first, all of them, and
-//!   the rest of the round waits until every one is at rest, having
-//!   nothing to launch and nothing in flight, so that the net around them
-//!   fires only with the inside at rest;
+//!   the rest of the round waits until every one has nothing to launch and
+//!   what the run launched in them has landed. A firing there that the
+//!   program launched, before the run or as it goes, holds nothing back,
+//!   nor does a later try, as in an unnamed fire;
 //! - the **ring** comes next: the net's own sweep and a round of every net
 //!   of the take-turns places, each in every pass, from where the ring's
 //!   cursor says, so that none waits for another to come to rest;
 //! - the nets of the **outer-first** places launch, all of them, once every
-//!   net of the ring is at rest and nothing of the net's own is in flight;
+//!   net of the ring has nothing to launch, what the run launched in them
+//!   has landed, and nothing of the net's own is in flight;
 //! - the nets of **passive** places, and the nets a transition function
 //!   holds, are never stepped by the driver.
 //!
@@ -2348,9 +2350,9 @@ impl Pass<'_> {
     /// bands of the [`Stepping`](crate::Stepping) rules, where each net
     /// a band lets go launches what its own rules let go, all of them
     /// together, and a band goes only once every net of the bands before it
-    /// is at rest, having launched nothing and having nothing the driver
-    /// launched still in flight. Returns how many firings it launched, the
-    /// nets inside it included.
+    /// is done, having launched nothing and having no firing the run
+    /// launched still on its first try ([`Crew::inside`]). Returns how many
+    /// firings it launched, the nets inside it included.
     ///
     /// 1. Every net in an inner-first place.
     /// 2. The ring, from where its cursor says: this net's own step and
@@ -2378,14 +2380,14 @@ impl Pass<'_> {
         }
         let mut launched = 0;
         let round = net.round();
-        let mut at_rest = true;
+        let mut done = true;
         for member in &round.inner_first {
             if !self.ending.is_clear() || self.blocked {
                 return launched;
             }
-            at_rest &= self.member(net, member, way, &mut launched);
+            done &= self.member(net, member, way, &mut launched);
         }
-        if !at_rest {
+        if !done {
             return launched;
         }
         for turn in &round.ring {
@@ -2399,18 +2401,18 @@ impl Pass<'_> {
                     if own > 0 {
                         net.took_own_turn();
                     }
-                    at_rest &= own == 0 && !net.has_in_flight();
+                    done &= own == 0 && !net.has_in_flight();
                 }
                 Turn::Member(member) => {
                     let before = launched;
-                    at_rest &= self.member(net, member, way, &mut launched);
+                    done &= self.member(net, member, way, &mut launched);
                     if launched > before {
                         net.ring_cursor = Some(member.id);
                     }
                 }
             }
         }
-        if !at_rest {
+        if !done {
             return launched;
         }
         // Asked afresh: this net's own step may have taken a token that
@@ -2427,9 +2429,9 @@ impl Pass<'_> {
     /// A member's round, inside it, its launches added to `launched`,
     /// unless it is a subnet held still by a firing of `net` in flight, it
     /// is held still for a firable transition that waits ([`NetHeld`]), or
-    /// its token is no longer where it was. True when it is at rest: it
-    /// launched nothing in this pass, and nothing the driver tracks inside
-    /// it is in flight.
+    /// its token is no longer where it was. True when it is done: it
+    /// launched nothing in this pass, and what the run launched inside it
+    /// has landed (`nets-inside-nets.md` 23).
     fn member(
         &mut self,
         net: &mut Net,
@@ -2585,7 +2587,8 @@ impl Seats for CrewSeats<'_> {
         self.tally.launched += 1;
         self.launched += 1;
         self.note_timed(net, &firing);
-        self.crew.launched(net, self.way.clone(), firing);
+        self.crew
+            .launched(net, self.way.clone(), firing, Launched::ByTheRun);
     }
 
     /// Counted as a firing the run began, and so as a change in the round,
@@ -2600,7 +2603,8 @@ impl Seats for CrewSeats<'_> {
     /// counted once, at its first launch.
     fn tried(&mut self, net: &Net, firing: Firing) {
         self.launched += 1;
-        self.crew.launched(net, self.way.clone(), firing);
+        self.crew
+            .launched(net, self.way.clone(), firing, Launched::Earlier);
     }
 
     fn wake(&self) -> Option<&crate::firing::Wake> {
@@ -2744,12 +2748,26 @@ struct Airborne {
     mark: Weak<FlightMark>,
     /// Where it stands in the order of the run's launches.
     launched: u64,
+    /// Whose launch began it.
+    by: Launched,
     /// Its transition's name: what its failure says should its net be gone
     /// when it runs out of time.
     name: String,
     /// Whether its transition function has come home, or it ended, its
     /// result waiting to be landed or accounted for.
     home: bool,
+}
+
+/// Whether a try airborne is the first of a firing the run launched, for
+/// which the net around an inner-first place waits
+/// (`nets-inside-nets.md` 23).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Launched {
+    /// It is: the run chose the firing and launched it.
+    ByTheRun,
+    /// The run took the firing over, or it is a later try, which holds
+    /// nothing back, as its firing did not between tries (`firing.md` 26).
+    Earlier,
 }
 
 /// The idle workers of a crew, each by the sender of a channel of its own
@@ -2812,8 +2830,8 @@ struct Crew {
     /// and its id there.
     airborne: HashMap<(NetId, FiringId), Airborne>,
     /// For each net inside the one the driver runs, by id, how many of the
-    /// firings airborne are in it or in a net inside it: what keeps it from
-    /// being at rest in a pass.
+    /// firings airborne that the run launched, on their first try, are in it
+    /// or in a net inside it: what the net around it waits for in a pass.
     inside: HashMap<NetId, usize>,
     /// What starts a worker's thread: [`hire`], but for a test.
     hire: Hire,
@@ -2904,7 +2922,7 @@ impl Crew {
                 let Some(firing) = net.firing_in_flight(flight.id) else {
                     continue;
                 };
-                self.launched(net, way.clone(), firing);
+                self.launched(net, way.clone(), firing, Launched::Earlier);
             }
         }
         net.each_net_within(&mut |step, inner| {
@@ -2982,9 +3000,11 @@ impl Crew {
     /// Its share of the thread limit is counted in until the run takes it
     /// back to land or end it, and the run is told when its function comes
     /// home.
-    fn launched(&mut self, net: &Net, way: Way, firing: Firing) {
-        for level in &way {
-            *self.inside.entry(level.id).or_default() += 1;
+    fn launched(&mut self, net: &Net, way: Way, firing: Firing, by: Launched) {
+        if by == Launched::ByTheRun {
+            for level in &way {
+                *self.inside.entry(level.id).or_default() += 1;
+            }
         }
         let slot = &net.transitions[firing.transition.0 as usize];
         let flight = slot
@@ -2999,6 +3019,7 @@ impl Crew {
                 watch: Arc::clone(&flight.watch),
                 mark: Weak::clone(&flight.mark),
                 launched: self.launches,
+                by,
                 name: slot.name.clone(),
                 home: false,
                 firing,
@@ -3139,8 +3160,8 @@ impl Crew {
         })
     }
 
-    /// How many of the firings airborne are in the net `id`, or in a net
-    /// inside it.
+    /// How many of the firings airborne that the run launched, on their
+    /// first try, are in the net `id`, or in a net inside it.
     fn inside(&self, id: NetId) -> usize {
         self.inside.get(&id).copied().unwrap_or(0)
     }
@@ -3312,7 +3333,8 @@ impl Crew {
     /// end it: one fewer airborne, and fewer inside each net on its way.
     fn taken(&mut self, key: (NetId, FiringId)) -> Option<Airborne> {
         let each = self.airborne.remove(&key)?;
-        for level in &each.way {
+        let counted = (each.by == Launched::ByTheRun).then_some(&each.way);
+        for level in counted.into_iter().flatten() {
             if let Entry::Occupied(mut count) = self.inside.entry(level.id) {
                 *count.get_mut() -= 1;
                 if *count.get() == 0 {
@@ -4284,7 +4306,7 @@ mod tests {
         let seat = crew.seat(net, transition).unwrap().expect("a thread");
         let launched = net.launch_on(transition, seat, 0.0).unwrap();
         let firing = net.start(launched);
-        crew.launched(net, Way::new(), firing);
+        crew.launched(net, Way::new(), firing, Launched::ByTheRun);
     }
 
     /// A worker the system refuses a run while a function of the run is in
@@ -4302,7 +4324,7 @@ mod tests {
         let seat = crew.seat(&net, first).unwrap().expect("a thread");
         let launched = net.launch_on(first, seat, 0.0).unwrap();
         let firing = net.start(launched);
-        crew.launched(&net, Way::new(), firing.clone());
+        crew.launched(&net, Way::new(), firing.clone(), Launched::ByTheRun);
         crew.hire = Box::new(no_worker);
         assert!(crew.seat(&net, second).unwrap().is_none(), "a wait");
 
@@ -4640,7 +4662,7 @@ mod tests {
             let seat = crew.seat(&net, fetch).unwrap().expect("a task");
             let launched = net.launch_on(fetch, seat, 0.0).unwrap();
             let firing = net.start(launched);
-            crew.launched(&net, Way::new(), firing.clone());
+            crew.launched(&net, Way::new(), firing.clone(), Launched::ByTheRun);
             let mut task = tasks.lock().unwrap().pop().expect("spawned");
             let polled = Pin::new(&mut task).poll(&mut Context::from_waker(Waker::noop()));
             assert!(polled.is_pending(), "the function waits");

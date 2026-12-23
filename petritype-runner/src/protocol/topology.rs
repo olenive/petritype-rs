@@ -287,8 +287,9 @@ pub enum KeyKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stepping {
-    /// `"inner_first"`, the default: the nets fire until they are at rest
-    /// before the net around them fires.
+    /// `"inner_first"`, the default: the nets fire until they have nothing
+    /// to launch, and what a run launched in them has landed, before the net
+    /// around them fires.
     InnerFirst,
     /// `"take_turns"`: the net around them and each net here fire in turn.
     TakeTurns,

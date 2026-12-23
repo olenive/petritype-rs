@@ -176,16 +176,11 @@ fn in_the_box(net: &Net, boxes: PlaceRef<Net>, place: PlaceRef<u32>) -> Vec<u32>
 /// still held; the next round changes nothing but the hold, which its
 /// choice ends, `Ship` waiting only for the reservation then. A round more
 /// fires `Note`, so the run goes on and fires it, and then waits for
-/// `Check`'s launch. A concurrent run launches nothing of the net around
-/// while a net of an inner-first place has something in flight, so it
-/// never launches `Release` there: the box takes turns for it.
+/// `Check`'s launch.
 #[test]
 fn a_run_fires_in_a_net_whose_hold_its_round_ended_though_the_round_changed_nothing_else() {
     for stepping in [Stepping::InnerFirst, Stepping::TakeTurns] {
         for mode in [Mode::Sequential, Mode::Concurrent] {
-            if (stepping, mode) == (Stepping::InnerFirst, Mode::Concurrent) {
-                continue;
-            }
             for moving in [false, true] {
                 let case = format!("{stepping:?}, {mode:?}, the clock moving: {moving}");
                 let gate = Gate::new();

@@ -722,8 +722,8 @@ A passive place is in no band; only the program steps its nets, through
 places in declaration order, a place's tokens oldest first, a token's nets
 in `nets()` order. Each level follows the rules of its own places, and one
 deep step fires at most one transition in the whole tree. Why each rule:
-inner first means that whenever the outer net fires, the inside is at rest
-(a net there that never comes to rest stops the net around it, and its
+inner first means that whenever the outer net fires, the inside has nothing
+to launch (a net there that always has stops the net around it, and its
 place takes turns or is passive instead); take turns means that no live
 member waits longer than one round, however busy the others are; outer
 first is the order every deep step had before 2026-11-21, and starves the
@@ -1312,10 +1312,12 @@ goes over the whole tree, every net launching its own sweep within the
 tree's one thread limit, a firing landed in its net by its way down.
 
 - **The rules keep their meaning** (§6.6); what changes is that the nets a
-  band lets go go together. Band 1 waits until every inner-first member is
-  at rest; in band 2 the net's own sweep and every take-turns member's
-  round go in every pass, none waiting for another; band 3 goes once the
-  ring is at rest and nothing of the net's own is in flight.
+  band lets go go together. Band 1 waits until every inner-first member
+  has nothing to launch and what the run launched there has landed, a
+  firing the program launched holding nothing back; in band 2 the net's
+  own sweep and every take-turns member's round go in every pass, none
+  waiting for another; band 3 goes once the same holds of the ring and
+  nothing of the net's own is in flight.
 - **Busy tokens.** A token one of whose nets has a firing in flight, at
   any depth, is busy until every one has landed: an arc that takes or reads
   passes it over, and a reset arc waits until none is busy. This keeps a

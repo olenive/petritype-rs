@@ -810,12 +810,27 @@ fn values_compare_by_kind_and_value() {
         .query(&Query::from(Filter::equal("value", KeyValue::Int(1))))
         .unwrap();
     assert_eq!(one.len(), 1);
-    for value in [KeyValue::from("1"), true.into(), 1.0.into()] {
+    // The refusal writes the value as it is, a string in quotes, so that
+    // `"1"` reads apart from `1`.
+    for (value, written) in [
+        (KeyValue::from("1"), "\"1\""),
+        ("say \"hi\"".into(), "\"say \\\"hi\\\"\""),
+        (true.into(), "true"),
+        (1.0.into(), "1.0"),
+        (1.5.into(), "1.5"),
+    ] {
         let error = net
             .query(&Query::from(Filter::equal("value", value.clone())))
             .expect_err("a value of another kind");
+        let refused = refusal(error);
         assert_eq!(
-            refusal(error),
+            refused.to_string(),
+            format!(
+                "key \"value\" of place \"Values\" is a whole number, and is compared with {written}"
+            )
+        );
+        assert_eq!(
+            refused,
             FilterRefusal::ValueOfAnotherKind {
                 place: "Values".to_owned(),
                 key: "value".to_owned(),

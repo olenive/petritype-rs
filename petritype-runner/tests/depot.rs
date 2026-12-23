@@ -1107,6 +1107,29 @@ fn a_parcel_with_no_courier_has_the_key_left_off_on_the_wire() {
     assert_eq!(over["count"], 0, "20.0 is not over 20");
 }
 
+/// A filter refused for a value of another kind than its key writes the
+/// value as it is, a string in quotes and a number as a number.
+#[test]
+fn a_filter_refused_for_its_value_writes_the_value_as_it_is() {
+    let mut wire = Wire::loaded();
+    for (key, value, written) in [
+        ("zone", json!("north"), "\"north\""),
+        ("zone", json!(true), "true"),
+        ("courier", json!(3), "3"),
+        ("courier", json!(2.5), "2.5"),
+    ] {
+        let filter = json!({"function": "equal", "key": key, "value": value});
+        let lines = wire.send("query", json!({ "filter": filter }));
+        let message = lines.last().expect("an answer")["error"]["message"]
+            .as_str()
+            .expect("words");
+        assert!(
+            message.ends_with(&format!(", and is compared with {written}")),
+            "{message}"
+        );
+    }
+}
+
 /// A request's filter is the standard ones alone, in their shape: a
 /// function the runner does not have, a filter over all, equality on the
 /// fraction key, and a value beside a parameter are each `invalid_params`.

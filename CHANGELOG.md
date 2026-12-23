@@ -137,6 +137,7 @@ Async transition functions, as in the Python library, and protocol version 4, wh
 - **A change that alters what a reader of the protocol is told: an `advance` refused `due_first` for something due in the loaded net names that net** (PROTOCOL.md §3), as in the Python runner: `transition "Stir" of net "bakery" is due to fire at ...`, where it named only a net inside.
 - **A change that can alter how a program behaves: a duplicate numbers its firings from 1, and so does each net inside it** (`rules/from-outside.md` 15), as in the Python library, whatever the template's factory fired as it built them. Its ids went on from the factory's.
 - **A change that alters a message: a timing whose function panics is told with the panic's words**, `the timing of transition "Bake" panicked: no oven`, by `SelectionFailed`, a run's error and the runner's `net_function_failed` and `execution_stopped`, as a panicking wait between tries is. It said the timing answered no instant, which one that answers `None` still says. The type and its fault are as before.
+- **A change that alters a message: a filter refused for a value of another kind than its key writes the value as it is**, `is compared with 3` or `"north"`, as in the Python library, where it wrote `Int(3)` and `Str("north")`.
 
 ## 0.5.0, 2026-12-15
 

@@ -2334,7 +2334,7 @@ pub enum FilterRefusal {
     /// A fixed value of another kind than its key: a whole number may
     /// stand for a number with a fraction, and true and false are never
     /// numbers.
-    #[error("key {key:?} of place {place:?} is {kind}, and is compared with {value:?}")]
+    #[error("key {key:?} of place {place:?} is {kind}, and is compared with {}", value_words(.value))]
     ValueOfAnotherKind {
         /// The place whose key it is.
         place: String,
@@ -6850,6 +6850,18 @@ fn key_sentence(place: &str, key: &str, value: &KeyValue) -> String {
         "place {place:?} refuses a token whose key {key:?} is {value}: a number with a fraction \
          is finite"
     )
+}
+
+/// A key's value in a sentence: a string in quotes, so that `"3"` reads
+/// apart from `3`, and any other as Rust writes it.
+fn value_words(value: &KeyValue) -> String {
+    match value {
+        KeyValue::Str(value) => format!("{value:?}"),
+        KeyValue::Int(value) => value.to_string(),
+        KeyValue::Bool(value) => value.to_string(),
+        // `1.0`, not the `1` of a whole number.
+        KeyValue::Float(value) => format!("{value:?}"),
+    }
 }
 
 /// The message of a [`LevelRefusal::RoomDiffers`].

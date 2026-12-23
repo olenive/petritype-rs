@@ -31,6 +31,11 @@ use super::{Arg, Holding, LetGo, call_function, loans};
 /// a panic message and a debugger show.
 const FUNCTION_THREAD: &str = "petritype call";
 
+/// How many of the writes refused to one firing's functions are kept for an
+/// error that quotes them: a function that goes on past refusal after
+/// refusal, a token of its own named in each, keeps no more.
+const REFUSED_KEPT: usize = 32;
+
 /// A failure's error, erased.
 pub(crate) type BoxedError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -122,9 +127,10 @@ pub(crate) struct FunctionWatch {
     /// nets its own way, where it is an error of the library's or quotes a
     /// write refused to the function.
     late_error: OnceLock<(String, Option<Box<Said>>)>,
-    /// The writes refused to the function that a late error of its own may
-    /// quote, each once: the one its hold kept before the engine abandoned
-    /// it, its nets as the hold recorded them, and each refused since.
+    /// The writes refused to the firing's function, in this try and those
+    /// before it, each once, its nets as the hold recorded them: what an
+    /// error of the function's own may quote. The first
+    /// [`REFUSED_KEPT`] of them.
     refused: Mutex<Vec<Quotable>>,
     /// The function's own failure, or its placement function's, as it
     /// returned late, or a panic of an async function's future as the
@@ -358,6 +364,7 @@ impl FunctionWatch {
     pub(crate) fn for_try(before: &FunctionWatch, try_number: u32) -> FunctionWatch {
         let watch = FunctionWatch {
             try_number,
+            refused: Mutex::new(before.refused()),
             ..FunctionWatch::new(before.firing, before.limit, Arc::clone(&before.clock))
         };
         if let Some(due_at) = before.due_at() {
@@ -911,7 +918,6 @@ impl FunctionWatch {
         let hold = self.hold.get().and_then(Weak::upgrade)?;
         if let Some(refusal) = hold.take_refusal() {
             let nets = hold.refused_nets();
-            self.keep_refused(&refusal, nets);
             let (told, _) = told_after(ErasedOutcome::Refused(Box::new((
                 Arc::new(refusal),
                 ErasedOutcome::Ok(Vec::new()),
@@ -924,13 +930,24 @@ impl FunctionWatch {
     }
 
     /// Keeps `refusal`, a write refused to the function, which names
-    /// `nets`, for a late error that passes it on, which its return tells.
-    pub(crate) fn keep_refused(&self, refusal: &NetError, nets: Option<RefusedNets>) {
-        let refusal = Quotable::of(refusal, nets);
+    /// `nets`, for an error of the function's own that quotes it.
+    pub(crate) fn keep_refused(&self, refusal: &NetError, nets: RefusedNets) {
         let mut kept = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        if !kept.contains(&refusal) {
-            kept.push(refusal);
+        if kept.len() < REFUSED_KEPT {
+            let refusal = Quotable::of(refusal, Some(nets));
+            if !kept.contains(&refusal) {
+                kept.push(refusal);
+            }
         }
+    }
+
+    /// The writes refused to the firing's function, in this try and those
+    /// before it ([`keep_refused`](FunctionWatch::keep_refused)).
+    pub(crate) fn refused(&self) -> Vec<Quotable> {
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Calls `keep` under the lock of the phase, unless the engine has
@@ -998,10 +1015,7 @@ impl FunctionWatch {
     /// refusal does.
     fn keep_late_error(&self, error: &(dyn std::error::Error + 'static)) {
         let text = failure_text(error, None);
-        let refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-        let said = Said::quoting(&text, &refused)
-            .or_else(|| Said::of_failure((error, None), None))
-            .map(Box::new);
+        let said = Said::told(error, None, &self.refused()).map(Box::new);
         let _ = self.late_error.set((text, said));
     }
 

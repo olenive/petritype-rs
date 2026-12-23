@@ -1097,10 +1097,10 @@ impl Owner {
             if own_panic && self.loaded_ref().running.is {
                 self.stop_on(
                     "panic",
-                    format!(
+                    self.loaded_ref().read_out(&format!(
                         "the net's own code panicked landing a firing: {}",
                         panic_message(panic.as_ref())
-                    ),
+                    )),
                     out,
                 );
             }
@@ -1117,12 +1117,8 @@ impl Owner {
     pub(super) fn stop_on_key(&mut self, refused: &petritype::KeyRefused, out: &mut Vec<Outgoing>) {
         let refused = super::innermost_first(refused);
         let data = self.loaded_ref().key_failure(&refused);
-        self.stop_failing(
-            "key_failed",
-            (super::KEY_FAILED, refused.to_string()),
-            Some(data),
-            out,
-        );
+        let words = self.loaded_ref().read_out(&refused.to_string());
+        self.stop_failing("key_failed", (super::KEY_FAILED, words), Some(data), out);
     }
 
     /// Notes, once a call of a running net's own is told, whether it met a
@@ -1443,12 +1439,13 @@ impl Owner {
     ) {
         let refused = super::innermost_first(refused);
         let data = self.loaded_ref().key_failure(&refused);
+        let message = self.loaded_ref().read_out(&refused.to_string());
         push(
             out,
             Notification::KeyFailed {
                 data,
                 error_type: super::KEY_FAILED.to_owned(),
-                message: refused.to_string(),
+                message,
                 marking_stamp: self.marking_stamp,
                 running: self.loaded_ref().running.is,
                 running_stamp: self.loaded_ref().running.stamp,
@@ -2037,7 +2034,10 @@ pub(super) fn panicked(
                 met_an_error(
                     act,
                     done,
-                    &format!("the net's own code panicked: {}", panic_message(payload)),
+                    &loaded.read_out(&format!(
+                        "the net's own code panicked: {}",
+                        panic_message(payload)
+                    )),
                 ),
             )
         },

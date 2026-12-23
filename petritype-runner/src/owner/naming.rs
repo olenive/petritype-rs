@@ -52,6 +52,16 @@ impl Loaded {
         renamed(&words, &nets)
     }
 
+    /// `text`, words of the program's, a panic's or an error's that is text
+    /// alone, as the wire tells them: each net it names by the core's id as
+    /// the wire names it, and no other id it spells as the core's messages do
+    /// ([`petritype::for_a_reader`]).
+    pub(super) fn read_out(&self, text: &str) -> String {
+        petritype::for_a_reader(text, &mut |mention| {
+            wire_of(mention, (self.net.id(), self.name), &self.inner).to_string()
+        })
+    }
+
     /// The answer to a request to the net `levels` lead to that the core
     /// refused with `error`: its code, and its words as
     /// [`said`](Loaded::said) gives them.
@@ -286,7 +296,7 @@ impl Loaded {
             None if failed.path.is_empty() => String::new(),
             None => return NetError::SelectionFailed(failed.clone()).message_naming(None, None),
         };
-        failed.message_naming(&net)
+        self.read_out(&failed.message_naming(&net))
     }
 }
 

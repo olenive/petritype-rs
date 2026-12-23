@@ -677,6 +677,8 @@ pub use priority::{
 pub use reach::{Reach, Removal};
 pub use routing::{Either, RoutedOutput};
 pub use said::NetMention;
+#[doc(hidden)]
+pub use said::for_a_reader;
 pub use snapshot::Snapshot;
 pub use summary::{InFlightSummary, LongestFiring};
 #[cfg(feature = "serde")]

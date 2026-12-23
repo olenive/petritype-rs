@@ -298,6 +298,7 @@ impl Net {
             let said = crate::said::Said::of_failure(
                 (&*error, nets),
                 later.as_deref().map(|later| (later, later_nets)),
+                &watch.refused(),
             );
             (
                 Event::TryFailed {

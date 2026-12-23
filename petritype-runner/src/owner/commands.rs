@@ -11,7 +11,7 @@ use petritype::{
 };
 use serde_json::{Value, json};
 
-use crate::errors::{CoreError, Named, code_of, renamed};
+use crate::errors::{CoreError, Named, code_of, of_nets_not_loaded, renamed};
 use crate::protocol::{self, ErrorCode, Notification};
 use crate::registry::Params;
 use crate::translate::{self, Names};
@@ -156,7 +156,7 @@ impl Owner {
                 return self.loaded_ref().key_failed(refused);
             }
             let added = added_to(within, &flushed.events).is_some();
-            broke("an inject", payload.as_ref(), added)
+            broke(self.loaded_ref(), "an inject", (payload.as_ref(), added))
         })
     }
 
@@ -259,7 +259,7 @@ impl Owner {
                         PressError::Write(refused)
                         | PressError::Switch(refused)
                         | PressError::SetParam(refused) => self.loaded_ref().said(&[], refused),
-                        error => error.to_string(),
+                        error => self.loaded_ref().read_out(&error.to_string()),
                     };
                     return Err(RpcError::new(code_of(CoreError::Press(&error)), message));
                 }
@@ -277,10 +277,10 @@ impl Owner {
                     applied: wrote,
                     ..RpcError::new(
                         ErrorCode::Internal,
-                        format!(
+                        self.loaded_ref().read_out(&format!(
                             "control {control:?} panicked: {}",
                             panic_message(panic.as_ref())
-                        ),
+                        )),
                     )
                 });
             }
@@ -362,7 +362,7 @@ impl Owner {
         self.loaded_mut().let_go |= makes_due && (applied.is_ok() || wrote);
         applied
             .map(drop)
-            .map_err(|payload| broke(act, payload.as_ref(), wrote))
+            .map_err(|payload| broke(self.loaded_ref(), act, (payload.as_ref(), wrote)))
     }
 
     pub(super) fn load(
@@ -473,7 +473,10 @@ impl Owner {
             .map_err(|payload| {
                 RpcError::new(
                     ErrorCode::LoadFailed,
-                    format!("the factory panicked: {}", panic_message(payload.as_ref())),
+                    of_nets_not_loaded(&format!(
+                        "the factory panicked: {}",
+                        panic_message(payload.as_ref())
+                    )),
                 )
             })?
             .map_err(|error| RpcError::core(CoreError::Load(&error)))?;
@@ -694,15 +697,19 @@ fn added_to(within: Option<NetId>, events: &[Event]) -> Option<String> {
 /// `payload` of the net's own code: `internal`. Where its change was made,
 /// `stands`, the request is applied ([`RpcError::applied`]): sent again, it
 /// would be applied twice.
-fn broke(act: &str, payload: &(dyn std::any::Any + Send), stands: bool) -> RpcError {
+fn broke(
+    loaded: &Loaded,
+    act: &str,
+    (payload, stands): (&(dyn std::any::Any + Send), bool),
+) -> RpcError {
     RpcError {
         applied: stands,
         ..RpcError::new(
             ErrorCode::Internal,
-            format!(
+            loaded.read_out(&format!(
                 "the net's own code panicked during {act}: {}",
                 panic_message(payload)
-            ),
+            )),
         )
     }
 }

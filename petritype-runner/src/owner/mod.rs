@@ -1118,7 +1118,7 @@ impl Loaded {
         let refused = innermost_first(refused);
         RpcError {
             code: ErrorCode::KeyFailed,
-            message: format!("{KEY_FAILED}: {refused}"),
+            message: format!("{KEY_FAILED}: {}", self.read_out(&refused.to_string())),
             data: Some(Box::new(ErrorData::Key(self.key_failure(&refused)))),
             applied: true,
             unlaunched: None,

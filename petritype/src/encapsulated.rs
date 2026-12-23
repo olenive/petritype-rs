@@ -151,6 +151,8 @@ impl Hold {
     /// kept here. The function is answered its refusal either way.
     fn record(&self, refusal: NetError, nets: RefusedNets) {
         let watch = Arc::clone(&self.watch.lock().unwrap_or_else(PoisonError::into_inner));
+        // An error of the function's own may quote it, whenever it was met.
+        watch.keep_refused(&refusal, nets);
         watch.unless_abandoned(|| {
             let mut kept = self.refusal.lock().unwrap_or_else(PoisonError::into_inner);
             if kept.1.is_none() {
@@ -212,8 +214,6 @@ impl Hold {
             net,
             net_name: net_name.as_str().into(),
         };
-        // A late error of the function's may quote it.
-        watch.keep_refused(&refusal(), Some(RefusedNets { net, around: None }));
         Err(self.refuse_write(net, refusal))
     }
 

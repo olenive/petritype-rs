@@ -22,7 +22,7 @@ use crate::net::{Net, refused_key, slot_of};
 use crate::observe::Panic;
 use crate::place::{ErasedToken, KeptKeys, PlaceSlot, Taken};
 use crate::placement::PlacementError;
-use crate::said::Said;
+use crate::said::{Quotable, Said};
 use crate::transition::{Amount, OutputRule};
 
 use super::abandon::HeldBy;
@@ -48,6 +48,8 @@ struct Landing {
     times: Option<u32>,
     /// Where its outcome is kept for the program.
     end: Arc<End>,
+    /// The writes refused to its function, which its error may quote.
+    met: Vec<Quotable>,
 }
 
 /// A firing's failure as its landing finds it: what it fails with, of which
@@ -465,6 +467,7 @@ impl Net {
                 carried,
                 times: flight.times,
                 end: flight.end,
+                met: watch.refused(),
             };
             // Listed before the `Failed`, for an observer to read there.
             let held_by = if running {
@@ -552,6 +555,7 @@ impl Net {
                             carried: carried.clone(),
                             times: flight.times,
                             end: Arc::clone(&flight.end),
+                            met: Vec::new(),
                         };
                         self.would_fail(&landing, produced, &writes, limited)
                             .map(|(error, kind, nets)| (SharedError::from(error), kind, nets))
@@ -653,6 +657,7 @@ impl Net {
             carried,
             times: flight.times,
             end: flight.end,
+            met: watch.refused(),
         };
         // What the error said goes beside the `Failed`, for a caller that
         // names nets its own way.
@@ -1795,6 +1800,7 @@ impl Net {
             consumed,
             arcs,
             end,
+            met,
             ..
         } = firing;
         let Failure {
@@ -1828,6 +1834,7 @@ impl Net {
                 Said::of_failure(
                     (&*failed.error, refused_nets),
                     failed.later.as_deref().map(|later| (later, later_nets)),
+                    &met,
                 )
                 .map(Box::new)
             },

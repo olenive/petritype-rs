@@ -219,11 +219,20 @@ pub(crate) fn outside_words(error: CoreError<'_>) -> String {
     }
 }
 
+/// `text`, words of a factory's, which names nets of its own alone: each by
+/// the core's id as one that is not loaded, and no other id it spells as the
+/// core's messages do ([`petritype::for_a_reader`]).
+pub(crate) fn of_nets_not_loaded(text: &str) -> String {
+    petritype::for_a_reader(text, &mut |_| {
+        WireNet::NotLoaded { template: None }.to_string()
+    })
+}
+
 /// The words of a factory's error: a net given to a place with a firing
 /// reserved or in flight, the transition by its name alone and each net of
 /// the way to it as a net that is not loaded; a launch or a cancel
 /// control's transition the net does not have, without its id; any other in
-/// its own words.
+/// its own words ([`of_nets_not_loaded`]).
 pub(crate) fn load_words(error: &LoadError) -> String {
     if let LoadError::Build(
         BuildError::LaunchControlNode { transition, .. }
@@ -244,7 +253,7 @@ pub(crate) fn load_words(error: &LoadError) -> String {
         ..
     }) = error
     else {
-        return error.to_string();
+        return of_nets_not_loaded(&error.to_string());
     };
     let words = error.to_string().replacen(
         &format!("transition {name:?} ({transition:?})"),

@@ -957,9 +957,10 @@ impl Net {
     /// its message writes beside it, a token by its number, a place or a transition that does
     /// not exist without its id, and every net it names is written by `name`, given what the
     /// failure knew of the net ([`NetMention`]). So is the error of an
-    /// [`Event::FunctionReturned`], and a write refused to the function where its error quotes
-    /// it. Every other event, and a failure with an error of its transition function's own, is
-    /// as `drain_events` gives it.
+    /// [`Event::FunctionReturned`]. An error of the program's says so what it quotes of a
+    /// write refused to its firing's functions, or of an error of the library's in its source
+    /// chain, and keeps its other words, but that a net they name by its id, `net "NetId(7)"`,
+    /// is written by `name` too. Every other event is as `drain_events` gives it.
     ///
     /// A runner writes nets by the names on its wire this way, where a
     /// message says `NetId(7)` of a net no template built. What the text is
@@ -1022,10 +1023,11 @@ impl Net {
     ) -> Vec<Event> {
         self.take_record()
             .map(|(mut event, said)| {
-                if let Some(said) = said
-                    && let Some(error) = failure_error(&mut event)
-                {
-                    *error = said.render(&mut name);
+                if let Some(error) = failure_error(&mut event) {
+                    *error = match said {
+                        Some(said) => said.render(&mut name),
+                        None => crate::said::for_a_reader(error, &mut name),
+                    };
                 }
                 event
             })

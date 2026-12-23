@@ -612,6 +612,7 @@ impl Net {
                 crate::said::Said::of_failure(
                     (&*failed.error, None),
                     failed.later.as_deref().map(|later| (later, later_nets)),
+                    &loan_watch.refused(),
                 )
                 .map(Box::new)
             },
@@ -941,6 +942,7 @@ impl Net {
             let said = crate::said::Said::of_failure(
                 (&*failed.error, None),
                 failed.later.as_deref().map(|later| (later, None)),
+                &flight.watch.refused(),
             );
             let event = Event::Failed {
                 firing: flight.id,

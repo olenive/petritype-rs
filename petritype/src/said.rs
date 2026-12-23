@@ -136,33 +136,82 @@ impl Said {
         Said::of_pieces(pieces, &[])
     }
 
-    /// `text`, where it quotes any of `refusals`: the text with what each
-    /// says in place of each quote. `None` where it quotes none.
-    pub(crate) fn quoting(text: &str, refusals: &[Quotable]) -> Option<Said> {
+    /// `text`, which the program worded, where it quotes any of `refusals`:
+    /// with what each says in place of its quote, the longest first, so that
+    /// one whose words hold another's is found whole. `None` where it quotes
+    /// none.
+    fn quoting(text: &str, refusals: &[Quotable]) -> Option<Said> {
+        let mut quotes: Vec<(&String, &Said)> = refusals
+            .iter()
+            .flat_map(|each| each.words.iter().map(move |words| (words, &each.said)))
+            .filter(|(words, _)| text.contains(*words))
+            .collect();
+        quotes.sort_by_key(|(words, _)| std::cmp::Reverse(words.len()));
         let mut parts = vec![Part::Text(text.to_owned())];
-        let mut quotes = false;
-        for refusal in refusals {
-            for words in &refusal.words {
-                parts = parts
-                    .into_iter()
-                    .flat_map(|part| match part {
-                        Part::Text(text) if text.contains(words) => {
-                            quotes = true;
-                            let mut split = Vec::new();
-                            for (at, own) in text.split(words).enumerate() {
-                                if at > 0 {
-                                    split.extend(refusal.said.parts.iter().cloned());
-                                }
-                                split.push(Part::Text(own.to_owned()));
+        for (words, said) in &quotes {
+            parts = parts
+                .into_iter()
+                .flat_map(|part| match part {
+                    Part::Text(text) if text.contains(*words) => {
+                        let mut split = Vec::new();
+                        for (at, own) in text.split(*words).enumerate() {
+                            if at > 0 {
+                                split.push(Err(*said));
                             }
-                            split
+                            split.push(Ok(Part::Text(own.to_owned())));
                         }
-                        part => vec![part],
-                    })
-                    .collect();
-            }
+                        split
+                    }
+                    part => vec![Ok(part)],
+                })
+                .flat_map(|part| match part {
+                    Ok(part) => vec![part],
+                    Err(said) => said.parts.clone(),
+                })
+                .collect();
         }
-        quotes.then(|| Said::parts(parts))
+        if quotes.is_empty() {
+            return None;
+        }
+        let read_out = |part| match part {
+            Part::Text(text) => Said::program(text).parts,
+            part => vec![part],
+        };
+        Some(Said::parts(parts.into_iter().flat_map(read_out).collect()))
+    }
+
+    /// `text`, which the program worded and quotes no error kept for it: each
+    /// net it names by its id left for the caller to name ([`spelled`]).
+    fn program(text: String) -> Said {
+        match spelled(&text) {
+            Some(parts) => Said::parts(parts),
+            None => Said::text(text),
+        }
+    }
+
+    /// What `error` says ([`of`](Said::of)), `nets` as there, where its
+    /// firing's function was refused `met`: one of those is told with the
+    /// nets it named then, and so is one that an error of the program's
+    /// quotes, though nothing links the two.
+    pub(crate) fn told(
+        error: &(dyn Error + 'static),
+        nets: Option<RefusedNets>,
+        met: &[Quotable],
+    ) -> Option<Said> {
+        if let Some(said) = Said::of_library(error, nets) {
+            if met.is_empty() {
+                return Some(said);
+            }
+            let text = error.to_string();
+            let same = met.iter().find(|refusal| refusal.words[0] == text);
+            return Some(same.map_or(said, |refusal| refusal.said.clone()));
+        }
+        let mut quotable = met.to_vec();
+        quotable.extend(linked(error));
+        if quotable.is_empty() {
+            return None;
+        }
+        Said::quoting(&error.to_string(), &quotable)
     }
 
     /// The text, each net written by `name`.
@@ -187,10 +236,13 @@ impl Said {
     /// What a firing that failed with `error`, and `later` after it, says
     /// it failed with: [`of`](Said::of) each, joined as the message joins
     /// them, each with the nets a refusal it is names, as the firing's hold
-    /// recorded them; `None` where neither is the library's.
+    /// recorded them; `None` where each is told in its own words. `met` is
+    /// every write refused to the firing's functions, which an error of the
+    /// program's may quote.
     pub(crate) fn of_failure(
         (error, nets): (&(dyn Error + 'static), Option<RefusedNets>),
         later: Option<(&LaterFailure, Option<RefusedNets>)>,
+        met: &[Quotable],
     ) -> Option<Said> {
         // A try of the firing, the one a failing wait between tries followed
         // or the one it last failed before a deadline, a cancel or a copy
@@ -200,39 +252,47 @@ impl Said {
             let then = Said::of_failure(
                 (&*tried.error, tried.nets),
                 tried.later.as_deref().map(|later| (later, later.nets)),
+                met,
             );
-            let first = Said::of(error, nets);
+            let first = Said::told(error, nets, met);
             if first.is_none() && then.is_none() {
                 return None;
             }
-            let then = then
-                .unwrap_or_else(|| Said::text(failure_text(&*tried.error, tried.later.as_deref())));
-            let mut said = first.unwrap_or_else(|| Said::text(error.to_string()));
+            let then = then.unwrap_or_else(|| {
+                Said::program(failure_text(&*tried.error, tried.later.as_deref()))
+            });
+            let mut said = first.unwrap_or_else(|| Said::program(error.to_string()));
             said.lead();
             said.extend(Said::text(TRIED));
             said.extend(then);
             return Some(said);
         }
-        let first = Said::of(error, nets);
+        let first = Said::told(error, nets, met);
         let Some((later, later_nets)) = later else {
             return first;
         };
         let then: &(dyn Error + 'static) = &*later.error;
-        let after = Said::of(then, later_nets);
+        let after = Said::told(then, later_nets, met);
         if first.is_none() && after.is_none() {
             return None;
         }
-        let mut said = first.unwrap_or_else(|| Said::text(error.to_string()));
+        let mut said = first.unwrap_or_else(|| Said::program(error.to_string()));
         said.lead();
         said.extend(Said::text(format!("{THEN}{}: ", later.words())));
-        said.extend(after.unwrap_or_else(|| Said::text(then.to_string())));
+        said.extend(after.unwrap_or_else(|| Said::program(then.to_string())));
         Some(said)
     }
 
-    /// What `error`, the error a firing failed with, says; `None` for an
-    /// error that is not the library's, which keeps its words. `nets` are
-    /// the nets the firing's own refusal names, as its hold recorded them.
+    /// What `error`, the error a firing failed with, says; `None` for one of
+    /// the program's that quotes none of the library's, which keeps its words
+    /// ([`for_a_reader`]). `nets` are the nets the firing's own refusal names,
+    /// as its hold recorded them.
     pub(crate) fn of(error: &(dyn Error + 'static), nets: Option<RefusedNets>) -> Option<Said> {
+        Said::of_library(error, nets).or_else(|| Said::told(error, None, &[]))
+    }
+
+    /// [`of`](Said::of), for an error of the library's alone.
+    fn of_library(error: &(dyn Error + 'static), nets: Option<RefusedNets>) -> Option<Said> {
         if let Some(error) = error.downcast_ref::<NetError>() {
             return Some(net_error(error, nets));
         }
@@ -330,6 +390,82 @@ impl Said {
     }
 }
 
+/// The errors of the library's that `error`, one of the program's, was made
+/// from, at any remove, and that its words may quote: those of its source
+/// chain, and what a [`std::io::Error`] wraps, which its own source leaves
+/// out.
+fn linked(error: &(dyn Error + 'static)) -> Vec<Quotable> {
+    fn inside<'a>(error: &'a (dyn Error + 'static)) -> Option<&'a (dyn Error + 'static)> {
+        if let Some(wrapped) = error
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            return Some(wrapped);
+        }
+        error.source()
+    }
+    std::iter::successors(inside(error), |error| inside(*error))
+        .filter_map(|error| {
+            let said = Said::of_library(error, None)?;
+            Some(Quotable {
+                words: [error.to_string(), format!("{error:?}")],
+                said,
+            })
+        })
+        .collect()
+}
+
+/// `text`, words of the program's, where it names a net by its id as the
+/// library's messages do, with no error linked to it to say more, as a
+/// panic's words or a kept message do: `net "NetId(7)"`, `the net NetId(7)`,
+/// or the name alone in a `Debug` form, `"NetId(7)"`, each for the caller to
+/// name. Any other spelling is the program's own and stays, as an id beside
+/// a name does. `None` where it names none so.
+fn spelled(text: &str) -> Option<Vec<Part>> {
+    const NET: &str = "NetId(";
+    let mut parts = Vec::new();
+    let (mut said, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find(NET) {
+        let (before, id) = rest.split_at(at);
+        let named = id[NET.len()..].split_once(')').and_then(|(number, after)| {
+            let quoted = before.strip_suffix('"').zip(after.strip_prefix('"'));
+            let (before, after) = quoted.unwrap_or((before, after));
+            let lead = before
+                .strip_suffix("the net ")
+                .or_else(|| before.strip_suffix("net "))
+                .or_else(|| quoted.map(|_| before))?;
+            Some((lead, NetId(number.parse().ok()?), after))
+        });
+        rest = if let Some((lead, net, after)) = named {
+            said.push_str(lead);
+            parts.push(Part::Text(std::mem::take(&mut said)));
+            parts.push(Part::Net {
+                id: Some(net),
+                name: Some(format!("{net:?}")),
+                again: false,
+            });
+            after
+        } else {
+            let (own, after) = rest.split_at(at + NET.len());
+            said.push_str(own);
+            after
+        };
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    said.push_str(rest);
+    parts.push(Part::Text(said));
+    Some(parts)
+}
+
+/// `text`, words of the program's as a panic or an error that is text alone
+/// carries them, for a reader outside the process: with each net it names by
+/// the library's id for it as `name` has it.
+pub fn for_a_reader(text: &str, name: &mut dyn FnMut(NetMention<'_>) -> String) -> String {
+    Said::program(text.to_owned()).render(name)
+}
+
 /// What a refusal of the library's that is not a [`NetError`] says: one a
 /// [`NetError`] or a [`StepError`] carries, one of the drivers, a build's,
 /// a template's or a token passed on wrongly, as a transition function may
@@ -413,12 +549,12 @@ pub(crate) fn outside_words(
 /// of a net that was not made, and a runner tells the text to its readers.
 #[cfg(feature = "serde")]
 pub(crate) fn words_without_ids(error: &(dyn Error + 'static)) -> String {
+    let name = |again| if again { "that net" } else { "a net" }.to_owned();
     outside_words(error, &mut |net| {
         let by_id = net.id.map(|id| format!("{id:?}"));
-        (net.name.is_none() || net.name == by_id.as_deref())
-            .then(|| if net.again { "that net" } else { "a net" }.to_owned())
+        (net.name.is_none() || net.name == by_id.as_deref()).then(|| name(net.again))
     })
-    .unwrap_or_else(|| error.to_string())
+    .unwrap_or_else(|| for_a_reader(&error.to_string(), &mut |net| name(net.again)))
 }
 
 /// What `Display` writes for a name and the id beside it, and what a
@@ -594,8 +730,9 @@ fn firing(failed: &FiringFailed) -> Said {
         Said::of_failure(
             (error, None),
             failed.later.as_deref().map(|later| (later, None)),
+            &[],
         )
-        .unwrap_or_else(|| Said::text(failed.error_text())),
+        .unwrap_or_else(|| Said::program(failed.error_text())),
     );
     said
 }
@@ -613,7 +750,7 @@ fn plain(error: &(dyn Error + 'static), pairs: &[(String, String)]) -> Said {
             && let Some(head) = text.strip_suffix(&quoted)
         {
             let mut said = Said::text(alone(head, pairs));
-            said.extend(Said::of(source, None).unwrap_or_else(|| Said::text(quoted)));
+            said.extend(Said::of(source, None).unwrap_or_else(|| Said::program(quoted)));
             return said;
         }
     }
@@ -711,13 +848,59 @@ mod tests {
             }),
         );
         let first = says("A: it was refused.");
-        let said = Said::of_failure((&*first, None), Some((&refusal, None)))
+        let said = Said::of_failure((&*first, None), Some((&refusal, None)), &[])
             .expect("the refusal is the library's");
         assert_eq!(
             said.render(&mut |_| String::new()),
             "A: it was refused; then its transition function failed: no such place: no place of \
              this net has the id given"
         );
+    }
+
+    /// Words of the program's that name a net by its id as the library's
+    /// messages do leave it to the caller to name; any other spelling is the
+    /// program's own.
+    #[test]
+    fn words_that_name_a_net_by_its_id_as_a_message_does_name_it() {
+        for (text, told) in [
+            ("of net \"NetId(7)\" is", "of <7 NetId(7)> is"),
+            ("the net NetId(7), not", "<7 NetId(7)>, not"),
+            ("by net NetId(7)", "by <7 NetId(7)>"),
+            ("the net \"NetId(7)\" kept", "<7 NetId(7)> kept"),
+            (
+                "{ net: \"NetId(7)\", place: None }",
+                "{ net: <7 NetId(7)>, place: None }",
+            ),
+            (
+                "net NetId(1) is inside net NetId(2)",
+                "<1 NetId(1)> is inside <2 NetId(2)>",
+            ),
+            (
+                "place \"A\" (PlaceId(1)) holds no token TokenId(5)",
+                "place \"A\" (PlaceId(1)) holds no token TokenId(5)",
+            ),
+            (
+                "a SubnetId(4), net NetId(x), a field NetId(4), and net NetId(",
+                "a SubnetId(4), net NetId(x), a field NetId(4), and net NetId(",
+            ),
+            ("", ""),
+        ] {
+            assert_eq!(super::for_a_reader(text, &mut mention), told);
+        }
+    }
+
+    /// Of two refusals quoted, one's words within the other's, each is found
+    /// whole.
+    #[test]
+    fn a_quote_that_holds_another_is_found_whole() {
+        let refusal = |minimum: &str| super::Quotable {
+            words: [minimum.to_owned(), format!("Debug {minimum}")],
+            said: Said::text(minimum.to_uppercase()),
+        };
+        let met = [refusal("full"), refusal("full, inside")];
+        let error = std::io::Error::other("a full, inside; Debug full; full");
+        let said = Said::told(&error, None, &met).expect("it quotes them");
+        assert_eq!(said.render(&mut mention), "a FULL, INSIDE; FULL; FULL");
     }
 
     /// A transition whose firings are all reserved is said to be reserved,

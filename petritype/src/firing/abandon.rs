@@ -54,14 +54,20 @@ pub(crate) struct Elsewhere {
 
 /// What the [`Failed`](Event::Failed) of a firing the library cancels
 /// says, the Python library's words: true of one reserved, in flight or
-/// between tries.
+/// between tries. What became of an async function the cancel stopped
+/// follows ([`FunctionWatch::stopped_by_cancel`]).
 pub(super) const CANCELLED: &str = "the firing was cancelled before it landed";
 
-/// What a firing cancelled or dropped fails with, `words`, and, where its
-/// function came to a failure of its own before then, that failure as its
+/// What a firing cancelled or dropped fails with, `words`, then what
+/// `became` of the function the cancel stopped, and, where its function
+/// came to a failure of its own before then, that failure as its
 /// [`source`](std::error::Error::source), as a limit keeps it
 /// ([`TimedOut`](crate::TimedOut)).
-fn unlanded(words: &'static str, own: Option<SharedError>) -> BoxedError {
+fn unlanded(words: &str, became: Option<&str>, own: Option<SharedError>) -> BoxedError {
+    let words = match became {
+        Some(became) => format!("{words}: {became}"),
+        None => words.to_owned(),
+    };
     match own {
         Some(failure) => Box::new(Unlanded { words, failure }),
         None => words.into(),
@@ -71,13 +77,13 @@ fn unlanded(words: &'static str, own: Option<SharedError>) -> BoxedError {
 /// See [`unlanded`].
 #[derive(Debug)]
 struct Unlanded {
-    words: &'static str,
+    words: String,
     failure: SharedError,
 }
 
 impl std::fmt::Display for Unlanded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.words)
+        f.write_str(&self.words)
     }
 }
 
@@ -535,9 +541,12 @@ impl Net {
         // cancel or a drop, as of a limit.
         let own = own.or_else(|| watch.failed_late());
         let error: BoxedError = match ending {
-            Ending::Dropped => unlanded(DROPPED, own),
+            Ending::Dropped => unlanded(DROPPED, None, own),
             Ending::LetGo => Box::new(LetGo::default()),
-            Ending::Cancelled => unlanded(CANCELLED, own),
+            Ending::Cancelled => {
+                let became = (!running).then(|| watch.stopped_by_cancel()).flatten();
+                unlanded(CANCELLED, became, own)
+            }
             Ending::RanOut => {
                 watch
                     .ran_out_failure(transition, name.clone(), (running, between))
@@ -631,8 +640,9 @@ impl Net {
     /// with its firing. A function on a thread that has not returned is
     /// abandoned, listed in [`abandoned`](Net::abandoned), and the net
     /// launches nothing until it returns: it runs on, or, if its thread had
-    /// not yet called it, never runs, its thread letting go of it; an async
-    /// transition function that had not begun never runs. Depth first: in
+    /// not yet called it, never runs, its thread letting go of it. An async
+    /// one is stopped, or never begins, and its firing's failure says so
+    /// where none of its code can run any more. Depth first: in
     /// each net, its own firings first, then the nets inside it, listed
     /// once those are cancelled, so that a carrier a cancelled firing held
     /// is looked into where it stands again, in walk order, each with
@@ -983,7 +993,7 @@ impl Net {
                         .ran_out_failure(transition, name.clone(), (false, true));
                 (kind, error)
             }
-            _ => (FailureKind::Cancelled, unlanded(CANCELLED, None)),
+            _ => (FailureKind::Cancelled, unlanded(CANCELLED, None, None)),
         };
         let mut failed = FiringFailed {
             firing: flight.id,

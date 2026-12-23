@@ -17,7 +17,7 @@ use crate::encapsulated::{Hold, RefusedNets};
 use crate::erased::{ErasedOutcome, Function};
 use crate::error::{
     DeadlineFailed, DeadlinePassed, HeldLate, LaterFailure, NetError, Panicked, TimedOut,
-    failure_text,
+    failure_text, function_after_its_time,
 };
 use crate::event::FailureKind;
 use crate::ids::{FiringId, NetId, TransitionId};
@@ -1153,6 +1153,23 @@ impl FunctionWatch {
             // returned; a task its executor let go of runs nothing on.
             Stopped::Over => running && !self.let_go(),
         }
+    }
+
+    /// What became of the async function a cancel of the firing stopped, once
+    /// [`abandon`](FunctionWatch::abandon) has said that it does not run
+    /// on, in a limit's words: stopped, or never begun. `None` where the
+    /// cancel stopped none: a function on a thread or inline, one that had
+    /// returned, and one whose executor had let go of its task.
+    pub(crate) fn stopped_by_cancel(&self) -> Option<&'static str> {
+        if !self.is_async() {
+            return None;
+        }
+        let phase = *self.phase();
+        if phase.returned.is_some() || phase.let_go {
+            return None;
+        }
+        let begun = phase.started;
+        Some(function_after_its_time(begun, false, false, begun, false))
     }
 
     /// What a loan an async function is handed holds, so that the net can

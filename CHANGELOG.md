@@ -138,6 +138,7 @@ Async transition functions, as in the Python library, and protocol version 4, wh
 - **A change that can alter how a program behaves: a duplicate numbers its firings from 1, and so does each net inside it** (`rules/from-outside.md` 15), as in the Python library, whatever the template's factory fired as it built them. Its ids went on from the factory's.
 - **A change that alters a message: a timing whose function panics is told with the panic's words**, `the timing of transition "Bake" panicked: no oven`, by `SelectionFailed`, a run's error and the runner's `net_function_failed` and `execution_stopped`, as a panicking wait between tries is. It said the timing answered no instant, which one that answers `None` still says. The type and its fault are as before.
 - **A change that alters a message: a filter refused for a value of another kind than its key writes the value as it is**, `is compared with 3` or `"north"`, as in the Python library, where it wrote `Int(3)` and `Str("north")`.
+- **A change that alters a message: the failure of a firing whose async function a cancel stopped says so**, `the firing was cancelled before it landed: its async function was stopped, and nothing runs on`, or `...: its transition function had not begun, and never runs`, as after a limit (`rules/firing.md` 18) and as in the Python library. A function still inside a step is abandoned, and the failure does not say so.
 
 ## 0.5.0, 2026-12-15
 

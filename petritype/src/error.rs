@@ -4445,12 +4445,13 @@ fn threads_in_use_said(in_use: &std::collections::BTreeMap<std::num::NonZeroU32,
     }
 }
 
-/// The end of the words of a [`TimedOut`] or a [`DeadlinePassed`], in the
+/// The end of the words of a [`TimedOut`] or a [`DeadlinePassed`], and of
+/// those of a cancel that stopped an async function, in the
 /// Python library's words where it has them: what became of the firing's
 /// transition function; for a firing `between` tries, that no try runs
 /// again; and, for one that ended late, whether it failed, `raised`, or
 /// gave a result, which is refused.
-fn function_after_its_time(
+pub(crate) fn function_after_its_time(
     begun: bool,
     abandoned: bool,
     between: bool,

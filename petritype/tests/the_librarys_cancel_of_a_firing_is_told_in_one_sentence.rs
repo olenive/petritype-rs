@@ -2,9 +2,9 @@
 //! Python library: `the firing was cancelled before it landed`, on the
 //! firing's outcome and its `Failed`, true of a firing reserved, in flight
 //! on a thread or as a task, or between tries, cancelled by `cancel`, by
-//! `cancel_in_flight` or by an arc that cancels what is reserved; between
-//! tries the try it last failed follows it. Functions wait at gates; no
-//! test waits by time.
+//! `cancel_in_flight` or by an arc that cancels what is reserved; that an
+//! async function was stopped is said in it, and between tries the try it
+//! last failed follows it. Functions wait at gates; no test waits by time.
 
 mod support;
 
@@ -20,6 +20,9 @@ use support::gate::{Gate, Returns};
 
 /// What the library's cancel of a firing says.
 const CANCELLED: &str = "the firing was cancelled before it landed";
+
+/// What it adds of an async function it stopped.
+const STOPPED: &str = ": its async function was stopped, and nothing runs on";
 
 /// How the library comes to cancel a firing of `Dry`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -232,8 +235,8 @@ fn innermost(event: &Event) -> &Event {
 }
 
 /// The firing's outcome and its `Failed` say the one sentence, whichever
-/// way the library cancelled it; between tries, the try it last failed
-/// follows it.
+/// way the library cancelled it, which says so of an async function it
+/// stopped; between tries, the try it last failed follows it.
 #[test]
 fn the_librarys_cancel_of_a_firing_is_told_in_one_sentence() {
     for way in WAYS {
@@ -243,13 +246,15 @@ fn the_librarys_cancel_of_a_firing_is_told_in_one_sentence() {
             other => panic!("{way:?}: failed, not {other:?}"),
         };
         assert_eq!(failed.kind, FailureKind::Cancelled, "{way:?}");
-        assert_eq!(failed.error.to_string(), CANCELLED, "{way:?}");
+        let became = if way == Way::AsATask { STOPPED } else { "" };
+        let cancel = format!("{CANCELLED}{became}");
+        assert_eq!(failed.error.to_string(), cancel, "{way:?}");
         let after = if matches!(way, Way::BetweenTriesById | Way::BetweenTries) {
             "; its try had failed: declined"
         } else {
             ""
         };
-        let told = format!("{CANCELLED}{after}");
+        let told = format!("{cancel}{after}");
         assert_eq!(failed.error_text(), told, "{way:?}");
         let failures: Vec<String> = net
             .drain_events()

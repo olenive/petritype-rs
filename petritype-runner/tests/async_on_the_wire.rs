@@ -4,6 +4,7 @@
 //! (PROTOCOL.md §11), whose function passes a pot on at once.
 
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use petritype_runner::protocol::Request;
@@ -69,6 +70,24 @@ impl Wire {
         lines
     }
 
+    /// Every line one request causes, waiting for no firing.
+    fn send_alone(&mut self, method: &str, params: Value) -> Vec<Value> {
+        self.next += 1;
+        let request = Input::Request(Request {
+            id: self.next.to_string(),
+            method: method.to_owned(),
+            params,
+        });
+        self.owner
+            .handle(request)
+            .into_iter()
+            .filter_map(|outgoing| match outgoing {
+                Outgoing::Line(line) => Some(serde_json::from_str(&line).expect("JSON")),
+                Outgoing::Exit => None,
+            })
+            .collect()
+    }
+
     /// The answer to the request just sent.
     fn answer(lines: &[Value]) -> &Value {
         lines.last().expect("an answer")
@@ -108,4 +127,39 @@ fn a_loaded_and_a_reset_net_go_by_the_host_s_spawner() {
     wire.send("reset", json!({}));
     let again = ship_a_vase(&mut wire);
     assert_eq!(again["result"]["firings"][0]["status"], "landed", "{again}");
+}
+
+/// A `reset` cancels what is in flight, and its `failed` says what became
+/// of the async function it stopped, here one no step of its task had
+/// begun.
+#[test]
+fn a_reset_says_what_became_of_the_async_function_it_stopped() {
+    let pool = nets::executor::Pool::new(1);
+    let mut wire = Wire::new(&pool.steps());
+    let tasks = Arc::new(Mutex::new(Vec::new()));
+    let keeps = Arc::clone(&tasks);
+    wire.owner
+        .set_spawner(petritype::Spawner::on_own_threads(move |task| {
+            keeps.lock().unwrap().push(task);
+            Ok(())
+        }));
+    wire.send("load", json!({"net": "workshop"}));
+    wire.send("inject", json!({"place": "Crate", "token": "Vase"}));
+    wire.send_alone("fire", json!({"transition": "Ship"}));
+    assert_eq!(tasks.lock().unwrap().len(), 1, "in flight");
+    let lines = wire.send_alone("reset", json!({}));
+    let failed: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["method"] == "failed")
+        .collect();
+    let [failed] = failed[..] else {
+        panic!("one `failed`: {lines:?}");
+    };
+    assert_eq!(failed["params"]["kind"], "cancelled", "{failed}");
+    assert_eq!(failed["params"].get("abandoned"), None, "{failed}");
+    assert_eq!(
+        failed["params"]["error"],
+        "the firing was cancelled before it landed: its transition function had not begun, and \
+         never runs"
+    );
 }

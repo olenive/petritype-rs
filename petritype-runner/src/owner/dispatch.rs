@@ -579,6 +579,7 @@ impl Owner {
                     RpcError::new(ErrorCode::InvalidParams, "set_param needs a \"value\"")
                 })?;
                 self.apply(JsonCommand::SetParam { param, value })?;
+                self.loaded_mut().let_go = true;
                 self.tell_now(None, None, out);
                 respond(out, id, json!({"marking_version": self.marking_version}));
             }

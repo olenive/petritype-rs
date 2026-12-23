@@ -409,6 +409,19 @@ impl Net {
         passed
     }
 
+    /// Whether a firing of this net's own, its transition switched on, is
+    /// between tries with a wait that has failed, a parameter having
+    /// changed, which the next call that lands fails.
+    pub(crate) fn has_a_failed_wait(&self) -> bool {
+        self.transitions
+            .iter()
+            .filter(|slot| slot.switched_on)
+            .flat_map(|slot| slot.flights.iter())
+            .any(|flight| {
+                matches!(&flight.stage, Stage::BetweenTries(between) if between.wait_failed.is_some())
+            })
+    }
+
     /// The firing `firing` of `transition`, of this net, lets go of `tokens`,
     /// which it took or read, or its function does, `abandoned` for that
     /// reason: each firing between tries in the nets they carry, at any

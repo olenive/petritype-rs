@@ -208,8 +208,14 @@ impl Owner {
         let asked = catch_unwind(AssertUnwindSafe(|| {
             net.press_asked(&control, value).map_err(Box::new)
         }));
-        // A switch may let go of a try that came due while it was off.
-        let switches_on = matches!(&asked, Ok(Ok(Some(Command::SwitchOn { .. }))));
+        // A switch may let go of a try that came due while it was off, and a
+        // parameter its wait names have one due in the past.
+        let makes_due = matches!(
+            &asked,
+            Ok(Ok(Some(
+                Command::SwitchOn { .. } | Command::SetParam { .. }
+            )))
+        );
         let (pressed, launches) = match asked {
             Ok(Ok(command)) => {
                 let launches = matches!(
@@ -280,7 +286,7 @@ impl Owner {
                 ));
             }
         };
-        self.loaded_mut().let_go |= switches_on;
+        self.loaded_mut().let_go |= makes_due;
         let answer = match pressed {
             Pressed::Nothing(reason) => protocol::Pressed {
                 status: "nothing".into(),

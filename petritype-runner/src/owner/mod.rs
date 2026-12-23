@@ -316,7 +316,8 @@ struct Loaded {
     /// cancelled a firing, or a request switched a transition on: what it
     /// let go of may have held back a try due before, or a deadline passed
     /// in a net it held, which the call, looking for those first, left
-    /// ([`Owner::wake_in`]). Or whether that call or a turn met a failure
+    /// ([`Owner::wake_in`]). Or whether a request set a parameter, by which
+    /// a try may be due before then, or its wait have failed. Or whether that call or a turn met a failure
     /// that ends the run, which holds back the tries due until it has
     /// stopped.
     let_go: bool,
@@ -795,8 +796,9 @@ impl Owner {
     /// since the owner last looked for what was due, while it served a
     /// request say, and for a try due, or a deadline passed between tries,
     /// that a request's own firing held back until it was launched or
-    /// cancelled, a try due whose transition a request switched on, or one
-    /// that a failure held back until it had stopped the run.
+    /// cancelled, a try due whose transition a request switched on or whose
+    /// wait it shortened, or one that a failure held back until it had
+    /// stopped the run.
     /// `None` while none is. Not running, the owner sets no
     /// timer for a timed transition, a recheck or `until`. A transition
     /// function's return is told by
@@ -851,11 +853,12 @@ impl Owner {
         // A firing between tries anywhere in the tree wakes the runner,
         // running or not, on a clock that moves, when its next try is due,
         // to launch it, and at its deadline, to fail it (PROTOCOL.md §6.3).
-        // One due that a call since let go of is launched at once, and one
-        // past its deadline in a net a call since let go of fails.
+        // One due that a call since let go of, or made due, is launched at
+        // once, and one past its deadline in a net a call since let go of
+        // fails, as does one whose wait a call since made fail.
         if !still
             && loaded.let_go
-            && (net.a_due_try_would_launch() || net.a_passed_deadline_would_fail())
+            && (net.a_due_try_would_launch() || net.a_firing_between_tries_would_fail())
         {
             return Some(Duration::ZERO);
         }

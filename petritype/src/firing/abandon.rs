@@ -841,6 +841,7 @@ impl Net {
         own.sort_unstable_by_key(|(_, flight)| flight.id.0);
         for (transition, flight) in own {
             flight.watch.ask_cancel();
+            self.clock.shared().note_cancel_left();
             let asked = Firing::own(self.id, flight.id, transition, Arc::clone(&flight.end));
             ended.push(along(way, asked));
         }

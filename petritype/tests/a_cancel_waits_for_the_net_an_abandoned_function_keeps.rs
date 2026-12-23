@@ -776,3 +776,54 @@ fn a_net_about_to_be_replaced_ends_what_the_cancel_left() {
         }
     }
 }
+
+/// The calls that land look for a firing a cancel left only in a tree where
+/// one has been: its net leaves the tree by no program's call while it
+/// waits, once the function has returned too, and enters no other.
+#[test]
+fn a_net_in_which_a_cancel_left_a_firing_stays_in_its_tree() {
+    for (place, moves) in WHERE
+        .into_iter()
+        .flat_map(|place| MOVES.map(|moves| (place, moves)))
+    {
+        let case = format!("{place:?}, {moves:?}");
+        let mut city = City::new(moves, Waits::Reserved, place);
+        city.begun();
+        city.net.cancel_in_flight();
+        city.returned();
+        let (vans, van) = token(&city.net, "Vans");
+        let refused = city.net.remove(vans, van);
+        assert!(
+            matches!(
+                refused,
+                Err(NetError::CarrierBusy { .. } | NetError::BeingRead { .. })
+            ),
+            "{case}: {refused:?}"
+        );
+        let mut sea = exposed();
+        let cities = nets(&mut sea, "Cities", Vec::new());
+        let mut sea = sea.build().unwrap();
+        let refused = sea.try_put(cities, std::mem::replace(&mut city.net, waiting_depot()));
+        assert!(refused.is_err(), "{case}: {refused:?}");
+    }
+}
+
+/// Once the calls look, a firing no cancel asked waits on: one reserved in
+/// the same net after the first has ended.
+#[test]
+fn a_firing_reserved_after_one_a_cancel_left_has_ended_waits_on() {
+    let mut city = City::new(Moves::ThreadReads, Waits::Reserved, Where::Depot);
+    let (_, asked) = city.begun();
+    city.net.cancel_in_flight();
+    city.returned();
+    city.net.catch_up_deep().unwrap();
+    assert_eq!(how(&asked[0]), CANCELLED);
+    let again = within(&mut city.net, "Vans", |depot| fire(depot, "Charge"));
+    for _ in 0..2 {
+        city.net.catch_up_deep().unwrap();
+        assert!(again.is_reserved(), "{again:?}");
+    }
+    let ended = city.net.cancel_in_flight();
+    assert_eq!(handed(&ended), handed(std::slice::from_ref(&again)));
+    assert_eq!(how(&again), CANCELLED);
+}

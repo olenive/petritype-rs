@@ -434,7 +434,9 @@ impl Net {
     /// Whether a cancel left a firing waiting ([`Flight::is_left`]) in this
     /// net or in a net inside it, at any depth. Read afresh, since a cancel
     /// leaves one under a function that still reads its net, which marks
-    /// nothing there; a net where nothing waits is not walked into.
+    /// nothing there but the tree's clock
+    /// ([`cancel_left`](crate::clock::SharedClock::cancel_left)), asked
+    /// first; a net where nothing waits is not walked into.
     pub(crate) fn has_left(&self) -> bool {
         if self.summary().waiting() == 0 {
             return false;
@@ -785,8 +787,9 @@ impl Net {
             );
         }
         let mut inside = Vec::new();
+        let left = self.clock.shared().cancel_left();
         self.each_net_within(&mut |step, inner| {
-            if inner.summary().between_tries > 0 || inner.has_left() {
+            if inner.summary().between_tries > 0 || (left && inner.has_left()) {
                 let still = held || self.holds_still(&step, inner.id, above);
                 inside.push((crate::deep::Level { step, id: inner.id }, still));
             }
@@ -1166,12 +1169,13 @@ impl Net {
             own.into_iter().map(|firing| along(way, firing)).collect(),
         ));
         let mut inside = Vec::new();
+        let left = self.clock.shared().cancel_left();
         self.each_net_within(&mut |step, inner| {
             let summary = inner.summary();
             if summary.flights > 0
                 || summary.between_tries > 0
                 || !summary.abandoned.is_empty()
-                || inner.has_left()
+                || (left && inner.has_left())
             {
                 inside.push(crate::deep::Level { step, id: inner.id });
             }

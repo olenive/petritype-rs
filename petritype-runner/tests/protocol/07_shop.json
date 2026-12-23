@@ -39,8 +39,9 @@
      "params": {
       "step": "build",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -48,8 +49,9 @@
      "params": {
       "generation": 1,
       "reason": "load",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -57,7 +59,9 @@
      "result": {
       "status": "loaded",
       "generation": 1,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -74,8 +78,9 @@
       "runtime": "<label>",
       "net": "shop",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -232,8 +237,9 @@
       "place": "Orders",
       "id": "<id:order_1>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -247,8 +253,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -256,7 +263,9 @@
      "result": {
       "status": "injected",
       "id": "<id:order_1>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -283,8 +292,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -307,8 +317,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -325,8 +336,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -337,8 +349,9 @@
        "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -359,8 +372,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -383,8 +397,9 @@
       "place": "Promotions",
       "id": "<id:10_off>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -392,7 +407,9 @@
      "result": {
       "status": "injected",
       "id": "<id:10_off>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -416,8 +433,9 @@
       "place": "Promotions",
       "id": "<id:5_off_orders_over>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -425,7 +443,9 @@
      "result": {
       "status": "injected",
       "id": "<id:5_off_orders_over>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -448,8 +468,9 @@
       "place": "Promotions",
       "id": "<id:free_shipping>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -457,7 +478,9 @@
      "result": {
       "status": "injected",
       "id": "<id:free_shipping>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -471,16 +494,18 @@
      "id": "9",
      "result": {
       "status": "started",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
      "method": "idle",
      "params": {
       "idle_since": "<time>",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     }
    ]
@@ -505,8 +530,9 @@
       "place": "Orders",
       "id": "<id:order_2>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -520,8 +546,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -529,7 +556,9 @@
      "result": {
       "status": "injected",
       "id": "<id:order_2>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -564,8 +593,9 @@
         "does": "read"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -588,8 +618,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -618,8 +649,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -630,16 +662,18 @@
        "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
      "method": "idle",
      "params": {
       "idle_since": "<time>",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     }
    ]
@@ -653,8 +687,9 @@
      "id": "11",
      "result": {
       "status": "stopped",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -671,8 +706,9 @@
      "id": "12",
      "result": {
       "firings": [],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -689,8 +725,9 @@
       "runtime": "<label>",
       "net": "shop",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 2,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -882,7 +919,10 @@
        },
        "savings": [],
        "total": 1650
-      }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -922,7 +962,10 @@
         }
        ],
        "total": 2520
-      }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -946,7 +989,10 @@
        "order": 2,
        "promotion": "10% off",
        "amount": 280
-      }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -970,7 +1016,10 @@
        "order": 2,
        "promotion": "Free shipping",
        "amount": 450
-      }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -996,7 +1045,10 @@
        "amount_off": 0,
        "minimum": 0,
        "free_shipping": false
-      }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]

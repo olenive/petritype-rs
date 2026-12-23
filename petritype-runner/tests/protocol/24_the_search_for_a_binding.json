@@ -39,8 +39,9 @@
      "params": {
       "step": "build",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -48,8 +49,9 @@
      "params": {
       "generation": 1,
       "reason": "load",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -57,7 +59,9 @@
      "result": {
       "status": "loaded",
       "generation": 1,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -74,8 +78,9 @@
       "runtime": "<label>",
       "net": "crew",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -377,8 +382,9 @@
        "supervisor": false,
        "site": "South"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -392,8 +398,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -401,7 +408,9 @@
      "result": {
       "status": "injected",
       "id": "<id:dot>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -440,8 +449,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -464,8 +474,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -482,8 +493,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -494,8 +506,9 @@
        "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -516,8 +529,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -547,8 +561,9 @@
        "supervisor": false,
        "site": "East"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -562,8 +577,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -571,7 +587,9 @@
      "result": {
       "status": "injected",
       "id": "<id:eve>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -604,8 +622,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -628,8 +647,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -646,8 +666,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -658,8 +679,9 @@
        "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -680,8 +702,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -711,8 +734,9 @@
        "supervisor": false,
        "site": "North"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -726,8 +750,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -735,7 +760,9 @@
      "result": {
       "status": "injected",
       "id": "<id:fay>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -768,8 +795,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -792,8 +820,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -810,8 +839,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -822,8 +852,9 @@
        "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -844,8 +875,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -862,8 +894,9 @@
      "id": "10",
      "result": {
       "firings": [],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -880,8 +913,9 @@
       "runtime": "<label>",
       "net": "crew",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -1152,7 +1186,10 @@
       "place": "Crews",
       "type_name": "<label>",
       "kind": "json",
-      "value": "Bram and Dot with Ada"
+      "value": "Bram and Dot with Ada",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1172,7 +1209,10 @@
       "place": "At Work",
       "type_name": "<label>",
       "kind": "json",
-      "value": "Eve to sweep the yard"
+      "value": "Eve to sweep the yard",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1192,7 +1232,10 @@
       "place": "At Work",
       "type_name": "<label>",
       "kind": "json",
-      "value": "Fay to rewire the hall"
+      "value": "Fay to rewire the hall",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]

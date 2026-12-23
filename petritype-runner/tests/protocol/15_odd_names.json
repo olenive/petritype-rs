@@ -39,8 +39,9 @@
      "params": {
       "step": "build",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -48,8 +49,9 @@
      "params": {
       "generation": 1,
       "reason": "load",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -57,7 +59,9 @@
      "result": {
       "status": "loaded",
       "generation": 1,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -74,8 +78,9 @@
       "runtime": "<label>",
       "net": "odd-names",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -178,6 +183,7 @@
            }
           ],
           "template": "Cabinet #9 / \"steel\"",
+          "marking_stamp": "<stamp>",
           "count": 0
          },
          "ports": {
@@ -227,8 +233,9 @@
       "runtime": "<label>",
       "net": "Cabinet \"C\" #2/3",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -420,8 +427,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -444,8 +452,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -463,11 +472,12 @@
        }
       ],
       "duration_ms": "<ms>",
-      "subnet_marking_versions": {
-       "Cabinet \"C\" #2/3": "<version>"
+      "subnet_marking_stamps": {
+       "Cabinet \"C\" #2/3": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -478,8 +488,9 @@
        "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -502,12 +513,14 @@
           "waiting_for_thread": false
          }
         },
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -529,8 +542,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -549,7 +563,9 @@
      "result": {
       "place": "Cabinet \"C\" #2/3",
       "port": "Clerk's tray #4 / \"in\"",
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
       "count": 1,
       "offset": 0,
       "limit": 200,
@@ -595,13 +611,15 @@
           "does": "take"
          }
         ],
-        "outer_marking_version": "<version>",
-        "marking_version": "<version>",
-        "running": false
+        "outer_marking_stamp": "<stamp>",
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -617,8 +635,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -641,12 +660,14 @@
           "waiting_for_thread": false
          }
         },
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -672,12 +693,14 @@
          }
         ],
         "duration_ms": "<ms>",
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -688,8 +711,9 @@
        "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -716,8 +740,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -739,7 +764,9 @@
      "id": "11",
      "result": {
       "place": "Folder \"D\" #5/6",
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
       "count": 1,
       "offset": 0,
       "limit": 200,
@@ -781,6 +808,9 @@
       "type_name": "<label>",
       "kind": "json",
       "value": "Memo",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
       "path": [
        {
         "place": "Cabinet \"C\" #2/3"
@@ -804,14 +834,17 @@
      "params": {
       "transition": "File it #1 / \"now\"",
       "switched_on": false,
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "id": "13",
      "result": {
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -831,8 +864,9 @@
       "place": "Inbox #1 / \"new\"",
       "id": "<id:note>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -840,7 +874,9 @@
      "result": {
       "status": "injected",
       "id": "<id:note>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -858,8 +894,9 @@
      "params": {
       "transition": "File it #1 / \"now\"",
       "switched_on": true,
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -873,14 +910,17 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "id": "15",
      "result": {
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -897,8 +937,9 @@
       "runtime": "<label>",
       "net": "odd-names",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -1001,6 +1042,7 @@
            }
           ],
           "template": "Cabinet #9 / \"steel\"",
+          "marking_stamp": "<stamp>",
           "count": 1
          },
          "ports": {
@@ -1091,7 +1133,9 @@
         ],
         "nested_id": "<id:cabinet_c_2_3>"
        }
-      ]
+      ],
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]

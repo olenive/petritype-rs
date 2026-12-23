@@ -20,8 +20,9 @@
      "params": {
       "step": "build",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -29,8 +30,9 @@
      "params": {
       "generation": 1,
       "reason": "load",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -38,7 +40,9 @@
      "result": {
       "status": "loaded",
       "generation": 1,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -89,8 +93,9 @@
      "id": "4",
      "result": {
       "status": "started",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -99,8 +104,9 @@
       "now": "2026-12-12T06:10:00.000Z",
       "rate": 0,
       "next_due": "2026-12-12T06:10:00.000Z",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -140,8 +146,9 @@
         "due": "2026-12-12T06:30:00.000Z"
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -159,8 +166,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -177,8 +185,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -210,8 +219,9 @@
         "due": "2026-12-12T06:30:00.000Z"
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -220,8 +230,9 @@
       "now": "2026-12-12T06:30:00.000Z",
       "rate": 0,
       "next_due": "2026-12-12T06:30:00.000Z",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -237,8 +248,9 @@
         "due": "2026-12-12T06:30:00.000Z"
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -256,8 +268,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -271,8 +284,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -281,8 +295,9 @@
       "now": "2026-12-12T06:40:00.000Z",
       "rate": 0,
       "next_due": "2026-12-12T06:40:00.000Z",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -310,8 +325,9 @@
         "due": "2026-12-12T06:40:00.000Z"
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -329,8 +345,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -347,8 +364,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -372,8 +390,9 @@
         "due": "2026-12-12T07:10:00.000Z"
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -382,16 +401,18 @@
       "now": "2026-12-12T06:45:00.000Z",
       "rate": 0,
       "next_due": "2026-12-12T07:00:00.000Z",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
      "method": "execution_stopped",
      "params": {
       "reason": "until_reached",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -408,8 +429,9 @@
       "runtime": "<label>",
       "net": "bakery",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 2,
       "clock": {
        "kind": "simulated",
        "now": "2026-12-12T06:45:00.000Z",
@@ -896,8 +918,9 @@
      "id": "6",
      "result": {
       "status": "started",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
@@ -918,8 +941,9 @@
         "switched_off": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
      }
     }
    ]
@@ -939,8 +963,9 @@
       "transition": "Open",
       "launched_at": "2026-12-12T06:45:00.000Z",
       "due_at": "2026-12-12T06:30:00.000Z",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
      }
     },
     {
@@ -957,8 +982,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
      }
     },
     {
@@ -974,8 +1000,9 @@
         "due": "2026-12-13T06:30:00.000Z"
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
      }
     },
     {
@@ -996,8 +1023,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
      }
     }
    ]
@@ -1011,8 +1039,9 @@
      "id": "8",
      "result": {
       "status": "started",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
      }
     },
     {
@@ -1028,8 +1057,9 @@
        "what": "fire",
        "switched_off": false
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
      }
     }
    ]
@@ -1046,8 +1076,9 @@
       "runtime": "<label>",
       "net": "bakery",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 6,
       "clock": {
        "kind": "simulated",
        "now": "2026-12-12T06:45:00.000Z",

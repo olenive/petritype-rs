@@ -39,8 +39,9 @@
      "params": {
       "step": "build",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -48,8 +49,9 @@
      "params": {
       "generation": 1,
       "reason": "load",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -57,7 +59,9 @@
      "result": {
       "status": "loaded",
       "generation": 1,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -74,8 +78,9 @@
       "runtime": "<label>",
       "net": "cellar",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -229,6 +234,7 @@
            }
           ],
           "template": "Cellar",
+          "marking_stamp": "<stamp>",
           "count": 1
          },
          "ports": {
@@ -290,11 +296,12 @@
         "does": "take"
        }
       ],
-      "subnet_marking_versions": {
-       "Cellar": "<version>"
+      "subnet_marking_stamps": {
+       "Cellar": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -323,8 +330,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -345,11 +353,12 @@
        }
       ],
       "duration_ms": "<ms>",
-      "subnet_marking_versions": {
-       "Cellar": "<version>"
+      "subnet_marking_stamps": {
+       "Cellar": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -373,8 +382,9 @@
        "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -399,8 +409,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -425,7 +436,9 @@
     {
      "id": "5",
      "result": {
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -449,11 +462,12 @@
       "kind": "added",
       "place": "Cellar",
       "port": "Rack",
-      "subnet_marking_versions": {
-       "Cellar": "<version>"
+      "subnet_marking_stamps": {
+       "Cellar": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -461,7 +475,9 @@
      "result": {
       "status": "injected",
       "id": "<id:cellar_merlot>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -478,8 +494,9 @@
       "runtime": "<label>",
       "net": "cellar",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -633,6 +650,7 @@
            }
           ],
           "template": "Cellar",
+          "marking_stamp": "<stamp>",
           "count": 2
          },
          "ports": {
@@ -686,7 +704,9 @@
      "result": {
       "place": "Cellar",
       "port": "Rack",
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
       "count": 2,
       "matching": 1,
       "offset": 0,
@@ -729,6 +749,9 @@
        "name": "Rioja",
        "years": 1
       },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
       "path": [
        {
         "place": "Cellar"
@@ -769,7 +792,9 @@
     {
      "id": "11",
      "result": {
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
       "count": 2,
       "matches": [
        {
@@ -822,7 +847,9 @@
     {
      "id": "12",
      "result": {
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
       "count": 2,
       "matches": [
        {
@@ -877,7 +904,9 @@
     {
      "id": "13",
      "result": {
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
       "key": "years",
       "values": [
        1,
@@ -910,11 +939,12 @@
         "does": "take"
        }
       ],
-      "subnet_marking_versions": {
-       "Cellar": "<version>"
+      "subnet_marking_stamps": {
+       "Cellar": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -937,8 +967,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -948,11 +979,12 @@
       "transition": "Age",
       "produced": [],
       "duration_ms": "<ms>",
-      "subnet_marking_versions": {
-       "Cellar": "<version>"
+      "subnet_marking_stamps": {
+       "Cellar": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -970,8 +1002,9 @@
        "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -985,8 +1018,9 @@
         "produced": []
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1006,11 +1040,12 @@
       "transition": "Age",
       "launched_at": "<time>",
       "tokens": [],
-      "subnet_marking_versions": {
-       "Cellar": "<version>"
+      "subnet_marking_stamps": {
+       "Cellar": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1033,8 +1068,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1055,11 +1091,12 @@
        }
       ],
       "duration_ms": "<ms>",
-      "subnet_marking_versions": {
-       "Cellar": "<version>"
+      "subnet_marking_stamps": {
+       "Cellar": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1077,8 +1114,9 @@
        "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1103,8 +1141,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1128,8 +1167,9 @@
       "runtime": "<label>",
       "net": "Cellar",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -1212,7 +1252,9 @@
     {
      "id": "17",
      "result": {
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1231,7 +1273,9 @@
      "result": {
       "place": "Cellar",
       "port": "Rack",
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
       "count": 2,
       "offset": 0,
       "limit": 200,
@@ -1280,11 +1324,12 @@
         "does": "read"
        }
       ],
-      "subnet_marking_versions": {
-       "Cellar": "<version>"
+      "subnet_marking_stamps": {
+       "Cellar": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1298,8 +1343,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1312,8 +1358,9 @@
         "transition": "Inspect"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1337,8 +1384,9 @@
       "runtime": "<label>",
       "net": "Cellar",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -1434,11 +1482,12 @@
       "firing": 4,
       "transition": "Inspect",
       "launched_at": "<time>",
-      "subnet_marking_versions": {
-       "Cellar": "<version>"
+      "subnet_marking_stamps": {
+       "Cellar": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1454,8 +1503,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1465,11 +1515,12 @@
       "transition": "Inspect",
       "produced": [],
       "duration_ms": "<ms>",
-      "subnet_marking_versions": {
-       "Cellar": "<version>"
+      "subnet_marking_stamps": {
+       "Cellar": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1487,8 +1538,9 @@
        "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1502,8 +1554,9 @@
         "produced": []
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]

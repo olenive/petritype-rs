@@ -55,6 +55,7 @@ repository is Rust's.
 | A note a function sets on its firing after it returned, before the landing | Told with the landing. | Dropped. | `firing.md` 12 has the function hand it back; silent on one set late. |
 | The `duration_ms` a log entry gives a firing that failed after a later try (2026-12-23) | From its first launch, the waits between its tries counted. | From its last try's launch. | Silent: PROTOCOL.md §8 says it only of a firing that landed. |
 | A `load` with a parameter the net does not declare (2026-12-23) | Refused, `invalid_params`: `net 'yard' has no parameter 'spped'`. | Loaded, the parameter ignored (`petritype-runner/tests/where_the_two_runners_differ.rs`). | Silent. PROTOCOL.md §6.4 has `set_param` refuse one. |
+| The first binding where a reach's number follows an arc of all (2026-12-23) | The carrier is chosen before every arc declared ahead of it: its tokens are tried in turn round the whole search (`Bindings._search_following`), so the binding may not be the first in declaration order. | The first in declaration order (`petritype/tests/the_first_binding_is_the_one_declaration_order_finds.rs`). | Python is wrong: `enabling.md` 3. |
 
 ## Sentences
 

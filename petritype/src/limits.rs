@@ -309,11 +309,25 @@ pub(crate) fn carried_unfit(
 pub(crate) fn follows_reach(transition: &TransitionSlot, arc: usize) -> bool {
     transition.reach_room
         && transition.inputs[arc].1.takes_every()
-        && transition
-            .reach_rules
-            .iter()
-            .flatten()
-            .any(|rule| rule.at_most == Some(Amount::Took(arc)))
+        && reaches_following(transition, arc).next().is_some()
+}
+
+/// The input arcs of `transition` with an entry of their reach that puts as
+/// many tokens as the arc at `arc` takes, in declaration order.
+pub(crate) fn reaches_following(
+    transition: &TransitionSlot,
+    arc: usize,
+) -> impl Iterator<Item = usize> + '_ {
+    transition
+        .reach_rules
+        .iter()
+        .enumerate()
+        .filter(move |(_, rules)| {
+            rules
+                .iter()
+                .any(|rule| rule.at_most == Some(Amount::Took(arc)))
+        })
+        .map(|(reaching, _)| reaching)
 }
 
 /// The most the arc of every token at `arc` may take for the entries of
@@ -553,6 +567,41 @@ fn fed(transition: &TransitionSlot, arc: usize, place: PlaceId) -> (u32, u32) {
         beside = beside.saturating_add(most);
     }
     (along, beside)
+}
+
+/// Whether the place the arc of every token at `arc` takes from has the
+/// room for what the output arcs of `transition` carry there, where the arc
+/// takes `count`: their mosts in all less what the firing takes there. No
+/// binding function, and so no other arc of every token that takes from
+/// that place. One of another place whose number an output arc into this
+/// one follows counts as taking none: its own bound ([`take_all_limit`])
+/// leaves the room for what it takes. `reserved` is the room set aside, by
+/// place.
+pub(crate) fn own_place_fits(
+    places: &[PlaceSlot],
+    transition: &TransitionSlot,
+    arc: usize,
+    count: u32,
+    reserved: &[(PlaceId, u32)],
+) -> bool {
+    let (own, _) = transition.inputs[arc];
+    let Some(room) = room(places, own, reserved) else {
+        return true;
+    };
+    let carried = transition
+        .output_rules
+        .iter()
+        .zip(&transition.outputs)
+        .filter(|&(_, &to)| to == own)
+        .filter_map(|(rule, _)| rule.at_most)
+        .map(|most| match most {
+            Amount::Number(most) => most,
+            Amount::Took(other) if other == arc => count,
+            Amount::Took(other) => transition.inputs[other].1.count.weight().unwrap_or(0),
+        })
+        .fold(0u32, u32::saturating_add);
+    let taken = fixed_taken(transition, own).saturating_add(count);
+    carried.saturating_sub(taken) <= room
 }
 
 /// What the arcs of `transition` that take a fixed number take from `place`

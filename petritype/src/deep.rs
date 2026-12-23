@@ -273,12 +273,6 @@ impl Busy {
             .iter()
             .any(|(_, net)| net.is_busy_carried(self.reserved))
     }
-
-    /// Whether `busy`, already given for its arc, holds any token of
-    /// `slot`: what holds a reset arc back.
-    pub(crate) fn any_in(busy: Option<Busy>, slot: &PlaceSlot) -> bool {
-        busy.is_some_and(|busy| (0..slot.tokens.len()).any(|at| busy.holds(slot, at)))
-    }
 }
 
 /// One net's round, as a pass of the concurrent driver takes it: the

@@ -20,16 +20,18 @@
 //! ([`TransitionSlot::limited`]) has a binding only where every place an
 //! arc of a number takes from keeps its minimum, checked before any arc
 //! chooses or a function is asked (beside a binding function, where no arc
-//! of all and none it decides takes there too), and where every place with a capacity it produces into has room
-//! for its arc's most, checked once a whole choice is found: neither
-//! depends on which tokens are chosen, only on how many. An arc whose reach
-//! declares a most passes over a token whose nets have not the room for it,
-//! as over one its filter refuses; an arc of every token that such a most
-//! follows chooses after the arc that reaches, and takes no more than the
-//! room in the nets of the token it chose, and the least that entry
-//! removes. Limits looked at or not, an arc whose reach removes passes over
-//! a token whose nets hold too few tokens the transition function may
-//! remove there, as over one its filter refuses.
+//! of all and none it decides takes there too), and where every place with
+//! a capacity it produces into has room for its arcs' mosts. That depends
+//! on which tokens are chosen only where an arc of all takes from such a
+//! place, more or fewer by what the arcs beside it chose: it is judged
+//! there as that arc chooses, and everywhere once a whole choice is found.
+//! An arc whose reach declares a most passes over a token whose nets have
+//! not the room for it, as over one its filter refuses; an arc of every
+//! token that such a most follows chooses after the arc that reaches, and
+//! takes no more than the room in the nets of the token it chose, and the
+//! least that entry removes. Limits looked at or not, an arc whose reach
+//! removes passes over a token whose nets hold too few tokens the
+//! transition function may remove there, as over one its filter refuses.
 //!
 //! Arcs that share a place never choose one token twice: a token an earlier
 //! arc chose is not a candidate for a later one, and when a later arc finds
@@ -42,12 +44,12 @@
 //!
 //! What a designer's guard names decides when it is asked, and the binding
 //! found is the one a search of every whole choice would find first: a
-//! guard that names parameters alone is asked once, before any arc
-//! chooses; any other is asked as soon as the last arc it names has
-//! chosen. Arcs that no shared place, no `same_key` and no one guard tie
-//! together choose apart, and an arc tied to none, with no guard asking
-//! of it, takes its first candidate, through the index where it can be
-//! asked.
+//! guard that names parameters alone is asked once, before any arc chooses;
+//! any other is asked as soon as the last arc it names has chosen. Arcs
+//! that no shared place, no `same_key`, no one guard and no reach that puts
+//! as many as another takes tie together choose apart, and an arc tied to
+//! none, with no guard asking of it, takes its first candidate, through the
+//! index where it can be asked.
 //!
 //! Busy tokens ([`Busy`]) are passed over, as if they were not in their
 //! place, and a reset arc waits while one of the tokens it would take is
@@ -609,6 +611,25 @@ impl<'s> Search<'s> {
         self.take_all.get(arc).copied().flatten()
     }
 
+    /// Whether the place of the arc of every token at `arc` has room for
+    /// what the firing puts back there, where the arc takes `count`: how
+    /// many it takes depends on the tokens the other arcs chose, so a
+    /// refusal sends the search back. Always so for an arc that reads, where
+    /// no limit is looked at, and with a binding function, whose whole
+    /// binding is judged once it has answered.
+    fn own_place_fits(&self, arc: usize, count: usize) -> bool {
+        !self.limited
+            || self.transition.binding.is_some()
+            || !self.transition.inputs[arc].1.takes_every()
+            || crate::limits::own_place_fits(
+                self.places,
+                self.transition,
+                arc,
+                crate::place::count_u32(count),
+                self.reserved,
+            )
+    }
+
     /// The filter of the arc at `arc`, its parameters read, never pinned.
     fn plain(&self, arc: usize) -> &Resolved<'s> {
         &self.plain.get_or_init(|| {
@@ -748,20 +769,35 @@ impl<'s> Search<'s> {
             .collect()
     }
 
-    /// Whether `busy` holds a token of the arc at `arc`'s place that its
-    /// filter accepts (any token, for an arc without one, and for one with
-    /// a filter over all, which cannot be asked about a token it is not
-    /// handed): what holds a reset arc back, which waits for the busy
-    /// tokens it would take and for no other.
+    /// Whether `busy` holds a token the reset arc at `arc` would take (any
+    /// token, for one with a filter over all, which cannot be asked about a
+    /// token it is not handed): what holds the arc back, which waits for
+    /// those and for no other.
     fn busy_match(&self, arc: usize, place: PlaceId, busy: Option<Busy>) -> bool {
         let (Some(busy), Some(slot)) = (busy, slot_of(self.places, place)) else {
             return false;
         };
+        self.would_take(arc, place, slot, |at| busy.holds(slot, at))
+    }
+
+    /// Whether the reset arc at `arc` would take a token at a position of
+    /// `slot`, its place `place`, that `held` holds back: one its filter
+    /// accepts whose nets have what its reach needs, or any token, for a
+    /// filter over all.
+    fn would_take(
+        &self,
+        arc: usize,
+        place: PlaceId,
+        slot: &PlaceSlot,
+        held: impl Fn(usize) -> bool,
+    ) -> bool {
         match self.transition.filters[arc].as_ref() {
-            Some(filter) if filter.over_all().is_none() => self
-                .tokens(arc, place, self.plain(arc))
-                .any(|(at, _)| busy.holds(slot, at)),
-            _ => Busy::any_in(Some(busy), slot),
+            Some(filter) if filter.over_all().is_some() => (0..slot.tokens.len()).any(held),
+            _ => {
+                let nets_matter = self.nets_matter(arc);
+                self.tokens(arc, place, self.plain(arc))
+                    .any(|(at, _)| held(at) && (!nets_matter || self.fits(arc, slot, at)))
+            }
         }
     }
 
@@ -868,7 +904,8 @@ impl<'s> Search<'s> {
             .map(|chosen| chosen.expect("the search chose for every arc"))
             .collect();
         // Each place with a capacity it produces into has room for its
-        // arc's most: the same for every binding, since each arc's count is.
+        // arcs' mosts: the same for every binding by now, since what an arc
+        // of every token takes is bounded, or judged, as it chooses.
         if self.limited {
             let counts: Vec<u32> = found.iter().map(crate::limits::chosen_count).collect();
             crate::limits::reservation(self.places, transition, &counts, self.reserved, 1).ok()?;
@@ -877,13 +914,16 @@ impl<'s> Search<'s> {
     }
 
     /// The arcs that choose tokens, in groups whose choices bear on no
-    /// other group's: two arcs on one place, two arcs a `same_key` pairs
-    /// and the arcs one designer's guard names are in one group. The groups
-    /// in the order of their first arcs, each in declaration order, which
-    /// puts the earlier arc of every `same_key` before the later one its
-    /// token decides, but for an arc of all beside other arcs on its place:
-    /// it has what they leave, so it chooses after them, a reset arc before
-    /// a survey arc. Every other arc is a group of its own.
+    /// other group's: two arcs on one place, two arcs a `same_key` pairs,
+    /// the arcs one designer's guard names, and an arc of every token with
+    /// each arc whose reach puts as many as it takes, are in one group. The
+    /// groups in the order of their first arcs, each in declaration order,
+    /// which puts the earlier arc of every `same_key` before the later one
+    /// its token decides, but for an arc of all that depends on the others:
+    /// one beside other arcs on its place has what they leave, so it chooses
+    /// after them, a reset arc before a survey arc, and one a reach's number
+    /// follows after the arcs that reach. Every other arc is a group of its
+    /// own.
     fn groups(&self) -> Vec<Vec<usize>> {
         let transition = self.transition;
         let order: Vec<usize> = (0..transition.inputs.len())
@@ -919,6 +959,11 @@ impl<'s> Search<'s> {
                 arcs.for_each(|arc| join(first, arc));
             }
         }
+        for (arc, _) in self.follows.iter().enumerate().filter(|(_, f)| **f) {
+            for reaching in crate::limits::reaches_following(transition, arc) {
+                join(reaching, arc);
+            }
+        }
         let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
         for &arc in &order {
             let at = root(&mut group, arc);
@@ -928,19 +973,15 @@ impl<'s> Search<'s> {
             }
         }
         let mut groups: Vec<Vec<usize>> = groups.into_iter().map(|(_, members)| members).collect();
-        // An arc of all beside other arcs on its place chooses after them,
-        // and an arc of every token that a reach's number follows after the
-        // arc that reaches, its group after the others. Each has one
-        // candidate, so the choices of the rest come in the same order, and
-        // the binding found is the one declaration order would find.
+        // An arc of all that depends on the others has one candidate given
+        // theirs, so though it chooses after them, the choices of the rest
+        // come in the same order, and the binding found is the one
+        // declaration order would find.
         let follows = self.follows.iter().any(|&follows| follows);
         if follows || !transition.shared.is_empty() {
             for members in &mut groups {
                 members.sort_by_key(|&arc| (self.rest_order(arc), self.follows(arc)));
             }
-        }
-        if follows {
-            groups.sort_by_key(|members| members.iter().any(|&arc| self.follows(arc)));
         }
         groups
     }
@@ -1074,7 +1115,10 @@ impl<'s> Search<'s> {
                         some.retain(|&(at, _)| self.fits(arc, slot, at));
                         some.truncate(limit as usize);
                     }
-                    if some.len() < at_least as usize || some.iter().any(|&(at, _)| in_use(at)) {
+                    if some.len() < at_least as usize
+                        || some.iter().any(|&(at, _)| in_use(at))
+                        || !self.own_place_fits(arc, some.len())
+                    {
                         return Candidates::none();
                     }
                     return Candidates::list(vec![Chosen::Many(some)]);
@@ -1084,22 +1128,17 @@ impl<'s> Search<'s> {
                 // one a reach's number follows whose token's nets hold no
                 // limit, waits here, once they chose. A survey arc passes
                 // them over.
-                if kind.consumes() && (self.shared(arc) || self.follows(arc)) {
-                    let waits = match filter {
-                        Some(filter) if filter.over_all().is_none() => self
-                            .tokens(arc, place, self.plain(arc))
-                            .any(|(at, _)| !aside.contains(&at) && in_use(at)),
-                        _ => (0..slot.tokens.len()).any(|at| !aside.contains(&at) && in_use(at)),
-                    };
-                    if waits {
-                        return Candidates::none();
-                    }
+                if kind.consumes()
+                    && (self.shared(arc) || self.follows(arc))
+                    && self.would_take(arc, place, slot, |at| !aside.contains(&at) && in_use(at))
+                {
+                    return Candidates::none();
                 }
                 let mut all = self.free_matches(arc, place, busy, &aside, usize::MAX);
                 if nets_matter {
                     all.retain(|&(at, _)| self.fits(arc, slot, at));
                 }
-                if all.len() < at_least as usize {
+                if all.len() < at_least as usize || !self.own_place_fits(arc, all.len()) {
                     return Candidates::none();
                 }
                 return Candidates::list(vec![Chosen::Many(all)]);

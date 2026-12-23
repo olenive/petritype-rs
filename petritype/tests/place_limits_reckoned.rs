@@ -635,7 +635,7 @@ impl Case {
     /// `busy` in use to arcs that take: those an arc of a number passes
     /// over, and those a reset arc waits for. The arcs of a number choose in
     /// declaration order, going back where a later one, or the reset arc
-    /// after them, finds nothing.
+    /// after them, finds nothing, or where a place lacks the room.
     fn binding(
         &self,
         transition: usize,
@@ -775,51 +775,57 @@ impl Case {
                     .collect(),
             }
         };
-        let (a, b, c, left) = free_to_take(shape.a, shape.a_odd)
-            .into_iter()
-            .find_map(|a| {
-                let chosen = [(shape.a, a)];
-                match shape.b_kind {
-                    // Declared a, b, c: b chooses before c.
-                    B::Two => {
-                        let (b, left) = choose_b(&chosen)?;
-                        let mut chosen = chosen.to_vec();
-                        chosen.extend(b.iter().map(|&at| (shape.b, at)));
-                        let c = read_candidates(&chosen).into_iter().next()?;
-                        Some((a, b, c, left))
-                    }
-                    // A reset arc chooses after the arcs of a number.
-                    B::All { .. } => read_candidates(&chosen).into_iter().find_map(|c| {
-                        let mut with_c = chosen.to_vec();
-                        with_c.extend(shape.c.zip(c));
-                        let (b, left) = choose_b(&with_c)?;
-                        Some((a, b, c, left))
-                    }),
-                }
-            })?;
         // Room for the sum of the mosts into each place, beyond what the
-        // firing takes there.
-        let took_b = b.len() as u32;
-        let mut room = Vec::new();
-        for q in shape.output_places() {
-            let Some(left_room) = self.room(q, reserved) else {
-                continue;
-            };
-            let most: u32 = shape
-                .mosts(took_b)
-                .iter()
-                .filter(|(at, _)| *at == q)
-                .map(|(_, most)| most)
-                .sum();
-            let taken = u32::from(shape.a == q) + if shape.b == q { took_b } else { 0 };
-            let needs = most.saturating_sub(taken);
-            if needs > left_room {
-                return None;
+        // firing takes there, which arc `b` of every token takes by what the
+        // others left it.
+        let rooms = |took_b: u32| -> Option<Vec<(usize, u32)>> {
+            let mut room = Vec::new();
+            for q in shape.output_places() {
+                let Some(left_room) = self.room(q, reserved) else {
+                    continue;
+                };
+                let most: u32 = shape
+                    .mosts(took_b)
+                    .iter()
+                    .filter(|(at, _)| *at == q)
+                    .map(|(_, most)| most)
+                    .sum();
+                let taken = u32::from(shape.a == q) + if shape.b == q { took_b } else { 0 };
+                let needs = most.saturating_sub(taken);
+                if needs > left_room {
+                    return None;
+                }
+                if needs > 0 {
+                    room.push((q, needs));
+                }
             }
-            if needs > 0 {
-                room.push((q, needs));
-            }
-        }
+            Some(room)
+        };
+        let (a, b, c, left, room) =
+            free_to_take(shape.a, shape.a_odd)
+                .into_iter()
+                .find_map(|a| {
+                    let chosen = [(shape.a, a)];
+                    match shape.b_kind {
+                        // Declared a, b, c: b chooses before c.
+                        B::Two => {
+                            let (b, left) = choose_b(&chosen)?;
+                            let mut chosen = chosen.to_vec();
+                            chosen.extend(b.iter().map(|&at| (shape.b, at)));
+                            let c = read_candidates(&chosen).into_iter().next()?;
+                            let room = rooms(b.len() as u32)?;
+                            Some((a, b, c, left, room))
+                        }
+                        // A reset arc chooses after the arcs of a number.
+                        B::All { .. } => read_candidates(&chosen).into_iter().find_map(|c| {
+                            let mut with_c = chosen.to_vec();
+                            with_c.extend(shape.c.zip(c));
+                            let (b, left) = choose_b(&with_c)?;
+                            let room = rooms(b.len() as u32)?;
+                            Some((a, b, c, left, room))
+                        }),
+                    }
+                })?;
         Some(Bound {
             a,
             b,

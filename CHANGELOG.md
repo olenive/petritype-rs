@@ -153,6 +153,7 @@ Async transition functions, as in the Python library, and protocol version 4, wh
 - **A change that can alter how a program behaves: a later try does not count against a run's limit on launches** (`rules/firing.md` 27), as in the Python library: `drivers::run` at its `stop_after_n_firings` lands what is in flight and launches each try due in its net and the nets inside it, until none is due that can launch, in either mode. It left between tries a firing on a thread whose next try was due at once: a concurrent run always, a sequential one from the third try, or launched by the program. So a run at its limit can end with `DriverError::FiringFailed`, for a firing whose last try fails.
 - **A change that can alter how a program behaves: a sequential run makes its last round where its own firing returned by the run's instant and the clock passes it only as that lands** (`rules/time.md` 21), as in the Python library. It launched nothing more, and named what was due by then.
 - **A sequential run at its limit on launches lands and counts a later try that its last fire launched** of a firing in flight before that fire. It could end with that try in flight, or leave its landing out of `RunSummary::counts`.
+- **A run on a net a scope lends launches no try due in a net around it**, as before, where the Python library's run now does: a scope reaches its net and the nets inside it alone (`rules/in-rust.md` 19), so the first call on the net around launches it. `dev-docs/LIBRARY_DIFFERENCES.md` says so.
 
 ## 0.5.0, 2026-12-15
 

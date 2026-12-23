@@ -4,7 +4,8 @@
 //! until it ends (`rules/in-rust.md` 19). So a firing between tries in the
 //! net around, past its net-time deadline or its wait failed, stays as it is
 //! while the run does all there is to do in its own net, and the first call
-//! that lands on the net around ends it. One that holds the net refuses the
+//! that lands on the net around ends it. So too with a next try due there:
+//! that call launches it. One that holds the net refuses the
 //! scope, so no run begins on a net whose firing around is to be waited for.
 //! The clock stands still, and nothing here waits by time.
 
@@ -195,5 +196,47 @@ fn a_firing_that_holds_the_net_refuses_the_scope_a_run_would_begin_in() {
             done(inner)
         });
         assert_eq!(worked.expect("let go"), 3);
+    }
+}
+
+/// A try due around a run's net is not the run's to launch, whether its limit
+/// on launches is spent or not, where a call on the outermost net launches the
+/// tries due in every net of the tree (`rules/firing.md` 27): the first call
+/// that lands there once the scope has ended launches it.
+#[test]
+fn a_try_due_around_a_run_waits_for_a_call_there() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        for in_a_subnet in [false, true] {
+            for limit in [None, Some(0)] {
+                let case = format!("{mode:?}, in a subnet {in_a_subnet}, limit {limit:?}");
+                let mut net = around(in_a_subnet, Holds::Nothing);
+                net.set_param("pause", 30.0_f64).expect("a parameter");
+                let charge = charged(&mut net);
+                net.advance_by(MINUTE / 2).expect("to its next try");
+                let limits = Limits {
+                    stop_after_n_firings: limit,
+                    ..Limits::default()
+                };
+                let worked = within(&mut net, |inner| {
+                    run(inner, mode, limits).expect("it runs");
+                    done(inner)
+                });
+                let expected = if limit.is_none() { 3 } else { 0 };
+                assert_eq!(worked.expect("a net nothing holds"), expected, "{case}");
+                assert!(charge.is_between_tries(), "{case}: its try is due still");
+                let launched = |net: &mut Net| {
+                    net.drain_events()
+                        .filter(|event| matches!(event, Event::TryLaunched { .. }))
+                        .count()
+                };
+                assert_eq!(launched(&mut net), 0, "{case}");
+
+                net.catch_up().expect("nothing is refused");
+                assert_eq!(launched(&mut net), 1, "{case}");
+                let failure = charge.outcome().and_then(|outcome| outcome.failure());
+                let kind = failure.map(|each| each.kind);
+                assert_eq!(kind, Some(FailureKind::TransitionFunction), "{case}");
+            }
+        }
     }
 }

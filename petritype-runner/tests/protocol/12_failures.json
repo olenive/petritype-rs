@@ -4812,6 +4812,244 @@
      }
     }
    ]
+  },
+  {
+   "send": {
+    "method": "reset"
+   },
+   "expect": [
+    {
+     "method": "failed",
+     "params": {
+      "firing": 2,
+      "transition": "Pack",
+      "kind": "cancelled",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "pot",
+        "place": "Shelf",
+        "id": "<id:bowl>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 4,
+      "reason": "reset",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "id": "42",
+     "result": {
+      "status": "reset",
+      "generation": 4,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Shelf",
+     "token": "Jar"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:jar>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "id": "43",
+     "result": {
+      "status": "injected",
+      "id": "<id:jar>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start"
+   },
+   "expect": [
+    {
+     "id": "44",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 5,
+      "transition": "Pack",
+      "reserved_at": "2026-12-14T08:00:00.000Z",
+      "tokens": [
+       {
+        "arc": "pot",
+        "place": "Shelf",
+        "id": "<id:jar>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "idle",
+     "params": {
+      "idle_since": "2026-12-14T08:00:00.000Z",
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 5,
+       "transition": "Pack"
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "reset"
+   },
+   "expect": [
+    {
+     "method": "failed",
+     "params": {
+      "firing": 5,
+      "transition": "Pack",
+      "kind": "cancelled",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "pot",
+        "place": "Shelf",
+        "id": "<id:jar>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 5,
+      "reason": "reset",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    },
+    {
+     "id": "45",
+     "result": {
+      "status": "reset",
+      "generation": 5,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    }
+   ]
   }
  ]
 }

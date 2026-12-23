@@ -1052,6 +1052,356 @@
      }
     }
    ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "viewer": "anna",
+     "request_number": 2
+    }
+   },
+   "expect": [
+    {
+     "id": "19",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
+     }
+    },
+    {
+     "method": "idle",
+     "params": {
+      "idle_since": "<time>",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "stop",
+    "params": {
+     "viewer": "anna",
+     "request_number": 1
+    }
+   },
+   "expect": [
+    {
+     "id": "20",
+     "error": {
+      "message": "<label>",
+      "code": "overtaken",
+      "data": {
+       "last_applied": 2,
+       "running": true,
+       "running_stamp": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "viewer": "anna",
+     "request_number": 2
+    }
+   },
+   "expect": [
+    {
+     "id": "21",
+     "error": {
+      "message": "<label>",
+      "code": "overtaken",
+      "data": {
+       "last_applied": 2,
+       "running": true,
+       "running_stamp": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "stop",
+    "params": {
+     "viewer": "ben",
+     "request_number": 1
+    }
+   },
+   "expect": [
+    {
+     "id": "22",
+     "result": {
+      "status": "stopped",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "stop",
+    "params": {
+     "viewer": "anna",
+     "request_number": 5
+    }
+   },
+   "expect": [
+    {
+     "id": "23",
+     "result": {
+      "status": "stopped",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Nowhere",
+     "viewer": "anna",
+     "request_number": 7
+    }
+   },
+   "expect": [
+    {
+     "id": "24",
+     "error": {
+      "message": "<label>",
+      "code": "unknown_transition"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Promotions",
+     "token": {
+      "name": "Half price",
+      "percent_off": 50
+     },
+     "viewer": "anna",
+     "request_number": 6
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Promotions",
+      "id": "<id:half_price>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "id": "25",
+     "result": {
+      "status": "injected",
+      "id": "<id:half_price>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "stop",
+    "params": {
+     "viewer": "anna"
+    }
+   },
+   "expect": [
+    {
+     "id": "26",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_params"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "viewer": "anna",
+     "request_number": "8"
+    }
+   },
+   "expect": [
+    {
+     "id": "27",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_params"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_log",
+    "params": {
+     "after": 2,
+     "viewer": "anna",
+     "request_number": 1
+    }
+   },
+   "expect": [
+    {
+     "id": "28",
+     "result": {
+      "entries": [],
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "viewer": "anna",
+     "request_number": 8
+    }
+   },
+   "expect": [
+    {
+     "id": "29",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "idle",
+     "params": {
+      "idle_since": "<time>",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "reset",
+    "params": {
+     "viewer": "anna",
+     "request_number": 9
+    }
+   },
+   "expect": [
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 2,
+      "reason": "reset",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    },
+    {
+     "id": "30",
+     "result": {
+      "status": "reset",
+      "generation": 2,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "viewer": "anna",
+     "request_number": 8
+    }
+   },
+   "expect": [
+    {
+     "id": "31",
+     "error": {
+      "message": "<label>",
+      "code": "overtaken",
+      "data": {
+       "last_applied": 9,
+       "running": false,
+       "running_stamp": 6
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start"
+   },
+   "expect": [
+    {
+     "id": "32",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 7
+     }
+    },
+    {
+     "method": "idle",
+     "params": {
+      "idle_since": "<time>",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 7
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "stop"
+   },
+   "expect": [
+    {
+     "id": "33",
+     "result": {
+      "status": "stopped",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 8
+     }
+    }
+   ]
   }
  ]
 }

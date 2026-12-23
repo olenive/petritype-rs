@@ -267,6 +267,9 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     none, each known by identity among those it was handed, as a filter
     over all's are. Where one object stands there several times, each
     time it is given, along any arc, is the oldest of its tokens not yet
-    given. An answer that is neither, or gives an arc what is no
-    collection, raises `TypeError`, and an error of `enabling.md` 19
-    `ValueError`, as it is asked.
+    given. The arcs are read in the order declared: where an object was
+    changed between two puts and an arc declared later has a filter that
+    accepts only its older token, the answer is refused as one token for
+    two arcs, so declare that arc first. An answer that is neither, or
+    gives an arc what is no collection, raises `TypeError`, and an error
+    of `enabling.md` 19 `ValueError`, as it is asked.

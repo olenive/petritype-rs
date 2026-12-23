@@ -98,7 +98,10 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
     The engine asks a function again only about other tokens, after a
     change in the net that reaches it, or in a new piece of work where
     it reads external state or where that call failed: never twice with
-    the same inputs within one.
+    the same inputs within one. A function given to several transitions
+    is asked once for all of them. Inputs are the same where the tokens
+    are the same tokens, handed alike, and the parameters and the
+    figures of each level are the same.
 
     A call that fails gives no answer and, in its piece of work, fails
     again without being asked, to whatever needs its answer; the answers

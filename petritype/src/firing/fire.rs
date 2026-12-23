@@ -111,6 +111,37 @@ pub(crate) trait Seats {
     }
 }
 
+/// What a call that launches or cancels does itself, beside what it finds
+/// to land and the tries it finds due ([`Net::take_own_change`]).
+#[derive(Default)]
+pub(crate) struct OwnChange {
+    /// How many firings the call had launched, tries found due, as its own
+    /// part began; `None` before that.
+    begins: Option<usize>,
+    /// The firings of its own part.
+    firings: Vec<Firing>,
+}
+
+impl OwnChange {
+    /// The call has landed what it found and launched the tries due,
+    /// `launched`: what it adds from now on is its own.
+    fn begins(&mut self, launched: &[Firing]) {
+        self.begins = Some(launched.len());
+    }
+
+    /// The call has failed, having launched and reserved `launched`.
+    fn ends(&mut self, launched: &[Firing]) {
+        if let Some(own) = self.begins.and_then(|begins| launched.get(begins..)) {
+            self.firings.extend_from_slice(own);
+        }
+    }
+
+    /// The call is about to cancel `firing`.
+    pub(super) fn cancels(&mut self, firing: Firing) {
+        self.firings.push(firing);
+    }
+}
+
 /// Whether one of `ended` failed so that a run it is in ends (`firing.md`
 /// 4).
 pub(super) fn one_ends_a_run(ended: &[Firing]) -> bool {
@@ -359,6 +390,7 @@ impl Net {
         let _work = self.begin_need();
         self.landing_where_it_fails(|net, launched| {
             let thread_limit = net.begin_launching(launch.threads, launched)?;
+            net.own_change.begins(launched);
             let fired = match transition {
                 Some(transition) => {
                     Some(net.fire_named(transition, &thread_limit, launch.wait, launched)?)
@@ -449,6 +481,7 @@ impl Net {
         if one_ends_a_run(&tried) || self.a_key_failed_so_far() {
             return Ok(None);
         }
+        self.own_change.begins(launched);
         self.fire_choice(thread_limit, launch.wait, at_inner_launch, blown, launched)
     }
 
@@ -537,6 +570,7 @@ impl Net {
             let _work = net.begin_need();
             net.landing_where_it_fails(|net, launched| {
                 let thread_limit = net.begin_launching(launch.threads, launched)?;
+                net.own_change.begins(launched);
                 let hook = Some(&mut at_inner_launch as &mut dyn FnMut(&Firing, &Net));
                 let fired = net.fire_choice(thread_limit, launch.wait, hook, None, launched)?;
                 if launch.wait
@@ -653,6 +687,7 @@ impl Net {
         let _work = self.begin_need();
         self.landing_where_it_fails(|net, launched| {
             let thread_limit = net.begin_launching(launch.threads, launched)?;
+            net.own_change.begins(launched);
             let own = net.launch_step(thread_limit, launch.wait, launched)?;
             if launch.wait {
                 net.wait_through(&own, true, launched)?;
@@ -717,13 +752,30 @@ impl Net {
         call: impl FnOnce(&mut Net, &mut Vec<Firing>) -> Result<R, NetError>,
     ) -> Result<R, NetError> {
         self.failed_beside.clear();
+        self.own_change = OwnChange::default();
         let mut launched = Vec::new();
         let made = catch_unwind(AssertUnwindSafe(|| call(&mut *self, &mut launched)));
-        if !matches!(made, Ok(Ok(_))) {
+        if matches!(made, Ok(Ok(_))) {
+            self.own_change = OwnChange::default();
+        } else {
+            self.own_change.ends(&launched);
             self.land_launched(&launched);
             self.keep_failed_beside(&launched);
         }
         made.unwrap_or_else(|panic| resume_unwind(panic))
+    }
+
+    /// What the last fire, step, launch or cancel asked of this net did
+    /// itself, where that call failed, with an error or a panic: each firing
+    /// it launched or reserved, or the one it had begun to cancel, taken.
+    /// Not what it found to land, nor the tries it found due. Empty where it
+    /// did not fail, or failed before its own part. Of a call that waits, a
+    /// try its wait launched is among them.
+    ///
+    /// Hidden: for the runner crate, which answers a request by it.
+    #[doc(hidden)]
+    pub fn take_own_change(&mut self) -> Vec<Firing> {
+        std::mem::take(&mut self.own_change).firings
     }
 
     /// Each firing that failed among those the last fire, step, launch,
@@ -944,6 +996,7 @@ impl Net {
         self.one_call(Result::is_err, |net| {
             net.landing_where_it_fails(|net, launched| {
                 let thread_limit = net.begin_launching(launch.threads, launched)?;
+                net.own_change.begins(launched);
                 let firing =
                     net.launch_named(reserved, value, &thread_limit, launch.wait, launched)?;
                 if launch.wait {
@@ -2077,8 +2130,8 @@ impl Net {
     /// function started, an inline one landed, or refused with the first
     /// reason that applies. One the caller would `wait` for, of an async
     /// function whose executor runs on the calling thread, is refused last
-    /// of all, before it launches. The firing is added to `launched` before an
-    /// observer's panic goes on.
+    /// of all, before it launches. The firing, launched or reserved, is
+    /// added to `launched` before an observer's panic goes on.
     pub(crate) fn fire_named(
         &mut self,
         transition: TransitionId,
@@ -2099,6 +2152,7 @@ impl Net {
             // Reserved: no thread is taken, and its transition function
             // waits.
             let (firing, told) = self.keeping_panics(|net| net.reserve_now(transition, priority));
+            launched.push(firing.clone());
             resume(told);
             return Ok(firing);
         }

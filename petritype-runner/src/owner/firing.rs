@@ -49,6 +49,75 @@ impl Refusal {
 /// how long it took, should it fail, is counted from here.
 pub(super) type InnerStart = Option<((NetId, FiringId), Duration)>;
 
+/// What a call that launches or cancels had done by the time it ended, for
+/// the answer to an error it met (PROTOCOL.md §6.3, §6.7).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Done {
+    /// The launches it told, in the loaded net and the nets inside it, a
+    /// later try's and one it found due among them.
+    launches: usize,
+    /// The firings it reserved itself.
+    reservations: usize,
+    /// Whether it cancelled the firing it was asked to.
+    cancelled: bool,
+    /// Whether it launched, reserved or cancelled a firing itself, beside
+    /// what it found to land or to try.
+    own: bool,
+}
+
+impl Done {
+    /// What a call that told `launches` had done, `own` the firings of its
+    /// own part ([`Net::take_own_change`]), the one it was to cancel where it
+    /// `cancels`.
+    pub(super) fn of(launches: usize, own: &[Firing], cancels: bool) -> Done {
+        let cancelled = cancels && own.iter().any(|firing| firing.outcome().is_some());
+        let reservations = own.iter().filter(|firing| firing.is_reserved()).count();
+        Done {
+            launches,
+            reservations: if cancels { 0 } else { reservations },
+            cancelled,
+            own: cancelled || !(cancels || own.is_empty()),
+        }
+    }
+
+    /// `launches` alone, none of them its own.
+    fn found(launches: usize) -> Done {
+        Done {
+            launches,
+            ..Done::default()
+        }
+    }
+
+    /// Whether the request is applied though it met an error of the code
+    /// `code` ([`RpcError::applied`]): after its own change whatever the
+    /// code, and with `net_function_failed` after any launch.
+    fn applies(self, code: &ErrorCode) -> bool {
+        self.own || self.launches > 0 && *code == ErrorCode::NetFunctionFailed
+    }
+
+    /// When the error was met, as its answer says it.
+    fn when(self) -> String {
+        let counted = |count: usize, word: &str, ending: &str| match count {
+            0 => None,
+            1 => Some(format!("1 {word}")),
+            many => Some(format!("{many} {word}{ending}")),
+        };
+        let done: Vec<String> = [
+            counted(self.launches, "launch", "es"),
+            counted(self.reservations, "reservation", "s"),
+            self.cancelled.then(|| "the cancel".to_owned()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if done.is_empty() {
+            "before any launch".to_owned()
+        } else {
+            format!("after {}", done.join(" and "))
+        }
+    }
+}
+
 /// What a call that may launch came to: what it gave, its refusal, or the
 /// panic of the net's own code, a key's failure among them.
 type Called<R> = std::thread::Result<Result<R, NetError>>;
@@ -177,7 +246,7 @@ impl Owner {
     ) -> Result<(), RpcError> {
         let (reservation, found, act) = self.reservation_named(args, Method::Cancel)?;
         let Some(found) = found else {
-            let called = self.call(out, |net| net.cancel(reservation));
+            let called = self.call_with(out, true, |net| net.cancel(reservation));
             let cancelled = self.launched(&act, called)?;
             self.answer(id, vec![cancelled], false, out);
             return Ok(());
@@ -307,16 +376,16 @@ impl Owner {
         let firing = match called {
             Ok(Some(Ok(firing))) => firing,
             Ok(Some(Err(error))) => {
-                let launches = self.tell_now(None, None, out).launches();
-                return Err(self.refusal(act, &found.levels, (&error, launches)).answer);
+                let done = self.done_inside(found, false, out);
+                return Err(self.refusal(act, &found.levels, (&error, done)).answer);
             }
             Ok(None) => {
                 self.tell_now(None, None, out);
                 return Err(no_net());
             }
             Err(panic) => {
-                let launches = self.tell_now(None, None, out).launches();
-                return Err(panicked(self.loaded_ref(), act, (panic.as_ref(), launches)).answer);
+                let done = self.done_inside(found, false, out);
+                return Err(panicked(self.loaded_ref(), act, (panic.as_ref(), done)).answer);
             }
         };
         let key = (firing.net(), firing.id());
@@ -351,7 +420,8 @@ impl Owner {
             }));
             if let Err(panic) = landed {
                 let flushed = self.tell_now(after.as_ref(), Some((key, began)), out);
-                let met = (panic.as_ref(), flushed.launches());
+                let done = Done::of(flushed.launches(), std::slice::from_ref(&firing), false);
+                let met = (panic.as_ref(), done);
                 return Err(panicked(self.loaded_ref(), act, met).answer);
             }
         }
@@ -393,11 +463,11 @@ impl Owner {
             descend_mut(net, &found.levels, |inner| inner.cancel(reservation))
         }));
         self.loaded_mut().let_go |= matches!(called, Ok(Some(Ok(_))));
-        let launches = self.tell_now(None, None, out).launches();
+        let done = self.done_inside(found, true, out);
         let firing = match called {
             Ok(Some(Ok(firing))) => firing,
             Ok(Some(Err(error))) => {
-                return Err(self.refusal(act, &found.levels, (&error, launches)).answer);
+                return Err(self.refusal(act, &found.levels, (&error, done)).answer);
             }
             Ok(None) => {
                 return Err(RpcError::new(
@@ -406,7 +476,7 @@ impl Owner {
                 ));
             }
             Err(panic) => {
-                return Err(panicked(self.loaded_ref(), act, (panic.as_ref(), launches)).answer);
+                return Err(panicked(self.loaded_ref(), act, (panic.as_ref(), done)).answer);
             }
         };
         let loaded = self.loaded_ref();
@@ -428,6 +498,14 @@ impl Owner {
         })
     }
 
+    /// Tells what a call on the net inside that `found` names did, and gives
+    /// what it had done, `cancels` as [`Done::of`] has it.
+    fn done_inside(&mut self, found: &Found, cancels: bool, out: &mut Vec<Outgoing>) -> Done {
+        let net = &mut self.loaded_mut().net;
+        let own = descend_mut(net, &found.levels, Net::take_own_change).unwrap_or_default();
+        Done::of(self.tell_now(None, None, out).launches(), &own, cancels)
+    }
+
     /// Lands what has returned, and launches the tries due, in every net of
     /// the loaded tree ([`Net::catch_up_deep`]), as a call on the loaded
     /// net does first, for a request that then reaches a net inside: a panic
@@ -441,7 +519,7 @@ impl Owner {
             return Ok(());
         }
         let launches = self.tell_now(None, None, out).launches();
-        self.launched(act, (caught, launches))
+        self.launched(act, (caught, Done::found(launches)))
     }
 
     /// What a request came to, `answered`, where its change failed a key,
@@ -470,23 +548,35 @@ impl Owner {
     /// Calls the loaded net with `call`, a call that may launch, and tells
     /// what it did, what it landed first included, whatever it came to. A
     /// panic of the net's own code is caught and handed back, and beside
-    /// what the call came to, how many launches it told.
-    pub(super) fn call<R>(
+    /// what the call came to, what it had done.
+    fn call<R>(
         &mut self,
         out: &mut Vec<Outgoing>,
         call: impl FnOnce(&mut Net) -> Result<R, NetError>,
-    ) -> (Called<R>, usize) {
+    ) -> (Called<R>, Done) {
+        self.call_with(out, false, call)
+    }
+
+    /// [`call`](Owner::call), of a cancel where it `cancels`.
+    fn call_with<R>(
+        &mut self,
+        out: &mut Vec<Outgoing>,
+        cancels: bool,
+        call: impl FnOnce(&mut Net) -> Result<R, NetError>,
+    ) -> (Called<R>, Done) {
         let loaded = self.loaded_mut();
         let net = &mut loaded.net;
         let called = catch_unwind(AssertUnwindSafe(|| call(net)));
         loaded.let_go |= matches!(called, Ok(Ok(_)));
-        (called, self.tell_now(None, None, out).launches())
+        let own = loaded.net.take_own_change();
+        let launches = self.tell_now(None, None, out).launches();
+        (called, Done::of(launches, &own, cancels))
     }
 
-    /// What a launching call came to, with its launches, as a request is
+    /// What a launching call came to, with what it had done, as a request is
     /// answered: what it launched, or the refusal, `act` naming what was
     /// refused.
-    fn launched<R>(&self, act: &str, called: (Called<R>, usize)) -> Result<R, RpcError> {
+    fn launched<R>(&self, act: &str, called: (Called<R>, Done)) -> Result<R, RpcError> {
         self.came_to(act, called).map_err(|refusal| refusal.answer)
     }
 
@@ -494,16 +584,15 @@ impl Owner {
     /// with `error` (PROTOCOL.md §6.3): its code, and the library's words
     /// after what was refused, each net inside named as the wire names it
     /// ([`said`](Loaded::said)); a failure of the net's own code is
-    /// `net_function_failed`, saying after how many `launches` of the
-    /// request or the turn it was met; after one, the request is applied
-    /// ([`RpcError::applied`]). A try due that did not launch goes
-    /// with it, for the requests that wait for its firing
+    /// `net_function_failed`, saying what the request or the turn had `done`
+    /// by then. The request may be applied all the same
+    /// ([`Done::applies`]). A try due that did not launch goes with it, for the requests that wait for its firing
     /// ([`refused`](Owner::refused)).
     pub(super) fn refusal(
         &self,
         act: &str,
         levels: &[Level],
-        (error, launches): (&NetError, usize),
+        (error, done): (&NetError, Done),
     ) -> Refusal {
         let code = code_of(CoreError::Net(error));
         let (text, error_type) = match error {
@@ -518,15 +607,15 @@ impl Owner {
             }
             other => (self.loaded_ref().said(levels, other), "error"),
         };
-        let (message, applied) = if code == ErrorCode::NetFunctionFailed {
-            (met_an_error(act, launches, &text), launches > 0)
+        let message = if code == ErrorCode::NetFunctionFailed {
+            met_an_error(act, done, &text)
         } else {
-            (format!("{act} is refused: {text}"), false)
+            format!("{act} is refused: {text}")
         };
         let unlaunched = self.loaded_ref().unlaunched(levels, error).map(Box::new);
         Refusal {
             answer: RpcError {
-                applied,
+                applied: done.applies(&code),
                 unlaunched,
                 ..RpcError::new(code, message)
             },
@@ -543,8 +632,9 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) -> Result<Option<Firing>, Refusal> {
         let (called, after, started) = self.choose(None);
+        let own = self.loaded_mut().net.take_own_change();
         let launches = self.tell_now(after.as_ref(), started, out).launches();
-        self.came_to(act, (called, launches))
+        self.came_to(act, (called, Done::of(launches, &own, false)))
     }
 
     /// The choice of a run's turn, an unnamed `fire` as
@@ -563,6 +653,7 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) -> Result<Option<Firing>, Refusal> {
         let (called, after, started) = self.choose(Some(last));
+        let own = self.loaded_mut().net.take_own_change();
         let keys = self.keys_of(&called);
         let stopped = failed_of_its_own(&called);
         // A try due that did not launch stops the run, once each answer
@@ -577,7 +668,7 @@ impl Owner {
         if !stopped {
             self.may_have_held_back(key);
         }
-        self.came_to(act, (called, before + launches))
+        self.came_to(act, (called, Done::of(before + launches, &own, false)))
     }
 
     /// The call of an unnamed `fire`, with what is told of it. Where the
@@ -639,12 +730,12 @@ impl Owner {
         (called, after, started)
     }
 
-    /// What a call that made `launches` came to, its refusal naming `act`.
-    fn came_to<R>(&self, act: &str, (called, launches): (Called<R>, usize)) -> Result<R, Refusal> {
+    /// What a call that had `done` that came to, its refusal naming `act`.
+    fn came_to<R>(&self, act: &str, (called, done): (Called<R>, Done)) -> Result<R, Refusal> {
         match called {
             Ok(Ok(made)) => Ok(made),
-            Ok(Err(error)) => Err(self.refusal(act, &[], (&error, launches))),
-            Err(panic) => Err(panicked(self.loaded_ref(), act, (panic.as_ref(), launches))),
+            Ok(Err(error)) => Err(self.refusal(act, &[], (&error, done))),
+            Err(panic) => Err(panicked(self.loaded_ref(), act, (panic.as_ref(), done))),
         }
     }
 
@@ -892,7 +983,8 @@ impl Owner {
         if let Some(refused) = refused {
             let loaded = self.loaded_ref();
             if loaded.running.is && !stops && loaded.failed_while_running.is_none() {
-                let refusal = self.refusal("the run's next firing", &[], (refused, launches));
+                let done = Done::found(launches);
+                let refusal = self.refusal("the run's next firing", &[], (refused, done));
                 self.stop_refused(refusal, out);
             }
         }
@@ -1051,7 +1143,10 @@ impl Owner {
             let refusal = self.refusal(
                 "the run's next firing",
                 &[],
-                (&NetError::FunctionStillRunning(refused), launches),
+                (
+                    &NetError::FunctionStillRunning(refused),
+                    Done::found(launches),
+                ),
             );
             self.stop_refused(refusal, out);
             return;
@@ -1437,8 +1532,12 @@ impl Owner {
                 return;
             }
             // A reading, which launches nothing.
-            Ok(Err(failed)) => self.refusal(act, &[], (&NetError::SelectionFailed(failed), 0)),
-            Err(panic) => panicked(self.loaded_ref(), act, (panic.as_ref(), 0)),
+            Ok(Err(failed)) => self.refusal(
+                act,
+                &[],
+                (&NetError::SelectionFailed(failed), Done::default()),
+            ),
+            Err(panic) => panicked(self.loaded_ref(), act, (panic.as_ref(), Done::default())),
         };
         self.stop_refused(refusal, out);
     }
@@ -1476,8 +1575,16 @@ impl Owner {
         match catch_unwind(AssertUnwindSafe(|| net.would_launch())) {
             Ok(Ok(launches)) => Ok(launches),
             // A reading, which launches nothing.
-            Ok(Err(failed)) => Err(self.refusal(act, &[], (&NetError::SelectionFailed(failed), 0))),
-            Err(panic) => Err(panicked(self.loaded_ref(), act, (panic.as_ref(), 0))),
+            Ok(Err(failed)) => Err(self.refusal(
+                act,
+                &[],
+                (&NetError::SelectionFailed(failed), Done::default()),
+            )),
+            Err(panic) => Err(panicked(
+                self.loaded_ref(),
+                act,
+                (panic.as_ref(), Done::default()),
+            )),
         }
     }
 
@@ -1789,38 +1896,32 @@ fn failed_net(failed: &petritype::FiringFailed, loaded: &Loaded) -> NetId {
 }
 
 /// The words of an error of the net's own code, `text`, that `act` met
-/// (PROTOCOL.md §6.3): before any launch, or after how many `launches`, a
-/// later try's counted, those in the nets inside among them.
-fn met_an_error(act: &str, launches: usize, text: &str) -> String {
-    let when = match launches {
-        0 => "before any launch".to_owned(),
-        1 => "after 1 launch".to_owned(),
-        many => format!("after {many} launches"),
-    };
-    format!("{act} met an error {when}: {text}")
+/// (PROTOCOL.md §6.3), saying what it had `done` by then ([`Done::when`]).
+fn met_an_error(act: &str, done: Done, text: &str) -> String {
+    format!("{act} met an error {}: {text}", done.when())
 }
 
 /// The refusal of a launch `act` whose net's own code panicked: a guard, a
 /// filter, a priority, a selector, a token's copy or an observer, after
-/// `launches`, the request applied where there was one
-/// ([`RpcError::applied`]); or, for a key that failed as the change was
-/// made, [`Refusal::key_failed`].
+/// what it had `done`, the request applied where that stands
+/// ([`Done::applies`]); or, for a key that failed as the change was made,
+/// [`Refusal::key_failed`].
 pub(super) fn panicked(
     loaded: &Loaded,
     act: &str,
-    (payload, launches): (&(dyn std::any::Any + Send), usize),
+    (payload, done): (&(dyn std::any::Any + Send), Done),
 ) -> Refusal {
     if let Some(refused) = payload.downcast_ref::<petritype::KeyRefused>() {
         return Refusal::key_failed(loaded, refused);
     }
     Refusal {
         answer: RpcError {
-            applied: launches > 0,
+            applied: done.applies(&ErrorCode::NetFunctionFailed),
             ..RpcError::new(
                 ErrorCode::NetFunctionFailed,
                 met_an_error(
                     act,
-                    launches,
+                    done,
                     &format!("the net's own code panicked: {}", panic_message(payload)),
                 ),
             )

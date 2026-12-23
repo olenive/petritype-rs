@@ -1081,7 +1081,7 @@ impl Net {
         if let Reservation::Firing(firing) = reserved
             && let Some(between) = self.firing_between_tries(firing)
         {
-            return Ok(self.end_flight(firing, between.transition, Ending::Cancelled));
+            return Ok(self.cancel_named(firing, between.transition));
         }
         let (transition, id) = self
             .reserved_named(reserved)
@@ -1089,7 +1089,18 @@ impl Net {
                 cancel: true,
                 ..refused
             })?;
-        Ok(self.end_flight(id, transition, Ending::Cancelled))
+        Ok(self.cancel_named(id, transition))
+    }
+
+    /// Cancels firing `id` of `transition`, reserved or between tries, which
+    /// a [`cancel`](Net::cancel) names: that call's own change
+    /// ([`take_own_change`](Net::take_own_change)).
+    fn cancel_named(&mut self, id: FiringId, transition: TransitionId) -> Firing {
+        if let Some(flight) = self.transitions[transition.0 as usize].flight(id) {
+            let named = Firing::own(self.id, id, transition, Arc::clone(&flight.end));
+            self.own_change.cancels(named);
+        }
+        self.end_flight(id, transition, Ending::Cancelled)
     }
 
     /// Cancels every firing reserved in this net and in every net resting

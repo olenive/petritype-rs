@@ -1249,8 +1249,8 @@ impl Net {
     /// launches. The step ends there, `Ok(None)`, nothing launched, no
     /// cursor moved and no hold set by that choice, and `blown` says which.
     ///
-    /// The firing, here or inside, is added to `launched`, what the call
-    /// launched, before an observer's panic goes on.
+    /// The firing, here or inside, launched or reserved, is added to
+    /// `launched` before an observer's panic goes on.
     pub(crate) fn fire_choice(
         &mut self,
         thread_limit: ThreadLimit,
@@ -1293,6 +1293,7 @@ impl Net {
         }
         // A firing reserved inside is handed back as it stands.
         if let Some(reserved) = watch.reserved.take() {
+            called.push(reserved.clone());
             stepped.unwrap_or_else(|panic| resume_unwind(panic))?;
             return Ok(Some(reserved));
         }
@@ -1321,6 +1322,7 @@ impl Net {
                 );
                 let (firing, told) =
                     self.keeping_panics(|net| net.reserve_now(chosen.transition, chosen.priority));
+                called.push(firing.clone());
                 resume(told);
                 Ok(Some(firing))
             }

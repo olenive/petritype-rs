@@ -1155,6 +1155,7 @@ impl NetBuilder {
             index: KeyIndex::new(),
             keys_due: crate::one_call::KeysDue::default(),
             failed_beside: Vec::new(),
+            own_change: Default::default(),
             landing_took: None,
             kept,
             #[cfg(feature = "serde")]

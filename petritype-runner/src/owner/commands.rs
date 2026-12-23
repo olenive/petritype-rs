@@ -20,7 +20,7 @@ use super::address::{Level, Target, descend_mut};
 use super::args::{Args, optional, port_arg, string_arg, threads_arg};
 use super::clock::clock_arg;
 use super::events::enablings;
-use super::firing::{LAUNCH, panicked};
+use super::firing::{Done, LAUNCH, panicked};
 use super::lifted::Lifted;
 use super::placed::{self, Placed};
 use super::reads::resolve_place;
@@ -201,6 +201,7 @@ impl Owner {
                 Command::SwitchOn { .. } | Command::SetParam { .. }
             )))
         );
+        let cancels = matches!(&asked, Ok(Ok(Some(Command::Cancel { .. }))));
         let (pressed, launches) = match asked {
             Ok(Ok(command)) => {
                 let launches = matches!(
@@ -219,8 +220,10 @@ impl Owner {
         };
         // A command's every change of a token is in the log, so the nets a
         // token it wrote carries are found as an inject's are.
+        let own = self.loaded_mut().net.take_own_change();
         let flushed = self.tell_now(None, None, out);
-        let (launched, wrote) = (flushed.launches(), flushed.wrote());
+        let wrote = flushed.wrote();
+        let done = Done::of(flushed.launches(), &own, cancels);
         let act = format!("a press of {control:?}");
         let pressed = match pressed {
             Ok(Ok(pressed)) => pressed,
@@ -229,7 +232,7 @@ impl Owner {
                 // control as a `launch` is and a cancel control as a
                 // `cancel` is, each naming the press.
                 PressError::Fire(error) | PressError::Launch(error) | PressError::Cancel(error) => {
-                    return Err(self.refusal(&act, &[], (&error, launched)).answer);
+                    return Err(self.refusal(&act, &[], (&error, done)).answer);
                 }
                 // A write at a port of a subnet a firing holds at its ports.
                 PressError::Write(NetError::SubnetHeld {
@@ -260,7 +263,7 @@ impl Owner {
             // The net's own code its fire, launch or cancel met, as the
             // request's would be answered, naming the press.
             Err(panic) if launches => {
-                return Err(panicked(self.loaded_ref(), &act, (panic.as_ref(), launched)).answer);
+                return Err(panicked(self.loaded_ref(), &act, (panic.as_ref(), done)).answer);
             }
             Err(panic) => {
                 // The command's change stands where an observer panicked as

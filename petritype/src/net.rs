@@ -200,6 +200,10 @@ pub struct Net {
     /// ([`failed_beside_call_error`](Net::failed_beside_call_error)). In
     /// memory only: never saved, duplicated or copied.
     pub(crate) failed_beside: Vec<crate::FiringFailed>,
+    /// What the last fire, step, launch or cancel asked of this net did
+    /// itself, where it failed ([`take_own_change`](Net::take_own_change)).
+    /// In memory only, as `failed_beside` is.
+    pub(crate) own_change: crate::firing::OwnChange,
     /// The firing that landed last, or is landing, and the real time its
     /// transition function took ([`function_took`](Net::function_took)).
     pub(crate) landing_took: Option<(FiringId, std::time::Duration)>,

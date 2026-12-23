@@ -70,6 +70,11 @@ pub(crate) struct Summary {
     /// The piece of work of the tree it was worked out in
     /// ([`Work`](crate::clock::Work)).
     pub(crate) work: u64,
+    /// The instant of the run that went as it was worked out, `None` where
+    /// none was given one: what is due is judged by no later an instant
+    /// ([`due_by`](crate::clock::SharedClock::due_by)), so what can launch
+    /// is asked again once one is set or cleared.
+    pub(crate) run_until: Option<SystemTime>,
     /// The due instant of each timed transition here, or in a net a step
     /// enters and no firing here holds still, that is enabled, due or not
     /// yet, and each instant of [`between`](Summary::between): what a run
@@ -357,18 +362,27 @@ impl Net {
     /// This net's summary with its readiness: whether something can launch
     /// or is enabled, from its kept answers, and the earliest time one holds
     /// until. A net that reads external state, here or inside, asks again
-    /// in each piece of work.
+    /// in each piece of work, and any net once a run's instant is set or
+    /// cleared.
     pub(crate) fn readiness(&self) -> Arc<Summary> {
         self.forget_held();
         if let Some(kept) = self.kept.readiness()
             && (!kept.external || kept.work == self.clock.work())
-            && kept.until.is_none_or(|until| self.now() < until)
+            && self.holds_at(&kept, self.now())
         {
             return kept;
         }
         let readiness = Arc::new(self.readiness_now(false));
         self.kept.keep_readiness(Arc::clone(&readiness));
         readiness
+    }
+
+    /// Whether the kept `readiness` still holds with the clock at `now`: no
+    /// instant it holds until has come, and no run's instant was set or
+    /// cleared since it was worked out.
+    fn holds_at(&self, readiness: &Summary, now: SystemTime) -> bool {
+        readiness.until.is_none_or(|until| now < until)
+            && readiness.run_until == self.clock.shared().run_goes_until()
     }
 
     /// The summary worked out now from this net's own firings and abandoned
@@ -482,6 +496,7 @@ impl Net {
         let mut readiness = Summary {
             external: self.kept.reads_external(),
             work: self.clock.work(),
+            run_until: self.clock.shared().run_goes_until(),
             ..Summary::default()
         };
         for (index, slot) in self.transitions.iter().enumerate() {
@@ -1020,7 +1035,7 @@ impl Net {
         let now = self.now();
         if let Some(kept) = self.kept.readiness()
             && !kept.external
-            && kept.until.is_none_or(|until| now < until)
+            && self.holds_at(&kept, now)
         {
             let fresh = self.readiness_now(true);
             // A clock another thread moves may pass `until` while the

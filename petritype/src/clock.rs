@@ -564,6 +564,11 @@ impl SharedClock {
         !run.over && (run.last || self.now() <= run.until)
     }
 
+    /// The instant a run that goes was given, on a clock that moves.
+    pub(crate) fn run_goes_until(&self) -> Option<SystemTime> {
+        self.run().as_ref().map(|run| run.until)
+    }
+
     /// The instant what is due is judged by, the clock reading `now`: that,
     /// and no later than the instant of a run given one, so that what came
     /// due after it does not launch, nor holds anything back.

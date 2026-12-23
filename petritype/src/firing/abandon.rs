@@ -586,7 +586,9 @@ impl Net {
 
     /// Cancels every firing in flight, in this net and in every net inside
     /// it at any depth, once the tree has landed what has returned and
-    /// failed what is out of time ([`catch_up`](Net::catch_up)): each firing
+    /// failed what is out of time, and each firing whose wait between tries
+    /// has failed at a changed parameter ([`catch_up`](Net::catch_up)), but
+    /// for the tries due, which it does not launch: each firing
     /// still in flight fails as [cancelled](FailureKind::Cancelled), its
     /// tokens put back where they were with their ids, its [`Event::Failed`]
     /// told to the observers and the record, and its [`Firing`] carrying
@@ -609,8 +611,12 @@ impl Net {
     /// that panics does so once every firing asked has ended. Hands back
     /// every firing it ended: first those landed or failed, each net's as
     /// `catch_up` gives them, then those cancelled, each net's in the order
-    /// of their ids, the nets in walk order, those of a net inside with the
-    /// way down to it ([`Firing::path`]).
+    /// launched, the nets in walk order, those of a net inside with the
+    /// way down to it ([`Firing::path`]). In a net a firing held, what is out
+    /// of time fails once the cancel has ended that firing, and comes among
+    /// the cancelled. No other call comes between a cancel being asked and
+    /// the firing's end, since this one borrows the net, so none ends a
+    /// firing this hands back.
     ///
     /// For a program that is about to replace its net, as a runner does at
     /// a reset: it cancels, then hands the old net to
@@ -728,7 +734,8 @@ impl Net {
     /// first, each with everything inside it before the next. A net not in
     /// `landed`, found only once a firing that held its token was cancelled,
     /// lands and fails first, as every other did before the cancels were
-    /// asked. The first panic of an observer attached to stop in a net
+    /// asked, and gives those among the cancelled in the order launched.
+    /// The first panic of an observer attached to stop in a net
     /// inside, kept until all is cancelled, is handed back.
     fn cancel_from(
         &mut self,
@@ -742,6 +749,7 @@ impl Net {
             self.land_and_fail()
         };
         own.extend(self.cancel_own());
+        own.sort_by_key(|firing| firing.id.0);
         ended.extend(own.into_iter().map(|firing| along(way, firing)));
         let mut first = None;
         for level in self.nets_to_cancel() {

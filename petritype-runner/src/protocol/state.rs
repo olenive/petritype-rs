@@ -571,6 +571,9 @@ pub struct SubnetEntry {
     /// The template that built it, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// Its own `marking_stamp` (PROTOCOL.md §4), as its state says it: a
+    /// reader that holds the net knows whether to read it again.
+    pub marking_stamp: u64,
     /// How many tokens its own places hold, its ports included; those of a
     /// subnet of its own are counted in that subnet's entry. A hint.
     pub count: usize,
@@ -645,6 +648,9 @@ pub struct InnerNet {
     /// The template that built it, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// Its own `marking_stamp` (PROTOCOL.md §4), as its state says it: a
+    /// reader that holds the net knows whether to read it again.
+    pub marking_stamp: u64,
     /// How many tokens it holds, over all its places: a hint for a badge,
     /// read with the outer state.
     pub count: usize,
@@ -805,6 +811,7 @@ mod tests {
                 nested_id: "3".into(),
                 path: vec![cabin()],
                 template: None,
+                marking_stamp: 4,
                 count: 0,
             }],
             ..token
@@ -812,7 +819,8 @@ mod tests {
         assert_eq!(
             to_value(&held)["nets"],
             json!([{"name": "cabin", "nested_id": "3",
-                    "path": [{"place": "Depot", "token": "17", "net": "cabin"}], "count": 0}])
+                    "path": [{"place": "Depot", "token": "17", "net": "cabin"}],
+                    "marking_stamp": 4, "count": 0}])
         );
     }
 
@@ -860,6 +868,7 @@ mod tests {
                     place: "Level 3".into(),
                 }],
                 template: Some("Level".into()),
+                marking_stamp: 7,
                 count: 2,
             },
             ports: BTreeMap::from([(
@@ -877,7 +886,7 @@ mod tests {
         assert_eq!(
             value,
             json!({"subnet": {"nested_id": "5", "path": [{"place": "Level 3"}], "template": "Level",
-                              "count": 2},
+                              "marking_stamp": 7, "count": 2},
                    "ports": {"Lobby": {"count": 1, "tokens": []}}})
         );
         let back: PlaceEntry = serde_json::from_value(value).unwrap();

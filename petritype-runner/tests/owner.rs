@@ -1252,13 +1252,13 @@ fn get_token_as_json_or_text() {
     let t = h.result("get_token", json!({"id": "1"}));
     assert_eq!(
         t,
-        json!({"id": "1", "place": "Inbox", "type_name": "u32", "kind": "json", "value": 2,
+        json!({"id": "1", "place": "Inbox", "type_name": "u32", "kind": "json", "marking_stamp": 0, "value": 2,
                "running": false, "running_stamp": 0})
     );
     let t = h.result("get_token", json!({"id": "2"}));
     assert_eq!(
         t,
-        json!({"id": "2", "place": "Total", "type_name": "u64", "kind": "text", "text": "0",
+        json!({"id": "2", "place": "Total", "type_name": "u64", "kind": "text", "marking_stamp": 0, "text": "0",
                "running": false, "running_stamp": 0})
     );
     assert_eq!(h.error("get_token", json!({"id": "99"})), "unknown_token");
@@ -1287,7 +1287,7 @@ fn a_token_that_holds_a_nan_or_an_infinity_is_text_and_has_no_json() {
         let t = h.result("get_token", json!({ "id": id }));
         assert_eq!(
             t,
-            json!({"id": id, "place": "Readings", "type_name": "f64", "kind": "text", "text": text,
+            json!({"id": id, "place": "Readings", "type_name": "f64", "kind": "text", "marking_stamp": 0, "text": text,
                    "running": false, "running_stamp": 0}),
             "no JSON form, where it was json with a null"
         );
@@ -2824,7 +2824,7 @@ fn nested_places_say_so_and_their_tokens_list_their_nets() {
         truck,
         json!({"name": "bin", "nested_id": truck["nested_id"],
                "path": [{"place": "Lot", "token": "0", "net": "bin"}],
-               "template": "Bin", "count": 2})
+               "template": "Bin", "marking_stamp": 0, "count": 2})
     );
     let yard = held(&state, "Yard");
     assert_eq!(
@@ -2847,6 +2847,87 @@ fn nested_places_say_so_and_their_tokens_list_their_nets() {
         "the saved form of PROTOCOL.md §12.5"
     );
     assert!(token.get("path").is_none() && token.get("nested_id").is_none());
+}
+
+/// Wherever a token is listed whole, its `nets` say the `marking_stamp` the
+/// inner net's own state says (PROTOCOL.md §12.2), a net a firing holds,
+/// listed with that firing's tokens, among them; and `get_token` says that
+/// of the net the token is in (§6.5).
+#[test]
+fn an_entry_of_nets_carries_the_stamp_its_net_stands_at() {
+    let gate = Gate::new();
+    let drive = gate.clone();
+    let mut h = H::over(vec![NetEntry::new("depot", move |_: &Params| {
+        depot_at(Some(drive.clone()))
+    })]);
+    h.load("depot");
+    h.follow = false;
+    let state = h.result("get_state", json!({}));
+    let (truck, yard) = (held(&state, "Lot"), held(&state, "Yard"));
+    assert_eq!(
+        (&truck["marking_stamp"], &yard["marking_stamp"]),
+        (&json!(0), &json!(0))
+    );
+    // Two puts into the truck's bin, one into the yard's, four out here.
+    let mut put = Value::Null;
+    for (net, puts) in [(&truck, 2), (&yard, 1)] {
+        for _ in 0..puts {
+            let at = json!({"place": "In", "token": 7, "nested_id": net["nested_id"]});
+            put = h.result("inject", at);
+        }
+    }
+    for _ in 0..4 {
+        h.result("inject", json!({"place": "Parcels", "token": 7}));
+    }
+
+    let own = |h: &mut H, net: &Value| {
+        let of = json!({"nested_id": net["nested_id"]});
+        h.result("get_state", of)["marking_stamp"].clone()
+    };
+    assert_eq!(
+        (own(&mut h, &truck), own(&mut h, &yard)),
+        (json!(2), json!(1))
+    );
+    let stamp = |token: &Value| token["nets"][0]["marking_stamp"].clone();
+    let state = h.result("get_state", json!({}));
+    assert_eq!(state["marking_stamp"], 4);
+    let page = h.result("get_place_tokens", json!({"place": "Lot"}));
+    let found = h.result("query", json!({"places": ["Lot", "Yard"]}));
+    let one = h.result("get_token", json!({"id": "0"}));
+    for (token, expected) in [
+        (&state["marking"]["places"]["Lot"]["tokens"][0], 2),
+        (&state["marking"]["places"]["Yard"]["tokens"][0], 1),
+        (&page["tokens"][0], 2),
+        (&found["matches"][0]["token"], 2),
+        (&found["matches"][1]["token"], 1),
+        (&one, 2),
+    ] {
+        assert_eq!(stamp(token), expected, "{token}");
+    }
+    assert_eq!(one["marking_stamp"], 4, "of the net the truck is in");
+    let inside = h.result(
+        "get_token",
+        json!({"id": put["id"], "nested_id": yard["nested_id"]}),
+    );
+    assert_eq!(inside["marking_stamp"], 1, "of the net named");
+
+    h.send("fire", json!({"transition": "Drive"}));
+    let state = h.result("get_state", json!({}));
+    let flying = &state["transitions"]["Drive"]["in_flight"][0]["tokens"][0];
+    assert_eq!(stamp(flying), 3, "told held, which counts: {flying}");
+    assert_eq!(own(&mut h, &truck), 3);
+    h.let_go(&gate, 1);
+
+    // One level down, in the state of the net around the bin.
+    let mut h = loaded_over("deep");
+    let middle = held(&h.result("get_state", json!({})), "Shelf");
+    let of = json!({"nested_id": middle["nested_id"]});
+    let bin = held(&h.result("get_state", of.clone()), "Box");
+    let at = json!({"place": "In", "token": 7, "nested_id": bin["nested_id"]});
+    h.result("inject", at);
+    let state = h.result("get_state", of);
+    assert_eq!(state["marking_stamp"], 0);
+    assert_eq!(held(&state, "Box")["marking_stamp"], 1);
 }
 
 #[test]
@@ -2896,7 +2977,7 @@ fn a_path_and_a_nested_id_name_the_same_inner_net() {
     );
     assert_eq!(
         h.result("get_token", json!({"id": "1", "path": truck["path"]})),
-        json!({"id": "1", "place": "In", "type_name": "u32", "kind": "json", "value": 2,
+        json!({"id": "1", "place": "In", "type_name": "u32", "kind": "json", "marking_stamp": 0, "value": 2,
                "path": truck["path"], "nested_id": truck["nested_id"],
                "running": false, "running_stamp": 0})
     );

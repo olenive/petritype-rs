@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use petritype::{Lent, Net, NetBuilder, TakeArc};
 use petritype_runner::protocol::{
-    Describe, DistinctResult, Firings, NetDescription, Notification, PlaceTokens, Pressed,
-    QueryResult, Request, Response, State, TokenValue, Topology, Transition, TransitionDetail,
+    Describe, DistinctResult, Firings, InnerNet, NetDescription, Notification, PlaceTokens,
+    Pressed, QueryResult, Request, Response, State, SubnetEntry, TokenValue, Topology, Transition,
+    TransitionDetail,
 };
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, ParamSpec, Params};
 use serde::de::DeserializeOwned;
@@ -265,9 +266,11 @@ fn needs<T: DeserializeOwned + serde::Serialize>(value: Value, fields: &[&str]) 
 }
 
 /// An answer always says whether the net runs and how often that has
-/// changed (PROTOCOL.md §4, §6), so a reader refuses one that does not.
+/// changed, and the stamp of the net it is about, and an entry of `nets` and
+/// a `subnet` the stamp of the net they name (PROTOCOL.md §4, §6, §12.2,
+/// §12.7), so a reader refuses one that does not.
 #[test]
-fn a_reader_refuses_an_answer_without_running_or_its_stamp() {
+fn a_reader_refuses_an_answer_without_running_or_a_stamp() {
     let fields = ["marking_stamp", "running", "running_stamp"];
     needs::<PlaceTokens>(
         json!({"place": "Inbox", "marking_stamp": 3, "running": true, "running_stamp": 1,
@@ -276,8 +279,8 @@ fn a_reader_refuses_an_answer_without_running_or_its_stamp() {
     );
     needs::<TokenValue>(
         json!({"id": "1", "place": "Inbox", "type_name": "u32", "kind": "json", "value": 21,
-               "running": true, "running_stamp": 1}),
-        &fields[1..],
+               "marking_stamp": 3, "running": true, "running_stamp": 1}),
+        &fields,
     );
     needs::<QueryResult>(
         json!({"marking_stamp": 3, "running": true, "running_stamp": 1, "count": 0,
@@ -296,5 +299,14 @@ fn a_reader_refuses_an_answer_without_running_or_its_stamp() {
     needs::<Firings>(
         json!({"firings": [], "marking_stamp": 3, "running": true, "running_stamp": 1}),
         &fields,
+    );
+    needs::<InnerNet>(
+        json!({"name": "bin", "nested_id": "3", "path": [{"place": "Lot", "token": "0", "net": "bin"}],
+               "marking_stamp": 3, "count": 0}),
+        &fields[..1],
+    );
+    needs::<SubnetEntry>(
+        json!({"nested_id": "3", "path": [{"place": "Level"}], "marking_stamp": 3, "count": 0}),
+        &fields[..1],
     );
 }

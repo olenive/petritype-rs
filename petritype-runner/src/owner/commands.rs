@@ -610,11 +610,11 @@ impl Owner {
 
     /// Installs `net` as the next generation of the entry at `entry`, with
     /// nothing running and every inner net recorded afresh; how often
-    /// `running` has changed goes on. `threads`,
-    /// where given, is stated as the thread limit of its tree
-    /// ([`Net::set_thread_limit`]), so that it is in force before anything
-    /// launches; where none is given, the limit in force there stands, 16
-    /// unless the net's own program stated another.
+    /// `running` has changed goes on. `threads`, where given, is stated as
+    /// the thread limit of its tree ([`Net::set_thread_limit`]), so that it
+    /// is in force before anything launches; where none is given, the limit
+    /// in force there stands, 16 unless the net's own program stated
+    /// another.
     pub(super) fn install(
         &mut self,
         entry: usize,

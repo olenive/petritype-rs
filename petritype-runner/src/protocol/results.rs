@@ -101,6 +101,9 @@ pub struct TokenValue {
     /// The value, as JSON or as text.
     #[serde(flatten)]
     pub value: TokenBody,
+    /// The stamp of the net the token is in: an inner net's when the
+    /// request names one.
+    pub marking_stamp: u64,
     /// Whether the loaded net runs (PROTOCOL.md §4).
     pub running: bool,
     /// How often `running` has changed (PROTOCOL.md §4).

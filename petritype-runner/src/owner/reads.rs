@@ -51,7 +51,8 @@ pub(super) struct View<'a> {
 
 /// How a read names the firings that hold a token or a net (PROTOCOL.md
 /// §5.3, §12.3): each with its transition's name in its net, and that net's
-/// nested id when it is not the loaded net.
+/// nested id when it is not the loaded net; and the stamp of each net it
+/// names.
 #[derive(Clone, Copy)]
 pub(super) struct Naming<'a> {
     loaded: NetId,
@@ -60,6 +61,14 @@ pub(super) struct Naming<'a> {
 }
 
 impl Naming<'_> {
+    /// The `marking_stamp` the net `id`, inside the loaded one, stands at:
+    /// 0 for one with no record yet, nothing of which has been told.
+    fn stamp_of(&self, id: NetId) -> u64 {
+        self.records
+            .get(&id)
+            .map_or(0, |record| record.marking_stamp)
+    }
+
     /// The library's holders, as the wire names them.
     fn wire(&self, holders: Vec<petritype::Holder>) -> Vec<protocol::Holder> {
         holders
@@ -163,12 +172,13 @@ pub(super) fn page(
     held: Held<'_>,
 ) -> (usize, Option<usize>, Vec<protocol::Token>) {
     let count = net.count(place);
-    let held = &|token| held.of(token);
+    let told: (translate::Holders<'_>, translate::Stamps<'_>) =
+        (&|token| held.of(token), &|id| held.naming.stamp_of(id));
     match projection {
         None => (
             count,
             None,
-            translate::tokens(net, path, place, name, (offset, limit), held),
+            translate::tokens(net, path, place, name, (offset, limit), told),
         ),
         Some(projection) => {
             let kept = projection.kept_in(net, place);
@@ -176,7 +186,7 @@ pub(super) fn page(
                 .iter()
                 .skip(offset)
                 .take(limit)
-                .map(|&token| translate::entry(net, path, place, name, token, held))
+                .map(|&token| translate::entry(net, path, place, name, token, told))
                 .collect();
             (count, Some(kept.len()), tokens)
         }
@@ -239,7 +249,7 @@ impl<'a> View<'a> {
                 port.place,
                 &port.name,
                 token,
-                &|token| port.held.of(token),
+                (&|token| port.held.of(token), &|id| self.naming.stamp_of(id)),
             ),
             None => translate::entry(
                 self.net,
@@ -247,7 +257,9 @@ impl<'a> View<'a> {
                 place,
                 &self.names.place(place),
                 token,
-                &|token| self.held(place).of(token),
+                (&|token| self.held(place).of(token), &|id| {
+                    self.naming.stamp_of(id)
+                }),
             ),
         }
     }
@@ -291,16 +303,18 @@ impl<'a> View<'a> {
         if token.does != petritype::Does::Take {
             return Some(self.entry(token.place, token.id));
         }
+        let stamps = &|id| self.naming.stamp_of(id);
         let taken = match self.port(token.place) {
-            Some(port) => {
-                translate::taken_entry(port.net, &port.path, port.place, &port.name, token.id)
-            }
+            Some(port) => translate::taken_entry(
+                port.net, &port.path, port.place, &port.name, token.id, stamps,
+            ),
             None => translate::taken_entry(
                 self.net,
                 &self.path,
                 token.place,
                 &self.names.place(token.place),
                 token.id,
+                stamps,
             ),
         };
         Some(taken.unwrap_or_else(|| protocol::Token {
@@ -642,6 +656,7 @@ impl Owner {
                             nested_id: subnet.id().to_string(),
                             path,
                             template: subnet.template().map(str::to_owned),
+                            marking_stamp: view.naming.stamp_of(subnet.id()),
                             count: translate::own_count(subnet),
                         },
                         ports,
@@ -649,11 +664,12 @@ impl Owner {
                     return (p.name.clone(), PlaceEntry::Subnet(entry));
                 }
                 let held = view.held(p.id);
-                let held = &|token| held.of(token);
+                let told: (translate::Holders<'_>, translate::Stamps<'_>) =
+                    (&|token| held.of(token), &|id| view.naming.stamp_of(id));
                 let (matching, tokens) = match &kept {
                     None => (
                         None,
-                        translate::tokens(net, &view.path, p.id, &p.name, (0, token_limit), held),
+                        translate::tokens(net, &view.path, p.id, &p.name, (0, token_limit), told),
                     ),
                     Some(kept) => {
                         let ids = kept.get(&p.id).map_or(&[][..], Vec::as_slice);
@@ -661,7 +677,7 @@ impl Owner {
                             .iter()
                             .take(token_limit)
                             .map(|&token| {
-                                translate::entry(net, &view.path, p.id, &p.name, token, held)
+                                translate::entry(net, &view.path, p.id, &p.name, token, told)
                             })
                             .collect();
                         (Some(ids.len()), tokens)
@@ -828,11 +844,14 @@ impl Owner {
             place: place.name.clone(),
             type_name: place.type_name.to_owned(),
             value,
+            marking_stamp: view.marking_stamp,
             running: running.is,
             running_stamp: running.stamp,
             path,
             nested_id,
-            nets: translate::nets(net, &view.path, place.id, &place.name, token),
+            nets: translate::nets(net, &view.path, place.id, &place.name, token, &|id| {
+                view.naming.stamp_of(id)
+            }),
             held_by: view.held(place.id).of(token),
         })
     }

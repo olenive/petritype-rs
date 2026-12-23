@@ -175,9 +175,8 @@ by its place's `style`, is its fill.
   string, `nested_id`, which a JSON reader that keeps numbers as doubles
   reads exactly at any size.
 - Two counters: `topology_counter` for connectivity, which nothing moves
-  while the topology cannot be edited (§11), and `state_counter`,
-  one step per event whether or not anything observes the
-  net, 0 for a freshly built net however it was seeded. Neither counts
+  while the topology cannot be edited (§11), and `state_counter`, one
+  step per event whether or not anything observes the net, 0 for a freshly built net however it was seeded. Neither counts
   firings: each transition has four counts, reserved, launched, landed and
   failed, one per moment of a firing. A save keeps landed and failed; a
   restored or duplicated net has reserved and launched their sum.
@@ -1646,8 +1645,8 @@ cache, because reads are answered from the live net.
 #### 19.3.10 As built, 2026-10-03
 
 Token ids start at 0 here and at 1 in Python; the protocol leaves ids and
-the steps of a stamp to the runtime, and shared transcripts mask them. The crate
-is `#![forbid(unsafe_code)]`.
+the steps of a stamp to the runtime, and shared transcripts mask them. The
+crate is `#![forbid(unsafe_code)]`.
 
 #### 19.3.11 Nested nets on the wire, 2026-10-09
 

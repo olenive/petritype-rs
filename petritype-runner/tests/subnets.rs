@@ -621,7 +621,8 @@ fn a_net_with_subnet_places_loads_and_each_subnet_is_known_from_the_load() {
     let id = entry["subnet"]["nested_id"].clone();
     assert_eq!(
         entry,
-        &json!({"subnet": {"nested_id": id, "path": l1(), "template": "Level", "count": 0},
+        &json!({"subnet": {"nested_id": id, "path": l1(), "template": "Level",
+                           "marking_stamp": 0, "count": 0},
                 "ports": {"Lobby": {"count": 0, "tokens": []}, "Exit Hall": {"count": 0, "tokens": []}}})
     );
     // All of each but the real clock's reading, which moves by itself.
@@ -1674,6 +1675,30 @@ fn told_by_the_subnet_the_outer_stamp_rides_along_and_on_the_wrapper() {
         assert_eq!(wrapper["marking_stamp"], world + 1, "{method}");
     }
     assert_eq!(h.stamp(&json!([])), world + 1);
+}
+
+/// `subnet` says the `marking_stamp` the subnet's own state says (PROTOCOL.md
+/// §12.7), at any depth, and `get_token` that of the subnet it was addressed
+/// to (§6.5).
+#[test]
+fn a_subnet_s_entry_and_a_token_read_in_it_carry_its_stamp() {
+    let mut h = loaded("tower", json!({}));
+    // Enter, the floor's Go In, which moves the room too, and Enter again.
+    for _ in 0..3 {
+        h.send("fire", json!({"wait": true}));
+    }
+    let [world, floor, room] = [json!([]), floor_path(), room_path()]
+        .map(|path| h.result("get_state", json!({ "path": path })));
+    let stamp = |state: &Value| state["marking_stamp"].as_u64().expect("a stamp");
+    let named = |state: &Value, place: &str| stamp(&state["marking"]["places"][place]["subnet"]);
+    assert_eq!(named(&world, "Floor"), stamp(&floor));
+    assert_eq!(named(&floor, "Room"), stamp(&room));
+    let each: std::collections::BTreeSet<u64> =
+        [0, stamp(&world), stamp(&floor), stamp(&room)].into();
+    assert_eq!(each.len(), 4, "each its own, and none 0: {each:?}");
+    let bo = &floor["marking"]["places"]["Lobby"]["tokens"][0]["id"];
+    let read = h.result("get_token", json!({"id": bo, "path": floor_path()}));
+    assert_eq!(stamp(&read), stamp(&floor));
 }
 
 #[test]

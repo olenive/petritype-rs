@@ -6,8 +6,8 @@ use std::fmt;
 
 use petritype::control::{ControlKind, Node};
 use petritype::{
-    ArcInfo, Does, Filter, FiringInFlight, FiringReserved, InputToken, Net, NotEnabledReason,
-    PlaceId, PlacedToken, Query, Stepping, TokenId, Topology, TransitionId,
+    ArcInfo, Does, Filter, FiringInFlight, FiringReserved, InputToken, Net, NetId,
+    NotEnabledReason, PlaceId, PlacedToken, Query, Stepping, TokenId, Topology, TransitionId,
 };
 use serde_json::Value;
 
@@ -1277,6 +1277,10 @@ fn key_kind(kind: petritype::KeyKind) -> protocol::KeyKind {
 /// entry's `held_by` names them (PROTOCOL.md §5.3).
 pub(crate) type Holders<'a> = &'a dyn Fn(TokenId) -> Vec<protocol::Holder>;
 
+/// The `marking_stamp` each net inside the loaded one stands at, by its id
+/// (PROTOCOL.md §12.2).
+pub(crate) type Stamps<'a> = &'a dyn Fn(NetId) -> u64;
+
 /// Up to `limit` tokens of `place` from `offset`, oldest first, as wire
 /// tokens, each with its keys and the nets it holds. `path` is the path of
 /// `net` itself (empty for the loaded net), which the paths in `nets`
@@ -1287,31 +1291,32 @@ pub(crate) fn tokens(
     place: PlaceId,
     place_name: &str,
     (offset, limit): (usize, usize),
-    held: Holders<'_>,
+    (held, stamps): (Holders<'_>, Stamps<'_>),
 ) -> Vec<protocol::Token> {
     net.tokens(place)
         .skip(offset)
         .take(limit)
-        .map(|(token, _)| entry(net, path, place, place_name, token, held))
+        .map(|(token, _)| entry(net, path, place, place_name, token, (held, stamps)))
         .collect()
 }
 
 /// One token entry (PROTOCOL.md §5.3): its id, label, fill, keys, nets,
-/// and the firings that hold it, as `held` reads them.
+/// and the firings that hold it, as `held` reads them; each net with its
+/// stamp, as `stamps` reads it.
 pub(crate) fn entry(
     net: &Net,
     path: &[PathStep],
     place: PlaceId,
     place_name: &str,
     token: TokenId,
-    held: Holders<'_>,
+    (held, stamps): (Holders<'_>, Stamps<'_>),
 ) -> protocol::Token {
     protocol::Token {
         id: token.to_string(),
         label: label(net, place, token),
         fill: fill(net, place, token),
         keys: keys(net, place, token),
-        nets: nets(net, path, place, place_name, token),
+        nets: nets(net, path, place, place_name, token, stamps),
         held_by: held(token),
     }
 }
@@ -1327,6 +1332,7 @@ pub(crate) fn taken_entry(
     place: PlaceId,
     place_name: &str,
     token: TokenId,
+    stamps: Stamps<'_>,
 ) -> Option<protocol::Token> {
     let taken = net.taken_token(place, token)?;
     Some(protocol::Token {
@@ -1343,27 +1349,36 @@ pub(crate) fn taken_entry(
                     .collect(),
             )
         }),
-        nets: inner_nets(path, place_name, token, taken.nested().unwrap_or_default()),
+        nets: inner_nets(
+            path,
+            place_name,
+            token,
+            taken.nested().unwrap_or_default(),
+            stamps,
+        ),
         held_by: Vec::new(),
     })
 }
 
 /// The `nets` of a token entry (PROTOCOL.md §12.2): each net the token
 /// holds, in the token's order, with its nested id, its path as of now, its
-/// template and how many tokens it holds ([`own_count`]). Empty for a token
-/// of a place that is not nested.
+/// template, the stamp it stands at, as `stamps` reads it, and how many
+/// tokens it holds ([`own_count`]). Empty for a token of a place that is not
+/// nested.
 pub(crate) fn nets(
     net: &Net,
     path: &[PathStep],
     place: PlaceId,
     place_name: &str,
     token: TokenId,
+    stamps: Stamps<'_>,
 ) -> Vec<protocol::InnerNet> {
     inner_nets(
         path,
         place_name,
         token,
         net.nested(place, token).unwrap_or_default(),
+        stamps,
     )
 }
 
@@ -1373,6 +1388,7 @@ fn inner_nets(
     place_name: &str,
     token: TokenId,
     nets: Vec<(&str, &Net)>,
+    stamps: Stamps<'_>,
 ) -> Vec<protocol::InnerNet> {
     nets.into_iter()
         .map(|(name, inner)| protocol::InnerNet {
@@ -1384,6 +1400,7 @@ fn inner_nets(
                 .chain([step(place_name, token, name)])
                 .collect(),
             template: inner.template().map(str::to_owned),
+            marking_stamp: stamps(inner.id()),
             count: own_count(inner),
         })
         .collect()

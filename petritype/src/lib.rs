@@ -9,11 +9,10 @@
 //! and a net asked to keep its record ([`Net::record_events`]) keeps them
 //! until read. A net that nothing observes builds no event at all.
 //!
-//! This version covers *declaring* a net (places, tokens, transitions and
-//! the arcs between them), reading it back, and firing it, one transition at
-//! a time or several at once. What a firing does when it goes wrong is
-//! settled too: an expected outcome is *data*, routed to an error place like
-//! any other token, while a transition function that returns `Err` or
+//! A program declares a net (places, tokens, transitions and the arcs
+//! between them), reads it back, and fires it, one transition at a time or
+//! several at once. An expected outcome is *data*, routed to an error place
+//! like any other token, while a transition function that returns `Err` or
 //! panics has **failed**: the panic is caught, the function goes back to
 //! its slot, nothing is landed, and the tokens the firing took are back
 //! where they were, with their ids, since a transition function is only
@@ -321,26 +320,28 @@
 //!   tokens ([`NetError::NoClonePlace`]).
 //! - [`NetBuilder::key`] declares a *key* of a place's tokens: a named
 //!   attribute that a function the author writes derives from every token,
-//!   so the token type needs nothing for it. The function's return type,
-//!   a [`KeyType`], gives the key its [`KeyKind`] (a string, a whole
-//!   number, true or false, or a number with a fraction, compared by order
-//!   only); a number with a fraction that is not finite is refused where
-//!   the token would land ([`KeyRefused`]); a function that returns an
-//!   `Option` declares a key that may be absent. [`Net::keys`] reads one
-//!   token's [`Keys`]; [`Net::query`] finds every token a [`Query`] keeps,
-//!   its [`Filter`] and the places it is limited to, as [`Match`]es in place
+//!   so the token type needs nothing for it. The function's return type, a
+//!   [`KeyType`], gives the key its [`KeyKind`] (a string, a whole number,
+//!   true or false, or a number with a fraction, compared by order only); a
+//!   number with a fraction that is not finite is refused where the token
+//!   would land ([`KeyRefused`]); a function that returns an `Option`
+//!   declares a key that may be absent. [`Net::keys`] reads one token's
+//!   [`Keys`]; [`Net::query`] finds every token a [`Query`] keeps, its
+//!   [`Filter`] and the places it is limited to, as [`Match`]es in place
 //!   order then token order, from an index the net keeps up to date as
-//!   tokens come, go and change; and
-//!   [`Net::distinct_values`] lists the values a key takes, in order of
-//!   first appearance, which is what a viewer makes its tabs of. A
-//!   [`Snapshot`] answers the same questions by scanning. The same index
-//!   lets an arc with a filter find its token, and [`Net::first_match`] asks
-//!   which token that is. The [`filter`]
-//!   module is the filters: the standard ones, a designer's
+//!   tokens come, go and change; and [`Net::distinct_values`] lists the
+//!   values a key takes, in order of first appearance, which is what a
+//!   viewer makes its tabs of. A [`Snapshot`] answers the same questions by
+//!   scanning. The same index lets an arc with a filter find its token, and
+//!   [`Net::first_match`] asks which token that is. The [`filter`] module
+//!   is the filters: the standard ones, a designer's
 //!   ([`Filter::function`]), and the filter over all the tokens of a reset
 //!   or survey arc ([`ResetArc::filter_all`]). A transition chooses by
 //!   another input of the same firing, "the unit this order names", with
-//!   the guard [`Guard::same_key`], which pairs through the index.
+//!   the guard [`Guard::same_key`], which pairs through the index. Where a
+//!   net a token carries changes and a key cannot be worked out again, the
+//!   change stands, the token rests without keys, and a run ends with the
+//!   [`KeyRefused`], any other call panicking with it.
 //! - [`Net::topology`] (and [`Snapshot::topology`]) is the net's *shape*,
 //!   owned: places, transitions and arcs with no tokens and no switches, as
 //!   a [`Topology`] that a render thread or a runner can hold without a
@@ -357,7 +358,11 @@
 //!   tokens oldest first.
 //! - [`Net::enabled`] says what could fire now, and
 //!   [`Net::transition_statuses`] and [`Net::transition_status`] where each
-//!   transition stands with respect to firing ([`TransitionStatus`]).
+//!   transition stands with respect to firing ([`TransitionStatus`]): the
+//!   place's limit that alone holds it back, what outranks it, when it is
+//!   due, and which of its functions failed. [`Net::waiting`] says what a
+//!   whole net waits for, one of the kinds of [`Waiting`], each with the
+//!   names and instants it speaks of.
 //!   [`Net::fire`] launches a named transition or the net's choice, and
 //!   [`Net::step`] a maximal step of the net's own transitions; each
 //!   returns at launch with its [`Firing`]s, which [`Net::wait`] and
@@ -380,7 +385,13 @@
 //!   its firings may be reserved, in flight or between tries at once, and
 //!   its status's
 //!   [`enabling_degree`](TransitionStatus::enabling_degree) says how many
-//!   more could start now.
+//!   more could start now. [`Net::net_held_by`] and [`Net::token_held_by`]
+//!   name the firings that hold a net inside or a token, and
+//!   [`Net::in_flight_summary`] counts what is under way at any depth.
+//! - [`Net::cancel_in_flight`] first lands what has returned, then cancels
+//!   what is still under way in the net and the nets inside it, and hands
+//!   back both; [`Net::cancel`] cancels one firing, reserved or between
+//!   tries.
 //! - [`Nested`] is a token type that carries Petri nets of its own, and
 //!   [`NetBuilder::place_nested`] the place that holds such tokens.
 //!   [`Net::nested`] reads a token's inner nets. An unnamed [`Net::fire`]
@@ -425,38 +436,48 @@
 //!   [`real_time_limit`](TransitionBuilder::real_time_limit), five minutes
 //!   unless the net or the transition says otherwise. A firing past it
 //!   fails; a transition function on a thread that has not returned is
-//!   abandoned, and the net and every net inside it launch nothing until it
-//!   returns
-//!   ([`Net::abandoned`]). A transition function may ask for its firing
-//!   with [`AskFiring`].
+//!   abandoned, and nothing in its tree launches until it returns
+//!   ([`Net::abandoned`]): a run that would launch there ends with
+//!   [`FunctionStillRunning`], or waits for the return where the transition
+//!   is switched off when a firing of it fails. A transition function may
+//!   ask for its firing with [`AskFiring`].
+//! - A transition's [`tries`](TransitionBuilder::tries) are how many times a
+//!   firing's function may be started, a
+//!   [wait](TransitionBuilder::wait_between_tries) between them, and
+//!   [`switched_off_when_failed`](TransitionBuilder::switched_off_when_failed)
+//!   switches it off when a firing of it fails, until [`Net::switch_on`]:
+//!   that failure ends no run.
 //! - A function may be async ([`NetBuilder::transition_async`]): handed
 //!   owned loans ([`Loan`], [`ReadLoan`]), it returns a `Send` future that
 //!   a task of the program's executor runs, through the [`Spawner`] given
 //!   to the outermost net ([`Net::set_spawner`]). It takes no thread, and
-//!   a firing that ends before it does stops it by dropping its future. A
-//!   wait that would block an executor of the calling thread is refused
-//!   ([`WaitWouldBlock`]).
+//!   a firing that ends before it does stops it by dropping its future, once
+//!   no step of it is running. A wait that would block an executor of the
+//!   calling thread is refused ([`WaitWouldBlock`]).
 //! - Every tree of nets goes by one [`Clock`], real or simulated, which
 //!   [`NetBuilder::clock`] chooses and [`Net::advance`] moves: every
 //!   instant a net tells is on it, and every real time the engine counts
 //!   is read from its source, a [`RealTime`], which a test makes a
-//!   [`ManualTime`] it moves by hand.
+//!   [`ManualTime`] it moves by hand. [`Net::set_clock`] gives a net built
+//!   already another clock, [`Net::next_due`] tells the next instant anything
+//!   is due, and [`Net::recheck_in`] how long until a run would look again.
 //! - [`drivers::run`] drives a net until it has nothing left to fire, and
 //!   [`drivers::run_indefinitely`] drives it until its
 //!   [`RunSignal`](drivers::RunSignal) says stop, by rounds in both: each
-//!   launches, lands what has come home, and goes again at once if anything
-//!   changed, else waits for a transition function, the signal or a
-//!   time-out, never for a fixed time. [`Mode`](drivers::Mode) picks the
-//!   loop: sequential, where the selector chooses one transition at a time,
-//!   or concurrent, where everything enabled is launched at once, each
-//!   launch the selector's choice, in the net and in the nets inside it as
-//!   their stepping rules let them go, each only when its transition
-//!   function can start within the run's thread limit, a transition
-//!   function using `1 / per_thread` of a thread
-//!   ([`TransitionBuilder::per_thread`]); [`Limits`](drivers::Limits) paces
-//!   a run or blows a fuse on one that will not stop; a failed firing ends
-//!   the run; and [`RunSummary`](drivers::RunSummary) reports what the call
-//!   did.
+//!   lands what has come home, launches, lands again, and is followed by
+//!   the next at once if anything changed; else the run waits for a
+//!   transition function, the signal or a time-out, never for a fixed time.
+//!   [`Mode`](drivers::Mode) picks the loop: sequential, where the selector
+//!   chooses one transition at a time, or concurrent, where everything
+//!   enabled is launched at once, each launch the selector's choice, in the
+//!   net and in the nets inside it as their stepping rules let them go,
+//!   each only when its transition function can start within the run's
+//!   thread limit, a transition function using `1 / per_thread` of a thread
+//!   ([`TransitionBuilder::per_thread`]); [`Limits`](drivers::Limits) ends
+//!   a run by its launches or at an instant, launching nothing after it, or
+//!   blows a fuse on one that will not stop, as it is about to launch one
+//!   firing more; a failed firing ends the run; and
+//!   [`RunSummary`](drivers::RunSummary) reports what the call did.
 //! - [`TransitionBuilder::guard`], given a [`Guard`] handed the input
 //!   arcs and parameters it names ([`Guard::function`], [`Guard::same_key`],
 //!   [`Guard::all_of`]), decides what is enabled. A [`Priority`]
@@ -466,14 +487,18 @@
 //!   firable or in flight. Of the firable transitions that can launch, the
 //!   net's [`Selector`] ([`NetBuilder::selector`]) picks one, or its
 //!   [`TieBreak`] (first declared, last declared for flow order, or round
-//!   robin for turns), and [`Net::switch_on`] / [`Net::switch_off`] switch a
-//!   transition on and off.
+//!   robin for turns).
+//! - [`TransitionBuilder::binding_function`], given a [`BindingFunction`],
+//!   says what a firing takes, before it starts and within what its arcs
+//!   declare: it is handed the [`Candidates`] of each arc it decides, with
+//!   the [`Level`] of the arc's place, and its answer is judged against
+//!   every limit and never cut. See the [`binding_function`] module.
 //! - A net keeps what it works out of each transition, its binding, priority
 //!   and enabling degree, and works it out again only once a change that can
 //!   reach it has come: a token arriving, leaving, read or freed on one of
 //!   its places or changing in a net it carries, a parameter it names, its
-//!   switch, its own firings. So a guard, a filter and a priority depend
-//!   only on the tokens they are handed and the parameters they name, and a
+//!   switch, its own firings. So a guard, a filter, a priority and a
+//!   binding function depend only on what the net hands them, and a
 //!   key function only on its token, unless the transition declares
 //!   [`TransitionBuilder::reads_external_state`]: then it is asked again in
 //!   each piece of work, a choice, a step, a round of a run or a reading,
@@ -525,6 +550,11 @@
 
 #![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
 #![forbid(unsafe_code)]
+
+/// The README's samples, run as doc tests so that they stay true.
+#[cfg(doctest)]
+#[doc = include_str!("../../README.md")]
+struct Readme;
 
 mod arc;
 mod arity;

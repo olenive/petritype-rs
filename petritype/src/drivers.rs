@@ -352,15 +352,17 @@
 //! # Nothing is left in flight
 //!
 //! A driver never returns while a firing it launched or took over is
-//! airborne, not even on the way out of an error. Once it has decided to
+//! airborne, not even on the way out of an error, but for one it cannot wait
+//! for: [`DriverError::WaitWouldBlock`] leaves in flight the async firings
+//! whose executor the wait would block. Once it has decided to
 //! stop, it stops *launching* and then waits for every such firing to land
 //! or reach its own real-time limit, which fails it, landing each one in
 //! whichever net inside it launched it (each failure is logged, and those
 //! of its own are counted in the summary's [`counts`](RunSummary::counts),
 //! but the error that is returned stays the first one). `net.in_flight()`
-//! is empty whenever one of these functions returns, but for a run refused
-//! as it starts, and so is the `in_flight()` of every net inside it the
-//! driver launched in.
+//! is empty whenever one of these functions returns, but for that and for a
+//! run refused as it starts, and so is the `in_flight()` of every net inside
+//! it the driver launched in.
 //!
 //! That holds for a panic too. A panic of the net's own code on the
 //! driver's thread, a guard, a priority, a selector or `Clone` met in a
@@ -612,8 +614,9 @@ pub struct RunSummary {
 ///
 /// Each carries the [`RunSummary`] of the interrupted call, because
 /// what the run managed to do before it stopped is exactly as interesting as
-/// why it stopped; boxed, so that the error stays small. None
-/// leaves in flight a firing the run launched or took over.
+/// why it stopped; boxed, so that the error stays small. Only
+/// [`WaitWouldBlock`](DriverError::WaitWouldBlock) leaves in flight a firing
+/// the run launched or took over.
 ///
 /// # Names and ids
 ///
@@ -849,7 +852,7 @@ pub enum DriverError {
 /// consistent with nothing of the run's in flight.
 /// [`DriverError::NoSpawner`] and [`DriverError::WaitWouldBlock`] end a
 /// run with an async function no executor takes, and one that would block
-/// an executor of the calling thread.
+/// an executor of the calling thread, whose firing it leaves in flight.
 /// [`DriverError::NetHeld`] refuses a run of a net held still as it starts.
 ///
 /// # Panics
@@ -898,10 +901,11 @@ pub fn run(net: &mut Net, mode: Mode, limits: Limits) -> Result<RunSummary, Driv
 /// stopped. The run ends at the start of the first round after
 /// [`RunSignal::stop`], once what is in flight has landed.
 ///
-/// A round ([the module docs](self#rounds)) launches, lands what has come
-/// home and then calls `each_round`; in [`Mode::Sequential`] it launches the
-/// tries due, and then, with no firing of the net in flight, makes one unnamed
-/// [`fire`](Net::fire), waited for, as a round of [`run`] does. A round
+/// A round ([the module docs](self#rounds)) lands what has come home,
+/// launches, lands again and then calls `each_round`; in
+/// [`Mode::Sequential`] it launches the tries due, and then, with no firing
+/// of the net in flight, makes one unnamed [`fire`](Net::fire), waited for,
+/// as a round of [`run`] does. A round
 /// that launched or landed anything, or took input, is followed by the next
 /// at once, unless `pace` asks for a least time from the start of one round
 /// to the start of the next. With no pace, a net that can

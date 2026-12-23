@@ -177,9 +177,9 @@ pub fn shop_registry() -> Vec<NetEntry> {
 /// The protocol's conformance net `traffic-light` (PROTOCOL.md §11): cars
 /// waiting at a light that cycles red, green and amber, every one of them
 /// going in one firing of `Go` while it is green, through a reset arc,
-/// which accepts an empty place, `"count": "all"` with `"at_least": 0` on
+/// which accepts an empty place, `"list_of": "all"` with `"at_least": 0` on
 /// the wire (§5.1); `Go` reads the light through a read arc, and `Change`
-/// moves it on. It declares two controls, `car` and `change`, which `press` runs,
+/// moves it on. It declares four controls, `car`, `change`, `hold` and `release`, which `press` runs,
 /// and gives the light's token a fill, which fills its place (§5.1). The file is
 /// the core's example (`petritype/examples/traffic_light/net.rs`), which
 /// depends on `petritype` and `serde` only, for this.

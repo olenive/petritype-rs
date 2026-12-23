@@ -147,20 +147,17 @@ enum Ending {
     ParameterCopy(crate::error::Panicked),
 }
 
-/// How `flight`, reserved or between tries, ends now, if it does: as
-/// cancelled where a cancel left it, else by its deadline where the clock
-/// reads it, else by its wait where that failed.
+/// How `flight`, reserved or between tries in a net a firing held or a
+/// function keeps, ends once the net is let go, if it does: as cancelled
+/// where a cancel left it, else by its deadline where the clock reads it.
+/// Never by its wait: the call that launched the firing that holds the net
+/// first failed every firing there whose wait had failed, and a held net
+/// takes no parameter that would make one fail since.
 fn over(flight: &Flight) -> Option<Ending> {
     if flight.is_left() {
         return Some(Ending::Cancelled);
     }
-    let Stage::BetweenTries(between) = &flight.stage else {
-        return None;
-    };
-    if flight.watch.overdue() != Overdue::No {
-        return Some(Ending::RanOut);
-    }
-    between.wait_failed.clone().map(Ending::WaitFailed)
+    (flight.is_between_tries() && flight.watch.overdue() != Overdue::No).then_some(Ending::RanOut)
 }
 
 impl Net {
@@ -314,7 +311,7 @@ impl Net {
 
     /// Ends firing `id` of `transition`, which waits, where its wait is over
     /// ([`waits_over_by`](Net::waits_over_by)): as cancelled where a cancel
-    /// left it, else by its deadline, else by its wait that failed.
+    /// left it, else by its deadline.
     pub(super) fn end_if_wait_over(
         &mut self,
         id: FiringId,
@@ -822,8 +819,8 @@ impl Net {
     /// depth, those of the tokens its reservations took included, and leaves
     /// them so, for the first call that lands once the token is let go to
     /// end ([`Flight::is_left`]): nothing here changes meanwhile
-    /// (`nets-inside-nets.md` 20). One whose deadline has passed, or whose
-    /// wait has failed, is not asked, and ends by that then. Each asked,
+    /// (`nets-inside-nets.md` 20). One whose deadline has passed is not
+    /// asked, and fails by it then. Each asked,
     /// here or by a cancel before, goes into `ended`, a net's own first in
     /// the order launched, `way` the way down to this net.
     fn ask_and_leave(&self, way: &[Level], ended: &mut Vec<Firing>) {
@@ -974,16 +971,15 @@ impl Net {
             Stage::BetweenTries(between) => Some(Box::new(between.tried.clone())),
             _ => None,
         };
-        let (kind, error, later): (_, BoxedError, _) = match ending {
-            Ending::WaitFailed(failed) => (FailureKind::NetFunction, Box::new(failed), None),
+        let (kind, error) = match ending {
             Ending::RanOut => {
                 let (kind, error) =
                     flight
                         .watch
                         .ran_out_failure(transition, name.clone(), (false, true));
-                (kind, error, last_try)
+                (kind, error)
             }
-            _ => (FailureKind::Cancelled, unlanded(CANCELLED, None), last_try),
+            _ => (FailureKind::Cancelled, unlanded(CANCELLED, None)),
         };
         let mut failed = FiringFailed {
             firing: flight.id,
@@ -991,7 +987,7 @@ impl Net {
             name: name.into_boxed_str(),
             kind,
             error: Arc::from(error),
-            later,
+            later: last_try,
             path: Vec::new(),
             nested_ids: Vec::new(),
             names: None,

@@ -8,13 +8,14 @@
 //! (`rules/nets-inside-nets.md` 20). No test sleeps or polls: the clocks
 //! stand still, and a function on a thread waits at a gate.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use petritype::control::Value;
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    Clock, FailureKind, Firing, Lent, Net, NetBuilder, NetError, ReadArc, Stepping, TakeArc,
-    Timing, TransitionId,
+    Clock, FailureKind, Firing, Lent, ManualTime, Net, NetBuilder, NetError, ReadArc, Stepping,
+    TakeArc, Timing, TransitionId,
 };
 
 mod support;
@@ -286,6 +287,75 @@ fn what_failed_in_a_net_the_cancel_let_go_of_comes_in_the_order_launched() {
             ],
             "reads {reads}"
         );
+    }
+}
+
+/// `Look`, inline, which fails its first try and waits a minute for its
+/// second, reads the token that carries the till between them. The catch-up
+/// whose due try ends it, landing or failing, fails `Charge` there in the
+/// same call, by its deadline, its transition switched on or off. A wait that
+/// failed is met no such way: the fire that launches `Look` fails it first,
+/// and a held net takes no setting.
+#[test]
+fn a_firing_that_failed_between_tries_fails_in_the_call_whose_due_try_lets_its_net_go() {
+    for (lands, on) in [(true, true), (true, false), (false, true), (false, false)] {
+        for by_the_wait in [false, true] {
+            let case = format!("lands {lands}, on {on}, by the wait {by_the_wait}");
+            let mut inner = NetBuilder::new();
+            till(&mut inner, !by_the_wait, false);
+            let mut b = NetBuilder::new();
+            b.exposed();
+            let hand = ManualTime::new(nine());
+            b.clock(Clock::real().source(hand.clone()));
+            let bay = b.place_nested::<Net>("Bay");
+            b.stepping(bay, Stepping::Passive);
+            b.seed(bay, [inner.build().unwrap()]);
+            let looks = AtomicU32::new(0);
+            let read = (ReadArc::new(bay).named("till"),);
+            b.transition("Look", read, (), move |_: &Net| {
+                match looks.fetch_add(1, Ordering::SeqCst) > 0 && lands {
+                    true => Ok(()),
+                    false => Err(std::io::Error::other("not yet")),
+                }
+            })
+            .inline()
+            .tries(2)
+            .wait_between_tries(Timing::after(secs(60)));
+            let mut net = b.build().unwrap();
+            let (token, _) = net.tokens(bay.id()).next().unwrap();
+            let charging = net
+                .nested_scope(bay.id(), token, |nets| {
+                    if by_the_wait {
+                        return wait_failed(nets[0].1, on);
+                    }
+                    let charging = fire(nets[0].1, "Charge");
+                    let charge = named(nets[0].1, "Charge");
+                    nets[0].1.set_switched_on(charge, on).unwrap();
+                    charging
+                })
+                .unwrap();
+            let looking = fire(&mut net, "Look");
+            assert!(looking.is_between_tries(), "{case}");
+            if by_the_wait {
+                assert_eq!(kind(&charging), BY_THE_WAIT, "{case}: failed first");
+            }
+            let refused = net
+                .nested_scope(bay.id(), token, |nets| nets[0].1.set_param("pause", -1_i64))
+                .expect_err(&case);
+            assert!(matches!(refused, NetError::BeingRead { .. }), "{case}");
+            hand.move_on(secs(5));
+            net.catch_up().unwrap();
+            assert_eq!(charging.is_between_tries(), !by_the_wait, "{case}: held");
+            hand.move_on(secs(55));
+            net.catch_up().unwrap();
+            assert_eq!(kind(&looking).is_none(), lands, "{case}");
+            let expected = if by_the_wait {
+                BY_THE_WAIT
+            } else {
+                BY_THE_DEADLINE
+            };
+            assert_eq!(kind(&charging), expected, "{case}: in that call");
+        }
     }
 }
 

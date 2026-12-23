@@ -410,9 +410,9 @@ impl Net {
     }
 
     /// Each firing of this net's own that waits and that a call that lands
-    /// ends, though no function of it runs, by firing id: one a cancel left
-    /// ([`Flight::is_left`]), and one between tries whose net-time deadline is
-    /// at or before `by`, or whose wait failed, whatever its transition's
+    /// ends once its net is let go, though no function of it runs, by firing
+    /// id: one a cancel left ([`Flight::is_left`]), and one between tries whose
+    /// net-time deadline is at or before `by`, whatever its transition's
     /// switch says.
     fn waits_over_by(&self, by: SystemTime) -> Vec<(FiringId, TransitionId)> {
         let mut over: Vec<(FiringId, TransitionId)> = self
@@ -422,9 +422,8 @@ impl Net {
             .flat_map(|(index, slot)| slot.flights.iter().map(move |flight| (index, flight)))
             .filter(|(_, flight)| {
                 flight.is_left()
-                    || matches!(&flight.stage, Stage::BetweenTries(between)
-                        if between.wait_failed.is_some()
-                            || flight.watch.deadline_at().is_some_and(|at| at <= by))
+                    || flight.is_between_tries()
+                        && flight.watch.deadline_at().is_some_and(|at| at <= by)
             })
             .map(|(index, flight)| (flight.id, TransitionId::new(index as u32)))
             .collect();
@@ -666,8 +665,8 @@ impl Net {
     /// lands finds it. Nor does a deadline that passed meanwhile fail a
     /// firing here, but one whose try was due as the look began, whose try
     /// then does not launch. In a net a firing held with its token as the
-    /// look began, a firing whose deadline had passed then, whose wait had
-    /// failed or that a cancel left ends once a try has let that net go
+    /// look began, a firing whose deadline had passed then, or that a cancel
+    /// left, ends once a try has let that net go
     /// (`nets-inside-nets.md` 20). Hands back those firings,
     /// ended, each with the way down to its net; `launch` is handed those
     /// ended so far.

@@ -7,7 +7,7 @@
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
-use crate::clock::SystemTime;
+use crate::clock::{CancelLeft, SystemTime};
 use crate::deep::{Level, Way};
 use crate::encapsulated::Hold;
 use crate::error::{
@@ -842,7 +842,9 @@ impl Net {
         own.sort_unstable_by_key(|(_, flight)| flight.id.0);
         for (transition, flight) in own {
             flight.watch.ask_cancel();
-            self.clock.shared().note_cancel_left();
+            flight
+                .left
+                .get_or_init(|| CancelLeft::of(&self.clock.shared()));
             let asked = Firing::own(self.id, flight.id, transition, Arc::clone(&flight.end));
             ended.push(along(way, asked));
         }
@@ -1942,6 +1944,79 @@ mod tests {
         Outcome, PlaceId, PlaceRef, PlacedToken, ReadArc, Stepping, SubnetRef, TakeArc, TokenId,
         TransitionId,
     };
+
+    /// The calls that land look for a firing a cancel left only while one
+    /// waits in the tree: its clock says so from the cancel until the last of
+    /// them has ended, and again once a later cancel leaves one. `Hold` takes
+    /// a desk, in which `Sign` is reserved, and its function waits: two at
+    /// once, of which either may be let go first.
+    #[test]
+    fn the_tree_looks_for_what_a_cancel_left_only_while_one_waits() {
+        let desk = || {
+            let mut b = NetBuilder::new();
+            b.exposed();
+            let forms = b.place::<u32>("Forms");
+            b.seed(forms, [1]);
+            let take = (TakeArc::new(forms).named("form"),);
+            b.transition("Sign", take, (), |_: Lent<u32>| {})
+                .waits_for_launch()
+                .inline();
+            b.build().expect("a desk")
+        };
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let desks = b.place_nested::<Net>("Desks");
+        b.stepping(desks, Stepping::Passive);
+        b.seed(desks, [desk(), desk()]);
+        let (starts, started) = mpsc::channel();
+        let (go, goes) = mpsc::channel::<()>();
+        let goes = std::sync::Mutex::new(goes);
+        let hold = b
+            .transition(
+                "Hold",
+                (TakeArc::new(desks).named("desk"),),
+                (desks.named("back").passing_on("desk"),),
+                move |desk: Lent<Net>| {
+                    starts.send(()).expect("the test listens");
+                    goes.lock().expect("one at a time").recv().expect("let go");
+                    (desk.pass_on(),)
+                },
+            )
+            .auto_concurrency(2)
+            .id();
+        let mut net = b.build().expect("an office");
+        let (returns, returned) = mpsc::channel();
+        net.wake_on_return(move || {
+            let _ = returns.send(());
+        });
+        let looks = |net: &Net| net.clock.shared().cancel_left();
+        for round in 0..2 {
+            assert!(!looks(&net), "round {round}: none has been left");
+            let tokens: Vec<TokenId> = net.tokens(desks.id()).map(|(token, _)| token).collect();
+            for token in tokens {
+                net.nested_scope(desks.id(), token, |nets| {
+                    let sign = nets[0].1.transition_named("Sign").expect("Sign");
+                    nets[0].1.fire(sign).expect("reserved");
+                })
+                .expect("nothing holds it");
+            }
+            for _ in 0..2 {
+                net.fire(hold).expect("it launches");
+                started.recv().expect("it starts");
+            }
+            assert_eq!(net.cancel_in_flight().len(), 4, "each Hold and each Sign");
+            assert!(looks(&net), "round {round}: two wait");
+            assert_eq!(net.cancel_in_flight().len(), 2, "asked again");
+            for left in [1, 0] {
+                go.send(()).expect("it listens");
+                returned.recv().expect("it returns");
+                assert!(looks(&net), "round {round}: no call has looked");
+                net.catch_up_deep().expect("nothing is refused");
+                assert_eq!(net.in_flight_summary().reserved, left);
+                assert_eq!(looks(&net), left > 0, "round {round}: {left} wait");
+            }
+        }
+    }
 
     /// `Inbox` holding `1, 2, 3`, a port, and `Copy`, which passes each one
     /// on to `Out`; `Spare` holding one token, and `Other`, which passes it

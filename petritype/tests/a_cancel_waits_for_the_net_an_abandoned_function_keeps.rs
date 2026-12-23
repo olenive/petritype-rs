@@ -777,8 +777,8 @@ fn a_net_about_to_be_replaced_ends_what_the_cancel_left() {
     }
 }
 
-/// The calls that land look for a firing a cancel left only in a tree where
-/// one has been: its net leaves the tree by no program's call while it
+/// The calls that land look for a firing a cancel left only while one waits
+/// in their tree: its net leaves the tree by no program's call while it
 /// waits, once the function has returned too, and enters no other.
 #[test]
 fn a_net_in_which_a_cancel_left_a_firing_stays_in_its_tree() {

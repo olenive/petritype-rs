@@ -524,6 +524,9 @@ pub(crate) struct Flight {
     /// the try's launch: kept for a transition of more than 1 try, empty
     /// otherwise.
     pub(crate) shape: Vec<crate::firing::Arg>,
+    /// Counts it on its tree's clock from a cancel that leaves it waiting
+    /// ([`is_left`](Flight::is_left)) to its end.
+    pub(crate) left: std::sync::OnceLock<crate::clock::CancelLeft>,
 }
 
 impl fmt::Debug for Flight {

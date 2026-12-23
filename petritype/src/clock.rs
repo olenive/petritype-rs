@@ -428,12 +428,11 @@ pub(crate) struct SharedClock {
     /// call on a thread counted there, and no call's share has been given
     /// back in the tree since.
     thread_refused: AtomicBool,
-    /// Whether a cancel has ever left a firing waiting in the tree
-    /// ([`Flight::is_left`](crate::transition::Flight::is_left)): until
-    /// one has, no call looks for one among the reservations of the nets
-    /// inside. A net where one waits is busy, and so leaves the tree by no
-    /// call and enters no other.
-    cancel_left: AtomicBool,
+    /// How many firings a cancel left waiting in the tree, one for each
+    /// [`CancelLeft`]: while there is none, no call looks for one among the
+    /// reservations of the nets inside. A net where one waits is busy, and
+    /// so leaves the tree by no call and enters no other.
+    cancel_left: AtomicUsize,
     /// The piece of work under way in the tree, or the last one: what an
     /// answer read from outside a net holds for ([`Work`]).
     work: AtomicU64,
@@ -831,6 +830,24 @@ impl std::fmt::Debug for NetClock {
     }
 }
 
+/// A firing that a cancel left waiting
+/// ([`Flight::is_left`](crate::transition::Flight::is_left)), counted on the
+/// clock of its tree until the net lets go of the firing, however it ends.
+pub(crate) struct CancelLeft(Arc<SharedClock>);
+
+impl CancelLeft {
+    pub(crate) fn of(clock: &Arc<SharedClock>) -> CancelLeft {
+        clock.cancel_left.fetch_add(1, Ordering::Relaxed);
+        CancelLeft(Arc::clone(clock))
+    }
+}
+
+impl Drop for CancelLeft {
+    fn drop(&mut self) {
+        self.0.cancel_left.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl SharedClock {
     /// The clock of a tree on the machine's real time, for a unit test.
     #[cfg(test)]
@@ -852,7 +869,7 @@ impl SharedClock {
             moved: AtomicU64::new(0),
             open: AtomicUsize::new(0),
             thread_refused: AtomicBool::new(false),
-            cancel_left: AtomicBool::new(false),
+            cancel_left: AtomicUsize::new(0),
             run: Mutex::new(None),
         }
     }
@@ -956,14 +973,9 @@ impl SharedClock {
         self.thread_refused.store(refused, Ordering::Relaxed);
     }
 
-    /// Whether a cancel may have left a firing waiting in the tree.
+    /// Whether a firing a cancel left waits in the tree.
     pub(crate) fn cancel_left(&self) -> bool {
-        self.cancel_left.load(Ordering::Relaxed)
-    }
-
-    /// Notes that a cancel left a firing waiting in the tree.
-    pub(crate) fn note_cancel_left(&self) {
-        self.cancel_left.store(true, Ordering::Relaxed);
+        self.cancel_left.load(Ordering::Relaxed) > 0
     }
 
     /// The reading the clock tells: a whole millisecond, the exact one

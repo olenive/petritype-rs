@@ -377,8 +377,9 @@ impl Net {
     /// The unnamed [`fire_with`](Net::fire_with) of a sequential run, which
     /// waits until its firing has ended, or its try has failed and another
     /// follows: between tries a firing holds the run no more than one
-    /// reserved does (`firing.md` 26), and its next try is a later round's
-    /// to launch. It launches nothing after a failure that ends the run
+    /// reserved does (`firing.md` 26), and its next try, one due at once
+    /// that launches as the wait ends too, is the run's to land. It launches
+    /// nothing after a failure that ends the run
     /// ([`turn`](Net::turn)).
     ///
     /// Given `blown`, the run's limit on launches is spent: the first
@@ -1126,9 +1127,13 @@ impl Net {
 
     /// [`wait`](Net::wait), each landing in it a call of its own where none
     /// is under way, each firing whose later try it launches added to
-    /// `launched`; without `tries`, a run's wait, a firing between tries is
-    /// waited for no longer, and handed back so, and no try launches once a
-    /// firing has failed so that the run ends (`firing.md` 4).
+    /// `launched`; without `tries`, a run's wait, a firing is waited for until
+    /// the try in flight as the wait began is over, though its next is due at
+    /// once and launches as the wait ends: that try is the run's to land as it
+    /// goes on, and holds back no more than any the run launches. Nor does a
+    /// try launch in a run's wait once a firing has failed so that the run
+    /// ends (`firing.md` 4). A run reads each firing's own handle, not what
+    /// this hands back.
     pub(crate) fn wait_through(
         &mut self,
         firings: &[Firing],
@@ -1167,6 +1172,12 @@ impl Net {
             // need, which no return of this net's would tell the wait.
             let ended = self.land_down();
             stopped |= !tries && ended.iter().any(|(_, ended)| one_ends_a_run(ended));
+            // Asked before the tries due launch, one of these firings' own
+            // next try among them.
+            let tried = !tries
+                && firings.iter().all(|firing| {
+                    firing.outcome().is_some() || firing.is_reserved() || firing.is_between_tries()
+                });
             // Read once, before the tries due launch: a try that comes due
             // after it is ahead, and waited for.
             let now = clock.now();
@@ -1176,6 +1187,9 @@ impl Net {
                     Ok(tried) => stopped = !tries && one_ends_a_run(&tried),
                     Err(_) => {}
                 }
+            }
+            if tried {
+                break;
             }
             // A reserved firing is not waited for: nothing in the wait could
             // launch it; nor one between tries on a clock that stands still,

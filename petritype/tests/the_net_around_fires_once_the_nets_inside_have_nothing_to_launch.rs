@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{
-    Clock, Launch, Lent, Net, NetBuilder, PlaceId, PlaceRef, Stepping, TakeArc, Timing,
+    Clock, Event, Launch, Lent, Net, NetBuilder, PlaceId, PlaceRef, Stepping, TakeArc, Timing,
 };
 
 mod support;
@@ -171,15 +171,12 @@ fn nor_does_one_the_program_launches_as_a_run_goes() {
 
 /// Nor does a later try the run launches, whoever launched the firing: a try
 /// due launches before anything is chosen, in whichever net, and the net
-/// around then takes its turn. A sequential run waits within its fire for a
-/// firing of its own, whose next try is due at once, and is left out there.
+/// around then takes its turn. So too where the run launched the firing, its
+/// next try due as the first fails, which a sequential run waited through.
 #[test]
 fn nor_does_a_later_try_the_run_launches() {
     for by_the_run in [false, true] {
         for mode in MODES {
-            if by_the_run && mode == Mode::Sequential {
-                continue;
-            }
             let (gate, fired) = (Gate::new(), Fired::default());
             let wait = Duration::from_secs(if by_the_run { 0 } else { 5 });
             let inner = boxed(&gate, Some(wait), false, &fired);
@@ -232,5 +229,54 @@ fn nor_does_it_hold_back_an_outer_first_net() {
                 "{stepping:?}, {mode:?}"
             );
         }
+    }
+}
+
+/// In the net run itself a sequential run chooses nothing while its own
+/// firing's next try is in flight, and one at its limit on launches lands the
+/// try, which is no new firing.
+#[test]
+fn a_sequential_run_lands_its_own_firing_s_next_try_before_it_chooses_again() {
+    for capped in [false, true] {
+        for boxed_in in [false, true] {
+            let case = format!("capped {capped}, in the box {boxed_in}");
+            let fired = Fired::default();
+            let gate = Gate::opened();
+            let inner = boxed(&gate, Some(Duration::ZERO), !boxed_in, &fired);
+            let mut net = if boxed_in {
+                let (b, _) = around(inner, Stepping::InnerFirst);
+                b.build().unwrap()
+            } else {
+                inner
+            };
+            net.record_events(true);
+            let limits = Limits {
+                stop_after_n_firings: capped.then_some(1),
+                ..Limits::default()
+            };
+            let summary = patiently(&case, &mut net, move |net| {
+                drivers::run(net, Mode::Sequential, limits)
+            });
+            let summary = summary.unwrap();
+            assert_eq!(net.in_flight_summary().between_tries, 0, "{case}");
+            assert_eq!(net.in_flight_summary().in_flight, 0, "{case}");
+            assert_eq!(summary.quiesced, !capped, "{case}");
+            let told: Vec<&str> = net.drain_events().map(told).collect();
+            let work = ["launched", "try failed", "try launched", "landed"];
+            let note = &["launched", "landed"][..if capped || boxed_in { 0 } else { 2 }];
+            assert_eq!(told, [&work[..], note].concat(), "{case}");
+        }
+    }
+}
+
+/// What `event` tells of a firing, in whichever net.
+fn told(event: Event) -> &'static str {
+    match event {
+        Event::Nested { event, .. } => told(*event),
+        Event::Launched { .. } => "launched",
+        Event::TryFailed { .. } => "try failed",
+        Event::TryLaunched { .. } => "try launched",
+        Event::Landed { .. } => "landed",
+        _ => "else",
     }
 }

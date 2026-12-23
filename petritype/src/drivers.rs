@@ -1765,7 +1765,8 @@ fn one_firing(
         }
         // Counted above, with every landing within the fire.
         Some(Outcome::Landed { .. }) => {}
-        // Between tries, its next a later round's to launch.
+        // Its try has failed: between tries, or on its next, due at once,
+        // which the run lands as it goes on.
         None => {}
     }
     Ok(true)

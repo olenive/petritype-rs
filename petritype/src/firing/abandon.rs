@@ -7,7 +7,7 @@
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
 
-use crate::clock::{CancelLeft, SystemTime};
+use crate::clock::SystemTime;
 use crate::deep::{Level, Way};
 use crate::encapsulated::Hold;
 use crate::error::{
@@ -725,7 +725,7 @@ impl Net {
                 let mut ended = Vec::new();
                 let mut landed = Vec::new();
                 net.land_for_cancel(&[], &mut ended, &mut landed);
-                net.ask_cancels();
+                net.ask_cancels(false);
                 let (first, panicked) =
                     net.keeping_panics(|net| net.cancel_from(&[], &landed, &mut ended));
                 resume(first.or(panicked));
@@ -761,34 +761,31 @@ impl Net {
         }
     }
 
-    /// Asks the cancel of every firing in flight here and in every net
-    /// inside that a cancel of what is in flight reaches: a subnet, and the
-    /// net of a token at rest that no firing reads.
-    fn ask_cancels(&self) {
-        if self.summary().flights == 0 {
+    /// Asks the cancel of every firing reserved, between tries or in flight
+    /// here and in every net inside, at any depth; but where a firing or a
+    /// function has the token that carries this net, `held`, of those that
+    /// wait alone, and of none whose deadline has passed, which fails by it
+    /// once the net is let go (`firing.md` 23).
+    fn ask_cancels(&self, held: bool) {
+        let summary = self.summary();
+        if summary.flights + summary.waiting() == 0 {
             return;
         }
+        let clock = self.clock.shared();
         for flight in self.transitions.iter().flat_map(|slot| slot.flights.iter()) {
-            if !flight.is_waiting() {
-                flight.watch.ask_cancel();
-            }
-        }
-        for slot in &self.places {
-            if let Some(subnet) = &slot.subnet {
-                subnet.net.ask_cancels();
-                continue;
-            }
-            let Some(nested) = slot.meta.nested else {
-                continue;
+            let asked = match flight.is_waiting() {
+                true => over(flight).is_none(),
+                false => !held,
             };
-            for (_, value) in slot.tokens.iter() {
-                if !crate::place::is_read(value) {
-                    for (_, inner) in (nested.nets)(&**value) {
-                        inner.ask_cancels();
-                    }
-                }
+            if asked {
+                flight.ask_cancel(&clock);
             }
         }
+        self.each_inside(&mut |inside| {
+            let by_token = matches!(inside.step, PathStep::Token { .. });
+            let held = held || !inside.at_rest || (by_token && inside.held);
+            inside.net.ask_cancels(held);
+        });
     }
 
     /// [`cancel_in_flight`](Net::cancel_in_flight) of this net once every
@@ -867,10 +864,7 @@ impl Net {
             .collect();
         own.sort_unstable_by_key(|(_, flight)| flight.id.0);
         for (transition, flight) in own {
-            flight.watch.ask_cancel();
-            flight
-                .left
-                .get_or_init(|| CancelLeft::of(&self.clock.shared()));
+            flight.ask_cancel(&self.clock.shared());
             let asked = Firing::own(self.id, flight.id, transition, Arc::clone(&flight.end));
             ended.push(along(way, asked));
         }
@@ -1675,6 +1669,7 @@ impl Net {
                         net: before.display_name(),
                         stands: self.clock.stands(),
                         abandoned: true,
+                        cancel_asked: false,
                     };
                     Counted::new(&tree, call)
                 }),
@@ -2016,7 +2011,7 @@ mod tests {
         net.wake_on_return(move || {
             let _ = returns.send(());
         });
-        let looks = |net: &Net| net.clock.shared().cancel_left();
+        let looks = |net: &Net| net.clock.shared().cancel_asked();
         for round in 0..2 {
             assert!(!looks(&net), "round {round}: none has been left");
             let tokens: Vec<TokenId> = net.tokens(desks.id()).map(|(token, _)| token).collect();

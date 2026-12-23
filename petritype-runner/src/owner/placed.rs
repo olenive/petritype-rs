@@ -5,6 +5,7 @@
 //! function.
 
 use std::collections::{HashMap, VecDeque};
+use std::mem::{Discriminant, discriminant};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -28,8 +29,9 @@ pub(super) struct Noted {
 /// each event: each token a `Landed`, `Added` or `Mutated` names, by its
 /// net, place and id, oldest first, a token placed twice in a batch once
 /// for each time; the nets the tokens a `Landed` or `Failed` placed carry
-/// directly, by the firing's net and its id; and how long the function of
-/// each firing that landed took.
+/// directly, by the firing's net and its id; how long the function of
+/// each firing that landed took; and which firings that may hold a net beside
+/// one that lets go of it have had their cancel asked.
 #[derive(Debug, Default)]
 pub(super) struct Placed {
     /// Whether anyone reads the lines: a hosted net nobody listens to
@@ -43,7 +45,14 @@ pub(super) struct Placed {
     /// The time the function of each firing that landed took, by the
     /// firing's net and its id.
     took: HashMap<(NetId, FiringId), Duration>,
+    /// By the net and the firing of an event after which a `held` may be told,
+    /// and the event's kind: each firing there whose cancel was asked and that
+    /// had not ended ([`Net::cancels_asked`]). None noted where there is none.
+    asked: HashMap<Happened, Vec<(NetId, FiringId)>>,
 }
+
+/// An event of a firing: its net, the firing, and the event's kind.
+type Happened = (NetId, FiringId, Discriminant<Event>);
 
 impl Placed {
     /// A record shared with the observer [`observe`] attaches, which notes
@@ -59,6 +68,17 @@ impl Placed {
     fn note(&mut self, event: &Event, net: &Net) {
         if !self.noting {
             return;
+        }
+        if let Event::Landed { firing, .. }
+        | Event::Failed { firing, .. }
+        | Event::TryFailed { firing, .. }
+        | Event::FunctionReturned { firing, .. } = event
+        {
+            let asked = net.cancels_asked();
+            if !asked.is_empty() {
+                let happened = (net.id(), *firing, discriminant(event));
+                self.asked.insert(happened, asked);
+            }
         }
         match event {
             Event::Landed {
@@ -149,6 +169,19 @@ impl Placed {
         self.took.get(&(net, firing)).copied()
     }
 
+    /// Whether, as `event`, of the firing `firing` of the net `net`, happened,
+    /// the cancel of `holder`, a firing by its net and its id, was asked, the
+    /// firing not ended.
+    pub(super) fn asked(
+        &self,
+        (net, firing, event): (NetId, FiringId, &Event),
+        holder: (NetId, FiringId),
+    ) -> bool {
+        self.asked
+            .get(&(net, firing, discriminant(event)))
+            .is_some_and(|asked| asked.contains(&holder))
+    }
+
     /// Whether the tokens the `Landed` or `Failed` of the firing `firing`
     /// of the net `net` placed carried the net `carried` directly as it
     /// happened.
@@ -168,6 +201,7 @@ pub(super) fn drain(placed: &Mutex<Placed>) -> Placed {
         tokens: std::mem::take(&mut placed.tokens),
         carried: std::mem::take(&mut placed.carried),
         took: std::mem::take(&mut placed.took),
+        asked: std::mem::take(&mut placed.asked),
     }
 }
 
@@ -180,6 +214,7 @@ pub(super) fn set_noting(placed: &Mutex<Placed>, noting: bool) {
         placed.tokens.clear();
         placed.carried.clear();
         placed.took.clear();
+        placed.asked.clear();
     }
 }
 

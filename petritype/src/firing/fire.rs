@@ -1948,6 +1948,7 @@ impl Net {
                 net: self.display_name(),
                 stands: self.clock.stands(),
                 abandoned,
+                cancel_asked: false,
             };
             Counted::new(&self.clock.shared(), call)
         })

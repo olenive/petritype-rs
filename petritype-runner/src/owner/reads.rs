@@ -89,6 +89,7 @@ impl Naming<'_> {
                     nested_id: (!own).then(|| holder.net.to_string()),
                     reserved: holder.reserved,
                     between_tries: holder.between_tries,
+                    cancel_asked: holder.cancel_asked,
                 }
             })
             .collect()

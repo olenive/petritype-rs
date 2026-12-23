@@ -192,6 +192,10 @@ pub struct WaitingHolder {
     pub nested_id: Option<String>,
     /// How it holds the token, the thread or the net.
     pub state: WaitingHolderState,
+    /// Whether its cancel was asked and it has not ended: `true` on the wire
+    /// once it was, the key absent otherwise (§6.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
 }
 
 /// How a firing holds what a [`Waiting`] names it for.
@@ -278,6 +282,10 @@ pub struct Holder {
     /// is, the key absent otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub between_tries: bool,
+    /// Whether its cancel was asked and it has not ended: `true` on the wire
+    /// once it was, the key absent otherwise (§6.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
 }
 
 /// One transition's state (PROTOCOL.md §5.2).
@@ -470,6 +478,10 @@ pub struct ReservedFiring {
     /// a firing alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub times: Option<u32>,
+    /// Whether its cancel was asked and it has not ended: `true` on the wire
+    /// once it was, the key absent otherwise (§6.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
 }
 
 /// One firing in flight, in its transition's state.
@@ -507,9 +519,14 @@ pub struct InFlightFiring {
     /// tries, the tries made so far, always written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub try_number: Option<u32>,
-    /// When its next try is due, written for a firing between tries alone.
+    /// When its next try is due, or would have been, where its cancel was
+    /// asked; written for a firing between tries alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_try_at: Option<String>,
+    /// Whether its cancel was asked and it has not ended: `true` on the wire
+    /// once it was, the key absent otherwise (§6.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
 }
 
 /// One token of a firing in flight: its arc, its place and what the arc
@@ -1074,6 +1091,7 @@ mod tests {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                cancel_asked: false,
             }],
             in_flight: vec![InFlightFiring {
                 deadline_at: None,
@@ -1086,6 +1104,7 @@ mod tests {
                 times: None,
                 try_number: None,
                 next_try_at: None,
+                cancel_asked: false,
             }],
             between_tries: Vec::new(),
             counts: Counts {

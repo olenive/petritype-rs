@@ -728,6 +728,11 @@ pub struct Longest {
     /// That net's nested id, present and absent with `path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested_id: Option<String>,
+    /// Whether its cancel was asked and it has not ended: `true` on the wire
+    /// once it was, the key absent otherwise (§6.3). This
+    /// runner writes no heartbeat while a cancel goes on, and so never `true`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
 }
 
 /// The value a `launch` handed a reserved firing's transition function, as
@@ -1288,6 +1293,7 @@ mod tests {
                 nested_id: None,
                 reserved: true,
                 between_tries: false,
+                cancel_asked: false,
             }],
             places: Some(vec![HeldPlace {
                 place: "Orders In".into(),
@@ -2191,6 +2197,7 @@ mod tests {
                 launched_at: "2026-12-08T10:00:00.000Z".into(),
                 path: Some(vec![cabin()]),
                 nested_id: Some("3".into()),
+                cancel_asked: false,
             }),
             marking_stamp: 42,
             running: true,

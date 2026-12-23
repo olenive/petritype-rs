@@ -56,7 +56,9 @@ pub(crate) struct Summary {
     /// How many firings are between tries here and inside, at rest or
     /// taken, at any depth: neither reserved nor in flight.
     pub(crate) between_tries: usize,
-    /// Of those, the one launched earliest, with the way to its net.
+    /// Of those, the one launched earliest, with the way to its net; whether
+    /// its cancel was asked is read as it is told
+    /// ([`in_flight_summary`](Net::in_flight_summary)).
     pub(crate) longest: Option<LongestFiring>,
     /// Each function abandoned here or inside, at rest or taken, in walk
     /// order, with the way to its net.
@@ -75,6 +77,10 @@ pub(crate) struct Summary {
     /// ([`due_by`](crate::clock::SharedClock::due_by)), so what can launch
     /// is asked again once one is set or cleared.
     pub(crate) run_until: Option<SystemTime>,
+    /// How many cancels had been asked in the tree as it was worked out
+    /// ([`asks`](crate::clock::SharedClock::asks)): a firing whose cancel is
+    /// asked has no next try due, so it is worked out again after another.
+    pub(crate) asks: u64,
     /// The due instant of each timed transition here, or in a net a step
     /// enters and no firing here holds still, that is enabled, due or not
     /// yet, and each instant of [`between`](Summary::between): what a run
@@ -163,6 +169,10 @@ pub struct LongestFiring {
     /// The ids of the nets on that way, outer to inner, as
     /// [`Firing::nested_ids`](crate::Firing::nested_ids) gives them.
     pub nested_ids: Vec<NetId>,
+    /// Whether its cancel was asked: seen while a
+    /// [`cancel_in_flight`](Net::cancel_in_flight) ends the firings before it,
+    /// by an observer it tells.
+    pub cancel_asked: bool,
 }
 
 /// A function abandoned in a net, as a summary keeps it.
@@ -343,8 +353,21 @@ impl Net {
             reserved: summary.reserved,
             between_tries: summary.between_tries,
             abandoned: summary.abandoned.len() + elsewhere,
-            longest: summary.longest.clone(),
+            longest: summary.longest.clone().map(|longest| LongestFiring {
+                cancel_asked: self.cancel_asked_down(&longest.path, longest.firing),
+                ..longest
+            }),
         }
+    }
+
+    /// Whether the cancel of firing `firing` of the net `path` leads down to
+    /// was asked, the firing not ended.
+    fn cancel_asked_down(&self, path: &[PathStep], firing: FiringId) -> bool {
+        self.clock.shared().cancel_asked()
+            && path
+                .iter()
+                .try_fold(self, |net, step| net.step_into(step))
+                .is_some_and(|net| net.cancel_asked_of(firing))
     }
 
     /// This net's summary: the kept one, else worked out now and kept. It
@@ -378,11 +401,12 @@ impl Net {
     }
 
     /// Whether the kept `readiness` still holds with the clock at `now`: no
-    /// instant it holds until has come, and no run's instant was set or
-    /// cleared since it was worked out.
+    /// instant it holds until has come, no run's instant was set or cleared
+    /// and no cancel was asked since it was worked out.
     fn holds_at(&self, readiness: &Summary, now: SystemTime) -> bool {
         readiness.until.is_none_or(|until| now < until)
             && readiness.run_until == self.clock.shared().run_goes_until()
+            && readiness.asks == self.clock.shared().asks()
     }
 
     /// The summary worked out now from this net's own firings and abandoned
@@ -415,6 +439,7 @@ impl Net {
                         launched_at,
                         path: Vec::new(),
                         nested_ids: Vec::new(),
+                        cancel_asked: false,
                     });
                 }
             }
@@ -497,6 +522,7 @@ impl Net {
             external: self.kept.reads_external(),
             work: self.clock.work(),
             run_until: self.clock.shared().run_goes_until(),
+            asks: self.clock.shared().asks(),
             ..Summary::default()
         };
         for (index, slot) in self.transitions.iter().enumerate() {
@@ -728,7 +754,8 @@ impl Net {
     /// again, the
     /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) of
     /// a firing in flight or between tries, and the next try of a firing
-    /// between tries whose transition is switched on. `None` when nothing
+    /// between tries whose transition is switched on and whose cancel was not
+    /// asked. `None` when nothing
     /// is due. It may be before the clock's reading: what is due then is
     /// late, or held up. A run at rest wakes for less: not for a timed
     /// transition or a recheck in a net no step enters, nor for anything in
@@ -820,7 +847,8 @@ impl Net {
 
     /// The instant the next try of each firing of this net's own between
     /// tries is due, with its transition's index and its id: those whose
-    /// transition is switched on, which alone launch. One whose wait failed
+    /// transition is switched on and whose cancel was not asked, which alone
+    /// launch. One whose wait failed
     /// for a changed parameter is due at once, from when it was worked out:
     /// the next call that lands fails it.
     pub(crate) fn next_tries(&self) -> Vec<(SystemTime, usize, FiringId)> {
@@ -834,6 +862,7 @@ impl Net {
             .flat_map(|(index, slot)| {
                 slot.flights
                     .iter()
+                    .filter(|flight| !flight.is_left())
                     .filter_map(move |flight| match &flight.stage {
                         crate::transition::Stage::BetweenTries(between) => {
                             Some((between.next_try_at, index, flight.id))

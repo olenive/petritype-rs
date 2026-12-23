@@ -428,11 +428,16 @@ pub(crate) struct SharedClock {
     /// call on a thread counted there, and no call's share has been given
     /// back in the tree since.
     thread_refused: AtomicBool,
-    /// How many firings a cancel left waiting in the tree, one for each
-    /// [`CancelLeft`]: while there is none, no call looks for one among the
-    /// reservations of the nets inside. A net where one waits is busy, and
-    /// so leaves the tree by no call and enters no other.
-    cancel_left: AtomicUsize,
+    /// How many firings of the tree whose cancel was asked have not ended,
+    /// one for each [`CancelAsked`]: while there is none, no call looks for
+    /// one a cancel left among the reservations of the nets inside. A net
+    /// where one waits is busy, and so leaves the tree by no call and enters
+    /// no other.
+    cancels_asked: AtomicUsize,
+    /// How many cancels have been asked in the tree: what is due, a next try
+    /// among it, is worked out again after each, since one is asked under a
+    /// function that still reads the net, which marks nothing there.
+    asks: AtomicU64,
     /// The piece of work under way in the tree, or the last one: what an
     /// answer read from outside a net holds for ([`Work`]).
     work: AtomicU64,
@@ -830,21 +835,22 @@ impl std::fmt::Debug for NetClock {
     }
 }
 
-/// A firing that a cancel left waiting
-/// ([`Flight::is_left`](crate::transition::Flight::is_left)), counted on the
-/// clock of its tree until the net lets go of the firing, however it ends.
-pub(crate) struct CancelLeft(Arc<SharedClock>);
+/// A firing whose cancel was asked
+/// ([`Flight::ask_cancel`](crate::transition::Flight::ask_cancel)), counted on
+/// the clock of its tree until the net lets go of the firing, however it ends.
+pub(crate) struct CancelAsked(Arc<SharedClock>);
 
-impl CancelLeft {
-    pub(crate) fn of(clock: &Arc<SharedClock>) -> CancelLeft {
-        clock.cancel_left.fetch_add(1, Ordering::Relaxed);
-        CancelLeft(Arc::clone(clock))
+impl CancelAsked {
+    pub(crate) fn of(clock: &Arc<SharedClock>) -> CancelAsked {
+        clock.cancels_asked.fetch_add(1, Ordering::Relaxed);
+        clock.asks.fetch_add(1, Ordering::SeqCst);
+        CancelAsked(Arc::clone(clock))
     }
 }
 
-impl Drop for CancelLeft {
+impl Drop for CancelAsked {
     fn drop(&mut self) {
-        self.0.cancel_left.fetch_sub(1, Ordering::Relaxed);
+        self.0.cancels_asked.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -869,7 +875,8 @@ impl SharedClock {
             moved: AtomicU64::new(0),
             open: AtomicUsize::new(0),
             thread_refused: AtomicBool::new(false),
-            cancel_left: AtomicUsize::new(0),
+            cancels_asked: AtomicUsize::new(0),
+            asks: AtomicU64::new(0),
             run: Mutex::new(None),
         }
     }
@@ -946,6 +953,15 @@ impl SharedClock {
         Some(call)
     }
 
+    /// Notes that the cancel of the firing whose call is numbered `number` was
+    /// asked.
+    pub(crate) fn ask_cancel_of(&self, number: u64) {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(call) = calls.get_mut(&number) {
+            call.cancel_asked = true;
+        }
+    }
+
     /// The first of the calls counted now, in the order the tree is walked,
     /// a net before the nets inside it, each net's by firing id: `None`
     /// where there is none, or where one is of a function the
@@ -973,9 +989,14 @@ impl SharedClock {
         self.thread_refused.store(refused, Ordering::Relaxed);
     }
 
-    /// Whether a firing a cancel left waits in the tree.
-    pub(crate) fn cancel_left(&self) -> bool {
-        self.cancel_left.load(Ordering::Relaxed) > 0
+    /// Whether a firing of the tree whose cancel was asked has not ended.
+    pub(crate) fn cancel_asked(&self) -> bool {
+        self.cancels_asked.load(Ordering::Relaxed) > 0
+    }
+
+    /// How many cancels have been asked in the tree.
+    pub(crate) fn asks(&self) -> u64 {
+        self.asks.load(Ordering::SeqCst)
     }
 
     /// The reading the clock tells: a whole millisecond, the exact one

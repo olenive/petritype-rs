@@ -655,8 +655,8 @@ fn the_kept_net_says_what_waits_there_and_what_keeps_it() {
                 assert_eq!(city.depot().firings_reserved()[0].firing, charge);
             }
             Waits::BetweenTries => {
-                let due = city.depot().next_due();
-                assert_eq!(due, Some(nine() + MINUTE));
+                // It launches no next try, which is so due nowhere.
+                assert_eq!(city.depot().next_due(), None);
                 assert_eq!(city.depot().firings_between_tries()[0].firing, charge);
             }
         }

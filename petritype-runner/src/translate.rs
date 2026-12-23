@@ -448,6 +448,7 @@ impl Names {
                 times: each.times,
                 try_number: (each.try_number > 1).then_some(each.try_number),
                 next_try_at: None,
+                cancel_asked: each.cancel_asked,
             })
             .collect()
     }
@@ -475,6 +476,7 @@ impl Names {
                 times: each.times,
                 try_number: Some(each.try_number),
                 next_try_at: Some(crate::time::iso8601(each.next_try_at)),
+                cancel_asked: each.cancel_asked,
             })
             .collect()
     }
@@ -499,6 +501,7 @@ impl Names {
                 room_reserved: self.room_reserved(&each.room_reserved),
                 left_behind: self.left_behind(&each.left_behind),
                 times: each.times,
+                cancel_asked: each.cancel_asked,
             })
             .collect()
     }

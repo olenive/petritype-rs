@@ -477,7 +477,7 @@ impl Net {
             times,
             try_number: u32::from(!reserve),
             shape,
-            left: std::sync::OnceLock::new(),
+            asked: std::sync::OnceLock::new(),
         });
         // Told once the firing is kept and its tokens taken: an observer
         // reads the net as the firing left it.

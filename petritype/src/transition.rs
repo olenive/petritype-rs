@@ -533,9 +533,9 @@ pub(crate) struct Flight {
     /// the try's launch: kept for a transition of more than 1 try, empty
     /// otherwise.
     pub(crate) shape: Vec<crate::firing::Arg>,
-    /// Counts it on its tree's clock from a cancel that leaves it waiting
-    /// ([`is_left`](Flight::is_left)) to its end.
-    pub(crate) left: std::sync::OnceLock<crate::clock::CancelLeft>,
+    /// Counts it on its tree's clock from the asking of its cancel
+    /// ([`ask_cancel`](Flight::ask_cancel)) to its end.
+    pub(crate) asked: std::sync::OnceLock<crate::clock::CancelAsked>,
 }
 
 impl fmt::Debug for Flight {
@@ -592,12 +592,30 @@ impl Flight {
         !matches!(self.stage, Stage::Launched(_))
     }
 
-    /// Whether a cancel of all under way asked its cancel and left it waiting,
-    /// its net held by its token then: it never launches, and the first call
-    /// that lands once the token is let go ends it as cancelled
+    /// Asks its cancel, `clock` its tree's: from now it says so wherever it
+    /// is listed, its function's writes are refused, and it launches no try
     /// (`firing.md` 23).
+    pub(crate) fn ask_cancel(&self, clock: &Arc<crate::clock::SharedClock>) {
+        self.watch.ask_cancel();
+        self.end.ask_cancel();
+        if let Some(counted) = &self.counted {
+            counted.ask_cancel();
+        }
+        self.asked
+            .get_or_init(|| crate::clock::CancelAsked::of(clock));
+    }
+
+    /// Whether its cancel was asked, the firing not ended yet.
+    pub(crate) fn cancel_asked(&self) -> bool {
+        self.end.cancel_asked()
+    }
+
+    /// Whether a cancel of all under way asked its cancel and it waits: it
+    /// never launches, a next try included, and where its net was held by its
+    /// token then, the first call that lands once the token is let go ends it
+    /// as cancelled (`firing.md` 23).
     pub(crate) fn is_left(&self) -> bool {
-        self.is_waiting() && self.watch.cancel_asked()
+        self.is_waiting() && self.cancel_asked()
     }
 
     /// When it was launched, its first try, or `None` while it is

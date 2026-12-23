@@ -1905,6 +1905,7 @@ pub(super) fn in_flight_now(
             transition,
             launched_at: longest.launched_at,
             address: inner_address(names, inner, &longest.path, &longest.nested_ids),
+            cancel_asked: longest.cancel_asked,
         }
     });
     super::InFlightNow {
@@ -1965,6 +1966,10 @@ impl Loaded {
                 note: None,
                 kind: None,
                 error: None,
+                // Every cancel of all under way here is a `reset`'s or a
+                // `load`'s, which ends each firing it asks before any answer
+                // is written.
+                cancel_asked: false,
             };
         };
         let (status, produced, note, kind, error) = match &end.how {
@@ -1993,6 +1998,7 @@ impl Loaded {
             note,
             kind,
             error,
+            cancel_asked: false,
         }
     }
 }

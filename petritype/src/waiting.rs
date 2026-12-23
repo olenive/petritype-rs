@@ -252,6 +252,9 @@ pub struct WaitingHolder {
     pub path: Option<Vec<PathStep>>,
     /// How it holds the token, the thread or the net.
     pub state: HolderState,
+    /// Whether the firing's cancel was asked, so that it ends as cancelled;
+    /// false for [`Keeps`](HolderState::Keeps), a firing that has ended.
+    pub cancel_asked: bool,
 }
 
 /// How a firing holds what a [`Waiting`] names it for.
@@ -751,6 +754,7 @@ impl Net {
                 name: has.name,
                 path: None,
                 state: HolderState::InFlight,
+                cancel_asked: has.cancel_asked,
             },
         })
     }
@@ -1356,6 +1360,7 @@ impl Net {
                 name: slot.name.clone(),
                 path: None,
                 state,
+                cancel_asked: flight.is_some_and(crate::transition::Flight::cancel_asked),
             },
             who,
         })
@@ -1538,6 +1543,7 @@ impl Net {
                     } else {
                         HolderState::InFlight
                     },
+                    cancel_asked: inside.cancel_asked,
                 };
                 (place, id, token_use, Some(holder), who, why)
             }
@@ -1637,6 +1643,7 @@ impl Net {
                 } else {
                     HolderState::Reads
                 },
+                cancel_asked: self.cancel_asked_of(firing),
             },
             abandoned,
             of: String::new(),

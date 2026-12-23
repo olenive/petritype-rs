@@ -79,8 +79,14 @@ pub struct FiringBetweenTries {
     pub times: Option<u32>,
     /// How many tries have been launched: 1 after the first failed.
     pub try_number: u32,
-    /// When its next try is due, on the net's clock.
+    /// When its next try is due, on the net's clock, or would have been, where
+    /// its cancel was asked: it then launches none.
     pub next_try_at: SystemTime,
+    /// Whether its cancel was asked
+    /// ([`cancel_in_flight`](Net::cancel_in_flight)), its net held by a
+    /// firing or an abandoned function: it ends as cancelled at the first call
+    /// that lands once the net is let go.
+    pub cancel_asked: bool,
 }
 
 /// A try due in a net of a tree, as [`Net::each_try_due`] found it: when
@@ -323,7 +329,7 @@ impl Net {
     /// The next try of each firing of this net's own between tries that is
     /// due by the clock's reading and would launch in a round, a thread for
     /// it apart, in the order they launch: its transition switched on, its
-    /// wait not failed, and its net-time deadline, where it has one, still
+    /// cancel not asked, its wait not failed, and its net-time deadline, where it has one, still
     /// ahead, a firing past it being failed rather than tried.
     pub(crate) fn tries_that_would_launch(&self) -> Vec<(SystemTime, FiringId, TransitionId)> {
         if !self.has_between_tries() {
@@ -343,7 +349,8 @@ impl Net {
     /// Each firing of this net's own between tries whose next try is due
     /// and may launch, by the order they launch in: the earliest due
     /// first, then the lower firing id. One whose transition is switched
-    /// off waits, as one whose wait failed does, for the sweep to fail it.
+    /// off waits, as one whose wait failed does, for the sweep to fail it;
+    /// one whose cancel was asked launches none.
     ///
     /// Due by `now`, a reading of the clock, and by the instant a run that
     /// goes was given; none once that has passed, but in the run's last
@@ -360,6 +367,7 @@ impl Net {
             .flat_map(|(index, slot)| {
                 slot.flights
                     .iter()
+                    .filter(|flight| !flight.is_left())
                     .filter_map(move |flight| match &flight.stage {
                         Stage::BetweenTries(between)
                             if between.wait_failed.is_none() && between.next_try_at <= now =>
@@ -436,7 +444,7 @@ impl Net {
     /// net or in a net inside it, at any depth. Read afresh, since a cancel
     /// leaves one under a function that still reads its net, which marks
     /// nothing there but the tree's clock
-    /// ([`cancel_left`](crate::clock::SharedClock::cancel_left)), asked
+    /// ([`cancel_asked`](crate::clock::SharedClock::cancel_asked)), asked
     /// first; a net where nothing waits is not walked into.
     pub(crate) fn has_left(&self) -> bool {
         if self.summary().waiting() == 0 {
@@ -788,7 +796,7 @@ impl Net {
             );
         }
         let mut inside = Vec::new();
-        let left = self.clock.shared().cancel_left();
+        let left = self.clock.shared().cancel_asked();
         self.each_net_within(&mut |step, inner| {
             if inner.summary().between_tries > 0 || (left && inner.has_left()) {
                 let still = held || self.holds_still(&step, inner.id, above);
@@ -840,6 +848,7 @@ impl Net {
                         times: flight.times,
                         try_number: flight.try_number,
                         next_try_at: between.next_try_at,
+                        cancel_asked: flight.cancel_asked(),
                     })
                 })
             })
@@ -928,7 +937,8 @@ impl Net {
 impl Net {
     /// The first firing of this net's own between tries, in the order of
     /// ids, whose transition is switched off, which no clock launches, with
-    /// its transition's index: `None` where none is.
+    /// its transition's index: `None` where none is. One whose cancel was
+    /// asked waits for no switch.
     pub(crate) fn switched_off_between_tries(&self) -> Option<(FiringId, usize)> {
         if !self.has_between_tries() {
             return None;
@@ -940,7 +950,7 @@ impl Net {
             .flat_map(|(index, slot)| {
                 slot.flights
                     .iter()
-                    .filter(|flight| flight.is_between_tries())
+                    .filter(|flight| flight.is_between_tries() && !flight.is_left())
                     .map(move |flight| (flight.id, index))
             })
             .min_by_key(|(id, _)| id.0)
@@ -1170,7 +1180,7 @@ impl Net {
             own.into_iter().map(|firing| along(way, firing)).collect(),
         ));
         let mut inside = Vec::new();
-        let left = self.clock.shared().cancel_left();
+        let left = self.clock.shared().cancel_asked();
         self.each_net_within(&mut |step, inner| {
             let summary = inner.summary();
             if summary.flights > 0
@@ -1220,7 +1230,8 @@ impl Net {
     /// its next try due, or reaches its net-time deadline: when a program
     /// that drives the tree from outside wakes to launch the try or fail
     /// the firing ([`catch_up_deep`](Net::catch_up_deep)). A try whose
-    /// transition is switched off, or that is due already, wakes nothing.
+    /// transition is switched off, or whose firing's cancel was asked, or that
+    /// is due already, wakes nothing.
     /// `None` when there is none.
     pub fn next_try_wake(&self) -> Option<SystemTime> {
         self.next_try_wake_since(self.now())
@@ -1250,7 +1261,7 @@ impl Net {
                 let Stage::BetweenTries(between) = &flight.stage else {
                     continue;
                 };
-                let next = slot.switched_on.then_some(between.next_try_at);
+                let next = (slot.switched_on && !flight.is_left()).then_some(between.next_try_at);
                 for at in next.into_iter().chain(flight.watch.deadline_at()) {
                     if at > since && earliest.is_none_or(|earliest| at < earliest) {
                         *earliest = Some(at);

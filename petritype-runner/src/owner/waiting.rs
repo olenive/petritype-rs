@@ -205,7 +205,7 @@ pub(super) fn with_thread_holder(
             },
         ),
     };
-    let Some((net, (path, nested_id), (firing, transition))) = found else {
+    let Some((net, (path, nested_id), (firing, transition, cancel_asked))) = found else {
         return said;
     };
     let whose = format!(
@@ -223,6 +223,7 @@ pub(super) fn with_thread_holder(
         path,
         nested_id,
         state: WaitingHolderState::InFlight,
+        cancel_asked,
     });
     said
 }
@@ -249,11 +250,13 @@ const WAITS: &str = " waits for a thread: ";
 const HAS: &str = " has one, until it lands";
 
 /// The first firing of `net`'s own in flight on a thread, in the order
-/// launched, by its id and its transition's name.
-fn on_a_thread(net: &Net) -> Option<(u64, String)> {
+/// launched, by its id and its transition's name, with whether its cancel
+/// was asked.
+fn on_a_thread(net: &Net) -> Option<(u64, String, bool)> {
     net.firings_in_flight().into_iter().find_map(|each| {
         let (_, info) = net.transitions().find(|(id, _)| *id == each.transition)?;
-        (info.runs == petritype::Runs::Thread).then(|| (each.firing.get(), info.name.to_owned()))
+        (info.runs == petritype::Runs::Thread)
+            .then(|| (each.firing.get(), info.name.to_owned(), each.cancel_asked))
     })
 }
 
@@ -292,6 +295,7 @@ fn holder(
             petritype::HolderState::Reserved => WaitingHolderState::Reserved,
             _ => WaitingHolderState::Reads,
         },
+        cancel_asked: holder.cancel_asked,
     }
 }
 
@@ -380,6 +384,7 @@ fn around_holder(
         } else {
             WaitingHolderState::Keeps
         },
+        cancel_asked: holder.cancel_asked,
     })
 }
 

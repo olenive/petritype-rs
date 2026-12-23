@@ -721,11 +721,6 @@ impl FunctionWatch {
         self.phase().cancelled = true;
     }
 
-    /// Whether a cancel of the firing was asked.
-    pub(crate) fn cancel_asked(&self) -> bool {
-        self.phase().cancelled
-    }
-
     /// Why the firing is [`abandoned`](FunctionWatch::abandoned), as its
     /// function's refused write says it: cancelled, where a cancel was asked
     /// or a drop abandoned it first, else by the limit it ran out of, found and

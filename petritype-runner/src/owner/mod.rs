@@ -97,6 +97,9 @@ pub struct LongestNow {
     /// Where its net is, for a net inside the loaded one; `None` for the
     /// loaded net's own.
     pub address: Option<InnerAddress>,
+    /// Whether its cancel was asked and it has not ended, as the library
+    /// tells it ([`petritype::LongestFiring::cancel_asked`]).
+    pub cancel_asked: bool,
 }
 
 impl InFlightNow {
@@ -118,6 +121,7 @@ impl InFlightNow {
                     launched_at: iso8601(longest.launched_at),
                     path,
                     nested_id,
+                    cancel_asked: longest.cancel_asked,
                 }
             }),
             marking_stamp,
@@ -1499,6 +1503,7 @@ mod tests {
                 transition: "Plain".into(),
                 launched_at: SystemTime::UNIX_EPOCH,
                 address: None,
+                cancel_asked: false,
             }),
         };
         assert_eq!(

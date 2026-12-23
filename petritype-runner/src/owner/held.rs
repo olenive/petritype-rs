@@ -56,6 +56,8 @@ struct Grip {
     reserved: bool,
     /// Whether the firing is between tries.
     between_tries: bool,
+    /// Whether its cancel was asked, the firing not ended.
+    cancel_asked: bool,
     /// When it took its tokens, as the library orders holders.
     since: SystemTime,
     /// A firing of the net around the subnet whose port holds the token,
@@ -137,8 +139,42 @@ impl Loaded {
     /// carry, and says what to tell ([`Moment`]). Anything but a firing's
     /// moment changes nothing. A flat net's firing that reads nothing keeps
     /// nothing. `placed` is what an observer read as the batch's events
-    /// happened: where a firing's end left the nets it lets go of.
+    /// happened: where a firing's end left the nets it lets go of, and which
+    /// of the firings that hold them still have had their cancel asked.
     pub(super) fn hold(
+        &mut self,
+        of: Option<NetId>,
+        path: &[PathStep],
+        event: &Event,
+        placed: &Placed,
+    ) -> Moment {
+        let moment = self.change_holds(of, path, event, placed);
+        let (Event::Landed { firing, .. }
+        | Event::Failed { firing, .. }
+        | Event::TryFailed { firing, .. }
+        | Event::FunctionReturned { firing, .. }) = event
+        else {
+            return moment;
+        };
+        let loaded = self.net.id();
+        let happened = (of.unwrap_or(loaded), *firing, event);
+        for (id, ..) in &moment.nets {
+            for grip in self
+                .holds
+                .nets
+                .get_mut(id)
+                .into_iter()
+                .flat_map(|held| &mut held.grips)
+            {
+                let holder = (grip.by.unwrap_or(loaded), grip.firing);
+                grip.cancel_asked |= placed.asked(happened, holder);
+            }
+        }
+        moment
+    }
+
+    /// [`hold`](Loaded::hold), but for whose cancel was asked.
+    fn change_holds(
         &mut self,
         of: Option<NetId>,
         path: &[PathStep],
@@ -239,6 +275,7 @@ impl Loaded {
                         if grip.by == of && grip.firing == *firing {
                             grip.reserved = false;
                             grip.between_tries = false;
+                            grip.cancel_asked = false;
                             if let Some(since) = since {
                                 grip.since = since;
                             }
@@ -388,6 +425,7 @@ impl Loaded {
                     transition,
                     reserved,
                     between_tries: false,
+                    cancel_asked: false,
                     since,
                     around: found.through.is_some(),
                 };
@@ -642,6 +680,7 @@ impl Loaded {
                     nested_id: grip.by.map(|by| by.to_string()),
                     reserved: grip.reserved,
                     between_tries: grip.between_tries,
+                    cancel_asked: grip.cancel_asked,
                 }
             })
             .collect()

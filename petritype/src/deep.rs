@@ -141,7 +141,8 @@ pub(crate) fn split(way: &[Level]) -> (Vec<PathStep>, Vec<NetId>) {
 /// A firing in flight or reserved inside a net, as
 /// [`Net::first_in_flight_deep`] and [`Net::first_reserved_deep`] find it:
 /// the way down to its net, that net's id and its name in a message, its
-/// transition, and the firing itself, its transition's first so found.
+/// transition, and the firing itself, its transition's first so found, with
+/// whether its cancel was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FiringInside {
     pub(crate) path: Vec<PathStep>,
@@ -150,6 +151,7 @@ pub(crate) struct FiringInside {
     pub(crate) transition: TransitionId,
     pub(crate) name: String,
     pub(crate) firing: FiringId,
+    pub(crate) cancel_asked: bool,
 }
 
 /// What makes a token in its place *busy* for an arc, which passes it over
@@ -370,16 +372,17 @@ impl Net {
             .iter()
             .enumerate()
             .find_map(|(index, slot)| {
-                Some((index, slot.flights.iter().find(|flight| found(flight))?.id))
+                Some((index, slot.flights.iter().find(|flight| found(flight))?))
             });
-        if let Some((index, firing)) = own {
+        if let Some((index, flight)) = own {
             return Some(FiringInside {
                 path: Vec::new(),
                 net: self.id,
                 net_name: self.display_name(),
                 transition: TransitionId::of(self.id, index),
                 name: self.transitions[index].name.clone(),
-                firing,
+                firing: flight.id,
+                cancel_asked: flight.cancel_asked(),
             });
         }
         if !self.holds_nets {

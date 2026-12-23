@@ -489,6 +489,11 @@ pub struct Fired {
     /// The text of its failure, as its `failed` gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Whether its cancel was asked and it has not ended: `true` on the wire
+    /// once it was, the key absent otherwise (§6.3). This
+    /// runner writes no answer while a cancel goes on, and so never `true`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
 }
 
 /// How a [`Fired`] ended.

@@ -205,6 +205,15 @@ impl Firing {
         self.end.is_between_tries()
     }
 
+    /// Whether its cancel was asked and it has not ended yet: it ends as
+    /// cancelled, whichever call lands it, and launches no further try. One
+    /// reserved or between tries in a net a firing or an abandoned function
+    /// holds waits so until the first call that lands once the net is let go
+    /// ([`Net::cancel_in_flight`](crate::Net::cancel_in_flight)).
+    pub fn cancel_asked(&self) -> bool {
+        self.end.cancel_asked()
+    }
+
     /// The handle of firing `id` of `transition` in the net `net`, whose
     /// end is `end`, of the net's own.
     pub(crate) fn own(net: NetId, id: FiringId, transition: TransitionId, end: Arc<End>) -> Firing {
@@ -403,6 +412,8 @@ pub(crate) enum Ping {
 pub(crate) struct End {
     came: Mutex<Came>,
     outcome: OnceLock<Outcome>,
+    /// Set once its cancel is asked.
+    cancel_asked: OnceLock<()>,
     /// When the firing was reserved, for a transition that waits for its
     /// launch.
     pub(crate) reserved_at: OnceLock<SystemTime>,
@@ -561,6 +572,16 @@ impl End {
     /// Whether the firing is between tries.
     pub(crate) fn is_between_tries(&self) -> bool {
         self.came().between && self.outcome.get().is_none()
+    }
+
+    /// A cancel of the firing is asked.
+    pub(crate) fn ask_cancel(&self) {
+        let _ = self.cancel_asked.set(());
+    }
+
+    /// Whether its cancel was asked and it has not ended.
+    pub(crate) fn cancel_asked(&self) -> bool {
+        self.cancel_asked.get().is_some() && self.outcome.get().is_none()
     }
 
     /// The firing has ended so: kept for every [`Firing`] that holds this.

@@ -61,6 +61,10 @@ pub struct FiringInFlight {
     /// that tries again ([`TransitionBuilder::tries`](crate::TransitionBuilder::tries)).
     /// `launched_at` is its first try's launch all the same.
     pub try_number: u32,
+    /// Whether its cancel was asked: seen while a
+    /// [`cancel_in_flight`](Net::cancel_in_flight) ends the firings before it,
+    /// by an observer it tells.
+    pub cancel_asked: bool,
 }
 
 /// A firing reserved, as [`Net::firings_reserved`] lists it: its tokens
@@ -94,6 +98,11 @@ pub struct FiringReserved {
     /// it does the transition, as its [`Reserved`](crate::Event::Reserved)
     /// told it; `None` for any other.
     pub times: Option<u32>,
+    /// Whether its cancel was asked
+    /// ([`cancel_in_flight`](Net::cancel_in_flight)), its net held by a
+    /// firing or an abandoned function: it is never launched, and ends as
+    /// cancelled at the first call that lands once the net is let go.
+    pub cancel_asked: bool,
 }
 
 /// A token a firing in flight took, read where its place keeps it until the
@@ -171,7 +180,8 @@ impl std::fmt::Debug for TakenToken<'_> {
 
 /// A firing that holds a token or a net, as [`Net::token_held_by`] and
 /// [`Net::net_held_by`] name it: its id, its transition, the net it is a
-/// firing of, and whether it is reserved. It is reserved or in flight, or
+/// firing of, whether it is reserved or between tries, and whether its cancel
+/// was asked. It is reserved, between tries or in flight, or
 /// its function, abandoned, still keeps what it held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -190,6 +200,9 @@ pub struct Holder {
     /// ([`TransitionBuilder::tries`](crate::TransitionBuilder::tries)): a
     /// try failed, and the next is to come.
     pub between_tries: bool,
+    /// Whether the firing's cancel was asked and it has not ended yet; false
+    /// for one that has ended and whose abandoned function holds.
+    pub cancel_asked: bool,
 }
 
 /// What holds back an enabled transition by priority, as its
@@ -281,6 +294,7 @@ impl Net {
                         left_behind: flight.left_behind.clone(),
                         times: flight.times,
                         try_number: flight.try_number,
+                        cancel_asked: flight.cancel_asked(),
                     })
                 })
             })
@@ -340,6 +354,7 @@ impl Net {
                         room_reserved: flight.room_reserved.clone(),
                         left_behind: flight.left_behind.clone(),
                         times: flight.times,
+                        cancel_asked: flight.cancel_asked(),
                     })
             })
             .collect();
@@ -431,6 +446,7 @@ impl Net {
                     net: self.id,
                     reserved: flight.is_reserved(),
                     between_tries: flight.is_between_tries(),
+                    cancel_asked: flight.cancel_asked(),
                 };
                 (flight.reserved_at, holder)
             });
@@ -449,6 +465,7 @@ impl Net {
                     net: self.id,
                     reserved: false,
                     between_tries: false,
+                    cancel_asked: false,
                 };
                 (each.launched_at, holder)
             });
@@ -500,6 +517,7 @@ impl Net {
                         net: self.id,
                         reserved: flight.is_reserved(),
                         between_tries: flight.is_between_tries(),
+                        cancel_asked: flight.cancel_asked(),
                     };
                     out.push((flight.reserved_at, here, holder));
                 }
@@ -513,6 +531,7 @@ impl Net {
                     net: self.id,
                     reserved: false,
                     between_tries: false,
+                    cancel_asked: false,
                 };
                 out.push((each.launched_at, here, holder));
             }
@@ -522,6 +541,39 @@ impl Net {
                 inner.holders_of(wanted, walked, out);
             }
         });
+    }
+
+    /// Whether the cancel of firing `firing` of this net's own was asked, the
+    /// firing not ended.
+    pub(crate) fn cancel_asked_of(&self, firing: FiringId) -> bool {
+        self.transitions
+            .iter()
+            .find_map(|slot| slot.flight(firing))
+            .is_some_and(crate::transition::Flight::cancel_asked)
+    }
+
+    /// Each firing of this net's own, and of each subnet directly inside it,
+    /// whose cancel was asked and that has not ended, with its net: the firings
+    /// that may hold a token of this net's, at a port too. A tree where no
+    /// cancel was asked is not looked into.
+    ///
+    /// Hidden: for the runner crate, which reads it as an event happens.
+    #[doc(hidden)]
+    pub fn cancels_asked(&self) -> Vec<(NetId, FiringId)> {
+        if !self.clock.shared().cancel_asked() {
+            return Vec::new();
+        }
+        let subnets = self.places.iter().filter_map(|slot| slot.subnet.as_deref());
+        std::iter::once(self)
+            .chain(subnets.map(|subnet| &subnet.net))
+            .flat_map(|net| {
+                net.transitions
+                    .iter()
+                    .flat_map(|slot| &slot.flights)
+                    .filter(|flight| flight.cancel_asked())
+                    .map(|flight| (net.id, flight.id))
+            })
+            .collect()
     }
 
     /// Whether this net keeps firing `firing`: reserved, in flight or
@@ -633,6 +685,7 @@ mod tests {
             net: NetId(net),
             reserved: false,
             between_tries: false,
+            cancel_asked: false,
         }
     }
 

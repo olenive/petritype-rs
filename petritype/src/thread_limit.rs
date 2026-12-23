@@ -69,6 +69,8 @@ pub(crate) struct Call {
     pub(crate) stands: Stands,
     /// Whether the engine abandoned the function.
     pub(crate) abandoned: bool,
+    /// Whether the firing's cancel was asked, the firing still in flight.
+    pub(crate) cancel_asked: bool,
 }
 
 /// One call of a transition function on a thread, counted in its tree's
@@ -96,6 +98,12 @@ impl Counted {
     /// Its transition's `per_thread`.
     pub(crate) fn per_thread(&self) -> NonZeroU32 {
         self.per_thread
+    }
+
+    /// Notes that the cancel of its firing was asked.
+    pub(crate) fn ask_cancel(&self) {
+        let counted_in = self.tree.lock().unwrap_or_else(PoisonError::into_inner);
+        counted_in.0.ask_cancel_of(counted_in.1);
     }
 
     /// Counted in `tree` from now, out of the tree it was counted in, its
@@ -420,6 +428,7 @@ mod tests {
             net: String::from("shop"),
             stands: Stands::new(),
             abandoned: false,
+            cancel_asked: false,
         };
         let first = Counted::new(&tree, call(1));
         assert!(two.is_busy());

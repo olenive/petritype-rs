@@ -715,7 +715,8 @@ fn an_answer_and_a_notification_each_name_the_innermost_of_the_keys_they_tell() 
             let asked = keys.clone();
             b.key(bays, "crates", move |bay: &Net| asked.of(bay, "second"));
             b.seed(bays, [bay]);
-            let dock = b.build()?;
+            let mut dock = b.build()?;
+            dock.check_kept_answers(false);
             let mut b = NetBuilder::new();
             b.exposed();
             b.clock(Clock::real().source(hand.clone()));
@@ -793,7 +794,8 @@ fn a_key_of_a_firing_landed_while_a_request_waits_for_its_own_is_the_other_answe
                 move |_: Lent<u32>| moved.move_on(WAIT),
             )
             .waits_for_launch();
-            let dock = b.build()?;
+            let mut dock = b.build()?;
+            dock.check_kept_answers(false);
             let mut b = NetBuilder::new();
             b.exposed();
             b.clock(Clock::real().source(hand.clone()));
@@ -859,7 +861,8 @@ fn a_key_that_a_launch_inside_failed_as_its_firing_landed_is_told_by_its_answer(
             |bay: Lent<Net>| (bay.pass_on(),),
         )
         .waits_for_launch();
-        let dock = b.build()?;
+        let mut dock = b.build()?;
+        dock.check_kept_answers(false);
         let mut b = NetBuilder::new();
         b.exposed();
         b.clock(Clock::real().source(hand.clone()));

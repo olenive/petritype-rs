@@ -221,8 +221,22 @@ pub(crate) fn outside_words(error: CoreError<'_>) -> String {
 
 /// The words of a factory's error: a net given to a place with a firing
 /// reserved or in flight, the transition by its name alone and each net of
-/// the way to it as a net that is not loaded; any other in its own words.
+/// the way to it as a net that is not loaded; a launch or a cancel
+/// control's transition the net does not have, without its id; any other in
+/// its own words.
 pub(crate) fn load_words(error: &LoadError) -> String {
+    if let LoadError::Build(
+        BuildError::LaunchControlNode { transition, .. }
+        | BuildError::CancelControlNode { transition, .. },
+    ) = error
+        && transition.starts_with("TransitionId(")
+    {
+        return error.to_string().replacen(
+            transition.as_str(),
+            "a transition this net does not have",
+            1,
+        );
+    }
     let LoadError::Build(BuildError::InFlight {
         transition,
         name,

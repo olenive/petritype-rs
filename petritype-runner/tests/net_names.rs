@@ -1742,3 +1742,115 @@ fn no_text_names_a_net_by_the_core_s_id_nor_a_named_place_or_transition_by_its_i
         );
     }
 }
+
+// ----- a net that is not restored or not built -------------------------------
+
+/// The message of the error the last of `requests`, asked of an owner of
+/// one net, `yard`, built by `build`, is answered with, or else of the first
+/// `failed`. No line spells an id of the library's ([`settle`]).
+fn answered(
+    build: fn(&petritype_runner::Params) -> Result<Net, LoadError>,
+    requests: &[(&str, Value)],
+) -> String {
+    let entry = NetEntry::new("yard", build);
+    let mut owner = Owner::new(vec![entry], Default::default(), Duration::from_secs(30));
+    let wakes = Wakes::of(&mut owner);
+    let mut h = H {
+        owner,
+        wakes,
+        next: 0,
+    };
+    let lines = requests
+        .iter()
+        .flat_map(|(method, params)| h.send(method, params.clone()));
+    let lines: Vec<Value> = lines.collect();
+    let refused = &lines.last().expect("an answer")["error"]["message"];
+    let failed = lines.iter().find(|line| line["method"] == "failed");
+    refused
+        .as_str()
+        .or_else(|| failed?["params"]["error"].as_str())
+        .unwrap_or_else(|| panic!("{lines:#?}"))
+        .into()
+}
+
+/// A saved net brought in as a token that does not load says why as the
+/// same refusal of the loaded net does, each place by its name alone.
+#[test]
+fn a_saved_net_that_does_not_load_names_its_places_by_name_alone() {
+    let build = |_: &petritype_runner::Params| {
+        let mut templates = Templates::new();
+        templates.register("Shed", |_: &Params| {
+            let mut b = NetBuilder::new();
+            let bays = b.place::<u32>("Bays");
+            b.serializable(bays);
+            b.place::<u32>("Loft");
+            b.build()
+        });
+        let mut b = NetBuilder::new();
+        b.exposed();
+        b.templates(&templates);
+        let sheds = b.place_nested::<Net>("Sheds");
+        b.serializable(sheds);
+        Ok(b.build()?)
+    };
+    let shed = json!({"template": "Shed", "marking": {"Bays": [1], "Loft": [2]}});
+    let refused = answered(
+        build,
+        &[
+            ("load", json!({"net": "yard"})),
+            ("inject", json!({"place": "Sheds", "token": shed})),
+        ],
+    );
+    assert!(
+        refused.ends_with(": template \"Shed\": place \"Loft\" is not marked serializable"),
+        "{refused}"
+    );
+}
+
+/// A net that does not build for a control whose transition another
+/// builder declared says so without the id it knows the transition by, as
+/// a `load` is refused and as a function that passes the error on fails.
+#[test]
+fn a_control_of_another_net_s_transition_is_refused_without_its_id() {
+    fn elsewhere() -> petritype::TransitionId {
+        let mut b = NetBuilder::new();
+        b.transition("Go", (), (), || ()).waits_for_launch().id()
+    }
+    let launches = |_: &petritype_runner::Params| {
+        let mut b = NetBuilder::new();
+        b.control(Control::launch("go", "Go", elsewhere()));
+        Ok(b.build()?)
+    };
+    let cancels = |_: &petritype_runner::Params| {
+        let mut b = NetBuilder::new();
+        b.control(Control::cancel("go", "Go", elsewhere()));
+        Ok(b.build()?)
+    };
+    let load = [("load", json!({"net": "yard"}))];
+    for (verb, refused) in [
+        ("launches", answered(launches, &load)),
+        ("cancels", answered(cancels, &load)),
+    ] {
+        assert_eq!(
+            refused,
+            format!(
+                "the net did not build: control \"go\" {verb} a transition this net does not \
+                 have, which is not a transition that waits for its launch"
+            )
+        );
+    }
+    let builds = |_: &petritype_runner::Params| {
+        let mut b = NetBuilder::new();
+        b.transition("Build", (), (), || -> Result<(), petritype::BuildError> {
+            let mut b = NetBuilder::new();
+            b.control(Control::cancel("go", "Go", elsewhere()));
+            b.build().map(drop)
+        });
+        Ok(b.build()?)
+    };
+    assert_eq!(
+        answered(builds, &[load[0].clone(), ("start", json!({}))]),
+        "control \"go\" cancels a transition this net does not have, which is not a transition \
+         that waits for its launch"
+    );
+}

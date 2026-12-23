@@ -3084,6 +3084,125 @@ fn a_window_of_a_held_net_takes_no_token_its_firing_took() {
     assert_eq!(strings(branch, "Inbox"), Vec::<String>::new());
 }
 
+/// What the return of `Use`'s function tells as its error, the function,
+/// `does`, handed the post in `Posts` and a gate it holds itself at, its
+/// firing cancelled meanwhile: in the library's words, and in those of a
+/// caller that names the post `the post`.
+fn late_error<E: std::error::Error + Send + Sync + 'static>(
+    does: fn(&CarriedNet<'_>, &Gate) -> Result<(), E>,
+) -> (String, String) {
+    let told = |naming: bool| {
+        let post = post_of(true, true, &[]);
+        let post_id = post.id();
+        let gate = Gate::new();
+        let held = gate.clone();
+        let mut b = NetBuilder::new();
+        let posts = b.place_nested::<Net>("Posts");
+        b.seed(posts, [post]);
+        b.transition(
+            "Use",
+            (TakeArc::new(posts).reaching(["Inbox"]).named("post"),),
+            (posts.named("posts").passing_on("post"),),
+            move |post: Lent<Net>| -> Result<(PassOn<Net>,), E> {
+                does(&post.net(), &held)?;
+                Ok((post.pass_on(),))
+            },
+        );
+        let mut net = b.build().expect("an office");
+        net.record_events(true);
+        let returns = Returns::of(&mut net);
+        net.fire(None).expect("it fires").expect("Use");
+        gate.arrivals(1);
+        net.cancel_in_flight();
+        gate.open();
+        returns.next();
+        net.catch_up().expect("it has returned");
+        let events: Vec<Event> = if naming {
+            net.drain_events_naming(|mention| {
+                assert_eq!(mention.id, Some(post_id), "{mention:?}");
+                "the post".to_owned()
+            })
+        } else {
+            net.drain_events().collect()
+        };
+        let error = events.into_iter().find_map(|event| match event {
+            Event::FunctionReturned { error, .. } => error,
+            _ => None,
+        });
+        error
+            .expect("an error told with the return")
+            .replace(&format!("{post_id:?}"), "NetId(the post)")
+    };
+    (told(false), told(true))
+}
+
+/// A write refused to a function once it is abandoned is told with its
+/// return in the words of a caller that names nets its own way, however the
+/// function passes it on: as it is, quoted in an error of its own with
+/// another, or in the panic of an `unwrap`, which quotes its `Debug` form;
+/// and so is one refused before it was abandoned that it unwraps after. So
+/// is any other error of the library's it passes on, as a `Failed`'s is.
+/// Nothing the caller is told spells an id of the library's.
+#[test]
+fn a_write_refused_once_abandoned_is_told_in_the_caller_s_words() {
+    let put = |act: &str| {
+        format!(
+            "cannot put a token into \"{act}\" of the post from a transition function: firing 1 \
+             of transition \"Use\" was cancelled and abandoned, and a write by its transition \
+             function is refused, since what it writes was to land with its firing, which will \
+             not land"
+        )
+    };
+    let unwrapped = "panicked: called `Result::unwrap()` on an `Err` value: ";
+
+    let (plain, named) = late_error::<NetError>(|post, gate| {
+        gate.pass();
+        put_carried(post, "Inbox")
+    });
+    assert!(plain.contains("of net \"NetId("), "{plain}");
+    assert_eq!(named, put("Inbox"));
+
+    let (_, named) = late_error::<std::io::Error>(|post, gate| {
+        gate.pass();
+        let inbox = put_carried(post, "Inbox").expect_err("refused");
+        let ledger = put_carried(post, "Ledger").expect_err("refused");
+        Err(std::io::Error::other(format!("no: {ledger}; {inbox}.")))
+    });
+    assert_eq!(named, format!("no: {}; {}.", put("Ledger"), put("Inbox")));
+
+    let (plain, named) = late_error::<NetError>(|post, gate| {
+        gate.pass();
+        put_carried(post, "Inbox").unwrap();
+        Ok(())
+    });
+    assert!(plain.contains("FiringAbandoned { firing: "), "{plain}");
+    assert_eq!(named, format!("{unwrapped}{}", put("Inbox")));
+
+    let (_, named) = late_error::<NetError>(|post, gate| {
+        let refused = put_carried(post, "Ledger");
+        gate.pass();
+        refused.unwrap();
+        Ok(())
+    });
+    assert!(
+        named.starts_with(&format!(
+            "{unwrapped}cannot put a token into \"Ledger\" of the post from a transition \
+             function: the arc that hands"
+        )),
+        "{named}"
+    );
+
+    let (plain, named) = late_error::<NetError>(|_, gate| {
+        gate.pass();
+        let mut b = NetBuilder::new();
+        let till = b.place::<u32>("Till");
+        b.exposed();
+        b.build().expect("a shop").try_take(till, 1).map(drop)
+    });
+    assert_eq!(plain, "place \"Till\" (PlaceId(0)) holds 0 tokens, not 1");
+    assert_eq!(named, "place \"Till\" holds 0 tokens, not 1");
+}
+
 /// A write through a window once the firing has ended names the subnet
 /// behind it and its port, as one through a handle to the port does.
 #[test]

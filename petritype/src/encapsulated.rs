@@ -48,8 +48,8 @@
 //! the firing is told before it, the refusal taken off the hold as the
 //! function returns or the engine abandons it. One met once the engine has
 //! abandoned the function, judged under the lock the abandonment takes, is
-//! kept nowhere and told nowhere. The ids of the nets it names go beside
-//! the firing's `Failed` event (`said.rs`).
+//! told only where the function fails with it as it returns. The ids of the
+//! nets it names go beside the firing's `Failed` event (`said.rs`).
 //!
 //! **The shield.** A scope opened on an encapsulated net, or on a shielded one,
 //! lends the nets inside it with a [`Weak`] to the name and id of the
@@ -147,9 +147,8 @@ impl Hold {
     /// keeps, to tell after what ended the firing
     /// ([`FunctionWatch::abandon`](crate::firing::FunctionWatch::abandon)):
     /// a refusal kept before that is told so; one met after it is a write
-    /// of an abandoned function, which is not told (`firing.md` 19), and
-    /// nothing of it is kept for a later reader. The function is answered
-    /// its refusal either way.
+    /// of an abandoned function, which is not told (`firing.md` 19) and not
+    /// kept here. The function is answered its refusal either way.
     fn record(&self, refusal: NetError, nets: RefusedNets) {
         let watch = Arc::clone(&self.watch.lock().unwrap_or_else(PoisonError::into_inner));
         watch.unless_abandoned(|| {
@@ -202,7 +201,7 @@ impl Hold {
         };
         let firing = watch.firing;
         let (place_name, net, net_name) = at();
-        Err(self.refuse_write(net, || NetError::FiringAbandoned {
+        let refusal = || NetError::FiringAbandoned {
             firing,
             transition: self.reach.transition_id,
             name: self.reach.transition.as_str().into(),
@@ -212,7 +211,10 @@ impl Hold {
             place_name: place_name.as_str().into(),
             net,
             net_name: net_name.as_str().into(),
-        }))
+        };
+        // A late error of the function's may quote it.
+        watch.keep_refused(&refusal(), Some(RefusedNets { net, around: None }));
+        Err(self.refuse_write(net, refusal))
     }
 
     /// Keeps a write the transition function made, for the landing.

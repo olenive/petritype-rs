@@ -206,6 +206,50 @@ fn export_wants_every_place_serializable_and_names_the_first_that_is_not() {
     );
 }
 
+/// What serde keeps as text of a saved net that does not load names each
+/// place by its name alone, and a net by none: their ids are of a net that
+/// was not made.
+#[test]
+fn the_text_of_a_saved_net_that_does_not_load_spells_no_id() {
+    let mut templates = Templates::new();
+    templates.register("Shed", |_: &Params| {
+        let mut b = NetBuilder::new();
+        b.place::<u32>("Loft");
+        b.build()
+    });
+    let saved = json!({"template": "Shed", "marking": {"Loft": [1]}});
+    let read = templates.scope(|| serde_json::from_value::<Net>(saved));
+    assert_eq!(
+        read.unwrap_err().to_string(),
+        "template \"Shed\": place \"Loft\" is not marked serializable"
+    );
+    // A template that gives a place a net with a firing reserved, which the
+    // refusal names by its id, no template having built it.
+    templates.register("Yard", |_: &Params| {
+        let mut b = NetBuilder::new();
+        b.transition("Rest", (), (), || ()).waits_for_launch();
+        let mut outer = NetBuilder::new();
+        let level = outer.subnet_place("Level", b.build()?);
+        let mut around = outer.build()?;
+        around
+            .subnet_scope(level.id(), |rests| rests.fire(None).map(drop))
+            .expect("a subnet place")
+            .expect("reserved");
+        let mut b = NetBuilder::new();
+        let sheds = b.place_nested::<Net>("Sheds");
+        b.clock(petritype::Clock::simulated(
+            std::time::SystemTime::UNIX_EPOCH,
+        ));
+        b.seed(sheds, [around]);
+        b.build()
+    });
+    let saved = json!({"template": "Yard", "marking": {}});
+    let read = templates.scope(|| serde_json::from_value::<Net>(saved));
+    let refused = read.unwrap_err().to_string();
+    assert!(refused.contains(" in a net, "), "{refused}");
+    assert!(!refused.contains("Id("), "{refused}");
+}
+
 #[test]
 fn a_missing_place_loads_empty_and_a_rejected_import_changes_nothing() {
     let mut b = NetBuilder::new();

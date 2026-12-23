@@ -954,10 +954,10 @@ impl Net {
     /// another, every place and transition it names is named by its name alone, without the id
     /// its message writes beside it, a token by its number, a place or a transition that does
     /// not exist without its id, and every net it names is written by `name`, given what the
-    /// failure knew of the net ([`NetMention`]). So is the error of an [`Event::FunctionReturned`] where it quotes a
-    /// write refused to the function before the engine abandoned it, as one passed on does.
-    /// Every other event, and a failure with an error of its transition
-    /// function's own, is as `drain_events` gives it.
+    /// failure knew of the net ([`NetMention`]). So is the error of an
+    /// [`Event::FunctionReturned`], and a write refused to the function where its error quotes
+    /// it. Every other event, and a failure with an error of its transition function's own, is
+    /// as `drain_events` gives it.
     ///
     /// A runner writes nets by the names on its wire this way, where a
     /// message says `NetId(7)` of a net no template built. What the text is

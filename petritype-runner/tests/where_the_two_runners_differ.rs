@@ -4,16 +4,10 @@
 
 use std::time::Duration;
 
-use petritype::{Lent, Net, NetBuilder, NetError, PassOn, TakeArc};
+use petritype::{Net, NetBuilder};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
-
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
-
-use gate::{Gate, Wakes};
 
 fn lines(owner: &mut Owner, input: Input) -> Vec<Value> {
     let lines = owner.handle(input).into_iter();
@@ -57,54 +51,4 @@ fn a_load_takes_a_parameter_the_net_does_not_declare() {
         json!({"param": "spped", "value": 3}),
     );
     assert_eq!(set[0]["error"]["code"], "invalid_params");
-}
-
-/// The `error` of a `function_returned` that is a write refused once the
-/// function was abandoned spells the library's id of the net. PROTOCOL.md
-/// §3 and §7.1 have it named as a request addresses it, by its nested id.
-#[test]
-fn a_write_refused_once_abandoned_is_told_with_the_library_s_id_of_its_net() {
-    let gate = Gate::new();
-    let held = gate.clone();
-    let mut owner = owner_of(move |_| {
-        let mut b = NetBuilder::new();
-        let bays = b.place::<u32>("Bays");
-        b.port(bays);
-        let shed = b.build()?;
-        let mut b = NetBuilder::new();
-        let sheds = b.place_nested::<Net>("Sheds");
-        b.seed(sheds, [shed]);
-        let held = held.clone();
-        b.transition(
-            "Park",
-            (TakeArc::new(sheds).reaching(["Bays"]).named("shed"),),
-            (sheds.named("out").passing_on("shed"),),
-            move |shed: Lent<Net>| -> Result<(PassOn<Net>,), NetError> {
-                held.pass();
-                let bays = shed.net().place_ref::<u32>("Bays").expect("a port");
-                shed.net().put(bays, 1)?;
-                Ok((shed.pass_on(),))
-            },
-        );
-        Ok(b.build()?)
-    });
-    let wakes = Wakes::of(&mut owner);
-    send(&mut owner, "load", json!({"net": "yard"}));
-    send(&mut owner, "fire", json!({}));
-    gate.arrivals(1);
-    let cancelled = send(&mut owner, "reset", json!({}));
-    assert!(
-        cancelled
-            .iter()
-            .any(|line| line["params"]["abandoned"] == json!(true))
-    );
-    gate.open();
-    wakes.take(1);
-    let returned = lines(&mut owner, Input::Returned);
-    let told = returned
-        .iter()
-        .find(|line| line["method"] == "function_returned")
-        .unwrap_or_else(|| panic!("{returned:#?}"));
-    let error = told["params"]["error"].as_str().expect("its error");
-    assert!(error.contains("of net \"NetId("), "{error}");
 }

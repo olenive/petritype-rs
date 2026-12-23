@@ -61,7 +61,27 @@ impl H {
     }
 
     fn feed(&mut self, input: Input) -> Vec<Value> {
-        settle(&mut self.owner, &self.wakes, input, true)
+        self.lines_of(input, true)
+    }
+
+    /// [`feed`](H::feed), following no function: a test that holds one at
+    /// its gate hears its return itself.
+    fn feed_only(&mut self, input: Input) -> Vec<Value> {
+        self.lines_of(input, false)
+    }
+
+    /// [`send`](H::send), following no function.
+    fn send_only(&mut self, method: &str, params: Value) -> Vec<Value> {
+        self.next += 1;
+        self.feed_only(Input::Request(Request {
+            id: self.next.to_string(),
+            method: method.into(),
+            params,
+        }))
+    }
+
+    fn lines_of(&mut self, input: Input, follow: bool) -> Vec<Value> {
+        settle(&mut self.owner, &self.wakes, input, follow)
             .into_iter()
             .filter_map(|outgoing| match outgoing {
                 Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
@@ -989,4 +1009,98 @@ fn an_abandoned_function_s_refusal_passed_on_names_its_net_as_the_wire_does() {
         .find(|line| line["method"] == "function_returned")
         .unwrap_or_else(|| panic!("a function_returned: {lines:#?}"))["params"];
     assert_eq!(returned["error"], json!(refusal), "{returned}");
+}
+
+/// How `Park` tells of the write refused to it once abandoned: as it is,
+/// quoted in an error of its own, or in the panic of an `unwrap`.
+#[derive(Debug, Clone, Copy)]
+enum Tells {
+    Itself,
+    Quoted,
+    Unwrapped,
+}
+
+/// A write refused to a function once it was abandoned is told in its
+/// `function_returned` with its net named as a request addresses it
+/// (PROTOCOL.md §3, §7.1), however the function passes the refusal on: by
+/// its nested id, and, once a `reset` has replaced it, as a net that is not
+/// loaded. No id of the library's is spelt.
+#[test]
+fn a_write_refused_once_abandoned_names_its_net_as_the_wire_does() {
+    for (tells, before, after) in [
+        (Tells::Itself, "", ""),
+        (Tells::Quoted, "no bay: ", " (it left)"),
+        (
+            Tells::Unwrapped,
+            "panicked: called `Result::unwrap()` on an `Err` value: ",
+            "",
+        ),
+    ] {
+        for reset in [false, true] {
+            let (gate, hand) = (Gate::new(), ManualTime::new(SystemTime::UNIX_EPOCH));
+            let (held, moved) = (gate.clone(), hand.clone());
+            let yard = move |_: &petritype_runner::Params| {
+                let mut b = NetBuilder::new();
+                let bays = b.place::<u32>("Bays");
+                b.port(bays);
+                let shed = b.build()?;
+                let mut b = NetBuilder::new();
+                b.clock(Clock::real().source(moved.clone()));
+                let sheds = b.place_nested::<Net>("Sheds");
+                b.seed(sheds, [shed]);
+                let held = held.clone();
+                b.transition(
+                    "Park",
+                    (TakeArc::new(sheds).reaching(["Bays"]).named("shed"),),
+                    (sheds.named("out").passing_on("shed"),),
+                    move |shed: Lent<Net>| -> Result<(PassOn<Net>,), std::io::Error> {
+                        held.pass();
+                        let bays = shed.net().place_ref::<u32>("Bays").expect("a port");
+                        let written = shed.net().put(bays, 1);
+                        match tells {
+                            Tells::Itself => written.map_err(std::io::Error::other)?,
+                            Tells::Quoted => written.map_err(|refused| {
+                                std::io::Error::other(format!("no bay: {refused} (it left)"))
+                            })?,
+                            Tells::Unwrapped => written.unwrap(),
+                        }
+                        Ok((shed.pass_on(),))
+                    },
+                )
+                .real_time_limit(LATE_LIMIT);
+                Ok(b.build()?)
+            };
+            let mut h = H::loaded(vec![NetEntry::new("yard", yard)], "yard");
+            let state = h.result("get_state", json!({}));
+            let shed = wire_name(&state["marking"]["places"]["Sheds"]["tokens"][0]["nets"][0]);
+            h.send_only("fire", json!({"transition": "Park"}));
+            gate.arrivals(1);
+            let (net, why) = if reset {
+                h.send_only("reset", json!({}));
+                ("a net that is not loaded", "was cancelled and abandoned")
+            } else {
+                hand.move_on(LATE_LIMIT);
+                h.feed_only(Input::Tick);
+                (shed.as_str(), "ran out of time and was abandoned")
+            };
+            h.wakes.all_taken();
+            gate.open();
+            h.wakes.take(1);
+            let lines = h.feed_only(Input::Returned);
+            let returned = lines
+                .iter()
+                .find(|line| line["method"] == "function_returned")
+                .unwrap_or_else(|| panic!("a function_returned: {lines:#?}"));
+            assert_eq!(
+                returned["params"]["error"],
+                json!(format!(
+                    "{before}cannot put a token into \"Bays\" of {net} from a transition \
+                     function: firing 1 of transition \"Park\" {why}, and a write by its \
+                     transition function is refused, since what it writes was to land with its \
+                     firing, which will not land{after}"
+                )),
+                "{tells:?}, reset {reset}"
+            );
+        }
+    }
 }

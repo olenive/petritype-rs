@@ -55,6 +55,25 @@ pub(crate) struct Said {
     parts: Vec<Part>,
 }
 
+/// A write refused to a transition function, as an error of the function's
+/// own may quote it: its message, as `?` and a wrapping error give it, and
+/// its `Debug` form, as `unwrap` and `expect` give it; and what it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Quotable {
+    words: [String; 2],
+    said: Said,
+}
+
+impl Quotable {
+    /// `refusal`, which names `nets`.
+    pub(crate) fn of(refusal: &NetError, nets: Option<RefusedNets>) -> Quotable {
+        Quotable {
+            words: [refusal.to_string(), format!("{refusal:?}")],
+            said: net_error(refusal, nets),
+        }
+    }
+}
+
 /// One part of what an error says: words, or a net.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Part {
@@ -117,15 +136,33 @@ impl Said {
         Said::of_pieces(pieces, &[])
     }
 
-    /// `text`, where it quotes `words`, the words of a library error that
-    /// says `said`: the text with `said` in place of the first quote.
-    /// `None` where it does not quote them.
-    pub(crate) fn quoting(text: &str, words: &str, said: &Said) -> Option<Said> {
-        let at = text.find(words)?;
-        let mut quoting = Said::text(&text[..at]);
-        quoting.extend(said.clone());
-        quoting.extend(Said::text(&text[at + words.len()..]));
-        Some(quoting)
+    /// `text`, where it quotes any of `refusals`: the text with what each
+    /// says in place of each quote. `None` where it quotes none.
+    pub(crate) fn quoting(text: &str, refusals: &[Quotable]) -> Option<Said> {
+        let mut parts = vec![Part::Text(text.to_owned())];
+        let mut quotes = false;
+        for refusal in refusals {
+            for words in &refusal.words {
+                parts = parts
+                    .into_iter()
+                    .flat_map(|part| match part {
+                        Part::Text(text) if text.contains(words) => {
+                            quotes = true;
+                            let mut split = Vec::new();
+                            for (at, own) in text.split(words).enumerate() {
+                                if at > 0 {
+                                    split.extend(refusal.said.parts.iter().cloned());
+                                }
+                                split.push(Part::Text(own.to_owned()));
+                            }
+                            split
+                        }
+                        part => vec![part],
+                    })
+                    .collect();
+            }
+        }
+        quotes.then(|| Said::parts(parts))
     }
 
     /// The text, each net written by `name`.
@@ -333,6 +370,14 @@ fn refusal(error: &(dyn Error + 'static)) -> Option<Said> {
     if let Some(refused) = error.downcast_ref::<BuildError>() {
         return Some(match refused {
             BuildError::InFlight { .. } => Said::named(build_in_flight_pieces(refused)),
+            // A control's transition the net does not have, by its id.
+            BuildError::LaunchControlNode { transition, .. }
+            | BuildError::CancelControlNode { transition, .. }
+                if transition.starts_with("TransitionId(") =>
+            {
+                let none = "a transition this net does not have".to_owned();
+                plain(error, &[(transition.clone(), none)])
+            }
             _ => plain(error, &[]),
         });
     }
@@ -360,6 +405,20 @@ pub(crate) fn outside_words(
             (None, None) => "a net".to_owned(),
         })
     }))
+}
+
+/// What `error` says of a saved net that did not load, which serde keeps as
+/// text alone: as [`outside_words`], a net no template built as `a net`, and
+/// any other error in its own words. The ids are of no use there: they are
+/// of a net that was not made, and a runner tells the text to its readers.
+#[cfg(feature = "serde")]
+pub(crate) fn words_without_ids(error: &(dyn Error + 'static)) -> String {
+    outside_words(error, &mut |net| {
+        let by_id = net.id.map(|id| format!("{id:?}"));
+        (net.name.is_none() || net.name == by_id.as_deref())
+            .then(|| if net.again { "that net" } else { "a net" }.to_owned())
+    })
+    .unwrap_or_else(|| error.to_string())
 }
 
 /// What `Display` writes for a name and the id beside it, and what a

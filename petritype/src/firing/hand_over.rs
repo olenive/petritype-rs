@@ -22,7 +22,7 @@ use crate::error::{
 use crate::event::FailureKind;
 use crate::ids::{FiringId, NetId, TransitionId};
 use crate::place::ErasedToken;
-use crate::said::Said;
+use crate::said::{Quotable, Said};
 
 use super::task::{Stopped, TaskCell, TaskSeat};
 use super::{Arg, Holding, LetGo, call_function, loans};
@@ -119,13 +119,13 @@ pub(crate) struct FunctionWatch {
     /// [`keep_late_panic`](FunctionWatch::keep_late_panic)). Set before its
     /// thread or task is done with the firing, so that a net that finds it
     /// returned finds this too; with what it says, for a caller that names
-    /// nets its own way, where it quotes the write refused to the function
-    /// before it was abandoned.
+    /// nets its own way, where it is an error of the library's or quotes a
+    /// write refused to the function.
     late_error: OnceLock<(String, Option<Box<Said>>)>,
-    /// The words of the write refused to the function before the engine
-    /// abandoned it, and what they say, the nets named as the hold recorded
-    /// them: what its late error is named by where it quotes them.
-    refused_before: OnceLock<(String, Said)>,
+    /// The writes refused to the function that a late error of its own may
+    /// quote, each once: the one its hold kept before the engine abandoned
+    /// it, its nets as the hold recorded them, and each refused since.
+    refused: Mutex<Vec<Quotable>>,
     /// The function's own failure, or its placement function's, as it
     /// returned late, or a panic of an async function's future as the
     /// engine stopped it: what the limit's words say, and the limit
@@ -340,7 +340,7 @@ impl FunctionWatch {
             task: OnceLock::new(),
             loans: Arc::new(()),
             late_error: OnceLock::new(),
-            refused_before: OnceLock::new(),
+            refused: Mutex::new(Vec::new()),
             failed_late: OnceLock::new(),
             held_late: Mutex::new(None),
             came_to: Mutex::default(),
@@ -911,11 +911,7 @@ impl FunctionWatch {
         let hold = self.hold.get().and_then(Weak::upgrade)?;
         if let Some(refusal) = hold.take_refusal() {
             let nets = hold.refused_nets();
-            // Kept for a late error that passes it on, which its return
-            // tells.
-            if let Some(said) = Said::of(&refusal, nets) {
-                let _ = self.refused_before.set((refusal.to_string(), said));
-            }
+            self.keep_refused(&refusal, nets);
             let (told, _) = told_after(ErasedOutcome::Refused(Box::new((
                 Arc::new(refusal),
                 ErasedOutcome::Ok(Vec::new()),
@@ -925,6 +921,16 @@ impl FunctionWatch {
             }
         }
         Some(hold)
+    }
+
+    /// Keeps `refusal`, a write refused to the function, which names
+    /// `nets`, for a late error that passes it on, which its return tells.
+    pub(crate) fn keep_refused(&self, refusal: &NetError, nets: Option<RefusedNets>) {
+        let refusal = Quotable::of(refusal, nets);
+        let mut kept = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        if !kept.contains(&refusal) {
+            kept.push(refusal);
+        }
     }
 
     /// Calls `keep` under the lock of the phase, unless the engine has
@@ -979,20 +985,22 @@ impl FunctionWatch {
     /// what nothing reads.
     pub(crate) fn keep_late_outcome(&self, outcome: &ErasedOutcome) {
         if self.given_up()
-            && let Some(text) = went_wrong(outcome)
+            && let Some(error) = went_wrong(outcome)
         {
-            self.keep_late_error(text);
+            self.keep_late_error(error);
         }
     }
 
-    /// Keeps `text` as what first went wrong as the function ended once
-    /// abandoned, with what it says where it quotes the write refused to
-    /// the function before then ([`late_said`](FunctionWatch::late_said)).
-    fn keep_late_error(&self, text: String) {
-        let said = self
-            .refused_before
-            .get()
-            .and_then(|(words, said)| Said::quoting(&text, words, said))
+    /// Keeps `error` as what first went wrong as the function ended once
+    /// abandoned, with what it says ([`late_said`](FunctionWatch::late_said)):
+    /// as a [`Failed`](crate::Event::Failed)'s error, what the library's own
+    /// says, and one that quotes a write refused to the function, what that
+    /// refusal does.
+    fn keep_late_error(&self, error: &(dyn std::error::Error + 'static)) {
+        let text = failure_text(error, None);
+        let refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = Said::quoting(&text, &refused)
+            .or_else(|| Said::of_failure((error, None), None))
             .map(Box::new);
         let _ = self.late_error.set((text, said));
     }
@@ -1011,7 +1019,7 @@ impl FunctionWatch {
             return Err(payload);
         }
         let panicked = Panicked::from_payload(payload);
-        self.keep_late_error(failure_text(&panicked, None));
+        self.keep_late_error(&panicked);
         Ok(())
     }
 
@@ -1023,8 +1031,8 @@ impl FunctionWatch {
     }
 
     /// What [`late_error`](FunctionWatch::late_error) says, for a caller that
-    /// names nets its own way, where it quotes a write refused to the
-    /// function before the engine abandoned it: `None` otherwise.
+    /// names nets its own way, where it is the library's or quotes a write
+    /// refused to the function: `None` otherwise.
     pub(crate) fn late_said(&self) -> Option<Box<Said>> {
         self.late_error.get().and_then(|(_, said)| said.clone())
     }
@@ -1344,16 +1352,15 @@ pub(crate) fn hand_on(
     }
 }
 
-/// How the function's `outcome` went wrong, rendered as a
-/// [`Failed`](crate::Event::Failed)'s error is ([`failure_text`]): its own
-/// `Err` or panic, or its placement function's panic, after any refused
-/// write it went on from, which is left out, as every write of an
-/// abandoned function is refused. `None` for a result.
-fn went_wrong(outcome: &ErasedOutcome) -> Option<String> {
+/// How the function's `outcome` went wrong: its own `Err` or panic, or its
+/// placement function's panic, after any refused write it went on from,
+/// which is left out, as every write of an abandoned function is refused.
+/// `None` for a result.
+fn went_wrong(outcome: &ErasedOutcome) -> Option<&(dyn std::error::Error + 'static)> {
     match outcome {
         ErasedOutcome::Ok(_) => None,
-        ErasedOutcome::Err(error) => Some(failure_text(&**error, None)),
-        ErasedOutcome::PlacementPanicked(panicked) => Some(failure_text(panicked, None)),
+        ErasedOutcome::Err(error) => Some(&**error),
+        ErasedOutcome::PlacementPanicked(panicked) => Some(panicked),
         ErasedOutcome::Refused(refused) => went_wrong(&refused.1),
     }
 }

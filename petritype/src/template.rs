@@ -24,6 +24,7 @@ use crate::error::{CommandError, NetError, TemplateError};
 use crate::marking::Marking;
 use crate::net::Net;
 use crate::param::param_slot_index;
+use crate::said::words_without_ids;
 use crate::transition::Counts;
 
 /// What a template's factory is given: parameters by name, as JSON.
@@ -699,9 +700,10 @@ impl<'de> serde::Deserialize<'de> for Net {
         let loaded = Loaded::deserialize(deserializer)?;
         let factory = in_scope(&loaded.template).map_err(D::Error::custom)?;
         let template = loaded.template.clone();
-        loaded
-            .restore(&factory)
-            .map_err(|error| D::Error::custom(format!("template {template:?}: {error}")))
+        loaded.restore(&factory).map_err(|error| {
+            let why = words_without_ids(&*error);
+            D::Error::custom(format!("template {template:?}: {why}"))
+        })
     }
 }
 

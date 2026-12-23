@@ -1340,6 +1340,15 @@ impl Owner {
         }
     }
 
+    /// Stops a running net whose landing told a failure that ends its run
+    /// ([`stop_on_told`](Owner::stop_on_told)), before what comes next is
+    /// served.
+    pub(super) fn stop_if_failed(&mut self, out: &mut Vec<Outgoing>) {
+        if !self.hosted && self.loaded.as_ref().is_some_and(|each| each.running.is) {
+            self.stop_on_told(None, out);
+        }
+    }
+
     /// Stops a running net on the first failure told in its tree while it
     /// ran, a cancel excepted, whoever launched the firing (PROTOCOL.md
     /// §6.3), if there was one: true when it stopped. The run's own firing,

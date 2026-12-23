@@ -991,9 +991,11 @@ impl Owner {
         self.poke = false;
         self.look_at_until();
         // What has returned lands first, whatever the input: a wake whose
-        // own input is still on its way is heard here.
+        // own input is still on its way is heard here, and a run stops on a
+        // firing that failed in it before a request is served.
         if self.returned.swap(false, Ordering::AcqRel) || matches!(input, Input::Tick) {
             self.catch_up(&mut out);
+            self.stop_if_failed(&mut out);
         }
         match input {
             Input::Request(request) => self.request(request, &mut out),

@@ -625,9 +625,8 @@ impl Owner {
                 loaded.until_turn = None;
                 loaded.over = false;
                 loaded.went_on = false;
-                // A failure told before the run started does not stop it,
-                // that of a turn of an earlier run included.
-                loaded.failed_while_running = None;
+                // The end of a turn of an earlier run, told while the net
+                // did not run, does not stop this one.
                 if loaded
                     .turn
                     .as_ref()

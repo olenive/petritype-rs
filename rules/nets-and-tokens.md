@@ -73,10 +73,10 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
 
 ## The functions a net is given
 
-13. A guard, filter, key, priority, selector, timing, deadline or
-    binding function must change nothing and give the same answer for the
-    same inputs: the engine may keep its answer until what it reads
-    changes.
+13. A guard, filter, key, priority, selector, timing, deadline, wait
+    between tries, binding function or placement function must change
+    nothing and give the same answer for the same inputs: the engine
+    may keep its answer until what it reads changes.
 14. A transition whose guard, filter, priority or binding function reads
     what the net does not hold, such as the time of day, declares that it
     reads external state, and may say how often to ask again. Its net

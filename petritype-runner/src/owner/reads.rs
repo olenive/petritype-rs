@@ -470,7 +470,7 @@ impl Owner {
                     // Left out for a token that has no JSON form, one that
                     // holds a NaN or an infinity among them (§13.3), as the
                     // Python runner leaves it out.
-                    json: net.json(place, token).and_then(Result::ok),
+                    json: translate::json(net, place, token),
                     place: name,
                     port,
                 }
@@ -831,10 +831,10 @@ impl Owner {
         // A token that has no JSON form now, one that holds a NaN or an
         // infinity among them, is shown as text (§6.5), as the Python
         // runner shows it.
-        let value = match net.json(place.id, token) {
-            Some(Ok(value)) => TokenBody::Json { value },
-            Some(Err(_)) | None => TokenBody::Text {
-                text: net.debug(place.id, token).unwrap_or_default(),
+        let value = match translate::json(net, place.id, token) {
+            Some(value) => TokenBody::Json { value },
+            None => TokenBody::Text {
+                text: translate::text(net, place.id, token).unwrap_or_default(),
             },
         };
         let (path, nested_id) = view.address();

@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::control::{ControlKind, Node};
 use petritype::{
@@ -33,16 +34,42 @@ pub(crate) fn cut(text: String) -> String {
     text
 }
 
-/// A token's wire label: its `Debug`, cut. Empty for a token that is gone.
+/// What a token's own code gives, or `None` where it panics: a token is told
+/// all the same, as the Python runner tells one, and no request, landing or
+/// turn ends the runner over it.
+fn asked<R>(code: impl FnOnce() -> R) -> Option<R> {
+    catch_unwind(AssertUnwindSafe(code)).ok()
+}
+
+/// A token as text: its `Debug`, or, where that panics, its place's type
+/// between angle brackets. `None` for a token that is gone.
+pub(crate) fn text(net: &Net, place: PlaceId, token: TokenId) -> Option<String> {
+    asked(|| net.debug(place, token)).unwrap_or_else(|| Some(type_text(net, place)))
+}
+
+/// What stands for a token of `place` of `net` whose `Debug` panics.
+fn type_text(net: &Net, place: PlaceId) -> String {
+    let held = net.places().find(|&(id, _)| id == place);
+    format!("<{}>", held.map_or("token", |(_, info)| info.type_name))
+}
+
+/// A token's JSON form; `None` for one that has none now, whose place cannot
+/// write it or whose `Serialize` fails or panics, and for one that is gone.
+pub(crate) fn json(net: &Net, place: PlaceId, token: TokenId) -> Option<serde_json::Value> {
+    asked(|| net.json(place, token))??.ok()
+}
+
+/// A token's wire label: its [`text`], cut. Empty for a token that is gone.
 pub(crate) fn label(net: &Net, place: PlaceId, token: TokenId) -> String {
-    net.debug(place, token).map(cut).unwrap_or_default()
+    text(net, place, token).map(cut).unwrap_or_default()
 }
 
 /// A token's wire fill (PROTOCOL.md §5.3): `#rrggbb` when its place has
-/// a style that gives it a fill, `None` otherwise, or for a token that is
-/// gone.
+/// a style that gives it a fill, `None` otherwise, where the style function
+/// panics, or for a token that is gone.
 pub(crate) fn fill(net: &Net, place: PlaceId, token: TokenId) -> Option<String> {
-    net.style(place, token)?.fill.map(|rgb| rgb.to_string())
+    let style = asked(|| net.style(place, token))??;
+    style.fill.map(|rgb| rgb.to_string())
 }
 
 /// A token as a `landed`, an `added` or a `mutated` tells it (PROTOCOL.md
@@ -58,7 +85,7 @@ pub(crate) struct AsPlaced {
 /// `None` for a token that is not there.
 pub(crate) fn as_placed(net: &Net, place: PlaceId, token: TokenId) -> Option<AsPlaced> {
     Some(AsPlaced {
-        label: net.debug(place, token).map(cut)?,
+        label: text(net, place, token).map(cut)?,
         fill: fill(net, place, token),
         keys: keys(net, place, token),
     })
@@ -1337,9 +1364,9 @@ pub(crate) fn taken_entry(
     let taken = net.taken_token(place, token)?;
     Some(protocol::Token {
         id: token.to_string(),
-        label: cut(taken.debug()),
-        fill: taken
-            .style()
+        label: cut(asked(|| taken.debug()).unwrap_or_else(|| type_text(net, place))),
+        fill: asked(|| taken.style())
+            .flatten()
             .and_then(|style| style.fill)
             .map(|rgb| rgb.to_string()),
         keys: taken.keys().map(|keys| {

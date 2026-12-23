@@ -90,7 +90,8 @@ in angle brackets: `after <grace>`.
     firings, with the same timing functions handed the instant of the
     first launch, so that one deadline covers every try and the waits
     between them (`firing.md` 24). A parameter changed later does not
-    move it.
+    move it. The deadline of a firing whose cancel was asked is due
+    nowhere: it ends as cancelled (`firing.md` 23).
 
     A firing whose transition function, or the placement function after
     it (`arcs.md` 15), has not returned when the clock reads the
@@ -152,14 +153,20 @@ parameter in angle brackets: `lands by after <grace>`.
     its firing at the next call that lands. Where something waits so
     for a firing to let go, what a net waits for on the clock, the held
     net itself included and whatever is in flight, is the first thing
-    that does, its instant and that firing.
+    that does, its instant and that firing. A held net asked itself
+    answers so only where nothing in it is enabled; else it answers
+    that it is held, the first of the list below.
 
     What a net waits for is told where one more round of a run would
     launch nothing, counted as rule 21 counts it except for the threads
     that firings outside the net have. It is one answer, saying where
     from the net asked down: the first that holds of these, in this
     order:
-    - a firing reserved (`firing.md` 9), with the clock beside it;
+    - the net asked itself, where a firing holds it
+      (`nets-inside-nets.md` 5, 20) and it has something enabled: that
+      firing, since nothing there launches, a reservation included;
+    - a firing reserved whose cancel was not asked (`firing.md` 9, 23),
+      with the clock beside it;
     - what was due by a run's instant, or is due in a net held;
     - in a net inside another, a due try or a transition that waits for
       a thread, and the firing outside that net that has it;
@@ -167,9 +174,7 @@ parameter in angle brackets: `lands by after <grace>`.
     - a firing between tries whose transition is switched off;
     - a transition that waits for a token in use, and what holds it;
     - a net with something enabled, but one of a passive place, carried
-      by a token that a firing reads or its abandoned function keeps; or
-      the net asked itself with something enabled, where a firing holds
-      it (`nets-inside-nets.md` 5, 20), naming that firing.
+      by a token that a firing reads or its abandoned function keeps.
 21. On a clock that moves, a waiting net is not at rest: a run sleeps
     until the next instant due in a net it fires in, the deadline of a
     firing between tries there, or a recheck there, whichever is first.
@@ -227,5 +232,5 @@ parameter in angle brackets: `lands by after <grace>`.
     told it (`firing.md` 20).
 24. A next try is due at its instant as a timed transition is (rules 3,
     14, 15, 20, 21). One whose transition is switched off is due nowhere
-    until it is switched on, and one whose firing's cancel was asked is
-    due nowhere (`firing.md` 23).
+    until it is switched on, and neither the next try nor the deadline
+    of a firing whose cancel was asked is due anywhere (`firing.md` 23).

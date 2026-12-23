@@ -150,15 +150,13 @@ impl Owner {
             self.answer(id, vec![fired], wait, out);
             return Ok(());
         };
-        let held = self.catch_up_first(&act, out)?;
-        let answered = self.launch_inside(
-            id,
-            &found,
-            (reservation, value),
-            (&act, held.is_some()),
-            out,
-        );
-        self.answer_beside(held, answered, out)
+        let (answered, keys) = self.as_one_call(|owner| {
+            owner.catch_up_first(&act, out)?;
+            owner.launch_inside(&found, (reservation, value), &act, out)
+        });
+        let answer = self.answer_beside(keys, answered, out)?;
+        respond(out, id, answer);
+        Ok(())
     }
 
     /// `cancel {transition | firing, path?, nested_id?}` (PROTOCOL.md
@@ -184,9 +182,25 @@ impl Owner {
             self.answer(id, vec![cancelled], false, out);
             return Ok(());
         };
-        let held = self.catch_up_first(&act, out)?;
-        let answered = self.cancel_inside(id, &found, reservation, (&act, held.is_some()), out);
-        self.answer_beside(held, answered, out)
+        let (answered, keys) = self.as_one_call(|owner| {
+            owner.catch_up_first(&act, out)?;
+            owner.cancel_inside(&found, reservation, &act, out)
+        });
+        let answer = self.answer_beside(keys, answered, out)?;
+        respond(out, id, answer);
+        Ok(())
+    }
+
+    /// `work`, several calls of the library that one request makes, as one
+    /// ([`Net::begin_one_call`]): each key is asked once, as it ends, and
+    /// those that failed are given beside what `work` came to.
+    pub(super) fn as_one_call<R>(
+        &mut self,
+        work: impl FnOnce(&mut Owner) -> R,
+    ) -> (R, Option<petritype::KeyRefused>) {
+        self.loaded_mut().net.begin_one_call();
+        let done = work(self);
+        (done, self.loaded_mut().net.end_one_call())
     }
 
     /// The reservation a `launch` or a `cancel` names, `method` being
@@ -267,17 +281,14 @@ impl Owner {
     /// reservation standing. What has returned lands, and the tries due
     /// launch, in every net of the loaded tree first
     /// ([`catch_up_first`](Owner::catch_up_first)): a net a scope lends
-    /// reaches no net around it. With `held`, a key failed there, and the
-    /// launch is answered for nothing but its own error
-    /// ([`answer_beside`](Owner::answer_beside)).
+    /// reaches no net around it.
     fn launch_inside(
         &mut self,
-        id: &str,
         found: &Found,
         (reservation, value): (Reservation, petritype::control::Value),
-        (act, held): (&str, bool),
+        act: &str,
         out: &mut Vec<Outgoing>,
-    ) -> Result<(), RpcError> {
+    ) -> Result<Firings, RpcError> {
         self.mirror_running();
         let began = self.loaded_ref().net.real_time().elapsed();
         let net = &mut self.loaded_mut().net;
@@ -350,7 +361,7 @@ impl Owner {
             || firing.transition().to_string(),
             |record| record.names.transition(firing.transition()),
         );
-        let answer = Firings {
+        Ok(Firings {
             firings: vec![loaded.fired(key, &name)],
             reserved: None,
             marking_version: loaded
@@ -360,11 +371,7 @@ impl Owner {
             running: loaded.running,
             path: Some(found.path.clone()),
             nested_id: Some(found.nested_id.to_string()),
-        };
-        if !held {
-            respond(out, id, answer);
-        }
-        Ok(())
+        })
     }
 
     /// A `cancel` in the net inside `found` names, reached through the
@@ -372,16 +379,14 @@ impl Owner {
     /// firing's `failed` told inside `nested` lines, and the answer about
     /// that net, as a `launch`'s there is, the firing listed with its end.
     /// What has returned lands, and the tries due launch, in every net of
-    /// the loaded tree first, as for a `launch` there, and `held` says
-    /// whether a key failed there.
+    /// the loaded tree first, as for a `launch` there.
     fn cancel_inside(
         &mut self,
-        id: &str,
         found: &Found,
         reservation: Reservation,
-        (act, held): (&str, bool),
+        act: &str,
         out: &mut Vec<Outgoing>,
-    ) -> Result<(), RpcError> {
+    ) -> Result<Firings, RpcError> {
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
             descend_mut(net, &found.levels, |inner| inner.cancel(reservation))
@@ -408,7 +413,7 @@ impl Owner {
             || firing.transition().to_string(),
             |record| record.names.transition(firing.transition()),
         );
-        let answer = Firings {
+        Ok(Firings {
             firings: vec![loaded.fired((firing.net(), firing.id()), &name)],
             reserved: None,
             marking_version: loaded
@@ -418,59 +423,41 @@ impl Owner {
             running: loaded.running,
             path: Some(found.path.clone()),
             nested_id: Some(found.nested_id.to_string()),
-        };
-        if !held {
-            respond(out, id, answer);
-        }
-        Ok(())
+        })
     }
 
     /// Lands what has returned, and launches the tries due, in every net of
     /// the loaded tree ([`Net::catch_up_deep`]), as a call on the loaded
-    /// net does first, for a request that then reaches a net inside: a key
-    /// that fails there, as a net a token carries changes, is the request's
-    /// and handed back, held for its answer; any other panic of the net's
-    /// own code is its answer, after what it told, and so is a try due that
-    /// the system refuses a thread.
-    fn catch_up_first(
-        &mut self,
-        act: &str,
-        out: &mut Vec<Outgoing>,
-    ) -> Result<Option<petritype::KeyRefused>, RpcError> {
+    /// net does first, for a request that then reaches a net inside: a panic
+    /// of the net's own code is its answer, after what it told, and so is a
+    /// try due that the system refuses a thread. A key that fails there is
+    /// the request's, met as it ends ([`as_one_call`](Owner::as_one_call)).
+    fn catch_up_first(&mut self, act: &str, out: &mut Vec<Outgoing>) -> Result<(), RpcError> {
         let net = &mut self.loaded_mut().net;
-        let panic = match catch_unwind(AssertUnwindSafe(|| net.catch_up_deep())) {
-            Ok(Ok(_)) => return Ok(None),
-            Ok(Err(refused)) => {
-                let launches = self.tell_now(None, None, out).launches();
-                return Err(self.refusal(act, &[], (&refused, launches)).answer);
-            }
-            Err(panic) => panic,
-        };
-        match panic.downcast::<petritype::KeyRefused>() {
-            Ok(refused) => Ok(Some(*refused)),
-            Err(panic) => {
-                let launches = self.tell_now(None, None, out).launches();
-                Err(panicked(self.loaded_ref(), act, (panic.as_ref(), launches)).answer)
-            }
+        let caught = catch_unwind(AssertUnwindSafe(|| net.catch_up_deep().map(drop)));
+        if matches!(caught, Ok(Ok(()))) {
+            return Ok(());
         }
+        let launches = self.tell_now(None, None, out).launches();
+        self.launched(act, (caught, launches))
     }
 
-    /// A request's answer where its change failed a key, `held`, before it
-    /// was `answered` (PROTOCOL.md §13.1): one that made its change is
+    /// What a request came to, `answered`, where its change failed a key,
+    /// `held` (PROTOCOL.md §13.1): one that made its change is
     /// answered `key_failed` in place of its result, and one answered with
     /// an error of its own has the key told beside it, after its
     /// notifications, by a `key_failed` notification.
-    fn answer_beside(
+    fn answer_beside<R>(
         &mut self,
         held: Option<petritype::KeyRefused>,
-        answered: Result<(), RpcError>,
+        answered: Result<R, RpcError>,
         out: &mut Vec<Outgoing>,
-    ) -> Result<(), RpcError> {
+    ) -> Result<R, RpcError> {
         let Some(held) = held else {
             return answered;
         };
         match answered {
-            Ok(()) => Err(self.loaded_ref().key_failed(&held)),
+            Ok(_) => Err(self.loaded_ref().key_failed(&held)),
             Err(error) => {
                 self.tell_key_failed(&held, out);
                 Err(error)
@@ -863,21 +850,13 @@ impl Owner {
     /// the net has stopped ([`may_have_held_back`](Owner::may_have_held_back)).
     /// Gives how many tries it launched.
     pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) -> usize {
-        self.land(true, out)
-    }
-
-    /// [`catch_up`](Owner::catch_up), but without `tries` launching no try
-    /// due: for a net about to be done with, whose firings between tries are
-    /// cancelled next.
-    pub(super) fn land(&mut self, tries: bool, out: &mut Vec<Outgoing>) -> usize {
         if self.hosted || self.loaded.is_none() {
             return 0;
         }
         let runs = self.loaded_ref().running;
-        let act = |net: &mut Net| match (tries, runs) {
-            (true, true) => net.catch_up_of_a_run(),
-            (true, false) => net.catch_up_deep(),
-            (false, _) => Ok(net.land_deep()),
+        let act = |net: &mut Net| match runs {
+            true => net.catch_up_of_a_run(),
+            false => net.catch_up_deep(),
         };
         let loaded = self.loaded_mut();
         loaded.tried_at = loaded.net.now();
@@ -929,16 +908,23 @@ impl Owner {
             }
         }
         if stops && let Some(refused) = keys {
-            let refused = super::innermost_first(&refused);
-            let data = self.loaded_ref().key_failure(&refused);
-            self.stop_failing(
-                "key_failed",
-                (super::KEY_FAILED, refused.to_string()),
-                Some(data),
-                out,
-            );
+            self.stop_on_key(&refused, out);
         }
         launches
+    }
+
+    /// Stops a running net on a key that failed as a landing changed a net a
+    /// token carries (PROTOCOL.md §13.1), naming the innermost
+    /// ([`innermost_first`](super::innermost_first)).
+    pub(super) fn stop_on_key(&mut self, refused: &petritype::KeyRefused, out: &mut Vec<Outgoing>) {
+        let refused = super::innermost_first(refused);
+        let data = self.loaded_ref().key_failure(&refused);
+        self.stop_failing(
+            "key_failed",
+            (super::KEY_FAILED, refused.to_string()),
+            Some(data),
+            out,
+        );
     }
 
     /// Notes, once a call of a running net's own is told, whether it met a
@@ -1917,7 +1903,7 @@ mod tests {
 
         let mut out = Vec::new();
         let own = RpcError::new(ErrorCode::NotReserved, "nothing is reserved");
-        let answered = owner.answer_beside(Some(refused), Err(own), &mut out);
+        let answered = owner.answer_beside::<()>(Some(refused), Err(own), &mut out);
         assert_eq!(
             answered.expect_err("its own error").code,
             ErrorCode::NotReserved

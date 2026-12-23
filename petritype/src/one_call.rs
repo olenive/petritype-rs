@@ -170,6 +170,45 @@ impl Net {
         Some(first)
     }
 
+    /// Makes the calls from here to [`end_one_call`](Net::end_one_call) one
+    /// call as far as keys go: those of the tokens whose nets they change,
+    /// here and through scopes at any depth, are worked out once, as it
+    /// ends, or by the first read before that, and no call between meets one
+    /// that fails.
+    ///
+    /// Hidden: for the runner crate, whose request may make several calls.
+    #[doc(hidden)]
+    pub fn begin_one_call(&mut self) {
+        self.keys_due.open = true;
+        self.keys_due.beside.clear();
+    }
+
+    /// Ends what [`begin_one_call`](Net::begin_one_call) began: the keys that
+    /// failed in it, the first, each other in its
+    /// [`also`](KeyRefused::also), for the caller to tell.
+    ///
+    /// Hidden: for the runner crate.
+    #[doc(hidden)]
+    pub fn end_one_call(&mut self) -> Option<KeyRefused> {
+        self.keys_due.open = false;
+        let mut refused = self.keys_failed().into_iter();
+        let mut first = refused.next()?;
+        refused.for_each(|each| first.beside(each));
+        Some(first)
+    }
+
+    /// Has a program's calls on this net, which a scope of a net around
+    /// lends it, join the one under way there, where `open` says there is
+    /// one ([`begin_one_call`](Net::begin_one_call)); `false` ends that.
+    pub(crate) fn join_one_call(&mut self, open: bool) {
+        self.keys_due.open = open;
+    }
+
+    /// Whether one call, or several made one, is under way here.
+    pub(crate) fn in_one_call(&self) -> bool {
+        self.keys_due.open
+    }
+
     /// `f`, the library's own work on this net for a call on a net around
     /// it, which works out what `f` leaves due: a part of that call.
     pub(crate) fn joined<R>(&mut self, f: impl FnOnce(&mut Net) -> R) -> R {

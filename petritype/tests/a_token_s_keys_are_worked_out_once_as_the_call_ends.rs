@@ -552,6 +552,102 @@ fn a_call_that_lands_around_a_carrier_and_then_in_it_asks_the_inner_key_first() 
     }
 }
 
+/// Several calls the protocol runner makes one ask each key once, as the
+/// last ends, through scopes at any depth, a subnet's among them, and none
+/// meets a key that fails: they are handed over at the end. Without that, a
+/// program's call on a net a scope lends asks as it ends, within the scope,
+/// before and after.
+#[test]
+fn several_calls_made_one_ask_each_key_once_as_the_last_ends() {
+    for in_a_subnet in [false, true] {
+        let keys = Keys::default();
+        let mut net = docks(&keys);
+        net.catch_up().expect("nothing is refused");
+        let harbour = in_a_subnet.then(|| {
+            let inner = std::mem::replace(&mut net, NetBuilder::new().build().expect("a net"));
+            let mut b = NetBuilder::new();
+            b.exposed();
+            let harbour = b.subnet_place("Harbour", inner).id();
+            net = b.build().expect("a sea");
+            net.check_kept_answers(false);
+            harbour
+        });
+        keys.asked();
+        // A crate put into the bay, and what was asked within the scopes.
+        let put = |net: &mut Net| -> Vec<String> {
+            let in_the_docks = |net: &mut Net| {
+                let docks = net.place_named("Docks").expect("Docks");
+                let (dock, _) = net.tokens(docks).next().expect("the dock");
+                net.nested_scope(docks, dock, |nets| {
+                    let dock = &mut *nets[0].1;
+                    let bays = dock.place_named("Bays").expect("Bays");
+                    let (bay, _) = dock.tokens(bays).next().expect("the bay");
+                    dock.nested_scope(bays, bay, |nets| {
+                        let crates = nets[0].1.place_ref::<u32>("Crates").expect("Crates");
+                        nets[0].1.put(crates, 9);
+                    })
+                    .expect("the bay");
+                    keys.asked()
+                })
+                .expect("the dock")
+            };
+            match harbour {
+                Some(harbour) => net
+                    .subnet_scope(harbour, |net| {
+                        let within = in_the_docks(net);
+                        [within, keys.asked()].concat()
+                    })
+                    .expect("the harbour"),
+                None => in_the_docks(net),
+            }
+        };
+        let within = |crates: usize| -> Vec<String> {
+            let mut asked = vec![format!("Bays({crates})")];
+            asked.extend(in_a_subnet.then(|| format!("Docks({crates})")));
+            asked
+        };
+        assert_eq!(put(&mut net), within(1), "in a subnet {in_a_subnet}");
+        keys.asked();
+
+        net.begin_one_call();
+        assert_eq!(put(&mut net), Vec::<String>::new());
+        assert_eq!(put(&mut net), Vec::<String>::new());
+        assert_eq!(keys.asked(), Vec::<String>::new());
+        assert!(net.end_one_call().is_none(), "none fails");
+        assert_eq!(keys.asked(), ["Bays(3)", "Docks(3)"]);
+
+        assert_eq!(put(&mut net), within(4), "each on its own again");
+        keys.asked();
+        keys.fail(&["Bays", "Docks"]);
+        net.begin_one_call();
+        assert_eq!(put(&mut net), Vec::<String>::new());
+        let refused = net.end_one_call().expect("both fail");
+        assert_eq!(
+            told(&refused),
+            words(&[("Bays", "Bays(5) broke"), ("Docks", "Docks(5) broke")])
+        );
+        assert_eq!(keys.asked(), ["Bays(5)", "Docks(5)"]);
+        assert!(net.take_keys_failed_beside().is_none(), "told once");
+
+        if !in_a_subnet {
+            // The dock taken out is a net of its own, whose calls ask again.
+            let docks = net.place_ref::<Net>("Docks").expect("Docks");
+            let mut dock = net.take(docks, 1).pop().expect("the dock");
+            let bays = dock.place_named("Bays").expect("Bays");
+            let (bay, _) = dock.tokens(bays).next().expect("the bay");
+            let refused = met(|| {
+                dock.nested_scope(bays, bay, |nets| {
+                    let crates = nets[0].1.place_ref::<u32>("Crates").expect("Crates");
+                    nets[0].1.put(crates, 9);
+                })
+                .expect("the bay");
+            })
+            .expect_err("the bay's fails");
+            assert_eq!(told(&refused), words(&[("Bays", "Bays(6) broke")]));
+        }
+    }
+}
+
 /// A named fire lands what has returned and takes the yard, all in one
 /// call. Moved to another place, the yard has its keys worked out there, as
 /// it lands, and not in the place it left; the bay's is worked out as the

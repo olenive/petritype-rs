@@ -577,13 +577,19 @@ impl Owner {
     /// (`Net::cancel_in_flight`), each told as it ends, the requests that
     /// waited for them answered and the reads that waited served. One the
     /// cancel left in a net an abandoned function keeps ends here too
-    /// (`Net::end_left`), since no call lands in this net again.
+    /// (`Net::end_left`), since no call lands in this net again. A key that
+    /// fails as they end is told as one at a landing is
+    /// ([`tell_unasked`](Owner::tell_unasked)).
     fn done_with(&mut self, out: &mut Vec<Outgoing>) {
-        self.land(false, out);
-        let net = &mut self.loaded_mut().net;
-        let cancelled = catch_unwind(AssertUnwindSafe(|| drop(net.cancel_in_flight())));
-        let left = catch_unwind(AssertUnwindSafe(|| net.end_left()));
-        self.tell_now(None, None, out);
+        let ((cancelled, left), keys) = self.as_one_call(|owner| {
+            let net = &mut owner.loaded_mut().net;
+            let cancelled = catch_unwind(AssertUnwindSafe(|| drop(net.cancel_in_flight())));
+            (cancelled, catch_unwind(AssertUnwindSafe(|| net.end_left())))
+        });
+        let (stops, _) = self.tell_unasked((None, None), (keys.as_ref(), false), None, out);
+        if stops && let Some(refused) = keys {
+            self.stop_on_key(&refused, out);
+        }
         for panic in [cancelled, left].into_iter().filter_map(Result::err) {
             eprintln!(
                 "petritype-runner: the net's own code panicked cancelling its firings: {}",

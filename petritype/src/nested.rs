@@ -908,6 +908,7 @@ impl Net {
         // time (DESIGN §6.9).
         let lending = self.lending(window);
         let around = self.stands_through(window);
+        let open = self.in_one_call();
         let (result, lifted, (holder_id, at, handed)) = {
             let (holder, at) = self.holder_mut(place);
             let holder_id = holder.id;
@@ -934,9 +935,15 @@ impl Net {
                             .find(|(at, _)| *at == id)
                             .and_then(|(_, above)| above.take()),
                     );
+                    inner.join_one_call(open);
                 }
                 f(&mut nets)
             }));
+            if open && let Some(value) = exclusive(slot.tokens.value_mut(index)) {
+                for (_, inner) in (nested.nets_mut)(value) {
+                    inner.join_one_call(false);
+                }
+            }
             encapsulated::Lending::restore_all(nested, slot.tokens.value_mut(index), found);
             let kept: Vec<NetId> = (nested.nets)(&*slot.tokens[index].1)
                 .into_iter()
@@ -1175,6 +1182,7 @@ impl Net {
             return Err(self.held_at_port(place, transition));
         }
         let lent = self.observation.lend(|| PathStep::Subnet { place });
+        let open = self.in_one_call();
         // An encapsulated net shields its subnet, for the closure's time
         // (DESIGN §6.9).
         let lending = self.lending(None);
@@ -1189,7 +1197,9 @@ impl Net {
             .stands_in(&self.clock.stands(), (place, Arrival(0), 0));
         let found = lending.lend(subnet);
         subnet.set_lent(lent);
+        subnet.join_one_call(open);
         let result = catch_unwind(AssertUnwindSafe(|| f(&mut *subnet)));
+        subnet.join_one_call(false);
         subnet.set_lent(None);
         encapsulated::Lending::restore(subnet, found);
         drop(lending);

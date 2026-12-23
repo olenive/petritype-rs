@@ -10,7 +10,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use petritype::control::Control;
 use petritype::{
-    Clock, Event, Guard, Lent, ManualTime, Net, NetBuilder, Observing, Stepping, TakeArc, Timing,
+    Clock, Event, Guard, Lent, ManualTime, Net, NetBuilder, Observing, Priority, Stepping, TakeArc,
+    Timing,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Hosting, Input, LoadError, NetEntry, Outgoing, Owner, Params};
@@ -149,13 +150,16 @@ fn refusing_starter(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
 }
 
 /// `Work`, inline or on a thread that [`refusing_starter`] starts, fails
-/// its first try, the next due a second after; `Rest` has nothing to take.
+/// its first try, the next due a second after; `Rest` has nothing to take;
+/// and `Odd`, once switched on, fails every choice, its priority no number.
 /// Real time read on `hand`.
 fn retried(hand: &ManualTime, inline: bool) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     b.clock(Clock::real().source(hand.clone()));
     let (jobs, nothing) = (b.place::<u32>("Jobs"), b.place::<u32>("Nothing"));
+    let more = b.place::<u32>("More");
     b.seed(jobs, [1]);
+    b.seed(more, [1]);
     let failed = AtomicBool::new(false);
     let mut work = b.transition(
         "Work",
@@ -174,7 +178,17 @@ fn retried(hand: &ManualTime, inline: bool) -> Result<Net, LoadError> {
         (),
         |_: Lent<u32>| {},
     );
+    let odd = b
+        .transition(
+            "Odd",
+            (TakeArc::new(more).named("x"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .priority(Priority::function("odd", ("x",), |_: &u32| f64::NAN))
+        .id();
     let mut net = b.build()?;
+    net.switch_off(odd).expect("a transition of its own");
     net.set_thread_starter(refusing_starter);
     Ok(net)
 }
@@ -595,6 +609,27 @@ fn a_refusal_takes_no_number_though_its_call_launched_a_try_due_first() {
     assert!(told.contains(&"try_launched"), "{told:?}");
     assert_eq!(told.last(), Some(&"not_enabled"));
     assert_eq!(h.highest("anna"), 0);
+}
+
+/// A choice the library refuses with an error, where a guard's panic went
+/// out of the call: the due try it launched first is a launch of the
+/// request's.
+#[test]
+fn a_choice_that_failed_takes_the_number_only_after_a_launch() {
+    for (due, when, applied) in [(false, "before any launch", 0), (true, "after 1 launch", 4)] {
+        let mut h = H::loaded("retried");
+        h.send("fire", json!({"transition": "Work"}));
+        h.send("switch_on", json!({"transition": "Odd"}));
+        if due {
+            h.hand.move_on(Duration::from_secs(1));
+        }
+        let lines = h.send("step", numbered("anna", 4, json!({})));
+        let error = &lines.last().expect("an answer")["error"];
+        assert_eq!(error["code"], "net_function_failed", "{lines:#?}");
+        let words = error["message"].as_str().expect("words");
+        assert!(words.contains(when), "{words}");
+        assert_eq!(h.highest("anna"), applied, "{when}");
+    }
 }
 
 /// Refused, it is a call still, as a read is: what has returned lands, and

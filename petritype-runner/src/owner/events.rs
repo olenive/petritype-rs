@@ -190,6 +190,25 @@ impl Flushed {
             .filter(|event| matches!(event, Event::Launched { .. } | Event::TryLaunched { .. }))
             .count()
     }
+
+    /// Whether the events tell a change that no firing made, in the loaded
+    /// net or a net inside it: a token put in, taken out or replaced, a
+    /// switch, or a parameter.
+    pub(super) fn wrote(&self) -> bool {
+        self.events
+            .iter()
+            .map(|event| Lifted::of(event).map_or(event, |lifted| lifted.event))
+            .any(|event| {
+                matches!(
+                    event,
+                    Event::Added { .. }
+                        | Event::Removed { .. }
+                        | Event::Mutated { .. }
+                        | Event::Switched { .. }
+                        | Event::ParamChanged { .. }
+                )
+            })
+    }
 }
 
 /// Whether a net's own event is told as a state notification, one that

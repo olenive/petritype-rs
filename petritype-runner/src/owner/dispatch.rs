@@ -166,6 +166,9 @@ impl Method {
             Method::Inject => "an inject",
             Method::Launch => "a launch",
             Method::Cancel => "a cancel",
+            Method::SwitchOn => "a switch_on",
+            Method::SwitchOff => "a switch_off",
+            Method::SetParam => "a set_param",
             other => other.name(),
         }
     }
@@ -652,13 +655,12 @@ impl Owner {
             Method::SetClockRate => self.set_clock_rate(id, args, out)?,
             Method::SwitchOn | Method::SwitchOff => {
                 let transition = string_arg(args, "transition")?.to_owned();
-                self.apply(if method == Method::SwitchOn {
+                let command = if method == Method::SwitchOn {
                     JsonCommand::SwitchOn { transition }
                 } else {
                     JsonCommand::SwitchOff { transition }
-                })?;
-                self.loaded_mut().let_go |= method == Method::SwitchOn;
-                self.tell_now(None, None, out);
+                };
+                self.apply(method.act(), command, out)?;
                 self.respond_with_run(out, id, json!({"marking_stamp": self.marking_stamp}));
             }
             Method::SetParam => {
@@ -675,9 +677,8 @@ impl Owner {
                 let value = args.get("value").cloned().ok_or_else(|| {
                     RpcError::new(ErrorCode::InvalidParams, "set_param needs a \"value\"")
                 })?;
-                self.apply(JsonCommand::SetParam { param, value })?;
-                self.loaded_mut().let_go = true;
-                self.tell_now(None, None, out);
+                let command = JsonCommand::SetParam { param, value };
+                self.apply(method.act(), command, out)?;
                 self.respond_with_run(out, id, json!({"marking_stamp": self.marking_stamp}));
             }
             // Answered in `serve`, before a handler is looked for.

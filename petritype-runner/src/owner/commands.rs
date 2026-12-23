@@ -6,7 +6,9 @@ use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::control::Pressed;
-use petritype::{Clock, Command, CommandError, Event, JsonCommand, Net, NetError, PressError};
+use petritype::{
+    Clock, Command, CommandError, Event, JsonCommand, Net, NetError, NetId, PressError,
+};
 use serde_json::{Value, json};
 
 use crate::errors::{CoreError, Named, code_of, renamed};
@@ -51,25 +53,20 @@ impl Owner {
             .get("token")
             .cloned()
             .ok_or_else(|| RpcError::new(ErrorCode::InvalidParams, "inject needs a \"token\""))?;
-        let no_event =
-            || RpcError::new(ErrorCode::Internal, "the token was added without an event");
+        let no_event = || RpcError {
+            applied: true,
+            ..RpcError::new(ErrorCode::Internal, "the token was added without an event")
+        };
         match self.target(args, super::dispatch::Method::Inject)? {
             Target::Outer => {
                 let net = &mut self.loaded_mut().net;
                 let put = catch_unwind(AssertUnwindSafe(|| {
                     put_json(net, &place, port.as_deref(), token)
                 }));
-                self.injected(put, out)?
+                self.injected(put, None, out)?
                     .map_err(|not_put| self.not_put(not_put, &[]))?;
                 let flushed = self.tell_now(None, None, out);
-                let added = flushed
-                    .events
-                    .iter()
-                    .find_map(|event| match event {
-                        Event::Added { token, .. } => Some(token.to_string()),
-                        _ => None,
-                    })
-                    .ok_or_else(no_event)?;
+                let added = added_to(None, &flushed.events).ok_or_else(no_event)?;
                 self.respond_with_run(
                     out,
                     id,
@@ -83,7 +80,7 @@ impl Owner {
                         put_json(net, &place, port.as_deref(), token)
                     })
                 }));
-                self.injected(put, out)?
+                self.injected(put, Some(found.nested_id), out)?
                     .ok_or_else(|| {
                         RpcError::new(
                             ErrorCode::UnknownNet,
@@ -92,19 +89,8 @@ impl Owner {
                     })?
                     .map_err(|not_put| self.not_put(not_put, &found.levels))?;
                 let flushed = self.tell_now(None, None, out);
-                let added = flushed
-                    .events
-                    .iter()
-                    .find_map(|event| {
-                        let lifted = Lifted::of(event)?;
-                        match lifted.event {
-                            Event::Added { token, .. } if lifted.nested_id() == found.nested_id => {
-                                Some(token.to_string())
-                            }
-                            _ => None,
-                        }
-                    })
-                    .ok_or_else(no_event)?;
+                let added =
+                    added_to(Some(found.nested_id), &flushed.events).ok_or_else(no_event)?;
                 let stamp = self
                     .loaded_ref()
                     .inner
@@ -148,30 +134,29 @@ impl Owner {
         }
     }
 
-    /// What an inject's put came to, after what the unwinding left in the
-    /// log is told: a key of a token whose net the put changed that failed
-    /// answered `key_failed`, the put standing (PROTOCOL.md §13.1), and any
-    /// other panic of the net's own code `internal`, naming it. A scope
-    /// that panics has indexed and lifted what it did.
+    /// What an inject's put into the net `within`, `None` for the loaded
+    /// net, came to, after what the unwinding left in the log is told: a key
+    /// of a token whose net the put changed that failed answered
+    /// `key_failed`, the put standing (PROTOCOL.md §13.1), and any other
+    /// panic of the net's own code `internal`, naming it. A scope that
+    /// panics has indexed and lifted what it did. An observer that panics as
+    /// it is told of the token leaves it in, and the request applied; a
+    /// token that panics as it is read never went in.
     fn injected<R>(
         &mut self,
         put: std::thread::Result<R>,
+        within: Option<NetId>,
         out: &mut Vec<Outgoing>,
     ) -> Result<R, RpcError> {
         put.map_err(|payload| {
-            self.tell_now(None, None, out);
+            let flushed = self.tell_now(None, None, out);
             // The token went in, and a key of a token whose net it changed
             // failed: the change stands (PROTOCOL.md §13.1).
             if let Some(refused) = payload.downcast_ref::<petritype::KeyRefused>() {
                 return self.loaded_ref().key_failed(refused);
             }
-            RpcError::new(
-                ErrorCode::Internal,
-                format!(
-                    "the net's own code panicked during an inject: {}",
-                    panic_message(payload.as_ref())
-                ),
-            )
+            let added = added_to(within, &flushed.events).is_some();
+            broke("an inject", payload.as_ref(), added)
         })
     }
 
@@ -234,7 +219,8 @@ impl Owner {
         };
         // A command's every change of a token is in the log, so the nets a
         // token it wrote carries are found as an inject's are.
-        let launched = self.tell_now(None, None, out).launches();
+        let flushed = self.tell_now(None, None, out);
+        let (launched, wrote) = (flushed.launches(), flushed.wrote());
         let act = format!("a press of {control:?}");
         let pressed = match pressed {
             Ok(Ok(pressed)) => pressed,
@@ -277,13 +263,19 @@ impl Owner {
                 return Err(panicked(self.loaded_ref(), &act, (panic.as_ref(), launched)).answer);
             }
             Err(panic) => {
-                return Err(RpcError::new(
-                    ErrorCode::Internal,
-                    format!(
-                        "control {control:?} panicked: {}",
-                        panic_message(panic.as_ref())
-                    ),
-                ));
+                // The command's change stands where an observer panicked as
+                // it was told of it.
+                self.loaded_mut().let_go |= makes_due && wrote;
+                return Err(RpcError {
+                    applied: wrote,
+                    ..RpcError::new(
+                        ErrorCode::Internal,
+                        format!(
+                            "control {control:?} panicked: {}",
+                            panic_message(panic.as_ref())
+                        ),
+                    )
+                });
             }
         };
         self.loaded_mut().let_go |= makes_due;
@@ -337,12 +329,33 @@ impl Owner {
         Ok(())
     }
 
-    pub(super) fn apply(&mut self, command: JsonCommand) -> Result<(), RpcError> {
-        self.loaded_mut()
-            .net
-            .apply_json(command)
+    /// Applies `command`, a switch's or a parameter's, which `act` names,
+    /// and tells what it did. A panic of the net's own code is `internal`,
+    /// as an inject's is: an observer's as it was told of the change, which
+    /// stands, or that of reading the parameter's value, which changed
+    /// nothing.
+    pub(super) fn apply(
+        &mut self,
+        act: &str,
+        command: JsonCommand,
+        out: &mut Vec<Outgoing>,
+    ) -> Result<(), RpcError> {
+        // A switch may let go of a try that came due while it was off, and a
+        // parameter its wait names have one due in the past.
+        let makes_due = matches!(
+            command,
+            JsonCommand::SwitchOn { .. } | JsonCommand::SetParam { .. }
+        );
+        let net = &mut self.loaded_mut().net;
+        let applied = catch_unwind(AssertUnwindSafe(|| net.apply_json(command)));
+        if let Ok(Err(error)) = &applied {
+            return Err(RpcError::core(CoreError::Command(error)));
+        }
+        let wrote = self.tell_now(None, None, out).wrote();
+        self.loaded_mut().let_go |= makes_due && (applied.is_ok() || wrote);
+        applied
             .map(drop)
-            .map_err(|error| RpcError::core(CoreError::Command(&error)))
+            .map_err(|payload| broke(act, payload.as_ref(), wrote))
     }
 
     pub(super) fn load(
@@ -652,6 +665,36 @@ impl Owner {
         loaded.know_all();
         self.loaded = Some(loaded);
         self.read_in_flight();
+    }
+}
+
+/// The token `events` tell was added to the net `within`, a net inside the
+/// loaded one by its id, or, for `None`, to the loaded net.
+fn added_to(within: Option<NetId>, events: &[Event]) -> Option<String> {
+    events.iter().find_map(|event| {
+        let lifted = Lifted::of(event);
+        let net = lifted.as_ref().map(Lifted::nested_id);
+        match lifted.map_or(event, |lifted| lifted.event) {
+            Event::Added { token, .. } if net == within => Some(token.to_string()),
+            _ => None,
+        }
+    })
+}
+
+/// The answer to a request, `act`, that launches nothing and met the panic
+/// `payload` of the net's own code: `internal`. Where its change was made,
+/// `stands`, the request is applied ([`RpcError::applied`]): sent again, it
+/// would be applied twice.
+fn broke(act: &str, payload: &(dyn std::any::Any + Send), stands: bool) -> RpcError {
+    RpcError {
+        applied: stands,
+        ..RpcError::new(
+            ErrorCode::Internal,
+            format!(
+                "the net's own code panicked during {act}: {}",
+                panic_message(payload)
+            ),
+        )
     }
 }
 

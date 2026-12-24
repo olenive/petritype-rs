@@ -1,0 +1,11 @@
+error[E0596]: cannot borrow `*net` as mutable, as it is behind a `&` reference
+  --> tests/ui/fail_an_observer_changes_no_net.rs:13:9
+   |
+13 |         net.put(inbox, 1);
+   |         ^^^ `net` is a `&` reference, so it cannot be borrowed as mutable
+
+error[E0596]: cannot borrow `*net` as mutable, as it is behind a `&` reference
+  --> tests/ui/fail_an_observer_changes_no_net.rs:15:60
+   |
+15 |     net.observe_with(|_: &Event, _: &[PathStep], net| drop(net.step()), Inside::No);
+   |                                                            ^^^ `net` is a `&` reference, so it cannot be borrowed as mutable

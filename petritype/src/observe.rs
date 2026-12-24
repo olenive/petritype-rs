@@ -636,9 +636,11 @@ impl Net {
     /// has its place, before the firing's [`Landed`](Event::Landed): each
     /// with the net as all of them left it.
     ///
-    /// It only reads: it is handed `&Net`. It must be `Send`, since a net
-    /// moves between threads, and its own state is its to share, behind a
-    /// channel or a lock.
+    /// It only reads: it is handed `&Net`, through which it changes neither
+    /// that net nor any other of its tree. What it starts for later, a
+    /// [`Command`](crate::Command) sent to a run among it, is the program's
+    /// own. It must be `Send`, since a net moves between threads, and its
+    /// own state is its to share, behind a channel or a lock.
     ///
     /// An observer's failure, a panic, never disturbs the change it was told
     /// of: the change is made whole, the record holds the event, and every

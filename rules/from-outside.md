@@ -21,7 +21,8 @@ beside its firings. Firing it is in `firing.md`.
    1. the caller may change nothing there, which goes first, or what
       is named does not exist: told alone;
    2. what is given cannot stand in the place: each token's type, then
-      each key, then the nets it carries;
+      each key, then the nets it carries; a parameter's value of
+      another kind, or that is no data;
    3. the net's definition does not let the write in: a place that is
       no port, then each encapsulated net around, the nearest first;
    4. the place as it stands: a token it does not hold, its capacity,
@@ -35,10 +36,12 @@ beside its firings. Firing it is in `firing.md`.
 
    A reason leaves out only what it makes meaningless: a token the
    place does not hold has no reader, and its removal, or a take of
-   more than the place holds, breaks no minimum. Where one reason holds
-   many times, each is told in the fields, and the words name the first
-   three and how many more. A refused write asks a designer's function
-   nothing an accepted one would not, and nothing twice.
+   more than the place holds, breaks no minimum; a token of another
+   type is told for its type alone, whatever it carries. Where one
+   reason holds many times, each is told in the fields, and the words
+   name the first three and how many more. A refused write asks a
+   designer's function nothing an accepted one would not, and nothing
+   twice.
 3. Each token put in is new, with a new id, the newest of its place. A
    replacement keeps the token's id and its position.
 4. These tokens cannot be taken out, removed or replaced:
@@ -60,6 +63,12 @@ beside its firings. Firing it is in `firing.md`.
    switched-off transition is not enabled. A transition function sets
    neither. A transition may also be switched off by a failure of its
    firing (`firing.md` 28).
+
+   A parameter is data: its value is written into a save and read back
+   as itself, which is checked as it is declared and at every set. A
+   live thing, a connection say, is made by a transition function from
+   details held in parameters. A secret is no parameter's value: a
+   parameter is saved and shown.
 7. A net may declare controls. A control's function is handed the value
    pressed and the net; it reads what it likes, changes nothing, and
    gives one command or none. The nine commands:
@@ -106,13 +115,24 @@ beside its firings. Firing it is in `firing.md`.
     and launched. Its next firing is numbered one more than that sum
     over its transitions, each net inside by its own; a firing under way
     when the save was made was never made, so its number is given again.
-    A save holds no note.
+    A net that lives, loaded from a save, numbers its next firing the
+    larger of its own next number and one more than that sum, each
+    subnet the save lists by its own. A save holds no note.
 13. A load replaces the whole marking, a place not listed being emptied,
     each token with a new id, and changes nothing if any of it is
     refused. It is refused while a firing is reserved, in flight or
     between tries in the net or in any net inside it. A token an
     abandoned function keeps holds back a load only of the nets it
     carries (`nets-inside-nets.md` 20).
+
+    A refused load tells every reason, in the order of rule 2, a
+    subnet's within its outer load, naming its subnet place. What the
+    form names that the net or a subnet lacks, and a form saved from
+    another template, are told alone, all of them at once. A malformed
+    part of the form is of the second step, a subnet that has no saved
+    form of the third. The capacity counts the tokens given alone, and
+    each firing that holds the net or is under way in it is a reason of
+    its own.
 14. A load restores a marking below a minimum, never over a capacity. A
     load into a net inside an encapsulated net is refused; load the net
     around it as a whole.

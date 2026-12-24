@@ -200,3 +200,12 @@ what; `in-python.md` is its twin.
     `BindingFunction::as_much_as_fits(arc)`, with `.least` and `.most`,
     `::declaration_order(arcs)` and `::even_shares(arcs)`. A refusal
     when the net is built is `BuildError::BindingFunctionRefused`.
+
+## A refused write
+
+22. A refused write (`from-outside.md` 2) is the `NetError` of the
+    reason that leads; its `also` holds the others, each a `NetError` of
+    its own, in their order. What does not exist is told alone, by a
+    variant with no `also`. No scope lends a net a firing holds (19), so
+    the library tells no other reason of a write into one; the runner
+    reads the net and tells them all.

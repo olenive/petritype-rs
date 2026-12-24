@@ -324,6 +324,32 @@ fn a_turn_that_launches_a_try_and_a_firing_tells_it_once() {
     );
 }
 
+/// So does a request's own call, a `fire` or a `step`, which launches the due
+/// try and then `Mix`.
+#[test]
+fn a_request_s_own_call_that_launches_a_try_and_a_firing_tells_it_once() {
+    let fire = json!({"transition": "Mix", "wait": false});
+    for (method, params) in [("fire", fire), ("step", json!({}))] {
+        let mut run = Run::of("on threads", false);
+        run.send("fire", json!({"transition": "Open", "wait": false}));
+        run.wakes.take(1);
+        run.owner.handle(Input::Returned);
+        run.send("advance", json!({}));
+        let told = said(&run.send(method, params));
+        run.gate.open();
+        assert_eq!(
+            told,
+            [
+                "try_launched",
+                "launched",
+                "enabled Mix 0, in use [[1,2]]",
+                "answer",
+            ],
+            "{method}"
+        );
+    }
+}
+
 /// Both inline, they land within the turn: one `enabled` after both, then
 /// the answer that waited for the first.
 #[test]

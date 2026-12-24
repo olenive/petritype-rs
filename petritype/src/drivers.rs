@@ -4485,6 +4485,336 @@ mod tests {
         waiting.join().unwrap();
     }
 
+    /// Which net of a [`Kitchen`] a transition is in.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Where {
+        TheNetRun,
+        Inside,
+        InsideAPassivePlace,
+    }
+
+    const WHERE: [Where; 3] = [Where::TheNetRun, Where::Inside, Where::InsideAPassivePlace];
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    /// The real-time limit of what a run waits for in a [`Kitchen`], which a
+    /// wait with nothing due sooner is for.
+    const LIMIT: Duration = Duration::from_secs(600);
+
+    /// What `Work` declares where nothing else matters.
+    fn inline(work: &mut crate::TransitionBuilder<'_>) {
+        work.inline();
+    }
+
+    /// A net to run, and what tells of the run and lets it go on.
+    struct Kitchen {
+        net: Net,
+        hand: crate::ManualTime,
+        /// How long each wait of the run is for, as it begins.
+        waits: Receiver<Option<Duration>>,
+        /// Lets `Mix` go.
+        lets_go: Sender<()>,
+        /// How many tries `Work` has had.
+        tries: Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl Kitchen {
+        /// `Work`, with what `declare` gives it, is declined on its first try,
+        /// and between tries; `Mix`, on a thread, is in flight, and
+        /// returns once `Work` begins its second try, or is let go. Each is
+        /// where it says. `more` adds to the net run. The clock goes by a
+        /// source moved by hand.
+        fn new(
+            work: Where,
+            mix: Where,
+            declare: impl FnOnce(&mut crate::TransitionBuilder<'_>),
+            more: impl FnOnce(&mut NetBuilder),
+        ) -> Kitchen {
+            let hand = crate::ManualTime::new(std::time::SystemTime::UNIX_EPOCH);
+            let (lets_go, goes_on) = mpsc::channel::<()>();
+            let goes_on = Mutex::new(goes_on);
+            let tries = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let (counts, mixes_on) = (Arc::clone(&tries), lets_go.clone());
+            let mut nets = WHERE.map(|_| NetBuilder::new());
+            let jobs = nets[work as usize].place::<u32>("Jobs");
+            nets[work as usize].seed(jobs, [1]);
+            let mut works = nets[work as usize].transition(
+                "Work",
+                (TakeArc::new(jobs).named("job"),),
+                (),
+                move |_: Lent<u32>| {
+                    if counts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return Err(std::io::Error::other("declined"));
+                    }
+                    let _ = mixes_on.send(());
+                    Ok(())
+                },
+            );
+            works
+                .tries(2)
+                .wait_between_tries(crate::Timing::after(MINUTE));
+            declare(&mut works);
+            let bowls = nets[mix as usize].place::<u32>("Bowls");
+            nets[mix as usize].seed(bowls, [1]);
+            nets[mix as usize]
+                .transition(
+                    "Mix",
+                    (TakeArc::new(bowls).named("bowl"),),
+                    (),
+                    move |_: Lent<u32>| {
+                        let _ = goes_on.lock().unwrap().recv();
+                    },
+                )
+                .real_time_limit(LIMIT);
+            let [mut b, inside, passive] = nets;
+            more(&mut b);
+            b.clock(crate::Clock::real().source(hand.clone()));
+            b.subnet_place("Inside", inside.build().unwrap());
+            let shelf = b.subnet_place("Shelf", passive.build().unwrap());
+            b.stepping(shelf, crate::Stepping::Passive);
+            let mut net = b.build().unwrap();
+            net.set_thread_limit(NonZeroUsize::new(2).unwrap());
+            let (returned, returns) = mpsc::channel();
+            net.wake_on_return(move || {
+                let _ = returned.send(());
+            });
+            for (at, name) in [(work, "Work"), (mix, "Mix")] {
+                if name == "Mix" && net.in_flight_summary().in_flight > 0 {
+                    // `Work`'s first try, on a thread, comes home.
+                    returns.recv().unwrap();
+                    net.catch_up().unwrap();
+                }
+                let fire = |net: &mut Net| {
+                    let transition = net.transition_named(name).unwrap();
+                    net.fire(transition).unwrap().expect("named");
+                };
+                let place = match at {
+                    Where::TheNetRun => {
+                        fire(&mut net);
+                        continue;
+                    }
+                    Where::Inside => net.place_named("Inside"),
+                    Where::InsideAPassivePlace => net.place_named("Shelf"),
+                };
+                net.subnet_scope(place.unwrap(), fire).unwrap();
+            }
+            let waits = hand.hear_waits();
+            Kitchen {
+                net,
+                hand,
+                waits,
+                lets_go,
+                tries,
+            }
+        }
+
+        /// The run, `mode` and `limits` its own, while `meanwhile`, on this
+        /// thread, is told of its waits, moves the time and lets `Mix` go; it
+        /// gives up on a run that does not end.
+        fn run(
+            mut self,
+            (mode, limits): (Mode, Limits),
+            meanwhile: impl FnOnce(&dyn Fn() -> Option<Duration>, &crate::ManualTime, &dyn Fn()),
+        ) -> (Net, Result<RunSummary, DriverError>, u32) {
+            let (done, ended) = mpsc::channel();
+            let mut net = self.net;
+            let running = thread::spawn(move || {
+                let ran = run(&mut net, mode, limits);
+                let _ = done.send((net, ran));
+            });
+            let patience = Duration::from_secs(20);
+            let waits = std::mem::replace(&mut self.waits, mpsc::channel().1);
+            let next = || waits.recv_timeout(patience).expect("the run waits");
+            let lets_go = self.lets_go;
+            meanwhile(&next, &self.hand, &|| lets_go.send(()).unwrap());
+            let (net, ran) = ended.recv_timeout(patience).expect("the run ends");
+            running.join().unwrap();
+            (net, ran, self.tries.load(Ordering::SeqCst))
+        }
+    }
+
+    /// Both modes, to the run's end and with its limit on launches spent,
+    /// `until` where given.
+    fn runs(until: Option<Duration>) -> impl Iterator<Item = (Mode, Limits)> {
+        let until = until.map(|at| std::time::SystemTime::UNIX_EPOCH + at);
+        [Mode::Sequential, Mode::Concurrent]
+            .into_iter()
+            .flat_map(move |mode| {
+                [None, Some(0)].map(|stop_after_n_firings| {
+                    let limits = Limits {
+                        stop_after_n_firings,
+                        until,
+                        ..Limits::default()
+                    };
+                    (mode, limits)
+                })
+            })
+    }
+
+    /// A run that waits for `Mix` waits no longer than until `Work`'s next
+    /// try is due, a minute on, and launches it then (`time.md` 21), whichever
+    /// net each is in: were it to sleep on, `Mix`, which waits for that try,
+    /// would never return.
+    #[test]
+    fn a_run_that_waits_for_a_firing_wakes_for_a_try_in_any_net_of_its_tree() {
+        for work in WHERE {
+            for mix in WHERE {
+                for (mode, limits) in runs(None) {
+                    let case = format!("{work:?}, {mix:?}, {mode:?}, {limits:?}");
+                    let kitchen = Kitchen::new(work, mix, inline, |_| {});
+                    let (_, ran, tries) = kitchen.run((mode, limits), |next, hand, _| {
+                        assert_eq!(next(), Some(MINUTE), "{case}");
+                        hand.move_on(MINUTE);
+                    });
+                    let summary = ran.unwrap_or_else(|error| panic!("{case}: {error}"));
+                    assert_eq!((summary.counts.landed, tries), (2, 2), "{case}");
+                }
+            }
+        }
+    }
+
+    /// So it does for the deadline of a firing between tries, which fails
+    /// that and ends the run, once `Mix` has landed.
+    #[test]
+    fn a_run_that_waits_for_a_firing_wakes_for_the_deadline_of_one_between_tries() {
+        for work in WHERE {
+            for (mode, limits) in runs(None) {
+                let case = format!("{work:?}, {mode:?}, {limits:?}");
+                let declare = |work: &mut crate::TransitionBuilder<'_>| {
+                    work.inline()
+                        .wait_between_tries(crate::Timing::after(2 * MINUTE))
+                        .net_time_deadline(crate::Timing::after(MINUTE));
+                };
+                let kitchen = Kitchen::new(work, Where::TheNetRun, declare, |_| {});
+                let (net, ran, tries) = kitchen.run((mode, limits), |next, hand, lets_go| {
+                    assert_eq!(next(), Some(MINUTE), "{case}");
+                    hand.move_on(MINUTE);
+                    // It has failed `Work`, and waits for `Mix` alone.
+                    assert_eq!(next(), Some(LIMIT - MINUTE), "{case}");
+                    lets_go();
+                });
+                assert!(
+                    matches!(&ran, Err(DriverError::FiringFailed { error, .. })
+                        if error.kind == crate::FailureKind::DeadlinePassed),
+                    "{case}: {ran:?}"
+                );
+                assert_eq!((net.in_flight_summary().in_flight, tries), (0, 1), "{case}");
+            }
+        }
+    }
+
+    /// A try due after the run's instant does not launch, whether the wait
+    /// is for the instant or, with a firing of its own in flight and nothing
+    /// to choose, for the try.
+    #[test]
+    fn a_try_due_after_the_run_s_instant_does_not_launch_as_the_run_waits() {
+        for (mode, limits) in runs(Some(MINUTE / 2)) {
+            let case = format!("{mode:?}, {limits:?}");
+            let kitchen = Kitchen::new(Where::TheNetRun, Where::TheNetRun, inline, |_| {});
+            let (net, ran, tries) = kitchen.run((mode, limits), |next, hand, lets_go| {
+                assert!(next().is_some(), "{case}");
+                hand.move_on(MINUTE);
+                // It has looked again, and waits for `Mix`.
+                assert_eq!(next(), Some(LIMIT - MINUTE), "{case}");
+                lets_go();
+            });
+            assert!(ran.is_ok(), "{case}: {ran:?}");
+            let left = net.in_flight_summary();
+            assert_eq!((left.in_flight, left.between_tries, tries), (0, 1, 1));
+        }
+    }
+
+    /// The clock passes both the instant and the try due then at once, `Mix`
+    /// in flight: a sequential run, held by `Mix`, takes no last round, and
+    /// names the try; a concurrent one launches it in its last round.
+    #[test]
+    fn a_try_due_by_an_instant_that_a_firing_holds_the_run_past() {
+        for (mode, limits) in runs(Some(MINUTE)) {
+            let case = format!("{mode:?}, {limits:?}");
+            let held = mode == Mode::Sequential;
+            let kitchen = Kitchen::new(Where::TheNetRun, Where::TheNetRun, inline, |_| {});
+            let (_, ran, tries) = kitchen.run((mode, limits), |next, hand, lets_go| {
+                assert_eq!(next(), Some(MINUTE), "{case}");
+                hand.move_on(2 * MINUTE);
+                if held {
+                    assert_eq!(next(), Some(LIMIT - 2 * MINUTE), "{case}");
+                    lets_go();
+                }
+            });
+            let summary = ran.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!(tries, if held { 1 } else { 2 }, "{case}");
+            let named = matches!(&summary.waiting, Some(crate::Waiting::Clock(clock))
+                if matches!(clock.what, crate::DueKind::Try(_)));
+            assert_eq!(named, held, "{case}: {:?}", summary.waiting);
+        }
+    }
+
+    /// Both threads are taken as the try comes due, `Stir`'s and `Mix`'s: the
+    /// run looks, waits again, and launches it once `Stir` has landed.
+    #[test]
+    fn a_try_that_comes_due_and_waits_for_a_thread_launches_as_one_is_given_back() {
+        for (mode, limits) in runs(None) {
+            let case = format!("{mode:?}, {limits:?}");
+            let (stirs, stirred) = mpsc::channel::<()>();
+            let stirred = Mutex::new(stirred);
+            let mut kitchen = Kitchen::new(
+                Where::TheNetRun,
+                Where::TheNetRun,
+                |_| {},
+                |b| {
+                    let pots = b.place::<u32>("Pots");
+                    b.seed(pots, [1]);
+                    let take = (TakeArc::new(pots).named("pot"),);
+                    b.transition("Stir", take, (), move |_: Lent<u32>| {
+                        let _ = stirred.lock().unwrap().recv();
+                    })
+                    .real_time_limit(LIMIT);
+                },
+            );
+            let stir = kitchen.net.transition_named("Stir").unwrap();
+            kitchen.net.fire(stir).unwrap().expect("named");
+            let (_, ran, tries) = kitchen.run((mode, limits), |next, hand, _| {
+                assert_eq!(next(), Some(MINUTE), "{case}");
+                hand.move_on(MINUTE);
+                let left = Some(LIMIT - MINUTE);
+                assert_eq!(next(), left, "{case}: the try waits for a thread");
+                stirs.send(()).unwrap();
+            });
+            let summary = ran.unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert_eq!((summary.counts.landed, tries), (3, 2), "{case}");
+        }
+    }
+
+    /// With nothing to choose, its limit spent or a firing of its own in
+    /// flight, a run wakes for those alone, not as the timed `Ring` comes
+    /// due, which it would not fire.
+    #[test]
+    fn a_run_that_chooses_nothing_as_it_waits_wakes_for_no_timed_transition() {
+        for (mode, limits) in runs(None) {
+            let spent = limits.stop_after_n_firings.is_some();
+            let case = format!("{mode:?}, {limits:?}");
+            let kitchen = Kitchen::new(Where::TheNetRun, Where::TheNetRun, inline, |b| {
+                let bells = b.place::<u32>("Bells");
+                b.seed(bells, [1]);
+                let take = (TakeArc::new(bells).named("bell"),);
+                b.transition("Ring", take, (), |_: Lent<u32>| {})
+                    .inline()
+                    .timing(crate::Timing::after(MINUTE / 2));
+            });
+            let chooses = mode == Mode::Concurrent && !spent;
+            let (net, ran, tries) = kitchen.run((mode, limits), |next, hand, _| {
+                let half = MINUTE / 2;
+                assert_eq!(next(), Some(if chooses { half } else { MINUTE }), "{case}");
+                hand.move_on(half);
+                assert_eq!(next(), Some(half), "{case}");
+                hand.move_on(half);
+            });
+            assert!(ran.is_ok(), "{case}: {ran:?}");
+            let bells = net.count(net.place_named("Bells").unwrap());
+            assert_eq!((bells, tries), (usize::from(spent), 2), "{case}");
+        }
+    }
+
     /// A run held up by functions the engine abandoned wakes for the
     /// deadline of a firing between tries, in a net inside here, whichever
     /// side of the wait the time comes to it: passed since the round looked,

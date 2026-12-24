@@ -122,6 +122,12 @@ impl RealTime {
         heard: &Receiver<T>,
         left: Option<Duration>,
     ) -> Result<Option<T>, Gone> {
+        #[cfg(test)]
+        if let Source::Manual(manual) = &self.0
+            && let Some(waits) = &manual.lock().waits
+        {
+            let _ = waits.send(left);
+        }
         match (&self.0, left) {
             (_, None) => heard.recv().map(Some).map_err(|_| Gone),
             (Source::Machine { .. }, Some(left)) => match heard.recv_timeout(left) {
@@ -175,6 +181,10 @@ struct Manual {
     /// [`Listening`] removes it by.
     listeners: Vec<(u64, Moved)>,
     next: u64,
+    /// For the library's own tests: told, as a wait on it begins, how long
+    /// that waits at most.
+    #[cfg(test)]
+    waits: Option<std::sync::mpsc::Sender<Option<Duration>>>,
 }
 
 impl ManualTime {
@@ -185,7 +195,20 @@ impl ManualTime {
             elapsed: Duration::ZERO,
             listeners: Vec::new(),
             next: 0,
+            #[cfg(test)]
+            waits: None,
         })))
+    }
+
+    /// Has each wait on this source from now on tell, as it begins, how much
+    /// real time it waits at most, `None` for one that waits for no time: a
+    /// test that hears so knows that a wait has begun, and for what, and
+    /// needs no time of its own.
+    #[cfg(test)]
+    pub(crate) fn hear_waits(&self) -> Receiver<Option<Duration>> {
+        let (told, waits) = std::sync::mpsc::channel();
+        self.lock().waits = Some(told);
+        waits
     }
 
     fn lock(&self) -> MutexGuard<'_, Manual> {

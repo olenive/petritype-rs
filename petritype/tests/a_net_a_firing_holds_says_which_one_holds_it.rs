@@ -1,7 +1,7 @@
 //! A net that a firing around it holds, with a token it is carried by or at
 //! one of its ports, launches nothing (`rules/nets-inside-nets.md` 5, 20).
 //! Asked itself, where something is enabled in it, it waits for that firing:
-//! the last kind of answer, `Waiting::Held` with no token, which names the
+//! the first kind of answer, `Waiting::Held` with no token, which names the
 //! firing (`rules/time.md` 20). A Rust net sees no net around it, so the
 //! answer is given to a reader that asks from around, as the runner does
 //! (`Net::waiting_inside`). A scope is refused on a net so held, so no run
@@ -157,44 +157,202 @@ fn a_net_inside_a_net_so_held_says_so_too_and_no_run_begins_there() {
     gate.open();
 }
 
-/// The order of `rules/time.md` 20: a firing reserved, and what is due later
-/// on the clock, go before it.
-#[test]
-fn what_the_kinds_before_it_say_goes_first_and_nothing_is_said_where_nothing_is_enabled() {
-    let asked = |make: &dyn Fn(&mut NetBuilder), reserves: bool| {
-        let mut van = exposed();
-        make(&mut van);
-        let (mut net, vans, gate) = city(van);
-        if reserves {
-            let token = net.tokens(vans).next().unwrap().0;
-            net.nested_scope(vans, token, |nets| fire(&mut *nets[0].1, "Ring"))
+/// What else waits in the van's net: `Ring`, which has a bell to take.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Beside {
+    Nothing,
+    /// Reserved, waiting for its launch.
+    Reserved,
+    /// Timed, due in two minutes, and in one.
+    TimedLater,
+    TimedDue,
+    /// Between tries, the next due in two minutes, and in one.
+    TryLater,
+    TryDue,
+    /// Between tries, its transition switched off.
+    SwitchedOff,
+}
+
+/// How `Move` holds the van's net.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum By {
+    Reading,
+    Taking,
+    ItsPort,
+}
+
+/// What the van's net, held by `Move`, waits for: `Work` enabled in it where
+/// it `works`, on a thread where the one there is is `Move`'s, and `beside`
+/// it `Ring`; asked a minute past nine where something came due then.
+fn asked(works: Option<bool>, beside: Beside, by: By) -> (Net, Option<Waiting>, Gate) {
+    let mut van = exposed();
+    let door = van.place::<u32>("Door");
+    van.port(door);
+    van.seed(door, [1]);
+    if let Some(on_a_thread) = works {
+        let jobs = van.place::<u32>("Jobs");
+        van.seed(jobs, [1]);
+        let take = (TakeArc::new(jobs).named("job"),);
+        let mut work = van.transition("Work", take, (), |_: Lent<u32>| {});
+        if !on_a_thread {
+            work.inline();
+        }
+    }
+    if beside != Beside::Nothing {
+        let bells = van.place::<u32>("Bells");
+        van.seed(bells, [1]);
+        let take = (TakeArc::new(bells).named("bell"),);
+        let mut ring = van.transition("Ring", take, (), |_: Lent<u32>| {
+            Err::<(), _>(std::io::Error::other("declined"))
+        });
+        ring.inline();
+        match beside {
+            Beside::Reserved => ring.waits_for_launch(),
+            Beside::TimedLater => ring.timing(Timing::after(2 * MINUTE)),
+            Beside::TimedDue => ring.timing(Timing::after(MINUTE)),
+            Beside::TryLater => ring.tries(2).wait_between_tries(Timing::after(2 * MINUTE)),
+            _ => ring.tries(2).wait_between_tries(Timing::after(MINUTE)),
+        };
+    }
+    let mut b = exposed();
+    b.clock(Clock::simulated(nine()));
+    let gate = Gate::new();
+    let held = gate.clone();
+    let van = van.build().unwrap();
+    let vans = if by == By::ItsPort {
+        let vans = b.subnet_place("Vans", van);
+        let read = (ReadArc::new(b.port_of::<u32>(vans, "Door")).named("van"),);
+        b.transition("Move", read, (), move |_: &u32| held.pass());
+        vans.id()
+    } else {
+        let vans = b.place_nested::<Net>("Vans");
+        b.stepping(vans, Stepping::Passive);
+        b.seed(vans, [van]);
+        if by == By::Reading {
+            let read = (ReadArc::new(vans).named("van"),);
+            b.transition("Move", read, (), move |_: &Net| held.pass());
+        } else {
+            let take = (TakeArc::new(vans).cancels_reserved().named("van"),);
+            b.transition("Move", take, (), move |_: Lent<Net>| held.pass());
+        }
+        vans.id()
+    };
+    let mut net = b.build().unwrap();
+    net.set_thread_limit(1.try_into().unwrap());
+    let token = net.tokens(vans).next().map(|(token, _)| token);
+    let begins = |van: &mut Net| {
+        if !matches!(
+            beside,
+            Beside::Nothing | Beside::TimedLater | Beside::TimedDue
+        ) {
+            fire(van, "Ring");
+        }
+        if beside == Beside::SwitchedOff {
+            van.switch_off(van.transition_named("Ring").unwrap())
                 .unwrap();
         }
-        fire(&mut net, "Move");
-        let found = net
-            .waiting_inside(depot(&net, vans))
-            .map(|(found, _)| found);
-        gate.open();
-        found
     };
-    assert_eq!(asked(&|_| {}, false), None);
-    let work = |b: &mut NetBuilder| {
-        taking(b, "Work");
+    match token {
+        None => net.subnet_scope(vans, begins).unwrap(),
+        Some(token) => net
+            .nested_scope(vans, token, |nets| begins(&mut *nets[0].1))
+            .unwrap(),
+    }
+    fire(&mut net, "Move");
+    if matches!(beside, Beside::TimedDue | Beside::TryDue) {
+        net.advance_by(MINUTE).unwrap();
+    }
+    let van = match token {
+        None => net.subnet(vans).unwrap(),
+        Some(token) => match net.taken_token(vans, token) {
+            Some(taken) => taken.nested().unwrap()[0].1,
+            None => net.nested(vans, token).unwrap()[0].1,
+        },
     };
-    assert!(matches!(asked(&work, false), Some(Waiting::Held(_))));
-    let reserved = |b: &mut NetBuilder| {
-        work(b);
-        taking(b, "Ring").waits_for_launch();
+    let found = net.waiting_inside(van).map(|(found, _)| found);
+    (net, found, gate)
+}
+
+const BYS: [By; 3] = [By::Reading, By::Taking, By::ItsPort];
+
+/// Nothing in a held net launches, a reservation included, so its holder is
+/// the cause, and goes before a firing reserved there, a thread, what is
+/// due, a switch and the clock (`rules/time.md` 20).
+#[test]
+fn the_firing_that_holds_it_goes_before_whatever_else_waits_there() {
+    for by in BYS {
+        for on_a_thread in [false, true] {
+            for beside in [
+                Beside::Nothing,
+                Beside::Reserved,
+                Beside::TimedLater,
+                Beside::TimedDue,
+                Beside::TryLater,
+                Beside::TryDue,
+                Beside::SwitchedOff,
+            ] {
+                let case = format!("{by:?}, {beside:?}, on a thread {on_a_thread}");
+                let (net, found, gate) = asked(Some(on_a_thread), beside, by);
+                let Some(Waiting::Held(held)) = found else {
+                    panic!("{case}: {found:?}");
+                };
+                assert_eq!((held.token, held.path.len()), (None, 0), "{case}");
+                let holder = held.holder;
+                assert_eq!(
+                    (holder.firing, holder.name.as_str(), holder.path),
+                    (FiringId::new(1), "Move", None),
+                    "{case}"
+                );
+                drop(net);
+                gate.open();
+            }
+        }
+    }
+}
+
+/// The firing that holds the net keeps nothing enabled from launching: the
+/// other kinds answer as they would, what is due with that firing.
+#[test]
+fn with_nothing_enabled_there_what_waits_there_answers() {
+    for by in BYS {
+        for beside in [
+            Beside::Nothing,
+            Beside::Reserved,
+            Beside::TryLater,
+            Beside::TryDue,
+            Beside::SwitchedOff,
+        ] {
+            let (_net, found, gate) = asked(None, beside, by);
+            let said = match &found {
+                None => ("nothing", false),
+                Some(Waiting::Launch(_)) => ("launch", false),
+                Some(Waiting::Clock(clock)) => ("clock", clock.holder.is_some()),
+                Some(Waiting::Switch(_)) => ("switch", false),
+                Some(other) => panic!("{by:?}, {beside:?}: {other:?}"),
+            };
+            let expected = match beside {
+                Beside::Nothing => ("nothing", false),
+                Beside::Reserved => ("launch", false),
+                Beside::TryDue => ("clock", true),
+                Beside::SwitchedOff => ("switch", false),
+                _ => ("clock", false),
+            };
+            assert_eq!(said, expected, "{by:?}, {beside:?}: {found:?}");
+            gate.open();
+        }
+    }
+}
+
+/// Asked of the net around, a net it holds still is named last.
+#[test]
+fn a_net_held_inside_the_net_asked_is_still_named_last() {
+    let (net, _, gate) = asked(Some(false), Beside::Reserved, By::Reading);
+    let found = net.waiting();
+    let Some(Waiting::Launch(launch)) = &found else {
+        panic!("{found:?}");
     };
-    assert!(matches!(asked(&reserved, true), Some(Waiting::Launch(_))));
-    let timed = |b: &mut NetBuilder| {
-        work(b);
-        taking(b, "Ring").timing(Timing::after(MINUTE));
-    };
-    let Some(Waiting::Clock(clock)) = asked(&timed, false) else {
-        panic!("Ring is due in a minute");
-    };
-    assert_eq!((clock.at, clock.holder), (nine() + MINUTE, None));
+    assert_eq!((launch.name.as_str(), launch.path.len()), ("Ring", 1));
+    gate.open();
 }
 
 /// `Tow`, whose cancel was asked, reads the token of a car with something

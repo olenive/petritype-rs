@@ -754,9 +754,8 @@ impl Net {
     /// again, the
     /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) of
     /// a firing in flight or between tries, and the next try of a firing
-    /// between tries whose transition is switched on and whose cancel was not
-    /// asked. `None` when nothing
-    /// is due. It may be before the clock's reading: what is due then is
+    /// between tries whose transition is switched on, neither for a firing
+    /// whose cancel was asked. `None` when nothing is due. It may be before the clock's reading: what is due then is
     /// late, or held up. A run at rest wakes for less: not for a timed
     /// transition or a recheck in a net no step enters, nor for anything in
     /// a net a firing has taken or holds still ([`Net::waiting`]).
@@ -875,7 +874,7 @@ impl Net {
 
     /// The net-time deadline of each firing of this net's own between
     /// tries whose transition declares one, whether or not that transition
-    /// is switched on.
+    /// is switched on, but for one whose cancel was asked.
     fn deadlines_between_tries(&self) -> Vec<SystemTime> {
         if !self.has_between_tries() {
             return Vec::new();
@@ -884,7 +883,7 @@ impl Net {
             .iter()
             .flat_map(|slot| &slot.flights)
             .filter(|flight| flight.is_between_tries())
-            .filter_map(|flight| flight.watch.deadline_at())
+            .filter_map(|flight| flight.deadline_due())
             .collect()
     }
 
@@ -917,7 +916,8 @@ impl Net {
 
     /// The earliest net-time deadline of a firing of this net's own between
     /// tries, or with `in_flight` in flight too, with its transition's index
-    /// and its id: the lowest id among those alike.
+    /// and its id, but for one whose cancel was asked: the lowest id among
+    /// those alike.
     fn earliest_deadline(&self, in_flight: bool) -> Option<(SystemTime, usize, FiringId)> {
         self.transitions
             .iter()
@@ -926,7 +926,7 @@ impl Net {
                 slot.flights
                     .iter()
                     .filter(move |flight| in_flight || flight.is_between_tries())
-                    .filter_map(move |flight| Some((flight.watch.deadline_at()?, index, flight.id)))
+                    .filter_map(move |flight| Some((flight.deadline_due()?, index, flight.id)))
             })
             .min_by_key(|&(at, _, firing)| (at, firing.0))
     }

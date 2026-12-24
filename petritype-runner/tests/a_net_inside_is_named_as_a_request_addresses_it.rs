@@ -729,9 +729,9 @@ fn a_reader_across_a_port_is_named_with_its_net() {
     }
 }
 
-/// A token at a subnet's port that a firing of the net around reads is told
-/// with that firing, named with its net: an inner net by template and
-/// nested id or by nested id alone. The loaded net around is named by the
+/// A subnet that a firing of the net around holds at its port is told with
+/// that firing, named with its net: an inner net by template and nested id or
+/// by nested id alone. The loaded net around is named by the
 /// name `load` gave it (`the_wire_tells_what_a_net_waits_for.rs`).
 #[test]
 fn a_holder_in_the_net_around_a_subnet_is_named_with_its_net() {
@@ -750,12 +750,12 @@ fn a_holder_in_the_net_around_a_subnet_is_named_with_its_net() {
             "get_state",
             json!({"path": [{"place": "Floor"}, {"place": "Desk"}]}),
         );
-        assert_eq!(desk["waiting"]["kind"], "free_token", "{net}: {desk:#}");
+        assert_eq!(desk["waiting"]["kind"], "held", "{net}: {desk:#}");
         assert_eq!(
             desk["waiting"]["words"],
-            read_by(
-                "File",
-                &format!("firing 1 of transition \"Glance\" of {floor}")
+            format!(
+                "the net has something enabled and is held by firing 1 of transition \"Glance\" \
+                 of {floor}, until it lands or is cancelled"
             ),
             "{net}"
         );

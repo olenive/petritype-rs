@@ -628,6 +628,13 @@ impl Flight {
         }
     }
 
+    /// The net-time deadline it is to reach, `None` where it has none, and
+    /// once its cancel was asked: it then ends as cancelled, never by its
+    /// deadline, which is due nowhere (`firing.md` 23, `time.md` 17).
+    pub(crate) fn deadline_due(&self) -> Option<SystemTime> {
+        self.watch.deadline_at().filter(|_| !self.cancel_asked())
+    }
+
     /// When its next try is due, while it is between tries.
     pub(crate) fn next_try_at(&self) -> Option<SystemTime> {
         match &self.stage {

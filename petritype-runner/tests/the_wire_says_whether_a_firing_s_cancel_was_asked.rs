@@ -29,7 +29,8 @@ fn exposed() -> NetBuilder {
 }
 
 /// The van's net: `Hold` reads the car in `Bay`, two at once, each firing
-/// reserved, or, where not `reserved`, `Tow` reads it between tries; and the
+/// reserved, or, where not `reserved`, `Tow` reads it between tries, its
+/// deadline half a minute on and its next try a minute; and the
 /// car has a bell to ring.
 fn depot(reserved: bool) -> Net {
     let mut car = exposed();
@@ -51,7 +52,8 @@ fn depot(reserved: bool) -> Net {
         b.transition("Tow", read, (), declined)
             .inline()
             .tries(2)
-            .wait_between_tries(Timing::after(MINUTE));
+            .wait_between_tries(Timing::after(MINUTE))
+            .net_time_deadline(Timing::after(MINUTE / 2));
     }
     b.build().unwrap()
 }
@@ -148,7 +150,7 @@ fn a_state_says_so_of_who_the_net_waits_for_and_names_no_try_that_will_not_come(
     for nested_id in [None, Some(depot.as_str())] {
         let state = city.state(nested_id);
         assert_eq!(says_so(&state), [""; 0]);
-        assert_eq!(state["clock"]["next_due"], "1970-01-01T00:01:00.000Z");
+        assert_eq!(state["clock"]["next_due"], "1970-01-01T00:00:30.000Z");
     }
     city.host.change(Net::cancel_in_flight);
     let state = city.state(None);
@@ -169,6 +171,7 @@ fn a_state_says_so_of_who_the_net_waits_for_and_names_no_try_that_will_not_come(
     assert_eq!(state["waiting"]["holder"]["transition"], "Tow");
     let tow = &state["transitions"]["Tow"]["between_tries"][0];
     assert_eq!(tow["next_try_at"], "1970-01-01T00:01:00.000Z");
+    assert_eq!(tow["deadline_at"], "1970-01-01T00:00:30.000Z");
     let car = state["marking"]["places"]["Bay"]["tokens"][0]["nets"][0]["nested_id"].clone();
     let state = city.state(car.as_str());
     assert_eq!(state["held_by"].as_array().unwrap().len(), 1);
@@ -191,8 +194,12 @@ fn a_held_line_says_so_of_a_firing_that_still_holds_the_net() {
             "marking.places.Bay.tokens.held_by",
             "transitions.Hold.reserved",
             "transitions.Hold.reserved.tokens.held_by",
+            "waiting.holder",
         ]
     );
+    // Neither waits for its launch: the car they hold is what is told.
+    assert_eq!(state["waiting"]["kind"], "held");
+    assert_eq!(state["waiting"]["holder"]["transition"], "Hold");
     city.gate.open();
     city.returns.recv_timeout(PATIENCE).expect("it returns");
     let (_, lines) = city.host.change(|net| net.catch_up_deep().unwrap());

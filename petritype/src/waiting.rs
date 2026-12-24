@@ -20,14 +20,15 @@ use crate::thread_limit::{InUse, ThreadsElsewhere};
 
 /// What a net waits for where a run that went on would launch nothing
 /// ([`Net::waiting`]), and it is not quiescent: the first of these kinds
-/// that holds, in this order. Each carries [`words`](Waiting::words), the
+/// that holds, in this order, but for the net asked itself held, which goes
+/// before them all ([`Held`](Waiting::Held)). Each carries [`words`](Waiting::words), the
 /// sentence for people, and every value the sentence names as a field, each
 /// net named by its [`path`](Waiting::path) from the net asked down.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Waiting {
-    /// A firing reserved, here or in a net inside, waits for its
-    /// [launch](Net::launch) from outside.
+    /// A firing reserved whose cancel was not asked, here or in a net
+    /// inside, waits for its [launch](Net::launch) from outside.
     Launch(LaunchWaiting),
     /// In a net inside another, with nothing in flight in it or a net inside
     /// it: all that would launch waits for a thread that a firing outside
@@ -47,14 +48,17 @@ pub enum Waiting {
     FreeToken(FreeTokenWaiting),
     /// A net a token carries has something enabled, at any depth, and is
     /// held still by a firing that reads the token, or whose abandoned
-    /// function keeps it; or, asked from the net around, as the runner asks,
-    /// the net asked has, and is itself held.
+    /// function keeps it. Or, asked from the net around, as the runner asks,
+    /// the net asked has, and is itself held: nothing there launches until
+    /// that firing lets go, a reservation included, so this is then the first
+    /// answer.
     Held(HeldWaiting),
 }
 
 /// A firing reserved waits for its launch ([`Waiting::Launch`]): the first
-/// reserved in the order the tree is walked, this net's before those of the
-/// nets inside it, each net's in the order reserved.
+/// reserved whose cancel was not asked, in the order the tree is walked,
+/// this net's before those of the nets inside it, each net's in the order
+/// reserved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LaunchWaiting {
@@ -509,8 +513,8 @@ impl Net {
     /// but that a firing of a net around it, up to this one, that holds it
     /// is seen: what is due there and waits until that firing lets go is
     /// then the clock's answer, with that firing as its
-    /// [`holder`](ClockWaiting::holder); and where something is enabled there
-    /// and no kind before it holds, the answer is that the net is itself held
+    /// [`holder`](ClockWaiting::holder); but where something is enabled there
+    /// the first answer of all is that the net is itself held
     /// ([`HeldWaiting`] with no token), by that firing. Such a holder's
     /// [`path`](WaitingHolder::path) is `None`, no way down from `asked`
     /// leading to its net, whose id comes beside the answer.
@@ -543,8 +547,9 @@ impl Net {
 
     /// [`waiting`](Net::waiting), this net looked at from `seen`, with the
     /// net of a holder no way down from this one leads to. A net itself held
-    /// launches nothing, so that what is due in it, or else what would launch
-    /// there were it let go, is its answer.
+    /// launches nothing, so that what would launch there were it let go is no
+    /// reason to answer nothing: that firing is its answer, or else what is
+    /// due in it.
     fn waiting_seen(&self, seen: Seen<'_>) -> Option<(Waiting, Option<NetId>)> {
         let _work = self.begin_need();
         if seen.held == HeldAs::Free || self.due_and_held(seen).is_none() {
@@ -1030,7 +1035,9 @@ impl Net {
     }
 
     /// The first kind of [`Waiting`] that holds, nothing able to launch but
-    /// for a thread a firing outside has;
+    /// for a thread a firing outside has: the firing that holds this net,
+    /// where something is enabled in it, since nothing there launches until
+    /// that lets go, a reservation included; else the kinds in their order;
     /// `stuck`, where given, what the net waits for on the clock, and else
     /// what is due in a net a firing holds, `seen` where this net is looked
     /// at from ([`due_and_held`](Net::due_and_held)). With the net of a
@@ -1040,28 +1047,24 @@ impl Net {
         stuck: Option<OnClock>,
         seen: Seen<'_>,
     ) -> Option<(Waiting, Option<NetId>)> {
+        if let Some((held, whose)) = self.held_itself(seen) {
+            return Some((Waiting::Held(held), Some(whose)));
+        }
         let stuck = stuck.or_else(|| self.due_waiting(self.due_and_held(seen)?, seen));
         let left_due = stuck.is_some();
         let (clock, around) = match stuck {
             Some(OnClock { clock, around }) => (Some(clock), around),
             None => (self.clock_waiting(), None),
         };
-        let mut around = around;
-        self.first_beside(clock, left_due, seen, &mut around)
+        self.first_beside(clock, left_due)
             .map(|waiting| (waiting, around))
     }
 
     /// [`first_waiting`](Net::first_waiting), the net waiting for `clock` on
     /// the clock, for something due already where `left_due`: the one place
-    /// that keeps the order of the kinds (`time.md` 20). `around` becomes the
-    /// net of the firing that holds this net, where the answer names one.
-    fn first_beside(
-        &self,
-        clock: Option<ClockWaiting>,
-        left_due: bool,
-        seen: Seen<'_>,
-        around: &mut Option<NetId>,
-    ) -> Option<Waiting> {
+    /// that keeps the order of the kinds beside the firing that holds this
+    /// net itself (`time.md` 20).
+    fn first_beside(&self, clock: Option<ClockWaiting>, left_due: bool) -> Option<Waiting> {
         if let Some((path, (firing, transition, name))) = self.first_reserved() {
             return Some(Waiting::Launch(LaunchWaiting {
                 words: format!(
@@ -1088,10 +1091,6 @@ impl Net {
         if let Some(free) = self.tokens_within(self, &mut Vec::new()) {
             return Some(Waiting::FreeToken(free));
         }
-        if let Some((held, whose)) = self.held_itself(seen) {
-            *around = Some(whose);
-            return Some(Waiting::Held(held));
-        }
         self.held_within(self, &mut Vec::new()).map(Waiting::Held)
     }
 
@@ -1112,8 +1111,9 @@ impl Net {
     }
 
     /// The first firing reserved in this net, by id, or else in a net
-    /// inside it, at rest or taken, in walk order, a firing between tries
-    /// not among them: the way down to its net, and it with its transition.
+    /// inside it, at rest or taken, in walk order: the way down to its net,
+    /// and it with its transition. A firing between tries is not among them,
+    /// nor one whose cancel was asked, which never launches (`firing.md` 23).
     fn first_reserved(&self) -> Option<(Vec<PathStep>, (FiringId, TransitionId, String))> {
         if self.summary().reserved == 0 {
             return None;
@@ -1125,7 +1125,7 @@ impl Net {
             .flat_map(|(index, slot)| {
                 slot.flights
                     .iter()
-                    .filter(|flight| flight.is_reserved())
+                    .filter(|flight| flight.is_reserved() && !flight.cancel_asked())
                     .map(move |flight| (flight.id, index))
             })
             .min_by_key(|(id, _)| id.0);

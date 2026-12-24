@@ -395,7 +395,8 @@ impl Net {
 
     /// Each firing of this net's own between tries whose net-time deadline
     /// is at or before `by`, whatever its transition's switch says, by firing
-    /// id, with that instant and its transition.
+    /// id, with that instant and its transition; none whose cancel was asked,
+    /// which ends as cancelled.
     pub(crate) fn deadlines_passed_by(
         &self,
         by: SystemTime,
@@ -410,7 +411,7 @@ impl Net {
             .flat_map(|(index, slot)| slot.flights.iter().map(move |flight| (index, flight)))
             .filter(|(_, flight)| flight.is_between_tries())
             .filter_map(|(index, flight)| {
-                let at = flight.watch.deadline_at().filter(|at| *at <= by)?;
+                let at = flight.deadline_due().filter(|at| *at <= by)?;
                 Some((at, flight.id, TransitionId::new(index as u32)))
             })
             .collect();
@@ -973,9 +974,7 @@ impl Net {
             .flat_map(|(index, slot)| {
                 slot.flights
                     .iter()
-                    .filter(|flight| {
-                        flight.is_between_tries() && flight.watch.deadline_at() == Some(at)
-                    })
+                    .filter(|flight| flight.is_between_tries() && flight.deadline_due() == Some(at))
                     .map(move |flight| (flight.id, index))
             })
             .min_by_key(|(id, _)| id.0);
@@ -1230,8 +1229,8 @@ impl Net {
     /// its next try due, or reaches its net-time deadline: when a program
     /// that drives the tree from outside wakes to launch the try or fail
     /// the firing ([`catch_up_deep`](Net::catch_up_deep)). A try whose
-    /// transition is switched off, or whose firing's cancel was asked, or that
-    /// is due already, wakes nothing.
+    /// transition is switched off, or that is due already, wakes nothing, nor
+    /// does the try or the deadline of a firing whose cancel was asked.
     /// `None` when there is none.
     pub fn next_try_wake(&self) -> Option<SystemTime> {
         self.next_try_wake_since(self.now())
@@ -1262,7 +1261,7 @@ impl Net {
                     continue;
                 };
                 let next = (slot.switched_on && !flight.is_left()).then_some(between.next_try_at);
-                for at in next.into_iter().chain(flight.watch.deadline_at()) {
+                for at in next.into_iter().chain(flight.deadline_due()) {
                     if at > since && earliest.is_none_or(|earliest| at < earliest) {
                         *earliest = Some(at);
                     }

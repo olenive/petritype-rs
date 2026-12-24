@@ -245,6 +245,21 @@ fn clock(
     clock
 }
 
+/// The answer of the till itself, where `Charge` is enabled: the firing that
+/// holds the net goes before what is due there.
+fn held(nested_id: &str, (by, state, until): (&str, &str, &str)) -> Value {
+    json!({
+        "kind": "held",
+        "words": format!(
+            "the net has something enabled and is held by firing 1 of transition {by:?} of net \
+             \"yard\", until it {until}"
+        ),
+        "path": [{"place": "Bay", "token": "0", "net": ""}],
+        "nested_id": nested_id,
+        "holder": {"firing": 1, "transition": by, "state": state},
+    })
+}
+
 const RESERVED: &str = "lands or is cancelled";
 
 fn beside(by: &str, clock: Value) -> Value {
@@ -268,8 +283,7 @@ fn the_loaded_net_the_held_net_and_a_net_that_stops_or_idles_name_the_thing_and_
                 let mut h = H::load(net, false, rate);
                 let till = h.till_in(None);
                 h.answer("fire", json!({"transition": by}));
-                let before = h.state(Some(&till))["waiting"]["holder"].clone();
-                assert!(before.is_null(), "{case}: not yet due");
+                let before = h.state(Some(&till))["waiting"].clone();
                 h.answer("advance", json!({}));
                 let name = |value: Value| match net {
                     "yard" => value,
@@ -283,7 +297,8 @@ fn the_loaded_net_the_held_net_and_a_net_that_stops_or_idles_name_the_thing_and_
                 let holds = (by, held_as, RESERVED);
                 let waiting = name(beside(by, clock(&till, false, holds, true)));
                 assert_eq!(h.state(None)["waiting"], waiting, "{case}");
-                let held = name(clock(&till, false, holds, false));
+                let held = name(held(&till, holds));
+                assert_eq!(before, held, "{case}: not yet due");
                 assert_eq!(h.state(Some(&till))["waiting"], held, "{case}");
                 let lines = h.lines("start", json!({}));
                 let line = lines.iter().find(|line| line["method"] == told);
@@ -333,8 +348,7 @@ fn both_nets_say_it_while_the_firing_is_in_flight() {
         let holds = (by, held_as, "lands");
         let waiting = clock(&till, false, holds, true);
         assert_eq!(h.state(None)["waiting"], waiting, "{by}");
-        let held = clock(&till, false, holds, false);
-        assert_eq!(h.state(Some(&till))["waiting"], held, "{by}");
+        assert_eq!(h.state(Some(&till))["waiting"], held(&till, holds), "{by}");
         h.gate.open();
     }
 }

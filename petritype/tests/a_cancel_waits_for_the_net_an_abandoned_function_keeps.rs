@@ -14,7 +14,7 @@ use petritype::control::Value;
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     Clock, Event, FailureKind, Firing, Lent, Loan, ManualTime, Net, NetBuilder, NetError, PlaceId,
-    ReadArc, ReadLoan, Reservation, Stepping, TakeArc, Timing, TokenId, TransitionId, Waiting,
+    ReadArc, ReadLoan, Reservation, Stepping, TakeArc, Timing, TokenId, TransitionId,
 };
 
 mod support;
@@ -632,8 +632,8 @@ fn a_firing_past_its_deadline_as_the_cancel_asks_fails_by_it() {
     );
 }
 
-/// The kept net says what waits there and the firing whose function keeps it
-/// as it does for any firing that waits there.
+/// The kept net lists what waits there and says whose function keeps it. It
+/// waits for none of it: nothing there launches again.
 #[test]
 fn the_kept_net_says_what_waits_there_and_what_keeps_it() {
     for waits in WAITS {
@@ -650,8 +650,7 @@ fn the_kept_net_says_what_waits_there_and_what_keeps_it() {
         let charge = asked[0].id();
         match waits {
             Waits::Reserved => {
-                let waiting = city.depot().waiting();
-                assert!(matches!(waiting, Some(Waiting::Launch(it)) if it.firing == charge));
+                assert_eq!(city.depot().waiting(), None);
                 assert_eq!(city.depot().firings_reserved()[0].firing, charge);
             }
             Waits::BetweenTries => {

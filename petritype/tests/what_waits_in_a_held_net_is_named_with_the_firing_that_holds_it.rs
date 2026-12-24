@@ -4,8 +4,10 @@
 //! firing (`ClockWaiting::holder`): a timed transition, a due try and a
 //! deadline between tries alike, in the net around, whatever is in flight,
 //! in the held net, looked at from the net around, as the runner asks it,
-//! and as a run ends (`rules/time.md` 20). No test sleeps: clocks stand
-//! still, and a function on a thread waits at a gate.
+//! and as a run ends (`rules/time.md` 20). In the held net itself a timed
+//! transition is enabled, and the firing that holds the net then goes before
+//! what is due (`Waiting::Held`). No test sleeps: clocks stand still, and a
+//! function on a thread waits at a gate.
 
 use std::num::NonZeroUsize;
 use std::time::Duration;
@@ -13,12 +15,12 @@ use std::time::Duration;
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     Clock, ClockWaiting, DueKind, FiringId, HolderState, Launch, Lent, Net, NetBuilder, PathStep,
-    PlaceId, ReadArc, Reservation, Stepping, TakeArc, Timing, TransitionId, Waiting,
+    PlaceId, ReadArc, Reservation, Stepping, TakeArc, Timing, TransitionId, Waiting, WaitingHolder,
 };
 
 mod support;
 use support::gate::Gate;
-use support::held::{BY_ITS_TOKEN, HOLDS, HOW, Holds, How, MINUTE, What, Yard, nine, till};
+use support::held::{BY_ITS_TOKEN, HOLDS, HOW, Holds, How, MINUTE, What, Yard, begin, nine, till};
 
 const SINCE: &str = "2026-12-12T09:01:00.000Z";
 
@@ -66,6 +68,19 @@ fn on_clock(waiting: Option<Waiting>) -> Option<ClockWaiting> {
     }
 }
 
+/// The firing that holds the net asked, which the answer names whether it
+/// says that the net is held or what is due there.
+fn holder_of(waiting: Waiting) -> WaitingHolder {
+    match waiting {
+        Waiting::Clock(clock) => clock.holder.expect("due in a held net"),
+        Waiting::Held(held) => {
+            assert_eq!((held.token, held.path.len()), (None, 0));
+            held.holder
+        }
+        other => panic!("no holder: {other:?}"),
+    }
+}
+
 /// The names of the places on `path` down from `net`.
 fn places(net: &Net, path: &[PathStep]) -> Vec<String> {
     let mut at = Some(net);
@@ -105,17 +120,24 @@ fn what_is_due_in_a_held_net_is_named_with_its_instant_and_the_firing_that_holds
                     let around = on_clock(yard.net.waiting());
                     let held = yard.net.waiting_inside(yard.till());
                     let whose = held.as_ref().and_then(|(_, whose)| *whose);
-                    (around, on_clock(held.map(|(held, _)| held)), whose)
+                    (around, held.map(|(held, _)| held), whose)
+                };
+                // Of the held net itself, where `Charge` is enabled.
+                let enabled = what == What::Timed;
+                let on_its_clock = |held: Option<Waiting>| match held {
+                    Some(Waiting::Held(_)) if enabled => None,
+                    other => on_clock(other),
                 };
                 let (around, held, _) = asked(&yard);
-                for before in [around, held].into_iter().flatten() {
+                let was_held = held.clone();
+                for before in [around, on_its_clock(held)].into_iter().flatten() {
                     assert_eq!(before.holder, None, "{case}: nothing is due yet");
                 }
                 yard.net.advance().unwrap();
                 let (around, held, whose) = asked(&yard);
                 if what == What::Deadline && holds == Holds::AtItsPort {
                     // It fails its firing at the next call.
-                    for found in [around, held].into_iter().flatten() {
+                    for found in [around, on_clock(held)].into_iter().flatten() {
                         assert!(matches!(found.what, DueKind::Try(_)), "{case}");
                         let expected = (nine() + 2 * MINUTE, None);
                         assert_eq!((found.at, found.holder), expected, "{case}");
@@ -124,8 +146,25 @@ fn what_is_due_in_a_held_net_is_named_with_its_instant_and_the_firing_that_holds
                     continue;
                 }
                 assert_eq!(whose, Some(yard.net.id()), "{case}");
+                if enabled {
+                    assert_eq!(held, was_held, "{case}: whether it is due or not");
+                    let holder = holder_of(held.clone().expect("Move holds the till"));
+                    assert_eq!(
+                        (holder.firing, holder.transition, holder.name.as_str()),
+                        (FiringId::new(1), yard.mover, "Move"),
+                        "{case}"
+                    );
+                    assert_eq!(
+                        (holder.state, holder.path),
+                        (state_of(holds, how), None),
+                        "{case}"
+                    );
+                }
+                let held = (!enabled).then(|| on_clock(held));
                 let (kind, words) = called(what);
-                for (is_around, found) in [(true, around), (false, held)] {
+                for (is_around, found) in
+                    std::iter::once((true, around)).chain(held.map(|held| (false, held)))
+                {
                     let case = format!("{case}, the net around {is_around}");
                     let found = found.unwrap_or_else(|| panic!("{case}: no clock"));
                     assert_eq!((found.at, found.what), (nine() + MINUTE, kind), "{case}");
@@ -156,7 +195,7 @@ fn what_is_due_in_a_held_net_is_named_with_its_instant_and_the_firing_that_holds
                 }
                 yard.let_go(how);
                 let (around, held, _) = asked(&yard);
-                for after in [around, held].into_iter().flatten() {
+                for after in [around, on_clock(held)].into_iter().flatten() {
                     assert_eq!(after.holder, None, "{case}: let go");
                 }
             }
@@ -324,7 +363,7 @@ fn what_waits_in_a_held_net_goes_before_what_is_due_later_and_after_what_would_l
     let (held, _) = net
         .waiting_inside(inner(&net))
         .expect("the held net says it");
-    assert!(on_clock(Some(held)).unwrap().holder.is_some());
+    assert_eq!(holder_of(held).name, "Look");
 }
 
 #[test]
@@ -336,7 +375,7 @@ fn of_two_firings_that_read_the_token_the_first_listed_is_named() {
     net.advance().unwrap();
     let named = |net: &Net| {
         let (found, _) = net.waiting_inside(inner(net)).unwrap();
-        let firing = on_clock(Some(found)).unwrap().holder.unwrap().firing;
+        let firing = holder_of(found).firing;
         assert_eq!(firing, net.net_held_by(inner(net).id())[0].firing);
         firing
     };
@@ -397,12 +436,19 @@ fn of_two_held_nets_the_first_due_is_named() {
     }
 }
 
-/// The till is a subnet of the net whose token is read.
+/// The till is a subnet of the net whose token is read. `Charge`, timed, is
+/// enabled there, in the net asked or in one a step of it enters.
 #[test]
 fn a_net_inside_the_held_net_says_it_too() {
+    for what in [What::Try, What::Timed] {
+        inside_the_held_net(what);
+    }
+}
+
+fn inside_the_held_net(what: What) {
     let mut middle = NetBuilder::new();
     middle.exposed();
-    middle.subnet_place("Till", till(What::Timed));
+    let seat = middle.subnet_place("Till", till(what)).id();
     let mut b = NetBuilder::new();
     b.exposed();
     b.clock(Clock::simulated(nine()));
@@ -414,15 +460,25 @@ fn a_net_inside_the_held_net_says_it_too() {
         .waits_for_launch()
         .id();
     let mut net = b.build().unwrap();
+    let token = net.tokens(bay.id()).next().unwrap().0;
+    net.nested_scope(bay.id(), token, |nets| {
+        nets[0].1.subnet_scope(seat, |till| begin(till, what))
+    })
+    .unwrap()
+    .unwrap();
     net.fire(look).unwrap();
     net.advance().unwrap();
     let middle = inner(&net);
-    let till = middle.subnet(middle.place_named("Till").unwrap()).unwrap();
+    let till = middle.subnet(seat).unwrap();
     for (asked, way) in [(till, &[][..]), (middle, &["Till"])] {
         let (found, whose) = net.waiting_inside(asked).unwrap();
-        let found = on_clock(Some(found)).unwrap();
-        assert_eq!(places(asked, &found.path), way);
-        let holder = found.holder.unwrap();
+        if what == What::Try {
+            let found = on_clock(Some(found.clone())).expect("the try is due");
+            assert_eq!(places(asked, &found.path), way);
+        } else {
+            assert!(matches!(found, Waiting::Held(_)), "{found:?}");
+        }
+        let holder = holder_of(found);
         assert_eq!(
             (holder.name.as_str(), holder.state),
             ("Look", HolderState::Reads)
@@ -472,12 +528,12 @@ fn a_holder_in_a_net_inside_is_named_by_the_way_to_it() {
     );
     let yard = net.subnet(seat.id()).unwrap();
     let (found, whose) = net.waiting_inside(inner(yard)).unwrap();
-    assert_eq!(on_clock(Some(found)).unwrap().holder.unwrap().path, None);
+    assert_eq!(holder_of(found).path, None);
     assert_eq!(whose, Some(yard.id()));
 }
 
-/// `Mix`, which has the one thread, reads the net whose `Bake` is due and
-/// needs one.
+/// `Mix`, which has the one thread, reads the net where the next try of
+/// `Bake` is due and needs one.
 #[test]
 fn what_waits_in_a_held_net_goes_before_a_thread_its_holder_has() {
     let gate = Gate::new();
@@ -491,9 +547,10 @@ fn what_waits_in_a_held_net_goes_before_a_thread_its_holder_has() {
             "Bake",
             (TakeArc::new(dough).named("x"),),
             (),
-            |_: Lent<u32>| {},
+            |_: Lent<u32>| Err::<(), _>(std::io::Error::other("burnt")),
         )
-        .timing(Timing::after(MINUTE));
+        .tries(2)
+        .wait_between_tries(Timing::after(MINUTE));
     let mut b = NetBuilder::new();
     b.exposed();
     b.clock(Clock::simulated(nine()));
@@ -512,6 +569,12 @@ fn what_waits_in_a_held_net_goes_before_a_thread_its_holder_has() {
         threads: NonZeroUsize::new(1),
         wait: false,
     };
+    let token = net.tokens(bay.id()).next().unwrap().0;
+    net.nested_scope(bay.id(), token, |nets| {
+        let bake = nets[0].1.transition_named("Bake").unwrap();
+        nets[0].1.fire_with(bake, Launch::WAIT).unwrap();
+    })
+    .unwrap();
     net.fire_with(mix, one).unwrap();
     net.advance().unwrap();
     let (found, _) = net.waiting_inside(inner(&net)).unwrap();

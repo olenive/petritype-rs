@@ -591,6 +591,7 @@ mod nested;
 mod net;
 mod observe;
 mod one_call;
+mod outside;
 mod param;
 mod place;
 mod placement;
@@ -648,6 +649,8 @@ pub use error::{
 };
 #[cfg(feature = "serde")]
 pub use error::{NoJsonForm, TemplateError};
+#[doc(hidden)]
+pub use error::{ReasonKind, told_together};
 pub use event::{Event, FailureKind, InputToken, PlacedToken};
 pub use filter::{Comparison, Filter, FilterFunction, FilterOverAll, Operand, Parameter, Query};
 pub use firing::{

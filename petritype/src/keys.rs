@@ -556,12 +556,7 @@ impl KeysVtable {
         self.names
             .iter()
             .zip(values)
-            .find_map(|(name, value)| match value {
-                Some(KeyValue::Float(fraction)) if !fraction.is_finite() => {
-                    Some((*name, KeyValue::Float(*fraction)))
-                }
-                _ => None,
-            })
+            .find_map(|(name, value)| Some((*name, not_finite(value.as_ref())?)))
     }
 
     /// One token's values, in declaration order, `None` for a key it lacks.
@@ -899,6 +894,17 @@ pub(crate) fn key_at(slot: &PlaceSlot, at: usize, name: &str) -> Option<KeyValue
     let keys = slot.meta.keys.as_ref()?;
     let position = keys.names.iter().position(|each| *each == name)?;
     value_at(slot, at, position)
+}
+
+/// `value`, where its place refuses it: a number with a fraction that is
+/// not finite.
+pub(crate) fn not_finite(value: Option<&KeyValue>) -> Option<KeyValue> {
+    match value {
+        Some(KeyValue::Float(fraction)) if !fraction.is_finite() => {
+            Some(KeyValue::Float(*fraction))
+        }
+        _ => None,
+    }
 }
 
 /// The value of the key at `position` among its place's keys of the token

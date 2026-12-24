@@ -4288,7 +4288,7 @@ mod tests {
             assert!(
                 matches!(
                     net.drain_events().collect::<Vec<_>>()[..],
-                    [Event::FunctionReturned { firing, .. }] if firing == FiringId(1)
+                    [Event::FunctionReturned { firing, .. }] if firing == FiringId::new(1)
                 ),
                 "its return is told at the call"
             );

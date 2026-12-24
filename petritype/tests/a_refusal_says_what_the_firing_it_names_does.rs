@@ -67,16 +67,18 @@ fn start(net: &mut Net, under: Under) {
 fn says(refused: &NetError, under: Under) {
     let NetError::InFlight {
         name,
-        reserved: true,
+        reserved,
         between_tries,
         ..
     } = refused
     else {
         panic!("{under:?}: {refused:?}");
     };
+    // A firing between tries is not said to be reserved.
+    let waits = under == Under::BetweenTries;
     assert_eq!(
-        (name.as_str(), *between_tries),
-        ("Fetch", under == Under::BetweenTries)
+        (name.as_str(), *reserved, *between_tries),
+        ("Fetch", !waits, waits)
     );
     let own = format!("transition \"Fetch\" (TransitionId(0)) {}", words(under));
     assert!(refused.to_string().starts_with(&own), "{refused}");
@@ -111,8 +113,8 @@ fn a_firing_between_tries_is_said_to_be_between_tries() {
         b.seed(sheds, [net]);
         let built = b.build().expect_err("a net under way built in");
         assert!(
-            matches!(built, BuildError::InFlight { reserved: true, between_tries, .. }
-                if between_tries == (under == Under::BetweenTries)),
+            matches!(built, BuildError::InFlight { reserved, between_tries, .. }
+                if between_tries == (under == Under::BetweenTries) && reserved != between_tries),
             "{built:?}"
         );
         let said = format!("transition \"Fetch\" (TransitionId(0)) {}", words(under));
@@ -128,7 +130,29 @@ fn a_firing_between_tries_is_said_to_be_between_tries() {
         yard.nested_scope(sheds.id(), shed, |nets| start(nets[0].1, under))
             .unwrap();
         let removed = yard.remove(sheds.id(), shed).expect_err("a busy carrier");
-        says(&removed, under);
+        // A refused write tells each firing for itself, the first by id
+        // first: here the one between tries.
+        let NetError::InFlight { also, .. } = &removed else {
+            panic!("{under:?}: {removed:?}");
+        };
+        match under {
+            Under::Both => {
+                assert!(matches!(
+                    removed,
+                    NetError::InFlight {
+                        reserved: false,
+                        between_tries: true,
+                        ..
+                    }
+                ));
+                assert_eq!(also.len(), 1, "{also:?}");
+                says(&also[0], Under::Reserved);
+            }
+            _ => {
+                says(&removed, under);
+                assert!(also.is_empty(), "{also:?}");
+            }
+        }
     }
 }
 

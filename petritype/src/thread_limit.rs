@@ -422,7 +422,7 @@ mod tests {
         let two = ThreadLimit::of(limit(2), Arc::clone(&tree));
         let call = |firing| Call {
             per_thread: n(1),
-            firing: FiringId(firing),
+            firing: FiringId::new(firing),
             transition: TransitionId::new(0),
             name: String::from("Work"),
             net: String::from("shop"),

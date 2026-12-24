@@ -1442,6 +1442,7 @@ fn is_no_most(error: &NetError) -> bool {
             arc,
             reached,
             capacity: 4,
+            ..
         } if place == "Stop" && transition == "Board" && arc == "bus" && reached == "Seats"
     )
 }
@@ -1718,6 +1719,7 @@ fn refused_by(error: &NetError, transition: &str) -> bool {
             arc,
             reached,
             capacity: 4,
+            ..
         } if place == "Lot" && named == transition && arc == "bus" && reached == "Seats"
     )
 }

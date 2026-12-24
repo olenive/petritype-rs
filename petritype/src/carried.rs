@@ -157,7 +157,7 @@ impl<'a> CarriedNet<'a> {
         }
         self.net
             .read_keys(place, token)
-            .map_err(|refused| hold.refuse_write(self.net.id(), NetError::KeyRefused(refused)))
+            .map_err(|refused| hold.refuse_write(self.net.id(), (*refused).into()))
     }
 
     /// The checks every write makes first: the firing has not been
@@ -187,12 +187,7 @@ impl<'a> CarriedNet<'a> {
             return Err(match held_in {
                 Some((inner, at)) => hold.refuse_write(
                     inner.id(),
-                    NetError::EncapsulatedNet {
-                        net: inner.display_name(),
-                        place: Some(inner.place_name(at)),
-                        act,
-                        why: EncapsulatedRefusal::Deeper,
-                    },
+                    inner.shut(&inner.place_name(at), act, EncapsulatedRefusal::Deeper),
                 ),
                 None => {
                     hold.refuse_write(self.net.id(), NetError::NoSuchPlace { place: place.id() })
@@ -333,6 +328,7 @@ impl<'a> CarriedNet<'a> {
                     place: place.id(),
                     name: name(),
                     token,
+                    also: Box::default(),
                 },
             ));
         };

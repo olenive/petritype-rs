@@ -55,7 +55,7 @@ const WORDS: &str = "a token for place \"Pairs\" carries two nets named \"twin\"
                      are known by their names, so each has one of its own";
 
 fn shares_a_name(refused: &NetError) -> bool {
-    matches!(refused, NetError::NetsShareName { place, name } if place == "Pairs" && name == "twin")
+    matches!(refused, NetError::NetsShareName { place, name, .. } if place == "Pairs" && name == "twin")
 }
 
 /// A put and a command of such a token are refused, the net unchanged; a
@@ -89,7 +89,7 @@ fn a_seed_whose_nets_share_a_name_is_refused_as_the_net_is_built() {
     let refused = b.build().unwrap_err();
     assert!(matches!(
         &refused,
-        petritype::BuildError::NetsShareName { place, name } if place == "Pairs" && name == "twin"
+        petritype::BuildError::NetsShareName { place, name, .. } if place == "Pairs" && name == "twin"
     ));
     assert_eq!(refused.to_string(), WORDS);
 }
@@ -252,7 +252,7 @@ mod with_serde {
         twins[0]["twins"] = true.into();
         marking.insert("Pairs", twins);
         match net.import_marking(&marking) {
-            Err(CommandError::Net(NetError::NetsShareName { place, name })) => {
+            Err(CommandError::Net(NetError::NetsShareName { place, name, .. })) => {
                 assert_eq!((place.as_str(), name.as_str()), ("Pairs", "left"));
             }
             other => panic!("refused, not {other:?}"),

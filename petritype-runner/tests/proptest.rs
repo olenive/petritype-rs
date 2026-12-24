@@ -1877,13 +1877,19 @@ impl NestedHarness {
                     );
                 } else if let Some(nid) = self.last_bay_nested_id.clone() {
                     // Bay is currently reserved by `InspectBay`: injecting by
-                    // `nested_id` must be refused with `held_by_firing`.
+                    // `nested_id` must be refused with `held_by_firing`, after
+                    // `place_full` where `Cargo` has no room.
                     let resp = self.send(
                         "inject",
                         json!({"nested_id": nid, "place": "Cargo", "token": val}),
                     )?;
+                    let lead = resp["error"]["code"].as_str();
+                    let held = match lead {
+                        Some("place_full") => resp["error"]["data"]["also"][0]["code"].as_str(),
+                        lead => lead,
+                    };
                     prop_assert_eq!(
-                        resp["error"]["code"].as_str(),
+                        held,
                         Some("held_by_firing"),
                         "{}: inject into held bay must return held_by_firing: {:?}",
                         ctx,

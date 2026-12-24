@@ -826,8 +826,8 @@ impl Net {
         let order = |index: usize, kind: DueKind| match kind {
             DueKind::Fire => (0, index as u64),
             DueKind::Recheck => (1, index as u64),
-            DueKind::Deadline(firing) => (2, firing.0),
-            DueKind::Try(firing) => (3, firing.0),
+            DueKind::Deadline(firing) => (2, firing.get()),
+            DueKind::Try(firing) => (3, firing.get()),
         };
         [fires, rechecked, deadline, tried]
             .into_iter()
@@ -940,14 +940,19 @@ impl Net {
             .iter()
             .position(|slot| !slot.flights.is_empty());
         match holding {
-            Some(index) => Err(NetError::InFlight {
-                transition: TransitionId::of(self.id, index),
-                name: self.transitions[index].name.clone(),
-                path: Vec::new(),
-                reserved: !self.transitions[index].in_flight(),
-                between_tries: self.transitions[index].is_between_tries(),
-                names: None,
-            }),
+            Some(index) => {
+                let slot = &self.transitions[index];
+                let between_tries = slot.is_between_tries();
+                Err(NetError::InFlight {
+                    transition: TransitionId::of(self.id, index),
+                    name: slot.name.clone(),
+                    path: Vec::new(),
+                    reserved: !slot.in_flight() && !between_tries,
+                    between_tries,
+                    names: None,
+                    also: Box::default(),
+                })
+            }
             None => Ok(()),
         }
     }
@@ -984,6 +989,7 @@ impl Net {
                     path,
                     reserved,
                     between_tries,
+                    also: Box::default(),
                 });
             }
         });

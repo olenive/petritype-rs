@@ -8,7 +8,6 @@ use petritype::{Does, Event, Net, NetId, PlaceId, TokenId};
 use super::events::changed_places;
 use serde_json::Value;
 
-use crate::errors::{Named, Reached};
 use crate::protocol::{self, ErrorCode, PathStep};
 use crate::translate::{self, Names};
 
@@ -483,15 +482,6 @@ fn descend_step<'a, 's>(
     }
 }
 
-/// Where in `way`, the nets from the loaded one down to one inside it, the
-/// nearest encapsulated net around that one is.
-fn encapsulated_around(way: &[&Net]) -> Option<usize> {
-    way.split_last()?
-        .1
-        .iter()
-        .rposition(|net| net.is_encapsulated())
-}
-
 /// The net `levels` lead to from `net`, as the marking stands.
 pub(super) fn descend<'a>(net: &'a Net, levels: &[Level]) -> Option<&'a Net> {
     levels.iter().try_fold(net, |here, level| match *level {
@@ -697,30 +687,9 @@ impl Loaded {
         }
     }
 
-    /// The nets a refusal of a write at the net `levels` lead to can name:
-    /// that net, and the nearest encapsulated net on the way down to it, which is
-    /// the one whose shield the scopes of [`descend_mut`] lend it with.
-    /// `None` if the levels lead nowhere.
-    pub(super) fn reached(&self, levels: &[Level]) -> Option<Reached> {
-        let way = self.way(levels)?;
-        let named = |depth: usize| Named::new(way[depth], (depth == 0).then_some(self.name));
-        Some(Reached {
-            net: named(levels.len()),
-            around: encapsulated_around(&way).map(named),
-        })
-    }
-
-    /// The net `levels` lead to, with the nearest encapsulated net around
-    /// it, as [`reached`](Loaded::reached) names them.
-    pub(super) fn with_around(&self, levels: &[Level]) -> Option<(&Net, Option<&Net>)> {
-        let way = self.way(levels)?;
-        let around = encapsulated_around(&way).map(|depth| way[depth]);
-        Some((*way.last()?, around))
-    }
-
     /// The nets `levels` lead through, the loaded net first and the one they
     /// lead to last.
-    fn way(&self, levels: &[Level]) -> Option<Vec<&Net>> {
+    pub(super) fn way(&self, levels: &[Level]) -> Option<Vec<&Net>> {
         let mut way = vec![&self.net];
         for level in levels {
             way.push(descend(way.last()?, std::slice::from_ref(level))?);

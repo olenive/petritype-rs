@@ -545,12 +545,19 @@ fn room_reserved_or_freed_at_a_port_is_a_change_of_the_port() {
     );
     assert_eq!(inner["marking_stamp"], 1);
     // Load's firing, reserved with an arc on the port, holds the kiln still:
-    // nothing is written there from outside until it ends.
+    // nothing is written there from outside until it ends. The place has no
+    // room either, for that firing's, which is told first.
     let refused = h.error(
         "inject",
         json!({"place": "Kiln", "port": "Hatch", "token": 5}),
     );
-    assert_eq!(refused["code"], "held_by_firing");
+    assert_eq!(refused["code"], "place_full");
+    assert_eq!(refused["data"]["also"][0]["code"], "held_by_firing");
+    assert_eq!(
+        refused["data"]["also"][0]["message"],
+        "the subnet of place \"Kiln\" is held still while firing 1 of transition \"Load\", which \
+         has an arc on one of its ports, is reserved"
+    );
 
     let lines = h.send("launch", json!({"transition": "Load"}));
     let landed = told(&lines, "landed");

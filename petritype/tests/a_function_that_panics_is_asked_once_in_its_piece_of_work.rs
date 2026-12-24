@@ -154,7 +154,7 @@ fn a_key_that_panics_is_asked_once_as_its_token_would_land() {
     let mut net = b.build().expect("the net builds");
     net.check_kept_answers(false);
     let refused = net.try_put(jobs, 1);
-    assert!(matches!(refused, Err(NetError::KeyRefused(_))), "{refused:?}");
+    assert!(matches!(refused, Err(NetError::KeyRefused { .. })), "{refused:?}");
     check("the put", &calls.take(), "
         key(Jobs:1) -- the token would land
     ");

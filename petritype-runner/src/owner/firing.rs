@@ -1430,7 +1430,7 @@ impl Owner {
         ) = (refusal.error_type, refusal.answer);
         let data = data.and_then(|data| match *data {
             ErrorData::Key(key) => Some(key),
-            ErrorData::Overtaken { .. } => None,
+            ErrorData::Overtaken { .. } | ErrorData::Refused(_) => None,
         });
         if code != ErrorCode::KeyFailed {
             self.stop_failing("transition_failed", (error_type, message), data, out);

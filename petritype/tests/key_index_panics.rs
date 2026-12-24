@@ -138,7 +138,7 @@ fn a_replace_whose_new_keys_panic_is_refused_and_keeps_the_old_token_indexed() {
     let refused = f.net.replace(f.names, ada, "Cato".to_owned());
     *f.fragile.lock().unwrap() = None;
     assert!(
-        matches!(&refused, Err(NetError::KeyRefused(refused))
+        matches!(&refused, Err(NetError::KeyRefused { refused, .. })
             if matches!(&**refused, KeyRefused { key: "name", why: KeyFault::Panicked(message), .. }
                 if message.contains("the key function broke on Cato"))),
         "{refused:?}"
@@ -157,7 +157,7 @@ fn an_inject_whose_keys_panic_is_refused() {
     assert!(
         matches!(
             &refused,
-            Err(NetError::KeyRefused(refused))
+            Err(NetError::KeyRefused { refused, .. })
                 if matches!(**refused, KeyRefused { why: KeyFault::Panicked(_), .. })
         ),
         "{refused:?}"

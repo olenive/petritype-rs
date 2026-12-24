@@ -781,7 +781,7 @@ fn an_inject_with_a_refused_key_is_refused() {
     let counter = net.state_counter();
 
     let refused = |error: NetError| match error {
-        NetError::KeyRefused(refused) => (refused.place, refused.why),
+        NetError::KeyRefused { refused, .. } => (refused.place, refused.why),
         other => panic!("not a refused key: {other:?}"),
     };
     assert_eq!(
@@ -850,7 +850,7 @@ fn an_inject_at_a_subnet_port_is_refused_by_the_ports_keys() {
 
     net.put(window, 1);
     match net.try_put(window, -1).unwrap_err() {
-        NetError::KeyRefused(refused) => {
+        NetError::KeyRefused { refused, .. } => {
             assert_eq!(refused.place, window.id());
             assert!(matches!(refused.why, KeyFault::NotFinite(KeyValue::Float(x)) if x.is_nan()));
         }
@@ -878,7 +878,7 @@ fn a_command_with_a_refused_key_is_refused() {
     for command in commands {
         let error = net.apply(command).unwrap_err();
         assert!(
-            matches!(error, CommandError::Net(NetError::KeyRefused(ref refused)) if refused.place == input.id()),
+            matches!(error, CommandError::Net(NetError::KeyRefused { ref refused, .. }) if refused.place == input.id()),
             "{error:?}"
         );
     }
@@ -980,7 +980,7 @@ mod json {
         marking.insert("Tank", vec![json!(2.0), json!(0.0)]);
         let error = net.import_marking(&marking).unwrap_err();
         assert!(
-            matches!(&error, CommandError::Net(NetError::KeyRefused(refused))
+            matches!(&error, CommandError::Net(NetError::KeyRefused { refused, .. })
                 if refused.why == KeyFault::NotFinite(KeyValue::Float(f64::INFINITY))),
             "{error:?}"
         );

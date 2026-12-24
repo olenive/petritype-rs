@@ -108,12 +108,16 @@ impl Loaded {
         if holders.is_empty() {
             return None;
         }
-        let net = WireNet::Inner {
-            template: descend(&self.net, &found.levels)
-                .and_then(Net::template)
-                .map(str::to_owned),
-            nested_id: found.nested_id,
-        };
+        Some(RpcError::new(
+            ErrorCode::HeldByFiring,
+            self.held_words(act, found, &holders),
+        ))
+    }
+
+    /// The words of [`held_refusal`](Loaded::held_refusal) for `holders`, at
+    /// least one of those that hold the net.
+    pub(super) fn held_words(&self, act: &str, found: &Found, holders: &[Holder]) -> String {
+        let net = self.wire_inner(found);
         let named: Vec<(String, bool)> = holders
             .iter()
             .map(|holder| self.holder_words(holder))
@@ -129,13 +133,10 @@ impl Loaded {
         };
         let verb = if named.len() == 1 { "holds" } else { "hold" };
         let holders: Vec<String> = named.into_iter().map(|(words, _)| words).collect();
-        Some(RpcError::new(
-            ErrorCode::HeldByFiring,
-            format!(
-                "{act} into {net} is refused: {} {verb} it; the change can be made once {when}",
-                listed(&holders)
-            ),
-        ))
+        format!(
+            "{act} into {net} is refused: {} {verb} it; the change can be made once {when}",
+            listed(&holders)
+        )
     }
 
     /// The refusal of `act`, a request that would change the net `found`
@@ -145,12 +146,7 @@ impl Loaded {
     /// firing holds it, reserved, in flight or between tries. `None` when no subnet on the
     /// way is so held.
     pub(super) fn port_held_refusal(&self, act: &str, found: &Found) -> Option<RpcError> {
-        let net = WireNet::Inner {
-            template: descend(&self.net, &found.levels)
-                .and_then(Net::template)
-                .map(str::to_owned),
-            nested_id: found.nested_id,
-        };
+        let net = self.wire_inner(found);
         found.levels.iter().enumerate().find_map(|(at, level)| {
             let Level::Subnet { place } = *level else {
                 return None;
@@ -303,7 +299,7 @@ impl Loaded {
 /// `inner`, one the firing that failed held or took; or else a net that is
 /// not loaded, built by a template when the core's name for it is not its
 /// id's.
-fn wire_of(
+pub(super) fn wire_of(
     mention: NetMention<'_>,
     loaded: (NetId, &'static str),
     inner: &HashMap<NetId, Inner>,
@@ -422,7 +418,7 @@ fn listed(items: &[String]) -> String {
 /// around holds still, or a net `inside` it, `held` the core's refusal, a
 /// [`NetError::SubnetHeld`], which says of which place it is, whose firing
 /// holds it and what that firing is.
-fn port_held(act: &str, net: &WireNet, held: &NetError, inside: bool) -> RpcError {
+pub(super) fn port_held(act: &str, net: &WireNet, held: &NetError, inside: bool) -> RpcError {
     let NetError::SubnetHeld {
         place,
         name,

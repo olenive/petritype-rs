@@ -224,7 +224,8 @@ fn the_try_fails_and_lands_nothing() {
                         let fired = yard.fire();
                         let failed = fired.outcome().and_then(|it| it.failure()).expect(&case);
                         assert_eq!(failed.kind, FailureKind::TransitionFunction, "{case}");
-                        let Some(NetError::KeyRefused(refused)) = failed.error.downcast_ref()
+                        let Some(NetError::KeyRefused { refused, .. }) =
+                            failed.error.downcast_ref()
                         else {
                             panic!("{case}: {}", failed.error);
                         };
@@ -257,7 +258,7 @@ fn one_past_the_most_whose_key_fails_is_refused_for_the_key() {
         assert_eq!(failed.kind, FailureKind::TransitionFunction);
         let refused = failed.error.downcast_ref::<NetError>();
         assert_eq!(
-            matches!(refused, Some(NetError::KeyRefused(_))),
+            matches!(refused, Some(NetError::KeyRefused { .. })),
             bad,
             "{most:?}: {refused:?}"
         );
@@ -345,7 +346,7 @@ fn a_refused_put_into_a_net_the_function_built_is_its_own_to_handle() {
             let mut shed = b.build().unwrap();
             for bad in BAD {
                 let refused = shed.try_put(scales, bad);
-                assert!(matches!(refused, Err(NetError::KeyRefused(_))));
+                assert!(matches!(refused, Err(NetError::KeyRefused { .. })));
             }
             shed.try_put(scales, 2.0).unwrap();
             (shed,)

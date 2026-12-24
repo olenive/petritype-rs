@@ -396,7 +396,7 @@ fn the_plain_writes_panic_on_what_their_fallible_forms_refuse() {
     b.seed(shelf, [1]);
     let mut net = b.build().unwrap();
 
-    let key = |error: &NetError| matches!(error, NetError::KeyRefused(_));
+    let key = |error: &NetError| matches!(error, NetError::KeyRefused { .. });
     let in_flight = |error: &NetError| matches!(error, NetError::InFlight { .. });
     let full = |error: &NetError| matches!(error, NetError::PlaceFull { .. });
     let below = |error: &NetError| matches!(error, NetError::BelowMinimum { .. });
@@ -585,7 +585,7 @@ fn a_refused_set_of_a_place_s_tokens_changes_nothing() {
             Box::new(move |net| {
                 matches!(
                     net.try_set_tokens(ships, [ship(None, f64::NAN)]),
-                    Err(NetError::KeyRefused(_))
+                    Err(NetError::KeyRefused { .. })
                 )
             }),
         ),

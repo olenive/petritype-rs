@@ -123,7 +123,7 @@ use crate::erased::{
     ErasedFn, ErasedInput, ErasedInputs, ErasedOutcome, Function, OwnedInput, OwnedRead,
     OwnedTaken, TakenToken as ErasedTaken,
 };
-use crate::error::{NetError, Panicked};
+use crate::error::{NetError, Panicked, PathStep};
 use crate::event::Event;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::lent::Ticket;
@@ -278,24 +278,64 @@ impl Net {
     /// The refusal of `act` on a token a firing in flight reads, or that an
     /// abandoned function keeps, naming the firing ([`NetError::BeingRead`]).
     pub(crate) fn being_read(&self, place: PlaceId, token: TokenId, act: &'static str) -> NetError {
-        let found = self.token_holder(place, token);
-        let path = found
-            .as_ref()
-            .and_then(|found| found.holder.path.clone())
-            .unwrap_or_default();
-        NetError::BeingRead {
-            place,
-            name: self.place_name(place).into_boxed_str(),
-            token,
-            act,
-            reader: found
-                .as_ref()
-                .map(|found| (found.holder.transition, found.holder.name.as_str().into())),
-            firing: found.as_ref().map(|found| found.holder.firing),
-            abandoned: found.as_ref().and_then(|found| found.abandoned),
-            names: self.way_names(&path),
-            path: path.into_boxed_slice(),
+        self.each_reader(place, token, act).swap_remove(0)
+    }
+
+    /// [`being_read`](Net::being_read) for each firing that holds the token,
+    /// in the order [`token_held_by`](Net::token_held_by) gives them; for a
+    /// firing of a net around this one, which no net sees, one that names
+    /// none.
+    pub(crate) fn each_reader(
+        &self,
+        place: PlaceId,
+        token: TokenId,
+        act: &'static str,
+    ) -> Vec<NetError> {
+        let window = self
+            .places
+            .get(place.0 as usize)
+            .and_then(|slot| slot.meta.window);
+        let refusal = |holder: Option<Holder>| {
+            // A firing of the subnet whose port holds the token is a step
+            // down.
+            let (net, at, path) = match (&holder, window) {
+                (Some(holder), Some(window)) if holder.net != self.id => (
+                    self.subnet(window.subnet),
+                    window.port,
+                    vec![PathStep::Subnet {
+                        place: window.subnet,
+                    }],
+                ),
+                _ => (Some(self), place, Vec::new()),
+            };
+            let name = |holder: &Holder| {
+                net.map_or_else(String::new, |net| net.transition_name(holder.transition))
+            };
+            NetError::BeingRead {
+                place,
+                name: self.place_name(place).into_boxed_str(),
+                token,
+                act,
+                reader: holder
+                    .as_ref()
+                    .map(|holder| (holder.transition, name(holder).into_boxed_str())),
+                firing: holder.as_ref().map(|holder| holder.firing),
+                abandoned: holder
+                    .as_ref()
+                    .and_then(|holder| net?.abandoned_holding((at, token), holder.firing)),
+                names: self.way_names(&path),
+                path: path.into_boxed_slice(),
+                also: Box::default(),
+            }
+        };
+        let holders = self.token_held_by(place, token);
+        if holders.is_empty() {
+            return vec![refusal(None)];
         }
+        holders
+            .into_iter()
+            .map(|holder| refusal(Some(holder)))
+            .collect()
     }
 }
 

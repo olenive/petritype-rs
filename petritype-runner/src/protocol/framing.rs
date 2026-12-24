@@ -107,9 +107,31 @@ pub struct ErrorBody {
     /// What a program reads of the error beyond its code, written only
     /// where the code has it: for `key_failed`, the key that failed
     /// ([`KeyFailure`](super::KeyFailure)); for `overtaken`, an object of
-    /// `last_applied`, `running` and `running_stamp` (§6.7).
+    /// `last_applied`, `running` and `running_stamp` (§6.7); and, whatever
+    /// the code, for a write refused for several reasons, the others
+    /// ([`RefusedWrite`], §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
+}
+
+/// The `data` of the error that answers a write refused for several reasons
+/// at once, an `inject` or a press (PROTOCOL.md §3). The error's code is the
+/// first reason's, and its message says every reason, of one kind the first
+/// three and how many more. Absent where there is one reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedWrite {
+    /// Every reason but the first, in their order.
+    pub also: Vec<OtherReason>,
+}
+
+/// One reason more that a write was refused for ([`RefusedWrite`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtherReason {
+    /// The code it would be answered with alone. A code this version does
+    /// not know is kept as written.
+    pub code: ErrorCode,
+    /// The reason, for a person, naming no act.
+    pub message: String,
 }
 
 /// The error codes of PROTOCOL.md §3.
@@ -216,8 +238,7 @@ pub enum ErrorCode {
     /// A request's write that would take a place over its capacity,
     /// counted over the firings reserved, in flight or between tries: an `inject`, a
     /// control's, a `load`'s, or any other that puts or replaces tokens.
-    /// Of an `inject`'s refusals it comes after every other. Nothing
-    /// changed.
+    /// Nothing changed.
     PlaceFull,
     /// A request's write that would leave fewer tokens present in a place
     /// than before and fewer than its minimum. Nothing changed.

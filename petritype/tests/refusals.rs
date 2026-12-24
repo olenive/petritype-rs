@@ -430,6 +430,7 @@ fn encapsulated(place: Option<&str>, why: EncapsulatedRefusal) -> NetError {
         place: place.map(str::to_owned),
         act: "put a token into",
         why,
+        also: Box::default(),
     }
 }
 
@@ -475,6 +476,7 @@ fn each_refusal_names_its_nets_as_the_caller_gives_them_and_keeps_every_other_wo
                 place: None,
                 act: "import a marking into",
                 why: around(),
+                also: Box::default(),
             },
             "cannot import a marking into the net with nested_id 7: the net is inside a net that \
              is not loaded, which is encapsulated, and an import replaces the tokens of every place, so \

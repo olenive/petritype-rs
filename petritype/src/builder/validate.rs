@@ -1205,7 +1205,7 @@ impl NetBuilder {
                 // where the net starts, not a change to report.
                 match net.insert_erased(place, token, "<seed>") {
                     Ok(_) => {}
-                    Err(NetError::KeyRefused(refused)) => {
+                    Err(NetError::KeyRefused { refused, .. }) => {
                         let crate::KeyRefused { name, key, why, .. } = *refused;
                         return Err(BuildError::SeedKeyRefused {
                             place: name,
@@ -1219,7 +1219,7 @@ impl NetBuilder {
                     Err(refusal @ NetError::ReachWithoutMost { .. }) => {
                         return Err(starts_without_most(&net.places[index].meta.name, refusal));
                     }
-                    Err(NetError::NetsShareName { place, name }) => {
+                    Err(NetError::NetsShareName { place, name, .. }) => {
                         return Err(BuildError::NetsShareName { place, name });
                     }
                     Err(other) => {
@@ -1499,6 +1499,7 @@ fn under_no_clock(place: &str, refusal: NetError) -> BuildError {
             reserved,
             between_tries,
             names,
+            ..
         } => BuildError::InFlight {
             place: place.to_owned(),
             transition,

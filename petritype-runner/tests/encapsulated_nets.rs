@@ -456,6 +456,16 @@ fn not_a_port(place: &str, net: &str) -> String {
     )
 }
 
+/// Why a write into `net` is refused for `around`, an encapsulated net
+/// around it, after another reason.
+fn also_inside(net: &str, around: &str) -> String {
+    format!(
+        "{net} is inside {around}, which is encapsulated, so from outside {around} nothing inside \
+         it is written. Put the token at a port of {around} and let one of its transitions carry \
+         it in, or declare {around} exposed."
+    )
+}
+
 /// The message of a refusal at `place` of `net`, which is inside the
 /// encapsulated net `around`.
 fn inside(place: &str, net: &str, around: &str) -> String {
@@ -641,7 +651,11 @@ fn a_refusal_inside_an_encapsulated_net_names_the_net_written_to_and_the_loaded_
         // A place that is not a port: the net's own rule speaks first.
         assert_eq!(
             refused(&mut h, at("Ledger")),
-            not_a_port("Ledger", &wire_name(net))
+            format!(
+                "{}; also, {}",
+                not_a_port("Ledger", &wire_name(net)),
+                also_inside(&wire_name(net), "net \"shed\"")
+            )
         );
     }
 }
@@ -660,9 +674,12 @@ fn a_refusal_inside_an_encapsulated_net_names_the_nearest_encapsulated_net_aroun
                 json!({"place": "Inbox", "token": "Note", "nested_id": cabin["nested_id"]});
             // The first two ships are encapsulated; the third is exposed, so the
             // wharf around it decides.
-            let around = match (at, name) {
-                (0 | 1, _) => wire_name(ship),
-                (_, "wharf") => "net \"wharf\"".to_owned(),
+            // Each encapsulated net around is a reason, the nearest first.
+            let wharf = "net \"wharf\"".to_owned();
+            let (around, further) = match (at, name) {
+                (0 | 1, "wharf") => (wire_name(ship), Some(wharf)),
+                (0 | 1, _) => (wire_name(ship), None),
+                (_, "wharf") => (wharf, None),
                 _ => {
                     assert_eq!(h.result("inject", params)["status"], "injected");
                     continue;
@@ -670,7 +687,14 @@ fn a_refusal_inside_an_encapsulated_net_names_the_nearest_encapsulated_net_aroun
             };
             assert_eq!(
                 refused(&mut h, params),
-                inside("Inbox", &wire_name(&cabin), &around),
+                further.map_or_else(
+                    || inside("Inbox", &wire_name(&cabin), &around),
+                    |further| format!(
+                        "{}; also, {}",
+                        inside("Inbox", &wire_name(&cabin), &around),
+                        also_inside(&wire_name(&cabin), &further)
+                    )
+                ),
                 "{name}, ship {at}"
             );
         }

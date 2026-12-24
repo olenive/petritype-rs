@@ -7,7 +7,6 @@ use std::any::Any;
 use std::fmt;
 
 use crate::control::Value;
-use crate::encapsulated::{ADD, REPLACE, SET};
 use crate::error::{CommandError, NetError};
 use crate::firing::{Firing, Launch, Reservation};
 #[cfg(feature = "serde")]
@@ -482,15 +481,13 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`CommandError::Net`], with the refusal of the typed method, in its
-    /// order: for a token command, [`NoSuchPlace`](crate::NetError::NoSuchPlace)
-    /// (a place of another net included), then
-    /// [`TypeMismatch`](crate::NetError::TypeMismatch), then
-    /// [`EncapsulatedNet`](crate::NetError::EncapsulatedNet), then what the
-    /// place refuses ([`NoSuchToken`](crate::NetError::NoSuchToken),
-    /// [`BeingRead`](crate::NetError::BeingRead),
-    /// [`PlaceFull`](crate::NetError::PlaceFull),
-    /// [`BelowMinimum`](crate::NetError::BelowMinimum)); for a switch,
+    /// [`CommandError::Net`], with the refusal of the typed method: for a
+    /// token command, [`NoSuchPlace`](crate::NetError::NoSuchPlace) alone (a
+    /// place of another net included), or else every reason that holds, the
+    /// first leading and the others its
+    /// [`also`](crate::NetError#the-reasons-of-a-refused-write), a
+    /// [`TypeMismatch`](crate::NetError::TypeMismatch) for each token of
+    /// another type before any other; for a switch,
     /// [`UnknownTransition`](crate::NetError::UnknownTransition); for a
     /// `SetParam`, [`NoSuchParam`](crate::NetError::NoSuchParam) or
     /// [`ParamTypeMismatch`](crate::NetError::ParamTypeMismatch); for a
@@ -547,20 +544,13 @@ impl Net {
         launch: Launch,
     ) -> Result<Option<Firing>, NetError> {
         match command {
-            // The place, its net and the tokens' type first, then the rule
-            // of encapsulated nets, as the runner answers them
-            // (`unknown_place`, `invalid_token`, then `encapsulated_net`).
             Command::Extend { place, tokens, net } => {
                 self.own_place(place, net)?;
-                let tokens = self.check_tokens(place, store_all(tokens), ERASED)?;
-                self.admit(place, ADD)?;
-                self.extend_checked(place, tokens)?;
+                self.extend_erased(place, store_all(tokens), ERASED)?;
             }
             Command::SetTokens { place, tokens, net } => {
                 self.own_place(place, net)?;
-                let tokens = self.check_tokens(place, store_all(tokens), ERASED)?;
-                self.admit(place, SET)?;
-                self.set_checked(place, tokens)?;
+                self.set_erased(place, store_all(tokens), ERASED)?;
             }
             Command::Remove { place, token, net } => {
                 self.own_place(place, net)?;
@@ -573,12 +563,7 @@ impl Net {
                 net,
             } => {
                 self.own_place(place, net)?;
-                let (value, keys) = self
-                    .check_tokens(place, vec![ErasedToken::from(value)], ERASED)?
-                    .pop()
-                    .expect("one token in, one token out");
-                self.admit(place, REPLACE)?;
-                self.replace_erased(place, token, (value, Some(keys)), ERASED)?;
+                self.replace_erased(place, token, ErasedToken::from(value), ERASED)?;
             }
             Command::SwitchOn { transition } => self.set_switched_on(transition, true)?,
             Command::SwitchOff { transition } => self.set_switched_on(transition, false)?,
@@ -595,11 +580,12 @@ impl Net {
     }
 
     /// [`NetError::NoSuchPlace`] for a command whose handle came from
-    /// another net: what [`try_put`](Net::try_put) refuses a foreign
-    /// handle with.
+    /// another net, what [`try_put`](Net::try_put) refuses a foreign
+    /// handle with, or whose place this net does not have.
     fn own_place(&self, place: PlaceId, net: Option<NetId>) -> Result<(), NetError> {
         match net {
             Some(net) if net != self.id() => Err(NetError::NoSuchPlace { place }),
+            _ if place.0 as usize >= self.places.len() => Err(NetError::NoSuchPlace { place }),
             _ => Ok(()),
         }
     }
@@ -1113,6 +1099,7 @@ fn encode_all(
                     name: slot.meta.name.clone(),
                     expected: slot.meta.type_name,
                     found: ERASED,
+                    also: Box::default(),
                 }))
             }
         })

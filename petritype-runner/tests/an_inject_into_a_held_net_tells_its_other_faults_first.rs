@@ -1,13 +1,13 @@
 //! An `inject` into a net a firing holds, or at a port of a subnet one holds
-//! there, is refused `held_by_firing` only where nothing else is wrong with
-//! it (PROTOCOL.md §12.3): first come `invalid_params`, `unknown_place`,
-//! `not_serializable`, `invalid_token` and `encapsulated_net`, in that order;
-//! `place_full` alone comes after (§6.4). Each key of the token is asked
+//! there, tells what else is wrong with it first (PROTOCOL.md §3, §12.3):
+//! `invalid_params`, `unknown_place` and `not_serializable` alone, then
+//! `invalid_token`, `encapsulated_net` and `place_full`, which
+//! `held_by_firing` follows in `data.also`. Each key of the token is asked
 //! once, as for any `inject`, and a refusal leaves everything as it was, the
 //! firing included.
 //!
-//! The first table is the Python runner's answers to the same requests, on
-//! the same net.
+//! The first table's codes are the Python runner's answers to the same
+//! requests, on the same net.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -187,8 +187,22 @@ fn to(mut params: Value, id: &Value) -> Value {
 const HELD: &str = "held_by_firing";
 const CLOSED: &str = "encapsulated_net";
 
+/// The codes of an answer: its own, then each of `data.also`; none for a
+/// result.
+fn codes(answer: &Value) -> Vec<&str> {
+    let error = &answer["error"];
+    let also = error["data"]["also"].as_array();
+    let also = also.into_iter().flatten().map(|each| &each["code"]);
+    std::iter::once(&error["code"])
+        .chain(also)
+        .filter_map(Value::as_str)
+        .collect()
+}
+
 #[test]
 fn every_other_fault_of_an_inject_into_a_held_net_comes_first() {
+    const UNREAD: &str = "invalid_token";
+    const FULL: &str = "place_full";
     for (exposed, inside_exposed) in [(true, false), (true, true), (false, false), (false, true)] {
         let mut h = H::new(exposed, inside_exposed);
         let (crated, level) = h.ids();
@@ -196,71 +210,120 @@ fn every_other_fault_of_an_inject_into_a_held_net_comes_first() {
             let fired = h.ask("fire", json!({"transition": transition}));
             assert!(fired.get("result").is_some(), "{fired}");
         }
-        let at_a_port = if exposed { HELD } else { CLOSED };
-        let elsewhere = if exposed && inside_exposed {
-            HELD
-        } else {
-            CLOSED
+        // What the definitions shut: a place that is no port, and an
+        // encapsulated net around.
+        let shut = |no_port: bool, around: bool| {
+            [no_port && !inside_exposed, around && !exposed]
+                .into_iter()
+                .filter_map(|shut| shut.then_some(CLOSED))
+        };
+        let told = |given: Option<&'static str>, no_port: bool, full: bool| -> Vec<&str> {
+            given
+                .into_iter()
+                .chain(shut(no_port, true))
+                .chain(full.then_some(FULL))
+                .chain([HELD])
+                .collect()
         };
         for (id, port) in [(&crated, "Note"), (&level, "Lobby")] {
             let before = h.marked(id);
-            for (params, code, asked) in [
+            for (params, codes_told, asked) in [
                 (
                     json!({"place": "Nowhere", "token": 2}),
-                    "unknown_place",
+                    vec!["unknown_place"],
                     &[][..],
                 ),
-                (json!({"token": 2}), "invalid_params", &[]),
-                (json!({"place": port}), "invalid_params", &[]),
-                (json!({"place": "Odd", "token": 2}), "not_serializable", &[]),
-                (json!({"place": port, "token": "x"}), "invalid_token", &[]),
-                (json!({"place": port, "token": 14}), "invalid_token", &[14]),
+                (json!({"token": 2}), vec!["invalid_params"], &[]),
+                (json!({"place": port}), vec!["invalid_params"], &[]),
                 (
-                    json!({"place": "Back", "token": 14}),
-                    "invalid_token",
+                    json!({"place": "Odd", "token": 2}),
+                    vec!["not_serializable"],
+                    &[],
+                ),
+                (
+                    json!({"place": port, "token": "x"}),
+                    told(Some(UNREAD), false, true),
+                    &[],
+                ),
+                (
+                    json!({"place": port, "token": 14}),
+                    told(Some(UNREAD), false, true),
                     &[14],
                 ),
-                (json!({"place": "Back", "token": 2}), elsewhere, &[2]),
-                // Full too, which is told last.
-                (json!({"place": port, "token": 2}), at_a_port, &[2]),
-                (json!({"place": "Free", "token": 2}), at_a_port, &[]),
+                (
+                    json!({"place": "Back", "token": 14}),
+                    told(Some(UNREAD), true, false),
+                    &[14],
+                ),
+                (
+                    json!({"place": "Back", "token": 2}),
+                    told(None, true, false),
+                    &[2],
+                ),
+                (
+                    json!({"place": port, "token": 2}),
+                    told(None, false, true),
+                    &[2],
+                ),
+                (
+                    json!({"place": "Free", "token": 2}),
+                    told(None, false, false),
+                    &[],
+                ),
             ] {
                 let case = format!("exposed {exposed}, inside {inside_exposed}: {port} {params}");
-                let (found, keys, answer) = h.inject(&to(params, id));
-                assert_eq!(found.as_deref(), Some(code), "{case}: {answer}");
+                let (_, keys, answer) = h.inject(&to(params, id));
+                assert_eq!(codes(&answer), codes_told, "{case}: {answer}");
                 assert_eq!(keys, asked, "{case}");
+                assert_eq!(
+                    answer["error"]["data"].is_null(),
+                    codes_told.len() == 1,
+                    "{case}: no data where there is one reason"
+                );
             }
             assert_eq!(h.marked(id), before, "nothing changes");
         }
-        // At the port, from the net around it.
-        for (params, code, asked) in [
+        // At the port, from the net around it, whose own rule judges it.
+        let told = |given: Option<&'static str>, full: bool| -> Vec<&str> {
+            given
+                .into_iter()
+                .chain((!exposed).then_some(CLOSED))
+                .chain(full.then_some(FULL))
+                .chain([HELD])
+                .collect()
+        };
+        for (params, codes_told, asked) in [
             (
                 json!({"port": "Lobby", "token": "x"}),
-                "invalid_token",
+                told(Some(UNREAD), true),
                 &[][..],
             ),
             (
                 json!({"port": "Lobby", "token": 14}),
-                "invalid_token",
+                told(Some(UNREAD), true),
                 &[14],
             ),
-            (json!({"port": "Lobby", "token": 2}), at_a_port, &[2]),
-            (json!({"port": "Free", "token": 2}), at_a_port, &[]),
-            (json!({"port": "No", "token": 2}), "unknown_place", &[]),
-            (json!({"token": 2}), "invalid_params", &[]),
+            (json!({"port": "Lobby", "token": 2}), told(None, true), &[2]),
+            (json!({"port": "Free", "token": 2}), told(None, false), &[]),
+            (
+                json!({"port": "No", "token": 2}),
+                vec!["unknown_place"],
+                &[],
+            ),
+            (json!({"token": 2}), vec!["invalid_params"], &[]),
         ] {
             let mut params = params;
             params["place"] = "Level".into();
             let case = format!("exposed {exposed}, inside {inside_exposed}: {params}");
-            let (found, keys, answer) = h.inject(&params);
-            assert_eq!(found.as_deref(), Some(code), "{case}: {answer}");
+            let (_, keys, answer) = h.inject(&params);
+            assert_eq!(codes(&answer), codes_told, "{case}: {answer}");
             assert_eq!(keys, asked, "{case}");
         }
     }
 }
 
-/// A refusal reads as it does where nothing holds the net: only the hold is
-/// passed over.
+/// A refusal reads as it does where nothing holds the net, with the hold
+/// after it; what does not exist is told alone in both.
 #[test]
 fn a_fault_is_told_in_the_words_it_has_where_nothing_holds_the_net() {
     for exposed in [true, false] {
@@ -286,7 +349,25 @@ fn a_fault_is_told_in_the_words_it_has_where_nothing_holds_the_net() {
         }
         for (request, before) in requests.iter().zip(free) {
             assert!(before.get("error").is_some(), "{before}");
-            assert_eq!(h.inject(request).2, before, "{request}");
+            let held = h.inject(request).2;
+            if request["place"] != "Back" {
+                assert_eq!(held, before, "{request}");
+                continue;
+            }
+            let also = held["error"]["data"]["also"].as_array().expect("others");
+            let (hold, others) = also.split_last().expect("the hold");
+            assert_eq!(hold["code"], HELD, "{held}");
+            let before_also = before["error"]["data"]["also"].as_array();
+            assert_eq!(others, before_also.map_or(&[][..], Vec::as_slice));
+            let words = before["error"]["message"].as_str().expect("words");
+            assert_eq!(
+                held["error"]["message"],
+                format!(
+                    "{}; also, {}",
+                    words.trim_end_matches('.'),
+                    hold["message"].as_str().expect("words")
+                )
+            );
         }
     }
 }

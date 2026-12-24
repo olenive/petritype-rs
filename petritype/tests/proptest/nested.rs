@@ -1307,7 +1307,7 @@ fn check_subnet_invariants(
         );
         let put_err = f.outer.try_put(f.win_in, 999).unwrap_err();
         prop_assert!(
-            matches!(put_err, NetError::SubnetHeld { .. }),
+            tells_the_subnet_held(&f.outer, f.win_in.id(), &put_err),
             "{}: expected SubnetHeld on port window try_put, got {:?}",
             label,
             put_err
@@ -1315,6 +1315,19 @@ fn check_subnet_invariants(
     }
 
     Ok(())
+}
+
+/// Whether `refused`, of a put of one token at `window`, a port of a subnet
+/// a firing holds, tells the hold, after the port's room where it is full.
+fn tells_the_subnet_held(outer: &Net, window: PlaceId, refused: &NetError) -> bool {
+    let mut reasons = refused.reasons();
+    let full = outer.holding(window).room == Some(0);
+    let lead = !full || matches!(reasons.next(), Some(NetError::PlaceFull { .. }));
+    let held: Vec<&NetError> = reasons.collect();
+    lead && !held.is_empty()
+        && held
+            .iter()
+            .all(|each| matches!(each, NetError::SubnetHeld { .. }))
 }
 
 fn run_subnet_case(ops: Vec<SubnetOp>) -> Result<(), TestCaseError> {
@@ -1340,7 +1353,7 @@ fn run_subnet_case(ops: Vec<SubnetOp>) -> Result<(), TestCaseError> {
                 let res = f.outer.try_put(f.win_in, v);
                 if was_held {
                     prop_assert!(
-                        matches!(res, Err(NetError::SubnetHeld { .. })),
+                        matches!(&res, Err(refused) if tells_the_subnet_held(&f.outer, f.win_in.id(), refused)),
                         "{}: expected SubnetHeld, got {:?}",
                         label,
                         res

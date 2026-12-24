@@ -19,10 +19,11 @@ use crate::encapsulated::RefusedNets;
 use crate::error::{
     BuildError, CommandError, DeadlinePassed, DueFirst, FiringFailed, FunctionStillRunning,
     LandError, LaterFailure, NetError, NetHeld, NoSpawner, NotDue, NotReserved, PassOnRefused,
-    Piece, PressError, SelectionFailed, StepError, THEN, TRIED, ThreadUnavailable, WaitWouldBlock,
-    abandoned_pieces, being_read_pieces, beyond_reach_pieces, build_in_flight_pieces,
-    carrier_busy_pieces, encapsulated_pieces, failure_text, in_flight_pieces, inside_net, leading,
-    not_outermost_pieces, not_reserved_pieces, selection_pieces, tokens_being_read_pieces,
+    Piece, PressError, RefusalNet, SelectionFailed, StepError, THEN, TRIED, ThreadUnavailable,
+    WaitWouldBlock, abandoned_pieces, beyond_reach_pieces, build_in_flight_pieces,
+    carrier_busy_pieces, failure_text, inside_net, leading, not_outermost_pieces,
+    not_reserved_pieces, reason_pieces, refusal_alone, refusal_nets, refusal_pieces,
+    selection_pieces, tokens_being_read_pieces,
 };
 use crate::ids::{NetId, TokenId};
 use crate::placement::PlacementError;
@@ -581,25 +582,14 @@ fn unknown(error: &NetError, what: &str) -> Said {
 
 /// What a [`NetError`] says.
 fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
+    // A refusal of a write, with every other reason it tells: the net
+    // written to, the encapsulated net around, and the net a function's
+    // writes land in are known by the ids the firing's hold or its landing
+    // recorded.
+    if let Some((pieces, named)) = refusal_pieces(error) {
+        return refused_write(pieces, named, nets);
+    }
     match error {
-        NetError::EncapsulatedNet {
-            net,
-            place,
-            act,
-            why,
-        } => {
-            let around = match why {
-                crate::EncapsulatedRefusal::Around { net } => Some(net.as_str()),
-                _ => None,
-            };
-            Said::of_pieces(
-                encapsulated_pieces(place.as_deref(), act, why),
-                &[
-                    (nets.map(|nets| nets.net), Some(net)),
-                    (nets.and_then(|nets| nets.around), around),
-                ],
-            )
-        }
         // A transition function's write beyond its arc's reach, which names
         // the net it holds as the hold recorded it.
         NetError::BeyondReach { net, .. } | NetError::RemovalBeyondReach { net, .. } => {
@@ -618,7 +608,6 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         NetError::SelectionFailed(failed) => selection(failed),
         NetError::CarrierBusy { .. } => Said::named(carrier_busy_pieces(error)),
         NetError::TokensBeingRead { .. } => Said::named(tokens_being_read_pieces(error)),
-        NetError::BeingRead { .. } => Said::named(being_read_pieces(error)),
         NetError::NotOutermost { net } => Said::named(not_outermost_pieces(*net)),
         NetError::NetHeld(refused) => Said::named(refused.pieces()),
         NetError::DueFirst(refused) => Said::named(refused.pieces()),
@@ -627,27 +616,6 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         NetError::NoSpawner(refused) => Said::named(refused.pieces()),
         NetError::WaitWouldBlock(refused) => Said::named(refused.pieces()),
         NetError::NotReserved(refused) => Said::named(not_reserved_pieces(refused)),
-        // The writes of a transition function judged as its firing lands,
-        // which names the net they went into, as the landing recorded it.
-        NetError::BelowMinimum {
-            landing: Some(landing),
-            ..
-        } => {
-            let text = error.to_string();
-            let lead = "landing the transition function's writes into ";
-            match text.strip_prefix(&format!("{lead}net {landing:?}")) {
-                Some(rest) => Said::parts(vec![
-                    Part::Text(lead.to_owned()),
-                    Part::Net {
-                        id: nets.map(|nets| nets.net),
-                        name: Some(landing.clone()),
-                        again: false,
-                    },
-                    Part::Text(rest.to_owned()),
-                ]),
-                None => Said::text(text),
-            }
-        }
         // A firing of another net, whose transition this net cannot name.
         NetError::ForeignFiring { from, .. } => Said::parts(vec![
             Part::Text("the firing was launched by ".to_owned()),
@@ -658,34 +626,18 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
             },
             Part::Text(", not this one".to_owned()),
         ]),
-        // A firing reserved or in flight in a net inside one an import was
-        // refused into, or in the net of a token a removal would send away,
-        // at any depth: the way down to it, each net by its id.
-        NetError::InFlight { .. } => Said::named(in_flight_pieces(error)),
         NetError::NoSuchPlace { .. } => unknown(error, "place"),
         NetError::UnknownTransition { .. } => unknown(error, "transition"),
-        NetError::NotInFlight { transition, name }
-        | NetError::SubnetHeld {
-            transition, name, ..
-        } => plain(error, &[beside(name, transition)]),
+        NetError::NotInFlight { transition, name } => plain(error, &[beside(name, transition)]),
         NetError::NotDue(refused) => plain(error, &[beside(&refused.name, &refused.transition)]),
-        NetError::NoSuchToken {
-            place,
-            name,
-            token: id,
-        }
-        | NetError::RemovedAlready {
+        NetError::RemovedAlready {
             place,
             name,
             token: id,
         } => plain(error, &[beside(name, place), token(*id)]),
-        NetError::TypeMismatch { place, name, .. }
-        | NetError::NoClonePlace { place, name }
+        NetError::NoClonePlace { place, name }
         | NetError::NotNested { place, name }
-        | NetError::NotSubnet { place, name }
-        | NetError::PlaceFull { place, name, .. }
-        | NetError::TooFewTokens { place, name, .. }
-        | NetError::BelowMinimum { place, name, .. } => plain(error, &[beside(name, place)]),
+        | NetError::NotSubnet { place, name } => plain(error, &[beside(name, place)]),
         #[cfg(feature = "serde")]
         NetError::CannotSaveSubnet { place, name, .. }
         | NetError::NotSerializable { place, name } => plain(error, &[beside(name, place)]),
@@ -703,6 +655,56 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
             ..
         } => plain(error, &[beside(name, place), token(*id)]),
         _ => plain(error, &[]),
+    }
+}
+
+/// What the pieces of a refused write say, the nets in their numbered places
+/// `named`, known by the ids `nets` gives.
+fn refused_write(
+    pieces: Vec<Piece>,
+    named: Vec<RefusalNet<'_>>,
+    nets: Option<RefusedNets>,
+) -> Said {
+    // The net around is the nearest, which is told first.
+    let mut around = nets.and_then(|nets| nets.around);
+    let named: Vec<(Option<NetId>, Option<&str>)> = named
+        .into_iter()
+        .map(|net| match net {
+            RefusalNet::Written(own) | RefusalNet::Landing(own) => {
+                (nets.map(|nets| nets.net), Some(own))
+            }
+            RefusalNet::Around(own) => (around.take(), Some(own)),
+        })
+        .collect();
+    Said::of_pieces(pieces, &named)
+}
+
+impl NetError {
+    /// What this one reason of a refused write says for a reader outside the
+    /// process, none of the others it tells, each net it names as `name`
+    /// writes it: in the words it has alone, or, where it `follows` another,
+    /// without the act refused. `net` is the net written to and `around` the
+    /// encapsulated net this reason tells of, by their ids.
+    ///
+    /// Hidden: for the runner crate, which answers each reason with a code
+    /// and words of its own.
+    #[doc(hidden)]
+    pub fn reason_naming(
+        &self,
+        follows: bool,
+        (net, around): (NetId, Option<NetId>),
+        name: &mut dyn FnMut(NetMention<'_>) -> String,
+    ) -> String {
+        let nets = Some(RefusedNets { net, around });
+        if refusal_pieces(self).is_none() {
+            return net_error(self, nets).render(name);
+        }
+        let pieces = if follows {
+            reason_pieces(self)
+        } else {
+            refusal_alone(self)
+        };
+        refused_write(pieces, refusal_nets(self), nets).render(name)
     }
 }
 
@@ -821,7 +823,7 @@ mod tests {
         assert_eq!(failure_text(&*says("A: alone."), None), "A: alone.");
 
         let wait = WaitFailed {
-            firing: FiringId(1),
+            firing: FiringId::new(1),
             transition: TransitionId::new(0),
             name: "Charge".to_owned(),
             panic: Some("no wait.".to_owned()),
@@ -938,6 +940,7 @@ mod tests {
                 reserved,
                 between_tries: false,
                 names,
+                also: Box::default(),
             };
             let said = Said::of(&error, None).expect("the library's own error");
             assert_eq!(said.render(&mut mention), words);
@@ -1081,6 +1084,7 @@ mod tests {
                     abandoned: None,
                     path: path.clone().into(),
                     names: names.clone(),
+                    also: Box::default(),
                 }),
                 vec![
                     own,
@@ -1096,6 +1100,7 @@ mod tests {
                     reserved: false,
                     between_tries: false,
                     names: names.clone(),
+                    also: Box::default(),
                 }),
                 vec![own, ("\"Turn\" (TransitionId(0))", "\"Turn\"")],
             ),
@@ -1188,6 +1193,7 @@ mod tests {
             present: 2,
             left: 1,
             landing: Some("Garage".to_owned()),
+            also: Box::default(),
         };
         let words = error.to_string();
         let nets = RefusedNets {
@@ -1232,6 +1238,7 @@ mod tests {
             reserved,
             between_tries: false,
             names: None,
+            also: Box::default(),
         };
         let stopped = FunctionStillRunning {
             firing: FiringId::new(1),
@@ -1257,6 +1264,7 @@ mod tests {
                     place,
                     name: shelf(),
                     token: one,
+                    also: Box::default(),
                 }),
                 "place \"Shelf\" holds no token 7",
             ),
@@ -1275,6 +1283,7 @@ mod tests {
                     name: shelf(),
                     expected: "u32",
                     found: "i64",
+                    also: Box::default(),
                 }),
                 "place \"Shelf\" holds u32, not i64",
             ),
@@ -1286,6 +1295,7 @@ mod tests {
                     held: 1,
                     present: 1,
                     adding: 1,
+                    also: Box::default(),
                 }),
                 "place \"Shelf\" has a capacity of 1 and holds 1, so it has room for 0 and not for 1",
             ),
@@ -1295,6 +1305,7 @@ mod tests {
                     name: shelf(),
                     holds: 1,
                     count: 2,
+                    also: Box::default(),
                 }),
                 "place \"Shelf\" holds 1 token, not 2",
             ),
@@ -1306,6 +1317,7 @@ mod tests {
                     present: 2,
                     left: 1,
                     landing: None,
+                    also: Box::default(),
                 }),
                 "place \"Shelf\" keeps 2, and it would be left with 1 of the 2 present",
             ),
@@ -1344,6 +1356,7 @@ mod tests {
                     name: "Enter".to_owned(),
                     reserved: true,
                     between_tries: false,
+                    also: Box::default(),
                 }),
                 "the subnet of place \"Level\" is held still while transition \"Enter\", which has \
                  an arc on one of its ports, has a firing reserved",
@@ -1608,6 +1621,7 @@ mod tests {
             abandoned: None,
             path: way().0.into(),
             names: way().1,
+            also: Box::default(),
         };
         assert_eq!(
             error.message_naming(None, None),

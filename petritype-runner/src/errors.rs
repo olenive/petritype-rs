@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use petritype::{BuildError, CommandError, EncapsulatedRefusal, Net, NetError, NetId, PressError};
+use petritype::{BuildError, CommandError, Net, NetError, NetId, PressError};
 
 use crate::protocol::ErrorCode;
 use crate::registry::LoadError;
@@ -26,9 +26,7 @@ pub(crate) enum CoreError<'a> {
     Press(&'a PressError),
 }
 
-/// The protocol code for a core or factory error. The message sent with it is
-/// the error's `Display`, but for a refusal of the rule of encapsulated nets
-/// ([`encapsulated_message`]).
+/// The protocol code for a core or factory error.
 pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
     match error {
         CoreError::Command(error) => match error {
@@ -78,7 +76,7 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // A token whose key its place cannot take, a number that is not
             // finite or a key function that panics on it: the token brought
             // is refused, as one that does not decode is.
-            NetError::KeyRefused(_) => ErrorCode::InvalidToken,
+            NetError::KeyRefused { .. } => ErrorCode::InvalidToken,
             // A launch while a function the engine abandoned has not
             // returned (§6.3).
             NetError::FunctionStillRunning(_) => ErrorCode::FunctionStillRunning,
@@ -174,12 +172,7 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // which stays, `tokens_being_read`, and one whose net has a
             // firing reserved or in flight, which stays too, `carrier_busy`;
             // a write at a port of a subnet a firing holds, `held_by_firing`.
-            PressError::Write(error) => match error {
-                NetError::TypeMismatch { .. } => ErrorCode::InvalidToken,
-                NetError::BeingRead { .. } => ErrorCode::TokensBeingRead,
-                NetError::InFlight { .. } => ErrorCode::CarrierBusy,
-                error => code_of(CoreError::Net(error)),
-            },
+            PressError::Write(error) => write_code(error),
             // A parameter as `set_param` answers it: a name the net has no
             // parameter by, or a value not of its type, `invalid_params`.
             PressError::SetParam(error) => match error {
@@ -192,6 +185,19 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // raises is in Python.
             _ => ErrorCode::Internal,
         },
+    }
+}
+
+/// The protocol code for one reason a write of tokens is refused for, an
+/// `inject`'s or a control's (PROTOCOL.md §3): a token of another type is
+/// `invalid_token`, one a firing reads `tokens_being_read`, and one whose net
+/// has a firing under way, coming in or going out, `carrier_busy`.
+pub(crate) fn write_code(reason: &NetError) -> ErrorCode {
+    match reason {
+        NetError::TypeMismatch { .. } => ErrorCode::InvalidToken,
+        NetError::BeingRead { .. } => ErrorCode::TokensBeingRead,
+        NetError::InFlight { .. } => ErrorCode::CarrierBusy,
+        reason => code_of(CoreError::Net(reason)),
     }
 }
 
@@ -428,66 +434,6 @@ pub(crate) fn renamed(words: &str, nets: &[(&str, Named)]) -> String {
     }
     said.push_str(rest);
     said
-}
-
-/// The nets a refusal of a request's write can name: the net written to,
-/// and the nearest encapsulated net around it, if there is one.
-#[derive(Debug)]
-pub(crate) struct Reached {
-    pub(crate) net: Named,
-    pub(crate) around: Option<Named>,
-}
-
-/// The message of a [`NetError::EncapsulatedNet`] that a request's write met,
-/// the core's ([`NetError::message_naming`]) with each net named as the
-/// wire names it ([`WireNet`]).
-///
-/// A net is renamed only when it is the one `reached` expects there, under
-/// the core's name for it: the net written to for the refused net, and the
-/// nearest encapsulated net around it for the net of [`EncapsulatedRefusal::Around`].
-/// So a template that looks like an id names its own net. `None`, the
-/// message staying the core's, for any other error, for a name that is not
-/// the expected net's, and for a refusal no request meets: an import, and a
-/// transition function's ([`EncapsulatedRefusal::Undeclared`],
-/// [`EncapsulatedRefusal::Deeper`]).
-pub(crate) fn encapsulated_message(error: CoreError<'_>, reached: &Reached) -> Option<String> {
-    let (CoreError::Net(error) | CoreError::Command(CommandError::Net(error))) = error else {
-        return None;
-    };
-    let NetError::EncapsulatedNet {
-        net,
-        place: Some(_),
-        why,
-        ..
-    } = error
-    else {
-        return None;
-    };
-    let wire = |core: &str, named: Option<&Named>| {
-        named
-            .filter(|named| named.core == core)
-            .map(|named| named.wire.phrases())
-    };
-    let net = wire(net, Some(&reached.net))?;
-    let around = match why {
-        EncapsulatedRefusal::NotAPort => None,
-        EncapsulatedRefusal::Around { net: around } => Some(wire(around, reached.around.as_ref())?),
-        _ => return None,
-    };
-    Some(named_message(error, Some(&net), around.as_ref()))
-}
-
-/// [`NetError::message_naming`], each net given as the pair of phrases
-/// [`WireNet::phrases`] gives.
-pub(crate) fn named_message(
-    error: &NetError,
-    net: Option<&(String, String)>,
-    around: Option<&(String, String)>,
-) -> String {
-    fn pair(phrases: &(String, String)) -> (&str, &str) {
-        (&phrases.0, &phrases.1)
-    }
-    error.message_naming(net.map(pair), around.map(pair))
 }
 
 #[cfg(test)]
@@ -1342,116 +1288,6 @@ mod tests {
         // Every other net is named in full each time.
         let loaded = WireNet::Loaded("controls");
         assert_eq!(phrases(loaded).1, "net \"controls\"");
-    }
-
-    fn refusal(net: &str, place: Option<&str>, why: EncapsulatedRefusal) -> NetError {
-        NetError::EncapsulatedNet {
-            net: net.into(),
-            place: place.map(str::to_owned),
-            act: "add tokens to",
-            why,
-        }
-    }
-
-    /// The bare post as the loaded net `controls`, a `Cabin` inside it.
-    fn reached(controls: &Net, cabin: &Net) -> Reached {
-        Reached {
-            net: Named::new(cabin, None),
-            around: Some(Named::new(controls, Some("controls"))),
-        }
-    }
-
-    #[test]
-    fn a_refusal_names_its_nets_as_the_wire_does_in_both_wrappings() {
-        let (controls, cabin) = (post(None), post(Some("Cabin")));
-        let reached = reached(&controls, &cabin);
-        let around = EncapsulatedRefusal::Around {
-            net: format!("{:?}", controls.id()),
-        };
-        let cabin_id = cabin.id();
-        for (why, said) in [
-            (
-                EncapsulatedRefusal::NotAPort,
-                format!(
-                    "cannot add tokens to \"Ledger\" from outside net \"Cabin\" (nested_id \
-                     {cabin_id}), which is encapsulated: from outside it, tokens are written only at \
-                     its ports, and \"Ledger\" is not one. Mark the place as a port, start the \
-                     net with the token in its definition, or declare the net exposed"
-                ),
-            ),
-            (
-                around,
-                format!(
-                    "cannot add tokens to \"Ledger\" of net \"Cabin\" (nested_id {cabin_id}): the \
-                     net is inside net \"controls\", which is encapsulated, so from outside net \
-                     \"controls\" nothing inside it is written. Put the token at a port of net \
-                     \"controls\" and let one of its transitions carry it in, or declare net \
-                     \"controls\" exposed"
-                ),
-            ),
-        ] {
-            let error = refusal("Cabin", Some("Ledger"), why);
-            assert_eq!(
-                encapsulated_message(CoreError::Net(&error), &reached).as_deref(),
-                Some(&said[..])
-            );
-            let error = CommandError::Net(error);
-            assert_eq!(
-                encapsulated_message(CoreError::Command(&error), &reached).as_deref(),
-                Some(&said[..])
-            );
-        }
-    }
-
-    #[test]
-    fn a_refusal_keeps_the_core_s_message_unless_it_names_the_nets_expected() {
-        let (controls, cabin) = (post(None), post(Some("Cabin")));
-        let reached = reached(&controls, &cabin);
-        let around = |net: &str| EncapsulatedRefusal::Around { net: net.into() };
-        let controls_id = format!("{:?}", controls.id());
-        for (error, why) in [
-            (
-                refusal("Galley", Some("Ledger"), EncapsulatedRefusal::NotAPort),
-                "another net written to",
-            ),
-            (
-                refusal(&controls_id, Some("Ledger"), EncapsulatedRefusal::NotAPort),
-                "the net around as the net written to",
-            ),
-            (
-                refusal("Cabin", Some("Ledger"), around("Cabin")),
-                "the net written to as the net around",
-            ),
-            (
-                refusal("Cabin", None, around(&controls_id)),
-                "an import, which no request makes",
-            ),
-            (
-                refusal("Cabin", Some("Ledger"), EncapsulatedRefusal::Undeclared),
-                "a function's",
-            ),
-            (
-                refusal("Cabin", Some("Ledger"), EncapsulatedRefusal::Deeper),
-                "a function's",
-            ),
-            (NetError::NoSuchParam { name: "x".into() }, "not a refusal"),
-        ] {
-            assert_eq!(
-                encapsulated_message(CoreError::Net(&error), &reached),
-                None,
-                "{why}"
-            );
-        }
-        let alone = Reached {
-            net: Named::new(&cabin, None),
-            around: None,
-        };
-        let error = refusal("Cabin", Some("Ledger"), around(&controls_id));
-        assert_eq!(
-            encapsulated_message(CoreError::Net(&error), &alone),
-            None,
-            "no encapsulated net around"
-        );
     }
 
     #[test]

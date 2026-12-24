@@ -1532,6 +1532,7 @@ impl Net {
                     present,
                     left,
                     landing: Some(net.display_name()),
+                    also: Box::default(),
                 };
                 return Err((Box::new(refused), net.id()));
             }
@@ -1701,12 +1702,12 @@ impl Net {
                     (Act::Put(value), _) => {
                         net.push_read(write.place, value, (keys, false), firing);
                     }
-                    (Act::Remove(token), _) => net
-                        .remove_admitted(write.place, token, Some(firing))
-                        .expect(
+                    (Act::Remove(token), _) => {
+                        net.remove_reached(write.place, token, firing).expect(
                             "a token a function removes is in its net, held still, and no firing \
                              reads it, as checked when the function removed it",
-                        ),
+                        )
+                    }
                     (Act::Move(_), Some((value, changed))) => {
                         // Worked out again where its own nets changed just
                         // now.
@@ -2048,14 +2049,14 @@ mod tests {
         let ghost = Completed {
             net: net.id(),
             transition: copy,
-            id: FiringId(u64::MAX),
+            id: FiringId::new(u64::MAX),
             taken: Vec::new(),
             reads: Vec::new(),
             outcome: Some(ErasedOutcome::Ok(Vec::new())),
             away: false,
             hold: None,
             watch: Arc::new(crate::firing::FunctionWatch::new(
-                FiringId(u64::MAX),
+                FiringId::new(u64::MAX),
                 std::time::Duration::from_secs(1),
                 net.clock.shared(),
             )),

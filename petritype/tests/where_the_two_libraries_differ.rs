@@ -5,8 +5,7 @@
 #![cfg(feature = "serde")]
 
 use petritype::{
-    BuildError, Counts, Launch, Lent, Marking, Net, NetBuilder, NetError, Params, ReadArc, TakeArc,
-    Templates, Timing,
+    BuildError, Counts, Launch, Lent, Marking, Net, NetBuilder, Params, TakeArc, Templates, Timing,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -116,34 +115,6 @@ fn a_subnet_s_entry_throws_only_the_switches_it_lists() {
     })
     .expect("no firing holds it");
     assert_eq!(fires(&mut net), "B", "the round robin goes on after A");
-}
-
-/// Taking tokens out and removing one ask the place's minimum first;
-/// setting its tokens asks it after the tokens in use.
-#[test]
-fn a_write_refused_twice_over_names_the_minimum_or_the_token_in_use() {
-    let mut b = NetBuilder::new();
-    b.exposed();
-    let books = b.place::<u32>("Books");
-    b.minimum(books, 1);
-    b.seed(books, [1]);
-    b.transition(
-        "Read",
-        (ReadArc::new(books).named("book"),),
-        (),
-        |_: &u32| (),
-    )
-    .waits_for_launch();
-    let mut net = b.build().expect("it builds");
-    net.fire(None)
-        .expect("it may fire")
-        .expect("Read is reserved");
-    let (book, _) = net.tokens(books.id()).next().expect("a book");
-    let below = |refused| matches!(refused, NetError::BelowMinimum { .. });
-    assert!(below(net.try_take(books, 1).unwrap_err()));
-    assert!(below(net.remove(books.id(), book).unwrap_err()));
-    let set = net.try_set_tokens(books, []).unwrap_err();
-    assert!(matches!(set, NetError::BeingRead { .. }), "{set}");
 }
 
 /// `Net::recheck_in` is real time: the time left on the net's clock divided

@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::control::Pressed;
 use petritype::{
-    Clock, Command, CommandError, Event, JsonCommand, Net, NetError, NetId, PlaceId, PressError,
+    Clock, Command, CommandError, Event, JsonCommand, Net, NetError, NetId, PressError,
 };
 use serde_json::{Value, json};
 
@@ -16,7 +16,7 @@ use crate::protocol::{self, ErrorCode, Notification};
 use crate::registry::Params;
 use crate::translate::{self, Names};
 
-use super::address::{Level, Target, descend_mut};
+use super::address::{Found, Target, descend_mut};
 use super::args::{Args, optional, port_arg, string_arg, threads_arg};
 use super::clock::clock_arg;
 use super::events::enablings;
@@ -24,6 +24,7 @@ use super::firing::{Done, LAUNCH, panicked};
 use super::lifted::Lifted;
 use super::placed::{self, Placed};
 use super::reads::resolve_place;
+use super::refused::{Reason, encapsulated_around, write_refused};
 use super::room::Room;
 use super::{
     Carried, Loaded, Outgoing, Owner, ProgressKept, RpcError, comes_due, holding, panic_message,
@@ -38,9 +39,9 @@ impl Owner {
     /// through `nested_scope` or `subnet_scope` at every level, so its
     /// `added` comes out `nested`, and the answer carries that net's stamp
     /// and its address, `path` and `nested_id`. The scopes shield a net
-    /// inside an encapsulated net, so such an inject answers `encapsulated_net`, after
-    /// `unknown_place` and `invalid_token`. A `encapsulated_net` names each net as the
-    /// wire does ([`Owner::not_put`]).
+    /// inside an encapsulated net, so such an inject answers
+    /// `encapsulated_net`. A refused inject tells every reason, the first
+    /// leading ([`Owner::put_json`]).
     pub(super) fn inject(
         &mut self,
         id: &str,
@@ -58,32 +59,13 @@ impl Owner {
             ..RpcError::new(ErrorCode::Internal, "the token was added without an event")
         };
         let (target, held) = self.target_and_hold(args, super::dispatch::Method::Inject)?;
+        let held = held.is_some();
         match target {
-            // A net a firing holds: refused for that only where nothing
-            // else is wrong with the inject (PROTOCOL.md §12.3).
-            Target::Inner(found) if held.is_some() => {
-                let judged = catch_unwind(AssertUnwindSafe(|| {
-                    let (net, around) = self.loaded_ref().with_around(&found.levels)?;
-                    Some(refuse_into_held(
-                        net,
-                        around,
-                        &place,
-                        port.as_deref(),
-                        token,
-                    ))
-                }));
-                if let Some(Err(refused)) = self.injected(judged, Some(found.nested_id), out)? {
-                    return Err(self.not_put(refused, &found.levels));
-                }
-                return Err(held.expect("held, as just matched"));
-            }
             Target::Outer => {
-                let net = &mut self.loaded_mut().net;
                 let put = catch_unwind(AssertUnwindSafe(|| {
-                    put_json(net, &place, port.as_deref(), token)
+                    self.put_json((None, false), (&place, port.as_deref()), token)
                 }));
-                self.injected(put, None, out)?
-                    .map_err(|not_put| self.not_put(not_put, &[]))?;
+                self.injected(put, None, out)??;
                 let flushed = self.tell_now(None, None, out);
                 let added = added_to(None, &flushed.events).ok_or_else(no_event)?;
                 self.respond_with_run(
@@ -93,20 +75,10 @@ impl Owner {
                 );
             }
             Target::Inner(found) => {
-                let net = &mut self.loaded_mut().net;
                 let put = catch_unwind(AssertUnwindSafe(|| {
-                    descend_mut(net, &found.levels, |net| {
-                        put_json(net, &place, port.as_deref(), token)
-                    })
+                    self.put_json((Some(&found), held), (&place, port.as_deref()), token)
                 }));
-                self.injected(put, Some(found.nested_id), out)?
-                    .ok_or_else(|| {
-                        RpcError::new(
-                            ErrorCode::UnknownNet,
-                            format!("no live inner net at {}", path_text(&found.path)),
-                        )
-                    })?
-                    .map_err(|not_put| self.not_put(not_put, &found.levels))?;
+                self.injected(put, Some(found.nested_id), out)??;
                 let flushed = self.tell_now(None, None, out);
                 let added =
                     added_to(Some(found.nested_id), &flushed.events).ok_or_else(no_event)?;
@@ -128,22 +100,77 @@ impl Owner {
         Ok(())
     }
 
-    /// The answer to an inject that put nothing into the net `levels` lead
-    /// to, a refusal of the rule of encapsulated nets naming that net and the
-    /// nearest encapsulated net around it as the wire does
-    /// ([`WireNet`](crate::errors::WireNet)). The refused put changed
-    /// nothing, so the nets are where they were.
-    fn not_put(&self, not_put: NotPut, levels: &[Level]) -> RpcError {
-        match not_put {
-            NotPut::Answer(answer) => answer,
-            // A put at a port of a subnet a firing holds at its ports.
-            NotPut::Core(CommandError::Net(held @ NetError::SubnetHeld { .. })) => self
-                .loaded_ref()
-                .port_write_refusal("an inject", levels, &held),
-            NotPut::Core(error) => RpcError::core_reached(
-                CoreError::Command(&error),
-                self.loaded_ref().reached(levels).as_ref(),
-            ),
+    /// Appends one token, as JSON, to `place` of the net `found` names, the
+    /// loaded net for none, or to the port `port` of its subnet place `place`
+    /// (PROTOCOL.md §6.4, §12.7), so that the net tells of it, a port's under
+    /// the subnet's id. Where a firing holds the net, `held`, a subnet held at
+    /// a port or a net inside one included, no scope of the library's lends
+    /// it, so it is read, and refuses the put. A put that is refused changes
+    /// nothing, and tells every reason (§3).
+    fn put_json(
+        &mut self,
+        (found, held): (Option<&Found>, bool),
+        (place, port): (&str, Option<&str>),
+        token: Value,
+    ) -> Result<(), RpcError> {
+        const ACT: &str = "an inject";
+        let levels = found.map_or(&[][..], |found| &found.levels);
+        let lost = || {
+            let path = found.map_or_else(String::new, |found| path_text(&found.path));
+            RpcError::new(
+                ErrorCode::UnknownNet,
+                format!("no live inner net at {path}"),
+            )
+        };
+        let loaded = self.loaded_ref();
+        let way = loaded.way(levels).ok_or_else(lost)?;
+        let net = way[way.len() - 1];
+        let id = resolve_place(net, place, port)?;
+        let mut reasons = Vec::new();
+        let tokens = match decoded(net, (place, port), token) {
+            Ok(tokens) => Some(tokens),
+            Err(unread @ CommandError::InvalidToken { .. }) => {
+                reasons.push(Reason::unread(unread.message_naming(None, None)));
+                None
+            }
+            Err(refused) => return Err(RpcError::core(CoreError::Command(&refused))),
+        };
+        match tokens {
+            Some(tokens) if !held => {
+                let net = &mut self.loaded_mut().net;
+                let put = descend_mut(net, levels, |net| {
+                    let command = Command::Extend {
+                        place: id,
+                        tokens,
+                        net: Some(net.id()),
+                    };
+                    net.apply(command).map(drop)
+                });
+                match put.ok_or_else(lost)? {
+                    Ok(()) => Ok(()),
+                    Err(CommandError::Net(refused)) => Err(write_refused(
+                        self.loaded_ref()
+                            .core_reasons(ACT, levels, refused.reasons()),
+                    )),
+                    Err(refused) => Err(RpcError::core(CoreError::Command(&refused))),
+                }
+            }
+            tokens => {
+                let refused = net.reasons_against_extend(id, tokens, &encapsulated_around(&way));
+                // What holds the net comes before what holds the subnet of a
+                // port of its own, the last the library tells of.
+                let at = refused
+                    .iter()
+                    .position(|reason| matches!(reason, NetError::SubnetHeld { .. }))
+                    .unwrap_or(refused.len());
+                let (before, after) = refused.split_at(at);
+                reasons.extend(loaded.core_reasons(ACT, levels, before));
+                if let Some(found) = found.filter(|_| held) {
+                    reasons.extend(loaded.holding_reasons(ACT, found));
+                }
+                reasons.extend(loaded.core_reasons(ACT, levels, after));
+                Err(write_refused(reasons))
+            }
         }
     }
 
@@ -251,18 +278,22 @@ impl Owner {
                 PressError::Fire(error) | PressError::Launch(error) | PressError::Cancel(error) => {
                     return Err(self.refusal(&act, &[], (&error, done)).answer);
                 }
-                // A write at a port of a subnet a firing holds at its ports.
-                PressError::Write(held @ NetError::SubnetHeld { .. }) => {
-                    return Err(self.loaded_ref().port_write_refusal(&act, &[], &held));
+                // A write by every reason that holds, as an `inject` is.
+                PressError::Write(refused) => {
+                    let loaded = self.loaded_ref();
+                    return Err(write_refused(loaded.core_reasons(
+                        &act,
+                        &[],
+                        refused.reasons(),
+                    )));
                 }
                 // Any other refusal by its own code, a function's in its own
-                // words, a write's with each net inside named as the wire
-                // names it.
+                // words.
                 error => {
                     let message = match &error {
-                        PressError::Write(refused)
-                        | PressError::Switch(refused)
-                        | PressError::SetParam(refused) => self.loaded_ref().said(&[], refused),
+                        PressError::Switch(refused) | PressError::SetParam(refused) => {
+                            self.loaded_ref().said(&[], refused)
+                        }
                         error => self.loaded_ref().read_out(&error.to_string()),
                     };
                     return Err(RpcError::new(code_of(CoreError::Press(&error)), message));
@@ -720,55 +751,14 @@ fn broke(
     }
 }
 
-/// Why [`put_json`] put nothing: an answer of the runner's own, or the
-/// core's error, which [`Owner::not_put`] answers, knowing where the net is.
-enum NotPut {
-    Answer(RpcError),
-    Core(CommandError),
-}
-
-/// Appends one token, as JSON, to `place` of `net`, or to the port `port`
-/// of its subnet place `place` (PROTOCOL.md §6.4, §12.7), so that `net`
-/// tells of it, a port's under the subnet's id.
-fn put_json(net: &mut Net, place: &str, port: Option<&str>, token: Value) -> Result<(), NotPut> {
-    let (place, tokens) = decoded(net, place, port, token)?;
-    let net_id = net.id();
-    net.apply(Command::Extend {
-        place,
-        tokens,
-        net: Some(net_id),
-    })
-    .map(drop)
-    .map_err(NotPut::Core)
-}
-
-/// What refuses the put of [`put_json`] into `net`, which a firing holds, so
-/// that no scope lends it, `around` the nearest encapsulated net around it:
-/// every refusal of an inject that comes before `held_by_firing`
-/// (PROTOCOL.md §12.3). Nothing is put.
-fn refuse_into_held(
-    net: &Net,
-    around: Option<&Net>,
-    place: &str,
-    port: Option<&str>,
-    token: Value,
-) -> Result<(), NotPut> {
-    let (place, tokens) = decoded(net, place, port, token)?;
-    net.refuse_into_held(place, tokens, around)
-        .map_err(|refused| NotPut::Core(CommandError::Net(refused)))
-}
-
-/// The place an inject names, `place` of `net` or the place `net` has for
-/// the port `port` of its subnet place `place`, and `token` decoded for it,
-/// a port's as the subnet's port decodes it.
+/// `token` decoded for `place` of `net`, or for the port `port` of its subnet
+/// place `place`, as the subnet's port decodes it, both of which are there.
 #[allow(clippy::type_complexity)]
 fn decoded(
     net: &Net,
-    place: &str,
-    port: Option<&str>,
+    (place, port): (&str, Option<&str>),
     token: Value,
-) -> Result<(PlaceId, Vec<Box<dyn std::any::Any + Send + Sync>>), NotPut> {
-    let id = resolve_place(net, place, port).map_err(NotPut::Answer)?;
+) -> Result<Vec<Box<dyn std::any::Any + Send + Sync>>, CommandError> {
     let (holder, place) = match port {
         None => (net, place),
         Some(port) => {
@@ -782,10 +772,9 @@ fn decoded(
             place: place.to_owned(),
             tokens: vec![token],
         },
-    )
-    .map_err(NotPut::Core)?;
+    )?;
     let Command::Extend { tokens, .. } = decoded else {
         unreachable!("an extend decodes to an extend")
     };
-    Ok((id, tokens))
+    Ok(tokens)
 }

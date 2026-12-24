@@ -28,6 +28,7 @@ mod naming;
 mod numbers;
 mod placed;
 mod reads;
+mod refused;
 mod room;
 mod waiting;
 
@@ -40,7 +41,7 @@ use std::time::Duration;
 
 use petritype::{FiringId, InputToken, Net, NetId, PlaceId, SystemTime, Topology};
 
-use crate::errors::{CoreError, Reached, code_of, encapsulated_message, outside_words};
+use crate::errors::{CoreError, code_of, outside_words};
 use crate::projection::Projection;
 use crate::protocol::{
     self, Describe, ErrorCode, LogEntry, Notification, PathStep, Request, Response,
@@ -1363,6 +1364,8 @@ enum ErrorData {
         running: bool,
         running_stamp: u64,
     },
+    /// Of a write refused for several reasons: every one but the first.
+    Refused(protocol::RefusedWrite),
 }
 
 impl RpcError {
@@ -1384,16 +1387,6 @@ impl RpcError {
     /// [`petritype::CommandError::message_naming`], [`outside_words`]).
     fn core(error: CoreError<'_>) -> RpcError {
         RpcError::new(code_of(error), outside_words(error))
-    }
-
-    /// [`core`](RpcError::core) for an error that a write at a net a
-    /// request named met: a refusal of the rule of encapsulated nets names the
-    /// nets `reached` gives as the wire names them ([`encapsulated_message`]).
-    fn core_reached(error: CoreError<'_>, reached: Option<&Reached>) -> RpcError {
-        match reached.and_then(|reached| encapsulated_message(error, reached)) {
-            Some(message) => RpcError::new(code_of(error), message),
-            None => RpcError::core(error),
-        }
     }
 }
 

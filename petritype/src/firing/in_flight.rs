@@ -576,6 +576,68 @@ impl Net {
             .collect()
     }
 
+    /// Why the function of `firing` of this net was abandoned, where it is
+    /// that function that keeps `held`, a place and a token there, and not
+    /// the firing, which has ended.
+    pub(crate) fn abandoned_holding(
+        &self,
+        held: (PlaceId, TokenId),
+        firing: FiringId,
+    ) -> Option<crate::FailureKind> {
+        self.abandoned
+            .iter()
+            .find(|each| each.net == self.id && each.firing == firing && each.held.contains(&held))
+            .filter(|_| !self.keeps(firing))
+            .map(|each| each.kind)
+    }
+
+    /// How the firing `firing` of this net holds the net `held`, a net
+    /// inside this one, in words, `of` naming this net: `firing 1 of
+    /// transition "Visit" of net "Street" reads the token that carries the
+    /// net, until it lands`; or what its abandoned function was handed. `None`
+    /// where it does not hold it.
+    ///
+    /// Hidden: for the runner crate, which tells the hold beside the other
+    /// reasons of a write into that net; no scope of the library's lends it.
+    #[doc(hidden)]
+    pub fn holds_net_words(&self, firing: FiringId, held: NetId, of: &str) -> Option<String> {
+        let carried = |tokens: &[(PlaceId, TokenId)]| {
+            let nets = |&(place, token): &(PlaceId, TokenId)| self.nets_of(place, token);
+            let itself = tokens.iter().flat_map(nets).any(|net| net.id == held);
+            match (itself, self.any_carries(tokens, held)) {
+                (true, _) => Some("the token that carries the net"),
+                (_, true) => Some("the token that carries a net it is inside"),
+                _ => None,
+            }
+        };
+        let who = |transition: TransitionId| {
+            crate::error::firing_of(firing, &self.transition_name(transition))
+        };
+        for (index, slot) in self.transitions.iter().enumerate() {
+            let Some(flight) = slot.flight(firing) else {
+                continue;
+            };
+            let (does, what) = match carried(&flight.consumed) {
+                Some(what) => ("has", what),
+                None => ("reads", carried(&flight.reading)?),
+            };
+            let who = who(TransitionId::of(self.id, index));
+            return Some(format!("{who} of {of} {does} {what}, until it lands"));
+        }
+        self.abandoned
+            .iter()
+            .filter(|each| each.net == self.id && each.firing == firing)
+            .find_map(|each| {
+                Some(format!(
+                    "the function of {} of {of}, abandoned when its firing {}, was handed {}, \
+                     until it returns",
+                    who(each.transition),
+                    crate::error::abandoned_how(each.kind),
+                    carried(&each.held)?
+                ))
+            })
+    }
+
     /// Whether this net keeps firing `firing`: reserved, in flight or
     /// between tries.
     fn keeps(&self, firing: FiringId) -> bool {
@@ -680,7 +742,7 @@ mod tests {
 
     fn holder(firing: u64, net: u64) -> Holder {
         Holder {
-            firing: FiringId(firing),
+            firing: FiringId::new(firing),
             transition: TransitionId::new(0),
             net: NetId(net),
             reserved: false,
@@ -704,7 +766,7 @@ mod tests {
         ];
         let ordered: Vec<(u64, u64)> = in_holders_order(found)
             .into_iter()
-            .map(|each| (each.firing.0, each.net.0))
+            .map(|each| (each.firing.get(), each.net.0))
             .collect();
         assert_eq!(ordered, [(8, 7), (3, 2), (5, 2), (1, 9)]);
     }

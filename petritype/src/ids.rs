@@ -176,21 +176,75 @@ pub struct TokenId(pub(crate) u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
-pub struct FiringId(pub(crate) u64);
+pub struct FiringId(pub(crate) FiringNumber);
+
+/// The number of a firing, kept one higher, so that an `Option<FiringId>`
+/// takes no more room than an id: an error that names a firing, or none,
+/// stays small. It orders, prints and serialises as the number.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct FiringNumber(std::num::NonZeroU64);
+
+impl FiringNumber {
+    const fn of(number: u64) -> FiringNumber {
+        match std::num::NonZeroU64::new(number.saturating_add(1)) {
+            Some(kept) => FiringNumber(kept),
+            None => unreachable!(),
+        }
+    }
+
+    const fn get(self) -> u64 {
+        self.0.get() - 1
+    }
+}
+
+impl fmt::Debug for FiringNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.get(), f)
+    }
+}
+
+impl fmt::Display for FiringNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.get(), f)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for FiringNumber {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(self.get())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for FiringNumber {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        u64::deserialize(deserializer).map(FiringNumber::of)
+    }
+}
 
 impl FiringId {
     /// The id a net gives its first firing.
-    pub(crate) const FIRST: FiringId = FiringId(1);
+    pub(crate) const FIRST: FiringId = FiringId::new(1);
 
     /// A firing id from its number: what `Display` prints and a wire
     /// protocol carries. For a mirror of a net in another process.
+    ///
+    /// A net counts its firings from 1 and reaches neither of the two
+    /// greatest numbers, which are one id: `u64::MAX` reads as the number
+    /// before it.
     pub const fn new(number: u64) -> FiringId {
-        FiringId(number)
+        FiringId(FiringNumber::of(number))
     }
 
     /// The number this id is.
     pub const fn get(self) -> u64 {
-        self.0
+        self.0.get()
+    }
+
+    /// The id a net gives the firing after this one.
+    pub(crate) const fn next(self) -> FiringId {
+        FiringId::new(self.get() + 1)
     }
 }
 
@@ -587,5 +641,33 @@ mod tests {
         assert_eq!(past_u32.to_string(), "4294967296");
         assert_ne!(past_u32, NetId(0));
         assert_eq!(NetId(u64::MAX).to_string(), u64::MAX.to_string());
+    }
+}
+
+#[cfg(test)]
+mod firing_id_tests {
+    use super::FiringId;
+
+    /// An id for a firing, or none, takes no more room than the id, which
+    /// keeps the errors that name one small, and it is still its number.
+    #[test]
+    fn a_firing_s_id_is_its_number_and_leaves_room_for_none() {
+        assert_eq!(size_of::<Option<FiringId>>(), 8);
+        for number in [0, 1, 7, u64::MAX - 1] {
+            let id = FiringId::new(number);
+            assert_eq!(id.get(), number);
+            assert_eq!(id.to_string(), number.to_string());
+            assert_eq!(format!("{id:?}"), format!("FiringId({number})"));
+            #[cfg(feature = "serde")]
+            {
+                assert_eq!(serde_json::to_value(id).unwrap(), number);
+                assert_eq!(
+                    serde_json::from_value::<FiringId>(number.into()).unwrap(),
+                    id
+                );
+            }
+        }
+        assert_eq!(FiringId::new(u64::MAX), FiringId::new(u64::MAX - 1));
+        assert_eq!(FiringId::new(8), FiringId::new(7).next());
     }
 }

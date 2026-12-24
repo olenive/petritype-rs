@@ -391,7 +391,7 @@ impl Net {
             read_arcs,
         } = took;
         let id = self.next_firing;
-        self.next_firing = FiringId(id.0 + 1);
+        self.next_firing = id.next();
         // Kept until it lands or fails, which counts against the
         // transition's auto-concurrency; the net keeps what it took, to put
         // back should it fail or be dropped, and what it reads, for a

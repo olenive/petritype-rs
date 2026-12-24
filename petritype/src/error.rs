@@ -2528,6 +2528,45 @@ pub enum PressError {
 /// the name goes in the `Display` message, and the id stays as the field a
 /// program matches on. A not-found variant carries the id alone, because
 /// there is no name to carry.
+///
+/// # The reasons of a refused write
+///
+/// A write from outside a firing, a call of the program's, a
+/// [`Command`](crate::Command) or a control's, is refused with every reason
+/// that holds as it is asked (`rules/from-outside.md` 2), so that a program
+/// is not run again and again to meet one after another. The error is of
+/// the kind of the first, and its field `also` holds the others, each an
+/// error of its own whose own `also` is empty. They come in this order,
+/// from what never changes to what soon does:
+///
+/// 1. what does not exist is told alone, by a variant with no `also`;
+/// 2. what is given: each token of another type, then each key that cannot
+///    be read, then the nets each token carries;
+/// 3. the net's definition: a place that is no port, then each encapsulated
+///    net around, the nearest first;
+/// 4. the place as it stands: a token it does not hold, or else its
+///    capacity or its minimum;
+/// 5. what a firing holds, each firing a reason of its own: a subnet, a
+///    token, then a net a token carries, one that would enter before one
+///    that would leave.
+///
+/// The message says each after its own words, `...; also, <reason>; also,
+/// <reason>`; of one reason that holds many times it says the first three
+/// and how many more there are.
+///
+/// ```
+/// use petritype::{NetBuilder, NetError};
+///
+/// let mut b = NetBuilder::new();
+/// let shelf = b.place::<u32>("Shelf");
+/// b.capacity(shelf, 1);
+/// let mut net = b.build()?;
+///
+/// let refused = net.try_extend(shelf, [1, 2]).unwrap_err();
+/// let NetError::EncapsulatedNet { also, .. } = refused else { panic!("no port") };
+/// assert!(matches!(also[..], [NetError::PlaceFull { adding: 2, .. }]));
+/// # Ok::<(), petritype::BuildError>(())
+/// ```
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum NetError {
@@ -2571,7 +2610,7 @@ pub enum NetError {
     },
     /// The place exists but holds no token with this id. The token may have
     /// been consumed, removed, or never have belonged to this place.
-    #[error("place {name:?} ({place:?}) holds no token {token:?}")]
+    #[error("{}", refusal_words(self))]
     NoSuchToken {
         /// The place that was searched.
         place: PlaceId,
@@ -2581,6 +2620,9 @@ pub enum NetError {
         name: String,
         /// The token that was not found.
         token: TokenId,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// A transition function removed a token from a net it reaches that it
     /// had removed already in the same firing: what a function writes lands
@@ -2600,7 +2642,7 @@ pub enum NetError {
     /// A value of the wrong type was offered to a place. Only reachable
     /// through a handle from another net or, later, through an erased
     /// command: the typed API makes this a compile error.
-    #[error("place {name:?} ({place:?}) holds {expected}, not {found}")]
+    #[error("{}", refusal_words(self))]
     TypeMismatch {
         /// The place that was written to.
         place: PlaceId,
@@ -2611,6 +2653,9 @@ pub enum NetError {
         expected: &'static str,
         /// The type that was offered.
         found: &'static str,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// A firing another net launched was handed to this one to end:
     /// [`Net::wait`](crate::Net::wait) was given one still in flight there,
@@ -2789,7 +2834,7 @@ pub enum NetError {
     /// reservation needs; a driver never returns with one airborne. The
     /// words say "is in flight" where one of the transition's firings is, "is
     /// between tries" where each is, and "is reserved" otherwise.
-    #[error("{}", own_words(&in_flight_pieces(self)))]
+    #[error("{}", refusal_words(self))]
     InFlight {
         /// The first transition with a firing in flight or reserved, in
         /// declaration order.
@@ -2800,14 +2845,20 @@ pub enum NetError {
         /// step per level, outer to inner, as [`FiringFailed::path`] names
         /// them. Empty for one of the net's own.
         path: Vec<PathStep>,
-        /// Whether none of its firings is in flight: each is reserved or
-        /// between tries.
+        /// Whether it waits for its launch: the firing a refused write
+        /// names, or, for a new clock and an import, none of the
+        /// transition's firings in flight and one of them reserved.
         reserved: bool,
-        /// Whether each of them is between tries.
+        /// Whether that firing, or each of the transition's, is between
+        /// tries, and `reserved` then false.
         between_tries: bool,
         /// The way's places and nets by name, for the message; `None` for
-        /// one of the net's own.
+        /// one of the net's own. A write that would bring the net in names
+        /// it even so, with the place it would enter.
         names: Option<Box<CarrierNames>>,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// A nested token whose type keeps the default
     /// [`Nested::duplicate`](crate::Nested::duplicate), which refuses: the type has
@@ -2867,7 +2918,7 @@ pub enum NetError {
     /// nothing inside it is written or loaded. The net is unchanged. A
     /// function that meets it fails its firing with it, whether or not the
     /// function passed it on.
-    #[error("{}", encapsulated_message(.net, .place, .act, .why))]
+    #[error("{}", refusal_words(self))]
     EncapsulatedNet {
         /// The net written to, by the template that built it, or by its id
         /// (`NetId(7)`) when no template did.
@@ -2881,6 +2932,9 @@ pub enum NetError {
         act: &'static str,
         /// Which refusal it was.
         why: EncapsulatedRefusal,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// A write that would take a place over its
     /// [capacity](crate::NetBuilder::capacity), what it holds counted over
@@ -2888,12 +2942,7 @@ pub enum NetError {
     /// a put, an extend, a set of its tokens, an import, a control's
     /// inject, or a transition function's write into a net its token
     /// carries. Refused whole; the net is unchanged.
-    #[error(
-        "place {name:?} ({place:?}) has a capacity of {capacity} and holds {held}{}, so it has \
-         room for {} and not for {adding}",
-        held_by_firings(*held, *present),
-        capacity.saturating_sub(*held)
-    )]
+    #[error("{}", refusal_words(self))]
     PlaceFull {
         /// The place.
         place: PlaceId,
@@ -2911,13 +2960,13 @@ pub enum NetError {
         /// How many tokens the write would add, beyond those it takes
         /// away.
         adding: u32,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// A [take](crate::Net::take) of more tokens than its place holds.
     /// Refused whole; the net is unchanged.
-    #[error(
-        "place {name:?} ({place:?}) holds {holds} {}, not {count}",
-        if *.holds == 1 { "token" } else { "tokens" }
-    )]
+    #[error("{}", refusal_words(self))]
     TooFewTokens {
         /// The place.
         place: PlaceId,
@@ -2927,6 +2976,9 @@ pub enum NetError {
         holds: usize,
         /// How many the take asked for.
         count: usize,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// A write that would leave fewer tokens present in a place than
     /// before and fewer than its [minimum](crate::NetBuilder::minimum): a
@@ -2937,7 +2989,7 @@ pub enum NetError {
     /// firing as [`FailureKind::Unplaced`](crate::FailureKind::Unplaced),
     /// nothing landed. A marking loaded is restored as saved, below a
     /// minimum or not.
-    #[error("{}", below_minimum_words(.name, .place, *.minimum, *.present, *.left, .landing.as_deref()))]
+    #[error("{}", refusal_words(self))]
     BelowMinimum {
         /// The place.
         place: PlaceId,
@@ -2953,6 +3005,9 @@ pub enum NetError {
         /// template that built it or its id, for writes judged as the
         /// firing lands; `None` for a caller's write.
         landing: Option<String>,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// A net with a [capacity](crate::NetBuilder::capacity) at a place that
     /// an input arc reaches with no most, which no firing could reserve room
@@ -2966,7 +3021,7 @@ pub enum NetError {
     /// is unchanged, and a firing that meets it fails. Declare a most on
     /// the reach ([`Reach::at_most`](crate::Reach::at_most) or as many as
     /// an input arc took).
-    #[error("{}", reach_without_most_message(.arriving.as_deref(), .transition, .arc, .reached, *.capacity))]
+    #[error("{}", refusal_words(self))]
     ReachWithoutMost {
         /// The place the token arrives in, by its name in the net that
         /// holds it; `None` for a transition function's put.
@@ -2979,6 +3034,9 @@ pub enum NetError {
         reached: String,
         /// That place's capacity.
         capacity: u32,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// A token whose [`Nested::nets`](crate::Nested::nets) gives one name to
     /// two of its nets, arriving in a place by any path (a put, a command, a
@@ -2988,13 +3046,16 @@ pub enum NetError {
     /// has a name of its own. Asked each time the token enters a place, of
     /// what `nets` says then. Refused whole; the net is unchanged, and a
     /// firing that meets it fails.
-    #[error("{}", nets_share_name_words(.place, .name))]
+    #[error("{}", refusal_words(self))]
     NetsShareName {
         /// The place the token arrives in, by its name in the net that
         /// holds it.
         place: String,
         /// The name two of its nets share.
         name: String,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// A transition function's put into a place of a net its token carries
     /// beyond the most its arc's [reach](crate::TakeArc::reaching) declares
@@ -3058,7 +3119,7 @@ pub enum NetError {
     /// place, but nothing changes it, takes it away or runs its nets until
     /// every reader has landed and every such function has returned. The net
     /// is unchanged.
-    #[error("{}", own_words(&being_read_pieces(self)))]
+    #[error("{}", refusal_words(self))]
     BeingRead {
         /// The place, as the caller named it.
         place: PlaceId,
@@ -3089,6 +3150,9 @@ pub enum NetError {
         /// The way's places and nets by name, for the message; `None` for
         /// the net asked.
         names: Option<Box<CarrierNames>>,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// A transition that is enabled and cannot launch now: every binding it
     /// has takes a token that a firing in flight reads, or that the
@@ -3188,11 +3252,7 @@ pub enum NetError {
     /// [`subnet_scope`](crate::Net::subnet_scope) into it, and a write at one
     /// of its ports through its place, by the program, a command or a
     /// control's press, are refused until that firing ends. Nothing changed.
-    #[error(
-        "the subnet of place {place:?} is held still while transition {name:?} ({transition:?}), \
-         which has an arc on one of its ports, {}",
-        subnet_held_words(*.reserved, *.between_tries)
-    )]
+    #[error("{}", refusal_words(self))]
     SubnetHeld {
         /// The subnet place, by its name.
         place: String,
@@ -3206,6 +3266,9 @@ pub enum NetError {
         reserved: bool,
         /// Whether it is between tries, and `reserved` then false.
         between_tries: bool,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// The net is held still, and launches nothing: see
     /// [`NetHeld`]. Nothing changed.
@@ -3231,8 +3294,16 @@ pub enum NetError {
     SelectionFailed(#[from] SelectionFailed),
     /// A token was refused for its keys: see [`KeyRefused`]. Boxed, to
     /// keep every `Result` with a `NetError` small.
-    #[error(transparent)]
-    KeyRefused(Box<KeyRefused>),
+    #[error("{}", refusal_words(self))]
+    KeyRefused {
+        /// The key, and why it cannot be read.
+        refused: Box<KeyRefused>,
+        /// The other reasons the write is refused for, in their order, the
+        /// other keys that cannot be read among them, each a reason of its
+        /// own: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
+    },
     /// A query's filter asks what cannot be asked of a place it covers:
     /// see [`FilterRefusal`], which says what. Nothing
     /// was read. Boxed, to keep every `Result` with a `NetError` small.
@@ -4154,31 +4225,6 @@ fn reach_without_most_message(
     }
 }
 
-/// The message of a [`NetError::BelowMinimum`]: a caller's write, or a
-/// transition function's writes into `landing` as its firing lands, which
-/// says when a removal is judged.
-fn below_minimum_words(
-    name: &str,
-    place: &PlaceId,
-    minimum: u32,
-    present: u32,
-    left: u32,
-    landing: Option<&str>,
-) -> String {
-    match landing {
-        None => format!(
-            "place {name:?} ({place:?}) keeps {minimum}, and it would be left with {left} of the \
-             {present} present"
-        ),
-        Some(net) => format!(
-            "landing the transition function's writes into net {net:?} is refused: place \
-             {name:?} keeps {minimum}, and it would be left with {left} of the {present} \
-             present. A transition function's removal is checked against the minimum as its \
-             firing lands, so a function that removes puts others there before it returns"
-        ),
-    }
-}
-
 /// The message of a [`NetError::NetsShareName`] or a
 /// [`BuildError::NetsShareName`].
 fn nets_share_name_words(place: &str, name: &str) -> String {
@@ -4874,12 +4920,19 @@ impl NetError {
     ///
     /// For an error that no write of a transition function is refused with.
     pub(crate) fn copied(&self) -> NetError {
+        let copies = |also: &[NetError]| Box::new(also.iter().map(NetError::copied).collect());
         match self {
             NetError::NoSuchPlace { place } => NetError::NoSuchPlace { place: *place },
-            NetError::NoSuchToken { place, name, token } => NetError::NoSuchToken {
+            NetError::NoSuchToken {
+                place,
+                name,
+                token,
+                also,
+            } => NetError::NoSuchToken {
                 place: *place,
                 name: name.clone(),
                 token: *token,
+                also: copies(also),
             },
             NetError::RemovedAlready { place, name, token } => NetError::RemovedAlready {
                 place: *place,
@@ -4893,6 +4946,7 @@ impl NetError {
                 reserved,
                 between_tries,
                 names,
+                also,
             } => NetError::InFlight {
                 transition: *transition,
                 name: name.clone(),
@@ -4900,17 +4954,20 @@ impl NetError {
                 reserved: *reserved,
                 between_tries: *between_tries,
                 names: names.clone(),
+                also: copies(also),
             },
             NetError::EncapsulatedNet {
                 net,
                 place,
                 act,
                 why,
+                also,
             } => NetError::EncapsulatedNet {
                 net: net.clone(),
                 place: place.clone(),
                 act,
                 why: why.clone(),
+                also: copies(also),
             },
             NetError::PlaceFull {
                 place,
@@ -4919,6 +4976,7 @@ impl NetError {
                 held,
                 present,
                 adding,
+                also,
             } => NetError::PlaceFull {
                 place: *place,
                 name: name.clone(),
@@ -4926,6 +4984,7 @@ impl NetError {
                 held: *held,
                 present: *present,
                 adding: *adding,
+                also: copies(also),
             },
             NetError::ReachWithoutMost {
                 arriving,
@@ -4933,16 +4992,19 @@ impl NetError {
                 arc,
                 reached,
                 capacity,
+                also,
             } => NetError::ReachWithoutMost {
                 arriving: arriving.clone(),
                 transition: transition.clone(),
                 arc: arc.clone(),
                 reached: reached.clone(),
                 capacity: *capacity,
+                also: copies(also),
             },
-            NetError::NetsShareName { place, name } => NetError::NetsShareName {
+            NetError::NetsShareName { place, name, also } => NetError::NetsShareName {
                 place: place.clone(),
                 name: name.clone(),
+                also: copies(also),
             },
             NetError::BeyondReach {
                 net,
@@ -4984,6 +5046,7 @@ impl NetError {
                 abandoned,
                 path,
                 names,
+                also,
             } => NetError::BeingRead {
                 place: *place,
                 name: name.clone(),
@@ -4994,6 +5057,7 @@ impl NetError {
                 abandoned: *abandoned,
                 path: path.clone(),
                 names: names.clone(),
+                also: copies(also),
             },
             NetError::FiringAbandoned {
                 firing,
@@ -5016,7 +5080,10 @@ impl NetError {
                 net: *net,
                 net_name: net_name.clone(),
             },
-            NetError::KeyRefused(refused) => NetError::KeyRefused(refused.clone()),
+            NetError::KeyRefused { refused, also } => NetError::KeyRefused {
+                refused: refused.clone(),
+                also: copies(also),
+            },
             other => unreachable!("no write of a transition function is refused so: {other}"),
         }
     }
@@ -5035,7 +5102,8 @@ impl NetError {
     /// [`RemovalBeyondReach`](NetError::RemovalBeyondReach) or
     /// [`FiringAbandoned`](NetError::FiringAbandoned); `around` for the
     /// encapsulated net around of
-    /// [`EncapsulatedRefusal::Around`]. Each is two whole
+    /// [`EncapsulatedRefusal::Around`], the nearest where a refused write
+    /// tells of several. Each is two whole
     /// phrases, how the message first names the net and how it names it
     /// again: `("net \"Cabin\" (nested_id 17)", "net \"Cabin\" (nested_id
     /// 17)")`, or `("a net that is not loaded", "that net")`. `None` keeps
@@ -5052,6 +5120,7 @@ impl NetError {
     ///     place: Some("Galley".into()),
     ///     act: "put a token into",
     ///     why: EncapsulatedRefusal::NotAPort,
+    ///     also: Box::default(),
     /// };
     /// let cabin = "net \"Cabin\" (nested_id 17)";
     /// assert_eq!(
@@ -5074,20 +5143,21 @@ impl NetError {
                 None => Wording::Own(own),
             }
         }
+        if let Some((pieces, nets)) = refusal_pieces(self) {
+            // The caller's phrase for the net around is the nearest one's,
+            // which is told first.
+            let mut around = around;
+            let words: Vec<Wording<'_>> = nets
+                .into_iter()
+                .map(|named| match named {
+                    RefusalNet::Written(own) => wording(net, own),
+                    RefusalNet::Around(own) => wording(around.take(), own),
+                    RefusalNet::Landing(own) => Wording::Own(own),
+                })
+                .collect();
+            return written(&pieces, &words, true);
+        }
         match self {
-            NetError::EncapsulatedNet {
-                net: own,
-                place,
-                act,
-                why,
-            } => {
-                let net = wording(net, own.as_str());
-                let around = match why {
-                    EncapsulatedRefusal::Around { net: own } => Some(wording(around, own.as_str())),
-                    _ => None,
-                };
-                encapsulated_sentence(net, place.as_deref(), act, why, around)
-            }
             NetError::BeyondReach { net: own, .. }
             | NetError::RemovalBeyondReach { net: own, .. } => worded(
                 &beyond_reach_pieces(self).expect("a refusal of a transition function's reach"),
@@ -5683,8 +5753,8 @@ pub(crate) const TRIED: &str = "; its try had failed: ";
 /// place refuses it: the token is not written. A firing that would land it
 /// fails, with this as its [`FiringFailed::error`], before any of its
 /// outputs land; an inject or a command that carries it is refused with
-/// [`NetError::KeyRefused`], the net unchanged, and `put`, `extend` and
-/// `set_tokens` panic with its message.
+/// [`NetError::KeyRefused`], one for each key that cannot be read, the net
+/// unchanged, and `put`, `extend` and `set_tokens` panic with its message.
 ///
 /// As a net a token resting in its place carries changes, `token` names it:
 /// the change stands, and the token rests without keys until a later change
@@ -6562,7 +6632,10 @@ impl SelectionFailed {
 impl From<KeyRefused> for NetError {
     /// A key that cannot be read as [`NetError::KeyRefused`].
     fn from(refused: KeyRefused) -> NetError {
-        NetError::KeyRefused(Box::new(refused))
+        NetError::KeyRefused {
+            refused: Box::new(refused),
+            also: Box::default(),
+        }
     }
 }
 
@@ -6747,17 +6820,6 @@ pub enum EncapsulatedRefusal {
     },
 }
 
-/// The message of a [`NetError::EncapsulatedNet`], one for each
-/// [`EncapsulatedRefusal`].
-fn encapsulated_message(
-    net: &str,
-    place: &Option<String>,
-    act: &str,
-    why: &EncapsulatedRefusal,
-) -> String {
-    encapsulated_sentence(Wording::Own(net), place.as_deref(), act, why, None)
-}
-
 /// One piece of a message that names nets: words, or a net, which the
 /// message's own wording, a caller's phrases ([`NetError::message_naming`])
 /// or a caller's names ([`Net::drain_events_naming`](crate::Net::drain_events_naming))
@@ -6874,23 +6936,6 @@ fn written(pieces: &[Piece], words: &[Wording<'_>], outside: bool) -> String {
 /// every net is [`Piece::Named`].
 fn own_words(pieces: &[Piece]) -> String {
     worded(pieces, &[])
-}
-
-/// [`encapsulated_message`] with each net written as `net` and `around` say, the
-/// encapsulated net around being the one [`EncapsulatedRefusal::Around`] names when
-/// `around` is `None`, or the net written to for an import without it.
-fn encapsulated_sentence(
-    net: Wording<'_>,
-    place: Option<&str>,
-    act: &str,
-    why: &EncapsulatedRefusal,
-    around: Option<Wording<'_>>,
-) -> String {
-    let around = around.unwrap_or(match why {
-        EncapsulatedRefusal::Around { net } => Wording::Own(net),
-        _ => net,
-    });
-    worded(&encapsulated_pieces(place, act, why), &[net, around])
 }
 
 /// The pieces of the message of a [`NetError::BeyondReach`] or a
@@ -7160,6 +7205,22 @@ pub struct CarrierNames {
     /// [`carrier`](CarrierNames::carrier), for a caller that names nets its
     /// own way ([`NetMention`](crate::NetMention)).
     pub(crate) ids: (NetId, Option<NetId>),
+    /// For a [`NetError::InFlight`] that refuses a write from outside: which
+    /// firing it is, and the token that carries the net.
+    pub(crate) carried: Option<Carried>,
+}
+
+/// The firing a [`NetError::InFlight`] of a refused write names, and what
+/// carries its net.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Carried {
+    /// The firing.
+    pub(crate) firing: FiringId,
+    /// The token that would leave its place with the net; `None` for one
+    /// given, whose net would come in with it.
+    pub(crate) token: Option<TokenId>,
+    /// The net the token carries, which the firing is in or below.
+    pub(crate) net: (NetId, String),
 }
 
 impl CarrierNames {
@@ -7177,6 +7238,7 @@ impl CarrierNames {
             net,
             carrier,
             ids: (net_id, carrier_id),
+            carried: None,
         }
     }
 
@@ -7382,6 +7444,506 @@ fn subnet_held_words(reserved: bool, between_tries: bool) -> String {
     }
 }
 
+/// What joins the reasons of a refused write in its message.
+const ALSO: &str = "; also, ";
+
+/// How many reasons of one kind a refused write's message says.
+const SAID_OF_A_KIND: usize = 3;
+
+/// Which of the reasons of a refused write its message says, by their
+/// `kinds` in their order: each by its position, with how many more of its
+/// kind there are that it leaves out, said after it. Of one kind it says the
+/// first [`SAID_OF_A_KIND`].
+fn reasons_said<K: PartialEq>(kinds: &[K]) -> Vec<(usize, usize)> {
+    kinds
+        .iter()
+        .enumerate()
+        .filter_map(|(at, kind)| {
+            let same = |kinds: &[K]| kinds.iter().filter(|each| *each == kind).count();
+            // Counted no further than it matters: a refused write may have
+            // as many reasons as it gives tokens.
+            let before = kinds[..at]
+                .iter()
+                .filter(|each| *each == kind)
+                .take(SAID_OF_A_KIND)
+                .count();
+            match (before + 1).cmp(&SAID_OF_A_KIND) {
+                std::cmp::Ordering::Less => Some((at, 0)),
+                std::cmp::Ordering::Equal => Some((at, same(&kinds[at + 1..]))),
+                std::cmp::Ordering::Greater => None,
+            }
+        })
+        .collect()
+}
+
+/// The message of a write refused for `reasons`, each of a kind and in its
+/// words, the first in the words it has alone and each other without the
+/// act refused: `<first>; also, <reason>; also, <reason>`, of one kind the
+/// first three and `, and N more`, each but the last less a full stop that
+/// ends it.
+///
+/// Hidden: for the runner crate, which knows reasons the library cannot
+/// meet: the firings that hold a net, and a token that does not decode.
+#[doc(hidden)]
+pub fn told_together<K: PartialEq>(reasons: Vec<(K, String)>) -> String {
+    let (kinds, words): (Vec<K>, Vec<String>) = reasons.into_iter().unzip();
+    let said = reasons_said(&kinds);
+    let last = said.len().saturating_sub(1);
+    let mut text = String::new();
+    for (nth, (at, more)) in said.into_iter().enumerate() {
+        if nth > 0 {
+            text.push_str(ALSO);
+        }
+        text.push_str(match nth == last && more == 0 {
+            true => &words[at],
+            false => leading(&words[at]),
+        });
+        if more > 0 {
+            let _ = write!(text, ", and {more} more");
+        }
+    }
+    text
+}
+
+/// What kind of reason a refusal is among those of one write: those of one
+/// kind are the same reason several times. A net with a firing that would
+/// come in and one that would leave are two.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReasonKind(std::mem::Discriminant<NetError>, bool);
+
+/// A net that the message of a refused write names in a numbered place
+/// ([`Piece::Net`]), by the error's own name for it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RefusalNet<'a> {
+    /// The net written to.
+    Written(&'a str),
+    /// An encapsulated net around it.
+    Around(&'a str),
+    /// The net a transition function's writes land in.
+    Landing(&'a str),
+}
+
+/// The message of a refusal of a write, with every other reason it tells.
+fn refusal_words(error: &NetError) -> String {
+    let (pieces, nets) = refusal_pieces(error).expect("a refusal of a write");
+    let words: Vec<Wording<'_>> = nets
+        .into_iter()
+        .map(|net| match net {
+            RefusalNet::Written(own) | RefusalNet::Around(own) | RefusalNet::Landing(own) => {
+                Wording::Own(own)
+            }
+        })
+        .collect();
+    worded(&pieces, &words)
+}
+
+/// The pieces of the message of a refusal of a write, with every other
+/// reason it tells ([`told_together`] says how), and the net in each of
+/// its numbered places; `None` for an error that no write is refused with
+/// beside others.
+pub(crate) fn refusal_pieces(error: &NetError) -> Option<(Vec<Piece>, Vec<RefusalNet<'_>>)> {
+    let also = error.also_list()?;
+    let mut pieces = refusal_alone(error);
+    let mut nets = refusal_nets(error);
+    if also.is_empty() {
+        return Some((pieces, nets));
+    }
+    let reasons: Vec<&NetError> = std::iter::once(error).chain(also).collect();
+    let kinds: Vec<ReasonKind> = reasons.iter().map(|each| each.reason_kind()).collect();
+    for (at, more) in reasons_said(&kinds) {
+        if at > 0 {
+            without_full_stop(&mut pieces);
+            pieces.push(Piece::text(ALSO));
+            let before = nets.len();
+            pieces.extend(
+                reason_pieces(reasons[at])
+                    .into_iter()
+                    .map(|piece| match piece {
+                        Piece::Net { which, again } => Piece::Net {
+                            which: before + which,
+                            again,
+                        },
+                        piece => piece,
+                    }),
+            );
+            nets.extend(refusal_nets(reasons[at]));
+        }
+        if more > 0 {
+            without_full_stop(&mut pieces);
+            pieces.push(Piece::text(format!(", and {more} more")));
+        }
+    }
+    Some((pieces, nets))
+}
+
+/// Drops one full stop that ends `pieces`, as another reason follows.
+fn without_full_stop(pieces: &mut [Piece]) {
+    if let Some(Piece::Text(text)) = pieces.last_mut() {
+        text.truncate(leading(text).len());
+    }
+}
+
+/// The nets the words of one refusal of a write name in numbered places, in
+/// their order: as [`encapsulated_pieces`] numbers them, and the net a
+/// function's writes land in.
+pub(crate) fn refusal_nets(error: &NetError) -> Vec<RefusalNet<'_>> {
+    match error {
+        NetError::EncapsulatedNet { net, why, .. } => match why {
+            EncapsulatedRefusal::Around { net: around } => {
+                vec![RefusalNet::Written(net), RefusalNet::Around(around)]
+            }
+            _ => vec![RefusalNet::Written(net)],
+        },
+        NetError::BelowMinimum {
+            landing: Some(net), ..
+        } => vec![RefusalNet::Landing(net)],
+        _ => Vec::new(),
+    }
+}
+
+/// `place "Shelf"` with the id `Display` writes beside it.
+fn place_pieces(name: &str, place: PlaceId) -> [Piece; 2] {
+    [
+        Piece::text(format!("place {name:?}")),
+        Piece::ids(format!(" ({place:?})"), ""),
+    ]
+}
+
+/// The pieces of a refusal of a write in the words it has alone, whatever
+/// other reasons it tells.
+pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
+    let at_place = |name: &str, place: PlaceId, rest: String| {
+        let mut pieces = Vec::from(place_pieces(name, place));
+        pieces.push(Piece::text(rest));
+        pieces
+    };
+    match error {
+        NetError::TypeMismatch {
+            place,
+            name,
+            expected,
+            found,
+            ..
+        } => at_place(name, *place, format!(" holds {expected}, not {found}")),
+        NetError::KeyRefused { refused, .. } => vec![Piece::text(key_refused_words(refused))],
+        NetError::NetsShareName { place, name, .. } => {
+            vec![Piece::text(nets_share_name_words(place, name))]
+        }
+        NetError::ReachWithoutMost {
+            arriving,
+            transition,
+            arc,
+            reached,
+            capacity,
+            ..
+        } => vec![Piece::text(reach_without_most_message(
+            arriving.as_deref(),
+            transition,
+            arc,
+            reached,
+            *capacity,
+        ))],
+        NetError::EncapsulatedNet {
+            place, act, why, ..
+        } => encapsulated_pieces(place.as_deref(), act, why),
+        NetError::NoSuchToken {
+            place, name, token, ..
+        } => {
+            let mut pieces = Vec::from(place_pieces(name, *place));
+            pieces.extend([
+                Piece::text(" holds no token "),
+                Piece::ids(format!("{token:?}"), token.to_string()),
+            ]);
+            pieces
+        }
+        NetError::TooFewTokens {
+            place,
+            name,
+            holds,
+            count,
+            ..
+        } => {
+            let tokens = if *holds == 1 { "token" } else { "tokens" };
+            at_place(
+                name,
+                *place,
+                format!(" holds {holds} {tokens}, not {count}"),
+            )
+        }
+        NetError::PlaceFull {
+            place,
+            name,
+            capacity,
+            held,
+            present,
+            adding,
+            ..
+        } => at_place(
+            name,
+            *place,
+            format!(
+                " has a capacity of {capacity} and holds {held}{}, so it has room for {} and not \
+                 for {adding}",
+                held_by_firings(*held, *present),
+                capacity.saturating_sub(*held)
+            ),
+        ),
+        NetError::BelowMinimum {
+            place,
+            name,
+            minimum,
+            present,
+            left,
+            landing,
+            ..
+        } => match landing {
+            None => at_place(
+                name,
+                *place,
+                format!(
+                    " keeps {minimum}, and it would be left with {left} of the {present} present"
+                ),
+            ),
+            // The writes of a transition function judged as its firing
+            // lands, which says when a removal is judged.
+            Some(_) => vec![
+                Piece::text("landing the transition function's writes into "),
+                Piece::Net {
+                    which: 0,
+                    again: false,
+                },
+                Piece::text(format!(
+                    " is refused: place {name:?} keeps {minimum}, and it would be left with {left} \
+                     of the {present} present. A transition function's removal is checked against \
+                     the minimum as its firing lands, so a function that removes puts others there \
+                     before it returns"
+                )),
+            ],
+        },
+        NetError::SubnetHeld {
+            place,
+            transition,
+            name,
+            reserved,
+            between_tries,
+            ..
+        } => vec![
+            Piece::text(format!(
+                "the subnet of place {place:?} is held still while transition {name:?}"
+            )),
+            Piece::ids(format!(" ({transition:?})"), ""),
+            Piece::text(format!(
+                ", which has an arc on one of its ports, {}",
+                subnet_held_words(*reserved, *between_tries)
+            )),
+        ],
+        NetError::BeingRead { .. } => being_read_pieces(error),
+        NetError::InFlight { .. } => in_flight_pieces(error),
+        other => unreachable!("no write is refused so beside others: {other}"),
+    }
+}
+
+/// The pieces of the reason a refusal of a write gives, where it follows
+/// another: without the act refused, which the first has said.
+pub(crate) fn reason_pieces(error: &NetError) -> Vec<Piece> {
+    let net = |which, again| Piece::Net { which, again };
+    match error {
+        NetError::EncapsulatedNet {
+            place: Some(place),
+            why: EncapsulatedRefusal::NotAPort,
+            ..
+        } => vec![
+            net(0, false),
+            Piece::text(format!(
+                " is encapsulated and place {place:?} is not one of its ports, so from outside it \
+                 is not written. To make it land, start the net with the token in its definition, \
+                 mark the place as a port, or declare the net exposed."
+            )),
+        ],
+        NetError::EncapsulatedNet {
+            place: Some(_),
+            why: EncapsulatedRefusal::Around { .. },
+            ..
+        } => vec![
+            net(0, false),
+            Piece::text(" is inside "),
+            net(1, false),
+            Piece::text(", which is encapsulated, so from outside "),
+            net(1, true),
+            Piece::text(" nothing inside it is written. Put the token at a port of "),
+            net(1, true),
+            Piece::text(" and let one of its transitions carry it in, or declare "),
+            net(1, true),
+            Piece::text(" exposed."),
+        ],
+        NetError::BeingRead {
+            token,
+            reader,
+            firing,
+            abandoned,
+            path,
+            names,
+            ..
+        } => {
+            // The net of its firing, across a port.
+            let of = |pieces: &mut Vec<Piece>| match names {
+                Some(names) => pieces.extend([Piece::text(" of "), names.net_piece()]),
+                None => pieces.extend(way_pieces(path, None)),
+            };
+            let token = Piece::ids(format!("{token:?}"), token.to_string());
+            let (Some((_, reader)), Some(firing)) = (reader, firing) else {
+                return vec![
+                    Piece::text("a firing of a net around this one reads token "),
+                    token,
+                    Piece::text(", until it lands"),
+                ];
+            };
+            let firing = firing_of(*firing, reader);
+            match abandoned {
+                None => {
+                    let mut pieces = vec![Piece::text(firing)];
+                    of(&mut pieces);
+                    pieces.extend([
+                        Piece::text(" reads token "),
+                        token,
+                        Piece::text(", until it lands"),
+                    ]);
+                    pieces
+                }
+                Some(kind) => {
+                    let mut pieces = vec![Piece::text(format!("the function of {firing}"))];
+                    of(&mut pieces);
+                    pieces.extend([
+                        Piece::text(format!(
+                            ", abandoned when its firing {}, was handed token ",
+                            abandoned_how(*kind)
+                        )),
+                        token,
+                        Piece::text(", until it returns"),
+                    ]);
+                    pieces
+                }
+            }
+        }
+        NetError::InFlight {
+            name,
+            path,
+            reserved,
+            between_tries,
+            names: Some(names),
+            ..
+        } if names.carried.is_some() => {
+            let carried = names.carried.as_ref().expect("just found");
+            let mut pieces = match carried.token {
+                Some(token) => vec![
+                    Piece::text("token "),
+                    Piece::ids(format!("{token:?}"), token.to_string()),
+                ],
+                None => vec![Piece::text("a token given")],
+            };
+            let (id, own) = &carried.net;
+            let firing = carried.firing;
+            pieces.extend([
+                Piece::text(" carries "),
+                Piece::named(Some(*id), own),
+                Piece::text(format!(", and firing {firing} of ")),
+            ]);
+            // Of a way that begins at the token, its first step leads to
+            // the net the token carries.
+            let steps = path.len() - usize::from(carried.token.is_some());
+            if steps == 0 {
+                pieces.push(Piece::text(format!("its transition {name:?}")));
+            } else {
+                pieces.extend([
+                    Piece::text(format!("transition {name:?} of ")),
+                    names.net_piece(),
+                    Piece::text(", inside it,"),
+                ]);
+            }
+            pieces.push(Piece::text(match UnderWay::of(*reserved, *between_tries) {
+                UnderWay::InFlight => " is in flight until it lands",
+                UnderWay::Reserved => " is reserved",
+                UnderWay::BetweenTries => " is between tries",
+            }));
+            pieces
+        }
+        other => refusal_alone(other),
+    }
+}
+
+impl NetError {
+    /// The other reasons a write was refused for
+    /// ([the reasons of a refused write](NetError#the-reasons-of-a-refused-write)):
+    /// the field `also` of this error, `None` for a variant without one.
+    fn also_list(&self) -> Option<&Vec<NetError>> {
+        match self {
+            NetError::NoSuchToken { also, .. }
+            | NetError::TypeMismatch { also, .. }
+            | NetError::InFlight { also, .. }
+            | NetError::EncapsulatedNet { also, .. }
+            | NetError::PlaceFull { also, .. }
+            | NetError::TooFewTokens { also, .. }
+            | NetError::BelowMinimum { also, .. }
+            | NetError::ReachWithoutMost { also, .. }
+            | NetError::NetsShareName { also, .. }
+            | NetError::BeingRead { also, .. }
+            | NetError::SubnetHeld { also, .. }
+            | NetError::KeyRefused { also, .. } => Some(also),
+            _ => None,
+        }
+    }
+
+    /// The first of `reasons`, those a write is refused for in their order,
+    /// telling the others; `Ok` where there is none.
+    pub(crate) fn first_of(reasons: Vec<NetError>) -> Result<(), NetError> {
+        let mut reasons = reasons.into_iter();
+        let Some(mut first) = reasons.next() else {
+            return Ok(());
+        };
+        match &mut first {
+            NetError::NoSuchToken { also, .. }
+            | NetError::TypeMismatch { also, .. }
+            | NetError::InFlight { also, .. }
+            | NetError::EncapsulatedNet { also, .. }
+            | NetError::PlaceFull { also, .. }
+            | NetError::TooFewTokens { also, .. }
+            | NetError::BelowMinimum { also, .. }
+            | NetError::ReachWithoutMost { also, .. }
+            | NetError::NetsShareName { also, .. }
+            | NetError::BeingRead { also, .. }
+            | NetError::SubnetHeld { also, .. }
+            | NetError::KeyRefused { also, .. } => **also = reasons.collect(),
+            other => debug_assert!(
+                reasons.next().is_none(),
+                "told alone, whatever else holds: {other}"
+            ),
+        }
+        Err(first)
+    }
+
+    /// Each reason a refused write tells, this error first.
+    ///
+    /// Hidden: for the runner crate, which answers each with a code and
+    /// words of its own.
+    #[doc(hidden)]
+    pub fn reasons(&self) -> impl Iterator<Item = &NetError> {
+        std::iter::once(self).chain(self.also_list().into_iter().flatten())
+    }
+
+    /// What kind of reason this is among those of one write, for
+    /// [`told_together`].
+    #[doc(hidden)]
+    pub fn reason_kind(&self) -> ReasonKind {
+        let enters = matches!(
+            self,
+            NetError::InFlight { names: Some(names), .. }
+                if names.carried.as_ref().is_some_and(|carried| carried.token.is_none())
+        );
+        ReasonKind(std::mem::discriminant(self), enters)
+    }
+}
+
 /// [`BuildError::InFlight`]'s message: the place, and the transition, by
 /// its name and its id, what its firings are, and where it is.
 pub(crate) fn build_in_flight_pieces(error: &BuildError) -> Vec<Piece> {
@@ -7420,6 +7982,7 @@ pub(crate) fn in_flight_pieces(error: &NetError) -> Vec<Piece> {
         reserved,
         between_tries,
         names,
+        ..
     } = error
     else {
         unreachable!("the words of an InFlight");
@@ -7447,6 +8010,7 @@ pub(crate) fn being_read_pieces(error: &NetError) -> Vec<Piece> {
         abandoned,
         path,
         names,
+        ..
     } = error
     else {
         unreachable!("the words of a BeingRead");
@@ -7743,6 +8307,16 @@ mod tests {
     use std::time::Duration;
 
     /// A failure that says `text`.
+    /// A `NetError` stays under the 128 bytes past which clippy asks for a
+    /// box in every function that returns one, a program's too.
+    #[test]
+    fn an_error_of_the_net_is_small() {
+        assert!(size_of::<super::NetError>() <= 120);
+        assert!(size_of::<Result<(), super::NetError>>() <= 120);
+        #[cfg(feature = "serde")]
+        assert!(size_of::<super::CommandError>() <= 120);
+    }
+
     fn says(text: &str) -> Arc<dyn Error + Send + Sync> {
         Arc::new(std::io::Error::other(text.to_owned()))
     }
@@ -7754,7 +8328,7 @@ mod tests {
     #[test]
     fn a_write_refused_to_an_abandoned_function_names_the_net_as_the_caller_does() {
         let refused = super::NetError::FiringAbandoned {
-            firing: FiringId(3),
+            firing: FiringId::new(3),
             transition: TransitionId::new(0),
             name: "Park".into(),
             kind: crate::FailureKind::DeadlinePassed,
@@ -7857,7 +8431,7 @@ mod tests {
     #[test]
     fn a_limit_error_s_source_is_its_function_s_failure() {
         let timed_out = |failure: Option<Arc<dyn Error + Send + Sync>>| TimedOut {
-            firing: FiringId(1),
+            firing: FiringId::new(1),
             transition: TransitionId::new(0),
             name: "Dry".to_owned(),
             limit: Duration::from_secs(5),
@@ -7895,7 +8469,7 @@ mod tests {
         );
 
         let passed = |failure| DeadlinePassed {
-            firing: FiringId(1),
+            firing: FiringId::new(1),
             transition: TransitionId::new(0),
             name: "Dry".to_owned(),
             deadline_at: crate::SystemTime::UNIX_EPOCH,
@@ -7922,7 +8496,7 @@ mod tests {
     #[test]
     fn a_deadline_passed_between_tries_says_no_try_runs_again() {
         let passed = |between| DeadlinePassed {
-            firing: FiringId(1),
+            firing: FiringId::new(1),
             transition: TransitionId::new(0),
             name: "Dry".to_owned(),
             deadline_at: crate::SystemTime::UNIX_EPOCH,
@@ -7958,7 +8532,7 @@ mod tests {
     #[test]
     fn a_deadline_at_the_launch_says_its_function_never_started() {
         let passed = |at_launch| DeadlinePassed {
-            firing: FiringId(1),
+            firing: FiringId::new(1),
             transition: TransitionId::new(0),
             name: "Dry".to_owned(),
             deadline_at: crate::SystemTime::UNIX_EPOCH,
@@ -7991,7 +8565,7 @@ mod tests {
         use super::FunctionStillRunning;
         use crate::event::FailureKind;
         let still = |firing, name: &str, kind| FunctionStillRunning {
-            firing: FiringId(firing),
+            firing: FiringId::new(firing),
             transition: TransitionId::new(0),
             name: name.to_owned(),
             path: Vec::new(),
@@ -8050,9 +8624,9 @@ mod tests {
             ("the \"big\" kiln", "\"the \\\"big\\\" kiln\""),
         ] {
             let named = format!("firing 2 of transition {quoted}");
-            assert_eq!(firing_of(FiringId(2), name), named);
+            assert_eq!(firing_of(FiringId::new(2), name), named);
             let timed_out = TimedOut {
-                firing: FiringId(2),
+                firing: FiringId::new(2),
                 transition: TransitionId::new(0),
                 name: name.to_owned(),
                 limit: std::time::Duration::from_secs(5),
@@ -8062,7 +8636,7 @@ mod tests {
                 failure: None,
             };
             let passed = |at_launch| DeadlinePassed {
-                firing: FiringId(2),
+                firing: FiringId::new(2),
                 transition: TransitionId::new(0),
                 name: name.to_owned(),
                 deadline_at: crate::SystemTime::UNIX_EPOCH,
@@ -8075,7 +8649,7 @@ mod tests {
                 failure: None,
             };
             let abandoned = FunctionStillRunning {
-                firing: FiringId(2),
+                firing: FiringId::new(2),
                 transition: TransitionId::new(0),
                 name: name.to_owned(),
                 path: Vec::new(),
@@ -8085,13 +8659,13 @@ mod tests {
                 kind: FailureKind::TimedOut,
             };
             let deadline_failed = DeadlineFailed {
-                firing: FiringId(2),
+                firing: FiringId::new(2),
                 transition: TransitionId::new(0),
                 name: name.to_owned(),
                 panic: None,
             };
             let wait_failed = WaitFailed {
-                firing: FiringId(2),
+                firing: FiringId::new(2),
                 transition: TransitionId::new(0),
                 name: name.to_owned(),
                 panic: None,
@@ -8127,7 +8701,7 @@ mod tests {
                     format!("the wait_between_tries of {named}"),
                 ),
                 (
-                    would_block(Some(FiringId(2))).to_string(),
+                    would_block(Some(FiringId::new(2))).to_string(),
                     format!("a wait for {named}"),
                 ),
                 (
@@ -8135,11 +8709,11 @@ mod tests {
                     format!("a wait for a firing of transition {quoted}"),
                 ),
                 (
-                    due(DueKind::Deadline(FiringId(2))).to_string(),
+                    due(DueKind::Deadline(FiringId::new(2))).to_string(),
                     format!("the clock stands still, and {named}"),
                 ),
                 (
-                    due(DueKind::Try(FiringId(2))).to_string(),
+                    due(DueKind::Try(FiringId::new(2))).to_string(),
                     format!("the clock stands still, and the next try of {named}"),
                 ),
                 (
@@ -8161,7 +8735,7 @@ mod tests {
         use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
         use crate::{EncapsulatedRefusal, KeyFault, KeyRefused, NetError, PathStep};
         let (place, token) = (PlaceId(1), TokenId(2));
-        let (transition, firing) = (TransitionId::new(3), FiringId(4));
+        let (transition, firing) = (TransitionId::new(3), FiringId::new(4));
         let net = NetId(5);
         let text = || "a \"name\"".to_owned();
         let step = || PathStep::Subnet { place };
@@ -8171,6 +8745,7 @@ mod tests {
                 net: "bay".into(),
                 carrier: Some("dock".into()),
                 ids: (net, Some(net)),
+                carried: None,
             })
         };
         for refusal in [
@@ -8179,6 +8754,7 @@ mod tests {
                 place,
                 name: text(),
                 token,
+                also: Box::default(),
             },
             NetError::RemovedAlready {
                 place,
@@ -8192,12 +8768,14 @@ mod tests {
                 reserved: true,
                 between_tries: true,
                 names: Some(names()),
+                also: Box::default(),
             },
             NetError::EncapsulatedNet {
                 net: text(),
                 place: Some(text()),
                 act: "put a token into",
                 why: EncapsulatedRefusal::Around { net: text() },
+                also: Box::default(),
             },
             NetError::PlaceFull {
                 place,
@@ -8206,6 +8784,7 @@ mod tests {
                 held: 5,
                 present: 4,
                 adding: 3,
+                also: Box::default(),
             },
             NetError::ReachWithoutMost {
                 arriving: Some(text()),
@@ -8213,10 +8792,12 @@ mod tests {
                 arc: "arc".into(),
                 reached: "place".into(),
                 capacity: 7,
+                also: Box::default(),
             },
             NetError::NetsShareName {
                 place: text(),
                 name: "bay".into(),
+                also: Box::default(),
             },
             NetError::BeyondReach {
                 net: text(),
@@ -8244,6 +8825,7 @@ mod tests {
                 abandoned: Some(FailureKind::TimedOut),
                 path: Box::new([step()]),
                 names: Some(names()),
+                also: Box::default(),
             },
             NetError::FiringAbandoned {
                 firing,
@@ -8256,14 +8838,14 @@ mod tests {
                 net,
                 net_name: "Bus".into(),
             },
-            NetError::KeyRefused(Box::new(KeyRefused::new(
+            NetError::from(KeyRefused::new(
                 net,
                 place,
                 text(),
                 "size",
                 KeyFault::Panicked("no scales".into()),
                 Some(token),
-            ))),
+            )),
         ] {
             assert_eq!(format!("{:?}", refusal.copied()), format!("{refusal:?}"));
         }

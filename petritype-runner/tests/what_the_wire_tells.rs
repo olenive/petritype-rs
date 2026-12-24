@@ -442,10 +442,13 @@ fn a_change_into_a_net_a_firing_holds_is_refused_naming_the_firings() {
         assert_eq!(lines.len(), 1, "nothing is told: {lines:#?}");
         lines[0]["error"].clone()
     };
+    // Each firing is a reason of its own.
+    let second = "firing 2 of transition \"Watch\" of net \"garage\" reads the token that carries \
+                  the net, until it lands";
     let watched = json!({"code": "held_by_firing", "message": format!(
-        "an inject into the net with nested_id {towers} is refused: firing 1 of \"Watch\" and \
-         firing 2 of \"Watch\" hold it; the change can be made once those firings have landed"
-    )});
+        "an inject into the net with nested_id {towers} is refused: firing 1 of \"Watch\" holds it; \
+         the change can be made once that firing has landed; also, {second}"
+    ), "data": {"also": [{"code": "held_by_firing", "message": second}]}});
     assert_eq!(
         refused(&mut h, ("nested_id", &tower["nested_id"]), "In"),
         watched
@@ -627,12 +630,16 @@ fn a_net_read_at_a_port_by_the_net_around_takes_no_inject() {
     h.gate.arrivals(1);
     let inject = json!({"place": "In", "token": 4, "nested_id": bay});
     let lines = h.send("inject", inject.clone());
+    // The firing holds the subnet at its port too.
+    let at_the_port = "the subnet of place \"Dock\", which it is inside, is held still while \
+                       firing 1 of transition \"Look\", which has an arc on one of its ports, is in \
+                       flight";
     assert_eq!(
         lines[0]["error"],
         json!({"code": "held_by_firing", "message": format!(
             "an inject into the net with nested_id {bay} is refused: firing 1 of \"Look\" holds \
-             it; the change can be made once that firing has landed"
-        )})
+             it; the change can be made once that firing has landed; also, {at_the_port}"
+        ), "data": {"also": [{"code": "held_by_firing", "message": at_the_port}]}})
     );
     h.let_go(1);
     let lines = h.send("inject", inject);

@@ -291,7 +291,7 @@ fn the_refusal_names_the_port_and_how_to_name_it_and_fails_the_firing_as_any_ref
     let (net, failed) = fails(field(unit, &["Orders In"], putting("Shots Out"), false));
     let error = failed.error.downcast_ref::<NetError>().expect("a NetError");
     assert!(
-        matches!(error, NetError::EncapsulatedNet { net, place: Some(place), act: "put a token into", why: EncapsulatedRefusal::Undeclared }
+        matches!(error, NetError::EncapsulatedNet { net, place: Some(place), act: "put a token into", why: EncapsulatedRefusal::Undeclared, .. }
             if *net == name && place == "Shots Out"),
         "{error:?}"
     );

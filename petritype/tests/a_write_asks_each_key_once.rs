@@ -304,10 +304,10 @@ fn a_write_refused_for_another_reason_asks_no_key_twice() {
     assert_eq!(shop.asked.take(), once(&[5]), "a press at a full shelf");
 }
 
-/// The first key that fails ends the asking: the tokens after it are asked
-/// nothing, and those before it once.
+/// A key that fails keeps no other token from being asked its keys, once
+/// each.
 #[test]
-fn a_batch_with_a_key_that_fails_asks_each_key_up_to_it_once() {
+fn a_batch_with_a_key_that_fails_asks_every_key_once() {
     for set in [false, true] {
         let mut shop = shop();
         let command = if set {
@@ -319,11 +319,11 @@ fn a_batch_with_a_key_that_fails_asks_each_key_up_to_it_once() {
         assert!(
             matches!(
                 refused,
-                Err(CommandError::Net(NetError::KeyRefused(ref refused))) if refused.key == "weight"
+                Err(CommandError::Net(NetError::KeyRefused { ref refused, .. })) if refused.key == "weight"
             ),
             "{refused:?}"
         );
-        assert_eq!(shop.asked.take(), once(&[3, 13]), "set: {set}");
+        assert_eq!(shop.asked.take(), once(&[3, 13, 4]), "set: {set}");
     }
 }
 

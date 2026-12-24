@@ -34,7 +34,9 @@ mod topology;
 pub use address::{PathStep, PlaceName, parse_path};
 pub use binding_function::BindingFunction;
 pub use filter::Filter;
-pub use framing::{ErrorBody, ErrorCode, Malformed, Outcome, Request, Response};
+pub use framing::{
+    ErrorBody, ErrorCode, Malformed, OtherReason, Outcome, RefusedWrite, Request, Response,
+};
 pub use guard::{ArcKey, Guard};
 pub use lengths::{instant, seconds};
 pub use notifications::{

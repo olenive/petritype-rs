@@ -17,8 +17,9 @@ use crate::ids::{FiringId, NetId, PlaceId, PlaceRef, TokenId, TransitionId, fore
 use crate::index::KeyIndex;
 use crate::keys::KeyInfo;
 use crate::nested::Stepping;
+use crate::outside::{Leaving, OutsideWrite};
 use crate::param::{ParamSlot, param_of, param_slot_index};
-use crate::place::{ErasedToken, KeptKeys, PlaceSlot, Window, erase_all, is_read};
+use crate::place::{ErasedToken, KeptKeys, PlaceSlot, Window, erase_all};
 use crate::priority::Selector;
 use crate::said::{NetMention, Said};
 use crate::style::{PlaceStyle, Style};
@@ -1069,9 +1070,7 @@ impl Net {
         I: IntoIterator<Item = T>,
     {
         self.checked_index(place, "extend");
-        self.admit_or_panic(place.id(), ADD);
-        self.check_tokens(place.id(), erase_all(tokens), type_name::<T>())
-            .and_then(|tokens| self.extend_checked(place.id(), tokens))
+        self.extend_erased(place.id(), erase_all(tokens), type_name::<T>())
             .unwrap_or_else(|refused| panic!("{refused}"))
     }
 
@@ -1095,19 +1094,21 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`] if `place` belongs to another net,
-    /// [`NetError::EncapsulatedNet`] when the rule of [encapsulated nets](Net::is_encapsulated)
-    /// refuses the write, at a place of an encapsulated net that is not one of its
-    /// ports for one, [`NetError::BeingRead`] while a firing in flight
-    /// reads one of the place's tokens, naming the first,
-    /// [`NetError::KeyRefused`] for a token whose keys the place refuses,
-    /// [`NetError::ReachWithoutMost`] for a token that carries a net with a
-    /// capacity at a place an arc taking from this one reaches with no most,
-    /// [`NetError::PlaceFull`] for a batch that would take the place over
-    /// its [capacity](crate::NetBuilder::capacity), and
-    /// [`NetError::InFlight`] for a token that carries a net from another
-    /// clock with a firing reserved or in flight; the batch is checked whole
-    /// before any of it is written.
+    /// [`NetError::NoSuchPlace`] if `place` belongs to another net, told
+    /// alone. Otherwise every reason that holds, the first leading and the
+    /// others its [`also`](NetError#the-reasons-of-a-refused-write):
+    /// [`NetError::KeyRefused`] for each key that cannot be read of each
+    /// token, [`NetError::NetsShareName`], [`NetError::ReachWithoutMost`] for
+    /// a token that carries a net with a capacity at a place an arc taking
+    /// from this one reaches with no most, [`NetError::EncapsulatedNet`] when
+    /// the rule of [encapsulated nets](Net::is_encapsulated) refuses the
+    /// write, at a place of an encapsulated net that is not one of its ports
+    /// for one, [`NetError::PlaceFull`] for a batch that would take the place
+    /// over its [capacity](crate::NetBuilder::capacity), counted over the
+    /// firings under way, [`NetError::SubnetHeld`] at a port of a subnet a
+    /// firing holds, and [`NetError::InFlight`] for each firing under way in
+    /// a net, from another clock, that a token carries. The batch is checked
+    /// whole before any of it is written.
     pub fn try_extend<T, I>(
         &mut self,
         place: PlaceRef<T>,
@@ -1118,9 +1119,7 @@ impl Net {
         I: IntoIterator<Item = T>,
     {
         self.own(place)?;
-        self.admit(place.id(), ADD)?;
-        let tokens = self.check_tokens(place.id(), erase_all(tokens), type_name::<T>())?;
-        self.extend_checked(place.id(), tokens)
+        self.extend_erased(place.id(), erase_all(tokens), type_name::<T>())
     }
 
     /// Appends one token to a place and returns its new id. Sugar for an
@@ -1133,7 +1132,9 @@ impl Net {
     /// net, and otherwise on every refusal [`try_put`](Net::try_put)
     /// returns, with its message, nothing written.
     pub fn put<T: Send + Sync + 'static>(&mut self, place: PlaceRef<T>, token: T) -> TokenId {
-        self.push_typed(place, token, "put")
+        self.checked_index(place, "put");
+        self.try_put(place, token)
+            .unwrap_or_else(|refused| panic!("{refused}"))
     }
 
     /// [`put`](Net::put) for a caller that handles a refusal: the new id,
@@ -1141,24 +1142,25 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`] if `place` belongs to another net,
-    /// [`NetError::EncapsulatedNet`] when the rule of [encapsulated nets](Net::is_encapsulated)
-    /// refuses the write, at a place of an encapsulated net that is not one of its
-    /// ports for one, [`NetError::BeingRead`] while a firing in flight
-    /// reads one of the place's tokens, naming the first,
-    /// [`NetError::PlaceFull`] for a place at its
-    /// [capacity](crate::NetBuilder::capacity), counted over the firings in
-    /// flight, and, as [`try_extend`](Net::try_extend) refuses them,
-    /// [`NetError::KeyRefused`], [`NetError::ReachWithoutMost`] and
-    /// [`NetError::InFlight`].
+    /// As [`try_extend`](Net::try_extend) of this one token.
     pub fn try_put<T: Send + Sync + 'static>(
         &mut self,
         place: PlaceRef<T>,
         token: T,
     ) -> Result<TokenId, NetError> {
         self.own(place)?;
-        self.admit(place.id(), PUT)?;
-        self.push_erased(place.id(), Arc::new(token), type_name::<T>())
+        let (token, keys) = self
+            .admit_outside(OutsideWrite {
+                place: place.id(),
+                act: PUT,
+                given: vec![Arc::new(token)],
+                found: type_name::<T>(),
+                unread: 0,
+                leaving: Leaving::None,
+            })?
+            .pop()
+            .expect("one token in, one token out");
+        Ok(self.push_checked(place.id(), token, keys))
     }
 
     /// Replaces everything in a place. An empty iterator clears it.
@@ -1192,9 +1194,7 @@ impl Net {
         // foreign handle must not empty a place of this net on its way to
         // the panic.
         self.checked_index(place, "set_tokens");
-        self.admit_or_panic(place.id(), SET);
-        self.check_tokens(place.id(), erase_all(tokens), type_name::<T>())
-            .and_then(|tokens| self.set_checked(place.id(), tokens))
+        self.set_erased(place.id(), erase_all(tokens), type_name::<T>())
             .unwrap_or_else(|refused| panic!("{refused}"));
     }
 
@@ -1203,29 +1203,21 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`] if `place` belongs to another net,
-    /// [`NetError::EncapsulatedNet`] when the rule of [encapsulated nets](Net::is_encapsulated)
-    /// refuses the write, at a place of an encapsulated net that is not one of its
-    /// ports for one, [`NetError::BeingRead`] while a firing in flight
-    /// reads one of the place's tokens, naming the first,
-    /// [`NetError::InFlight`] while one of them carries a net with a firing
-    /// reserved or in flight, at any depth, which stays where it is,
-    /// [`NetError::PlaceFull`] for more tokens than its
-    /// [capacity](crate::NetBuilder::capacity) has room for once its own
-    /// have gone, [`NetError::BelowMinimum`] for fewer than were there
-    /// and fewer than its [minimum](crate::NetBuilder::minimum), and, as
-    /// [`try_extend`](Net::try_extend) refuses them,
-    /// [`NetError::KeyRefused`], [`NetError::ReachWithoutMost`] and
-    /// [`NetError::InFlight`].
+    /// As [`try_extend`](Net::try_extend), every reason that holds: what
+    /// refuses the tokens given, [`NetError::PlaceFull`] for more than the
+    /// place's capacity has room for once its own have gone, or
+    /// [`NetError::BelowMinimum`] for fewer than were there and fewer than its
+    /// [minimum](crate::NetBuilder::minimum), and, for each token there,
+    /// [`NetError::BeingRead`] for each firing that reads it and
+    /// [`NetError::InFlight`] for each firing under way in a net it carries, at
+    /// any depth, which stays where it is.
     pub fn try_set_tokens<T, I>(&mut self, place: PlaceRef<T>, tokens: I) -> Result<(), NetError>
     where
         T: Send + Sync + 'static,
         I: IntoIterator<Item = T>,
     {
         self.own(place)?;
-        self.admit(place.id(), SET)?;
-        let tokens = self.check_tokens(place.id(), erase_all(tokens), type_name::<T>())?;
-        self.set_checked(place.id(), tokens).map(drop)
+        self.set_erased(place.id(), erase_all(tokens), type_name::<T>())
     }
 
     /// Removes one token by id.
@@ -1242,48 +1234,61 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`], [`NetError::EncapsulatedNet`] when the rule of
-    /// [encapsulated nets](Net::is_encapsulated) refuses the write,
-    /// [`NetError::NoSuchToken`], a token a firing in flight took included,
-    /// [`NetError::BeingRead`] for a token a firing in flight reads,
-    /// which stays until every reader has landed,
-    /// [`NetError::BelowMinimum`] for a token whose place would keep fewer
-    /// than its [minimum](crate::NetBuilder::minimum), or
-    /// [`NetError::InFlight`] for a token that carries a net with a firing
-    /// reserved or in flight, at any depth, which stays where it is; the
-    /// net is unchanged in each case.
+    /// [`NetError::NoSuchPlace`], told alone. Otherwise every reason that
+    /// holds, the first leading and the others its
+    /// [`also`](NetError#the-reasons-of-a-refused-write):
+    /// [`NetError::EncapsulatedNet`] when the rule of
+    /// [encapsulated nets](Net::is_encapsulated) refuses the write;
+    /// [`NetError::NoSuchToken`], a token a firing in flight took included, or
+    /// else [`NetError::BelowMinimum`] for a token whose place would keep
+    /// fewer than its [minimum](crate::NetBuilder::minimum);
+    /// [`NetError::SubnetHeld`] at a port of a subnet a firing holds;
+    /// [`NetError::BeingRead`] for each firing that reads the token, which
+    /// stays until every reader has landed; and [`NetError::InFlight`] for
+    /// each firing under way in a net it carries, at any depth, which stays
+    /// where it is. The net is unchanged in each case.
     pub fn remove(&mut self, place: PlaceId, token: TokenId) -> Result<(), NetError> {
         if place.0 as usize >= self.places.len() {
             return Err(NetError::NoSuchPlace { place });
         }
-        self.admit(place, REMOVE)?;
-        // A token the place holds leaves only if its minimum stays.
-        if slot_of(&self.places, place).is_some_and(|slot| slot.position(token).is_some()) {
-            self.check_minimum(place, 1, 0)?;
-        }
-        self.remove_admitted(place, token, None)
+        self.admit_taking(place, REMOVE, Leaving::One(token))?;
+        self.take_out(place, token, None).map(drop)
     }
 
-    /// [`remove`](Net::remove) once the place is known to be this net's
-    /// and the write admitted: a caller's, and a transition function's
-    /// removal from a net it reaches, as its firing lands.
-    pub(crate) fn remove_admitted(
+    /// Refuses the write `act`, which takes the tokens `leaving` out of
+    /// `place`, a place of this net, and gives none
+    /// ([`admit_outside`](Net::admit_outside)).
+    fn admit_taking(
+        &self,
+        place: PlaceId,
+        act: &'static str,
+        leaving: Leaving,
+    ) -> Result<(), NetError> {
+        self.admit_outside(OutsideWrite {
+            place,
+            act,
+            given: Vec::new(),
+            found: "",
+            unread: 0,
+            leaving,
+        })
+        .map(drop)
+    }
+
+    /// A transition function's removal of `token` from `place` of this net,
+    /// which it reaches, as its firing `firing` lands: a busy carrier was
+    /// refused as the function made it, and the net is held still since.
+    pub(crate) fn remove_reached(
         &mut self,
         place: PlaceId,
         token: TokenId,
-        firing: Option<FiringId>,
+        firing: FiringId,
     ) -> Result<(), NetError> {
         // A token a firing reads stays until it lands.
         if self.token_is_read(place, token) {
             return Err(self.being_read(place, token, REMOVE));
         }
-        // A busy carrier stays where it is. A transition function's removal
-        // from a net it holds was refused so as the function made it, and
-        // that net is held still until the firing lands.
-        if firing.is_none() {
-            self.admit_leaving(place, token)?;
-        }
-        self.take_out(place, token, firing).map(drop)
+        self.take_out(place, token, Some(firing)).map(drop)
     }
 
     /// Takes the `count` oldest tokens out of a place and hands them back,
@@ -1340,18 +1345,15 @@ impl Net {
     ///
     /// Checked whole, by what refuses a [`remove`](Net::remove) of each
     /// token, in the same order, and refused whole:
-    /// [`NetError::NoSuchPlace`] if `place` belongs to another net,
-    /// [`NetError::EncapsulatedNet`] when the rule of
-    /// [encapsulated nets](Net::is_encapsulated) refuses the write (an
+    /// [`NetError::NoSuchPlace`] if `place` belongs to another net, told
+    /// alone; else every reason that holds, [`NetError::EncapsulatedNet`] (an
     /// encapsulated net gives tokens up at its ports alone),
-    /// [`NetError::TooFewTokens`] for a place that holds fewer than
-    /// `count`, [`NetError::BelowMinimum`] for a take that would leave the
-    /// place below its [minimum](crate::NetBuilder::minimum), and, for each
-    /// token oldest first, [`NetError::BeingRead`] for one a firing in
-    /// flight reads and [`NetError::InFlight`] for one that carries a net
-    /// with a firing reserved or in flight, at any depth, naming the first
-    /// and the way down to its net. A token a firing took is not in its
-    /// place, and is not taken.
+    /// [`NetError::TooFewTokens`] for a place that holds fewer than `count`, or
+    /// else [`NetError::BelowMinimum`], [`NetError::SubnetHeld`], and, for each
+    /// token it would take of those there, oldest first,
+    /// [`NetError::BeingRead`], and then [`NetError::InFlight`], which names the
+    /// way down to the firing's net. A token a firing took is not in its place,
+    /// and is not taken.
     pub fn try_take<T: Send + Sync + 'static>(
         &mut self,
         place: PlaceRef<T>,
@@ -1359,30 +1361,14 @@ impl Net {
     ) -> Result<Vec<T>, NetError> {
         self.own(place)?;
         let place = place.id();
-        self.admit(place, TAKE)?;
-        let tokens: Vec<TokenId> = {
-            let slot = slot_of(&self.places, place).expect("a place of this net, as just checked");
-            if slot.tokens.len() < count {
-                return Err(NetError::TooFewTokens {
-                    place,
-                    name: self.place_name(place),
-                    holds: slot.tokens.len(),
-                    count,
-                });
-            }
-            slot.tokens
-                .iter()
-                .take(count)
-                .map(|(token, _)| *token)
-                .collect()
-        };
-        self.check_minimum(place, count, 0)?;
-        for &token in &tokens {
-            if self.token_is_read(place, token) {
-                return Err(self.being_read(place, token, TAKE));
-            }
-            self.admit_leaving(place, token)?;
-        }
+        self.admit_taking(place, TAKE, Leaving::Oldest(count))?;
+        let tokens: Vec<TokenId> = slot_of(&self.places, place)
+            .expect("a place of this net, as just checked")
+            .tokens
+            .iter()
+            .take(count)
+            .map(|(token, _)| *token)
+            .collect();
         let nested = self.places[place.0 as usize].meta.nested;
         let take = |net: &mut Net| {
             tokens
@@ -1430,6 +1416,7 @@ impl Net {
                 place,
                 name: slot.meta.name.clone(),
                 token,
+                also: Box::default(),
             })?;
             // Unindexed by the keys kept beside it: one that rests without
             // keys is in no posting.
@@ -1501,6 +1488,7 @@ impl Net {
                         path,
                         reserved,
                         between_tries,
+                        also: Box::default(),
                     });
                 }
                 Err(refused) => return Err(refused),
@@ -1523,17 +1511,17 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`NetError::NoSuchPlace`] if the handle is from another net,
-    /// [`NetError::EncapsulatedNet`] when the rule of [encapsulated nets](Net::is_encapsulated)
-    /// refuses the write, [`NetError::NoSuchToken`], [`NetError::BeingRead`] for a token a
-    /// firing in flight reads, which is not changed under it, [`NetError::InFlight`] for a
-    /// token that carries a net with a firing reserved or in flight, at any depth, which stays
-    /// where it is, and, as [`try_put`](Net::try_put) refuses them, for a value whose nets
-    /// would come under this net's clock with such a firing, [`NetError::ReachWithoutMost`]
-    /// and [`NetError::KeyRefused`]; the net is unchanged in each case. Unlike the infallible half of this API, `replace` has somewhere to report a
-    /// foreign handle, so it does. ([`NetError::TypeMismatch`] is kept as a defensive check: a
-    /// stamped handle always indexes a place of its own type, and the erased command route is
-    /// where a type can really be wrong.)
+    /// [`NetError::NoSuchPlace`] if the handle is from another net, told
+    /// alone. Otherwise every reason that holds, the first leading and the
+    /// others its [`also`](NetError#the-reasons-of-a-refused-write): what
+    /// [`try_put`](Net::try_put) refuses the value for, but the place's room,
+    /// [`NetError::NoSuchToken`], [`NetError::BeingRead`] for each firing that
+    /// reads the token, which is not changed under it, and
+    /// [`NetError::InFlight`], first for each firing under way in a net the
+    /// value would bring in, then for each in a net of the token, which stays
+    /// where it is. The net is unchanged in each case. Unlike the infallible
+    /// half of this API, `replace` has somewhere to report a foreign handle, so
+    /// it does.
     pub fn replace<T: Send + Sync + 'static>(
         &mut self,
         place: PlaceRef<T>,
@@ -1541,9 +1529,7 @@ impl Net {
         value: T,
     ) -> Result<(), NetError> {
         self.own(place)?;
-        self.admit(place.id(), REPLACE)?;
-        let value: ErasedToken = Arc::new(value);
-        self.replace_erased(place.id(), token, (value, None), type_name::<T>())
+        self.replace_erased(place.id(), token, Arc::new(value), type_name::<T>())
     }
 
     /// Replaces the value of the parameter named `name`.
@@ -1635,7 +1621,7 @@ impl Net {
     /// goes through this function, so
     /// id minting and the type check are written once. It deliberately does
     /// *not* log: the caller decides whether the insertion is a change an
-    /// observer should hear about ([`push_erased`](Net::push_erased)) or part
+    /// observer should hear about ([`push_checked`](Net::push_checked)) or part
     /// of setting the net up ([`build`](crate::NetBuilder::build)).
     ///
     /// `found` is the type name to blame in a [`NetError::TypeMismatch`]: the
@@ -1660,6 +1646,7 @@ impl Net {
                 name: slot.meta.name.clone(),
                 expected: slot.meta.type_name,
                 found,
+                also: Box::default(),
             });
         }
         self.check_room(place, 1, 0)?;
@@ -1669,7 +1656,7 @@ impl Net {
         // spent. A window's keys are its port's, so the refusal names the
         // place the caller named.
         let values =
-            checked_keys(self.id, place, &slot.meta, &*value).map_err(NetError::KeyRefused)?;
+            checked_keys(self.id, place, &slot.meta, &*value).map_err(|refused| *refused)?;
         Ok(self.insert_read(place, value, values))
     }
 
@@ -1688,12 +1675,13 @@ impl Net {
             return Ok(());
         };
         let shared = self.clock.shared();
-        for (_, inner) in (nested.nets)(&**value) {
+        let nets = (nested.nets)(&**value);
+        for (_, inner) in &nets {
             if !inner.goes_by(&shared) {
                 inner.check_landed_in_tree()?;
             }
         }
-        self.admit_reach(place, value)
+        self.admit_reaching(place, &nets)
     }
 
     /// Refuses a token for `place` whose nets share a name
@@ -1709,40 +1697,70 @@ impl Net {
     /// place that holds no nets, and an arc whose reach declares a most at
     /// every place, or states a removal alone there, ask nothing.
     pub(crate) fn admit_reach(&self, place: PlaceId, value: &ErasedToken) -> Result<(), NetError> {
+        let Some(nested) = self
+            .places
+            .get(place.0 as usize)
+            .and_then(|slot| slot.meta.nested)
+        else {
+            return Ok(());
+        };
+        self.admit_reaching(place, &(nested.nets)(&**value))
+    }
+
+    /// [`admit_reach`](Net::admit_reach) for a token that carries `nets`.
+    fn admit_reaching(&self, place: PlaceId, nets: &[(&str, &Net)]) -> Result<(), NetError> {
+        let mut first = None;
+        self.reach_reasons(place, nets, &mut |refused| {
+            first.get_or_insert(refused);
+        });
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Hands `found` each refusal of [`admit_reach`](Net::admit_reach) for a
+    /// token that carries `nets`, in order: a name two of its nets share, each
+    /// such name once; then, by arc and by the arc's entries, each net with a
+    /// capacity where the arc reaches with no most.
+    pub(crate) fn reach_reasons(
+        &self,
+        place: PlaceId,
+        nets: &[(&str, &Net)],
+        found: &mut dyn FnMut(NetError),
+    ) {
         let (net, place) = self.holder_of(place);
         let Some(slot) = net.places.get(place.0 as usize) else {
-            return Ok(());
+            return;
         };
-        let Some(nested) = slot.meta.nested else {
-            return Ok(());
-        };
-        // Its nets are known by their names: one name for two is refused
-        // first, as `nets` answers now.
-        let names = (nested.nets)(&**value);
-        if let Some(at) =
-            (1..names.len()).find(|&at| names[..at].iter().any(|(name, _)| *name == names[at].0))
-        {
-            return Err(NetError::NetsShareName {
-                place: slot.meta.name.clone(),
-                name: names[at].0.to_owned(),
-            });
+        // Its nets are known by their names, as `nets` answers now.
+        for (at, (name, _)) in nets.iter().enumerate() {
+            if nets[..at]
+                .iter()
+                .filter(|(before, _)| before == name)
+                .count()
+                == 1
+            {
+                found(NetError::NetsShareName {
+                    place: slot.meta.name.clone(),
+                    name: (*name).to_owned(),
+                    also: Box::default(),
+                });
+            }
         }
-        let refuse = |transition: &str, arc: &str, reached: &str| {
-            for (_, inner) in (nested.nets)(&**value) {
+        let mut refuse = |transition: &str, arc: &str, reached: &str| {
+            for (_, inner) in nets {
                 let Some(at) = inner.place_named(reached) else {
                     continue;
                 };
                 if let Some(capacity) = inner.places[at.0 as usize].meta.capacity {
-                    return Err(NetError::ReachWithoutMost {
+                    found(NetError::ReachWithoutMost {
                         arriving: Some(slot.meta.name.clone()),
                         transition: transition.to_owned(),
                         arc: arc.to_owned(),
                         reached: reached.to_owned(),
                         capacity,
+                        also: Box::default(),
                     });
                 }
             }
-            Ok(())
         };
         for transition in &net.transitions {
             for (arc, &(from, kind)) in transition.inputs.iter().enumerate() {
@@ -1756,7 +1774,7 @@ impl Net {
                 };
                 for (reach, rule) in reaches.iter().zip(rules.iter()) {
                     if rule.at_most.is_none() {
-                        refuse(&transition.name, &transition.input_names[arc], &reach.place)?;
+                        refuse(&transition.name, &transition.input_names[arc], &reach.place);
                     }
                 }
             }
@@ -1766,9 +1784,8 @@ impl Net {
             .iter()
             .filter(|around| around.port == place)
         {
-            refuse(&around.transition, &around.arc, &around.place)?;
+            refuse(&around.transition, &around.arc, &around.place);
         }
-        Ok(())
     }
 
     /// The insertion proper, the token's type and keys checked and its key
@@ -1885,23 +1902,9 @@ impl Net {
             .net
     }
 
-    /// [`insert_erased`](Net::insert_erased) plus the [`Added`](Event::Added)
-    /// event: an insertion that happens to a *running* net, which an observer
-    /// has to hear about.
-    pub(crate) fn push_erased(
-        &mut self,
-        place: PlaceId,
-        value: ErasedToken,
-        found: &'static str,
-    ) -> Result<TokenId, NetError> {
-        let token = self.insert_erased(place, value, found)?;
-        self.announce(place, token);
-        Ok(token)
-    }
-
     /// A token of a batch checked whole into `place`, its key values read
-    /// already, with its [`Added`](Event::Added): what
-    /// [`push_erased`](Net::push_erased) does once the checks are done.
+    /// already, with its [`Added`](Event::Added): an insertion that happens to
+    /// a *running* net, which an observer has to hear about.
     fn push_checked(
         &mut self,
         place: PlaceId,
@@ -1960,7 +1963,7 @@ impl Net {
     /// the output place's type at compile time; and there is no
     /// [`Added`](Event::Added), because a firing reports every token it
     /// produced together in its [`Landed`](Event::Landed). Insertion from
-    /// outside the net ([`push_erased`](Net::push_erased)) and the
+    /// outside the net ([`push_checked`](Net::push_checked)) and the
     /// builder's seeds are unaffected.
     pub(crate) fn push_produced(
         &mut self,
@@ -1971,17 +1974,12 @@ impl Net {
         self.insert_read(place, value, values)
     }
 
-    /// Checks a whole batch before any of it is written: the place exists,
-    /// every token in it has the place's type, the place takes every token's
-    /// keys, and an arc's reach takes its nets. Gives the batch back, each
-    /// token with its key values, which are worked out here and nowhere
-    /// else on the way in, so that one write asks each key function once.
-    ///
-    /// This is what makes an [`Extend`](crate::Command::Extend) or a
-    /// [`SetTokens`](crate::Command::SetTokens) all-or-nothing. Without it a
-    /// batch whose third token is of the wrong type would leave the first two
-    /// behind, and an observer would have seen two
-    /// [`Added`](Event::Added) events for a command that was rejected.
+    /// Checks the tokens a loaded marking gives a place before any of it is
+    /// written: the place exists, every token has the place's type, the
+    /// place takes every token's keys, and an arc's reach takes its nets.
+    /// Gives them back, each with its key values, so that one load asks
+    /// each key function once.
+    #[cfg(feature = "serde")]
     pub(crate) fn check_tokens(
         &self,
         place: PlaceId,
@@ -2001,15 +1999,14 @@ impl Net {
                     name: slot.meta.name.clone(),
                     expected: slot.meta.type_name,
                     found,
+                    also: Box::default(),
                 });
             }
         }
         let tokens = tokens
             .into_iter()
             .map(|token| {
-                let keys = self
-                    .read_keys(place, &*token)
-                    .map_err(NetError::KeyRefused)?;
+                let keys = self.read_keys(place, &*token).map_err(|refused| *refused)?;
                 Ok((token, keys))
             })
             .collect::<Result<Vec<CheckedToken>, NetError>>()?;
@@ -2020,19 +2017,23 @@ impl Net {
     }
 
     /// The shared body of [`extend`](Net::extend) and
-    /// [`Command::Extend`](crate::Command::Extend), of a batch
-    /// [`check_tokens`](Net::check_tokens) gave back: check the rest of
-    /// what refuses it, then push every token with its
+    /// [`Command::Extend`](crate::Command::Extend): check the whole batch
+    /// ([`admit_outside`](Net::admit_outside)), then push every token with its
     /// [`Added`](Event::Added), several [one change](Net::one_change).
-    pub(crate) fn extend_checked(
+    pub(crate) fn extend_erased(
         &mut self,
         place: PlaceId,
-        tokens: Vec<CheckedToken>,
+        tokens: Vec<ErasedToken>,
+        found: &'static str,
     ) -> Result<Vec<TokenId>, NetError> {
-        // The whole batch before any of it is written: its room, and the
-        // nets its tokens carry.
-        self.check_room(place, tokens.len(), 0)?;
-        self.admit_all_nets(place, &tokens)?;
+        let tokens = self.admit_outside(OutsideWrite {
+            place,
+            act: ADD,
+            given: tokens,
+            found,
+            unread: 0,
+            leaving: Leaving::None,
+        })?;
         let several = tokens.len() > 1;
         let push = |net: &mut Net| net.push_all_checked(place, tokens);
         Ok(if several {
@@ -2040,13 +2041,6 @@ impl Net {
         } else {
             push(self)
         })
-    }
-
-    /// [`admit_nets`](Net::admit_nets) for every token of a batch.
-    fn admit_all_nets(&self, place: PlaceId, tokens: &[CheckedToken]) -> Result<(), NetError> {
-        tokens
-            .iter()
-            .try_for_each(|(token, _)| self.admit_nets(place, token))
     }
 
     /// Every token of a batch checked whole into `place`, in order, each
@@ -2059,104 +2053,67 @@ impl Net {
     }
 
     /// The shared body of [`set_tokens`](Net::set_tokens) and
-    /// [`Command::SetTokens`](crate::Command::SetTokens), of a batch
-    /// [`check_tokens`](Net::check_tokens) gave back: check the rest of
-    /// what refuses it, *then* clear and push, several events
-    /// [one change](Net::one_change).
+    /// [`Command::SetTokens`](crate::Command::SetTokens): check the whole
+    /// write ([`admit_outside`](Net::admit_outside)), *then* clear and push,
+    /// several events [one change](Net::one_change).
     ///
     /// Every check comes first, so that a refused batch leaves the place,
     /// its tokens, their ids and order and the record as they were.
-    pub(crate) fn set_checked(
+    pub(crate) fn set_erased(
         &mut self,
         place: PlaceId,
-        tokens: Vec<CheckedToken>,
-    ) -> Result<Vec<TokenId>, NetError> {
-        // A token a firing reads stays until it lands: the place is not
-        // emptied under it.
-        let mut leaving = 0;
-        if let Some(slot) = slot_of(&self.places, place) {
-            if let Some((token, _)) = slot.tokens.iter().find(|(_, value)| is_read(value)) {
-                return Err(self.being_read(place, *token, SET));
-            }
-            leaving = slot.tokens.len();
-            // Nor is a busy carrier set away.
-            let present: Vec<TokenId> = slot.tokens.iter().map(|(token, _)| *token).collect();
-            for token in present {
-                self.admit_leaving(place, token)?;
-            }
-        }
-        self.check_room(place, tokens.len(), leaving)?;
-        self.check_minimum(place, leaving, tokens.len())?;
-        self.admit_all_nets(place, &tokens)?;
-        let several = leaving + tokens.len() > 1;
+        tokens: Vec<ErasedToken>,
+        found: &'static str,
+    ) -> Result<(), NetError> {
+        let tokens = self.admit_outside(OutsideWrite {
+            place,
+            act: SET,
+            given: tokens,
+            found,
+            unread: 0,
+            leaving: Leaving::All,
+        })?;
+        let several = self.count(place) + tokens.len() > 1;
         let set = |net: &mut Net| {
             net.clear(place);
-            net.push_all_checked(place, tokens)
+            net.push_all_checked(place, tokens);
         };
-        Ok(if several {
-            self.one_change(set)
+        if several {
+            self.one_change(set);
         } else {
-            set(self)
-        })
+            set(self);
+        }
+        Ok(())
     }
 
     /// The shared body of [`replace`](Net::replace) and
-    /// [`Command::Replace`](crate::Command::Replace): type first, then the
-    /// token, then the write and its [`Mutated`](Event::Mutated). `keys`
-    /// are the value's key values where the caller has worked them out
-    /// already ([`check_tokens`](Net::check_tokens)), and `None` where they
-    /// are to be worked out here, last.
+    /// [`Command::Replace`](crate::Command::Replace): check the write
+    /// ([`admit_outside`](Net::admit_outside)), then make it, with its
+    /// [`Mutated`](Event::Mutated).
     pub(crate) fn replace_erased(
         &mut self,
         place: PlaceId,
         token: TokenId,
-        (value, keys): (ErasedToken, Option<Option<crate::index::KeyValues>>),
+        value: ErasedToken,
         found: &'static str,
     ) -> Result<(), NetError> {
-        if place.0 as usize >= self.places.len() {
-            return Err(NetError::NoSuchPlace { place });
-        }
-        let read = {
-            let (holder, at) = self.holder_mut(place);
-            let slot = &mut holder.places[at.0 as usize];
-            if (*value).type_id() != slot.meta.type_id {
-                return Err(NetError::TypeMismatch {
-                    place,
-                    name: slot.meta.name.clone(),
-                    expected: slot.meta.type_name,
-                    found,
-                });
-            }
-            let index = slot.position(token).ok_or_else(|| NetError::NoSuchToken {
+        let (value, values) = self
+            .admit_outside(OutsideWrite {
                 place,
-                name: slot.meta.name.clone(),
-                token,
-            })?;
-            // What a firing reads is what it still reads when it lands.
-            if is_read(&slot.tokens[index].1) {
-                None
-            } else {
-                Some(index)
-            }
-        };
-        let Some(index) = read else {
-            return Err(self.being_read(place, token, REPLACE));
-        };
-        // A busy carrier is not replaced: its nets would leave the tree.
-        self.admit_leaving(place, token)?;
-        // The new value's nets arrive in the place, as a put's do: none with
-        // a firing reserved or in flight comes under this net's clock.
-        self.admit_nets(place, &value)?;
+                act: REPLACE,
+                given: vec![value],
+                found,
+                unread: 0,
+                leaving: Leaving::One(token),
+            })?
+            .pop()
+            .expect("one token in, one token out");
         {
-            let id = self.id;
             let (holder, at) = self.holder_mut(place);
             let slot = &mut holder.places[at.0 as usize];
-            let values = match keys {
-                Some(values) => values,
-                None => {
-                    checked_keys(id, place, &slot.meta, &*value).map_err(NetError::KeyRefused)?
-                }
-            };
+            let index = slot
+                .position(token)
+                .expect("the token is there, as checked");
             // Same token, same id, same place in the queue: only its keys
             // may have changed. The new value's are worked out, and the old
             // are those kept beside it; one that rested without keys is in
@@ -2227,20 +2184,6 @@ impl Net {
             name: name.to_owned(),
         });
         Ok(())
-    }
-
-    /// `push_erased` for a caller that still knows `T`, where the only way to
-    /// fail is to use a handle from another net.
-    fn push_typed<T: Send + Sync + 'static>(
-        &mut self,
-        place: PlaceRef<T>,
-        value: T,
-        method: &str,
-    ) -> TokenId {
-        self.checked_index(place, method);
-        self.admit_or_panic(place.id(), PUT);
-        self.push_erased(place.id(), Arc::new(value), type_name::<T>())
-            .unwrap_or_else(|refused| panic!("{refused}"))
     }
 
     /// [`NetError::NoSuchPlace`] for a handle from another net: the

@@ -760,6 +760,7 @@ impl Net {
                 held: holding.held,
                 present: holding.present,
                 adding,
+                also: Box::default(),
             });
         }
         Ok(())
@@ -795,6 +796,7 @@ impl Net {
                 present: count_u32(present),
                 left: count_u32(left),
                 landing: None,
+                also: Box::default(),
             });
         }
         Ok(())

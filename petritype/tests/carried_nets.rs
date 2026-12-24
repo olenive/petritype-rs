@@ -469,7 +469,7 @@ fn a_bad_output_cancels_the_writes_and_a_bad_write_the_outputs() {
                 "{failed}"
             ),
             Work::BadWrite => assert!(
-                matches!(refused, Some(NetError::KeyRefused(key)) if key.name == "Bay"),
+                matches!(refused, Some(NetError::KeyRefused { refused: key, .. }) if key.name == "Bay"),
                 "{failed}"
             ),
             _ => {

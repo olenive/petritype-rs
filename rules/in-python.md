@@ -304,3 +304,11 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     net refuses it. A call's refusal is raised to its caller alone, and
     so is that of a command given by a function of the net, whose
     question or firing fails with it.
+28. An observer's change of its tree (`from-outside.md` 8) is refused
+    with `ReadOnlyError`, reading its events out included. An async
+    call is judged as its coroutine begins to run, and a wait again each
+    time it looks: a task the observer creates is judged when it runs,
+    after the change, and an eager task, which runs at once, is refused.
+    Python cannot tell a change made on another thread the observer
+    starts, nor a run or a cancel begun before that the observer steps
+    on by hand.

@@ -121,8 +121,9 @@ in angle brackets: `after <grace>`.
     and a run given an instant stop at a recheck as at a due instant. A
     recheck is due from the asking until the transition is next asked,
     whatever changes in the net meanwhile, but not while the transition
-    is switched off or has no room for another firing; an asking that
-    fails ends it. A recheck makes no net waiting (rule 20).
+    is switched off or has no room for another firing; an asking whose
+    guard, filter or binding function fails ends it. A recheck makes no
+    net waiting (rule 20).
 
 Drawn: a row in the transition's box, `lands by after 5min`, a net
 parameter in angle brackets: `lands by after <grace>`.

@@ -828,25 +828,62 @@ impl Net {
             .into_iter()
             .min_by_key(|&(at, _, firing)| (at, firing.0))
             .map(|(at, index, firing)| (at, index, DueKind::Try(firing)));
-        let order = |index: usize, kind: DueKind| match kind {
-            DueKind::Fire => (0, index as u64),
-            DueKind::Recheck => (1, index as u64),
-            DueKind::Deadline(firing) => (2, firing.get()),
-            DueKind::Try(firing) => (3, firing.get()),
-        };
         [fires, rechecked, deadline, tried]
             .into_iter()
             .flatten()
             .filter(|&(_, _, kind)| wanted(kind))
-            .min_by_key(|&(at, index, kind)| (at, order(index, kind)))
-            .map(|(at, index, kind)| Due {
-                at,
-                transition: TransitionId::of(self.id, index),
-                name: self.transitions[index].name.clone(),
-                net: self.id,
-                path: Vec::new(),
-                kind,
-            })
+            .min_by_key(|&(at, index, kind)| (at, among_alike(index, kind)))
+            .map(|due| self.own_due_at(due))
+    }
+
+    /// `kind` due at an instant of this net's own transition at an index.
+    fn own_due_at(&self, (at, index, kind): (SystemTime, usize, DueKind)) -> Due {
+        Due {
+            at,
+            transition: TransitionId::of(self.id, index),
+            name: self.transitions[index].name.clone(),
+            net: self.id,
+            path: Vec::new(),
+            kind,
+        }
+    }
+
+    /// Every thing due in this net or any net inside it at an instant
+    /// `passed`, each once: by instant, and among instants alike in the
+    /// order [`first_due`](Net::first_due) gives, which is the first of
+    /// them.
+    pub(crate) fn every_due(&self, passed: &dyn Fn(SystemTime) -> bool) -> Vec<Due> {
+        let mut dues = self.dues_in_walk_order(passed);
+        // The sort keeps the walk's order among instants alike.
+        dues.sort_by_key(|due| due.at);
+        dues
+    }
+
+    /// The same, net by net as the tree is walked, whatever their instants.
+    fn dues_in_walk_order(&self, passed: &dyn Fn(SystemTime) -> bool) -> Vec<Due> {
+        let kinds = |of: DueKind| move |(at, index)| (at, index, of);
+        let mut own: Vec<(SystemTime, usize, DueKind)> = Vec::new();
+        self.over_waits(|each| own.extend(each.map(kinds(DueKind::Fire))));
+        self.over_rechecks(|each| own.extend(each.map(kinds(DueKind::Recheck))));
+        own.extend(
+            self.deadlines(true)
+                .map(|(at, index, firing)| (at, index, DueKind::Deadline(firing))),
+        );
+        own.extend(
+            self.next_tries()
+                .into_iter()
+                .map(|(at, index, firing)| (at, index, DueKind::Try(firing))),
+        );
+        own.retain(|&(at, _, _)| passed(at));
+        own.sort_by_key(|&(_, index, kind)| among_alike(index, kind));
+        let mut dues: Vec<Due> = own.into_iter().map(|due| self.own_due_at(due)).collect();
+        self.each_inside(&mut |inside| {
+            for mut due in inside.net.dues_in_walk_order(passed) {
+                due.path.insert(0, inside.step.clone());
+                dues.push(due);
+            }
+        });
+        dues
     }
 
     /// The instant the next try of each firing of this net's own between
@@ -924,16 +961,25 @@ impl Net {
     /// and its id, but for one whose cancel was asked: the lowest id among
     /// those alike.
     fn earliest_deadline(&self, in_flight: bool) -> Option<(SystemTime, usize, FiringId)> {
+        self.deadlines(in_flight)
+            .min_by_key(|&(at, _, firing)| (at, firing.0))
+    }
+
+    /// The deadlines [`earliest_deadline`](Net::earliest_deadline) is the
+    /// first of, transition by transition.
+    fn deadlines(
+        &self,
+        in_flight: bool,
+    ) -> impl Iterator<Item = (SystemTime, usize, FiringId)> + '_ {
         self.transitions
             .iter()
             .enumerate()
-            .flat_map(|(index, slot)| {
+            .flat_map(move |(index, slot)| {
                 slot.flights
                     .iter()
                     .filter(move |flight| in_flight || flight.is_between_tries())
                     .filter_map(move |flight| Some((flight.deadline_due()?, index, flight.id)))
             })
-            .min_by_key(|&(at, _, firing)| (at, firing.0))
     }
 
     /// [`NetError::InFlight`] for the first transition of this net with a
@@ -1097,5 +1143,18 @@ impl Net {
                 differs("a readiness", differ);
             }
         }
+    }
+}
+
+/// Where `kind`, due of the transition at `index`, comes among the things
+/// due at one instant in one net: the due instants of timed transitions, in
+/// the order the transitions are declared, the rechecks in that order, the
+/// deadlines by firing id, then the tries by firing id.
+fn among_alike(index: usize, kind: DueKind) -> (u8, u64) {
+    match kind {
+        DueKind::Fire => (0, index as u64),
+        DueKind::Recheck => (1, index as u64),
+        DueKind::Deadline(firing) => (2, firing.get()),
+        DueKind::Try(firing) => (3, firing.get()),
     }
 }

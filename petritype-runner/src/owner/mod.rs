@@ -1364,7 +1364,8 @@ enum ErrorData {
         running: bool,
         running_stamp: u64,
     },
-    /// Of a write refused for several reasons: every one but the first.
+    /// Of a write refused for several reasons, or an advance that would pass
+    /// several things due: every one but the first.
     Refused(protocol::RefusedWrite),
 }
 

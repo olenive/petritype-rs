@@ -107,24 +107,28 @@ pub struct ErrorBody {
     /// What a program reads of the error beyond its code, written only
     /// where the code has it: for `key_failed`, the key that failed
     /// ([`KeyFailure`](super::KeyFailure)); for `overtaken`, an object of
-    /// `last_applied`, `running` and `running_stamp` (§6.7); and, whatever
-    /// the code, for a write refused for several reasons, the others
+    /// `last_applied`, `running` and `running_stamp` (§6.7); for `due_first`,
+    /// the other things due that the advance would pass, and, whatever the
+    /// code, for a write refused for several reasons, the others
     /// ([`RefusedWrite`], §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
 }
 
 /// The `data` of the error that answers a write refused for several reasons
-/// at once, an `inject` or a press (PROTOCOL.md §3). The error's code is the
-/// first reason's, and its message says every reason, of one kind the first
-/// three and how many more. Absent where there is one reason.
+/// at once, an `inject` or a press (PROTOCOL.md §3), and of the one that
+/// answers an `advance` that would pass several things due, each a reason of
+/// code `due_first`. The error's code is the first reason's, and its message
+/// says every reason, of one kind the first three and how many more. Absent
+/// where there is one reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefusedWrite {
     /// Every reason but the first, in their order.
     pub also: Vec<OtherReason>,
 }
 
-/// One reason more that a write was refused for ([`RefusedWrite`]).
+/// One reason more that a write, or an `advance`, was refused for
+/// ([`RefusedWrite`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OtherReason {
     /// The code it would be answered with alone. A code this version does

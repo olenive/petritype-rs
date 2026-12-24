@@ -78,11 +78,16 @@ pub(super) fn write_refused(reasons: Vec<Reason>) -> RpcError {
             })
             .collect(),
     );
-    let data = (!also.is_empty()).then(|| Box::new(ErrorData::Refused(RefusedWrite { also })));
     RpcError {
-        data,
+        data: others(also),
         ..RpcError::new(code.expect("a refusal has a reason"), message)
     }
+}
+
+/// The `data` of an error that tells `also` beside its first reason; `None`
+/// where there is no other.
+pub(super) fn others(also: Vec<OtherReason>) -> Option<Box<ErrorData>> {
+    (!also.is_empty()).then(|| Box::new(ErrorData::Refused(RefusedWrite { also })))
 }
 
 impl Loaded {

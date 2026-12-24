@@ -3850,6 +3850,31 @@ fn kept_instants(instant: crate::SystemTime) -> &'static str {
 /// to that instant exactly is allowed. Named: the net, the transition and
 /// the instant; the message says too whether the clock reads that instant
 /// already, and names the firing whose deadline it is.
+///
+/// An advance that would pass several things due is refused for all of them:
+/// the earliest leads, and [`also`](DueFirst::also) holds the others. The
+/// message says the first three and how many more there are:
+///
+/// ```
+/// use petritype::{Clock, Lent, NetBuilder, NetError, SystemTime, TakeArc, Timing};
+/// use std::time::Duration;
+///
+/// let mut b = NetBuilder::new();
+/// b.clock(Clock::simulated(SystemTime::UNIX_EPOCH));
+/// for (name, minutes) in [("Bake", 10), ("Cool", 20)] {
+///     let tray = b.place::<u32>(format!("{name} tray"));
+///     b.seed(tray, [1]);
+///     b.transition(name, (TakeArc::new(tray).named("loaf"),), (), |_: Lent<u32>| {})
+///         .timing(Timing::after(Duration::from_secs(minutes * 60)));
+/// }
+/// let mut net = b.build()?;
+///
+/// let refused = net.advance_by(Duration::from_secs(3_600)).unwrap_err();
+/// let NetError::DueFirst(bake) = refused else { panic!("due first") };
+/// assert_eq!(bake.due, SystemTime::UNIX_EPOCH + Duration::from_secs(600));
+/// assert_eq!(bake.also.len(), 1, "Cool");
+/// # Ok::<(), petritype::BuildError>(())
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error("{}", own_words(&self.pieces()))]
@@ -3860,8 +3885,13 @@ pub struct DueFirst {
     pub transition: TransitionId,
     /// The instant it is due, on the net's clock.
     pub due: crate::SystemTime,
+    /// The other things due that the advance would pass, each with an empty
+    /// `also` of its own: by instant, and of one instant in the order
+    /// [`advance`](crate::Net::advance) gives. Empty where it would pass one
+    /// alone.
+    pub also: Box<Vec<DueFirst>>,
     /// The transition's name, for the message.
-    pub(crate) name: String,
+    pub(crate) name: Box<str>,
     /// The way down to its net from the net asked, for the message.
     pub(crate) path: Vec<PathStep>,
     /// Whether the clock reads `due` already.
@@ -3874,8 +3904,34 @@ pub struct DueFirst {
 }
 
 impl DueFirst {
-    /// The words of a [`DueFirst`], each net it names by its id.
+    /// Each thing due that the refusal tells, the one that leads first.
+    fn told(&self) -> impl Iterator<Item = &DueFirst> {
+        std::iter::once(self).chain(&*self.also)
+    }
+
+    /// The words of a [`DueFirst`], with the others it tells, each net it
+    /// names by its id.
     pub(crate) fn pieces(&self) -> Vec<Piece> {
+        let told: Vec<&DueFirst> = self.told().collect();
+        let kinds = vec![(); told.len()];
+        joined(&kinds, |at| (told[at].own_pieces(at > 0), Vec::new())).0
+    }
+
+    /// This thing alone, without the others told beside it, in words for a
+    /// reader outside the process, as it leads or as it `follows` another.
+    ///
+    /// Hidden: for the runner crate, which names each one's net itself and
+    /// tells them [together](told_together).
+    #[doc(hidden)]
+    pub fn words_alone(&self, follows: bool) -> String {
+        written(&self.own_pieces(follows), &[], true)
+    }
+
+    /// The words of this thing alone, as it leads or as it `follows`
+    /// another: then without what holds of every one, that the clock stands
+    /// still, and without the advice to advance to it, since that would be
+    /// refused for the one that leads.
+    fn own_pieces(&self, follows: bool) -> Vec<Piece> {
         use crate::clock::DueKind;
         let mut way = way_pieces(&self.path, self.names.as_deref());
         if !self.path.is_empty() {
@@ -3901,9 +3957,13 @@ impl DueFirst {
             (true, DueKind::Try(_)) => format!(
                 "the clock's reading, and has not been launched: {when}, once nothing holds it up"
             ),
+            (false, _) if follows => format!("before the instant asked: {when}"),
             (false, _) => format!("before the instant asked: advance to that first, and {when}"),
         };
-        let mut pieces = vec![Piece::text("the clock stands still, and ")];
+        let mut pieces = Vec::new();
+        if !follows {
+            pieces.push(Piece::text("the clock stands still, and "));
+        }
         pieces.extend(due_what_pieces(&self.name, way, self.due, kind, false));
         pieces.push(Piece::text(format!(", {tail}")));
         pieces
@@ -7742,10 +7802,10 @@ fn subnet_held_words(reserved: bool, between_tries: bool) -> String {
     }
 }
 
-/// What joins the reasons of a refused write in its message.
+/// What joins the reasons of a refusal that tells several in its message.
 const ALSO: &str = "; also, ";
 
-/// How many reasons of one kind a refused write's message says.
+/// How many reasons of one kind such a message says.
 const SAID_OF_A_KIND: usize = 3;
 
 /// Which of the reasons of a refused write its message says, by their
@@ -9363,7 +9423,8 @@ mod tests {
                 net: crate::ids::NetId(0),
                 transition: TransitionId::new(0),
                 due: crate::SystemTime::UNIX_EPOCH,
-                name: name.to_owned(),
+                also: Box::default(),
+                name: name.into(),
                 path: Vec::new(),
                 reached: false,
                 kind,

@@ -1167,16 +1167,28 @@ impl Net {
     /// asked, those that can be asked again, switched on with room under
     /// their auto-concurrency. Read from what the net keeps, asking nothing.
     pub(crate) fn earliest_recheck(&self) -> Option<(SystemTime, usize)> {
-        self.kept
-            .rechecks()
-            .iter()
-            .enumerate()
-            .filter(|&(index, _)| {
-                let slot = &self.transitions[index];
-                slot.switched_on && slot.room() > 0
-            })
-            .filter_map(|(index, until)| Some(((*until)?, index)))
-            .min()
+        self.over_rechecks(|each| each.min())
+    }
+
+    /// What `read` makes of the instant each recheck of this net's own is
+    /// due, with the index of its transition, in declaration order: those
+    /// [`earliest_recheck`](Net::earliest_recheck) is the first of.
+    pub(crate) fn over_rechecks<T>(
+        &self,
+        read: impl FnOnce(&mut dyn Iterator<Item = (SystemTime, usize)>) -> T,
+    ) -> T {
+        read(
+            &mut self
+                .kept
+                .rechecks()
+                .iter()
+                .enumerate()
+                .filter(|&(index, _)| {
+                    let slot = &self.transitions[index];
+                    slot.switched_on && slot.room() > 0
+                })
+                .filter_map(|(index, until)| Some(((*until)?, index))),
+        )
     }
 
     /// Whether a kept answer still holds: one a function that reads

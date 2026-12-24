@@ -1295,17 +1295,18 @@ impl DueKind {
 impl Due {
     /// The refusal of an advance on a clock that reads `now`, the way to
     /// what is due named from `net`, the net asked.
-    fn refusal(self, now: SystemTime, net: &Net) -> NetError {
-        NetError::DueFirst(DueFirst {
+    fn refusal(self, now: SystemTime, net: &Net) -> DueFirst {
+        DueFirst {
             net: self.net,
             transition: self.transition,
             due: self.at,
-            name: self.name,
+            also: Box::default(),
+            name: self.name.into(),
             names: net.way_names(&self.path),
             path: self.path,
             reached: self.at <= now,
             kind: self.kind,
-        })
+        }
     }
 }
 
@@ -1364,12 +1365,13 @@ impl Net {
     /// where that asking fails, which sets no next one; and the
     /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) of
     /// a firing in flight, which has happened once the firing has ended,
-    /// landed or failed. Among instants alike, the net's own comes first,
-    /// then those inside in the order the tree is walked; within a net, the
-    /// due instants of timed transitions in the order the transitions are
-    /// declared, then the rechecks in that order, then the deadlines by
-    /// firing id. On a clock that moves and has passed it already, it
-    /// changes nothing.
+    /// landed or failed; and the next try of a firing between tries. Among
+    /// instants alike, the net's own comes first, then those inside in the
+    /// order the tree is walked; within a net, the due instants of timed
+    /// transitions in the order the transitions are declared, then the
+    /// rechecks in that order, then the deadlines by firing id, then the
+    /// tries by firing id. On a clock that moves and has
+    /// passed it already, it changes nothing.
     ///
     /// # Errors
     ///
@@ -1380,10 +1382,8 @@ impl Net {
         let shared = self.clock.shared();
         let due = self.first_due();
         let now = shared.now();
-        if shared.rate() == Some(0.0)
-            && let Some(due) = due.as_ref().filter(|due| due.at <= now)
-        {
-            return Err(due.clone().refusal(now, self));
+        if shared.rate() == Some(0.0) && due.as_ref().is_some_and(|due| due.at <= now) {
+            return Err(self.due_refusal(now, None));
         }
         let Some(due) = due else {
             return Err(NetError::NothingDue);
@@ -1405,9 +1405,10 @@ impl Net {
     /// anything due has not happened, and past the next time anything is
     /// due, compared with `to` to the nanosecond (see
     /// [`advance`](Net::advance)): so a history depends on the net alone,
-    /// however the clock was moved. To that instant exactly is allowed. On
-    /// a clock that moves, it is never refused for what is due, and what it
-    /// passes is late.
+    /// however the clock was moved. The refusal tells everything due that
+    /// the move would pass, the earliest first. To the next time anything is
+    /// due exactly is allowed. On a clock that moves, it is never refused
+    /// for what is due, and what it passes is late.
     ///
     /// # Errors
     ///
@@ -1516,6 +1517,20 @@ impl Net {
         Ok(())
     }
 
+    /// The refusal of an advance to `to`, or without one to the next time
+    /// anything is due, on a clock that stands still at `now`: everything
+    /// due by the reading, or before `to`, the first leading, the others its
+    /// [`also`](DueFirst::also).
+    fn due_refusal(&self, now: SystemTime, to: Option<SystemTime>) -> NetError {
+        let mut passed = self
+            .every_due(&|at| at <= now || to.is_some_and(|to| at < to))
+            .into_iter()
+            .map(|due| due.refusal(now, self));
+        let mut first = passed.next().expect("what the advance is refused for");
+        *first.also = passed.collect();
+        NetError::DueFirst(first)
+    }
+
     /// Moves the clock to where `to` takes its exact reading, `None` for
     /// past every instant there is: refused past the
     /// [last instant](last_instant) a clock keeps, and on a clock that
@@ -1549,7 +1564,9 @@ impl Net {
         if let Some(due) = due
             && (due.at <= now || target > due.at)
         {
-            return Err(due.refusal(now, self));
+            // What is due may be worked out by the clock's reading.
+            drop(reading);
+            return Err(self.due_refusal(now, Some(target)));
         }
         let rate = reading.rate();
         reading.set(rate, target);

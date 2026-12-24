@@ -304,17 +304,28 @@ impl Net {
     /// with its index, the first declared among those due together: what
     /// is due here, read from what the net notes.
     pub(crate) fn earliest_wait(&self) -> Option<(SystemTime, usize)> {
+        self.over_waits(|each| each.min())
+    }
+
+    /// What `read` makes of the due instant of each timed transition of this
+    /// net's own that is enabled, with its index, in declaration order.
+    pub(crate) fn over_waits<T>(
+        &self,
+        read: impl FnOnce(&mut dyn Iterator<Item = (SystemTime, usize)>) -> T,
+    ) -> T {
         if !self.kept.any_timed() {
-            return None;
+            return read(&mut std::iter::empty());
         }
         self.note_waits();
-        self.kept
-            .waits()
-            .each
-            .iter()
-            .enumerate()
-            .filter_map(|(index, wait)| Some((wait.as_ref()?.due?.ok()?, index)))
-            .min()
+        read(
+            &mut self
+                .kept
+                .waits()
+                .each
+                .iter()
+                .enumerate()
+                .filter_map(|(index, wait)| Some((wait.as_ref()?.due?.ok()?, index))),
+        )
     }
 
     /// Panics where a timed transition is noted otherwise than it is: what

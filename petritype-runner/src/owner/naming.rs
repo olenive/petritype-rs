@@ -10,12 +10,12 @@
 use std::collections::HashMap;
 
 use petritype::{
-    Event, Holder, Net, NetError, NetId, NetMention, NotEnabledReason, NotReserved, PathStep,
-    SelectionFailed,
+    DueFirst, Event, Holder, Net, NetError, NetId, NetMention, NotEnabledReason, NotReserved,
+    PathStep, SelectionFailed, told_together,
 };
 
 use crate::errors::{CoreError, Named, WireNet, code_of, renamed};
-use crate::protocol::ErrorCode;
+use crate::protocol::{ErrorCode, OtherReason};
 
 use super::address::{Found, Level, along, along_path, descend, find, find_live, walk_all_held};
 use super::placed::{self, Placed};
@@ -30,17 +30,15 @@ impl Loaded {
     /// net `levels` lead to met: the core's, with each net inside that they
     /// name by the core's name for it, `net "NetId(9)"` or `net "Cabin"`,
     /// named as the wire names it (PROTOCOL.md §3), the loaded net by the
-    /// name `load` gave it ([`said_nets`]). Something due in the loaded net
-    /// itself, whose net the core's words leave out, is said to be of it.
+    /// name `load` gave it ([`said_nets`]), and each thing due, where
+    /// several are told, in words of its own ([`due_said`](Loaded::due_said)).
     pub(super) fn said(&self, levels: &[Level], error: &NetError) -> String {
-        let words = error.message_naming(None, None);
-        if let NetError::DueFirst(due) = error
-            && due.net == self.net.id()
-        {
-            let due = format!("transition {:?}", self.names.transition(due.transition));
-            let of = format!("{due} of {}", WireNet::Loaded(self.name));
-            return words.replacen(&due, &of, 1);
+        if let NetError::DueFirst(first) = error {
+            let others = first.also.iter().map(|due| ((), self.due_said(due, true)));
+            let told = std::iter::once(((), self.due_said(first, false))).chain(others);
+            return told_together(told.collect());
         }
+        let words = error.message_naming(None, None);
         let Some(asked) = descend(&self.net, levels) else {
             return words;
         };
@@ -48,6 +46,26 @@ impl Loaded {
         let nets: Vec<(&str, Named)> = said_nets(&self.net, asked, error)
             .into_iter()
             .map(|(lead, net)| (lead, Named::in_tree(net, loaded)))
+            .collect();
+        renamed(&words, &nets)
+    }
+
+    /// One thing due, as it leads a refusal or as it `follows` another, the
+    /// net it is in named as the wire names it: the loaded net, which the
+    /// core's words leave out, said to be its transition's, and one inside,
+    /// which a firing may hold, with the way there from the loaded net.
+    fn due_said(&self, due: &DueFirst, follows: bool) -> String {
+        let words = due.words_alone(follows);
+        if due.net == self.net.id() {
+            let of = format!("transition {:?}", self.names.transition(due.transition));
+            return words.replacen(&of, &format!("{of} of {}", WireNet::Loaded(self.name)), 1);
+        }
+        let Some(found) = find_live(&self.net, due.net) else {
+            return words;
+        };
+        let nets: Vec<(&str, Named)> = named_on_a_way(&along_path(&self.net, &found.path))
+            .into_iter()
+            .map(|(lead, net)| (lead, Named::in_tree(net, (self.net.id(), self.name))))
             .collect();
         renamed(&words, &nets)
     }
@@ -64,9 +82,23 @@ impl Loaded {
 
     /// The answer to a request to the net `levels` lead to that the core
     /// refused with `error`: its code, and its words as
-    /// [`said`](Loaded::said) gives them.
+    /// [`said`](Loaded::said) gives them. Its `data.also` holds everything
+    /// due but the first that an advance would pass (PROTOCOL.md §3).
     pub(super) fn refused(&self, levels: &[Level], error: &NetError) -> RpcError {
-        RpcError::new(code_of(CoreError::Net(error)), self.said(levels, error))
+        let also: Vec<OtherReason> = match error {
+            NetError::DueFirst(first) => &first.also[..],
+            _ => &[],
+        }
+        .iter()
+        .map(|due| OtherReason {
+            code: ErrorCode::DueFirst,
+            message: self.due_said(due, true),
+        })
+        .collect();
+        RpcError {
+            data: super::refused::others(also),
+            ..RpcError::new(code_of(CoreError::Net(error)), self.said(levels, error))
+        }
     }
 
     /// Every event the loaded net has logged, drained, the text of each
@@ -371,14 +403,6 @@ pub(super) fn said_nets<'a>(
                 find(outer, |net| net.id() == held.net).map(|(_, net)| net)
             };
             around.map(|net| vec![("of ", net)]).unwrap_or_default()
-        }
-        // The way down to the transition due, which the core words but
-        // does not give, runs from the loaded net, as the walk's does.
-        NetError::DueFirst(due) => {
-            // It may be in a net a firing holds.
-            find_live(outer, due.net)
-                .map(|found| named_on_a_way(&along_path(outer, &found.path)))
-                .unwrap_or_default()
         }
         _ => Vec::new(),
     }

@@ -1134,3 +1134,156 @@ fn a_firing_whose_limit_passes_once_its_cancel_was_asked_is_handed_back_once() {
         }
     }
 }
+
+/// The place that keeps the net `next` in a [`desk`].
+const DRAWER: &str = "Drawer";
+
+/// A desk: `In -(Work)->`, whose function passes `gate` and then fails if
+/// `fails`; `Forms -(Hold)-> Forms`, which waits for its launch; and `next`,
+/// where there is one, at the subnet place [`DRAWER`] or carried by the one
+/// token there.
+fn desk(gate: Option<&Gate>, fails: bool, next: Option<(Net, Kept)>) -> Net {
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<u32>("In");
+    let forms = b.place::<u32>("Forms");
+    b.seed(inbox, [1]);
+    b.seed(forms, [1]);
+    let gate = gate.cloned().unwrap_or_else(Gate::opened);
+    b.transition(
+        "Work",
+        (TakeArc::new(inbox).named("n"),),
+        (),
+        move |_: Lent<u32>| {
+            gate.pass();
+            match fails {
+                true => Err(std::io::Error::other("no ink")),
+                false => Ok(()),
+            }
+        },
+    );
+    b.transition(
+        "Hold",
+        (TakeArc::new(forms).named("form"),),
+        (forms.named("form").passing_on("form"),),
+        |form: Lent<u32>| (form.pass_on(),),
+    )
+    .waits_for_launch();
+    match next {
+        Some((next, Kept::Subnet)) => drop(b.subnet_place(DRAWER, next)),
+        Some((next, Kept::Token)) => {
+            let drawer = b.place_nested::<Net>(DRAWER);
+            b.seed(drawer, [next]);
+        }
+        None => {}
+    }
+    b.build().unwrap()
+}
+
+/// `f` called on the desk `depth` drawers down from `net`, lent.
+fn desk_at<R>(net: &mut Net, depth: usize, f: impl FnOnce(&mut Net) -> R) -> R {
+    let Some(less) = depth.checked_sub(1) else {
+        return f(net);
+    };
+    let mut f = Some(f);
+    let mut go = |inner: &mut Net| desk_at(inner, less, f.take().expect("called once"));
+    let drawer = net.place_named(DRAWER).expect("a desk inside");
+    if net.subnet(drawer).is_some() {
+        return net.subnet_scope(drawer, go).unwrap();
+    }
+    let (token, _) = net.tokens(drawer).next().expect("a desk inside");
+    net.nested_scope(drawer, token, |nets| go(&mut *nets[0].1))
+        .unwrap()
+}
+
+/// A cancel lands first in every net of its tree, as every call that lands
+/// does, and so tells the return of a function abandoned there, with what it
+/// failed with, also in a net where no firing is under way
+/// (`rules/firing.md` 2, 19): in the net asked, one inside it and one inside
+/// that, in a subnet and in a token's net; with nothing under way in the
+/// whole tree, and with a reservation in the net asked alone, which it ends
+/// after. It is told once.
+#[test]
+fn a_cancel_tells_the_return_of_an_abandoned_function_where_nothing_is_under_way() {
+    for kept in [Kept::Subnet, Kept::Token] {
+        // Whether the function fails, and whether the net asked has a
+        // reservation, which cancelling `Work` there would end.
+        let ways = [(false, false), (true, false), (false, true)];
+        for depth in 0..3 {
+            for (fails, reserves) in ways.into_iter().filter(|way| depth > 0 || !way.1) {
+                let case = format!("{kept:?}, {depth} down, fails {fails}, reserves {reserves}");
+                let gate = Gate::new();
+                let held = |at: usize| (at == depth).then_some(&gate);
+                let innermost = desk(held(2), fails, None);
+                let middle = desk(held(1), fails, Some((innermost, kept)));
+                let mut net = desk(held(0), fails, Some((middle, kept)));
+                let returns = Returns::of(&mut net);
+                let reserved = reserves.then(|| {
+                    let hold = net.transition_named("Hold").unwrap();
+                    net.fire(hold).unwrap().expect("named")
+                });
+                let (abandoned, id) = desk_at(&mut net, depth, |desk| {
+                    let work = desk.transition_named("Work").unwrap();
+                    let firing = desk.fire(work).unwrap().expect("named");
+                    gate.arrivals(1);
+                    assert_eq!(desk.cancel_in_flight(), [firing.clone()], "{case}");
+                    assert_eq!(desk.abandoned().len(), 1, "{case}");
+                    ((firing.id(), work), desk.id())
+                });
+                let told = Arc::new(Mutex::new(Vec::new()));
+                let hears = Arc::clone(&told);
+                net.observe(move |event, path, _| {
+                    let said = match event {
+                        Event::FunctionReturned {
+                            firing,
+                            transition,
+                            net,
+                            error,
+                        } => Some(((*firing, *transition), *net, error.clone())),
+                        _ => None,
+                    };
+                    hears.lock().unwrap().push((path.len(), said));
+                });
+
+                gate.open();
+                returns.next();
+                assert_eq!(net.cancel_in_flight(), Vec::from_iter(reserved), "{case}");
+                let error = fails.then(|| "no ink".to_owned());
+                let mut expected = vec![(depth, Some((abandoned, id, error)))];
+                // The reservation's end, in the net asked.
+                expected.extend(reserves.then_some((0, None)));
+                assert_eq!(*told.lock().unwrap(), expected, "{case}");
+                let listed = desk_at(&mut net, depth, |desk| desk.abandoned().len());
+                assert_eq!(listed, 0, "{case}");
+                assert_eq!(net.cancel_in_flight(), [], "{case}");
+                assert_eq!(
+                    told.lock().unwrap().len(),
+                    expected.len(),
+                    "{case}: told once"
+                );
+            }
+        }
+    }
+}
+
+/// The cancel of a net a scope lends tells nothing of the net around it,
+/// which is the scope's (`rules/in-rust.md` 19): the return of a function
+/// abandoned there is told by the first call that lands on that net.
+#[test]
+fn a_cancel_in_a_net_a_scope_lends_tells_no_return_of_the_net_around() {
+    for kept in [Kept::Subnet, Kept::Token] {
+        let gate = Gate::new();
+        let mut net = desk(Some(&gate), false, Some((desk(None, false, None), kept)));
+        let returns = Returns::of(&mut net);
+        let work = net.transition_named("Work").unwrap();
+        net.fire(work).unwrap().expect("named");
+        gate.arrivals(1);
+        net.cancel_in_flight();
+        gate.open();
+        returns.next();
+        let ended = desk_at(&mut net, 1, |inside| inside.cancel_in_flight());
+        assert_eq!(ended, [], "{kept:?}");
+        assert_eq!(net.abandoned().len(), 1, "{kept:?}: not told yet");
+        assert_eq!(net.cancel_in_flight(), [], "{kept:?}");
+        assert_eq!(net.abandoned().len(), 0, "{kept:?}: told now");
+    }
+}

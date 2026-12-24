@@ -18,6 +18,7 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::net::{Net, slot_of};
 use crate::place::ErasedToken;
 use crate::place::exclusive;
+use crate::summary::Summary;
 use crate::thread_limit::Counted;
 use crate::transition::{Abandoned, AbandonedFunction, Flight, Stage, Unreleased};
 
@@ -199,7 +200,7 @@ impl Net {
     /// of these. Until one of these is called such a firing is in flight,
     /// its tokens taken, and a write meets the net as it stands. A net
     /// inside this one notices its own at its own calls and at those of the
-    /// nets around it, but for `cancel_in_flight`.
+    /// nets around it.
     pub(crate) fn sweep_firings(&mut self) -> Vec<Firing> {
         self.sweep_firings_but(None)
     }
@@ -641,8 +642,9 @@ impl Net {
     }
 
     /// Cancels every firing in flight, in this net and in every net inside
-    /// it at any depth, once the tree has landed what has returned and
-    /// failed what is out of time, and each firing whose wait between tries
+    /// it at any depth, once the tree has landed what has returned, told
+    /// the return of each abandoned function that has returned, and failed
+    /// what is out of time and each firing whose wait between tries
     /// has failed at a changed parameter ([`catch_up`](Net::catch_up)), but
     /// for the tries due, which it does not launch: each firing
     /// still in flight fails as [cancelled](FailureKind::Cancelled), its
@@ -736,10 +738,11 @@ impl Net {
 
     /// What [`cancel_in_flight`](Net::cancel_in_flight) does first, from this
     /// net, `way` the way down to it from the net asked: lands what has
+    /// returned, tells the return of each abandoned function that has
     /// returned and fails what is out of time, here and then in each net
-    /// inside it with a firing in flight, reserved or between tries there or
-    /// below, in walk order, into `ended`, each net reached kept in
-    /// `landed`.
+    /// inside it with a firing in flight, reserved or between tries, or a
+    /// function listed as abandoned, there or below, in walk order, into
+    /// `ended`, each net reached kept in `landed`.
     fn land_for_cancel(&mut self, way: &[Level], ended: &mut Vec<Firing>, landed: &mut Vec<NetId>) {
         landed.push(self.id);
         // No try launches here, to be cancelled at once.
@@ -748,7 +751,7 @@ impl Net {
                 .into_iter()
                 .map(|firing| along(way, firing)),
         );
-        for level in self.nets_to_cancel() {
+        for level in self.nets_inside(|has| has.is_under_way() || !has.abandoned.is_empty()) {
             let deeper: Way = way.iter().cloned().chain([level.clone()]).collect();
             // A net no longer where it was listed, or one a firing reads,
             // is passed over.
@@ -767,8 +770,7 @@ impl Net {
     /// wait alone, and of none whose deadline has passed, which fails by it
     /// once the net is let go (`firing.md` 23).
     fn ask_cancels(&self, held: bool) {
-        let summary = self.summary();
-        if summary.flights + summary.waiting() == 0 {
+        if !self.summary().is_under_way() {
             return;
         }
         let clock = self.clock.shared();
@@ -1025,10 +1027,15 @@ impl Net {
     /// The nets one level inside this one with a firing in flight, reserved
     /// or between tries there or below, in walk order.
     fn nets_to_cancel(&self) -> Vec<Level> {
+        self.nets_inside(Summary::is_under_way)
+    }
+
+    /// The nets one level inside this one whose summary is one `wanted`, in
+    /// walk order.
+    fn nets_inside(&self, wanted: impl Fn(&Summary) -> bool) -> Vec<Level> {
         let mut inside = Vec::new();
         self.each_net_within(&mut |step, inner| {
-            let summary = inner.summary();
-            if summary.flights > 0 || summary.reserved > 0 || summary.between_tries > 0 {
+            if wanted(&inner.summary()) {
                 inside.push(Level { step, id: inner.id });
             }
         });

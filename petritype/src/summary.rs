@@ -197,6 +197,11 @@ impl Summary {
         self.reserved + self.between_tries
     }
 
+    /// Whether a firing in it is in flight, reserved or between tries.
+    pub(crate) fn is_under_way(&self) -> bool {
+        self.flights + self.waiting() > 0
+    }
+
     /// The first function in it that has not returned, as a refusal.
     pub(crate) fn still_running(&self) -> Option<FunctionStillRunning> {
         self.abandoned

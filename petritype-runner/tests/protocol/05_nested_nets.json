@@ -11083,7 +11083,7 @@
        "method": "added",
        "params": {
         "place": "Doors Open",
-        "id": "<id:ferry_stern_doors_open>",
+        "id": "<id:ferry_stern>",
         "label": "<label>",
         "firing": 16,
         "marking_stamp": "<stamp>",
@@ -13897,6 +13897,116 @@
          "Front"
         ]
        },
+       "params": {},
+       "switched_on": {}
+      }
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "64",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_token"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Depot",
+     "token": {
+      "name": "Shuttle 1",
+      "kind": "Shuttle",
+      "destination": null,
+      "cabin": {
+       "template": "Pod",
+       "marking": {
+        "Seats": [
+         "Iris"
+        ],
+        "Doors Open": [
+         "Front"
+        ]
+       }
+      }
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "65",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_token"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Depot",
+     "token": {
+      "name": "Shuttle 1",
+      "kind": "Shuttle",
+      "destination": null,
+      "cabin": {
+       "template": "Pod",
+       "marking": {
+        "Seats": [
+         "Iris"
+        ],
+        "Doors Open": [
+         "Front"
+        ],
+        "Attic": []
+       },
+       "params": {
+        "capacity": 4
+       },
+       "switched_on": {
+        "Sit": true,
+        "Go To Door": true,
+        "Close Doors": true
+       }
+      }
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "66",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_token"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Depot",
+     "token": {
+      "name": "Shuttle 1",
+      "kind": "Shuttle",
+      "destination": null,
+      "cabin": {
+       "template": "Pod",
+       "marking": {
+        "Seats": [
+         "Iris"
+        ],
+        "Doors Open": [
+         "Front"
+        ]
+       },
        "params": {
         "seats": 4,
         "capacity": 4
@@ -13924,7 +14034,7 @@
      }
     },
     {
-     "id": "64",
+     "id": "67",
      "result": {
       "status": "injected",
       "id": "<id:shuttle>",
@@ -13944,7 +14054,7 @@
    },
    "expect": [
     {
-     "id": "65",
+     "id": "68",
      "result": {
       "id": "<id:shuttle>",
       "place": "Depot",
@@ -14018,7 +14128,7 @@
    },
    "expect": [
     {
-     "id": "66",
+     "id": "69",
      "error": {
       "message": "<label>",
       "code": "unknown_net"
@@ -14040,7 +14150,7 @@
    },
    "expect": [
     {
-     "id": "67",
+     "id": "70",
      "error": {
       "message": "<label>",
       "code": "invalid_params"
@@ -14057,7 +14167,7 @@
    },
    "expect": [
     {
-     "id": "68",
+     "id": "71",
      "error": {
       "message": "<label>",
       "code": "unknown_net"
@@ -14075,7 +14185,7 @@
    },
    "expect": [
     {
-     "id": "69",
+     "id": "72",
      "error": {
       "message": "<label>",
       "code": "invalid_params"
@@ -14093,7 +14203,7 @@
    },
    "expect": [
     {
-     "id": "70",
+     "id": "73",
      "error": {
       "message": "<label>",
       "code": "invalid_params"
@@ -14120,7 +14230,7 @@
      }
     },
     {
-     "id": "71",
+     "id": "74",
      "result": {
       "marking_stamp": "<stamp>",
       "running": false,
@@ -14139,7 +14249,7 @@
    },
    "expect": [
     {
-     "id": "72",
+     "id": "75",
      "error": {
       "message": "<label>",
       "code": "invalid_params"
@@ -14157,7 +14267,7 @@
    },
    "expect": [
     {
-     "id": "73",
+     "id": "76",
      "error": {
       "message": "<label>",
       "code": "invalid_params"
@@ -14321,7 +14431,7 @@
      }
     },
     {
-     "id": "74",
+     "id": "77",
      "result": {
       "firings": [
        {
@@ -14500,7 +14610,7 @@
      }
     },
     {
-     "id": "75",
+     "id": "78",
      "result": {
       "firings": [
        {
@@ -14533,7 +14643,7 @@
    },
    "expect": [
     {
-     "id": "76",
+     "id": "79",
      "result": {
       "id": "<id:shuttle_in_transit>",
       "place": "In Transit",
@@ -14721,7 +14831,7 @@
        "method": "added",
        "params": {
         "place": "Doors Open",
-        "id": "<id:shuttle_front_doors_open>",
+        "id": "<id:shuttle_front>",
         "label": "<label>",
         "firing": 24,
         "marking_stamp": "<stamp>",
@@ -14852,7 +14962,7 @@
      }
     },
     {
-     "id": "77",
+     "id": "80",
      "result": {
       "firings": [
        {
@@ -14885,7 +14995,7 @@
    },
    "expect": [
     {
-     "id": "78",
+     "id": "81",
      "result": {
       "entries": [
        {
@@ -14941,7 +15051,7 @@
      }
     },
     {
-     "id": "79",
+     "id": "82",
      "result": {
       "status": "reset",
       "generation": 2,
@@ -14961,7 +15071,7 @@
    },
    "expect": [
     {
-     "id": "80",
+     "id": "83",
      "error": {
       "message": "<label>",
       "code": "unknown_net"

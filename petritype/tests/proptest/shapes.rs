@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
-use petritype::{BuildError, Lent, Net, NetBuilder, Params, Stepping, TakeArc, Templates};
+use petritype::{BuildError, Lent, Marking, Net, NetBuilder, Params, Stepping, TakeArc, Templates};
 
 use crate::common::seeded;
 
@@ -265,10 +265,11 @@ proptest! {
     }
 
     /// A form of a rack, with `built_with` where its parameters were changed
-    /// and without it where not, and a template that builds every rack with
-    /// `built`: it loads where these are what the form's was built with.
+    /// and without it where not, and a net built with `built`, by a template
+    /// that builds every rack so or as a subnet that lives: it loads where
+    /// these are what the form's was built with.
     #[test]
-    fn a_form_loads_only_where_its_template_builds_with_what_it_says(
+    fn a_form_loads_only_into_a_net_built_with_what_it_says(
         life in life(),
         drawn in values(),
         alike in any::<bool>(),
@@ -284,10 +285,23 @@ proptest! {
             declare(&mut b, &given);
             b.build()
         });
+        let mut b = NetBuilder::new();
+        let place = b.subnet_place("Rack", fixed.build("Rack", &Params::new()).expect("it builds"));
+        let mut around = b.build().expect("it builds");
+        let marking = json!({"Rack": [saved]});
+        let marking: Marking = serde_json::from_value(marking).expect("a marking");
+        let loaded = around.import_marking(&marking);
         let restored = fixed.restore(saved);
         match otherwise(&life.built, &built) {
-            None => held(&restored.expect("it loads"), &built, life.present(), false)?,
+            None => {
+                loaded.expect("it loads");
+                let subnet = around.subnet(place.id()).expect("a subnet");
+                held(subnet, &built, life.present(), false)?;
+                held(&restored.expect("it loads"), &built, life.present(), false)?;
+            }
             Some(words) => {
+                let refused = loaded.expect_err("refused").message_naming(None, None);
+                prop_assert_eq!(refused, format!("in subnet place \"Rack\": {words}"));
                 let refused = restored.expect_err("refused").to_string();
                 prop_assert_eq!(refused, format!("template \"Rack\": {words}"));
             }

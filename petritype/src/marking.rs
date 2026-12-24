@@ -226,8 +226,9 @@ impl Net {
     /// A [subnet place](crate::NetBuilder::subnet_place)'s entry, a list of
     /// one subnet in its saved form, goes into the subnet this net already
     /// holds, which keeps its id: the saved subnet must have been saved from
-    /// the template that built this one, and built with what this one was,
-    /// where its form says ([`param_built_with`](Net::param_built_with)),
+    /// the template that built this one, and from a net built with what this
+    /// one was ([`param_built_with`](Net::param_built_with)), as its
+    /// `built_with` says or, without one, its `params`,
     /// and its marking is imported into
     /// it by these same rules, its saved parameters set, its saved switches
     /// thrown and its saved counts given back, each transition's launched
@@ -275,7 +276,9 @@ impl Net {
     /// a subnet's saved form in it, gives of what its net lacks, each key of
     /// such a form that no saved form has ([`NetError::MalformedSave`]),
     /// each subnet's form saved from another template than built it, or from
-    /// a net built with other values of its parameters, of which only the keys are looked at, and what each form leaves out that a saved
+    /// a net built with other values of its parameters
+    /// ([`NetError::BuiltOtherwise`]), of which only the keys are looked at,
+    /// and what each form leaves out that a saved
     /// form gives ([`NetError::IncompleteSave`]). Then, alone too,
     /// [`CommandError::NotSerializable`] for the first place, in id order,
     /// that was not marked serializable, this net's before its subnets',

@@ -126,6 +126,12 @@ impl<'a> Form<'a> {
         }
     }
 
+    /// What it says its net was built with: its `params`, where it gives no
+    /// `built_with`. A marking alone says nothing.
+    fn said_built_with(&self) -> Option<&'a Value> {
+        self.built_with.or(self.params)
+    }
+
     /// The refusal of each key that no saved form has.
     fn no_such_keys(&self) -> impl Iterator<Item = CommandError> {
         self.unknown
@@ -316,7 +322,7 @@ impl Net {
     /// order, with nothing changed.
     pub(crate) fn judge_load(&self, form: &Form<'_>) -> Result<DecodedForm, Vec<CommandError>> {
         let mut misfits = Misfits::default();
-        self.not_there(form, form.built_with.or(form.params), &mut misfits);
+        self.not_there(form, &mut misfits);
         let mut alone = misfits.absent;
         alone.extend(misfits.others);
         alone.extend(misfits.left_out);
@@ -359,12 +365,12 @@ impl Net {
     /// form has, then each name it gives of what this net lacks, its
     /// parameters, transitions and places, each kind in name order; what it
     /// leaves out ([`Net::left_out`]); and then its subnets', in the order of
-    /// their places. Of a form of a net built with something else than
-    /// `built_with`, or saved from another template than built its subnet,
-    /// only the keys are looked at.
-    fn not_there(&self, form: &Form<'_>, built_with: Option<&Value>, found: &mut Misfits) {
+    /// their places. Of a form saved from another template than built its
+    /// subnet, or from a net built otherwise than it, only the keys are
+    /// looked at.
+    fn not_there(&self, form: &Form<'_>, found: &mut Misfits) {
         found.absent.extend(form.no_such_keys());
-        if let Some(otherwise) = self.built_otherwise(built_with) {
+        if let Some(otherwise) = self.built_otherwise(form) {
             found.others.push(otherwise.into());
             found.left_out.extend(form.keys_left_out());
             return;
@@ -416,18 +422,18 @@ impl Net {
                     inner.absent.extend(saved.no_such_keys());
                     inner.left_out.extend(saved.keys_left_out());
                 }
-                _ => subnet.net.not_there(&saved, saved.built_with, &mut inner),
+                _ => subnet.net.not_there(&saved, &mut inner),
             }
             found.within(place, name, inner);
         }
     }
 
-    /// The refusal of a form that says its net was built with `built_with`,
-    /// where this one was built with another value of a parameter. One it
-    /// leaves out, and a value that does not read or that no save keeps, are
-    /// reasons of their own.
-    fn built_otherwise(&self, built_with: Option<&Value>) -> Option<NetError> {
-        let built_with = built_with?.as_object()?;
+    /// The refusal of `form` where this net, just built for it or one that
+    /// lives, was built with another value of a parameter than it says. One
+    /// it leaves out, and a value that does not read or that no save keeps,
+    /// are reasons of their own.
+    fn built_otherwise(&self, form: &Form<'_>) -> Option<NetError> {
+        let built_with = form.said_built_with()?.as_object()?;
         self.built_with_another(|slot| {
             let value = (slot.form.from_json)(built_with.get(&slot.name)?.clone()).ok()?;
             let kept = (slot.form.not_kept)(&*value).is_none();

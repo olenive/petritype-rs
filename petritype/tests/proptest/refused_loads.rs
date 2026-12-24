@@ -146,15 +146,12 @@ pub struct Scene {
 pub type Reason = (usize, String);
 
 impl Side {
-    /// Whether the form given to the net at `depth` says that its net was
-    /// built with another `rate`: a value that is none of it says nothing.
-    fn built_otherwise(&self, depth: usize) -> bool {
+    /// Whether its form says that its net was built with another `rate`: a
+    /// value that is none of it says nothing.
+    fn built_otherwise(&self) -> bool {
         match self.built_with {
             BuiltWith::Fits => false,
-            // Of a net that lives, only what is written is judged.
-            BuiltWith::LeftOut => {
-                depth == 0 && self.rate == Rate::Fits && self.left_out != LeftOut::Params
-            }
+            BuiltWith::LeftOut => self.rate == Rate::Fits && self.left_out != LeftOut::Params,
             BuiltWith::Another => true,
         }
     }
@@ -417,7 +414,7 @@ impl Scene {
         // its keys alone are looked at, and no form inside it.
         let otherwise = given
             .iter()
-            .position(|&(depth, side)| form(depth) && side.built_otherwise(depth));
+            .position(|&(depth, side)| form(depth) && side.built_otherwise());
         let apart = match otherwise {
             Some(at) => {
                 let (depth, side) = given[at];

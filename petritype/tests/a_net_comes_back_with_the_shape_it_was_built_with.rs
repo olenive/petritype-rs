@@ -550,9 +550,55 @@ fn a_form_of_a_net_built_otherwise_is_refused_by_one_that_lives() {
     into_yard(&mut yard, &same).expect("it loads");
     let rack = yard.place_named("Rack").expect("declared");
     assert_eq!(shape(yard.subnet(rack).unwrap()), (3, 5, 3));
-    // One that says nothing of it sets the parameters it gives.
-    into_yard(&mut yard, &form(4, 3, None)).expect("it loads");
-    assert_eq!(shape(yard.subnet(rack).unwrap()), (3, 4, 3));
+    // One that gives no `built_with` says that it was built with its `params`,
+    // whatever this one's are now.
+    assert_eq!(told(&mut yard, &form(5, 3, None)), words);
+    assert_eq!(shape(yard.subnet(rack).unwrap()), (3, 5, 3));
+    into_yard(&mut yard, &form(3, 3, None)).expect("it loads");
+    assert_eq!(shape(yard.subnet(rack).unwrap()), (3, 3, 3));
+}
+
+/// Where a parameter shapes no name, nothing else in the form would tell: a
+/// vat's `litres` is the capacity of its place.
+#[test]
+fn a_form_whose_every_name_fits_is_refused_by_one_built_otherwise() {
+    let mut templates = Templates::new();
+    templates.register("Vat", |params: &Params| {
+        let litres = params.get("litres").and_then(Value::as_u64).unwrap_or(2);
+        let mut b = NetBuilder::new();
+        let milk = b.place::<i64>("Milk");
+        b.serializable(milk);
+        b.capacity(milk, u32::try_from(litres).expect("a small vat"));
+        b.param("litres", litres);
+        b.build()
+    });
+    let vat = |litres: u64| {
+        let mut params = Params::new();
+        params.insert("litres".into(), json!(litres));
+        templates.build("Vat", &params).expect("a vat")
+    };
+    let mut b = NetBuilder::new();
+    let place = b.subnet_place("Vat", vat(2));
+    let mut dairy = b.build().expect("a dairy");
+    let mut load = |form: Value| {
+        let marking: Marking = serde_json::from_value(json!({"Vat": [form]})).unwrap();
+        let loaded = dairy.import_marking(&marking);
+        let held = dairy.subnet(place.id()).expect("a subnet");
+        let litres = *held.param::<u64>("litres").expect("declared");
+        (
+            loaded.err().map(|why| why.message_naming(None, None)),
+            litres,
+        )
+    };
+    let saved = vat(3).to_json().expect("a save");
+    assert_eq!(saved.get("built_with"), None, "nothing was changed");
+    let words = "in subnet place \"Vat\": the saved net was built with another value of parameter \
+                 \"litres\" than this net";
+    assert_eq!(load(saved), (Some(words.to_owned()), 2));
+    assert_eq!(load(vat(2).to_json().expect("a save")), (None, 2));
+    let mut fuller = vat(2);
+    fuller.set_param("litres", 3_u64).expect("a parameter");
+    assert_eq!(load(fuller.to_json().expect("a save")), (None, 3));
 }
 
 /// In a living net's subnet, what `built_with` lacks is told as for a

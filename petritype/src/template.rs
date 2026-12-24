@@ -209,7 +209,8 @@ impl Templates {
     /// every saved switch thrown and every saved count given back, each
     /// transition's launched the sum of its landed and failed. A subnet the
     /// factory builds is filled from its entry in the marking, checked
-    /// against the template that built it and what it was built with ([`Net::import_marking`]). Its
+    /// against the template that built it and what it was built with
+    /// ([`Net::import_marking`]). Its
     /// log is empty and its change counters are at zero, as a freshly built
     /// net's are, and so are every subnet's: restoring is setup, and what
     /// the factory fired is not counted. Its tokens have fresh ids, and it

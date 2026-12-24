@@ -11,6 +11,31 @@ beside its firings. Firing it is in `firing.md`.
    (`nets-inside-nets.md`).
 2. A write is checked whole before anything changes: a refused write
    changes nothing.
+
+   A refused write tells every reason that holds as it is asked, each
+   once, and the first leads: the refusal is of its kind, and the others
+   follow as `also`, in the words, the fields and on the wire. The
+   reasons come in this order, from what never changes to what soon
+   does:
+
+   1. the caller may change nothing there, or what is named does not
+      exist: told alone;
+   2. what is given cannot stand in the place: each token's type, then
+      each key, then the nets it carries;
+   3. the net's definition does not let the write in: a place that is
+      no port, then each encapsulated net around, the nearest first;
+   4. the place as it stands: a token it does not hold, its capacity,
+      counted over every token given, its minimum;
+   5. what a firing holds, each firing a reason of its own: the net,
+      the subnet, the token, or a net a token carries, one that would
+      enter before one that would leave.
+
+   A reason leaves out only what it makes meaningless: a token the
+   place does not hold has no reader, and its removal, or a take of
+   more than the place holds, breaks no minimum. Where one reason holds
+   many times, each is told in the fields, and the words name the first
+   three and how many more. A refused write asks a designer's function
+   nothing an accepted one would not, and nothing twice.
 3. Each token put in is new, with a new id, the newest of its place. A
    replacement keeps the token's id and its position.
 4. These tokens cannot be taken out, removed or replaced:

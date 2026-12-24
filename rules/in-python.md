@@ -273,3 +273,19 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     two arcs, so declare that arc first. An answer that is neither, or
     gives an arc what is no collection, raises `TypeError`, and an error
     of `enabling.md` 19 `ValueError`, as it is asked.
+
+## A refused write
+
+26. A refused write (`from-outside.md` 2) raises the reason that leads;
+    its `also` holds the others, each an error of its own, in their
+    order. Each is the library's own error and still the plain one:
+    `NoSuchTokenError` a `KeyError`; `TooFewTokensError`,
+    `KeyFailedError`, `NetInTwoPlacesError`, `ReachWithoutMostError`,
+    `EncapsulatedNetError`, `PlaceFullError` and `BelowMinimumError` a
+    `ValueError`; `TypeMismatchError` and `ParamTypeMismatchError` both
+    a `TypeError` and a `ValueError`. What a firing holds is a
+    `HeldByFiringError`: a subnet a `SubnetHeldError`, a token being
+    read a `BeingReadError`, one whose net has a firing under way an
+    `InFlightError`. A malformed call or command, and one that names
+    what does not exist, is told alone, by a plain `ValueError` or
+    `KeyError`.

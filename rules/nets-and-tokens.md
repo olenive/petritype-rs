@@ -51,7 +51,9 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
 ## Keys
 
 9. A place may declare keys: named values worked out from each token as
-   it lands, and kept while it rests there or a firing holds it. A key
+   it lands, or once as a write that brings it in is checked, whether
+   the write is then made or refused (`from-outside.md` 2), and kept
+   while it rests there or a firing holds it. A key
    is a string, a whole number, true or false, or a number with a
    fraction. Keys are worked out again as the token is replaced or a net
    it carries changes, at any depth:

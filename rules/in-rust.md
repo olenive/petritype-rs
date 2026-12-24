@@ -96,7 +96,7 @@ what; `in-python.md` is its twin.
     | A token | `Debug + Clone + Send + Sync + 'static` |
     | of a `place_no_clone` | without `Clone` |
     | of a `place_nested` | `Nested` in place of `Clone` |
-    | A parameter | `Clone + Send + Sync + 'static` |
+    | A parameter | `Clone + Send + Sync + 'static`, and with the `serde` feature `Serialize + DeserializeOwned` |
     | A transition function | `Fn + Send + Sync + 'static` |
     | An async one's future | `Send + 'static`, on every target |
 
@@ -115,6 +115,10 @@ what; `in-python.md` is its twin.
     when the program compiles. A save, an export of the marking or a
     duplicate of a net with a place not so marked, or holding a token
     whose `Serialize` refuses, is refused when asked.
+
+    With the feature a parameter's value is written and read back as
+    `from-outside.md` 6 asks, compared by all that its `Serialize`
+    tells; without it nothing is saved, and nothing is asked.
 
 ## Batch firing
 
@@ -211,3 +215,10 @@ what; `in-python.md` is its twin.
     variant with no `also`. No scope lends a net a firing holds (19), so
     the library tells no other reason of a write into one; the runner
     reads the net and tells them all.
+
+    A token given as JSON that does not decode is
+    `NetError::InvalidToken`. A refused load is told alike, each reason
+    of a subnet as a `NetError::CannotLoadSubnet` whose source is that
+    reason. The names a load gives that are not there are told by the
+    first of them, whose `also` holds the others; a restore tells every
+    reason in words alone.

@@ -1080,6 +1080,7 @@ fn the_conformance_nets_declare_as_their_twins_do() {
             place("Sold", None, 0, false),
             place("Clay", None, 0, true),
             place("Wheel", None, 0, false),
+            place("Inspectors", None, 0, true),
         ]
     );
     let a_crate = nets::kiln::templates()

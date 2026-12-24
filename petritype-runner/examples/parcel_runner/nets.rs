@@ -2946,6 +2946,12 @@ pub mod kiln {
         pub id: String,
     }
 
+    /// An inspector, by their id.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Inspector {
+        pub id: String,
+    }
+
     /// The template `crate`: one place, `Slots`, of pots, serializable,
     /// holding two at most and the pots its parameter `pots` names (a list
     /// of ids, none unless given), and no transition. Exposed, so that a
@@ -2989,7 +2995,8 @@ pub mod kiln {
     /// `Kiln`, three; `Shelf`, which keeps two and starts empty; `Crates`,
     /// a place of nets holding two crates, inner first, the older's `Slots`
     /// holding `s1` and `s2`, the younger's empty; `Sold`; `Clay`, a port
-    /// of lumps with no limits; and `Wheel`, holding `"wheel"`. `Load`
+    /// of lumps with no limits; `Wheel`, holding `"wheel"`; and
+    /// `Inspectors`, a port, empty at first. `Load`
     /// takes exactly two pots into the kiln, waiting for its launch, two
     /// firings at once; `Fire` takes every pot of the kiln, at least one,
     /// to the shelf; `Pack` moves a pot from the shelf, its arc declaring a
@@ -2997,7 +3004,11 @@ pub mod kiln {
     /// shelf it may, at least one; and `Throw`, which fires in batches of 2
     /// to 3, takes two lumps a time from `Clay`, reads the wheel, and puts
     /// a new pot a time into `Greenware`, named `pot-` and the id of that
-    /// time's first lump. Every transition function but `Throw`'s passes
+    /// time's first lump. `Inspect`, declared last, takes an inspector,
+    /// reads the oldest pot of the shelf and waits for its launch, four
+    /// firings at most at a time: while they are reserved the pot they
+    /// read is neither removed nor replaced. It puts nothing anywhere.
+    /// Every transition function but `Throw`'s and `Inspect`'s passes
     /// its pots on, and `Pack` its crate. The controls on `Shelf`:
     /// `break_one` removes the shelf's oldest pot, and `glaze_one` puts
     /// `-glazed` after the id of its oldest pot not glazed, the pot keeping
@@ -3017,14 +3028,17 @@ pub mod kiln {
         let sold = b.place::<Pot>("Sold");
         let clay = b.place::<Lump>("Clay");
         let wheel = b.place::<String>("Wheel");
+        let inspectors = b.place::<Inspector>("Inspectors");
         for place in [greenware, kiln, shelf, sold] {
             b.serializable(place);
         }
         b.serializable(crates);
         b.serializable(clay);
         b.serializable(wheel);
+        b.serializable(inspectors);
         b.port(greenware);
         b.port(clay);
+        b.port(inspectors);
         b.seed(wheel, ["wheel".to_owned()]);
         b.capacity(greenware, 6);
         b.capacity(kiln, 3);
@@ -3089,6 +3103,17 @@ pub mod kiln {
         )
         .batch_at_least(2)
         .batch_at_most(3);
+        b.transition(
+            "Inspect",
+            (
+                TakeArc::new(inspectors).named("inspector"),
+                ReadArc::new(shelf).named("pot"),
+            ),
+            (),
+            |_: Lent<Inspector>, _: &Pot| {},
+        )
+        .waits_for_launch()
+        .auto_concurrency(4);
         // Each gives one command, which fires nothing, and a shelf at its
         // minimum refuses a remove.
         let break_one = Control::button("break_one", "Break One", move |_, net| {

@@ -1,0 +1,440 @@
+{
+ "net": "post-office",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "post-office",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "1",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Audit"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 1,
+      "transition": "Audit",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "post",
+        "place": "Posts",
+        "id": "<id:posts>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Posts",
+        "token": "<id:posts>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:posts_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [
+         {
+          "firing": 1,
+          "transition": "Audit",
+          "reserved": true
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Audit": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 1,
+        "transition": "Audit"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Ledger",
+     "nested_id": "<id:posts_2>",
+     "token": 5
+    }
+   },
+   "expect": [
+    {
+     "id": "3",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_token",
+      "data": {
+       "also": [
+        {
+         "code": "encapsulated_net",
+         "message": "<label>"
+        },
+        {
+         "code": "held_by_firing",
+         "message": "<label>"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Ledger",
+     "nested_id": "<id:posts_2>",
+     "token": "Note"
+    }
+   },
+   "expect": [
+    {
+     "id": "4",
+     "error": {
+      "message": "<label>",
+      "code": "encapsulated_net",
+      "data": {
+       "also": [
+        {
+         "code": "held_by_firing",
+         "message": "<label>"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Inbox",
+     "nested_id": "<id:posts_2>",
+     "token": 5
+    }
+   },
+   "expect": [
+    {
+     "id": "5",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_token",
+      "data": {
+       "also": [
+        {
+         "code": "held_by_firing",
+         "message": "<label>"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Audit",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Audit",
+      "launched_at": "<time>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Posts",
+        "token": "<id:posts>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:posts_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [
+         {
+          "firing": 1,
+          "transition": "Audit"
+         }
+        ],
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Audit",
+      "produced": [
+       {
+        "arc": "post",
+        "place": "Posts",
+        "id": "<id:posts>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "nested",
+     "params": {
+      "path": [
+       {
+        "place": "Posts",
+        "token": "<id:posts>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:posts_2>",
+      "event": {
+       "method": "held",
+       "params": {
+        "held_by": [],
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Audit": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "6",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Audit",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "post",
+          "place": "Posts",
+          "id": "<id:posts>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Ledger",
+     "nested_id": "<id:posts_2>",
+     "token": 5
+    }
+   },
+   "expect": [
+    {
+     "id": "7",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_token",
+      "data": {
+       "also": [
+        {
+         "code": "encapsulated_net",
+         "message": "<label>"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_place_tokens",
+    "params": {
+     "place": "Ledger",
+     "nested_id": "<id:posts_2>"
+    }
+   },
+   "expect": [
+    {
+     "id": "8",
+     "result": {
+      "place": "Ledger",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "count": 0,
+      "offset": 0,
+      "limit": 200,
+      "tokens": [],
+      "has_more": false,
+      "path": [
+       {
+        "place": "Posts",
+        "token": "<id:posts>",
+        "net": ""
+       }
+      ],
+      "nested_id": "<id:posts_2>"
+     }
+    }
+   ]
+  }
+ ]
+}

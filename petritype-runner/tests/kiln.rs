@@ -244,6 +244,7 @@ fn the_topology_tells_a_capacity_a_minimum_a_carried_net_s_capacity_and_the_reac
             json!(["Sold", null, null, null, null, null]),
             json!(["Clay", null, null, true, null, null]),
             json!(["Wheel", null, null, null, null, null]),
+            json!(["Inspectors", null, null, true, null, null]),
         ]
     );
     let transitions: Vec<Value> = topology["transitions"]
@@ -260,6 +261,7 @@ fn the_topology_tells_a_capacity_a_minimum_a_carried_net_s_capacity_and_the_reac
             json!(["Pack", false, 1]),
             json!(["Sell", false, 1]),
             json!(["Throw", false, 1]),
+            json!(["Inspect", true, 4]),
         ]
     );
     // `Throw` fires in batches of 2 to 3; no other transition carries the

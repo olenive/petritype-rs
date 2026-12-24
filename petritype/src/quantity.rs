@@ -160,6 +160,11 @@ fn larger<T: PartialOrd>(first: T, second: T) -> T {
     if second > first { second } else { first }
 }
 
+/// The smaller of two figures.
+fn smaller<T: PartialOrd>(first: T, second: T) -> T {
+    if second < first { second } else { first }
+}
+
 /// `amount`, to reckon with, 0 where there is none.
 fn or_zero<Q: Quantity>(amount: Option<Q>) -> Q::Reckoned {
     amount.unwrap_or(Q::ZERO).reckoned()
@@ -175,6 +180,16 @@ pub(crate) enum QuantityContradiction<Q> {
     MinimumAboveCapacity { minimum: Q, capacity: Q },
     /// A place's initial number is above its capacity.
     NumberAboveCapacity { number: Q, capacity: Q },
+    /// "As much as fits" is given no arc that names its amount.
+    NoArc,
+    /// The least of "as much as fits" is below 0.
+    LeastBelowZero { least: Q },
+    /// The most of "as much as fits" is 0 or below.
+    MostNotAboveZero { most: Q },
+    /// The least of "as much as fits" is above its most.
+    LeastAboveMost { least: Q, most: Q },
+    /// "As much as fits" is given no most, and no place bounds its amount.
+    Unbounded,
 }
 
 impl<Q: Quantity> fmt::Display for QuantityContradiction<Q> {
@@ -195,6 +210,26 @@ impl<Q: Quantity> fmt::Display for QuantityContradiction<Q> {
                 number.text(),
                 capacity.text()
             ),
+            Self::NoArc => f.write_str("as much as fits is given no arc that names its amount"),
+            Self::LeastBelowZero { least } => write!(
+                f,
+                "the least of as much as fits is {}: it is 0 or more",
+                least.text()
+            ),
+            Self::MostNotAboveZero { most } => write!(
+                f,
+                "the most of as much as fits is {}: it is above 0",
+                most.text()
+            ),
+            Self::LeastAboveMost { least, most } => write!(
+                f,
+                "the least of as much as fits, {}, is above its most, {}",
+                least.text(),
+                most.text()
+            ),
+            Self::Unbounded => {
+                f.write_str("as much as fits is given no most, and no place bounds its amount")
+            }
         }
     }
 }
@@ -444,6 +479,211 @@ impl<Q: Quantity> QuantityStanding<Q> {
             reading: self.reading,
         }
     }
+}
+
+// ----- judging --------------------------------------------------------------------
+
+/// What holds an amount back, and so what it was compared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuantityBound {
+    /// A take, against what is present above the minimum.
+    Minimum,
+    /// A take, against what is present above what its own transition reads.
+    OwnRead,
+    /// A take, against what is present above the most other firings read.
+    Read,
+    /// A put less a named take of its firing there, against the room.
+    Room,
+    /// A read, against what is present.
+    Present,
+    /// The least a survey arc asks for, against what it would hand.
+    AtLeast,
+    /// An inhibitor's amount, against what is present, as much or more.
+    Inhibitor,
+}
+
+/// One reason an amount does not fit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct QuantityHeldBack<Q> {
+    pub(crate) by: QuantityBound,
+    /// The amount asked, as it was compared.
+    pub(crate) asked: Q,
+    /// The figure it was compared with.
+    pub(crate) had: Q,
+}
+
+/// Judges an amount against what stands at its place. Every amount is judged
+/// against every limit and never adjusted, and is compared with the figure
+/// handed, so an answer of exactly that figure fits. Each function answers
+/// why the amount does not fit, nothing where it fits.
+impl<Q: Quantity> QuantityStanding<Q> {
+    /// Judges a take of `asked`, fixed or named, by what stands before any
+    /// arc of its own firing, which reads `own_read` there. It fits where it
+    /// is no more than what is available, that read counted. Where it does
+    /// not, each of the minimum, its own read and the others' reads that it
+    /// would break is told, in that order, with what is present above that
+    /// one: the smallest of them is what is available.
+    pub(crate) fn judge_take(&self, asked: Q, own_read: Option<Q>) -> Vec<QuantityHeldBack<Q>> {
+        [
+            (QuantityBound::Minimum, Some(self.limits.minimum)),
+            (QuantityBound::OwnRead, own_read),
+            (QuantityBound::Read, self.reading),
+        ]
+        .into_iter()
+        .filter_map(|(by, floor)| {
+            let had = self.above(floor?);
+            (asked > had).then_some(QuantityHeldBack { by, asked, had })
+        })
+        .collect()
+    }
+
+    /// Judges a put of `asked`, fixed, named or the most left to the
+    /// transition function, by what stands once its firing's own fixed take
+    /// there has left and before the put itself is counted
+    /// ([`as_own_arcs_leave`](Self::as_own_arcs_leave) with the take alone).
+    /// It fits where, less `named_take`, a named take of the firing there,
+    /// it is no more than the room.
+    pub(crate) fn judge_put(&self, asked: Q, named_take: Option<Q>) -> Option<QuantityHeldBack<Q>> {
+        let asked = Q::within(asked.reckoned() - or_zero(named_take));
+        let had = self.room();
+        (asked > had).then_some(QuantityHeldBack {
+            by: QuantityBound::Room,
+            asked,
+            had,
+        })
+    }
+
+    /// Judges a read of `asked`: it fits where it is no more than what is
+    /// present, whatever the minimum. What its firing takes there as well is
+    /// judged with it by [`judge_take`](Self::judge_take).
+    pub(crate) fn judge_read(&self, asked: Q) -> Option<QuantityHeldBack<Q>> {
+        let had = Q::within(self.amount);
+        (asked > had).then_some(QuantityHeldBack {
+            by: QuantityBound::Present,
+            asked,
+            had,
+        })
+    }
+
+    /// What a survey arc hands: what is present less its firing's own
+    /// `take`, less its firing's own `read` there, in that order.
+    pub(crate) fn surveyed(&self, take: Option<Q>, read: Option<Q>) -> Q {
+        Q::within(Q::step(self.amount - or_zero(take)) - or_zero(read))
+    }
+
+    /// Judges a survey arc: it enables only while what it hands
+    /// ([`surveyed`](Self::surveyed)) is at least its `at_least`. One with
+    /// none never holds its transition back, a number below 0 included.
+    pub(crate) fn judge_survey(
+        &self,
+        at_least: Option<Q>,
+        take: Option<Q>,
+        read: Option<Q>,
+    ) -> Option<QuantityHeldBack<Q>> {
+        let asked = at_least?;
+        let had = self.surveyed(take, read);
+        (asked > had).then_some(QuantityHeldBack {
+            by: QuantityBound::AtLeast,
+            asked,
+            had,
+        })
+    }
+
+    /// Judges an inhibitor arc by what stands before the firing: it enables
+    /// only while less than `asked` is present. What is out is not counted;
+    /// what is read or would be taken is.
+    pub(crate) fn judge_inhibitor(&self, asked: Q) -> Option<QuantityHeldBack<Q>> {
+        let had = Q::within(self.amount);
+        (had >= asked).then_some(QuantityHeldBack {
+            by: QuantityBound::Inhibitor,
+            asked,
+            had,
+        })
+    }
+}
+
+/// Whether a take that `held_back` was answered for fits but for what other
+/// firings read. A fixed take then waits: its transition is enabled with
+/// degree 0. A named take never waits for a read.
+pub(crate) fn waits_for_a_read<Q>(held_back: &[QuantityHeldBack<Q>]) -> bool {
+    !held_back.is_empty()
+        && held_back
+            .iter()
+            .all(|reason| reason.by == QuantityBound::Read)
+}
+
+// ----- "as much as fits" ----------------------------------------------------------
+
+/// A place at which arcs of one transition name one amount.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct NamedAmountAt<Q: Quantity> {
+    /// What stands there as the transition's own fixed amounts leave it
+    /// ([`QuantityStanding::as_own_arcs_leave`]).
+    pub(crate) standing: QuantityStanding<Q>,
+    /// Whether an arc that takes names it there.
+    pub(crate) takes: bool,
+    /// Whether an arc that puts names it there.
+    pub(crate) puts: bool,
+}
+
+impl<Q: Quantity> NamedAmountAt<Q> {
+    /// The most the amount may be here, `None` where no arc names it. One
+    /// that puts back where the amount is taken from sets no bound of its
+    /// own, since the put less the take is 0.
+    fn bound(&self) -> Option<Q> {
+        if self.takes {
+            Some(self.standing.available())
+        } else {
+            self.puts.then(|| self.standing.room())
+        }
+    }
+}
+
+/// The first contradiction in what "as much as fits" is given. Its least, 0
+/// or more, is no more than its most, above 0. No most is needed where a
+/// place bounds the amount: one it is taken from, or one with a capacity
+/// that it is put into.
+pub(crate) fn check_as_much_as_fits<Q: Quantity>(
+    places: &[NamedAmountAt<Q>],
+    least: Q,
+    most: Option<Q>,
+) -> Result<(), QuantityContradiction<Q>> {
+    if !places.iter().any(|place| place.takes || place.puts) {
+        return Err(QuantityContradiction::NoArc);
+    }
+    let least = settled_number(least, "the least of as much as fits")?;
+    let most = most
+        .map(|most| settled_number(most, "the most of as much as fits"))
+        .transpose()?;
+    if least < Q::ZERO {
+        return Err(QuantityContradiction::LeastBelowZero { least });
+    }
+    match most {
+        Some(most) if most <= Q::ZERO => Err(QuantityContradiction::MostNotAboveZero { most }),
+        Some(most) if least > most => Err(QuantityContradiction::LeastAboveMost { least, most }),
+        Some(_) => Ok(()),
+        None => places
+            .iter()
+            .any(|place| place.takes || (place.puts && place.standing.limits.capacity.is_some()))
+            .then_some(())
+            .ok_or(QuantityContradiction::Unbounded),
+    }
+}
+
+/// The standard binding function that gives a named amount: the largest that
+/// fits at every arc naming it, up to its `most`, or `None`, that nothing
+/// can move, where that is below its `least`. A fixed put beside a named
+/// take may still not fit, and is judged as every amount is.
+pub(crate) fn as_much_as_fits<Q: Quantity>(
+    places: &[NamedAmountAt<Q>],
+    least: Q,
+    most: Option<Q>,
+) -> Result<Option<Q>, QuantityContradiction<Q>> {
+    check_as_much_as_fits(places, least, most)?;
+    let bounds = most
+        .into_iter()
+        .chain(places.iter().filter_map(NamedAmountAt::bound));
+    Ok(bounds.reduce(smaller).filter(|&fits| fits >= least))
 }
 
 #[cfg(test)]
@@ -796,5 +1036,287 @@ mod tests {
         let lowest = standing(place, -LARGEST, &[]);
         let left = lowest.as_own_arcs_leave(Some(LARGEST), None, None);
         assert_eq!(left.level().amount, -LARGEST);
+    }
+
+    // ----- judging -----
+
+    fn back<Q>(by: QuantityBound, asked: Q, had: Q) -> QuantityHeldBack<Q> {
+        QuantityHeldBack { by, asked, had }
+    }
+
+    /// `Wine`, whole, of minimum 1, and what `Taste` holds there.
+    fn wine(number: i64, tastes: usize) -> QuantityStanding<i64> {
+        let taste = QuantityHold::of_firing(Some(2), None, Some(5));
+        standing(limits(1, None), number, &vec![taste; tastes])
+    }
+
+    #[test]
+    fn a_take_of_exactly_what_is_available_fits_and_one_more_is_held_back_by_the_minimum() {
+        assert_eq!(wine(10, 0).judge_take(9, None), []);
+        assert_eq!(
+            wine(10, 0).judge_take(10, None),
+            [back(QuantityBound::Minimum, 10, 9)]
+        );
+        assert_eq!(
+            wine(0, 0).judge_take(1, None),
+            [back(QuantityBound::Minimum, 1, 0)]
+        );
+        assert_eq!(wine(0, 0).judge_take(0, None), []);
+    }
+
+    #[test]
+    fn a_take_and_a_read_of_one_firing_add_up() {
+        assert_eq!(wine(7, 0).judge_take(2, Some(5)), []);
+        let short = wine(6, 0).judge_take(2, Some(5));
+        assert_eq!(short, [back(QuantityBound::OwnRead, 2, 1)]);
+        assert!(
+            !waits_for_a_read(&short),
+            "no other firing's end would let it fit"
+        );
+    }
+
+    #[test]
+    fn a_take_that_fits_but_for_what_others_read_is_told_apart() {
+        let pour = wine(10, 1).judge_take(3, None);
+        assert_eq!(pour, []);
+        assert!(!waits_for_a_read(&pour));
+        let waiting = wine(10, 2).judge_take(3, None);
+        assert_eq!(waiting, [back(QuantityBound::Read, 3, 1)]);
+        assert!(waits_for_a_read(&waiting));
+    }
+
+    #[test]
+    fn a_take_that_breaks_several_is_told_each_the_minimum_first() {
+        let every = wine(10, 2).judge_take(6, Some(2));
+        assert_eq!(
+            every,
+            [
+                back(QuantityBound::Minimum, 6, 5),
+                back(QuantityBound::OwnRead, 6, 4),
+                back(QuantityBound::Read, 6, 1)
+            ]
+        );
+        assert!(!waits_for_a_read(&every));
+        assert_eq!(wine(10, 2).available(), 1, "the smallest told");
+    }
+
+    #[test]
+    fn a_balance_may_be_taken_below_0_to_its_minimum() {
+        let balance = standing(limits(-500, None), 100, &[]);
+        assert_eq!(balance.judge_take(600, None), []);
+        assert_eq!(
+            balance.judge_take(601, None),
+            [back(QuantityBound::Minimum, 601, 600)]
+        );
+        assert_eq!(balance.surveyed(Some(600), None), -500);
+        assert_eq!(balance.judge_survey(None, Some(600), None), None);
+        assert_eq!(
+            balance.judge_survey(Some(0), Some(600), None),
+            Some(back(QuantityBound::AtLeast, 0, -500))
+        );
+    }
+
+    #[test]
+    fn a_put_of_exactly_the_room_fits_and_one_more_is_held_back_by_it() {
+        let crates = standing(limits(0, Some(9)), 4, &[put(1)]);
+        assert_eq!(crates.judge_put(4, None), None);
+        assert_eq!(
+            crates.judge_put(5, None),
+            Some(back(QuantityBound::Room, 5, 4))
+        );
+    }
+
+    #[test]
+    fn a_put_beside_a_take_of_its_firing_is_judged_less_that_take() {
+        let full = standing(limits(0, Some(9)), 9, &[]);
+        let left = full.as_own_arcs_leave(Some(2), None, None);
+        assert_eq!(left.judge_put(2, None), None);
+        assert_eq!(
+            left.judge_put(3, None),
+            Some(back(QuantityBound::Room, 3, 2))
+        );
+        assert_eq!(full.judge_put(2, Some(2)), None);
+        assert_eq!(full.judge_put(1, Some(2)), None);
+        assert_eq!(
+            full.judge_put(3, Some(2)),
+            Some(back(QuantityBound::Room, 1, 0))
+        );
+    }
+
+    #[test]
+    fn the_range_holds_a_put_where_no_capacity_is_declared() {
+        let place = limits(0, None);
+        let nearly = i64::MAX - 807;
+        assert_eq!(standing(place, nearly, &[]).judge_put(500, None), None);
+        assert_eq!(
+            standing(place, nearly, &[put(500)]).judge_put(500, None),
+            Some(back(QuantityBound::Room, 500, 307))
+        );
+    }
+
+    #[test]
+    fn a_read_needs_its_amount_present_whatever_the_minimum() {
+        assert_eq!(standing(limits(8, None), 5, &[]).judge_read(5), None);
+        assert_eq!(
+            standing(limits(0, None), 7, &[take(3)]).judge_read(5),
+            Some(back(QuantityBound::Present, 5, 4))
+        );
+        assert_eq!(wine(10, 1).judge_read(8), None, "reads are shared");
+    }
+
+    #[test]
+    fn a_survey_hands_what_its_firing_s_own_take_and_then_its_read_leave() {
+        assert_eq!(wine(10, 0).surveyed(Some(2), Some(5)), 3);
+        assert_eq!(wine(10, 1).surveyed(Some(2), Some(5)), 1);
+        assert_eq!(wine(10, 1).surveyed(None, None), 8, "others' reads count");
+        assert_eq!(wine(10, 1).judge_survey(Some(1), Some(2), Some(5)), None);
+        assert_eq!(
+            wine(10, 1).judge_survey(Some(2), Some(2), Some(5)),
+            Some(back(QuantityBound::AtLeast, 2, 1))
+        );
+        let real = standing(limits(0.0, None), 1.0, &[]);
+        assert_eq!(
+            real.surveyed(Some(0.7), Some(0.1)),
+            0.200_000_000_000_000_04
+        );
+        assert_eq!((1.0 - 0.1) - 0.7, 0.200_000_000_000_000_07);
+    }
+
+    #[test]
+    fn an_inhibitor_counts_what_is_present_and_not_what_is_out() {
+        let place = limits(0.0, None);
+        assert_eq!(
+            standing(place, 2.4, &[take(1.0)]).judge_inhibitor(1.5),
+            None
+        );
+        assert_eq!(
+            standing(place, 1.5, &[]).judge_inhibitor(1.5),
+            Some(back(QuantityBound::Inhibitor, 1.5, 1.5))
+        );
+        assert_eq!(wine(3, 0).judge_inhibitor(4), None);
+        assert_eq!(
+            wine(6, 0).judge_inhibitor(4),
+            Some(back(QuantityBound::Inhibitor, 4, 6))
+        );
+    }
+
+    // ----- "as much as fits" -----
+
+    fn takes<Q: Quantity>(standing: QuantityStanding<Q>) -> NamedAmountAt<Q> {
+        NamedAmountAt {
+            standing,
+            takes: true,
+            puts: false,
+        }
+    }
+
+    fn puts<Q: Quantity>(standing: QuantityStanding<Q>) -> NamedAmountAt<Q> {
+        NamedAmountAt {
+            standing,
+            takes: false,
+            puts: true,
+        }
+    }
+
+    #[test]
+    fn as_much_as_fits_is_the_smallest_of_what_each_arc_allows_and_its_most() {
+        let tank = takes(wine(10, 0));
+        let trough = puts(standing(limits(0, Some(9)), 3, &[]));
+        let anywhere = puts(standing(limits(0, None), 0, &[]));
+        let nearly_full = puts(standing(limits(0, None), i64::MAX - 5, &[]));
+        assert_eq!(as_much_as_fits(&[tank], 0, None), Ok(Some(9)));
+        assert_eq!(as_much_as_fits(&[tank, trough], 0, None), Ok(Some(6)));
+        assert_eq!(as_much_as_fits(&[tank, trough], 0, Some(4)), Ok(Some(4)));
+        assert_eq!(as_much_as_fits(&[tank, trough], 6, None), Ok(Some(6)));
+        assert_eq!(as_much_as_fits(&[tank, trough], 7, None), Ok(None));
+        assert_eq!(as_much_as_fits(&[tank, trough], 4, Some(4)), Ok(Some(4)));
+        assert_eq!(as_much_as_fits(&[tank, anywhere], 0, None), Ok(Some(9)));
+        assert_eq!(as_much_as_fits(&[nearly_full], 0, Some(9)), Ok(Some(5)));
+        assert_eq!(as_much_as_fits(&[takes(wine(1, 0))], 0, None), Ok(Some(0)));
+        let back_again = NamedAmountAt {
+            puts: true,
+            ..takes(standing(limits(0, Some(9)), 9, &[]))
+        };
+        assert_eq!(as_much_as_fits(&[back_again], 0, None), Ok(Some(9)));
+    }
+
+    #[test]
+    fn as_much_as_fits_counts_the_transition_s_own_read() {
+        let own = wine(10, 0).as_own_arcs_leave(None, None, Some(5));
+        assert_eq!(as_much_as_fits(&[takes(own)], 0, None), Ok(Some(5)));
+        assert_eq!(wine(10, 0).judge_take(5, Some(5)), []);
+    }
+
+    #[test]
+    fn as_much_as_fits_with_a_least_and_a_most_over_an_enabling_degree() {
+        let fits = |most, earlier: &[i64]| {
+            let holds: Vec<_> = earlier.iter().map(|&amount| take(amount)).collect();
+            as_much_as_fits(
+                &[takes(standing(limits(0, None), 10, &holds))],
+                3,
+                Some(most),
+            )
+        };
+        assert_eq!(fits(4, &[]), Ok(Some(4)));
+        assert_eq!(fits(4, &[4]), Ok(Some(4)));
+        assert_eq!(fits(4, &[4, 4]), Ok(None));
+        assert_eq!(fits(10, &[]), Ok(Some(10)));
+        assert_eq!(fits(10, &[10]), Ok(None));
+    }
+
+    #[test]
+    fn what_contradicts_itself_is_refused_in_words() {
+        let one = standing(limits(0, None), 1, &[]);
+        let unnamed = NamedAmountAt {
+            takes: false,
+            ..takes(one)
+        };
+        let words = |places: &[NamedAmountAt<i64>], least, most| {
+            let refused = as_much_as_fits(places, least, most).unwrap_err();
+            refused.to_string()
+        };
+        let no_arc = "as much as fits is given no arc that names its amount";
+        assert_eq!(words(&[], 0, None), no_arc);
+        assert_eq!(words(&[unnamed], 0, Some(5)), no_arc);
+        assert_eq!(
+            words(&[takes(one)], -1, None),
+            "the least of as much as fits is -1: it is 0 or more"
+        );
+        assert_eq!(
+            words(&[takes(one)], 0, Some(0)),
+            "the most of as much as fits is 0: it is above 0"
+        );
+        assert_eq!(
+            words(&[takes(one)], 5, Some(4)),
+            "the least of as much as fits, 5, is above its most, 4"
+        );
+        assert_eq!(
+            words(&[puts(one)], 0, None),
+            "as much as fits is given no most, and no place bounds its amount"
+        );
+        let real = takes(standing(limits(0.0, None), 1.0, &[]));
+        let refused = |least, most| {
+            check_as_much_as_fits(&[real], least, most)
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            refused(0.0, Some(f64::INFINITY)),
+            "the most of as much as fits is inf: a real number is finite"
+        );
+        assert_eq!(
+            refused(f64::NAN, None),
+            "the least of as much as fits is nan: a real number is finite"
+        );
+    }
+
+    #[test]
+    fn no_most_is_needed_where_a_place_bounds_the_amount() {
+        let anywhere = puts(standing(limits(0.0, None), 1.0, &[]));
+        let vat = takes(standing(limits(0.0, None), 1.0, &[]));
+        let water = puts(standing(limits(0.0, Some(2.0)), 1.0, &[]));
+        for place in [vat, water] {
+            assert_eq!(check_as_much_as_fits(&[place, anywhere], 0.0, None), Ok(()));
+        }
     }
 }

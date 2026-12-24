@@ -206,12 +206,13 @@ fn export_wants_every_place_serializable_and_names_the_first_that_is_not() {
     );
 }
 
-/// A duplicate numbers its firings from 1 (`rules/from-outside.md` 15),
-/// and so does each net inside it, at any depth, whatever the templates'
-/// factories fired as they built them: a net a token carries, a subnet, and
-/// a subnet of the carried net. The original goes on as it was.
+/// A duplicate numbers its firings on from its landed ones
+/// (`rules/from-outside.md` 15), and so does each net inside it, at any
+/// depth, by its own, whatever the templates' factories fired as they built
+/// them: a net a token carries, a subnet, and a subnet of the carried net.
+/// The original goes on as it was.
 #[test]
-fn a_duplicate_numbers_its_firings_from_1_and_so_does_each_net_inside_it() {
+fn a_duplicate_numbers_its_firings_on_and_so_does_each_net_inside_it() {
     /// Adds `Ring`, which passes the one bell back.
     fn ringing(b: &mut NetBuilder) {
         let bells = b.place::<u32>("Bells");
@@ -298,10 +299,11 @@ fn a_duplicate_numbers_its_firings_from_1_and_so_does_each_net_inside_it() {
         },
     );
     let mut net = templates.build("Yard", &Params::new()).expect("it builds");
+    assert_eq!(each(&mut net), [3, 3, 3, 3]);
     let mut copy = net.duplicate().expect("it duplicates");
-    assert_eq!(copy.next_firing_id().get(), 1);
-    assert_eq!(each(&mut copy), [1, 1, 1, 1]);
-    assert_eq!(each(&mut net), [3, 3, 3, 3], "the original goes on");
+    assert_eq!(copy.next_firing_id().get(), 4);
+    assert_eq!(each(&mut copy), [4, 4, 4, 4]);
+    assert_eq!(each(&mut net), [4, 4, 4, 4], "the original goes on");
 }
 
 /// What serde keeps as text of a saved net that does not load names each

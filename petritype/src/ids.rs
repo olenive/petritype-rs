@@ -164,11 +164,12 @@ pub struct TokenId(pub(crate) u64);
 ///
 /// Never used twice in one net. A net counts its own firings, and each net
 /// inside it has its own count, so the id says which firing only beside the
-/// net it belongs to. A net built, restored or duplicated starts its count
-/// afresh; a program that replaces a net by a rebuilt one, as a runner does
-/// at a reset, carries the count over with
-/// [`Net::continue_firing_ids`](crate::Net::continue_firing_ids). A save
-/// does not keep it.
+/// net it belongs to. A net built starts its count at 1. A restored net and a
+/// duplicate go on from the landed and failed firings their counts record: a
+/// firing under way as the save was made was never made there, so its number
+/// is given again. A program that replaces a net by a rebuilt one, as a
+/// runner does at a reset, carries the count over with
+/// [`Net::continue_firing_ids`](crate::Net::continue_firing_ids).
 ///
 /// Opaque: compare ids for equality, never by order or arithmetic, and do
 /// not read a count of firings from one. It prints as its bare number and,

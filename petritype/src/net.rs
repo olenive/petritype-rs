@@ -848,8 +848,9 @@ impl Net {
 
     /// The id the next firing chosen in this net will get, at its
     /// reservation or else its launch: `FiringId::new(1)` in a net that has
-    /// had none. A duplicate starts there whatever its template's factory
-    /// fired as it built it; a restored net goes on from those firings.
+    /// had none. In a restored net and a duplicate it is one more than the
+    /// landed and failed firings their counts record, in each net inside by
+    /// its own counts.
     ///
     /// ```
     /// # use petritype::{FiringId, Lent, NetBuilder, TakeArc};

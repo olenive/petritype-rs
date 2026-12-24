@@ -5,31 +5,10 @@
 #![cfg(feature = "serde")]
 
 use petritype::{
-    BuildError, Counts, Launch, Lent, Marking, Net, NetBuilder, Params, TakeArc, Templates, Timing,
+    BuildError, Counts, Lent, Marking, Net, NetBuilder, Params, TakeArc, Templates, Timing,
 };
 use serde_json::json;
 use std::time::Duration;
-
-/// A restored net counts its firings on from those its template's factory
-/// made, as Python's does, of which the rules say nothing.
-#[test]
-fn a_restored_net_counts_on_from_the_firings_its_template_made() {
-    let mut templates = Templates::new();
-    templates.register("Fired", |_: &Params| -> Result<Net, BuildError> {
-        let mut b = NetBuilder::new();
-        let ring = b.transition("Ring", (), (), || ()).inline().id();
-        let mut net = b.build()?;
-        for _ in 0..2 {
-            net.fire_with(ring, Launch::WAIT).expect("Ring fires");
-        }
-        Ok(net)
-    });
-    let net = templates.build("Fired", &Params::new()).expect("it builds");
-    let restored = templates
-        .restore(net.to_json().expect("it saves"))
-        .expect("it restores");
-    assert_eq!(restored.next_firing_id().get(), 3);
-}
 
 /// A parameter declared with `param` alone is left out of a save, which
 /// says nothing of it: a restored net has the factory's value.

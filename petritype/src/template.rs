@@ -25,7 +25,6 @@ use crate::ids::FiringId;
 use crate::marking::Marking;
 use crate::net::Net;
 use crate::param::param_slot_index;
-use crate::place::exclusive;
 use crate::said::words_without_ids;
 use crate::transition::Counts;
 
@@ -209,8 +208,9 @@ impl Templates {
     /// log is empty and its change counters are at zero, as a freshly built
     /// net's are, and so are every subnet's: restoring is setup, and what
     /// the factory fired is not counted. Its tokens have fresh ids, and it
-    /// is a new net, with a new [`NetId`](crate::NetId), whose first firing
-    /// is [`FiringId::new(1)`](crate::FiringId::new).
+    /// is a new net, with a new [`NetId`](crate::NetId). Its next firing is
+    /// numbered one more than the landed and failed firings the save counts,
+    /// and so in each net inside it by its own ([`FiringId`]).
     ///
     /// # Errors
     ///
@@ -418,8 +418,10 @@ impl Net {
     /// a template, as a saved one must.
     ///
     /// The copy is a new net: a new [`NetId`](crate::NetId), fresh token
-    /// ids, an empty log, its change counters at zero and its firing ids
-    /// from 1, at every level. Changing one changes nothing in the other. A
+    /// ids, an empty log and its change counters at zero, at every level. Its
+    /// next firing is numbered one more than the landed and failed firings
+    /// its counts record, and so in each net inside it by its own
+    /// ([`FiringId`]). Changing one changes nothing in the other. A
     /// firing reserved or in flight here, its transition function still
     /// running included, was never made there: its tokens are in their
     /// places, a token that carries nets with its nets as they were before
@@ -472,7 +474,7 @@ impl Net {
             .import_marking(&marking)
             .map_err(|error| rebuild(error.into()))?;
         duplicate.copy_settings(self);
-        duplicate.number_firings_from_1();
+        duplicate.number_firings_by_its_counts();
         // A clock of its own, a copy of the one the net goes by, which the
         // nets inside the duplicate go by.
         duplicate.clock.take_copy_of(&self.clock);
@@ -557,27 +559,21 @@ impl Net {
         }
     }
 
-    /// The next firing launched here is firing 1, and so in every net
-    /// inside, at any depth: what a factory fired as it built a net that is
-    /// duplicated is setup, and is not counted. Nothing is in flight in a
-    /// net just made.
-    fn number_firings_from_1(&mut self) {
-        self.next_firing = FiringId::new(1);
+    /// Numbers the next firing chosen here one more than the landed and
+    /// failed firings its counts record, summed over its transitions, and so
+    /// in every subnet, at any depth, by its own counts; a net a token
+    /// carries was numbered as it was restored itself. What a factory fired
+    /// as it built the net is counted only where the counts, given back by
+    /// now, record it. Nothing is in flight in a net just made.
+    fn number_firings_by_its_counts(&mut self) {
+        let ended = self.transitions.iter().fold(0_u64, |sum, slot| {
+            sum.saturating_add(slot.counts.landed)
+                .saturating_add(slot.counts.failed)
+        });
+        self.next_firing = FiringId::new(ended.saturating_add(1));
         for slot in &mut self.places {
             if let Some(subnet) = slot.subnet.as_deref_mut() {
-                subnet.net.number_firings_from_1();
-            }
-            let Some(nested) = slot.meta.nested else {
-                continue;
-            };
-            for at in 0..slot.tokens.len() {
-                // No firing reads a token of a net just made.
-                let Some(value) = exclusive(slot.tokens.value_mut(at)) else {
-                    continue;
-                };
-                for (_, inner) in (nested.nets_mut)(value) {
-                    inner.number_firings_from_1();
-                }
+                subnet.net.number_firings_by_its_counts();
             }
         }
     }
@@ -753,6 +749,7 @@ impl Loaded {
         }
         net.mark_all();
         net.load_counts(&self.counts)?;
+        net.number_firings_by_its_counts();
         net.forget_setup();
         Ok(net)
     }

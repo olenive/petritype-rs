@@ -106,9 +106,3 @@ level.
 | Highlighting | The last landed transition and its places, magenta. Read arcs stay at width 1 and inhibitor arcs are never lit. | One event at a time; every lit arc gets width 2. |
 
 The rules' Drawn lines give only what both libraries write.
-
-## Suspected defects
-
-| Defect | Confirmed in | The other library |
-|---|---|---|
-| A restored net counts its firings on from those the template's factory made while building it, not from 1 as a duplicate does (2026-12-23). | Rust (`petritype/tests/where_the_two_libraries_differ.rs`). | The same. The rules say nothing of it: `from-outside.md` 15 speaks of a duplicate. |

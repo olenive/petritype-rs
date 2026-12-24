@@ -497,7 +497,7 @@ fn a_net_rebuilt_in_place_of_another_goes_on_with_its_firing_ids() {
 
 #[cfg(feature = "serde")]
 #[test]
-fn a_restored_or_duplicated_net_counts_from_one() {
+fn a_restored_or_duplicated_net_counts_on_from_its_landed_firings() {
     use petritype::{Params, Templates};
 
     let mut templates = Templates::new();
@@ -514,9 +514,9 @@ fn a_restored_or_duplicated_net_counts_from_one() {
         .expect("restores");
     assert_eq!(
         restored.next_firing_id(),
-        id(1),
-        "a save does not keep the count"
+        id(2),
+        "one more than the save counts"
     );
     let duplicate = net.duplicate().expect("duplicates");
-    assert_eq!(duplicate.next_firing_id(), id(1));
+    assert_eq!(duplicate.next_firing_id(), id(2));
 }

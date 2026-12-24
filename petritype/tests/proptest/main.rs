@@ -5,6 +5,7 @@ mod clock;
 mod common;
 mod lifecycle;
 mod nested;
+mod refused_writes;
 mod search;
 
 #[path = "../support/mod.rs"]

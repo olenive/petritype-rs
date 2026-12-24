@@ -141,3 +141,8 @@ freely; an entry moves out when it is designed.
   library's one sentence, its names unstyled: each further reason on the
   wire (`data.also`) has a code and a message and no typed fields. Giving
   them fields changes both runners and `PROTOCOL.md`.
+- **An observer that changes its net** (decided against for now,
+  2026-12-24). An observer only reads; switches and controls direct the
+  flow through a net. Allowing it would need a design for the order in
+  which other observers hear events, for a write made in the middle of
+  another write, and for what a call made from an observer returns.

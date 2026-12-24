@@ -20,12 +20,11 @@ use crate::error::{
     BuildError, CommandError, DeadlinePassed, DueFirst, FiringFailed, FunctionStillRunning,
     LandError, LaterFailure, NetError, NetHeld, NoSpawner, NotDue, NotReserved, PassOnRefused,
     Piece, PressError, RefusalNet, SelectionFailed, StepError, THEN, TRIED, ThreadUnavailable,
-    WaitWouldBlock, abandoned_pieces, beyond_reach_pieces, build_in_flight_pieces,
-    carrier_busy_pieces, failure_text, inside_net, leading, not_outermost_pieces,
-    not_reserved_pieces, reason_pieces, refusal_alone, refusal_nets, refusal_pieces,
-    selection_pieces, tokens_being_read_pieces,
+    WaitWouldBlock, abandoned_pieces, build_in_flight_pieces, carrier_busy_pieces, failure_text,
+    inside_net, leading, not_outermost_pieces, not_reserved_pieces, reason_pieces, refusal_alone,
+    refusal_nets, refusal_pieces, selection_pieces, tokens_being_read_pieces,
 };
-use crate::ids::{NetId, TokenId};
+use crate::ids::NetId;
 use crate::placement::PlacementError;
 
 /// One mention of a net in the text of a failed firing, for a caller of
@@ -566,7 +565,8 @@ fn beside(name: &str, id: &impl std::fmt::Debug) -> (String, String) {
 
 /// What `Display` writes for a token, and what a reader outside the
 /// process is told: its number, as the wire carries it.
-fn token(token: TokenId) -> (String, String) {
+#[cfg(feature = "serde")]
+fn token(token: crate::ids::TokenId) -> (String, String) {
     (format!("token {token:?}"), format!("token {token}"))
 }
 
@@ -590,14 +590,6 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         return refused_write(pieces, named, nets);
     }
     match error {
-        // A transition function's write beyond its arc's reach, which names
-        // the net it holds as the hold recorded it.
-        NetError::BeyondReach { net, .. } | NetError::RemovalBeyondReach { net, .. } => {
-            Said::of_pieces(
-                beyond_reach_pieces(error).expect("a refusal of a transition function's reach"),
-                &[(nets.map(|nets| nets.net), Some(net))],
-            )
-        }
         // A write refused to an abandoned function, which names the net it
         // was written to by its id.
         NetError::FiringAbandoned { net, net_name, .. } => Said::of_pieces(
@@ -630,11 +622,6 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         NetError::UnknownTransition { .. } => unknown(error, "transition"),
         NetError::NotInFlight { transition, name } => plain(error, &[beside(name, transition)]),
         NetError::NotDue(refused) => plain(error, &[beside(&refused.name, &refused.transition)]),
-        NetError::RemovedAlready {
-            place,
-            name,
-            token: id,
-        } => plain(error, &[beside(name, place), token(*id)]),
         NetError::NoClonePlace { place, name }
         | NetError::NotNested { place, name }
         | NetError::NotSubnet { place, name } => plain(error, &[beside(name, place)]),
@@ -1273,6 +1260,7 @@ mod tests {
                     place,
                     name: shelf(),
                     token: one,
+                    also: Box::default(),
                 }),
                 "place \"Shelf\" loses token 7 once: this transition function removed it already, \
                  and the removal lands with the firing",

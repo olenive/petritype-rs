@@ -148,13 +148,24 @@ fn known(id: NetId) -> String {
     format!("<{id} NetId({id})>")
 }
 
+/// What follows of a put at `Ledger` of `net`, a place no arc's reach names.
+fn not_reached(net: &str) -> String {
+    format!(
+        "; also, the arc that hands the transition function {net} does not name place \"Ledger\" \
+         in its reaching, and a transition function changes only the places its arc reaches. \
+         Name it there, .reaching([\"Ledger\"]), beside any place the arc names already"
+    )
+}
+
 #[test]
 fn a_refusal_names_the_nets_the_firing_held_by_id() {
     let not_a_port = |net: &str| {
         format!(
             "cannot put a token into \"Ledger\" from outside {net}, which is encapsulated: from outside \
              it, tokens are written only at its ports, and \"Ledger\" is not one. Mark the place \
-             as a port, start the net with the token in its definition, or declare the net exposed"
+             as a port, start the net with the token in its definition, or declare the net \
+             exposed{}",
+            not_reached(net)
         )
     };
     let undeclared = |net: &str| {
@@ -249,8 +260,10 @@ fn a_failure_is_written_where_it_is_lifted_from_a_token_s_net_and_from_a_subnet(
         format!(
             "cannot put a token into \"Ledger\" from outside {}, which is encapsulated: from outside \
              it, tokens are written only at its ports, and \"Ledger\" is not one. Mark the place \
-             as a port, start the net with the token in its definition, or declare the net exposed",
-            known(id)
+             as a port, start the net with the token in its definition, or declare the net \
+             exposed{}",
+            known(id),
+            not_reached(&known(id))
         )
     });
     expected.sort();

@@ -1,22 +1,24 @@
-//! The one ordered check of a write from outside a firing
-//! (`rules/from-outside.md` 2): a call of the program's, an erased
+//! The one ordered check of a write of tokens (`rules/from-outside.md` 2):
+//! from outside a firing, a call of the program's, an erased
 //! [`Command`](crate::Command) or a control's that puts tokens into a place,
-//! takes them out or replaces them.
+//! takes them out or replaces them; and a transition function's into a net
+//! its firing took, through a [`CarriedNet`](crate::CarriedNet)
+//! (`rules/nets-inside-nets.md` 15).
 //!
 //! An accepted write is checked whole before anything changes, each
 //! designer's function asked once. A refused one asks nothing more, and
 //! tells every reason that holds, the first leading
 //! ([the reasons of a refused write](crate::NetError#the-reasons-of-a-refused-write)).
 //!
-//! A write that names no place of the net is told that alone, before this
-//! check. A parameter and a switch have one reason each, so they need none:
-//! no scope lends a net that a firing holds, so nothing else holds beside
-//! it. A transition function's writes into a net it holds are judged by its
-//! firing ([`CarriedNet`](crate::CarriedNet)).
+//! A write that names no place of the net, and one of a transition function
+//! that may change nothing there, are told that alone, before this check. A
+//! parameter and a switch have one reason each, so they need none: no scope
+//! lends a net that a firing holds, so nothing else holds beside it.
 
+use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use crate::encapsulated::Shield;
+use crate::encapsulated::{Hold, Shield};
 use crate::error::{
     Carried, CarrierNames, EncapsulatedRefusal, KeyFault, KeyRefused, NetError, Panicked, PathStep,
 };
@@ -27,15 +29,15 @@ use crate::net::{CheckedToken, Net, slot_of};
 use crate::place::{ErasedToken, PlaceMeta};
 use crate::transition::UnderWay;
 
-/// A write of tokens from outside a firing, for [`Net::judge_outside`].
-pub(crate) struct OutsideWrite {
+/// A write of tokens, for [`Net::judge_write`], beside the tokens it gives.
+#[derive(Clone, Copy)]
+pub(crate) struct TokenWrite {
     /// The place, one of the net's.
     pub(crate) place: PlaceId,
     /// What the write is, as [`NetError::EncapsulatedNet`] says it.
     pub(crate) act: &'static str,
-    /// The tokens it gives, in order.
-    pub(crate) given: Vec<ErasedToken>,
-    /// The type name to blame for one of another type than the place's.
+    /// The type name to blame for a token given of another type than the
+    /// place's.
     pub(crate) found: &'static str,
     /// How many more tokens it gives that could not be read at all, which
     /// the caller refuses: they count against the place's room.
@@ -54,9 +56,21 @@ pub(crate) enum Leaving {
     All,
 }
 
-/// The encapsulated nets around the net written to, each by its name, the
-/// nearest first.
-type Around = Vec<String>;
+/// Who makes a write.
+pub(crate) enum Writer<'a> {
+    /// The program or a control, from outside a firing: the encapsulated
+    /// nets around the net written to, each by its name, the nearest first,
+    /// asked for where the write is not a control's.
+    Outside(&'a dyn Fn() -> Vec<String>),
+    /// The transition function of the firing that holds the net.
+    Function {
+        hold: &'a Hold,
+        /// The input arc that handed it the net.
+        arc: usize,
+        /// The net, as its firing's records name it ([`Hold::written`]).
+        at: (usize, usize),
+    },
+}
 
 /// A net on the way down from a carried net to one inside it, borrowed from
 /// the walk that goes there.
@@ -109,17 +123,22 @@ struct Carrier<'a> {
 }
 
 impl Net {
-    /// The tokens `write` gives, each with its key values worked out for it
-    /// to land with, or, refused, its first reason telling the others.
-    pub(crate) fn admit_outside(&self, write: OutsideWrite) -> Result<Vec<CheckedToken>, NetError> {
+    /// The tokens `given` by `write`, one from outside a firing, each with
+    /// its key values worked out for it to land with, or, refused, its first
+    /// reason telling the others.
+    pub(crate) fn admit_outside(
+        &self,
+        write: TokenWrite,
+        given: Vec<ErasedToken>,
+    ) -> Result<Vec<CheckedToken>, NetError> {
         let around = || {
             std::iter::successors(self.live_shield(), |shield| shield.outer.clone())
                 .map(|shield| shield.name.clone())
                 .collect()
         };
-        let (tokens, reasons) = self.judge_outside(write, around);
+        let (keys, reasons) = self.judge_write(write, &each_any(&given), Writer::Outside(&around));
         NetError::first_of(reasons)?;
-        Ok(tokens)
+        Ok(given.into_iter().zip(keys).collect())
     }
 
     /// Every reason an [`extend`](Net::extend) of `place` with `tokens` is
@@ -136,14 +155,13 @@ impl Net {
     pub fn reasons_against_extend(
         &self,
         place: PlaceId,
-        tokens: Option<Vec<Box<dyn std::any::Any + Send + Sync>>>,
+        tokens: Option<Vec<Box<dyn Any + Send + Sync>>>,
         around: &[&Net],
     ) -> Vec<NetError> {
-        let write = OutsideWrite {
+        let write = TokenWrite {
             place,
             act: crate::encapsulated::ADD,
             unread: usize::from(tokens.is_none()),
-            given: tokens.map_or_else(Vec::new, crate::place::store_all),
             found: crate::command::ERASED,
             leaving: Leaving::None,
         };
@@ -154,21 +172,24 @@ impl Net {
                 .map(|net| net.display_name())
                 .collect()
         };
-        self.judge_outside(write, around).1
+        let given = tokens.map_or_else(Vec::new, crate::place::store_all);
+        self.judge_write(write, &each_any(&given), Writer::Outside(&around))
+            .1
     }
 
-    /// The tokens `write` gives with their key values, and every reason it
-    /// is refused for, in the order of `rules/from-outside.md` 2, none for
-    /// one that lands. `around` names the encapsulated nets around this one.
-    fn judge_outside(
+    /// The key values of each of the tokens `given` by `write`, which
+    /// `writer` makes, and every reason it is refused for, in the order of
+    /// `rules/from-outside.md` 2, none for one that lands, whose keys are
+    /// then one for each token.
+    pub(crate) fn judge_write(
         &self,
-        write: OutsideWrite,
-        around: impl FnOnce() -> Around,
-    ) -> (Vec<CheckedToken>, Vec<NetError>) {
-        let OutsideWrite {
+        write: TokenWrite,
+        given: &[&dyn Any],
+        writer: Writer<'_>,
+    ) -> (Vec<Option<KeyValues>>, Vec<NetError>) {
+        let TokenWrite {
             place,
             act,
-            given,
             found,
             unread,
             leaving,
@@ -180,11 +201,10 @@ impl Net {
         // What is given: the type of each token, the keys of each, then the
         // nets each carries. One of another type has no keys, and its nets
         // cannot be read.
-        let fitting: Vec<ErasedToken> = given
-            .into_iter()
+        let fitting: Vec<&dyn Any> = given
+            .iter()
+            .copied()
             .filter(|token| {
-                // `(**token).type_id()`: the inner `dyn Any`'s type, not the
-                // `Arc`'s, as in [`insert_erased`](Net::insert_erased).
                 let fits = (**token).type_id() == meta.type_id;
                 if !fits {
                     reasons.push(NetError::TypeMismatch {
@@ -198,38 +218,65 @@ impl Net {
                 fits
             })
             .collect();
-        let tokens: Vec<CheckedToken> = fitting
-            .into_iter()
-            .map(|token| {
-                let keys = self.each_key(place, meta, &*token, &mut reasons);
-                (token, keys)
-            })
-            .collect();
         let carried: Vec<Vec<(&str, &Net)>> = match meta.nested {
-            Some(nested) => tokens
-                .iter()
-                .map(|(token, _)| (nested.nets)(&**token))
-                .collect(),
+            Some(nested) => fitting.iter().map(|token| (nested.nets)(*token)).collect(),
             None => Vec::new(),
         };
+        // A token built round a stand-in is asked for no key: it fails the
+        // firing as it lands.
+        let stands_in = |at: usize| {
+            matches!(writer, Writer::Function { .. })
+                && carried
+                    .get(at)
+                    .is_some_and(|nets| nets.iter().any(|(_, net)| net.is_stand_in()))
+        };
+        let keys: Vec<Option<KeyValues>> = fitting
+            .iter()
+            .enumerate()
+            .map(|(at, token)| {
+                (!stands_in(at))
+                    .then(|| self.each_key(place, meta, *token, &mut reasons))
+                    .flatten()
+            })
+            .collect();
         for nets in &carried {
             self.reach_reasons(place, nets, &mut |reason| reasons.push(reason));
         }
 
         // What the net's definition does not let in. A control's write is
         // from inside the net.
-        if !self.inside {
-            if self.is_encapsulated() && !meta.port {
-                reasons.push(self.shut(&meta.name, act, EncapsulatedRefusal::NotAPort));
-            }
-            for net in around() {
-                reasons.push(self.shut(&meta.name, act, EncapsulatedRefusal::Around { net }));
-            }
+        let removing = matches!(leaving, Leaving::One(_));
+        if !self.inside && self.is_encapsulated() && !meta.port {
+            reasons.push(self.shut(&meta.name, act, EncapsulatedRefusal::NotAPort));
         }
+        // How many tokens the function put there and removed from there
+        // before: the place is judged with them.
+        let before = match writer {
+            Writer::Outside(around) => {
+                if !self.inside {
+                    reasons.extend(around().into_iter().map(|net| {
+                        self.shut(&meta.name, act, EncapsulatedRefusal::Around { net })
+                    }));
+                }
+                (0, 0)
+            }
+            Writer::Function { hold, arc, at } => {
+                let before = hold.written(at, place);
+                reasons.extend(self.beyond_reach(
+                    (hold, arc),
+                    (meta, act),
+                    (adding > 0, removing),
+                    before,
+                ));
+                before
+            }
+        };
 
-        // The place as it stands: a token it does not hold, or else its
-        // capacity or its minimum, never both. The tokens found there leave
-        // it, whatever else is asked for.
+        // The place as it stands: a token it does not hold, or that the
+        // function removed already, or else its capacity or its minimum,
+        // never both. The tokens found there leave it, whatever else is
+        // asked for. A function's writes are judged against the minimum as
+        // its firing lands, on the whole of them.
         let slot = slot_of(&self.places, place);
         let there = |count: usize| -> Vec<TokenId> {
             slot.into_iter()
@@ -267,9 +314,29 @@ impl Net {
             }
         };
         reasons.extend(missing.or_else(|| {
-            self.check_room(place, adding, leaving.len())
-                .and_then(|()| self.check_minimum(place, leaving.len(), adding))
-                .err()
+            match writer {
+                Writer::Outside(_) => self
+                    .check_room(place, adding, leaving.len())
+                    .and_then(|()| self.check_minimum(place, leaving.len(), adding))
+                    .err(),
+                Writer::Function { hold, at, .. } => leaving
+                    .iter()
+                    .find(|token| hold.removed(at, place, **token))
+                    .map(|token| NetError::RemovedAlready {
+                        place,
+                        name: meta.name.clone(),
+                        token: *token,
+                        also: Box::default(),
+                    })
+                    .or_else(|| {
+                        if adding == 0 {
+                            return None;
+                        }
+                        let (put, removed) = before;
+                        self.check_room(place, put + adding, removed + leaving.len())
+                            .err()
+                    }),
+            }
         }));
 
         // What a firing holds: the subnet of a port, each token the write
@@ -309,8 +376,7 @@ impl Net {
                 }
             }
         }
-        drop(carried);
-        (tokens, reasons)
+        (keys, reasons)
     }
 
     /// The key values of `value` for `place`, each key asked once whatever
@@ -320,7 +386,7 @@ impl Net {
         &self,
         place: PlaceId,
         meta: &PlaceMeta,
-        value: &dyn std::any::Any,
+        value: &dyn Any,
         reasons: &mut Vec<NetError>,
     ) -> Option<KeyValues> {
         let keys = meta.keys.as_ref()?;
@@ -431,6 +497,12 @@ impl Net {
         });
         found
     }
+}
+
+/// Each of `tokens`, to look at: the inner `dyn Any`, whose type is the
+/// token's and not the `Arc`'s.
+fn each_any(tokens: &[ErasedToken]) -> Vec<&dyn Any> {
+    tokens.iter().map(|token| &**token as &dyn Any).collect()
 }
 
 impl Way<'_> {

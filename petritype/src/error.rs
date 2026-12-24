@@ -4,6 +4,7 @@ use std::any::Any;
 
 use std::fmt::Write as _;
 
+use crate::encapsulated::{PUT, REMOVE};
 use crate::firing::Completed;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::keys::{KeyKind, KeyValue};
@@ -2532,20 +2533,27 @@ pub enum PressError {
 /// # The reasons of a refused write
 ///
 /// A write from outside a firing, a call of the program's, a
-/// [`Command`](crate::Command) or a control's, is refused with every reason
-/// that holds as it is asked (`rules/from-outside.md` 2), so that a program
-/// is not run again and again to meet one after another. The error is of
-/// the kind of the first, and its field `also` holds the others, each an
-/// error of its own whose own `also` is empty. They come in this order,
-/// from what never changes to what soon does:
+/// [`Command`](crate::Command) or a control's, and one a transition function
+/// makes into a net its firing took ([`CarriedNet`](crate::CarriedNet)), is
+/// refused with every reason that holds as it is asked
+/// (`rules/from-outside.md` 2), so that a program is not run again and
+/// again to meet one after another. The error is of the kind of the first,
+/// and its field `also` holds the others, each an error of its own whose
+/// own `also` is empty. They come in this order, from what never changes to
+/// what soon does:
 ///
-/// 1. what does not exist is told alone, by a variant with no `also`;
+/// 1. what does not exist, and a write of a function that may change
+///    nothing there, abandoned or into a net inside the one it holds, are
+///    told alone;
 /// 2. what is given: each token of another type, then each key that cannot
 ///    be read, then the nets each token carries;
 /// 3. the net's definition: a place that is no port, then each encapsulated
-///    net around, the nearest first;
-/// 4. the place as it stands: a token it does not hold, or else its
-///    capacity or its minimum;
+///    net around, the nearest first, or, for a function's write, what its
+///    arc's reach does not allow: a place it does not name, or else more
+///    than it puts or removes there;
+/// 4. the place as it stands: a token it does not hold, or that the
+///    function removed already, or else its capacity or its minimum, which
+///    for a function's writes is judged as its firing lands;
 /// 5. what a firing holds, each firing a reason of its own: a subnet, a
 ///    token, then a net a token carries, one that would enter before one
 ///    that would leave.
@@ -2627,10 +2635,7 @@ pub enum NetError {
     /// A transition function removed a token from a net it reaches that it
     /// had removed already in the same firing: what a function writes lands
     /// with its firing, so the token is still there to see, and goes once.
-    #[error(
-        "place {name:?} ({place:?}) loses token {token:?} once: this transition function \
-         removed it already, and the removal lands with the firing"
-    )]
+    #[error("{}", refusal_words(self))]
     RemovedAlready {
         /// The place the token is in.
         place: PlaceId,
@@ -2638,6 +2643,9 @@ pub enum NetError {
         name: String,
         /// The token removed twice.
         token: TokenId,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// A value of the wrong type was offered to a place. Only reachable
     /// through a handle from another net or, later, through an erased
@@ -3062,11 +3070,7 @@ pub enum NetError {
     /// there, its earlier puts into that place of that net counted: any put
     /// where the entry states a removal alone, which puts none, `most` 0.
     /// Refused as it is made, and the firing fails.
-    #[error(
-        "cannot put a token into {place:?} of {net} from a transition function: arc {arc:?} of \
-         transition {transition:?} {}",
-        beyond_reach_words(*.most, *.put)
-    )]
+    #[error("{}", refusal_words(self))]
     BeyondReach {
         /// The net written to, named as
         /// [`EncapsulatedNet::net`](NetError::EncapsulatedNet) is.
@@ -3082,6 +3086,9 @@ pub enum NetError {
         most: u32,
         /// How many the transition function had put there before.
         put: u32,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// A transition function's removal from a place of a net its token
     /// carries that its arc's [reach](crate::TakeArc::reaching) does not
@@ -3089,11 +3096,7 @@ pub enum NetError {
     /// beyond the most the entry removes, its earlier removals from that
     /// place of that net counted. Refused as it is made, and the firing
     /// fails.
-    #[error(
-        "cannot remove a token from {place:?} of {net} from a transition function: arc {arc:?} \
-         of transition {transition:?} {}",
-        removal_beyond_reach_words(*.most, *.removed)
-    )]
+    #[error("{}", refusal_words(self))]
     RemovalBeyondReach {
         /// The net written to, named as
         /// [`EncapsulatedNet::net`](NetError::EncapsulatedNet) is.
@@ -3109,6 +3112,9 @@ pub enum NetError {
         most: u32,
         /// How many the transition function had removed there before.
         removed: u32,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// An act that needs a token alone, asked of a token a firing in flight
     /// reads, or that the abandoned function of a firing was handed: removing
@@ -4239,15 +4245,15 @@ fn nets_share_name_words(place: &str, name: &str) -> String {
 fn beyond_reach_words(most: u32, put: u32) -> String {
     match most {
         0 => String::from(
-            "reaches it stating only a removal, so the transition function may put none there: \
+            "stating only a removal, so the transition function may put none there: \
              state what it puts on the reach",
         ),
         1 => format!(
-            "reaches it with at most 1 token, and the transition function has put {put} there \
+            "with at most 1 token, and the transition function has put {put} there \
              already"
         ),
         _ => format!(
-            "reaches it with at most {most} tokens, and the transition function has put {put} \
+            "with at most {most} tokens, and the transition function has put {put} \
              there already"
         ),
     }
@@ -4258,15 +4264,15 @@ fn beyond_reach_words(most: u32, put: u32) -> String {
 fn removal_beyond_reach_words(most: u32, removed: u32) -> String {
     match most {
         0 => String::from(
-            "reaches it stating no removal, so the transition function may remove none there: \
+            "stating no removal, so the transition function may remove none there: \
              state what it removes on the reach, with removes, removes_at_least or removes_at_most",
         ),
         1 => format!(
-            "reaches it removing at most 1 token, and the transition function has removed \
+            "removing at most 1 token, and the transition function has removed \
              {removed} there already"
         ),
         _ => format!(
-            "reaches it removing at most {most} tokens, and the transition function has removed \
+            "removing at most {most} tokens, and the transition function has removed \
              {removed} there already"
         ),
     }
@@ -4934,10 +4940,16 @@ impl NetError {
                 token: *token,
                 also: copies(also),
             },
-            NetError::RemovedAlready { place, name, token } => NetError::RemovedAlready {
+            NetError::RemovedAlready {
+                place,
+                name,
+                token,
+                also,
+            } => NetError::RemovedAlready {
                 place: *place,
                 name: name.clone(),
                 token: *token,
+                also: copies(also),
             },
             NetError::InFlight {
                 transition,
@@ -5013,6 +5025,7 @@ impl NetError {
                 arc,
                 most,
                 put,
+                also,
             } => NetError::BeyondReach {
                 net: net.clone(),
                 place: place.clone(),
@@ -5020,6 +5033,7 @@ impl NetError {
                 arc: arc.clone(),
                 most: *most,
                 put: *put,
+                also: copies(also),
             },
             NetError::RemovalBeyondReach {
                 net,
@@ -5028,6 +5042,7 @@ impl NetError {
                 arc,
                 most,
                 removed,
+                also,
             } => NetError::RemovalBeyondReach {
                 net: net.clone(),
                 place: place.clone(),
@@ -5035,6 +5050,7 @@ impl NetError {
                 arc: arc.clone(),
                 most: *most,
                 removed: *removed,
+                also: copies(also),
             },
             NetError::BeingRead {
                 place,
@@ -5158,11 +5174,6 @@ impl NetError {
             return written(&pieces, &words, true);
         }
         match self {
-            NetError::BeyondReach { net: own, .. }
-            | NetError::RemovalBeyondReach { net: own, .. } => worded(
-                &beyond_reach_pieces(self).expect("a refusal of a transition function's reach"),
-                &[wording(net, own.as_str())],
-            ),
             NetError::FiringAbandoned { net_name: own, .. } => written(
                 &abandoned_pieces(self).expect("a write refused to an abandoned function"),
                 &[wording(net, own)],
@@ -6939,9 +6950,9 @@ fn own_words(pieces: &[Piece]) -> String {
 }
 
 /// The pieces of the message of a [`NetError::BeyondReach`] or a
-/// [`NetError::RemovalBeyondReach`], the net written to in place 0; `None`
-/// for any other error.
-pub(crate) fn beyond_reach_pieces(error: &NetError) -> Option<Vec<Piece>> {
+/// [`NetError::RemovalBeyondReach`], the net written to in place 0; where it
+/// `follows` another reason, without the act refused.
+fn beyond_reach_pieces(error: &NetError, follows: bool) -> Vec<Piece> {
     let (act, place, transition, arc, words) = match error {
         NetError::BeyondReach {
             place,
@@ -6950,13 +6961,7 @@ pub(crate) fn beyond_reach_pieces(error: &NetError) -> Option<Vec<Piece>> {
             most,
             put,
             ..
-        } => (
-            "put a token into",
-            place,
-            transition,
-            arc,
-            beyond_reach_words(*most, *put),
-        ),
+        } => (PUT, place, transition, arc, beyond_reach_words(*most, *put)),
         NetError::RemovalBeyondReach {
             place,
             transition,
@@ -6965,24 +6970,35 @@ pub(crate) fn beyond_reach_pieces(error: &NetError) -> Option<Vec<Piece>> {
             removed,
             ..
         } => (
-            "remove a token from",
+            REMOVE,
             place,
             transition,
             arc,
             removal_beyond_reach_words(*most, *removed),
         ),
-        _ => return None,
+        other => unreachable!("a write beyond an arc's reach: {other}"),
     };
-    Some(vec![
+    let net = Piece::Net {
+        which: 0,
+        again: false,
+    };
+    if follows {
+        return vec![
+            Piece::text(format!(
+                "arc {arc:?} of transition {transition:?} reaches place {place:?} of "
+            )),
+            net,
+            Piece::text(format!(" {words}")),
+        ];
+    }
+    vec![
         Piece::text(format!("cannot {act} {place:?} of ")),
-        Piece::Net {
-            which: 0,
-            again: false,
-        },
+        net,
         Piece::text(format!(
-            " from a transition function: arc {arc:?} of transition {transition:?} {words}"
+            " from a transition function: arc {arc:?} of transition {transition:?} reaches it \
+             {words}"
         )),
-    ])
+    ]
 }
 
 /// The pieces of the message of a [`NetError::EncapsulatedNet`]: the net written
@@ -7595,6 +7611,9 @@ pub(crate) fn refusal_nets(error: &NetError) -> Vec<RefusalNet<'_>> {
             }
             _ => vec![RefusalNet::Written(net)],
         },
+        NetError::BeyondReach { net, .. } | NetError::RemovalBeyondReach { net, .. } => {
+            vec![RefusalNet::Written(net)]
+        }
         NetError::BelowMinimum {
             landing: Some(net), ..
         } => vec![RefusalNet::Landing(net)],
@@ -7654,6 +7673,23 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             pieces.extend([
                 Piece::text(" holds no token "),
                 Piece::ids(format!("{token:?}"), token.to_string()),
+            ]);
+            pieces
+        }
+        NetError::BeyondReach { .. } | NetError::RemovalBeyondReach { .. } => {
+            beyond_reach_pieces(error, false)
+        }
+        NetError::RemovedAlready {
+            place, name, token, ..
+        } => {
+            let mut pieces = Vec::from(place_pieces(name, *place));
+            pieces.extend([
+                Piece::text(" loses token "),
+                Piece::ids(format!("{token:?}"), token.to_string()),
+                Piece::text(
+                    " once: this transition function removed it already, and the removal lands \
+                     with the firing",
+                ),
             ]);
             pieces
         }
@@ -7777,6 +7813,47 @@ pub(crate) fn reason_pieces(error: &NetError) -> Vec<Piece> {
             net(1, true),
             Piece::text(" exposed."),
         ],
+        NetError::EncapsulatedNet {
+            place: Some(place),
+            why: EncapsulatedRefusal::Undeclared,
+            ..
+        } => vec![
+            Piece::text("the arc that hands the transition function "),
+            net(0, false),
+            Piece::text(format!(
+                " does not name place {place:?} in its reaching, and a transition function \
+                 changes only the places its arc reaches. Name it there, .reaching([{place:?}]), \
+                 beside any place the arc names already"
+            )),
+        ],
+        NetError::BeyondReach { .. } | NetError::RemovalBeyondReach { .. } => {
+            beyond_reach_pieces(error, true)
+        }
+        NetError::ReachWithoutMost {
+            arriving: None,
+            transition,
+            arc,
+            reached,
+            capacity,
+            ..
+        } => vec![Piece::text(format!(
+            "place {reached:?} has a capacity of {capacity}, and {}",
+            reach_without_most(transition, arc, reached)
+        ))],
+        NetError::RemovedAlready {
+            place, name, token, ..
+        } => {
+            let mut pieces = vec![
+                Piece::text("this transition function removed token "),
+                Piece::ids(format!("{token:?}"), token.to_string()),
+                Piece::text(" of "),
+            ];
+            pieces.extend(place_pieces(name, *place));
+            pieces.push(Piece::text(
+                " already, and the removal lands with the firing",
+            ));
+            pieces
+        }
         NetError::BeingRead {
             token,
             reader,
@@ -7882,6 +7959,9 @@ impl NetError {
             | NetError::TypeMismatch { also, .. }
             | NetError::InFlight { also, .. }
             | NetError::EncapsulatedNet { also, .. }
+            | NetError::BeyondReach { also, .. }
+            | NetError::RemovalBeyondReach { also, .. }
+            | NetError::RemovedAlready { also, .. }
             | NetError::PlaceFull { also, .. }
             | NetError::TooFewTokens { also, .. }
             | NetError::BelowMinimum { also, .. }
@@ -7906,6 +7986,9 @@ impl NetError {
             | NetError::TypeMismatch { also, .. }
             | NetError::InFlight { also, .. }
             | NetError::EncapsulatedNet { also, .. }
+            | NetError::BeyondReach { also, .. }
+            | NetError::RemovalBeyondReach { also, .. }
+            | NetError::RemovedAlready { also, .. }
             | NetError::PlaceFull { also, .. }
             | NetError::TooFewTokens { also, .. }
             | NetError::BelowMinimum { also, .. }
@@ -8760,6 +8843,7 @@ mod tests {
                 place,
                 name: text(),
                 token,
+                also: Box::default(),
             },
             NetError::InFlight {
                 transition,
@@ -8806,6 +8890,7 @@ mod tests {
                 arc: "bus".into(),
                 most: 2,
                 put: 3,
+                also: Box::default(),
             },
             NetError::RemovalBeyondReach {
                 net: text(),
@@ -8814,6 +8899,7 @@ mod tests {
                 arc: "bus".into(),
                 most: 2,
                 removed: 3,
+                also: Box::default(),
             },
             NetError::BeingRead {
                 place,

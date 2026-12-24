@@ -17,7 +17,7 @@ use crate::ids::{FiringId, NetId, PlaceId, PlaceRef, TokenId, TransitionId, fore
 use crate::index::KeyIndex;
 use crate::keys::KeyInfo;
 use crate::nested::Stepping;
-use crate::outside::{Leaving, OutsideWrite};
+use crate::outside::{Leaving, TokenWrite};
 use crate::param::{ParamSlot, param_of, param_slot_index};
 use crate::place::{ErasedToken, KeptKeys, PlaceSlot, Window, erase_all};
 use crate::priority::Selector;
@@ -985,7 +985,10 @@ impl Net {
     /// b.seed(posts, [post]);
     /// b.transition(
     ///     "Forge",
-    ///     (TakeArc::new(orders).named("orders"), TakeArc::new(posts).named("post")),
+    ///     (
+    ///         TakeArc::new(orders).named("orders"),
+    ///         TakeArc::new(posts).reaching(["Ledger"]).named("post"),
+    ///     ),
     ///     (posts.named("posts").passing_on("post"),),
     ///     |order: Lent<String>, post: Lent<Net>| -> Result<_, NetError> {
     ///         let ledger = post.place_ref::<String>("Ledger").expect("a post");
@@ -1150,14 +1153,16 @@ impl Net {
     ) -> Result<TokenId, NetError> {
         self.own(place)?;
         let (token, keys) = self
-            .admit_outside(OutsideWrite {
-                place: place.id(),
-                act: PUT,
-                given: vec![Arc::new(token)],
-                found: type_name::<T>(),
-                unread: 0,
-                leaving: Leaving::None,
-            })?
+            .admit_outside(
+                TokenWrite {
+                    place: place.id(),
+                    act: PUT,
+                    found: type_name::<T>(),
+                    unread: 0,
+                    leaving: Leaving::None,
+                },
+                vec![Arc::new(token)],
+            )?
             .pop()
             .expect("one token in, one token out");
         Ok(self.push_checked(place.id(), token, keys))
@@ -1264,14 +1269,16 @@ impl Net {
         act: &'static str,
         leaving: Leaving,
     ) -> Result<(), NetError> {
-        self.admit_outside(OutsideWrite {
-            place,
-            act,
-            given: Vec::new(),
-            found: "",
-            unread: 0,
-            leaving,
-        })
+        self.admit_outside(
+            TokenWrite {
+                place,
+                act,
+                found: "",
+                unread: 0,
+                leaving,
+            },
+            Vec::new(),
+        )
         .map(drop)
     }
 
@@ -1440,61 +1447,6 @@ impl Net {
             firing,
         });
         Ok(removed.value)
-    }
-
-    /// Refuses a write that would send the token `token` of `place` away
-    /// from this net, a take, a removal, a replacement or a set of the
-    /// place's tokens, while a net it carries has a firing reserved or in
-    /// flight, at any depth: [`NetError::InFlight`], naming the first in
-    /// walk order and the way down from this net, the token first. A busy
-    /// carrier stays where it is, as a net with such a firing comes under
-    /// no other clock. A token the place does not hold passes, for the
-    /// caller's own check.
-    pub(crate) fn admit_leaving(&self, place: PlaceId, token: TokenId) -> Result<(), NetError> {
-        let Some(nested) = self
-            .places
-            .get(place.0 as usize)
-            .and_then(|slot| slot.meta.nested)
-        else {
-            return Ok(());
-        };
-        let Some(slot) = slot_of(&self.places, place) else {
-            return Ok(());
-        };
-        let Some(at) = slot.position(token) else {
-            return Ok(());
-        };
-        for (net, inner) in (nested.nets)(&*slot.tokens[at].1) {
-            match inner.check_landed_in_tree() {
-                Ok(()) => {}
-                Err(NetError::InFlight {
-                    transition,
-                    name,
-                    path,
-                    reserved,
-                    between_tries,
-                    ..
-                }) => {
-                    let step = crate::error::PathStep::Token {
-                        place,
-                        token,
-                        net: net.to_owned(),
-                    };
-                    let path: Vec<_> = std::iter::once(step).chain(path).collect();
-                    return Err(NetError::InFlight {
-                        transition,
-                        name,
-                        names: self.way_names(&path),
-                        path,
-                        reserved,
-                        between_tries,
-                        also: Box::default(),
-                    });
-                }
-                Err(refused) => return Err(refused),
-            }
-        }
-        Ok(())
     }
 
     /// Overwrites one token in place, keeping its id and its position in the
@@ -2026,14 +1978,16 @@ impl Net {
         tokens: Vec<ErasedToken>,
         found: &'static str,
     ) -> Result<Vec<TokenId>, NetError> {
-        let tokens = self.admit_outside(OutsideWrite {
-            place,
-            act: ADD,
-            given: tokens,
-            found,
-            unread: 0,
-            leaving: Leaving::None,
-        })?;
+        let tokens = self.admit_outside(
+            TokenWrite {
+                place,
+                act: ADD,
+                found,
+                unread: 0,
+                leaving: Leaving::None,
+            },
+            tokens,
+        )?;
         let several = tokens.len() > 1;
         let push = |net: &mut Net| net.push_all_checked(place, tokens);
         Ok(if several {
@@ -2065,14 +2019,16 @@ impl Net {
         tokens: Vec<ErasedToken>,
         found: &'static str,
     ) -> Result<(), NetError> {
-        let tokens = self.admit_outside(OutsideWrite {
-            place,
-            act: SET,
-            given: tokens,
-            found,
-            unread: 0,
-            leaving: Leaving::All,
-        })?;
+        let tokens = self.admit_outside(
+            TokenWrite {
+                place,
+                act: SET,
+                found,
+                unread: 0,
+                leaving: Leaving::All,
+            },
+            tokens,
+        )?;
         let several = self.count(place) + tokens.len() > 1;
         let set = |net: &mut Net| {
             net.clear(place);
@@ -2098,14 +2054,16 @@ impl Net {
         found: &'static str,
     ) -> Result<(), NetError> {
         let (value, values) = self
-            .admit_outside(OutsideWrite {
-                place,
-                act: REPLACE,
-                given: vec![value],
-                found,
-                unread: 0,
-                leaving: Leaving::One(token),
-            })?
+            .admit_outside(
+                TokenWrite {
+                    place,
+                    act: REPLACE,
+                    found,
+                    unread: 0,
+                    leaving: Leaving::One(token),
+                },
+                vec![value],
+            )?
             .pop()
             .expect("one token in, one token out");
         {

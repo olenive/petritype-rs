@@ -1,7 +1,9 @@
 //! An `inject` or a press whose write is refused for several reasons answers
 //! with the first one's code and tells the others in `data.also`, each its
 //! code and its words, in the order of PROTOCOL.md §3, with each net named as
-//! a request addresses it. `data` is absent where there is one reason.
+//! a request addresses it. `data` is absent where there is one reason. A
+//! transition function's refused write fails its firing's try, which says
+//! each reason in its words.
 //!
 //! The codes, and the words of each reason that follows another, are the
 //! Python runner's for the same requests on the same nets, but for each
@@ -10,7 +12,7 @@
 use std::time::Duration;
 
 use petritype::control::Control;
-use petritype::{Command, Lent, Net, NetBuilder, NetError, ReadArc, Stepping, TakeArc};
+use petritype::{Command, Lent, Net, NetBuilder, NetError, ReadArc, Stepping, TakeArc, Timing};
 use petritype_runner::protocol::{ErrorCode, OtherReason, RefusedWrite, Request};
 use petritype_runner::{Input, NetEntry, Outgoing, Owner};
 use serde_json::{Value, json};
@@ -118,6 +120,35 @@ fn exchange() -> Net {
     b.build().expect("an exchange")
 }
 
+/// `Donate` puts a book into `Returns`, a full place that is no port and
+/// that no arc's reach names, of the library it took, and drops the refusal;
+/// its second try does the same.
+fn van() -> Net {
+    let mut inner = NetBuilder::new();
+    let returns = inner.place::<i64>("Returns");
+    inner.capacity(returns, 1);
+    inner.seed(returns, [1]);
+    let inner = inner.build().expect("a library");
+    let mut b = NetBuilder::new();
+    let libraries = b.place_nested::<Net>("Libraries");
+    b.stepping(libraries, Stepping::Passive);
+    b.seed(libraries, [inner]);
+    b.transition(
+        "Donate",
+        (TakeArc::new(libraries).named("library"),),
+        (libraries.named("out").passing_on("library"),),
+        |library: Lent<Net>| {
+            let returns = library.place_ref::<i64>("Returns").expect("declared");
+            drop(library.net().put(returns, 2));
+            (library.pass_on(),)
+        },
+    )
+    .inline()
+    .tries(2)
+    .wait_between_tries(Timing::after(Duration::ZERO));
+    b.build().expect("a van")
+}
+
 struct H(Owner);
 
 impl H {
@@ -134,6 +165,14 @@ impl H {
     }
 
     fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.lines(method, params)
+            .into_iter()
+            .find(|line: &Value| line.get("id").is_some())
+            .expect("an answer")
+    }
+
+    /// Every line a request is met with.
+    fn lines(&mut self, method: &str, params: Value) -> Vec<Value> {
         self.0
             .handle(Input::Request(Request {
                 id: "1".into(),
@@ -145,8 +184,7 @@ impl H {
                 Outgoing::Line(line) => Some(serde_json::from_str(&line).expect("a JSON line")),
                 Outgoing::Exit => None,
             })
-            .find(|line: &Value| line.get("id").is_some())
-            .expect("an answer")
+            .collect()
     }
 
     fn error(&mut self, method: &str, params: Value) -> Value {
@@ -335,6 +373,46 @@ fn a_press_that_brings_in_a_net_with_a_firing_is_carrier_busy() {
         "a token given carries net \"Branch\" (not loaded), and firing 2 of its transition \"Read\" \
          is reserved"
     );
+}
+
+/// A transition function's refused write is one failure of its try, its
+/// words each reason's on `try_failed`, on `failed` and in the log, with no
+/// field of its own.
+#[test]
+fn a_function_s_refused_write_is_told_whole_in_the_words_of_its_failure() {
+    let mut h = H::loaded("van", van);
+    let library = h.ask("get_state", json!({}))["result"]["marking"]["places"]["Libraries"]
+        ["tokens"][0]["nets"][0]["nested_id"]
+        .clone();
+    let net = format!(
+        "the net with nested_id {}",
+        library.as_str().expect("an id")
+    );
+    let expected = format!(
+        "cannot put a token into \"Returns\" from outside {net}, which is encapsulated: from \
+         outside it, tokens are written only at its ports, and \"Returns\" is not one. Mark the \
+         place as a port, start the net with the token in its definition, or declare the net \
+         exposed; also, the arc that hands the transition function {net} does not name place \
+         \"Returns\" in its reaching, and a transition function changes only the places its arc \
+         reaches. Name it there, .reaching([\"Returns\"]), beside any place the arc names \
+         already; also, place \"Returns\" has a capacity of 1 and holds 1, so it has room for 0 \
+         and not for 1"
+    );
+    let mut lines = h.lines("fire", json!({"transition": "Donate", "wait": true}));
+    lines.extend(h.lines("catch_up", json!({})));
+    for method in ["try_failed", "failed"] {
+        let told: Vec<_> = lines
+            .iter()
+            .filter(|line| line["method"] == method)
+            .collect();
+        assert_eq!(told.len(), 1, "{method}: {lines:#?}");
+        assert_eq!(told[0]["params"]["error"], expected, "{method}");
+        assert_eq!(told[0]["params"]["kind"], "transition_function");
+        assert!(told[0]["params"].get("also").is_none());
+    }
+    let log = h.ask("get_log", json!({}));
+    let entries = log["result"]["entries"].as_array().expect("entries");
+    assert_eq!(entries.last().expect("one")["error"], expected);
 }
 
 #[test]

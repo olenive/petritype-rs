@@ -3,19 +3,19 @@
 //! to what its arc declares, and an encapsulated net shields the nets
 //! inside it (DESIGN §6.9).
 //!
-//! Two checks live here, and every public method of [`Net`] that writes
-//! tokens asks one of them first:
+//! Two checks live by this rule:
 //!
-//! - **Tokens.** Putting, taking, removing, replacing or setting a token at
-//!   a place of a net:
+//! - **Tokens** (`outside.rs`, the one ordered check of a write). Putting,
+//!   taking, removing, replacing or setting a token at a place of a net:
 //!   1. while [`Net::press`] applies the command of one of the net's own
 //!      controls, the command is inside, and writes anywhere;
 //!   2. a transition function that holds the net, lent it by an input arc
 //!      (the net carries the firing's mark), changes only the places the
 //!      arc names in its [`reaching`](crate::TakeArc::reaching): in an
 //!      encapsulated net those that are ports, in an exposed net any of
-//!      them ([`Net::admit`]). A window is a place of the subnet behind it,
-//!      a net inside the one it holds, and refused before this check
+//!      them ([`Net::beyond_reach`]). A window is a place of the subnet
+//!      behind it, a net inside the one it holds, and refused before this
+//!      check
 //!      ([`CarriedNet`](crate::CarriedNet)). Nothing around the net
 //!      counts: the transition function is on its side of it;
 //!   3. anyone else, the program, its drivers, the runner, and a transition
@@ -23,7 +23,7 @@
 //!      its ports only and an exposed one anywhere, unless the net is
 //!      *shielded*: lent by [`Net::nested_scope`] or [`Net::subnet_scope`]
 //!      from inside an encapsulated net, at any depth, when nothing lands.
-//!      The rule is one of the reasons `outside.rs` finds in their order,
+//!      The rule is one of the reasons that check finds in their order,
 //!      with a subnet that a firing of the net holds at its ports, whose
 //!      ports take no write, a control's command included.
 //!
@@ -69,7 +69,7 @@ use crate::error::{EncapsulatedRefusal, NetError};
 use crate::ids::{NetId, PlaceId, TokenId};
 use crate::nested::NestedVtable;
 use crate::net::Net;
-use crate::place::{ErasedToken, Window, exclusive};
+use crate::place::{ErasedToken, PlaceMeta, Window, exclusive};
 use crate::reach::Reach;
 use crate::transition::OutputRule;
 
@@ -271,11 +271,6 @@ impl Hold {
     /// Every write the transition function made, in order, taken out.
     pub(crate) fn take_writes(&self) -> Vec<Write> {
         std::mem::take(&mut *self.writes.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
-    /// Whether the input arc at `arc` names `place` in its reaching.
-    fn reaches(&self, arc: usize, place: &str) -> bool {
-        self.entry(arc, place).is_some()
     }
 
     /// The entry of the reach of the input arc at `arc` that names `place`,
@@ -761,26 +756,11 @@ impl Net {
         format!("{:?}", self.id)
     }
 
-    /// Refuses a write by the transition function that holds this net at a
-    /// place its arc does not let it change, `act` saying what the write was
-    /// ("put a token into"): [`NetError::EncapsulatedNet`], kept on the
-    /// firing's hold. A place this net does not have passes, so that the
-    /// caller's own check reports it as it always has.
-    pub(crate) fn admit(&self, place: PlaceId, act: &'static str) -> Result<(), NetError> {
-        let (Some(mark), Some(slot)) = (self.live_mark(), self.places.get(place.0 as usize)) else {
-            return Ok(());
-        };
-        let Some(hold) = mark.hold.upgrade() else {
-            return Ok(());
-        };
-        let why = if self.is_encapsulated() && !slot.meta.port {
-            EncapsulatedRefusal::NotAPort
-        } else if !hold.reaches(mark.arc, &slot.meta.name) {
-            EncapsulatedRefusal::Undeclared
-        } else {
-            return Ok(());
-        };
-        Err(hold.refuse_write(self.id, self.shut(&slot.meta.name, act, why)))
+    /// The hold of the firing whose transition function holds this net, and
+    /// the position of the input arc that lent it the net.
+    pub(crate) fn held_by_arc(&self) -> Option<(Arc<Hold>, usize)> {
+        let mark = self.live_mark()?;
+        Some((mark.hold.upgrade()?, mark.arc))
     }
 
     /// The refusal of `act` at `place`, a place of this net by its name, by
@@ -820,88 +800,72 @@ impl Net {
             .map_or_else(Vec::new, |hold| hold.room_in(self.id))
     }
 
-    /// Refuses a transition function's put of one more token into `place`,
-    /// which its arc reaches, `put` tokens put there before by the
-    /// function: beyond the most the arc's reach declares there
+    /// What the reach of the input arc at `arc`, which handed the transition
+    /// function of `hold`'s firing this net, does not allow of its write
+    /// `act` at the place `meta` declares: a place it does not name
+    /// ([`EncapsulatedRefusal::Undeclared`]), or else, `adding` a token, a
+    /// put beyond the most the reach declares there
     /// ([`NetError::BeyondReach`]), or at a place with a capacity where it
     /// declares no most, which no firing could reserve room for
-    /// ([`NetError::ReachWithoutMost`]). A refusal is kept on `hold`, and
-    /// fails the firing.
-    pub(crate) fn admit_reach_put(
+    /// ([`NetError::ReachWithoutMost`]); and, `removing` one, a removal
+    /// where the entry states none, or beyond the most it removes
+    /// ([`NetError::RemovalBeyondReach`]). `put` and `removed` count what
+    /// the function put there and removed from there before.
+    pub(crate) fn beyond_reach(
         &self,
-        hold: &Hold,
-        place: PlaceId,
-        put: usize,
-    ) -> Result<(), NetError> {
-        let (Some(mark), Some(slot)) = (self.live_mark(), self.places.get(place.0 as usize)) else {
-            return Ok(());
-        };
-        let Some((_, rule)) = hold.entry(mark.arc, &slot.meta.name) else {
-            return Ok(());
-        };
-        let took = |arc: usize| hold.reach.took.get(arc).copied().unwrap_or(0);
-        let most = rule.at_most.map(|most| most.of(took));
-        let transition = &hold.reach.transition;
-        let arc = &hold.reach.arcs[mark.arc];
-        let refusal = match (most, slot.meta.capacity) {
-            (Some(most), _) if crate::place::count_u32(put) >= most => NetError::BeyondReach {
-                net: self.display_name(),
-                place: slot.meta.name.clone(),
-                transition: transition.clone(),
-                arc: arc.clone(),
-                most,
-                put: crate::place::count_u32(put),
-            },
-            (None, Some(capacity)) => NetError::ReachWithoutMost {
-                arriving: None,
-                transition: transition.clone(),
-                arc: arc.clone(),
-                reached: slot.meta.name.clone(),
-                capacity,
-                also: Box::default(),
-            },
-            _ => return Ok(()),
-        };
-        Err(hold.refuse_write(self.id, refusal))
-    }
-
-    /// Refuses a transition function's removal of one more token from
-    /// `place`, which its arc reaches, `removed` tokens removed there
-    /// before by the function: at a place whose entry states no removal, or
-    /// beyond the most it removes ([`NetError::RemovalBeyondReach`]). A
-    /// refusal is kept on `hold`, and fails the firing.
-    pub(crate) fn admit_reach_removal(
-        &self,
-        hold: &Hold,
-        place: PlaceId,
-        removed: usize,
-    ) -> Result<(), NetError> {
-        let (Some(mark), Some(slot)) = (self.live_mark(), self.places.get(place.0 as usize)) else {
-            return Ok(());
-        };
-        let Some((reach, _)) = hold.entry(mark.arc, &slot.meta.name) else {
-            return Ok(());
-        };
-        let removed = crate::place::count_u32(removed);
-        let most = match reach.removes.map(|removes| removes.allows().1) {
-            None => 0,
-            Some(None) => return Ok(()),
-            Some(Some(most)) if removed < most => return Ok(()),
-            Some(Some(most)) => most,
+        (hold, arc): (&Hold, usize),
+        (meta, act): (&PlaceMeta, &'static str),
+        (adding, removing): (bool, bool),
+        (put, removed): (usize, usize),
+    ) -> Vec<NetError> {
+        let Some((reach, rule)) = hold.entry(arc, &meta.name) else {
+            return vec![self.shut(&meta.name, act, EncapsulatedRefusal::Undeclared)];
         };
         let transition = &hold.reach.transition;
-        let arc = &hold.reach.arcs[mark.arc];
-        Err(hold.refuse_write(
-            self.id,
-            NetError::RemovalBeyondReach {
-                net: self.display_name(),
-                place: slot.meta.name.clone(),
-                transition: transition.clone(),
-                arc: arc.clone(),
-                most,
-                removed,
-            },
-        ))
+        let name = &hold.reach.arcs[arc];
+        let mut found = Vec::new();
+        if adding {
+            let took = |arc: usize| hold.reach.took.get(arc).copied().unwrap_or(0);
+            let most = rule.at_most.map(|most| most.of(took));
+            let put = crate::place::count_u32(put);
+            match (most, meta.capacity) {
+                (Some(most), _) if put >= most => found.push(NetError::BeyondReach {
+                    net: self.display_name(),
+                    place: meta.name.clone(),
+                    transition: transition.clone(),
+                    arc: name.clone(),
+                    most,
+                    put,
+                    also: Box::default(),
+                }),
+                (None, Some(capacity)) => found.push(NetError::ReachWithoutMost {
+                    arriving: None,
+                    transition: transition.clone(),
+                    arc: name.clone(),
+                    reached: meta.name.clone(),
+                    capacity,
+                    also: Box::default(),
+                }),
+                _ => {}
+            }
+        }
+        if removing {
+            let removed = crate::place::count_u32(removed);
+            // No removal stated is a most of none.
+            let most = reach.removes.map_or(Some(0), |removes| removes.allows().1);
+            if let Some(most) = most.filter(|&most| removed >= most) {
+                found.push(NetError::RemovalBeyondReach {
+                    net: self.display_name(),
+                    place: meta.name.clone(),
+                    transition: transition.clone(),
+                    arc: name.clone(),
+                    most,
+                    removed,
+                    also: Box::default(),
+                });
+            }
+        }
+        found
     }
 
     /// The import check: [`NetError::InFlight`] while a firing of this

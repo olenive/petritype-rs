@@ -49,11 +49,11 @@ use std::sync::Arc;
 
 use crate::encapsulated::{Hold, PUT, REMOVE};
 use crate::error::{EncapsulatedRefusal, NetError};
-use crate::firing::holds_stand_in;
 use crate::ids::{NetId, PlaceId, PlaceRef, TokenId};
 use crate::index::KeyValues;
 use crate::lent::{Lent, Ticket};
-use crate::net::{Net, slot_of};
+use crate::net::Net;
+use crate::outside::{Leaving, TokenWrite, Writer};
 use crate::place::ErasedToken;
 
 /// A net a token carries, lent to the transition function that took the
@@ -85,6 +85,9 @@ pub struct CarriedNet<'a> {
     /// among the token's nets.
     at: (Ticket, usize),
 }
+
+/// Why a net a function is lent has a hold.
+const HELD: &str = "a net a firing lends is marked with the firing's hold";
 
 /// One write a transition function made into a net it reaches, as its
 /// firing keeps it.
@@ -122,9 +125,7 @@ impl<'a> CarriedNet<'a> {
     /// The firing's hold, which the net is marked with while the firing is
     /// under way.
     fn hold(&self) -> Arc<Hold> {
-        self.net
-            .holder()
-            .expect("a net a firing lends is marked with the firing's hold")
+        self.net.holder().expect(HELD)
     }
 
     /// Where the write goes, as the firing's records name it, with the keys
@@ -138,37 +139,19 @@ impl<'a> CarriedNet<'a> {
         });
     }
 
-    /// The key values of `token` for `place`, each asked once, now, for the
-    /// landing to index it by. One that cannot be read, its function
-    /// panicking or giving a number that is not finite, refuses the write,
-    /// which is kept on the hold and fails the firing's try
-    /// (`nets-inside-nets.md` 15). A place without keys asks nothing, and nor
-    /// is a token that holds a stand-in asked: it fails the firing as it
-    /// lands.
-    fn keys_of(
+    /// The checks every write makes first, each told alone: the firing has
+    /// not been abandoned ([`NetError::FiringAbandoned`]), and the place is
+    /// this net's. A place of a net inside this one, named by its own handle
+    /// or by this net's window onto it, is refused as
+    /// [`EncapsulatedRefusal::Deeper`], since an arc's reach names ports of
+    /// the net it hands over alone, and a place of any other net as
+    /// [`NetError::NoSuchPlace`]. A refusal fails the firing.
+    fn may_write<T>(
         &self,
         hold: &Hold,
-        place: PlaceId,
-        token: &dyn Any,
-    ) -> Result<Option<KeyValues>, NetError> {
-        let slot = slot_of(&self.net.places, place);
-        if slot.is_none_or(|slot| slot.meta.keys.is_none()) || holds_stand_in(slot, token) {
-            return Ok(None);
-        }
-        self.net
-            .read_keys(place, token)
-            .map_err(|refused| hold.refuse_write(self.net.id(), (*refused).into()))
-    }
-
-    /// The checks every write makes first: the firing has not been
-    /// abandoned ([`NetError::FiringAbandoned`]), the place is this net's, and
-    /// the rule of encapsulated nets takes the write there. A place of a
-    /// net inside this one, named by its own handle or by this net's window
-    /// onto it, is refused as [`EncapsulatedRefusal::Deeper`], since an
-    /// arc's reach names ports of the net it hands over alone, and a place
-    /// of any other net as [`NetError::NoSuchPlace`]. A refusal fails the
-    /// firing.
-    fn admit<T>(&self, hold: &Hold, place: PlaceRef<T>, act: &'static str) -> Result<(), NetError> {
+        place: PlaceRef<T>,
+        act: &'static str,
+    ) -> Result<(), NetError> {
         // The net that holds the place's tokens, and the place there: a
         // window's are its subnet's.
         let held_in = this_or_inside(self.net, place.net()).map(|net| net.holder_of(place.id()));
@@ -194,56 +177,40 @@ impl<'a> CarriedNet<'a> {
                 }
             });
         }
-        // A refusal of the rule is kept on the hold as it is made.
-        self.net.admit(place.id(), act)
+        Ok(())
     }
 
-    /// Refuses one more token put or moved into `place` beyond what the
-    /// arc's reach lets the transition function put there, its earlier puts
-    /// there counted: [`Net::admit_reach_put`].
-    fn within_reach(&self, hold: &Hold, place: PlaceId) -> Result<(), NetError> {
-        let (put, _) = hold.written((self.at.0.token, self.at.1), place);
-        self.net.admit_reach_put(hold, place, put)
-    }
-
-    /// Refuses one more token removed from `place` where the arc's reach
-    /// states no removal there, or beyond the most it states, its earlier
-    /// removals there counted: [`Net::admit_reach_removal`].
-    fn within_removal(&self, hold: &Hold, place: PlaceId) -> Result<(), NetError> {
-        let (_, removed) = hold.written((self.at.0.token, self.at.1), place);
-        self.net.admit_reach_removal(hold, place, removed)
-    }
-
-    /// Refuses a write of the transition function into `place` that would
-    /// take it over its capacity, its earlier writes there counted as they
-    /// will land, together: `adding` tokens put or moved in, `leaving`
-    /// removed. A removal is not judged against the minimum as it is made:
-    /// the function's writes into a place are judged on the whole as the
-    /// firing lands, so that a function may remove a token and put another
-    /// in its place. Nothing is looked at for a place with no limit. A
-    /// refusal is kept on the hold, and fails the firing.
-    fn within_limits(
+    /// Refuses the write `act` at `place`, which gives the token `given` or
+    /// takes `leaving` out, for every reason that holds, the function's
+    /// earlier writes there counted ([`Net::judge_write`]); else the key
+    /// values of the token given, for the landing to index it by. The
+    /// refusal is kept on the hold, and fails the firing's try.
+    fn admit(
         &self,
         hold: &Hold,
-        place: PlaceId,
-        (adding, leaving): (usize, usize),
-    ) -> Result<(), NetError> {
-        let limited = self
-            .net
-            .places
-            .get(place.0 as usize)
-            .is_some_and(|slot| slot.meta.capacity.is_some() || slot.meta.minimum > 0);
-        if !limited {
-            return Ok(());
+        (place, act): (PlaceId, &'static str),
+        given: Option<&dyn Any>,
+        leaving: Leaving,
+    ) -> Result<Option<KeyValues>, NetError> {
+        let write = TokenWrite {
+            place,
+            act,
+            found: crate::command::ERASED,
+            unread: 0,
+            leaving,
+        };
+        let writer = Writer::Function {
+            hold,
+            arc: self.net.held_by_arc().expect(HELD).1,
+            at: (self.at.0.token, self.at.1),
+        };
+        let (mut keys, reasons) = self.net.judge_write(write, given.as_slice(), writer);
+        NetError::first_of(reasons).map_err(|refused| hold.refuse_write(self.net.id(), refused))?;
+        let meta = &self.net.places[place.0 as usize].meta;
+        if meta.capacity.is_some() || meta.minimum > 0 {
+            hold.note_limited();
         }
-        hold.note_limited();
-        let (added, removed) = hold.written((self.at.0.token, self.at.1), place);
-        if adding == 0 {
-            return Ok(());
-        }
-        self.net
-            .check_room(place, added + adding, removed + leaving)
-            .map_err(|refused| hold.refuse_write(self.net.id(), refused))
+        Ok(keys.pop().flatten())
     }
 
     /// Puts `token` into `place` as the firing lands, with every other output
@@ -251,20 +218,31 @@ impl<'a> CarriedNet<'a> {
     ///
     /// # Errors
     ///
-    /// [`NetError::KeyRefused`] for a token a key of which cannot be read,
-    /// its function panicking or giving a number that is not finite;
-    /// [`NetError::NoSuchPlace`] for a place of another net,
-    /// [`NetError::EncapsulatedNet`] for a place the transition function's
-    /// arc does not reach, or that is no port of an encapsulated net,
-    /// [`NetError::BeyondReach`] for a put beyond the most the reach
-    /// declares there, its earlier puts counted,
-    /// [`NetError::ReachWithoutMost`] for a place with a capacity where the
-    /// reach declares no most, or a token whose nets the net's own arcs
-    /// would so reach, [`NetError::InFlight`] for a token that carries a
-    /// net from another clock with a firing reserved or in flight, as
-    /// [`Net::put`] refuses it, and [`NetError::PlaceFull`] for a place
-    /// this and the function's earlier writes would take over its
-    /// [capacity](crate::NetBuilder::capacity). Each fails the firing's try. A
+    /// [`NetError::FiringAbandoned`] for a function whose firing the engine
+    /// abandoned, [`NetError::NoSuchPlace`] for a place of another net, and
+    /// [`NetError::EncapsulatedNet`] for one of a net inside this one, each
+    /// told alone; else every reason that holds, the first telling the
+    /// others
+    /// ([the reasons of a refused write](NetError#the-reasons-of-a-refused-write)):
+    /// - [`NetError::KeyRefused`] for each key that cannot be read, its
+    ///   function panicking or giving a number that is not finite;
+    ///   [`NetError::NetsShareName`]; [`NetError::ReachWithoutMost`] for a
+    ///   token whose nets the net's own arcs reach with no most at a place
+    ///   with a capacity;
+    /// - [`NetError::EncapsulatedNet`] for a place that is no port of an
+    ///   encapsulated net, and for one the transition function's arc does
+    ///   not reach, or else [`NetError::BeyondReach`] for a put beyond the
+    ///   most the reach declares there, its earlier puts counted, or
+    ///   [`NetError::ReachWithoutMost`] for a place with a capacity where it
+    ///   declares no most;
+    /// - [`NetError::PlaceFull`] for a place this and the function's earlier
+    ///   writes would take over its [capacity](crate::NetBuilder::capacity);
+    /// - [`NetError::InFlight`] for each firing reserved, in flight or
+    ///   between tries in a net from another clock that the token carries,
+    ///   as [`Net::put`] refuses it.
+    ///
+    /// The refusal, with all it tells, is one failure of the firing's try,
+    /// whatever the function makes of it, and the firing keeps the first. A
     /// new token put where the reach passes on fails the firing as it lands
     /// ([`ReachRefused`](crate::ReachRefused)).
     pub fn put<T: Send + Sync + 'static>(
@@ -273,15 +251,9 @@ impl<'a> CarriedNet<'a> {
         token: T,
     ) -> Result<(), NetError> {
         let hold = self.hold();
-        self.admit(&hold, place, PUT)?;
-        let keys = self.keys_of(&hold, place.id(), &token)?;
-        self.within_reach(&hold, place.id())?;
-        self.within_limits(&hold, place.id(), (1, 0))?;
-        let token: ErasedToken = Arc::new(token);
-        self.net
-            .admit_nets(place.id(), &token)
-            .map_err(|refused| hold.refuse_write(self.net.id(), refused))?;
-        self.record(&hold, place.id(), Act::Put(token), keys);
+        self.may_write(&hold, place, PUT)?;
+        let keys = self.admit(&hold, (place.id(), PUT), Some(&token), Leaving::None)?;
+        self.record(&hold, place.id(), Act::Put(Arc::new(token)), keys);
         Ok(())
     }
 
@@ -292,23 +264,25 @@ impl<'a> CarriedNet<'a> {
     ///
     /// # Errors
     ///
-    /// As [`put`](CarriedNet::put), but for what the reach lets the
-    /// function put: [`NetError::RemovalBeyondReach`] where the reach
-    /// states no removal there, or for a removal beyond the most it states
-    /// there, the function's earlier removals counted; and
-    /// [`NetError::NoSuchToken`] for a token the place does not hold,
-    /// [`NetError::BeingRead`] for one a firing of the carried net reads,
-    /// [`NetError::RemovedAlready`] for one this function removed already,
-    /// or [`NetError::InFlight`] for a token that carries a net with a
-    /// firing reserved or in flight, at any depth, as [`Net::remove`]
-    /// refuses it. Each fails the firing. A function that removes fewer
-    /// than the reach's least there, or other than its exact number, fails
-    /// its firing as it lands ([`ReachRefused`](crate::ReachRefused)). A
-    /// removal is judged against the place's
-    /// [minimum](crate::NetBuilder::minimum) as the firing lands, on the
-    /// whole of the function's writes there: where they would leave fewer
-    /// tokens present than before and fewer than the minimum, the firing
-    /// fails then, as
+    /// As [`put`](CarriedNet::put), but for what a token given meets:
+    /// - [`NetError::EncapsulatedNet`] as there, and
+    ///   [`NetError::RemovalBeyondReach`] where the reach states no removal
+    ///   there, or for a removal beyond the most it states there, the
+    ///   function's earlier removals counted;
+    /// - [`NetError::NoSuchToken`] for a token the place does not hold, or
+    ///   [`NetError::RemovedAlready`] for one this function removed already;
+    /// - [`NetError::BeingRead`] for each firing of the carried net that
+    ///   reads the token, and [`NetError::InFlight`] for each reserved, in
+    ///   flight or between tries in a net the token carries, at any depth,
+    ///   as [`Net::remove`] refuses it.
+    ///
+    /// A function that removes fewer than the reach's least there, or other
+    /// than its exact number, fails its firing as it lands
+    /// ([`ReachRefused`](crate::ReachRefused)). A removal is judged against
+    /// the place's [minimum](crate::NetBuilder::minimum) as the firing
+    /// lands, on the whole of the function's writes there: where they would
+    /// leave fewer tokens present than before and fewer than the minimum,
+    /// the firing fails then, as
     /// [`FailureKind::Unplaced`](crate::FailureKind::Unplaced), with
     /// [`NetError::BelowMinimum`] naming the net. So a function that
     /// removes puts others there before it returns.
@@ -318,43 +292,11 @@ impl<'a> CarriedNet<'a> {
         token: TokenId,
     ) -> Result<&'a T, NetError> {
         let hold = self.hold();
-        self.admit(&hold, place, REMOVE)?;
-        self.within_removal(&hold, place.id())?;
-        let name = || self.net.place_name(place.id());
-        let Some(found) = self.net.token::<T>(place.id(), token) else {
-            return Err(hold.refuse_write(
-                self.net.id(),
-                NetError::NoSuchToken {
-                    place: place.id(),
-                    name: name(),
-                    token,
-                    also: Box::default(),
-                },
-            ));
-        };
-        // A token a firing of this net reads stays until it lands.
-        if self.net.token_is_read(place.id(), token) {
-            let refused = self.net.being_read(place.id(), token, REMOVE);
-            return Err(hold.refuse_write(self.net.id(), refused));
-        }
-        if hold.removed((self.at.0.token, self.at.1), place.id(), token) {
-            return Err(hold.refuse_write(
-                self.net.id(),
-                NetError::RemovedAlready {
-                    place: place.id(),
-                    name: name(),
-                    token,
-                },
-            ));
-        }
-        self.within_limits(&hold, place.id(), (0, 1))?;
-        // A busy carrier stays where it is, as the program's removal leaves
-        // it: a firing lands in the tree it began in.
-        self.net
-            .admit_leaving(place.id(), token)
-            .map_err(|refused| hold.refuse_write(self.net.id(), refused))?;
+        self.may_write(&hold, place, REMOVE)?;
+        self.admit(&hold, (place.id(), REMOVE), None, Leaving::One(token))?;
         self.record(&hold, place.id(), Act::Remove(token), None);
-        Ok(found)
+        let removed = self.net.token::<T>(place.id(), token);
+        Ok(removed.expect("the place holds the token, as checked"))
     }
 
     /// Moves `token`, a token the firing took, into `place` as the firing
@@ -378,10 +320,8 @@ impl<'a> CarriedNet<'a> {
         token: Lent<'_, T>,
     ) -> Result<(), NetError> {
         let hold = self.hold();
-        self.admit(&hold, place, PUT)?;
-        let keys = self.keys_of(&hold, place.id(), &*token)?;
-        self.within_reach(&hold, place.id())?;
-        self.within_limits(&hold, place.id(), (1, 0))?;
+        self.may_write(&hold, place, PUT)?;
+        let keys = self.admit(&hold, (place.id(), PUT), Some(&*token), Leaving::None)?;
         self.record(&hold, place.id(), Act::Move(token.ticket()), keys);
         Ok(())
     }

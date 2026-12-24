@@ -1568,8 +1568,7 @@ impl Net {
     /// from another clock with a firing reserved or in flight
     /// ([`admit_nets`](Net::admit_nets)). A write was asked both as it was
     /// made ([`CarriedNet::put`](crate::CarriedNet::put)); what it puts must
-    /// hold no stand-in, and what it moves in is asked what
-    /// [`admit_reach`](Net::admit_reach) asks.
+    /// hold no stand-in.
     fn read_landing_keys(
         &self,
         firing: &Landing,
@@ -1610,18 +1609,11 @@ impl Net {
         for write in writes {
             let net = self.landing_net(&firing.consumed, resolved, write.at);
             match &write.act {
-                Act::Remove(_) => {}
+                Act::Remove(_) | Act::Move(_) => {}
                 Act::Put(value) => {
                     if holds_stand_in(slot_of(&net.places, write.place), &**value) {
                         return Err(self.refused(firing.transition, PassOnFault::StandIn));
                     }
-                }
-                Act::Move(ticket) => {
-                    let (from, token) = firing.consumed[ticket.token];
-                    // A net arriving there by a move is asked what one
-                    // arriving by any other way is.
-                    net.admit_reach(write.place, &self.kept(from, token).value)
-                        .map_err(|refused| Box::new(refused) as BoxedError)?;
                 }
             }
         }
@@ -1972,7 +1964,7 @@ fn swap(
 
 /// Whether `value`, a token for `slot`, holds a stand-in: only a token of
 /// a nested place can.
-pub(crate) fn holds_stand_in(slot: Option<&PlaceSlot>, value: &dyn std::any::Any) -> bool {
+fn holds_stand_in(slot: Option<&PlaceSlot>, value: &dyn std::any::Any) -> bool {
     let Some(nested) = slot.and_then(|slot| slot.meta.nested) else {
         return false;
     };

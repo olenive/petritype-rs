@@ -167,6 +167,17 @@ fn put_outside(place: &str, net: &str) -> String {
     )
 }
 
+/// A transition function's put at `place`, no port of `net` and in no reach
+/// of its arc: both are told.
+fn put_unreached(place: &str, net: &str) -> String {
+    format!(
+        "{}; also, the arc that hands the transition function {net} does not name place {place:?} \
+         in its reaching, and a transition function changes only the places its arc reaches. \
+         Name it there, .reaching([{place:?}]), beside any place the arc names already",
+        put_outside(place, net)
+    )
+}
+
 /// `again` is how the sentence names the encapsulated net around after `around`.
 fn put_inside(place: &str, net: &str, around: &str, again: &str) -> String {
     format!(
@@ -1136,7 +1147,7 @@ fn a_function_s_refusal_names_the_net_it_holds_by_nested_id_or_by_template_and_n
     for (name, sentence) in [
         ("undeclared", undeclared as fn(&str, &str) -> String),
         ("undeclared-unit", undeclared),
-        ("not-a-port", |_, net| put_outside("Ledger", net)),
+        ("not-a-port", |_, net| put_unreached("Ledger", net)),
     ] {
         let mut h = H::loaded(name);
         let unit = wire_name(&held(&mut h));
@@ -1155,7 +1166,8 @@ fn a_function_s_refusal_names_the_net_it_holds_by_nested_id_or_by_template_and_n
                     "cannot remove a token from \"Orders In\" of {unit} from a transition \
                      function: {field} stating no removal, so the transition function may remove \
                      none there: state what it removes on the reach, with removes, \
-                     removes_at_least or removes_at_most"
+                     removes_at_least or removes_at_most; also, place \"Orders In\" \
+                     holds no token 99"
                 )
             }) as Box<dyn Fn(&str) -> String>,
         ),
@@ -1210,7 +1222,7 @@ fn an_inner_firing_s_refusal_is_named_in_nested_failed_and_its_log_entry() {
         &h.result("get_state", json!({"nested_id": depot["nested_id"]})),
         "Field",
     );
-    let text = put_outside("Ledger", &wire_name(&unit));
+    let text = put_unreached("Ledger", &wire_name(&unit));
     let mut lines = h.send("fire", json!({"wait": true}));
     let failed = lines
         .iter()
@@ -1228,7 +1240,7 @@ fn a_hosted_net_s_failure_names_the_net_its_transition_function_holds() {
     let mut host = Host::new("hosted", net);
     let state = host.request(r#"{"id": "1", "method": "get_state"}"#);
     let state: Value = serde_json::from_str(&state[0]).expect("a line");
-    let text = put_outside("Ledger", &wire_name(&inner(&state["result"], "Field")));
+    let text = put_unreached("Ledger", &wire_name(&inner(&state["result"], "Field")));
     let (_, lines) = host.change(|net| {
         let use_ = net.transition_named("Use").expect("Use");
         let firing = net
@@ -1253,7 +1265,7 @@ fn a_hosted_net_s_failure_names_the_net_its_transition_function_holds() {
 fn a_firing_a_control_makes_names_its_nets_in_the_log() {
     let mut h = H::loaded("panel");
     let post = wire_name(&inner(&h.result("get_state", json!({})), "Sacks"));
-    let text = put_outside("Ledger", &post);
+    let text = put_unreached("Ledger", &post);
     let mut lines = h.send("press", json!({"control": "forge"}));
     lines.extend(h.send("get_log", json!({})));
     assert_eq!(texts(&lines), [text.clone(), text]);

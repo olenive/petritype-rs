@@ -319,8 +319,8 @@ fn a_removal_where_no_entry_states_one_is_refused_as_made() {
         failed.error
     );
     assert!(not_named.told()[0].is_err());
-    // At a place whose entry states no removal: refused before the token,
-    // here one `Driver` does not hold, is looked for.
+    // At a place whose entry states no removal, of a token `Driver` does not
+    // hold, which is told after it.
     let empty = taxi(&[], 1, 0, 0, false);
     let id = empty.id();
     let mut no_removal = rank(
@@ -341,10 +341,11 @@ fn a_removal_where_no_entry_states_one_is_refused_as_made() {
         failed.error
     );
     assert!(
-        failed.error.to_string().ends_with(
+        failed.error.to_string().contains(
             "from a transition function: arc \"taxi\" of transition \"Change shift\" reaches it \
              stating no removal, so the transition function may remove none there: state what it \
-             removes on the reach, with removes, removes_at_least or removes_at_most"
+             removes on the reach, with removes, removes_at_least or removes_at_most; also, \
+             place \"Driver\" (PlaceId(0)) holds no token "
         ),
         "{}",
         failed.error

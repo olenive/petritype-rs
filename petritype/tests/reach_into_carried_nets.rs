@@ -635,7 +635,7 @@ fn a_put_beyond_the_most_a_reach_declares_is_refused_as_it_is_made() {
     let words = told.lock().unwrap().clone();
     assert_eq!(words.len(), 1, "the third put alone: {words:?}");
     assert!(
-        words[0].starts_with("cannot put a token into \"Notes\" of NetId(")
+        words[0].starts_with("cannot put a token into \"Notes\" of net \"NetId(")
             && words[0].ends_with(
                 "from a transition function: arc \"bus\" of transition \"Board\" reaches it with \
                  at most 2 tokens, and the transition function has put 2 there already"
@@ -1545,8 +1545,8 @@ fn a_net_arriving_where_a_reach_declares_no_most_for_its_capacity_is_refused() {
 }
 
 /// A net moved or put by a transition function into a place of a net its
-/// token carries is asked the same of that net's own arcs: as the function
-/// puts it, refused as made; moved in, as the firing lands.
+/// token carries is asked the same of that net's own arcs, as the function
+/// puts it or moves it in.
 #[test]
 fn a_net_a_transition_function_puts_or_moves_into_a_carried_net_is_asked_the_same() {
     // A ferry, whose own arc reaches its buses' `Seats` with no most.
@@ -1615,8 +1615,8 @@ fn a_net_a_transition_function_puts_or_moves_into_a_carried_net_is_asked_the_sam
     let failed = failure(&firing);
     assert_eq!(
         failed.kind,
-        FailureKind::Unplaced,
-        "refused as the firing lands"
+        FailureKind::TransitionFunction,
+        "refused as the function moves it in"
     );
     assert!(is_refused(net_error(failed)), "{}", failed.error);
     assert_eq!(net.count(road.id()), 1, "the bus is back on the road");

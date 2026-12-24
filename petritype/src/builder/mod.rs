@@ -1236,8 +1236,8 @@ impl NetBuilder {
     /// ([`NetError::ParamNotSerializable`](crate::NetError::ParamNotSerializable)),
     /// so that no save fails, or loses a value unseen, because of a
     /// parameter. A `NaN`, a map whose keys JSON has no text for, a
-    /// `Some(None)` and a length or an instant finer than JSON keeps are
-    /// refused. A type is asked nothing beyond serde's traits, so what its
+    /// `Some(None)`, a length finer than JSON keeps and an instant that is no
+    /// whole millisecond, the step of a net's clock, are refused. A type is asked nothing beyond serde's traits, so what its
     /// `Serialize` leaves out, a field it skips, is not seen to be lost. A
     /// type that serde does not both write and read, a connection, a
     /// function or a `&'static str` among them, does not compile.

@@ -274,6 +274,43 @@ mod with_serde {
         kept(vec![EPOCH], vec![finer]);
     }
 
+    /// An instant is on the steps of a net's clock, a whole millisecond
+    /// (`rules/time.md` 5), whichever way it is given: as a value, or as
+    /// its text with more than three digits after the second.
+    #[test]
+    fn an_instant_finer_than_a_millisecond_is_refused_whichever_way_it_comes() {
+        let whole = EPOCH + PLAIN;
+        let why = "it is written as JSON and reads back as another value at nanos_since_epoch";
+        kept(EPOCH, whole);
+        for finer in [1_000, 999_999] {
+            refused(EPOCH, whole + Duration::from_nanos(finer), why);
+        }
+
+        let (templates, mut net) = shed(whole);
+        let text = json!("1970-01-01T00:00:01.500250Z");
+        let refused = net.apply_json(JsonCommand::SetParam {
+            param: "p".into(),
+            value: text.clone(),
+        });
+        assert!(
+            matches!(&refused, Err(CommandError::InvalidParam { param, .. }) if param == "p"),
+            "{refused:?}"
+        );
+        let mut form = net.to_json().expect("a save");
+        assert_eq!(form["params"]["p"], "1970-01-01T00:00:01.500Z");
+        form["params"]["p"] = text;
+        let refused = templates.restore(form).expect_err("refused").to_string();
+        assert!(
+            refused.starts_with("template \"Shed\": parameter \"p\": value does not parse as"),
+            "{refused}"
+        );
+        assert_eq!(
+            net.param::<SystemTime>("p"),
+            Some(&whole),
+            "nothing changed"
+        );
+    }
+
     #[test]
     fn a_number_that_is_not_finite_is_refused_wherever_it_is() {
         let no_way = "a number JSON has no way to write";

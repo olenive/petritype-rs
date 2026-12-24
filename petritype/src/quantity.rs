@@ -2287,3 +2287,433 @@ mod vectors {
         assert_eq!(replayed.values().sum::<usize>(), 429);
     }
 }
+
+/// Properties over numbers drawn at random from a fixed seed, so every run
+/// draws the same. `PROPTEST_CASES` sets how many.
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, FileFailurePersistence, RngSeed, TestRunner};
+
+    use super::*;
+
+    /// A number the properties draw and step through.
+    trait Drawn: Quantity + 'static {
+        const LOWEST: Self;
+
+        /// Numbers to a million either way: small ones, and for a real tenths,
+        /// where rounding shows most, beside any.
+        fn near() -> BoxedStrategy<Self>;
+        /// Numbers over the whole range, its ends among them.
+        fn wide() -> BoxedStrategy<Self>;
+        /// Its size, the end of the range where that would pass it.
+        fn size(self) -> Self;
+        /// The next number up.
+        fn next(self) -> Self;
+        /// `quarters` quarters of it.
+        fn part(self, quarters: u8) -> Self;
+        /// Whether `landed` is `limit`, or for a real no more than one
+        /// rounding step at the largest of `figures` away.
+        fn is_at(landed: Self, limit: Self, figures: [Self; 3]) -> bool;
+
+        /// Amounts, 0 or more, to a million.
+        fn amount() -> BoxedStrategy<Self> {
+            Self::near().prop_map(Self::size).boxed()
+        }
+    }
+
+    impl Drawn for i64 {
+        const LOWEST: Self = i64::MIN;
+
+        fn near() -> BoxedStrategy<Self> {
+            prop_oneof![-30_i64..=30, -1_000_000_i64..=1_000_000].boxed()
+        }
+
+        fn wide() -> BoxedStrategy<Self> {
+            prop_oneof![any::<i64>(), Just(i64::MIN), Just(i64::MAX), Self::near()].boxed()
+        }
+
+        fn size(self) -> Self {
+            self.saturating_abs()
+        }
+
+        fn next(self) -> Self {
+            self + 1
+        }
+
+        fn part(self, quarters: u8) -> Self {
+            Self::within(i128::from(self) * i128::from(quarters) / 4)
+        }
+
+        fn is_at(landed: Self, limit: Self, _: [Self; 3]) -> bool {
+            landed == limit
+        }
+    }
+
+    impl Drawn for f64 {
+        const LOWEST: Self = f64::MIN;
+
+        fn near() -> BoxedStrategy<Self> {
+            prop_oneof![
+                2 => (-30_i32..=30).prop_map(|tenths| f64::from(tenths) / 10.0),
+                1 => (-1_000_000_i32..=1_000_000).prop_map(|tenths| f64::from(tenths) / 10.0),
+                1 => -1e6..=1e6,
+            ]
+            .prop_map(|real| real + 0.0)
+            .boxed()
+        }
+
+        fn wide() -> BoxedStrategy<Self> {
+            prop_oneof![
+                proptest::num::f64::NORMAL,
+                Just(f64::MIN),
+                Just(f64::MAX),
+                Self::near()
+            ]
+            .boxed()
+        }
+
+        fn size(self) -> Self {
+            self.abs()
+        }
+
+        fn next(self) -> Self {
+            self.next_up()
+        }
+
+        fn part(self, quarters: u8) -> Self {
+            Self::within(self * (f64::from(quarters) / 4.0))
+        }
+
+        fn is_at(landed: Self, limit: Self, figures: [Self; 3]) -> bool {
+            let largest = figures.into_iter().map(f64::abs).fold(0.0, f64::max);
+            (landed - limit).abs() <= largest.next_up() - largest
+        }
+    }
+
+    /// Holds `check` to every case `drawn` gives.
+    fn hold<S: Strategy>(drawn: S, check: impl Fn(S::Value) -> Result<(), TestCaseError>) {
+        let config = Config {
+            failure_persistence: Some(Box::new(FileFailurePersistence::Off)),
+            rng_seed: RngSeed::Fixed(20_261_224),
+            ..Config::default()
+        };
+        if let Err(failed) = TestRunner::new(config).run(&drawn, check) {
+            panic!("{failed}");
+        }
+    }
+
+    fn some<Q: Drawn>(amount: BoxedStrategy<Q>) -> impl Strategy<Value = Option<Q>> {
+        proptest::option::of(amount)
+    }
+
+    /// A place's limits, and a number it may keep, at or above its minimum.
+    fn place<Q: Drawn>(number: BoxedStrategy<Q>) -> impl Strategy<Value = (QuantityLimits<Q>, Q)> {
+        ([number.clone(), number.clone(), number], any::<bool>()).prop_map(
+            |(mut numbers, bounded)| {
+                numbers.sort_by(|first, second| first.partial_cmp(second).unwrap());
+                let [minimum, number, capacity] = numbers;
+                let limits = QuantityLimits::new(minimum, bounded.then_some(capacity)).unwrap();
+                (limits, number)
+            },
+        )
+    }
+
+    /// Any holds, whether or not they would have fitted.
+    fn holds<Q: Drawn>(amount: BoxedStrategy<Q>) -> impl Strategy<Value = Vec<QuantityHold<Q>>> {
+        let each = (
+            some(amount.clone()),
+            some(amount.clone()),
+            some(amount),
+            any::<bool>(),
+        );
+        let each = each.prop_map(|(take, put, read, before_set)| QuantityHold {
+            before_set,
+            ..QuantityHold::of_firing(take, put, read)
+        });
+        proptest::collection::vec(each, 0..5)
+    }
+
+    #[test]
+    fn no_figure_but_what_is_present_and_the_limits_is_below_0_and_none_passes_the_range() {
+        fn of_kind<Q: Drawn>() {
+            let amounts = Q::wide().prop_map(Q::size).boxed();
+            let own = (
+                some(amounts.clone()),
+                some(amounts.clone()),
+                some(amounts.clone()),
+            );
+            hold(
+                (place(Q::wide()), holds(amounts), own),
+                |((limits, number), holds, (take, put, read))| {
+                    let standing = QuantityStanding::new(limits, number, &holds);
+                    for standing in [standing, standing.as_own_arcs_leave(take, put, read)] {
+                        let level = standing.level();
+                        let never_below_0 =
+                            [level.out, level.coming, level.available, standing.room()];
+                        for figure in never_below_0
+                            .into_iter()
+                            .chain(level.room)
+                            .chain(level.reading)
+                        {
+                            prop_assert!(figure >= Q::ZERO && figure <= Q::HIGHEST, "{level:?}");
+                        }
+                        prop_assert!(level.amount >= Q::LOWEST && level.amount <= Q::HIGHEST);
+                    }
+                    Ok(())
+                },
+            );
+        }
+        of_kind::<i64>();
+        of_kind::<f64>();
+    }
+
+    /// Each figure in one expression of `i128`, over the whole range.
+    #[test]
+    fn whole_figures_agree_with_exact_arithmetic() {
+        let amounts = i64::wide().prop_map(i64::size).boxed();
+        hold(
+            (place(i64::wide()), holds(amounts)),
+            |((limits, number), holds)| {
+                let level = QuantityStanding::new(limits, number, &holds).level();
+                let sum = |of: fn(&QuantityHold<i64>) -> i64| {
+                    holds.iter().map(|hold| i128::from(of(hold))).sum::<i128>()
+                };
+                let ended = |figure: i128| {
+                    i64::try_from(figure).unwrap_or(if figure < 0 { i64::MIN } else { i64::MAX })
+                };
+                let out = sum(|hold| hold.take);
+                let set_apart = sum(|hold| if hold.before_set { hold.take } else { 0 });
+                let coming = sum(|hold| hold.coming);
+                let number = i128::from(number);
+                let present = number + set_apart - out;
+                let floor = holds
+                    .iter()
+                    .filter_map(|hold| hold.read)
+                    .fold(limits.minimum, i64::max);
+                prop_assert_eq!(level.amount, ended(present));
+                prop_assert_eq!(level.out, ended(out));
+                prop_assert_eq!(level.available, ended((present - i128::from(floor)).max(0)));
+                let room = |capacity: i64| {
+                    ended((i128::from(capacity) - number - set_apart - coming).max(0))
+                };
+                prop_assert_eq!(level.room, limits.capacity.map(room));
+                let declared = if limits.capacity.is_some() { coming } else { 0 };
+                prop_assert_eq!(level.coming, ended(declared));
+                Ok(())
+            },
+        );
+    }
+
+    #[test]
+    fn a_take_of_exactly_what_is_available_fits_and_lands_at_the_minimum() {
+        fn of_kind<Q: Drawn>() {
+            hold(place(Q::near()), |(limits, number)| {
+                let standing = QuantityStanding::new(limits, number, &[]);
+                let available = standing.available();
+                prop_assert_eq!(standing.judge_take(available, None), vec![]);
+                prop_assert_eq!(standing.judge_take(available.next(), None).len(), 1);
+                let out = QuantityHold::of_firing(Some(available), None, None);
+                let landed = limits.landed(number, &out, None);
+                prop_assert_eq!(limits.removed(number, &[], available), Ok(landed));
+                prop_assert!(landed >= limits.minimum);
+                let figures = [number, limits.minimum, available];
+                prop_assert!(Q::is_at(landed, limits.minimum, figures), "{landed:?}");
+                Ok(())
+            });
+        }
+        of_kind::<i64>();
+        of_kind::<f64>();
+    }
+
+    #[test]
+    fn a_put_of_exactly_the_room_fits_and_lands_at_the_capacity() {
+        fn of_kind<Q: Drawn>() {
+            hold(place(Q::near()), |(limits, number)| {
+                let Some(capacity) = limits.capacity else {
+                    return Ok(());
+                };
+                let standing = QuantityStanding::new(limits, number, &[]);
+                let room = standing.room();
+                prop_assert_eq!(standing.judge_put(room, None), None);
+                prop_assert!(standing.judge_put(room.next(), None).is_some());
+                let coming = QuantityHold::of_firing(None, Some(room), None);
+                let landed = limits.landed(number, &coming, Some(room));
+                prop_assert_eq!(limits.added(number, &[], room), Ok(landed));
+                prop_assert!(landed <= capacity);
+                let figures = [number, capacity, room];
+                prop_assert!(Q::is_at(landed, capacity, figures), "{landed:?}");
+                Ok(())
+            });
+        }
+        of_kind::<i64>();
+        of_kind::<f64>();
+    }
+
+    #[test]
+    fn as_much_as_fits_is_the_largest_amount_that_fits_at_every_arc() {
+        fn of_kind<Q: Drawn>() {
+            let held = || (place(Q::near()), holds(Q::amount()));
+            let most = some(Q::amount()).prop_map(|most| most.filter(|&most| most > Q::ZERO));
+            hold((held(), held(), most), |(source, target, most)| {
+                let [source, target] = [source, target]
+                    .map(|((limits, number), holds)| QuantityStanding::new(limits, number, &holds));
+                let places =
+                    [(source, true), (target, false)].map(|(standing, takes)| NamedAmountAt {
+                        standing,
+                        takes,
+                        puts: !takes,
+                    });
+                let fits = as_much_as_fits(&places, Q::ZERO, most).unwrap().unwrap();
+                let judged = |amount| {
+                    source.judge_take(amount, None).is_empty()
+                        && target.judge_put(amount, None).is_none()
+                };
+                prop_assert!(judged(fits));
+                prop_assert!(most == Some(fits) || !judged(fits.next()));
+                prop_assert!(most.is_none_or(|most| fits <= most));
+                prop_assert_eq!(
+                    as_much_as_fits(&places, fits.next(), None)
+                        .unwrap()
+                        .is_some(),
+                    { judged(fits.next()) }
+                );
+                Ok(())
+            });
+        }
+        of_kind::<i64>();
+        of_kind::<f64>();
+    }
+
+    /// An act of the story below, each amount a number of quarters of what
+    /// fits, so that five is one that does not.
+    #[derive(Debug, Clone)]
+    enum Act {
+        Launch { take: u8, put: u8, read: u8 },
+        Land(prop::sample::Index),
+        Fail(prop::sample::Index),
+        Add(u8),
+        Remove(u8),
+        Set { above: Option<u8> },
+    }
+
+    fn act() -> impl Strategy<Value = Act> {
+        let quarters = || 0_u8..=5;
+        prop_oneof![
+            3 => (quarters(), quarters(), prop_oneof![3 => Just(0_u8), 1 => quarters()])
+                .prop_map(|(take, put, read)| Act::Launch { take, put, read }),
+            2 => any::<prop::sample::Index>().prop_map(Act::Land),
+            1 => any::<prop::sample::Index>().prop_map(Act::Fail),
+            1 => quarters().prop_map(Act::Add),
+            1 => quarters().prop_map(Act::Remove),
+            1 => proptest::option::of(quarters()).prop_map(|above| Act::Set { above }),
+        ]
+    }
+
+    /// A story of acts at one place. The number kept is within the limits
+    /// after each, but where a set to what was present put it a step below
+    /// the minimum; a whole one is what exact arithmetic gives.
+    #[test]
+    fn whatever_is_judged_to_fit_ends_within_the_limits() {
+        fn of_kind<Q: Drawn>(exact: impl Fn(Q) -> i128) {
+            let places = prop_oneof![place(Q::near()), place(Q::wide())];
+            let acts = proptest::collection::vec(act(), 1..18);
+            hold((places, acts), |((limits, first), acts)| {
+                let mut number = first;
+                let mut kept = exact(first);
+                let mut lowest = limits.minimum;
+                let mut firings: Vec<(QuantityHold<Q>, Option<Q>)> = Vec::new();
+                for act in acts {
+                    let held: Vec<_> = firings.iter().map(|&(hold, _)| hold).collect();
+                    let standing = QuantityStanding::new(limits, number, &held);
+                    let part = |figure: Q, quarters| {
+                        Some(figure.part(quarters)).filter(|&part| part > Q::ZERO)
+                    };
+                    match act {
+                        Act::Launch { take, put, read } => {
+                            let take = part(standing.available(), take);
+                            let left = standing.as_own_arcs_leave(take, None, None);
+                            let put = part(left.room(), put);
+                            let read = part(left.available(), read);
+                            let fits = take
+                                .is_none_or(|take| standing.judge_take(take, read).is_empty())
+                                && put.is_none_or(|put| left.judge_put(put, None).is_none())
+                                && read.is_none_or(|read| standing.judge_read(read).is_none());
+                            if fits {
+                                firings.push((QuantityHold::of_firing(take, put, read), put));
+                            }
+                        }
+                        Act::Land(which) if !firings.is_empty() => {
+                            let (hold, put) = firings.remove(which.index(held.len()));
+                            number = limits.landed(number, &hold, put);
+                            let take = if hold.before_set { Q::ZERO } else { hold.take };
+                            kept += exact(put.unwrap_or(Q::ZERO)) - exact(take);
+                        }
+                        Act::Fail(which) if !firings.is_empty() => {
+                            let (hold, _) = firings.remove(which.index(held.len()));
+                            let before = number;
+                            number = limits.failed(number, &hold);
+                            if hold.before_set {
+                                kept += exact(hold.take);
+                            } else {
+                                prop_assert_eq!(number, before);
+                            }
+                        }
+                        Act::Land(_) | Act::Fail(_) => {}
+                        Act::Add(quarters) => {
+                            if let Some(amount) = part(standing.room(), quarters)
+                                && let Ok(after) = limits.added(number, &held, amount)
+                            {
+                                number = after;
+                                kept += exact(amount);
+                            }
+                        }
+                        Act::Remove(quarters) => {
+                            if let Some(amount) = part(standing.available(), quarters)
+                                && let Ok(after) = limits.removed(number, &held, amount)
+                            {
+                                number = after;
+                                kept -= exact(amount);
+                            }
+                        }
+                        Act::Set { above } => {
+                            let present = standing.level().amount;
+                            let value = above.map_or(present, |quarters| {
+                                let above = standing.above(limits.minimum).part(quarters);
+                                Q::within(limits.minimum.reckoned() + above.reckoned())
+                            });
+                            if let Ok(after) = limits.set_to(number, &held, value) {
+                                prop_assert_eq!(after, value);
+                                number = after;
+                                kept = exact(value);
+                                lowest = smaller(limits.minimum, value);
+                                for (hold, _) in &mut firings {
+                                    *hold = hold.as_a_set_leaves();
+                                }
+                            }
+                        }
+                    }
+                    prop_assert!(number >= lowest && number <= limits.top(), "{number:?}");
+                    prop_assert_eq!(exact(number), kept);
+                }
+                Ok(())
+            });
+        }
+        of_kind::<i64>(i128::from);
+        of_kind::<f64>(|_| 0); // a real is held to its limits alone
+    }
+
+    #[test]
+    fn a_save_of_whole_numbers_writes_what_every_firing_failing_would_leave() {
+        hold(
+            (place(i64::near()), holds(i64::amount())),
+            |((limits, number), holds)| {
+                let left = holds
+                    .iter()
+                    .fold(number, |number, hold| limits.failed(number, hold));
+                prop_assert_eq!(limits.saved(number, &holds), left);
+                Ok(())
+            },
+        );
+    }
+}

@@ -171,7 +171,9 @@ what; `in-python.md` is its twin.
     reaches that net and the nets inside it; the nets around it are the
     scope's until it ends. There a result that has come back around
     keeps its thread until the scope ends, and a try due around is not
-    launched (`firing.md` 2).
+    launched (`firing.md` 2). A run holds the nets around it so until it
+    ends, so no firing there takes hold of its net while it sleeps
+    (`time.md` 21).
 
 ## An abandoned transition function
 

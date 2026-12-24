@@ -97,6 +97,8 @@ nor a subnet place has a dashed outline.
     - a change at a place the reach does not name or the net lacks;
     - a put of a token not of its place's type, or whose key cannot be
       read (`nets-and-tokens.md` 12);
+    - a put of a token one of whose nets may not enter (rule 19), or
+      two of whose nets share a name;
     - a put beyond an entry's most, or where it puts nothing;
     - a removal beyond an entry's most, or where it removes nothing;
     - a removal of a token the place does not hold, of a token a firing

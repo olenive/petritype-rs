@@ -176,8 +176,39 @@ fn an_arc_named_must_be_an_input_arc_of_the_transition_that_takes() {
     assert!(named_arcs(|out| out.named("out").at_most_as_many_as("n")).is_ok());
 }
 
+/// A least above a most that follows an arc that takes a number is refused
+/// as one above a most that is a number, since no firing could keep to it.
+#[test]
+fn a_least_above_what_the_arc_its_most_follows_takes_is_refused() {
+    let net = |least: u32| {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("In");
+        let out = b.place::<u32>("Out");
+        b.transition(
+            "Copy",
+            (TakeArc::new(inbox).list_of(2).named("letters"),),
+            (out.named("copies")
+                .at_least(least)
+                .at_most_as_many_as("letters"),),
+            |letters: Vec<Lent<u32>>| (letters.iter().map(|each| **each).collect::<Vec<_>>(),),
+        );
+        b.build()
+    };
+    assert!(net(2).is_ok());
+    let refused = net(3).expect_err("no firing could keep to it");
+    assert!(
+        matches!(&refused, BuildError::InvalidOutputCount { arc, .. } if arc == "copies"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "output arc \"copies\" of transition \"Copy\" declares 3..as many as letters, a least \
+         above its most: no firing can keep to it"
+    );
+}
+
 /// An arc cannot pass on more tokens than its input arc takes, where that
-/// arc takes a number.
+/// arc takes a number: neither its count, its least nor its most is above.
 #[test]
 fn an_arc_passes_on_no_more_than_its_input_arc_takes() {
     let net = |declare: fn(PlaceRef<u32>) -> OutputArc<u32>| {
@@ -192,9 +223,44 @@ fn an_arc_passes_on_no_more_than_its_input_arc_takes() {
         );
         b.build()
     };
-    let why = invalid(net(|out| out.named("out").passing_on("pair").count(3)));
-    assert!(why.starts_with("passes on pair, which takes 2"), "{why}");
-    invalid(net(|out| out.named("out").passing_on("pair").at_most(3)));
+    for (declares, declared) in [
+        (
+            (|out: PlaceRef<u32>| out.named("out").passing_on("pair").count(3))
+                as fn(PlaceRef<u32>) -> OutputArc<u32>,
+            "3",
+        ),
+        (|out| out.named("out").passing_on("pair").at_most(3), "0..3"),
+        (
+            |out| out.named("out").passing_on("pair").at_least(3),
+            "3..as many as pair",
+        ),
+        (
+            |out| {
+                let out = out.named("out").passing_on("pair");
+                out.at_least(3).at_most_as_many_as("pair")
+            },
+            "3..as many as pair",
+        ),
+        (
+            |out| {
+                let out = out.named("out").passing_on("pair");
+                out.at_least(3).at_most_any()
+            },
+            "3..any",
+        ),
+    ] {
+        assert_eq!(
+            invalid(net(declares)),
+            format!(
+                "passes on pair, which takes 2, and declares {declared}: it cannot pass on more \
+                 than that arc took. Declare 2 or fewer, or leave the number out to pass on all \
+                 it took"
+            )
+        );
+    }
+    assert!(net(|out| out.named("out").passing_on("pair").at_least(2)).is_ok());
+    let any = |out: PlaceRef<u32>| out.named("out").passing_on("pair").at_most_any();
+    assert!(net(any).is_ok());
     assert!(net(|out| out.named("out").passing_on("pair").count(2)).is_ok());
     assert!(net(|out| out.named("out").passing_on("pair").at_most(1)).is_ok());
     assert!(net(|out| out.named("out").passing_on("pair")).is_ok());

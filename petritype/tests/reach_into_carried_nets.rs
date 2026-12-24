@@ -337,7 +337,7 @@ fn a_reach_entry_no_firing_can_keep_to_is_refused_at_build() {
         "{at} declares a most of 0 for what the transition function puts: an entry where it puts \
          no token states only what it removes, with removes, removes_at_least or removes_at_most"
     );
-    let cases: [(Reach, u32, String); 15] = [
+    let cases: [(Reach, u32, String); 17] = [
         (
             Reach::new("Seats").count(0),
             1,
@@ -379,6 +379,14 @@ fn a_reach_entry_no_firing_can_keep_to_is_refused_at_build() {
             format!("{at} declares 3..2, a least above its most: no firing can keep to it"),
         ),
         (
+            Reach::new("Seats").at_least(2).at_most_as_many_as("rider"),
+            1,
+            format!(
+                "{at} declares 2..as many as rider, a least above its most: no firing can keep \
+                 to it"
+            ),
+        ),
+        (
             Reach::new("Seats").as_many_as("nobody"),
             1,
             format!("{at} names \"nobody\", which is no input arc of its transition"),
@@ -404,7 +412,16 @@ fn a_reach_entry_no_firing_can_keep_to_is_refused_at_build() {
             1,
             format!(
                 "{at} passes on rider, which takes 1, and declares 2: it cannot pass on more than \
-                 that arc took"
+                 that arc took. Declare 1 or fewer, or leave the number out to pass on all it took"
+            ),
+        ),
+        (
+            Reach::new("Seats").passing_on("rider").at_least(2),
+            1,
+            format!(
+                "{at} passes on rider, which takes 1, and declares 2..as many as rider: it cannot \
+                 pass on more than that arc took. Declare 1 or fewer, or leave the number out to \
+                 pass on all it took"
             ),
         ),
         (

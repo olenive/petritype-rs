@@ -325,8 +325,11 @@ impl Arc<'_> {
             )));
         }
         let (least, most) = self.fixed(&count);
+        // A most that follows the arc passed on is what that arc takes, so a
+        // least above it asks for more than there is to pass on.
         if let (Some(least), Some(most)) = (least, most)
             && least > most
+            && (passes_on.is_none() || count.names().is_none())
         {
             return Err(self.invalid(format!(
                 "declares {count}, a least above its most: no firing can keep to it"
@@ -334,12 +337,15 @@ impl Arc<'_> {
         }
         if let Some(passed) = passes_on
             && let Some(took) = self.takes_a_number(passed)
-            && let Some(most) = most
-            && most > took
+            && [least, most]
+                .into_iter()
+                .flatten()
+                .any(|number| number > took)
         {
             return Err(self.invalid(format!(
                 "passes on {}, which takes {took}, and declares {count}: it cannot pass on more \
-                 than that arc took",
+                 than that arc took. Declare {took} or fewer, or leave the number out to pass on \
+                 all it took",
                 self.slot.input_names[passed]
             )));
         }

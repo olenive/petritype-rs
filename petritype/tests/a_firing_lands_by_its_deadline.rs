@@ -17,9 +17,9 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
     AskFiring, BuildError, Clock, DeadlineFailed, DeadlinePassed, Event, ExternalState,
-    FailureKind, FiringFailed, FiringInfo, Guard, Launch, Lent, Loan, ManualTime, Net, NetBuilder,
-    NetError, Outcome, Parameter, TakeArc, TimedOut, Timing, TimingRefusal, TransitionId,
-    control::Value,
+    FailureKind, FiringFailed, FiringInfo, FunctionUse, Guard, Launch, Lent, Loan, ManualTime, Net,
+    NetBuilder, NetError, Outcome, Parameter, TakeArc, TimedOut, Timing, TimingRefusal,
+    TransitionId, control::Value,
 };
 
 mod support;
@@ -191,7 +191,14 @@ fn a_deadline_is_refused_as_a_timing_is() {
     assert_eq!(
         b.build().err(),
         Some(BuildError::DuplicateFunctionName {
-            name: "soon".into()
+            name: "soon".into(),
+            given: Box::new(FunctionUse::DeadlineOf {
+                transition: "Glaze".into()
+            }),
+            first: Box::new(FunctionUse::TimingOf {
+                transition: "Glaze".into()
+            }),
+            why: "is another function".into(),
         })
     );
 }

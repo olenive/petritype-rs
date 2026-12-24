@@ -892,6 +892,10 @@ fn one_name_stands_for_one_function_among_binding_functions_guards_and_filters()
         Err(error @ BuildError::DuplicateFunctionName { .. }) => error.to_string(),
         other => panic!("{other:?}"),
     };
+    let ending = "; a name names one function in \
+                  a net, among its filters, guards, priorities, selector, timings, deadlines, \
+                  waits between tries, placement functions and binding functions: name the two \
+                  apart";
     let made = || BindingFunction::function("share", ("a",), ("a",), share);
     two(made(), made(), None).expect("one function on two transitions is one name");
     assert_eq!(
@@ -900,12 +904,47 @@ fn one_name_stands_for_one_function_among_binding_functions_guards_and_filters()
             BindingFunction::function("share", ("a",), ("a",), share_first),
             None
         )),
-        "two different functions are named \"share\""
+        format!(
+            "the binding function of transition \"Other\" is named \"share\", as a function of the \
+             binding function of transition \"Merge\" is, but is another function{ending}"
+        )
     );
     let guard = Guard::function("share", ("a",), |a: &[&u32]| !a.is_empty());
     assert_eq!(
         duplicate(two(made(), made(), Some(guard))),
-        "two different functions are named \"share\"",
+        format!(
+            "the guard of transition \"Other\" is named \"share\", as a function of the binding \
+             function of transition \"Merge\" is, but is another function{ending}"
+        ),
         "a guard named as a binding function"
+    );
+
+    // One function whose answer is of the arcs the other way round is two.
+    type Two<'a> = Option<(Vec<&'a u32>, Vec<&'a u32>)>;
+    fn both<'a>(a: Candidates<'a, u32>, b: Candidates<'a, u32>) -> Two<'a> {
+        Some((a.to_vec(), b.to_vec()))
+    }
+    let mut b = NetBuilder::new();
+    let left = b.place::<u32>("Left");
+    let right = b.place::<u32>("Right");
+    for (transition, gives) in [("Merge", ("a", "b")), ("Other", ("b", "a"))] {
+        b.transition(
+            transition,
+            (
+                ResetArc::new(left).named("a"),
+                ResetArc::new(right).named("b"),
+            ),
+            (),
+            |_: Vec<Lent<u32>>, _: Vec<Lent<u32>>| (),
+        )
+        .binding_function(BindingFunction::function("share", ("a", "b"), gives, both));
+    }
+    assert_eq!(
+        duplicate(b.build()),
+        format!(
+            "the binding function of transition \"Other\" is named \"share\", as a function of the \
+             binding function of transition \"Merge\" is, but it gives [\"b\", \"a\"] where that \
+             gives [\"a\", \"b\"], and so is another function{ending}"
+        )
     );
 }

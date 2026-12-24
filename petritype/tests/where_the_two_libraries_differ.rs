@@ -133,24 +133,3 @@ fn the_time_until_a_recheck_fails_with_the_guard_it_asks() {
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"no view"));
     assert_eq!(net.next_due(), None, "and ends the recheck");
 }
-
-/// An output arc of a least of 2 and a most of as many as an arc of one
-/// token took, which no firing could keep to, is refused when the net is
-/// built, where Python builds it.
-#[test]
-fn a_least_above_what_an_arc_of_one_token_takes_is_refused_at_build() {
-    let mut b = NetBuilder::new();
-    let inbox = b.place::<u32>("Inbox");
-    let out = b.place::<u32>("Out");
-    b.transition(
-        "Copy",
-        (TakeArc::new(inbox).named("letter"),),
-        (out.named("copies").at_least(2).at_most_as_many_as("letter"),),
-        |letter: Lent<u32>| (vec![*letter],),
-    );
-    let refused = b.build().expect_err("no firing could keep to it");
-    assert!(
-        matches!(&refused, BuildError::InvalidOutputCount { arc, .. } if arc == "copies"),
-        "{refused:?}"
-    );
-}

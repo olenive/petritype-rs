@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use petritype::{
-    BuildError, Filter, Guard, GuardInfo, GuardRefusal, InhibitorArc, Inputs, KeyKind, Lent, Net,
-    NetBuilder, Param, PlaceRef, ReadArc, ResetArc, SurveyArc, TakeArc,
+    BuildError, Filter, FunctionUse, Guard, GuardInfo, GuardRefusal, InhibitorArc, Inputs, KeyKind,
+    Lent, Net, NetBuilder, Param, PlaceRef, ReadArc, ResetArc, SurveyArc, TakeArc,
 };
 
 mod support;
@@ -781,7 +781,7 @@ fn a_guard_and_a_filter_may_not_share_a_name() {
     .guard(Guard::function("small", ("n",), |n: &u32| *n < 5));
     assert!(matches!(
         b.build(),
-        Err(BuildError::DuplicateFunctionName { name }) if name == "small"
+        Err(BuildError::DuplicateFunctionName { name, .. }) if name == "small"
     ));
 
     let mut b = NetBuilder::new();
@@ -819,6 +819,130 @@ fn a_guard_and_a_filter_may_not_share_a_name() {
             );
         }
     }
+}
+
+/// What the refusal of two functions under one name says: where each is
+/// given, which arc and transition, and why they are two, by the kinds of
+/// function where one is given as both.
+#[test]
+fn a_name_given_twice_is_refused_with_where_and_why() {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // a filter's and a guard's own form
+    fn heavy(kilos: &u32) -> bool {
+        *kilos > 20
+    }
+    let ending = "; a name names one function in a net, among its filters, guards, priorities, \
+                  selector, timings, deadlines, waits between tries, placement functions and \
+                  binding functions: name the two apart";
+    let refused = |filter: Filter, guard: Guard| {
+        let mut b = NetBuilder::new();
+        let dock = b.place::<u32>("Dock");
+        b.transition(
+            "Load",
+            (TakeArc::new(dock).filter(filter).named("parcel"),),
+            (),
+            |_: Lent<u32>| (),
+        );
+        b.transition(
+            "Ship",
+            (TakeArc::new(dock).named("parcel"),),
+            (),
+            |_: Lent<u32>| (),
+        )
+        .guard(guard);
+        b.build().map(drop).expect_err("two functions")
+    };
+    let same = refused(
+        Filter::function("heavy", heavy),
+        Guard::function("heavy", ("parcel",), heavy),
+    );
+    assert_eq!(
+        same.to_string(),
+        format!(
+            "the guard of transition \"Ship\" is named \"heavy\", as a function of input arc \
+             \"parcel\" of transition \"Load\" is, but it is a guard where that is a filter, \
+             and so another function{ending}"
+        )
+    );
+    let BuildError::DuplicateFunctionName {
+        name,
+        given,
+        first,
+        why,
+    } = same
+    else {
+        panic!("{same:?}");
+    };
+    assert_eq!(name, "heavy");
+    assert_eq!(
+        *given,
+        FunctionUse::GuardOf {
+            transition: "Ship".into()
+        }
+    );
+    assert_eq!(
+        *first,
+        FunctionUse::FilterOf {
+            transition: "Load".into(),
+            arc: "parcel".into(),
+            over_all: false
+        }
+    );
+    assert_eq!(
+        why,
+        "it is a guard where that is a filter, and so another function"
+    );
+    let two = refused(
+        Filter::function("heavy", |kilos: &u32| *kilos > 30),
+        Guard::function("heavy", ("parcel",), heavy),
+    );
+    assert_eq!(
+        two.to_string(),
+        format!(
+            "the guard of transition \"Ship\" is named \"heavy\", as a function of input arc \
+             \"parcel\" of transition \"Load\" is, but is another function{ending}"
+        )
+    );
+
+    // Within one transition the guard comes first, so the filter is the one
+    // refused; and one guard that asks for other names is two.
+    let mut b = NetBuilder::new();
+    let dock = b.place::<u32>("Dock");
+    b.transition(
+        "Load",
+        (TakeArc::new(dock)
+            .filter(Filter::all_of([Filter::function("heavy", heavy)]))
+            .named("parcel"),),
+        (),
+        |_: Lent<u32>| (),
+    )
+    .guard(Guard::function("heavy", ("parcel",), heavy));
+    assert_eq!(
+        b.build().map(drop).unwrap_err().to_string(),
+        format!(
+            "input arc \"parcel\" of transition \"Load\" has a filter named \"heavy\", as a \
+             function of the guard of transition \"Load\" is, but it is a filter where that is a \
+             guard, and so another function{ending}"
+        )
+    );
+    let mut b = NetBuilder::new();
+    let dock = b.place::<u32>("Dock");
+    for (transition, arc) in [("Load", "parcel"), ("Ship", "crate")] {
+        b.transition(
+            transition,
+            (TakeArc::new(dock).named(arc),),
+            (),
+            |_: Lent<u32>| (),
+        )
+        .guard(Guard::function("heavy", (arc,), heavy));
+    }
+    assert_eq!(
+        b.build().map(drop).unwrap_err().to_string(),
+        format!(
+            "the guard of transition \"Ship\" is named \"heavy\", as a function of the guard of \
+             transition \"Load\" is, but it asks for [\"crate\"] where that asks for \
+             [\"parcel\"], and so is another function{ending}"
+        )
+    );
 }
 
 /// A designer's guard named by the empty string is refused: the wire and

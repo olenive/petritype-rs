@@ -8,9 +8,9 @@ use std::time::Duration;
 use petritype::control::{Control, Value};
 use petritype::drivers::{Limits, Mode, run};
 use petritype::{
-    BuildError, Event, FunctionRefusal, Guard, InhibitorArc, Launch, Lent, Net, NetBuilder,
-    NetError, Offered, Outranked, PressError, Priority, PriorityInfo, ReadArc, SelectionFault,
-    Selector, Stepping, TakeArc, TransitionId, TransitionStatus,
+    BuildError, Event, FunctionRefusal, FunctionUse, Guard, InhibitorArc, Launch, Lent, Net,
+    NetBuilder, NetError, Offered, Outranked, PressError, Priority, PriorityInfo, ReadArc,
+    SelectionFault, Selector, Stepping, TakeArc, TransitionId, TransitionStatus,
 };
 
 mod support;
@@ -543,7 +543,14 @@ fn a_priority_and_a_selector_are_under_the_one_name_rule() {
     assert_eq!(
         b.build().unwrap_err(),
         BuildError::DuplicateFunctionName {
-            name: "rank".into()
+            name: "rank".into(),
+            given: Box::new(FunctionUse::GuardOf {
+                transition: "Take".into()
+            }),
+            first: Box::new(FunctionUse::PriorityOf {
+                transition: "Take".into()
+            }),
+            why: "is another function".into(),
         }
     );
 
@@ -557,7 +564,12 @@ fn a_priority_and_a_selector_are_under_the_one_name_rule() {
     assert_eq!(
         b.build().unwrap_err(),
         BuildError::DuplicateFunctionName {
-            name: "rank".into()
+            name: "rank".into(),
+            given: Box::new(FunctionUse::PriorityOf {
+                transition: "Take".into()
+            }),
+            first: Box::new(FunctionUse::NetSelector),
+            why: "is another function".into(),
         }
     );
 

@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
-    BuildError, Does, Event, FailureKind, FiringId, Guard, InputToken, Launch, Lent, Loan, Named,
-    Net, NetBuilder, NetError, Outcome, OutputArc, OutputArcRef, OutputFault, OutputRefused,
-    Outputs, Panicked, PassOn, PlaceId, PlaceRef, PlacedToken, Placement, PlacementError,
-    PlacementFunction, ResetArc, TakeArc, TokenId, TransitionId,
+    BuildError, Does, Event, FailureKind, FiringId, FunctionUse, Guard, InputToken, Launch, Lent,
+    Loan, Named, Net, NetBuilder, NetError, Outcome, OutputArc, OutputArcRef, OutputFault,
+    OutputRefused, Outputs, Panicked, PassOn, PlaceId, PlaceRef, PlacedToken, Placement,
+    PlacementError, PlacementFunction, ResetArc, TakeArc, TokenId, TransitionId,
 };
 
 mod support;
@@ -1092,7 +1092,14 @@ fn a_placement_function_s_name_is_refused_as_a_guard_s_would_be() {
     assert_eq!(
         split("check", "check").unwrap_err(),
         BuildError::DuplicateFunctionName {
-            name: String::from("check")
+            name: String::from("check"),
+            given: Box::new(FunctionUse::GuardOf {
+                transition: String::from("Split")
+            }),
+            first: Box::new(FunctionUse::PlacementOf {
+                transition: String::from("Split")
+            }),
+            why: String::from("is another function"),
         }
     );
     let empty = split("", "positive").unwrap_err();
@@ -1155,7 +1162,14 @@ fn a_placement_function_s_name_is_refused_as_a_guard_s_would_be() {
     assert_eq!(
         both(false).unwrap_err(),
         BuildError::DuplicateFunctionName {
-            name: String::from("route")
+            name: String::from("route"),
+            given: Box::new(FunctionUse::PlacementOf {
+                transition: String::from("Second")
+            }),
+            first: Box::new(FunctionUse::PlacementOf {
+                transition: String::from("First")
+            }),
+            why: String::from("is another function"),
         }
     );
 }

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use crate::arc::{ArcKind, Count, Does};
 use crate::erased::RoutingProblem;
-use crate::error::{BuildError, FunctionRefusal, Named, NetError};
+use crate::error::{BuildError, FunctionRefusal, FunctionUse, Named, NetError};
 use crate::filter::{Comparison, Filter};
 use crate::guard::GuardInfo;
 use crate::ids::{FiringId, PlaceId, TransitionId};
@@ -105,6 +105,100 @@ impl NetBuilder {
 }
 
 impl NetBuilder {
+    /// Each designer's function given to the net, by its name, with where
+    /// it is given and what tells it from another: the selector, the
+    /// priorities, the timings, the net-time deadlines, the waits between
+    /// tries, the placement functions and the binding functions, each in
+    /// transition order, then transition by transition its guards and its
+    /// arcs' filters. Of two under one name the later is refused, so the
+    /// order is the Python library's.
+    fn designers(&self) -> Vec<(&str, FunctionUse, Designed<'_>)> {
+        fn timed(function: &crate::timing::TimingFunction) -> (&str, Designed<'_>) {
+            let designed = Designed::Timing(function.function, function.asks());
+            (function.name(), designed)
+        }
+        let mut found = Vec::new();
+        if let Some(selector) = &self.selector {
+            let designed = Designed::Selector(selector.function);
+            found.push((selector.name(), FunctionUse::NetSelector, designed));
+        }
+        for slot in &self.transitions {
+            if let Some(function) = slot.priority.function() {
+                let designed = Designed::Priority(function.function, function.asks());
+                let transition = slot.name.clone();
+                let given = FunctionUse::PriorityOf { transition };
+                found.push((function.name(), given, designed));
+            }
+        }
+        for slot in &self.transitions {
+            if let Some(function) = slot.timing.as_ref().and_then(|each| each.function_info()) {
+                let (name, designed) = timed(function);
+                let transition = slot.name.clone();
+                found.push((name, FunctionUse::TimingOf { transition }, designed));
+            }
+        }
+        for slot in &self.transitions {
+            let deadline = slot.net_time_deadline.as_ref();
+            if let Some(function) = deadline.and_then(|each| each.function_info()) {
+                let (name, designed) = timed(function);
+                let transition = slot.name.clone();
+                found.push((name, FunctionUse::DeadlineOf { transition }, designed));
+            }
+        }
+        // The net's before those of the transitions, which hold it too.
+        let net_wait = self.wait_between_tries.as_ref();
+        if let Some(function) = net_wait.and_then(|each| each.function_info()) {
+            let (name, designed) = timed(function);
+            found.push((name, FunctionUse::NetWait, designed));
+        }
+        for slot in &self.transitions {
+            let wait = slot.wait_between_tries.as_ref();
+            if let Some(function) = wait.and_then(|each| each.function_info()) {
+                let (name, designed) = timed(function);
+                let transition = slot.name.clone();
+                found.push((name, FunctionUse::WaitOf { transition }, designed));
+            }
+        }
+        for slot in &self.transitions {
+            if let Some((name, function)) = &slot.placement_function {
+                let transition = slot.name.clone();
+                let given = FunctionUse::PlacementOf { transition };
+                found.push((name.as_str(), given, Designed::Placement(*function)));
+            }
+        }
+        for slot in &self.transitions {
+            // A standard binding function has no function of its own.
+            let binding = slot.binding_function.as_ref();
+            if let Some(function) = binding.filter(|function| !function.is_standard()) {
+                let (asks, gives) = (function.asks(), function.gives());
+                let designed = Designed::Binding(function.type_id(), asks, gives);
+                let transition = slot.name.clone();
+                let given = FunctionUse::BindingFunctionOf { transition };
+                found.push((function.name(), given, designed));
+            }
+        }
+        for slot in &self.transitions {
+            let guards = slot.guard.iter().flat_map(|guard| guard.designers());
+            for (name, (function, asks)) in guards {
+                let transition = slot.name.clone();
+                let given = FunctionUse::GuardOf { transition };
+                found.push((name, given, Designed::Guard(function, asks)));
+            }
+            for (arc, filter) in slot.input_names.iter().zip(&slot.filters) {
+                let filters = filter.iter().flat_map(|filter| filter.designers());
+                for (name, function) in filters {
+                    let given = FunctionUse::FilterOf {
+                        transition: slot.name.clone(),
+                        arc: arc.clone(),
+                        over_all: function.2,
+                    };
+                    found.push((name, given, Designed::Filter(function)));
+                }
+            }
+        }
+        found
+    }
+
     /// Checks the declarations and produces the net.
     ///
     /// The fresh net holds the seeded marking, an empty event log, and every
@@ -685,83 +779,7 @@ impl NetBuilder {
         // selector is known by its name on the wire and in a drawing, so one
         // name stands for one function in a net.
         let mut named = std::collections::HashMap::new();
-        let selector = self
-            .selector
-            .iter()
-            .map(|selector| (selector.name(), Designed::Selector(selector.function)));
-        let functions =
-            self.transitions
-                .iter()
-                .flat_map(|slot| {
-                    let filters = slot
-                        .filters
-                        .iter()
-                        .flatten()
-                        .flat_map(|filter| filter.designers())
-                        .map(|(name, function)| (name, Designed::Filter(function)));
-                    let guards =
-                        slot.guard.iter().flat_map(|guard| guard.designers()).map(
-                            |(name, (function, asks))| (name, Designed::Guard(function, asks)),
-                        );
-                    let priority = slot.priority.function().map(|function| {
-                        (
-                            function.name(),
-                            Designed::Priority(function.function, function.asks()),
-                        )
-                    });
-                    // A net-time deadline is a timing function as a timing is,
-                    // and so is a wait between tries.
-                    let timing = slot
-                        .timing
-                        .iter()
-                        .chain(&slot.net_time_deadline)
-                        .chain(&slot.wait_between_tries)
-                        .filter_map(crate::timing::Timing::function_info)
-                        .map(|function| {
-                            (
-                                function.name(),
-                                Designed::Timing(function.function, function.asks()),
-                            )
-                        });
-                    let placement = slot
-                        .placement_function
-                        .iter()
-                        .map(|(name, function)| (name.as_str(), Designed::Placement(*function)));
-                    // A standard binding function has no function of its own.
-                    let binding = slot
-                        .binding_function
-                        .iter()
-                        .filter(|function| !function.is_standard())
-                        .map(|function| {
-                            (
-                                function.name(),
-                                Designed::Binding(
-                                    function.type_id(),
-                                    function.asks(),
-                                    function.gives(),
-                                ),
-                            )
-                        });
-                    filters
-                        .chain(guards)
-                        .chain(placement)
-                        .chain(binding)
-                        .chain(priority)
-                        .chain(timing)
-                })
-                .chain(selector)
-                .chain(
-                    self.wait_between_tries
-                        .iter()
-                        .filter_map(crate::timing::Timing::function_info)
-                        .map(|function| {
-                            (
-                                function.name(),
-                                Designed::Timing(function.function, function.asks()),
-                            )
-                        }),
-                );
-        for (name, function) in functions {
+        for (name, given, function) in self.designers() {
             let timing = matches!(function, Designed::Timing(..));
             let binding = matches!(function, Designed::Binding(..));
             if STANDARD.contains(&name)
@@ -773,10 +791,21 @@ impl NetBuilder {
                     name: name.to_owned(),
                 });
             }
-            if *named.entry(name).or_insert(function) != function {
-                return Err(BuildError::DuplicateFunctionName {
-                    name: name.to_owned(),
-                });
+            match named.entry(name) {
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert((given, function));
+                }
+                std::collections::hash_map::Entry::Occupied(taken) => {
+                    let (first, theirs) = taken.get();
+                    if let Some(why) = function.differs_from(theirs, &given, first) {
+                        return Err(BuildError::DuplicateFunctionName {
+                            name: name.to_owned(),
+                            given: Box::new(given),
+                            first: Box::new(first.clone()),
+                            why,
+                        });
+                    }
+                }
             }
         }
 
@@ -1498,6 +1527,69 @@ enum Designed<'a> {
     Timing(std::any::TypeId, &'a [String]),
     Placement(std::any::TypeId),
     Binding(std::any::TypeId, &'a [String], &'a [String]),
+}
+
+impl Designed<'_> {
+    /// Why this function, of `given`, is another than `theirs`, of `first`,
+    /// in words that follow `but`; `None` where the two are one function.
+    fn differs_from(
+        &self,
+        theirs: &Designed<'_>,
+        given: &FunctionUse,
+        first: &FunctionUse,
+    ) -> Option<String> {
+        if self == theirs {
+            return None;
+        }
+        let another = || Some(String::from("is another function"));
+        if self.function() != theirs.function() {
+            return another();
+        }
+        let (kind, their_kind) = (given.kind(), first.kind());
+        if kind != their_kind {
+            return Some(format!(
+                "it is a {kind} where that is a {their_kind}, and so another function"
+            ));
+        }
+        let ((asks, gives), (their_asks, their_gives)) = (self.names(), theirs.names());
+        let (does, mine, others) = if asks == their_asks {
+            ("gives", gives, their_gives)
+        } else {
+            ("asks for", asks, their_asks)
+        };
+        if mine == others {
+            // One generic function asked of two types of token.
+            return another();
+        }
+        Some(format!(
+            "it {does} {mine:?} where that {does} {others:?}, and so is another function"
+        ))
+    }
+
+    /// The type of the function itself, whatever it is given as.
+    fn function(&self) -> std::any::TypeId {
+        match *self {
+            Designed::Filter((function, ..))
+            | Designed::Guard(function, _)
+            | Designed::Priority(function, _)
+            | Designed::Selector(function)
+            | Designed::Timing(function, _)
+            | Designed::Placement(function)
+            | Designed::Binding(function, ..) => function,
+        }
+    }
+
+    /// The names it asks for and those it gives, where they are declared
+    /// beside it.
+    fn names(&self) -> (&[String], &[String]) {
+        match *self {
+            Designed::Guard(_, asks) | Designed::Priority(_, asks) | Designed::Timing(_, asks) => {
+                (asks, &[])
+            }
+            Designed::Binding(_, asks, gives) => (asks, gives),
+            Designed::Filter(_) | Designed::Selector(_) | Designed::Placement(_) => (&[], &[]),
+        }
+    }
 }
 
 /// [`BuildError::InFlight`] for `place`, given a net that `refusal`, a

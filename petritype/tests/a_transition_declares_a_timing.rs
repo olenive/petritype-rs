@@ -413,7 +413,7 @@ fn one_name_names_one_function_timings_included() {
         })
     };
     let duplicate = |b: NetBuilder| match b.build() {
-        Err(BuildError::DuplicateFunctionName { name }) => name,
+        Err(BuildError::DuplicateFunctionName { name, .. }) => name,
         other => panic!("a duplicate name, not {other:?}"),
     };
 

@@ -128,8 +128,9 @@ pub enum BuildError {
     /// [most](crate::OutputArc::at_most) of 0, an exact count beside a
     /// least or a most, a least above its most, a least with no most on an
     /// arc that does not [pass on](crate::OutputArc::passing_on), on an arc
-    /// that passes on, more than the arc it passes on can take, where that
-    /// arc takes a number, or as many as another input arc took; or, on an
+    /// that passes on, a count, a least or a most above what the arc it
+    /// passes on takes, where that arc takes a number, or as many as another
+    /// input arc took; or, on an
     /// arc into a place with a [capacity](crate::NetBuilder::capacity),
     /// where each firing reserves room for its most, no most at all, or an
     /// exact count or a most above the capacity: a number, as many as an
@@ -915,22 +916,29 @@ pub enum BuildError {
         /// The name used more than once.
         name: String,
     },
-    /// Two different designer's filters are given one name in one net: a
-    /// filter of one token and one over all, two of other types of token,
-    /// or two functions. The name is all the wire and a drawing show of a
-    /// designer's filter, so one name stands for one function; one `Filter`
-    /// used on several arcs is one function. Two calls of
-    /// [`Filter::function`](crate::Filter::function) with one closure
-    /// expression, or one function by name, are one function, what they
-    /// capture aside. A guard's name counts too: one name stands for one
-    /// function in a net, guards and filters together, and two guards of
-    /// one function that ask for different names are two. So do the names
-    /// of placement, priority, timing and binding functions and of the
-    /// selector.
-    #[error("two different functions are named {name:?}")]
+    /// Two different designer's functions are given one name in one net,
+    /// which is all the wire and a drawing show of either: among its filters,
+    /// guards, priorities, selector, timings, deadlines, waits between
+    /// tries, placement functions and binding functions, one name stands for
+    /// one function. One `Filter` used on several arcs is one function, and
+    /// so are two calls of [`Filter::function`](crate::Filter::function)
+    /// with one closure expression, or one function by name, what they
+    /// capture aside. One function given as functions of two kinds is two, a
+    /// filter of one token and one over all included, and so are two guards
+    /// of one function that ask for different names.
+    #[error("{}", one_name_words(.name, .given, .first, .why))]
     DuplicateFunctionName {
         /// The name given to more than one function.
         name: String,
+        /// Where the function refused is given.
+        given: Box<FunctionUse>,
+        /// Where the function that has the name already is given.
+        first: Box<FunctionUse>,
+        /// Why the two are two functions, in words that follow `but`: `is
+        /// another function`; or, of one function given twice, that it is
+        /// given as functions of two kinds, which are handed other things,
+        /// or asks for or gives other names.
+        why: String,
     },
     /// A designer's function takes the name of a standard function (`equal`
     /// and the other comparisons, `one_of`, `all_of`, `absent`, `present`,
@@ -1288,6 +1296,122 @@ impl std::fmt::Display for Named {
             Named::Template => f.write_str("a template"),
         }
     }
+}
+
+/// Where a net is given a designer's function, by which
+/// [`BuildError::DuplicateFunctionName`] names two under one name. Its
+/// `Display` says it as a message does, `the guard of transition "Ship"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FunctionUse {
+    /// A filter an input arc has, alone or within an
+    /// [`all_of`](crate::Filter::all_of).
+    FilterOf {
+        /// The transition, by its name.
+        transition: String,
+        /// The input arc, by its name.
+        arc: String,
+        /// Whether it is a filter over all the tokens rather than of one.
+        over_all: bool,
+    },
+    /// A transition's guard, or one within its
+    /// [`all_of`](crate::Guard::all_of).
+    GuardOf {
+        /// The transition, by its name.
+        transition: String,
+    },
+    /// A transition's priority.
+    PriorityOf {
+        /// The transition, by its name.
+        transition: String,
+    },
+    /// The net's [selector](crate::NetBuilder::selector).
+    NetSelector,
+    /// A transition's [timing](crate::timing).
+    TimingOf {
+        /// The transition, by its name.
+        transition: String,
+    },
+    /// A transition's
+    /// [net-time deadline](crate::TransitionBuilder::net_time_deadline).
+    DeadlineOf {
+        /// The transition, by its name.
+        transition: String,
+    },
+    /// A transition's
+    /// [wait between tries](crate::TransitionBuilder::wait_between_tries).
+    WaitOf {
+        /// The transition, by its name.
+        transition: String,
+    },
+    /// The net's [wait between tries](crate::NetBuilder::wait_between_tries).
+    NetWait,
+    /// A transition's placement function.
+    PlacementOf {
+        /// The transition, by its name.
+        transition: String,
+    },
+    /// A transition's [binding function](crate::binding_function).
+    BindingFunctionOf {
+        /// The transition, by its name.
+        transition: String,
+    },
+}
+
+impl FunctionUse {
+    /// The kind of function it is given as, in a message: one function
+    /// given as functions of two kinds is two functions. A net-time deadline
+    /// and a wait between tries are timings.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            FunctionUse::FilterOf { over_all, .. } if *over_all => "filter over all",
+            FunctionUse::FilterOf { .. } => "filter",
+            FunctionUse::GuardOf { .. } => "guard",
+            FunctionUse::PriorityOf { .. } => "priority",
+            FunctionUse::NetSelector => "selector",
+            FunctionUse::TimingOf { .. }
+            | FunctionUse::DeadlineOf { .. }
+            | FunctionUse::WaitOf { .. }
+            | FunctionUse::NetWait => "timing",
+            FunctionUse::PlacementOf { .. } => "placement function",
+            FunctionUse::BindingFunctionOf { .. } => "binding function",
+        }
+    }
+}
+
+impl std::fmt::Display for FunctionUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (what, transition) = match self {
+            FunctionUse::FilterOf {
+                transition, arc, ..
+            } => {
+                return write!(f, "input arc {arc:?} of transition {transition:?}");
+            }
+            FunctionUse::NetSelector => return f.write_str("the net's selector"),
+            FunctionUse::NetWait => return f.write_str("the net's wait between tries"),
+            FunctionUse::GuardOf { transition } => ("guard", transition),
+            FunctionUse::PriorityOf { transition } => ("priority", transition),
+            FunctionUse::TimingOf { transition } => ("timing", transition),
+            FunctionUse::DeadlineOf { transition } => ("net-time deadline", transition),
+            FunctionUse::WaitOf { transition } => ("wait between tries", transition),
+            FunctionUse::PlacementOf { transition } => ("placement function", transition),
+            FunctionUse::BindingFunctionOf { transition } => ("binding function", transition),
+        };
+        write!(f, "the {what} of transition {transition:?}")
+    }
+}
+
+/// The words of a [`BuildError::DuplicateFunctionName`].
+fn one_name_words(name: &str, given: &FunctionUse, first: &FunctionUse, why: &str) -> String {
+    let named = match given {
+        FunctionUse::FilterOf { .. } => "has a filter named",
+        _ => "is named",
+    };
+    format!(
+        "{given} {named} {name:?}, as a function of {first} is, but {why}; a name names one \
+         function in a net, among its filters, guards, priorities, selector, timings, deadlines, \
+         waits between tries, placement functions and binding functions: name the two apart"
+    )
 }
 
 /// What a transition's guard cannot ask of its arcs, refused when the net is

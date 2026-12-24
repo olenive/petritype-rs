@@ -1241,7 +1241,7 @@ fn two_functions_under_one_filter_name_are_refused() {
     ] {
         assert!(matches!(
             net(other),
-            Err(BuildError::DuplicateFunctionName { ref name }) if name == "even_zone"
+            Err(BuildError::DuplicateFunctionName { ref name, .. }) if name == "even_zone"
         ));
     }
 }

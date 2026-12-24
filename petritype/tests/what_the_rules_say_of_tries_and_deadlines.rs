@@ -57,7 +57,7 @@ fn a_wait_named_as_another_function_of_its_net_is_refused_at_build() {
     let same = |arc| arc;
     let others: [(&str, Declares); 8] = [
         (
-            "wait",
+            r#"the wait between tries of transition "Other" is named "w", as a function of the wait between tries of transition "Charge" is"#,
             (
                 |_| {},
                 same,
@@ -67,7 +67,7 @@ fn a_wait_named_as_another_function_of_its_net_is_refused_at_build() {
             ),
         ),
         (
-            "the net's wait",
+            r#"the wait between tries of transition "Charge" is named "w", as a function of the net's wait between tries is"#,
             (
                 |b| {
                     b.tries(2).wait_between_tries(another_wait());
@@ -77,7 +77,7 @@ fn a_wait_named_as_another_function_of_its_net_is_refused_at_build() {
             ),
         ),
         (
-            "timing",
+            r#"the wait between tries of transition "Charge" is named "w", as a function of the timing of transition "Other" is"#,
             (
                 |_| {},
                 same,
@@ -87,7 +87,7 @@ fn a_wait_named_as_another_function_of_its_net_is_refused_at_build() {
             ),
         ),
         (
-            "deadline",
+            r#"the wait between tries of transition "Charge" is named "w", as a function of the net-time deadline of transition "Other" is"#,
             (
                 |_| {},
                 same,
@@ -97,7 +97,7 @@ fn a_wait_named_as_another_function_of_its_net_is_refused_at_build() {
             ),
         ),
         (
-            "priority",
+            r#"the wait between tries of transition "Charge" is named "w", as a function of the priority of transition "Other" is"#,
             (
                 |_| {},
                 same,
@@ -107,7 +107,7 @@ fn a_wait_named_as_another_function_of_its_net_is_refused_at_build() {
             ),
         ),
         (
-            "guard",
+            r#"the guard of transition "Other" is named "w", as a function of the wait between tries of transition "Charge" is"#,
             (
                 |_| {},
                 same,
@@ -117,7 +117,7 @@ fn a_wait_named_as_another_function_of_its_net_is_refused_at_build() {
             ),
         ),
         (
-            "filter",
+            r#"input arc "order" of transition "Other" has a filter named "w", as a function of the wait between tries of transition "Charge" is"#,
             (
                 |_| {},
                 |arc| arc.filter(Filter::function("w", |_: &u32| true)),
@@ -125,7 +125,7 @@ fn a_wait_named_as_another_function_of_its_net_is_refused_at_build() {
             ),
         ),
         (
-            "selector",
+            r#"the wait between tries of transition "Charge" is named "w", as a function of the net's selector is"#,
             (
                 |b| {
                     b.selector(Selector::function("w", (), |offered: &[Offered<'_>]| {
@@ -139,7 +139,7 @@ fn a_wait_named_as_another_function_of_its_net_is_refused_at_build() {
     ];
     for (what, declares) in others {
         assert!(
-            matches!(built(declares), Err(BuildError::DuplicateFunctionName { name }) if name == "w"),
+            matches!(built(declares), Err(BuildError::DuplicateFunctionName { name, .. }) if name == "w"),
             "{what}"
         );
     }
@@ -186,7 +186,7 @@ fn a_wait_named_as_a_placement_or_a_binding_function_is_refused_at_build() {
             ));
         }
         assert!(
-            matches!(b.build(), Err(BuildError::DuplicateFunctionName { name }) if name == "w"),
+            matches!(b.build(), Err(BuildError::DuplicateFunctionName { name, .. }) if name == "w"),
             "placement {placement}"
         );
     }

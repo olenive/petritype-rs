@@ -2872,8 +2872,7 @@ pub enum NetError {
         name: String,
         /// The one reason, a [`CommandError`] of the subnet's own load whose
         /// `also` is empty, or words, where the form was saved from another
-        /// template than built this net's subnet, or from a net it built with
-        /// other values of its parameters.
+        /// template than built this net's subnet.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
         /// The other reasons the load is refused for, in their order: see
@@ -2914,6 +2913,22 @@ pub enum NetError {
         /// Every name left out, in the order declared; the message says the
         /// first three, and every key.
         missing: Vec<String>,
+        /// The other reasons the load is refused for, in their order: see
+        /// [`Net::import_marking`](crate::Net::import_marking).
+        also: Box<Vec<NetError>>,
+    },
+    /// A saved form is of a net built with other values of its parameters
+    /// than the net it would go into: one its template has just built for it
+    /// ([`Templates::restore`](crate::Templates::restore)), or a subnet
+    /// ([`Net::import_marking`](crate::Net::import_marking)). A form says what
+    /// its net was built with in `built_with`, or, where it gives none, in
+    /// `params`. Told alone, with the names that are not there.
+    #[cfg(feature = "serde")]
+    #[error("{}", refusal_words(self))]
+    BuiltOtherwise {
+        /// The parameters built with another value, in the order declared;
+        /// the message says the first three.
+        params: Vec<String>,
         /// The other reasons the load is refused for, in their order: see
         /// [`Net::import_marking`](crate::Net::import_marking).
         also: Box<Vec<NetError>>,
@@ -3048,14 +3063,17 @@ pub enum NetError {
         source: Box<NetError>,
     },
     /// [`Net::duplicate`](crate::Net::duplicate) built a fresh net from the template
-    /// and could not make it a copy: the factory failed this time, or the
+    /// and could not make it a copy: the factory failed this time or built it
+    /// with other values of its parameters
+    /// ([`BuiltOtherwise`](NetError::BuiltOtherwise)), or the
     /// marking it exported did not load back into what the factory built.
     #[cfg(feature = "serde")]
     #[error("the net could not be rebuilt from template {template:?}: {source}")]
     RebuildFailed {
         /// The template the net was built from.
         template: String,
-        /// The factory's error, or the [`CommandError`] of the import.
+        /// The factory's error, the `BuiltOtherwise`, or the
+        /// [`CommandError`] of the import.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
@@ -7602,7 +7620,7 @@ fn subnet_held_words(reserved: bool, between_tries: bool) -> String {
 const ALSO: &str = "; also, ";
 
 /// How many reasons of one kind a refused write's message says.
-pub(crate) const SAID_OF_A_KIND: usize = 3;
+const SAID_OF_A_KIND: usize = 3;
 
 /// Which of the reasons of a refused write its message says, by their
 /// `kinds` in their order: each by its position, with how many more of its
@@ -8081,6 +8099,11 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             vec![Piece::text(left_out_words(part, missing))]
         }
         #[cfg(feature = "serde")]
+        NetError::BuiltOtherwise { params, .. } => vec![Piece::text(format!(
+            "the saved net was built with another value of parameter {} than this net",
+            first_names(params, SAID_OF_A_KIND)
+        ))],
+        #[cfg(feature = "serde")]
         NetError::SubnetNotSaved { place, name, .. } => {
             let mut pieces = vec![Piece::text("subnet ")];
             pieces.extend(place_pieces(name, *place));
@@ -8354,6 +8377,7 @@ impl NetError {
             | NetError::CannotLoadSubnet { also, .. }
             | NetError::MalformedSave { also, .. }
             | NetError::IncompleteSave { also, .. }
+            | NetError::BuiltOtherwise { also, .. }
             | NetError::SubnetNotSaved { also, .. } => Some(also),
             _ => None,
         }
@@ -8388,6 +8412,7 @@ impl NetError {
             | NetError::CannotLoadSubnet { also, .. }
             | NetError::MalformedSave { also, .. }
             | NetError::IncompleteSave { also, .. }
+            | NetError::BuiltOtherwise { also, .. }
             | NetError::SubnetNotSaved { also, .. } => **also = reasons.collect(),
             other => debug_assert!(
                 reasons.next().is_none(),
@@ -8419,7 +8444,9 @@ impl NetError {
                     None => ReasonKind(KindOf::Absent),
                 };
             }
-            NetError::IncompleteSave { .. } => return ReasonKind(KindOf::Absent),
+            NetError::IncompleteSave { .. } | NetError::BuiltOtherwise { .. } => {
+                return ReasonKind(KindOf::Absent);
+            }
             // A key that no saved form has is a name that is not there.
             NetError::MalformedSave { what, why, .. } if *why == no_key_words(what) => {
                 return ReasonKind(KindOf::Absent);
@@ -8465,7 +8492,7 @@ fn left_out_words(part: &str, missing: &[String]) -> String {
 
 /// The first `said` of `names`, and how many more there are.
 #[cfg(feature = "serde")]
-pub(crate) fn first_names(names: &[String], said: usize) -> String {
+fn first_names(names: &[String], said: usize) -> String {
     let first: Vec<String> = names.iter().take(said).map(|n| format!("{n:?}")).collect();
     let more = match names.len() - first.len() {
         0 => String::new(),

@@ -9,6 +9,8 @@
 //! the duplicate are held to a plain reckoning: what each net is built with
 //! is known, since the program built it, and so is what it was set to last.
 
+use std::collections::BTreeSet;
+
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -168,6 +170,32 @@ fn says(form: &Value, life: &Life) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// The end of the refusal of a form of a net built with `said`, for one built
+/// with `built`; none where these are the same. Doors in another order count
+/// as the same: serde tells a list as it tells a set.
+fn otherwise(said: &Values, built: &Values) -> Option<String> {
+    let doors = |values: &Values| values.doors.iter().cloned().collect::<BTreeSet<_>>();
+    let differs = [
+        ("pumps", said.pumps != built.pumps),
+        ("doors", doors(said) != doors(built)),
+        ("open", said.open != built.open),
+        ("rate", said.rate != built.rate),
+    ];
+    let names = differs.iter().filter(|(_, differs)| *differs);
+    let names: Vec<String> = names.map(|(name, _)| format!("{name:?}")).collect();
+    let (three, rest) = names.split_at(names.len().min(3));
+    let more = match rest.len() {
+        0 => String::new(),
+        more => format!(", and {more} more"),
+    };
+    (!names.is_empty()).then(|| {
+        format!(
+            "the saved net was built with another value of parameter {}{more} than this net",
+            three.join(", ")
+        )
+    })
+}
+
 fn values() -> impl Strategy<Value = Values> {
     let doors = Just(vec!["North", "South", "East"]).prop_shuffle();
     let rate = prop::sample::select(vec![0.0, -0.5, 1.25]);
@@ -234,5 +262,35 @@ proptest! {
         // And back into the net that lives.
         works.import_marking(&copy.export_marking().expect("a marking")).expect("it loads");
         prop_assert_eq!(&works.to_json().expect("a save"), &saved);
+    }
+
+    /// A form of a rack, with `built_with` where its parameters were changed
+    /// and without it where not, and a template that builds every rack with
+    /// `built`: it loads where these are what the form's was built with.
+    #[test]
+    fn a_form_loads_only_where_its_template_builds_with_what_it_says(
+        life in life(),
+        drawn in values(),
+        alike in any::<bool>(),
+    ) {
+        let built = if alike { life.built.clone() } else { drawn };
+        let mut rack = templates().build("Rack", &params(&life.built)).expect("it builds");
+        set(&mut rack, &life);
+        let saved = rack.to_json().expect("a save");
+        let mut fixed = Templates::new();
+        let given = params(&built);
+        fixed.register("Rack", move |_: &Params| {
+            let mut b = NetBuilder::new();
+            declare(&mut b, &given);
+            b.build()
+        });
+        let restored = fixed.restore(saved);
+        match otherwise(&life.built, &built) {
+            None => held(&restored.expect("it loads"), &built, life.present(), false)?,
+            Some(words) => {
+                let refused = restored.expect_err("refused").to_string();
+                prop_assert_eq!(refused, format!("template \"Rack\": {words}"));
+            }
+        }
     }
 }

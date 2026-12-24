@@ -16,10 +16,7 @@ use std::collections::{BTreeSet, VecDeque};
 use serde_json::{Map, Value};
 
 use crate::encapsulated::IMPORT;
-use crate::error::{
-    CommandError, EncapsulatedRefusal, NetError, PathStep, SAID_OF_A_KIND, first_names,
-    no_key_words,
-};
+use crate::error::{CommandError, EncapsulatedRefusal, NetError, PathStep, no_key_words};
 use crate::ids::{PlaceId, TransitionId};
 use crate::marking::Marking;
 use crate::net::{CheckedToken, Net};
@@ -319,7 +316,7 @@ impl Net {
     /// order, with nothing changed.
     pub(crate) fn judge_load(&self, form: &Form<'_>) -> Result<DecodedForm, Vec<CommandError>> {
         let mut misfits = Misfits::default();
-        self.not_there(form, &mut misfits);
+        self.not_there(form, form.built_with.or(form.params), &mut misfits);
         let mut alone = misfits.absent;
         alone.extend(misfits.others);
         alone.extend(misfits.left_out);
@@ -362,11 +359,16 @@ impl Net {
     /// form has, then each name it gives of what this net lacks, its
     /// parameters, transitions and places, each kind in name order; what it
     /// leaves out ([`Net::left_out`]); and then its subnets', in the order of
-    /// their places. Of a form saved from another template than built its
-    /// subnet, or from a net built otherwise than it, only the keys are
-    /// looked at.
-    fn not_there(&self, form: &Form<'_>, found: &mut Misfits) {
+    /// their places. Of a form of a net built with something else than
+    /// `built_with`, or saved from another template than built its subnet,
+    /// only the keys are looked at.
+    fn not_there(&self, form: &Form<'_>, built_with: Option<&Value>, found: &mut Misfits) {
         found.absent.extend(form.no_such_keys());
+        if let Some(otherwise) = self.built_otherwise(built_with) {
+            found.others.push(otherwise.into());
+            found.left_out.extend(form.keys_left_out());
+            return;
+        }
         let params: BTreeSet<&String> = keys(form.params).chain(keys(form.built_with)).collect();
         found.absent.extend(
             params
@@ -407,41 +409,48 @@ impl Net {
             let name = &slot.meta.name;
             let saved = Form::of_saved(saved);
             let mut inner = Misfits::default();
-            let other = match saved.template {
-                Some(Some(Value::String(template))) if template != built => Some(format!(
-                    "the saved net is a {template:?}, this net a {built:?}"
-                )),
-                _ => subnet.net.built_otherwise(&saved),
-            };
-            if let Some(why) = other {
-                found.others.push(in_subnet(place, name, why));
-                inner.absent.extend(saved.no_such_keys());
-                inner.left_out.extend(saved.keys_left_out());
-            } else {
-                subnet.net.not_there(&saved, &mut inner);
+            match saved.template {
+                Some(Some(Value::String(template))) if template != built => {
+                    let why = format!("the saved net is a {template:?}, this net a {built:?}");
+                    found.others.push(in_subnet(place, name, why));
+                    inner.absent.extend(saved.no_such_keys());
+                    inner.left_out.extend(saved.keys_left_out());
+                }
+                _ => subnet.net.not_there(&saved, saved.built_with, &mut inner),
             }
             found.within(place, name, inner);
         }
     }
 
-    /// Why `form` is one saved from a net built otherwise than this one,
-    /// which lives, if it is: the parameters it says were built with another
-    /// value. One it leaves out, or whose value does not read, is a reason of
-    /// its own.
-    fn built_otherwise(&self, form: &Form<'_>) -> Option<String> {
-        let given = form.built_with?.as_object()?;
-        let differs = |slot: &&ParamSlot| {
-            let read = |given: &Value| (slot.form.from_json)(given.clone()).ok();
-            given.get(&slot.name).and_then(read).is_some_and(|given| {
-                // A set's own order is no order.
-                !(slot.form.same)(&*given, &*slot.built_with, Order::Any)
-            })
+    /// The refusal of a form that says its net was built with `built_with`,
+    /// where this one was built with another value of a parameter. One it
+    /// leaves out, and a value that does not read or that no save keeps, are
+    /// reasons of their own.
+    fn built_otherwise(&self, built_with: Option<&Value>) -> Option<NetError> {
+        let built_with = built_with?.as_object()?;
+        self.built_with_another(|slot| {
+            let value = (slot.form.from_json)(built_with.get(&slot.name)?.clone()).ok()?;
+            let kept = (slot.form.not_kept)(&*value).is_none();
+            kept.then(|| value.into())
+        })
+    }
+
+    /// The refusal of this net where it was built with another value of a
+    /// parameter than `said`, which gives none for one it does not say.
+    pub(crate) fn built_with_another(
+        &self,
+        said: impl Fn(&ParamSlot) -> Option<ErasedToken>,
+    ) -> Option<NetError> {
+        let another = |slot: &&ParamSlot| {
+            // A set's own order is no order.
+            let same = |said: ErasedToken| (slot.form.same)(&*said, &*slot.built_with, Order::Any);
+            said(slot).is_some_and(|said| !same(said))
         };
-        let names = self.params.iter().filter(differs).map(|slot| &slot.name);
-        let names: Vec<String> = names.cloned().collect();
-        (!names.is_empty()).then(|| {
-            let names = first_names(&names, SAID_OF_A_KIND);
-            format!("the saved net was built with another value of parameter {names} than this net")
+        let params = self.params.iter().filter(another);
+        let params: Vec<String> = params.map(|slot| slot.name.clone()).collect();
+        (!params.is_empty()).then(|| NetError::BuiltOtherwise {
+            params,
+            also: Box::default(),
         })
     }
 

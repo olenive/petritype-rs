@@ -8,6 +8,8 @@
 //! for each, and `pumps` is set to 3 on a rack that lives.
 #![cfg(feature = "serde")]
 
+use std::sync::{Arc, Mutex};
+
 use petritype::{
     BuildError, CommandError, Lent, Marking, Net, NetBuilder, NetError, Params, Stepping, TakeArc,
     Templates,
@@ -192,10 +194,11 @@ fn a_save_says_what_the_net_was_built_with_where_a_parameter_was_changed() {
 #[test]
 fn it_is_written_whole_where_one_parameter_differs() {
     let mut templates = Templates::new();
-    templates.register("Press", |params: &Params| {
+    let handed = Arc::new(Mutex::new(Vec::new()));
+    let hands = Arc::clone(&handed);
+    templates.register("Press", move |params: &Params| {
+        hands.lock().unwrap().push(json!(params));
         let mut b = NetBuilder::new();
-        let order = params.get("order").map(|order| order.to_string());
-        b.param("built from", order.unwrap_or_default());
         b.param("order", vec!["Cut".to_owned(), "Fold".to_owned()]);
         b.param("speed", 1.5_f64);
         b.build()
@@ -206,14 +209,11 @@ fn it_is_written_whole_where_one_parameter_differs() {
     let order = vec!["Fold".to_owned(), "Cut".to_owned()];
     press.set_param("order", order).expect("a parameter");
     let saved = press.to_json().expect("a save");
-    let whole = json!({"built from": "", "order": ["Cut", "Fold"], "speed": 1.5});
+    let whole = json!({"order": ["Cut", "Fold"], "speed": 1.5});
     assert_eq!(saved["built_with"], whole);
-    let press = templates.restore(saved).expect("it loads");
-    assert_eq!(
-        press.param_built_with::<String>("built from").unwrap(),
-        "[\"Cut\",\"Fold\"]",
-        "the template was handed what it was built with"
-    );
+    templates.restore(saved).expect("it loads");
+    let handed = handed.lock().unwrap().pop();
+    assert_eq!(handed, Some(whole), "the template was handed what it says");
 }
 
 #[test]
@@ -343,6 +343,164 @@ fn a_form_whose_built_with_does_not_fit_is_refused_with_every_reason() {
             format!("{head}built_with must be an object")
         );
     }
+}
+
+/// The refusal of a form of a net built with another value of `pumps`.
+const OTHERWISE: &str =
+    "the saved net was built with another value of parameter \"pumps\" than this net";
+
+/// Racks of 2 pumps, three templates that do not build with the `pumps` they
+/// are handed: one takes none, one doubles what it is handed, and one was
+/// changed since its save and builds 2 for a 3.
+fn stubborn() -> Templates {
+    fn handing(pumps: impl Fn(Option<u64>) -> u64, params: &Params) -> Result<Net, BuildError> {
+        let mut given = Params::new();
+        let pumps = pumps(params.get("pumps").and_then(Value::as_u64));
+        given.insert("pumps".into(), json!(pumps));
+        rack(&given)
+    }
+    let mut templates = Templates::new();
+    templates.register("Fixed", |params: &Params| handing(|_| 2, params));
+    templates.register("Doubled", |params: &Params| {
+        handing(|pumps| pumps.unwrap_or(1) * 2, params)
+    });
+    templates.register("Changed", |params: &Params| {
+        handing(
+            |pumps| pumps.filter(|&pumps| pumps != 3).unwrap_or(2),
+            params,
+        )
+    });
+    templates
+}
+
+/// Held to what the form says, whether it says so in `built_with` or, short
+/// for it, in `params` alone.
+#[test]
+fn a_form_whose_template_builds_otherwise_than_it_says_is_refused() {
+    let templates = stubborn();
+    for name in ["Fixed", "Doubled", "Changed"] {
+        for built_with in [None, Some(json!({"pumps": 3}))] {
+            // As many switches as the net built has.
+            let switches = if name == "Doubled" { 6 } else { 2 };
+            let mut form = form(3, switches, built_with);
+            form["template"] = json!(name);
+            let refused = templates.restore(form.clone()).expect_err("refused");
+            let words = format!("template {name:?}: {OTHERWISE}");
+            assert_eq!(refused.to_string(), words, "{form}");
+        }
+    }
+    // Said to be built as the template builds it, it loads.
+    let mut form = form(3, 2, Some(json!({"pumps": 2})));
+    form["template"] = json!("Fixed");
+    let back = templates.restore(form).expect("it loads");
+    assert_eq!(shape(&back), (2, 3, 2));
+}
+
+/// Of a net built otherwise its keys are looked at, and no name in it nor
+/// any value: these only repeat the difference.
+#[test]
+fn a_form_of_a_net_built_otherwise_is_told_alone() {
+    let mut form = form(3, 0, None);
+    form["template"] = json!("Fixed");
+    form["marking"] = json!({"Attic": ["never read"], "Water": ["x"]});
+    form["counts"] = json!(1);
+    form["extra"] = json!(1);
+    form.as_object_mut().unwrap().remove("switched_on");
+    let refused = stubborn().restore(form).expect_err("refused").to_string();
+    let reasons: Vec<&str> = refused.split("; also, ").collect();
+    assert_eq!(
+        reasons,
+        [
+            "template \"Fixed\": a saved net has no key \"extra\"",
+            OTHERWISE,
+            "the saved net leaves out \"switched_on\"",
+        ]
+    );
+}
+
+/// Every parameter with another value is counted, and three are named; one
+/// whose value does not read, or is of no name the net has, is not among
+/// them.
+#[test]
+fn a_form_of_a_net_built_otherwise_names_the_parameters() {
+    let mut templates = Templates::new();
+    templates.register("Panel", |_: &Params| {
+        let mut b = NetBuilder::new();
+        for name in ["e", "d", "c", "b", "a"] {
+            b.param(name, 1_i64);
+        }
+        b.build()
+    });
+    let form = |values: [Value; 5]| {
+        let [a, b, c, d, e] = values;
+        json!({
+            "template": "Panel", "marking": {}, "switched_on": {},
+            "params": {"a": a, "b": b, "c": c, "d": d, "e": e},
+        })
+    };
+    let refused = |values: [i64; 5]| {
+        let refused = templates.restore(form(values.map(|value| json!(value))));
+        refused.expect_err("refused").to_string()
+    };
+    assert_eq!(
+        refused([2, 2, 2, 2, 2]),
+        "template \"Panel\": the saved net was built with another value of parameter \"e\", \"d\", \
+         \"c\", and 2 more than this net"
+    );
+    assert!(refused([2, 1, 1, 1, 2]).ends_with(" of parameter \"e\", \"a\" than this net"));
+    let unread = form([json!("x"), json!(1), json!(1), json!(1), json!(1)]);
+    let refused = templates.restore(unread).expect_err("refused").to_string();
+    assert!(
+        refused.starts_with("template \"Panel\": parameter \"a\": value does not parse as i64"),
+        "{refused}"
+    );
+}
+
+/// A net a token carries is built for its form as a restored one is.
+#[test]
+fn a_token_whose_net_its_template_builds_otherwise_is_refused() {
+    let mut b = NetBuilder::new();
+    b.templates(&stubborn());
+    let bays = b.place_nested::<Net>("Bays");
+    b.serializable(bays);
+    b.stepping(bays, Stepping::Passive);
+    let mut yard = b.build().expect("a yard");
+    let mut carried = form(3, 2, None);
+    carried["template"] = json!("Fixed");
+    let marking: Marking = serde_json::from_value(json!({"Bays": [carried]})).unwrap();
+    let refused = yard.import_marking(&marking).expect_err("refused");
+    let words = refused.message_naming(None, None);
+    assert!(
+        words.ends_with(&format!(": template \"Fixed\": {OTHERWISE}")),
+        "{words}"
+    );
+}
+
+/// A duplicate is what a save and a restore would give, and is refused as
+/// the restore is.
+#[test]
+fn a_net_its_template_does_not_build_again_is_not_duplicated() {
+    let templates = stubborn();
+    let doubled = templates.build("Doubled", &Params::new()).expect("a rack");
+    let refused = doubled.duplicate().expect_err("refused");
+    let NetError::RebuildFailed { template, source } = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(template, "Doubled");
+    assert!(
+        matches!(
+            source.downcast_ref::<NetError>(),
+            Some(NetError::BuiltOtherwise { params, .. }) if params == &["pumps"]
+        ),
+        "{source:?}"
+    );
+    let saved = doubled.to_json().expect("a save");
+    let restored = templates.restore(saved).expect_err("refused").to_string();
+    assert!(restored.ends_with(OTHERWISE), "{restored}");
+    // One that takes no `pumps` builds what it built before.
+    let mut fixed = templates.build("Fixed", &Params::new()).expect("a rack");
+    fixed.set_param("pumps", 3_u64).expect("a parameter");
+    assert_eq!(shape(&fixed.duplicate().expect("a copy")), (2, 3, 2));
 }
 
 /// `form` of a rack as the entry of a yard's subnet place.

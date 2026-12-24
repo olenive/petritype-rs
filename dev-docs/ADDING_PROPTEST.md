@@ -22,4 +22,4 @@ The stage numbers in their module documentation are the order they were added in
 4. **Nets inside nets** (`nested.rs`): subnet places and carried nets with reaches on one `ManualTime`, against `rules/nets-inside-nets.md`.
 5. **Runner and layout** (`petritype-runner/tests/proptest.rs`, `petritype-layout/tests/proptest.rs`): the wire against the core, and the layout's totality, non-overlap, determinism and `serde` round trip.
 6. **Async functions** (`asynchronous.rs`): an executor polled by hand, checking token accounting, that nothing is abandoned, that only a missing spawner refuses a launch, and that a loan moved out keeps its token in use until dropped.
-7. **Shapes that follow parameters** (`shapes.rs`): a net built with any values and then set to others, its subnet and its carried nets among them, restored and duplicated, keeps its places, transitions and values.
+7. **Shapes that follow parameters** (`shapes.rs`): a net built with any values and then set to others, its subnet and its carried nets among them, restored and duplicated, keeps its places, transitions and values; and a form is refused by a net built with other values than it says.

@@ -120,7 +120,9 @@ impl Templates {
     /// is given the values the net's parameters had as it was built
     /// ([`Net::param_built_with`]), by name, and the present ones are then
     /// set over what it built. A factory therefore reads what it needs from
-    /// its net's own parameters, with a default for each.
+    /// its net's own parameters, with a default for each, and builds the net
+    /// with the values it is handed: one that builds it with another value
+    /// of a parameter is refused ([`NetError::BuiltOtherwise`]).
     pub fn register<F, E>(&mut self, name: impl Into<String>, factory: F) -> &mut Self
     where
         F: Fn(&Params) -> Result<Net, E> + Send + Sync + 'static,
@@ -201,7 +203,8 @@ impl Templates {
     /// `serde_json::from_value`.
     ///
     /// The net is rebuilt by its template's factory, given what it was built
-    /// with, the saved `built_with` or, without one, the saved parameters;
+    /// with, the saved `built_with` or, without one, the saved parameters,
+    /// and must have been built with exactly that;
     /// then its marking is imported, every saved parameter set,
     /// every saved switch thrown and every saved count given back, each
     /// transition's launched the sum of its landed and failed. A subnet the
@@ -486,8 +489,9 @@ impl Net {
     ///
     /// [`NetError::NoTemplate`] for a net no template built; whatever
     /// [`export_marking`](Net::export_marking) refuses; and
-    /// [`NetError::RebuildFailed`] if the factory fails this time or its net
-    /// does not take the marking back.
+    /// [`NetError::RebuildFailed`] if the factory fails this time, builds a
+    /// net with another value of a parameter than this one was built with, or
+    /// its net does not take the marking back.
     pub fn duplicate(&self) -> Result<Net, NetError> {
         let stamp = self.stamp.as_ref().ok_or(NetError::NoTemplate)?;
         let marking = self.export_marking()?;
@@ -500,6 +504,14 @@ impl Net {
         let mut given = stamp.params.clone();
         given.extend(built_with.map_err(|error| rebuild(error.into()))?);
         let mut duplicate = build_stamped(&stamp.name, &stamp.factory, &given).map_err(rebuild)?;
+        // As a restore of a save holds it.
+        let otherwise = duplicate.built_with_another(|slot| {
+            let own = param_slot(&self.params, &slot.name)?;
+            (own.type_id == slot.type_id).then(|| ErasedToken::clone(&own.built_with))
+        });
+        if let Some(otherwise) = otherwise {
+            return Err(rebuild(otherwise.into()));
+        }
         duplicate.clear_counts();
         duplicate
             .import_marking(&marking)
@@ -739,7 +751,9 @@ impl serde::Serialize for Net {
 /// and in what order.
 ///
 /// The saved `built_with`, or `params` where there is none, is handed to the
-/// factory, and `params` then set on what it built. A form that does not load is an error that tells every reason, as
+/// factory, whose net must have been built with exactly that
+/// ([`NetError::BuiltOtherwise`]), and `params` then set on what it built.
+/// A form that does not load is an error that tells every reason, as
 /// a refused [`Net::import_marking`] does: an unknown name, or a value of the
 /// wrong shape, among them. Nothing is taken from the template, which may have
 /// changed since the save: a form gives every key but `built_with` and

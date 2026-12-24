@@ -781,8 +781,11 @@ loss. Decisions that differ from the first proposal, and why:
 1. The factory is given what the net was built with, and the present
    values are then set, by a restore and a duplicate alike: a net whose
    places or transitions follow a parameter comes back with the shape it
-   had, whatever the parameter was set to since. What a factory was given beyond its net's
-   parameters is kept on the stamp for `duplicate`, not saved.
+   had, whatever the parameter was set to since. The net it builds must have
+   been built with exactly that: one of another shape or value, from a
+   template changed since, would load unnoticed. What a factory was given
+   beyond its net's parameters is kept on the stamp for `duplicate`, not
+   saved.
 2. A snapshot of a nested place whose token's net no template built is a
    run-time error naming the place and token, since the builder cannot
    know what template a future token's net will carry.

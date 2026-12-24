@@ -57,6 +57,15 @@ pub enum Rate {
     NoData,
 }
 
+/// What a form says its net was built with; it was built with a `rate` of 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BuiltWith {
+    Fits,
+    /// Nothing, which says that it was built with its `params`.
+    LeftOut,
+    Another,
+}
+
 /// What a form gives a subnet place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Entry {
@@ -102,6 +111,7 @@ pub struct Side {
     pub list: bool,
     pub capacity: Option<u32>,
     pub rate: Rate,
+    pub built_with: BuiltWith,
     pub switches: bool,
     pub counts: bool,
     /// Whether a place, a parameter and a transition are named that are not
@@ -134,6 +144,21 @@ pub struct Scene {
 
 /// One reason, as the reckoning writes it: the depth of its net, and which.
 pub type Reason = (usize, String);
+
+impl Side {
+    /// Whether the form given to the net at `depth` says that its net was
+    /// built with another `rate`: a value that is none of it says nothing.
+    fn built_otherwise(&self, depth: usize) -> bool {
+        match self.built_with {
+            BuiltWith::Fits => false,
+            // Of a net that lives, only what is written is judged.
+            BuiltWith::LeftOut => {
+                depth == 0 && self.rate == Rate::Fits && self.left_out != LeftOut::Params
+            }
+            BuiltWith::Another => true,
+        }
+    }
+}
 
 type Asked = Arc<Mutex<Vec<i64>>>;
 
@@ -365,6 +390,11 @@ impl Scene {
             form["counts"]["Fly"] = json!({});
             form["swiched_on"] = json!({});
         }
+        match side.built_with {
+            BuiltWith::Fits => form["built_with"] = json!({"rate": 1.0}),
+            BuiltWith::LeftOut => {}
+            BuiltWith::Another => form["built_with"] = json!({"rate": 3.0}),
+        }
         let left_out = |of: &mut Value, name: &str| {
             of.as_object_mut().expect("an object").remove(name);
         };
@@ -381,8 +411,27 @@ impl Scene {
     /// is refused for, by the rule's order, from what the scene says alone.
     pub fn reckoned(&self, whole: bool) -> Vec<Reason> {
         let given = self.sides[..self.given(whole)].iter().enumerate();
-        let given: Vec<(usize, &Side)> = given.collect();
+        let mut given: Vec<(usize, &Side)> = given.collect();
         let form = |depth: usize| whole || depth > 0;
+        // Of a form of a net built otherwise, or saved from another template,
+        // its keys alone are looked at, and no form inside it.
+        let otherwise = given
+            .iter()
+            .position(|&(depth, side)| form(depth) && side.built_otherwise(depth));
+        let apart = match otherwise {
+            Some(at) => {
+                let (depth, side) = given[at];
+                given.truncate(at);
+                Some((depth, side, "built otherwise"))
+            }
+            None => given
+                .iter()
+                .find(|(depth, side)| {
+                    let marked = !(form(*depth) && side.left_out == LeftOut::Marking);
+                    *depth < 2 && side.saved && side.inside == Entry::OtherTemplate && marked
+                })
+                .map(|(depth, _)| (depth + 1, &self.sides[depth + 1], "template")),
+        };
         let mut found: Vec<Reason> = Vec::new();
         let mut add = |depth: usize, what: &str| found.push((depth, what.to_owned()));
         for &(depth, side) in given.iter().filter(|(_, side)| side.absent) {
@@ -398,17 +447,11 @@ impl Scene {
                 add(depth, "absent place");
             }
         }
-        // Of a form saved from another template, its keys alone are looked at.
-        let other = given.iter().find(|(depth, side)| {
-            let marked = !(form(*depth) && side.left_out == LeftOut::Marking);
-            *depth < 2 && side.saved && side.inside == Entry::OtherTemplate && marked
-        });
-        let other = other.map(|(depth, _)| (depth + 1, &self.sides[depth + 1]));
-        if let Some((depth, side)) = other {
+        if let Some((depth, side, what)) = apart {
             if side.absent {
                 add(depth, "absent key");
             }
-            add(depth, "template");
+            add(depth, what);
         }
         // What each leaves out: a key, and every name under it.
         for &(depth, side) in given.iter().filter(|(depth, _)| form(*depth)) {
@@ -426,9 +469,9 @@ impl Scene {
                 add(depth, "left out marking");
             }
         }
-        if let Some((depth, side)) = other {
+        if let Some((depth, side, what)) = apart {
             let key = side.left_out.key(depth);
-            if key.is_some_and(|key| key != "template") {
+            if key.is_some_and(|key| (what, key) != ("template", "template")) {
                 add(depth, "left out keys");
             }
         }
@@ -541,6 +584,7 @@ impl Scene {
                 side.bins[at.expect("one")] = false;
             }
             "kind" | "no data" => side.rate = Rate::Fits,
+            "built otherwise" => side.built_with = BuiltWith::Fits,
             "switches" => side.switches = true,
             "counts" => side.counts = true,
             "unsaved" => side.saved = true,
@@ -678,6 +722,7 @@ fn net_reason(reason: &NetError, around: &mut usize) -> Reason {
             other => other,
         },
         NetError::IncompleteSave { part, .. } => return (0, format!("left out {part}")),
+        NetError::BuiltOtherwise { params, .. } if params == &["rate"] => "built otherwise",
         NetError::InvalidToken { .. } => "token",
         NetError::KeyRefused { .. } => "key",
         NetError::ReachWithoutMost { .. } => "net",
@@ -760,7 +805,9 @@ pub fn told(scene: &Scene) -> Result<Vec<Reason>, TestCaseError> {
 
 /// Whether the reason `what` is told alone, and each of its kind said.
 fn told_alone(what: &str) -> bool {
-    what.starts_with("absent") || what.starts_with("left out") || what == "template"
+    what.starts_with("absent")
+        || what.starts_with("left out")
+        || ["template", "built otherwise"].contains(&what)
 }
 
 /// The words of a restore of the scene's form, none where it lands.
@@ -791,6 +838,9 @@ fn said(words: &str) -> Vec<Reason> {
             }
             let has = |words: &str| rest.contains(words);
             let what = match () {
+                () if has("was built with another value of parameter \"rate\"") => {
+                    "built otherwise"
+                }
                 () if has("is encapsulated") => "around",
                 () if has("token does not parse") => "token",
                 () if has("the tokens of") => "list",
@@ -863,6 +913,9 @@ pub fn scene() -> impl Strategy<Value = Scene> {
         1 => Just(Rate::LeftOut), 5 => Just(Rate::Fits), 5 => Just(Rate::Kind),
         5 => Just(Rate::NoData),
     ];
+    let built_with = prop_oneof![
+        8 => Just(BuiltWith::Fits), 1 => Just(BuiltWith::LeftOut), 1 => Just(BuiltWith::Another),
+    ];
     let left_out = prop_oneof![
         30 => Just(LeftOut::Nothing), 1 => Just(LeftOut::Switch), 1 => Just(LeftOut::Template),
         1 => Just(LeftOut::Marking), 1 => Just(LeftOut::Params), 1 => Just(LeftOut::Switches),
@@ -874,19 +927,21 @@ pub fn scene() -> impl Strategy<Value = Scene> {
     let side = (
         (prop::collection::vec(number, 0..4), often()),
         prop::option::of(1..3_u32),
-        (rate, often(), often()),
+        (rate, built_with, often(), often()),
         (prop::bool::weighted(0.08), left_out),
         prop::collection::vec(prop::bool::weighted(0.4), 0..3),
         (0..3_u64, 0..3_u64),
         (entry, prop::bool::weighted(0.9), any::<bool>()),
     )
         .prop_map(
-            |((tokens, list), capacity, (rate, switches, counts), alone, bins, waits, inside)| {
+            |((tokens, list), capacity, given, alone, bins, waits, inside)| {
+                let (rate, built_with, switches, counts) = given;
                 Side {
                     tokens,
                     list,
                     capacity,
                     rate,
+                    built_with,
                     switches,
                     counts,
                     absent: alone.0,

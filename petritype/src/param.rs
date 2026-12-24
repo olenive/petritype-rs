@@ -373,7 +373,8 @@ impl ParamForm {
     /// The form of `T`, as the protocol writes it: a length, a
     /// [`Duration`](std::time::Duration), as a number of seconds, and an
     /// instant, a [`SystemTime`](crate::SystemTime), as its text,
-    /// `YYYY-MM-DDTHH:MM:SS.mmmZ`; any other type as serde writes it.
+    /// `YYYY-MM-DDTHH:MM:SS.mmmZ`, or `null` for the `None` of an `Option` of
+    /// one; any other type as serde writes it.
     pub(crate) fn of<T>() -> ParamForm
     where
         T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
@@ -405,6 +406,8 @@ where
         (length_to_json, length_from_json)
     } else if of == TypeId::of::<crate::SystemTime>() {
         (instant_to_json, instant_from_json)
+    } else if of == TypeId::of::<Option<crate::SystemTime>>() {
+        (instant_or_none_to_json, instant_or_none_from_json)
     } else {
         (
             crate::place::to_json_of::<T>,
@@ -464,6 +467,31 @@ fn instant_from_json(
                 "an instant is written YYYY-MM-DDTHH:MM:SS.mmmZ, not {value}"
             ))
         })
+}
+
+/// An instant as its text, or `null` for none.
+#[cfg(feature = "serde")]
+fn instant_or_none_to_json(
+    value: &dyn std::any::Any,
+) -> Result<serde_json::Value, serde_json::Error> {
+    match value.downcast_ref::<Option<crate::SystemTime>>() {
+        Some(Some(instant)) => instant_to_json(instant),
+        _ => Ok(serde_json::Value::Null),
+    }
+}
+
+/// An instant from its text, or none from `null`.
+#[cfg(feature = "serde")]
+fn instant_or_none_from_json(
+    value: serde_json::Value,
+) -> Result<crate::place::BoxedToken, serde_json::Error> {
+    let instant = match value {
+        serde_json::Value::Null => None,
+        text => instant_from_json(text)?
+            .downcast_ref::<crate::SystemTime>()
+            .copied(),
+    };
+    Ok(Box::new(instant))
 }
 
 #[cfg(test)]

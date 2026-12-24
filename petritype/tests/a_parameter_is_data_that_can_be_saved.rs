@@ -311,6 +311,52 @@ mod with_serde {
         );
     }
 
+    /// An instant or none is on the clock's steps too, and is written as an
+    /// instant is, or as `null`.
+    #[test]
+    fn an_instant_that_may_be_none_is_held_to_a_whole_millisecond() {
+        let whole = EPOCH + PLAIN;
+        let why = "it is written as JSON and reads back as another value at nanos_since_epoch";
+        kept(None, Some(whole));
+        kept(Some(whole), None);
+        for finer in [1_000, 999_999] {
+            refused(Some(EPOCH), Some(whole + Duration::from_nanos(finer)), why);
+        }
+
+        let (templates, mut net) = shed(None::<SystemTime>);
+        let mut form = net.to_json().expect("a save");
+        assert_eq!(form["params"]["p"], Value::Null);
+        let mut set = |value: Value| {
+            net.apply_json(JsonCommand::SetParam {
+                param: "p".into(),
+                value,
+            })
+            .map(|_| net.param::<Option<SystemTime>>("p").copied())
+        };
+        assert_eq!(
+            set(json!("1970-01-01T00:00:01.500Z")).expect("an instant"),
+            Some(Some(whole))
+        );
+        for wrong in [
+            json!("1970-01-01T00:00:01.500250Z"),
+            json!(1.5),
+            json!({"secs_since_epoch": 1, "nanos_since_epoch": 0}),
+        ] {
+            let refused = set(wrong);
+            assert!(
+                matches!(&refused, Err(CommandError::InvalidParam { param, .. }) if param == "p"),
+                "{refused:?}"
+            );
+        }
+        let saved = net.to_json().expect("a save");
+        assert_eq!(saved["params"]["p"], "1970-01-01T00:00:01.500Z");
+        assert_eq!(saved["built_with"]["p"], Value::Null);
+        let restored = templates.restore(saved).expect("it loads");
+        assert_eq!(restored.param("p"), Some(&Some(whole)));
+        form["params"]["p"] = json!("1970-01-01T00:00:01.500250Z");
+        assert!(templates.restore(form).is_err());
+    }
+
     #[test]
     fn a_number_that_is_not_finite_is_refused_wherever_it_is() {
         let no_way = "a number JSON has no way to write";

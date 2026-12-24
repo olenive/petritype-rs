@@ -1255,8 +1255,9 @@ impl NetBuilder {
     /// A `JsonCommand::SetParam` sets a parameter by its name. A length, a
     /// [`Duration`](std::time::Duration), is written as a number of seconds,
     /// and an instant, a [`SystemTime`](crate::SystemTime), as its text,
-    /// `"2027-01-15T09:00:00.000Z"`, as the protocol writes them; any other
-    /// value in its serde form.
+    /// `"2027-01-15T09:00:00.000Z"`, as the protocol writes them, and an
+    /// `Option` of an instant so too, or as `null`; any other value in its
+    /// serde form.
     ///
     /// ```
     /// # use petritype::{JsonCommand, NetBuilder};

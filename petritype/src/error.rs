@@ -2879,15 +2879,18 @@ pub enum NetError {
         /// [`Net::import_marking`](crate::Net::import_marking).
         also: Box<Vec<NetError>>,
     },
-    /// A part of a saved form is not of the shape a save writes
-    /// ([`Net::import_marking`](crate::Net::import_marking)). A token that
+    /// A part of a saved form is not of the shape a save writes, or is under
+    /// a key that no saved form has
+    /// ([`Net::import_marking`](crate::Net::import_marking)). Such a key is
+    /// told alone, with the other names that are not there. A token that
     /// does not decode is an [`InvalidToken`](NetError::InvalidToken), and a parameter's
     /// value a [`CommandError::InvalidParam`].
     #[cfg(feature = "serde")]
     #[error("{}", refusal_words(self))]
     MalformedSave {
         /// The part: the place whose entry it is, or else `"template"`,
-        /// `"marking"`, `"params"`, `"switched_on"` or `"counts"`.
+        /// `"marking"`, `"params"`, `"switched_on"` or `"counts"`, or the key
+        /// that no saved form has.
         what: String,
         /// What it must be, and is not, in words.
         why: String,
@@ -8390,6 +8393,10 @@ impl NetError {
                     None => ReasonKind(KindOf::Absent),
                 };
             }
+            // A key that no saved form has is a name that is not there.
+            NetError::MalformedSave { what, why, .. } if *why == no_key_words(what) => {
+                return ReasonKind(KindOf::Absent);
+            }
             NetError::MalformedSave { what, .. } => {
                 let part = ["params", "switched_on", "counts"]
                     .into_iter()
@@ -8405,6 +8412,12 @@ impl NetError {
         );
         ReasonKind(KindOf::Net(std::mem::discriminant(self), enters))
     }
+}
+
+/// What a [`NetError::MalformedSave`] says of `key`, which no saved form has.
+#[cfg(feature = "serde")]
+pub(crate) fn no_key_words(key: &str) -> String {
+    format!("a saved net has no key {key:?}")
 }
 
 /// [`BuildError::InFlight`]'s message: the place, and the transition, by

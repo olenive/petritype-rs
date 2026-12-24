@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, VecDeque};
 use serde_json::{Map, Value};
 
 use crate::encapsulated::IMPORT;
-use crate::error::{CommandError, EncapsulatedRefusal, NetError, PathStep};
+use crate::error::{CommandError, EncapsulatedRefusal, NetError, PathStep, no_key_words};
 use crate::ids::{PlaceId, TransitionId};
 use crate::marking::Marking;
 use crate::net::{CheckedToken, Net};
@@ -24,6 +24,9 @@ use crate::outside::Way;
 use crate::place::{ErasedToken, count_u32};
 use crate::template::landed_counts;
 use crate::transition::Counts;
+
+/// The keys a saved form has: what `Serialize` for [`Net`] writes.
+const SAVED_KEYS: [&str; 5] = ["template", "marking", "params", "switched_on", "counts"];
 
 /// What a load gives one net: a saved form's parts, as they were given.
 pub(crate) struct Form<'a> {
@@ -33,6 +36,8 @@ pub(crate) struct Form<'a> {
     params: Option<&'a Value>,
     switched_on: Option<&'a Value>,
     counts: Option<&'a Value>,
+    /// The keys it gives that no saved form has, in order.
+    unknown: BTreeSet<&'a str>,
 }
 
 /// The marking of a [`Form`].
@@ -96,7 +101,19 @@ impl<'a> Form<'a> {
             params: form.get("params"),
             switched_on: form.get("switched_on"),
             counts: form.get("counts"),
+            unknown: form
+                .keys()
+                .map(String::as_str)
+                .filter(|key| !SAVED_KEYS.contains(key))
+                .collect(),
         }
+    }
+
+    /// The refusal of each key that no saved form has.
+    fn no_such_keys(&self) -> impl Iterator<Item = CommandError> {
+        self.unknown
+            .iter()
+            .map(|key| malformed(key, no_key_words(key)))
     }
 
     fn unsaved(marking: Marked<'a>) -> Form<'a> {
@@ -106,6 +123,7 @@ impl<'a> Form<'a> {
             params: None,
             switched_on: None,
             counts: None,
+            unknown: BTreeSet::new(),
         }
     }
 }
@@ -258,17 +276,18 @@ impl Net {
         }
     }
 
-    /// Adds to `absent` each name `form` gives of what this net lacks, its
-    /// parameters, transitions and places, each kind in name order, and then
-    /// its subnets', in the order of their places; and to `others` each
-    /// subnet's form saved from another template than built it, whose names
-    /// are then not looked at.
+    /// Adds to `absent` each key of `form` that no saved form has, then each
+    /// name it gives of what this net lacks, its parameters, transitions and
+    /// places, each kind in name order, and then its subnets', in the order
+    /// of their places; and to `others` each subnet's form saved from another
+    /// template than built it, of which only the keys are then looked at.
     fn not_there(
         &self,
         form: &Form<'_>,
         absent: &mut Vec<CommandError>,
         others: &mut Vec<CommandError>,
     ) {
+        absent.extend(form.no_such_keys());
         let params: BTreeSet<&String> = keys(form.params).collect();
         absent.extend(
             params
@@ -303,18 +322,18 @@ impl Net {
             };
             let place = PlaceId(index as u32);
             let name = &slot.meta.name;
-            if let Some(Value::String(template)) = saved.get("template")
+            let within = |why| in_subnet(place, name, why);
+            let saved = Form::of_saved(saved);
+            if let Some(Some(Value::String(template))) = saved.template
                 && template != built
             {
                 let why = format!("the saved net is a {template:?}, this net a {built:?}");
                 others.push(in_subnet(place, name, why));
+                absent.extend(saved.no_such_keys().map(within));
                 continue;
             }
             let (mut inner, mut inner_others) = (Vec::new(), Vec::new());
-            subnet
-                .net
-                .not_there(&Form::of_saved(saved), &mut inner, &mut inner_others);
-            let within = |why| in_subnet(place, name, why);
+            subnet.net.not_there(&saved, &mut inner, &mut inner_others);
             absent.extend(inner.into_iter().map(within));
             others.extend(inner_others.into_iter().map(within));
         }

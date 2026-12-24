@@ -78,7 +78,7 @@ pub struct Side {
     pub switches: bool,
     pub counts: bool,
     /// Whether a place, a parameter and a transition are named that are not
-    /// there.
+    /// there, and a key that no saved form has.
     pub absent: bool,
     /// The bins given: whether each is tight.
     pub bins: Vec<bool>,
@@ -328,6 +328,7 @@ impl Scene {
             form["params"]["colour"] = json!(1);
             form["switched_on"]["Fly"] = json!(true);
             form["counts"]["Fly"] = json!({});
+            form["swiched_on"] = json!({});
         }
         form
     }
@@ -341,13 +342,18 @@ impl Scene {
         let mut add = |depth: usize, what: &str| found.push((depth, what.to_owned()));
         for &(depth, _) in given.iter().filter(|(_, side)| side.absent) {
             if form(depth) {
+                add(depth, "absent key");
                 add(depth, "absent parameter");
                 add(depth, "absent transition");
             }
             add(depth, "absent place");
         }
+        // Of a form saved from another template, its keys alone are looked at.
         for &(depth, side) in &given {
             if depth < 2 && side.saved && side.inside == Entry::OtherTemplate {
+                if self.sides[depth + 1].absent {
+                    add(depth + 1, "absent key");
+                }
                 add(depth + 1, "template");
             }
         }
@@ -588,6 +594,7 @@ fn net_reason(reason: &NetError, around: &mut usize) -> Reason {
             "P" => "list",
             "Inside" => "entry",
             "switched_on" => "switches",
+            "swiched_on" => "absent key",
             other => other,
         },
         NetError::InvalidToken { .. } => "token",
@@ -711,6 +718,7 @@ fn said(words: &str) -> Vec<Reason> {
                 () if has("counts must") => "counts",
                 () if has("no saved form") => "unsaved",
                 () if has("has a capacity of 1 ") || has("has a capacity of 2 ") => "full",
+                () if has("a saved net has no key") => "absent key",
                 () if has("no parameter named") => "absent parameter",
                 () if has("no transition named") => "absent transition",
                 () if has("no place named") => "absent place",

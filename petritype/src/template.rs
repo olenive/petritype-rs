@@ -662,7 +662,7 @@ impl serde::Serialize for Net {
 /// a refused [`Net::import_marking`] does: an unknown name, or a value of the
 /// wrong shape, among them. `template` and `marking` are required; `params`,
 /// `switched_on` and `counts` may be left out, as empty, which loads every
-/// count at zero. A key other than the five of the saved form is ignored.
+/// count at zero. A key other than those five is refused.
 impl<'de> serde::Deserialize<'de> for Net {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Net, D::Error> {
         let form = Map::<String, Value>::deserialize(deserializer)?;

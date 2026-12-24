@@ -521,6 +521,86 @@ fn every_name_that_is_not_there_is_told_alone_at_every_depth() {
     );
 }
 
+/// A key that no saved form has, a misspelt one, is a name that is not
+/// there: told with them, each, a form's keys before its other names.
+#[test]
+fn a_key_no_saved_form_has_is_told_with_the_names_that_are_not_there() {
+    // Alone: a load of a marking, whose subnet's entry has the key.
+    let mut net = build("Yard");
+    reserve(&mut net, "Pick");
+    let before = seen(&net);
+    let north = json!([{"template": "Bay", "marking": {"Rack": ["x"]}, "swiched_on": {}}]);
+    let refusal = refused(&mut net, json!({"North": north, "Shelf": ["y"]}));
+    assert_eq!(kinds(&refusal), ["North > MalformedSave swiched_on"]);
+    assert_eq!(
+        refusal.message_naming(None, None),
+        "in subnet place \"North\": a saved net has no key \"swiched_on\""
+    );
+    assert_eq!(seen(&net), before, "nothing changed");
+
+    // Among the other names, at every depth, however many there are; of a
+    // form saved from another template the keys are still told, and none of
+    // its other names.
+    let mut fault = every_fault();
+    fault["Attic"] = json!([]);
+    fault["North"][0]["marking"]["Roof"] = json!([]);
+    for key in ["swiched_on", "Rack", "places", "count"] {
+        fault["North"][0][key] = json!({});
+    }
+    fault["South"][0]["template"] = json!("Bin");
+    fault["South"][0]["marking"] = json!({"Loft": []});
+    fault["South"][0]["param"] = json!({"age": 1});
+    asked();
+    assert_eq!(
+        kinds(&refused(&mut net, fault.clone())),
+        [
+            "NoSuchPlaceName Attic",
+            "North > MalformedSave Rack",
+            "North > MalformedSave count",
+            "North > MalformedSave places",
+            "North > MalformedSave swiched_on",
+            "North > NoSuchPlaceName Roof",
+            "South > MalformedSave param",
+            "South > the saved net is a \"Bin\", this net a \"Bay\"",
+        ]
+    );
+    assert_eq!(asked(), (vec![], vec![]), "nothing was asked or built");
+
+    // A restore: the form's own keys too, each said.
+    let words = restore_refused(json!({
+        "template": "Yard", "marking": fault, "params": {"colour": 1}, "a": 1, "b": 1, "c": 1,
+        "d": null,
+    }));
+    assert_eq!(
+        words,
+        "template \"Yard\": a saved net has no key \"a\"; also, a saved net has no key \"b\"; \
+         also, a saved net has no key \"c\"; also, a saved net has no key \"d\"; also, no \
+         parameter named \"colour\"; also, no place named \"Attic\"; also, in subnet place \
+         \"North\": a saved net has no key \"Rack\"; also, in subnet place \"North\": a saved net \
+         has no key \"count\"; also, in subnet place \"North\": a saved net has no key \"places\"; \
+         also, in subnet place \"North\": a saved net has no key \"swiched_on\"; also, in subnet \
+         place \"North\": no place named \"Roof\"; also, in subnet place \"South\": a saved net has \
+         no key \"param\"; also, in subnet place \"South\": the saved net is a \"Bin\", this net a \
+         \"Bay\""
+    );
+
+    // The net a token carries, which is restored.
+    let bin = json!({"template": "Bin", "marking": {"In": ["x"]}, "swiched_on": {}});
+    let refusal = refused(&mut net, json!({"Crates": [{"name": "a", "bin": bin}]}));
+    assert_eq!(
+        kinds(&refusal),
+        ["InvalidToken Crates", "InFlight Pick 1 at 0"]
+    );
+    let words = refusal.message_naming(None, None);
+    assert!(
+        words.starts_with(
+            "place \"Crates\": token does not parse as a_refused_load_tells_every_reason::Crate: \
+             template \"Bin\": a saved net has no key \"swiched_on\"; also, firing 1"
+        ),
+        "{words}"
+    );
+}
+
 #[test]
 fn a_form_saved_from_another_template_is_told_alone_and_none_of_its_names() {
     let mut net = build("Yard");

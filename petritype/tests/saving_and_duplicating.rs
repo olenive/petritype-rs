@@ -607,6 +607,11 @@ fn restoring_says_what_is_wrong() {
         ),
         ("marking", json!({"Roof": []}), r#"no place named "Roof""#),
         ("marking", json!({"Todo": ["one"]}), r#"place "Todo""#),
+        (
+            "swiched_on",
+            json!({"Work": false}),
+            r#"a saved net has no key "swiched_on""#,
+        ),
     ] {
         let mut bad = saved.clone();
         bad[field] = value;
@@ -616,14 +621,6 @@ fn restoring_says_what_is_wrong() {
             "{error}"
         );
     }
-
-    // A field this version does not know is ignored, as the protocol reads
-    // every object (PROTOCOL.md §2): a later runtime may add one.
-    let mut extra = saved;
-    extra["template_params"] = json!({});
-    templates
-        .restore(extra)
-        .expect("an unknown field is ignored, not refused");
 }
 
 /// `Counter`: `Todo -> Work -> Done`, and `Bad -> Fail -> Done`, whose

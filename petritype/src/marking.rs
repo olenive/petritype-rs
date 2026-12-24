@@ -270,9 +270,10 @@ impl Net {
     /// included. What is not there is told first and alone:
     /// [`CommandError::NoSuchPlaceName`] for a place the marking names and
     /// this net does not have, telling every other name that the marking, or
-    /// a subnet's saved form in it, gives of what its net lacks, and each
-    /// subnet's form saved from another template than built it, whose names
-    /// are not looked at. Then, alone too, [`CommandError::NotSerializable`]
+    /// a subnet's saved form in it, gives of what its net lacks, each key of
+    /// such a form that no saved form has ([`NetError::MalformedSave`]), and
+    /// each subnet's form saved from another template than built it, of which
+    /// only the keys are looked at. Then, alone too, [`CommandError::NotSerializable`]
     /// for the first place, in id order, that was not marked serializable,
     /// this net's before its subnets', whether or not the marking mentions
     /// it: it could not be filled, and emptying it would lose what it holds.

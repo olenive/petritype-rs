@@ -127,8 +127,9 @@ beside its firings. Firing it is in `firing.md`.
 
     A refused load tells every reason, in the order of rule 2, a
     subnet's within its outer load, naming its subnet place. What the
-    form names that the net or a subnet lacks, and a form saved from
-    another template, are told alone, all of them at once. A malformed
+    form names that the net or a subnet lacks, a key that no saved form
+    has among it, and a form saved from another template, are told
+    alone, all of them at once. A malformed
     part of the form is of the second step, a subnet that has no saved
     form of the third. The capacity counts the tokens given alone, and
     each firing that holds the net or is under way in it is a reason of

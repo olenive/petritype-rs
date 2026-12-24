@@ -860,6 +860,77 @@
      }
     }
    ]
+  },
+  {
+   "send": {
+    "method": "switch_on",
+    "params": {
+     "transition": "Rise"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Rise",
+      "switched_on": true,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Rise": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "enabled_since": "2026-12-13T07:00:00.000Z",
+        "due": "2026-12-13T08:00:00.000Z"
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "12",
+     "result": {
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "advance",
+    "params": {
+     "by": 46800
+    }
+   },
+   "expect": [
+    {
+     "id": "13",
+     "error": {
+      "message": "<label>",
+      "code": "due_first",
+      "data": {
+       "also": [
+        {
+         "code": "due_first",
+         "message": "<label>"
+        }
+       ]
+      }
+     }
+    }
+   ]
   }
  ]
 }

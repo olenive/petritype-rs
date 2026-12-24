@@ -210,7 +210,8 @@ The arc that takes the token is drawn as any arc.
     holds its net it wakes as that firing's next try is due. A firing
     around it that fails does not end the run.
 23. Each place that holds nets, and each subnet place, has a stepping
-    rule, which the program may change while the net lives:
+    rule, which the program may change while the net lives, as it may
+    set a parameter there (`from-outside.md` 6):
 
     | Stepping rule | Who fires when |
     | --- | --- |

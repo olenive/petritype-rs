@@ -79,7 +79,10 @@ in angle brackets: `after <grace>`.
 
 15. On a clock that stands still, advancing it by more than nothing is
     refused while anything due has not happened, and past the next due
-    instant; advancing fires nothing.
+    instant; advancing fires nothing. The refusal tells everything due
+    that the advance would pass, the earliest first; of things due at
+    one instant in one net a timed transition comes first, then a
+    recheck, a deadline and a next try.
 16. On a clock that moves, advancing may pass a due instant, and a thing
     found after its due instant is late. It happens once, the earliest
     due first among those of one priority; its firing tells both when it
@@ -192,7 +195,8 @@ parameter in angle brackets: `lands by after <grace>`.
     holds the run's net. A run that waits for a firing in flight wakes
     for those tries and deadlines too. A run asleep as a firing around
     comes to hold its net, reserved or launched, by its token or at a
-    port, looks again then.
+    port, looks again then, and so does one that could choose something
+    as anything changes in its tree.
 
     Given an instant to run until, a run launches nothing once that
     instant has passed, a due try included, and names what was due by

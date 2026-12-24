@@ -311,4 +311,10 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     after the change, and an eager task, which runs at once, is refused.
     Python cannot tell a change made on another thread the observer
     starts, nor a run or a cancel begun before that the observer steps
-    on by hand.
+    on by hand. A `logging` handler called for an observer's failure is
+    held to the same; one called for any other line is the program's.
+29. A place's stepping rule is changed by assigning `stepping`. A
+    firing's note is text that holds no half of a character, else
+    `ValueError`; an error's text may hold one, which the wire writes as
+    `\ud83d`. A run's `drain_inbox` applies its commands and lands
+    nothing.

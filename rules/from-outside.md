@@ -88,7 +88,9 @@ beside its firings. Firing it is in `firing.md`.
    act is, except that a control is inside its net, so what it writes
    lands at any place, also where a net around it is encapsulated. A
    control whose function fails applies nothing, and whoever pressed it
-   gets the error.
+   gets the error. An inline firing that a fire or a launch command
+   makes has landed, or waits between tries, before the next command is
+   applied.
 
 ## Observers
 

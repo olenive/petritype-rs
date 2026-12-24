@@ -11,6 +11,8 @@ error[E0308]: mismatched types
 note: associated function defined here
   --> src/arc.rs
    |
+   | impl<T> TakeArc<T> {
+...
    |     pub fn new(place: PlaceRef<T>) -> Self {
    |            ^^^
 

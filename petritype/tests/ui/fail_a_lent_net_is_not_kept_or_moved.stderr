@@ -2,7 +2,9 @@ error: lifetime may not live long enough
   --> tests/ui/fail_a_lent_net_is_not_kept_or_moved.rs:17:23
    |
 16 |         |held: Lent<Net>| {
-   |          ---- has type `Lent<'1, petritype::Net>`
+   |          ----      - lifetime `'1` introduced here
+   |          |
+   |          has type `Lent<'1, petritype::Net>`
 17 |             let kept: &'static Net = &held;
    |                       ^^^^^^^^^^^^ type annotation requires that `'1` must outlive `'static`
 

@@ -11,5 +11,7 @@ error[E0308]: mismatched types
 note: method defined here
  --> src/firing/task.rs
   |
+  | impl crate::net::Net {
+...
   |     pub fn set_spawner(&mut self, spawner: Spawner) -> Result<(), crate::error::NetError> {
   |            ^^^^^^^^^^^

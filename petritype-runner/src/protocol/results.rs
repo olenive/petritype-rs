@@ -322,87 +322,6 @@ impl TryFrom<UncheckedLogEntry> for LogEntry {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    /// A log entry of a failed firing always carries its `error`, and one
-    /// that leaves it out is refused, naming it; an entry of a firing
-    /// that landed carries none, and its note when it has one.
-    #[test]
-    fn a_failed_firing_s_log_entry_without_its_error_is_refused() {
-        let entry = |outcome: &str| {
-            json!({"seq": 1, "firing": 7, "transition": "Sort", "started_at": "2026-12-07T09:00:00.000Z",
-                   "duration_ms": 3.1, "outcome": outcome,
-                   "consumed": [{"arc": "parcel", "place": "Receiving", "id": "4"}],
-                   "produced": []})
-        };
-        let landed: LogEntry = serde_json::from_value(entry("landed")).unwrap();
-        assert_eq!(landed.error, None);
-        assert_eq!(landed.note, None);
-        let mut noted = entry("landed");
-        noted["note"] = json!("sorted at hub 2");
-        let read: LogEntry = serde_json::from_value(noted.clone()).unwrap();
-        assert_eq!(read.note.as_deref(), Some("sorted at hub 2"));
-        assert_eq!(
-            serde_json::to_value(&read).unwrap(),
-            noted,
-            "written as read"
-        );
-        let mut failed = entry("failed");
-        failed["error"] = json!("Cracked pot broke");
-        let read: LogEntry = serde_json::from_value(failed.clone()).unwrap();
-        assert_eq!(read.error.as_deref(), Some("Cracked pot broke"));
-        assert_eq!(
-            serde_json::to_value(&read).unwrap(),
-            failed,
-            "written as read"
-        );
-        let refusal = serde_json::from_value::<LogEntry>(entry("failed"))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            refusal.contains("missing field `error` on the log entry of failed firing 7"),
-            "{refusal}"
-        );
-    }
-
-    /// A log entry's outcome is `"landed"` or `"failed"`, and each token it
-    /// took or placed an object shaped as a `failed`'s `put_back`, `port`
-    /// beside the place for a port place: an entry that says `"fired"`, or
-    /// names a token by a `[place, id]` pair, is refused.
-    #[test]
-    fn a_log_entry_says_landed_and_names_each_token_by_its_arc() {
-        let entry = json!({"seq": 1, "firing": 1, "transition": "Stow",
-            "started_at": "2026-12-11T09:00:00.000Z", "duration_ms": 0.4, "outcome": "landed",
-            "consumed": [{"arc": "crate", "place": "Deck", "id": "1"}],
-            "produced": [{"arc": "crate", "place": "Hold", "port": "Hatch", "id": "1"}]});
-        let read: LogEntry = serde_json::from_value(entry.clone()).unwrap();
-        assert_eq!(read.outcome, LogOutcome::Landed);
-        assert_eq!(
-            read.produced,
-            [LogToken {
-                arc: "crate".to_owned(),
-                place: "Hold".to_owned(),
-                port: Some("Hatch".to_owned()),
-                id: "1".to_owned(),
-            }]
-        );
-        assert_eq!(
-            serde_json::to_value(&read).unwrap(),
-            entry,
-            "written as read"
-        );
-        let mut fired = entry.clone();
-        fired["outcome"] = json!("fired");
-        assert!(serde_json::from_value::<LogEntry>(fired).is_err());
-        let mut pair = entry;
-        pair["consumed"] = json!([["Deck", "1"]]);
-        assert!(serde_json::from_value::<LogEntry>(pair).is_err());
-    }
-}
-
 /// The answer to `fire`, `step` and `launch` (PROTOCOL.md §6.3):
 /// the firings the request launched, in launch order, possibly none, and
 /// those it reserved. A `launch` in a net inside is answered about that
@@ -504,4 +423,85 @@ pub enum FiringStatus {
     Landed,
     /// It failed.
     Failed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A log entry of a failed firing always carries its `error`, and one
+    /// that leaves it out is refused, naming it; an entry of a firing
+    /// that landed carries none, and its note when it has one.
+    #[test]
+    fn a_failed_firing_s_log_entry_without_its_error_is_refused() {
+        let entry = |outcome: &str| {
+            json!({"seq": 1, "firing": 7, "transition": "Sort", "started_at": "2026-12-07T09:00:00.000Z",
+                   "duration_ms": 3.1, "outcome": outcome,
+                   "consumed": [{"arc": "parcel", "place": "Receiving", "id": "4"}],
+                   "produced": []})
+        };
+        let landed: LogEntry = serde_json::from_value(entry("landed")).unwrap();
+        assert_eq!(landed.error, None);
+        assert_eq!(landed.note, None);
+        let mut noted = entry("landed");
+        noted["note"] = json!("sorted at hub 2");
+        let read: LogEntry = serde_json::from_value(noted.clone()).unwrap();
+        assert_eq!(read.note.as_deref(), Some("sorted at hub 2"));
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            noted,
+            "written as read"
+        );
+        let mut failed = entry("failed");
+        failed["error"] = json!("Cracked pot broke");
+        let read: LogEntry = serde_json::from_value(failed.clone()).unwrap();
+        assert_eq!(read.error.as_deref(), Some("Cracked pot broke"));
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            failed,
+            "written as read"
+        );
+        let refusal = serde_json::from_value::<LogEntry>(entry("failed"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refusal.contains("missing field `error` on the log entry of failed firing 7"),
+            "{refusal}"
+        );
+    }
+
+    /// A log entry's outcome is `"landed"` or `"failed"`, and each token it
+    /// took or placed an object shaped as a `failed`'s `put_back`, `port`
+    /// beside the place for a port place: an entry that says `"fired"`, or
+    /// names a token by a `[place, id]` pair, is refused.
+    #[test]
+    fn a_log_entry_says_landed_and_names_each_token_by_its_arc() {
+        let entry = json!({"seq": 1, "firing": 1, "transition": "Stow",
+            "started_at": "2026-12-11T09:00:00.000Z", "duration_ms": 0.4, "outcome": "landed",
+            "consumed": [{"arc": "crate", "place": "Deck", "id": "1"}],
+            "produced": [{"arc": "crate", "place": "Hold", "port": "Hatch", "id": "1"}]});
+        let read: LogEntry = serde_json::from_value(entry.clone()).unwrap();
+        assert_eq!(read.outcome, LogOutcome::Landed);
+        assert_eq!(
+            read.produced,
+            [LogToken {
+                arc: "crate".to_owned(),
+                place: "Hold".to_owned(),
+                port: Some("Hatch".to_owned()),
+                id: "1".to_owned(),
+            }]
+        );
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            entry,
+            "written as read"
+        );
+        let mut fired = entry.clone();
+        fired["outcome"] = json!("fired");
+        assert!(serde_json::from_value::<LogEntry>(fired).is_err());
+        let mut pair = entry;
+        pair["consumed"] = json!([["Deck", "1"]]);
+        assert!(serde_json::from_value::<LogEntry>(pair).is_err());
+    }
 }

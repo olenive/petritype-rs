@@ -11,6 +11,8 @@ error[E0308]: mismatched types
 note: method defined here
   --> src/transition.rs
    |
+   | impl TransitionBuilder<'_> {
+...
    |     pub fn guard(&mut self, guard: Guard) -> &mut Self {
    |            ^^^^^
 

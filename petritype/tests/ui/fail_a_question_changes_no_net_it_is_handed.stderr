@@ -1,5 +1,5 @@
 warning: variable does not need to be mutable
-  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:56:9
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:56:13
    |
 56 |     let mut other = NetBuilder::new().build().unwrap();
    |         ----^^^^^
@@ -9,7 +9,7 @@ warning: variable does not need to be mutable
    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
 
 warning: variable does not need to be mutable
-  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:58:9
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:58:13
    |
 58 |     let mut other = NetBuilder::new().build().unwrap();
    |         ----^^^^^
@@ -17,7 +17,7 @@ warning: variable does not need to be mutable
    |         help: remove this `mut`
 
 warning: variable does not need to be mutable
-  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:63:9
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:63:13
    |
 63 |     let mut other = NetBuilder::new().build().unwrap();
    |         ----^^^^^
@@ -25,7 +25,7 @@ warning: variable does not need to be mutable
    |         help: remove this `mut`
 
 warning: variable does not need to be mutable
-  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:65:9
+  --> tests/ui/fail_a_question_changes_no_net_it_is_handed.rs:65:13
    |
 65 |     let mut other = NetBuilder::new().build().unwrap();
    |         ----^^^^^

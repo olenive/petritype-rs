@@ -1243,7 +1243,7 @@ impl Layout {
                     .filter(|e| e.place == port && !e.ghosted)
                     .filter_map(other_end)
                     .fold((0.0_f32, 0_u32), |(s, c), at| (s + across(at), c + 1));
-                (count > 0).then(|| sum / count as f32)
+                (count > 0).then_some(sum / count as f32)
             };
             // Stable, so ties keep the order given, and the ports joined to
             // nothing come last.

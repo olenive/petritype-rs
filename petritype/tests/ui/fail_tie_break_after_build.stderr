@@ -7,5 +7,7 @@ error[E0599]: no method named `set_tie_break` found for struct `petritype::Net` 
 help: there is a method `tie_break` with a similar name, but with different arguments
   --> src/firing/selection.rs
    |
+   | impl Net {
+...
    |     pub fn tie_break(&self) -> TieBreak {
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

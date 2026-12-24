@@ -1360,7 +1360,9 @@ tree's one thread limit, a firing landed in its net by its way down.
 ## 14. Crate layout
 
 Cargo workspace, edition 2024; the minimum supported Rust is the
-`rust-version` in `Cargo.toml`, which CI checks.
+`rust-version` in `Cargo.toml`, which CI checks. The stored compiler errors
+(`petritype/tests/ui/*.stderr`) follow the current stable compiler, and are
+recorded again when it changes.
 
 | crate | contents | deps |
 |---|---|---|

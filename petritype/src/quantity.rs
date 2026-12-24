@@ -16,6 +16,9 @@
 //!   number, that passes the range is taken as its end before the next
 //!   operation. No multiply and add is fused, and no sum compensates for
 //!   rounding.
+//!
+//! `tests/quantity_vectors.json`, written by the Python library, holds
+//! questions with its answers, and the tests below replay every one.
 
 // The engine does not call this yet: the piece that first does removes this
 // one attribute.
@@ -1880,5 +1883,407 @@ mod tests {
         }
         assert_eq!(moved, [(1.0, 0.0), (0.5, 0.5), (0.25, 0.75)]);
         assert_eq!((acid, dissolved, escaped), (0.0, 1.75, 1.25));
+    }
+}
+
+/// Replays `tests/quantity_vectors.json`, the questions the Python library
+/// wrote with its answers; the docstring of its
+/// `tests/write_quantity_vectors.py` is the format. The answer here is
+/// written in the file's own form and compared whole, a real by its 64 bits
+/// and its text. What a case holds and this reader does not expect fails.
+#[cfg(all(test, feature = "serde"))]
+mod vectors {
+    use std::collections::BTreeMap;
+
+    use serde_json::{Map, Value, json};
+
+    use super::*;
+
+    /// A number as the file writes it.
+    trait Written: Quantity {
+        const KIND: &'static str;
+
+        fn read(value: Value) -> Self;
+        fn written(self) -> Value;
+        fn total_written(total: Self::Reckoned) -> Value;
+        /// What a program could give for a number of this kind, `None` where
+        /// the type admits no such value.
+        fn offered(form: &str, value: Value) -> Option<Self>;
+    }
+
+    impl Written for i64 {
+        const KIND: &'static str = "whole";
+
+        fn read(value: Value) -> Self {
+            value.as_i64().expect("a whole number")
+        }
+
+        fn written(self) -> Value {
+            json!(self)
+        }
+
+        fn total_written(total: i128) -> Value {
+            json!(i64::try_from(total).expect("a total the file can write"))
+        }
+
+        fn offered(form: &str, value: Value) -> Option<Self> {
+            match form {
+                "int" => value.as_str().expect("digits").parse().ok(),
+                "float" => {
+                    f64::read(value);
+                    None
+                }
+                "bool" => None,
+                _ => panic!("offered as {form}"),
+            }
+        }
+    }
+
+    impl Written for f64 {
+        const KIND: &'static str = "real";
+
+        /// By its bits, held to its text.
+        fn read(value: Value) -> Self {
+            let mut fields = Fields::of(value);
+            let bits = fields.take("bits");
+            let bits = bits.as_str().filter(|bits| bits.len() == 16);
+            let real = f64::from_bits(
+                u64::from_str_radix(bits.expect("16 digits"), 16).expect("hexadecimal digits"),
+            );
+            // Only the text of minus zero, which no place keeps, is not ours.
+            let text = if real.to_bits() == (-0.0_f64).to_bits() {
+                "-0.0".to_owned()
+            } else {
+                real.text()
+            };
+            assert_eq!(fields.take("repr"), json!(text));
+            fields.end();
+            real
+        }
+
+        fn written(self) -> Value {
+            json!({"bits": format!("{:016x}", self.to_bits()), "repr": self.text()})
+        }
+
+        fn total_written(total: f64) -> Value {
+            total.written()
+        }
+
+        fn offered(form: &str, value: Value) -> Option<Self> {
+            match form {
+                "int" => real_from_whole(value.as_str().expect("digits").parse().ok()?),
+                "float" => Some(f64::read(value)),
+                "bool" => None,
+                _ => panic!("offered as {form}"),
+            }
+        }
+    }
+
+    /// An object of the file, each field of which is to be taken.
+    struct Fields(Map<String, Value>);
+
+    impl Fields {
+        fn of(value: Value) -> Self {
+            match value {
+                Value::Object(fields) => Self(fields),
+                other => panic!("{other} is no object"),
+            }
+        }
+
+        fn take(&mut self, name: &str) -> Value {
+            self.0
+                .remove(name)
+                .unwrap_or_else(|| panic!("no {name} in {:?}", self.0))
+        }
+
+        fn end(self) {
+            assert!(self.0.is_empty(), "not understood: {:?}", self.0);
+        }
+
+        fn flag(&mut self, name: &str) -> bool {
+            self.take(name).as_bool().expect("true or false")
+        }
+
+        fn number<Q: Written>(&mut self, name: &str) -> Q {
+            Q::read(self.take(name))
+        }
+
+        fn some<Q: Written>(&mut self, name: &str) -> Option<Q> {
+            match self.take(name) {
+                Value::Null => None,
+                value => Some(Q::read(value)),
+            }
+        }
+
+        fn list<T>(&mut self, name: &str, read: impl Fn(Value) -> T) -> Vec<T> {
+            match self.take(name) {
+                Value::Array(items) => items.into_iter().map(read).collect(),
+                other => panic!("{other} is no list"),
+            }
+        }
+
+        fn limits<Q: Written>(&mut self) -> QuantityLimits<Q> {
+            QuantityLimits::new(self.number("minimum"), self.some("capacity"))
+                .expect("limits a place may have")
+        }
+
+        fn place<Q: Written>(&mut self) -> Place<Q> {
+            let mut place = Fields::of(self.take("place"));
+            let read = Place {
+                limits: place.limits(),
+                number: place.number("number"),
+                holds: place.list("holds", hold),
+            };
+            place.end();
+            read
+        }
+    }
+
+    struct Place<Q> {
+        limits: QuantityLimits<Q>,
+        number: Q,
+        holds: Vec<QuantityHold<Q>>,
+    }
+
+    impl<Q: Written> Place<Q> {
+        fn standing(&self) -> QuantityStanding<Q> {
+            QuantityStanding::new(self.limits, self.number, &self.holds)
+        }
+    }
+
+    fn hold<Q: Written>(value: Value) -> QuantityHold<Q> {
+        let mut fields = Fields::of(value);
+        let hold = QuantityHold {
+            take: fields.number("take"),
+            coming: fields.number("coming"),
+            read: fields.some("read"),
+            before_set: fields.flag("before_set"),
+        };
+        fields.end();
+        hold
+    }
+
+    fn some_written<Q: Written>(number: Option<Q>) -> Value {
+        number.map_or(Value::Null, Q::written)
+    }
+
+    fn held_back<Q: Written>(reasons: impl IntoIterator<Item = QuantityHeldBack<Q>>) -> Value {
+        let told = reasons
+            .into_iter()
+            .map(|QuantityHeldBack { by, asked, had }| {
+                let by = match by {
+                    QuantityBound::Minimum => "minimum",
+                    QuantityBound::OwnRead => "own_read",
+                    QuantityBound::Read => "read",
+                    QuantityBound::Room => "room",
+                    QuantityBound::Present => "present",
+                    QuantityBound::AtLeast => "at_least",
+                    QuantityBound::Inhibitor => "inhibitor",
+                };
+                json!({"by": by, "asked": asked.written(), "had": had.written()})
+            });
+        told.collect()
+    }
+
+    fn write<Q: Written>(outcome: Result<Q, Vec<QuantityRefusal<Q>>>) -> Value {
+        let (number, refused) = match outcome {
+            Ok(number) => (Some(number), Vec::new()),
+            Err(refused) => (None, refused),
+        };
+        let told = refused.into_iter().map(|refusal| {
+            let QuantityRefusal { reason, asked, had } = refusal;
+            let reason = match reason {
+                QuantityRefusalReason::PlaceFull => "place_full",
+                QuantityRefusalReason::BelowMinimum => "below_minimum",
+                QuantityRefusalReason::AmountBeingRead => "amount_being_read",
+            };
+            json!({"reason": reason, "asked": asked.written(), "had": had.written()})
+        });
+        json!({"number": some_written(number), "refused": told.collect::<Value>()})
+    }
+
+    fn level<Q: Written>(level: QuantityLevel<Q>) -> Value {
+        json!({
+            "amount": level.amount.written(),
+            "out": level.out.written(),
+            "coming": level.coming.written(),
+            "minimum": level.minimum.written(),
+            "capacity": some_written(level.capacity),
+            "available": level.available.written(),
+            "room": some_written(level.room),
+            "reading": some_written(level.reading),
+        })
+    }
+
+    /// The answer to `question`, whose inputs are taken from `case`.
+    fn answer<Q: Written>(question: &str, case: &mut Fields) -> Value {
+        match question {
+            "number" => {
+                let mut offered = Fields::of(case.take("offered")).0.into_iter();
+                let (form, value) = offered.next().expect("something offered");
+                assert!(offered.next().is_none(), "more than one offered");
+                some_written(Q::offered(&form, value).and_then(Q::settled))
+            }
+            "declaration" => {
+                let amount = case.number("amount");
+                let limits =
+                    QuantityLimits::<Q>::new(case.number("minimum"), case.some("capacity"));
+                json!(limits.is_ok_and(|limits| limits.initial(amount).is_ok()))
+            }
+            "text" => json!(case.number::<Q>("number").text()),
+            "total" => Q::total_written(total(case.list("amounts", Q::read))),
+            "hold" => {
+                let held = QuantityHold::<Q>::of_firing(
+                    case.some("take"),
+                    case.some("put"),
+                    case.some("read"),
+                );
+                json!({
+                    "take": held.take.written(),
+                    "coming": held.coming.written(),
+                    "read": some_written(held.read),
+                    "before_set": held.before_set,
+                })
+            }
+            "level" => {
+                let standing = case.place::<Q>().standing();
+                let mut own = Fields::of(case.take("own"));
+                let left =
+                    standing.as_own_arcs_leave(own.some("take"), own.some("put"), own.some("read"));
+                own.end();
+                level(left.level())
+            }
+            "take" => {
+                let standing = case.place::<Q>().standing();
+                held_back(standing.judge_take(case.number("asked"), case.some("own_read")))
+            }
+            "put" => {
+                let standing = case.place::<Q>().standing();
+                let left = standing.as_own_arcs_leave(case.some("own_take"), None, None);
+                held_back(left.judge_put(case.number("asked"), case.some("named_take")))
+            }
+            "read" => {
+                let standing = case.place::<Q>().standing();
+                held_back(standing.judge_read(case.number("asked")))
+            }
+            "survey" => {
+                let standing = case.place::<Q>().standing();
+                let (take, read) = (case.some("take"), case.some("read"));
+                json!({
+                    "hands": standing.surveyed(take, read).written(),
+                    "held_back": held_back(standing.judge_survey(case.some("at_least"), take, read)),
+                })
+            }
+            "inhibitor" => {
+                let standing = case.place::<Q>().standing();
+                held_back(standing.judge_inhibitor(case.number("asked")))
+            }
+            "as_much_as_fits" => {
+                let places = case.list("places", |place| {
+                    let mut at = Fields::of(place);
+                    let read = NamedAmountAt::<Q> {
+                        standing: at.place().standing(),
+                        takes: at.flag("takes"),
+                        puts: at.flag("puts"),
+                    };
+                    at.end();
+                    read
+                });
+                let fits = as_much_as_fits(&places, case.number("least"), case.some("most"));
+                some_written(fits.expect("no contradiction"))
+            }
+            "land" => {
+                let limits = case.limits::<Q>();
+                let hold = hold(case.take("hold"));
+                limits
+                    .landed(case.number("number"), &hold, case.some("put"))
+                    .written()
+            }
+            "fail" => {
+                let limits = case.limits::<Q>();
+                let hold = hold(case.take("hold"));
+                limits.failed(case.number("number"), &hold).written()
+            }
+            "save" => {
+                let place = case.place::<Q>();
+                place.limits.saved(place.number, &place.holds).written()
+            }
+            "add" | "remove" | "set" => {
+                let place = case.place::<Q>();
+                let Place {
+                    limits,
+                    number,
+                    holds,
+                } = &place;
+                let asked = case.number("asked");
+                write(match question {
+                    "add" => limits.added(*number, holds, asked),
+                    "remove" => limits.removed(*number, holds, asked),
+                    _ => limits.set_to(*number, holds, asked),
+                })
+            }
+            _ => panic!("no question of the arithmetic: {question}"),
+        }
+    }
+
+    #[test]
+    fn every_case_of_the_python_library_is_answered_alike_to_the_bit() {
+        let file: Value =
+            serde_json::from_str(include_str!("../tests/quantity_vectors.json")).unwrap();
+        let mut file = Fields::of(file);
+        assert!(file.take("seed").is_u64());
+        let mut replayed = BTreeMap::<(String, String), usize>::new();
+        let mut unlike = Vec::new();
+        for (at, case) in file.list("cases", |case| case).into_iter().enumerate() {
+            let as_written = case.to_string();
+            let mut case = Fields::of(case);
+            // Only the cases worked by hand have a name.
+            case.0.remove("name");
+            let expected = case.take("answer");
+            let question = case.take("question");
+            let question = question.as_str().expect("a question");
+            let kind = case.take("kind");
+            let answered = match kind.as_str().expect("a kind") {
+                i64::KIND => answer::<i64>(question, &mut case),
+                f64::KIND => answer::<f64>(question, &mut case),
+                other => panic!("no kind of number: {other}"),
+            };
+            case.end();
+            if answered != expected {
+                unlike.push(format!("case {at}: {as_written}\n  answered {answered}"));
+            }
+            let kind = kind.as_str().unwrap_or_default().to_owned();
+            *replayed.entry((question.to_owned(), kind)).or_default() += 1;
+        }
+        file.end();
+        assert!(unlike.is_empty(), "{}", unlike.join("\n"));
+
+        // How many of each question, whole and real, the file is known to hold.
+        let expected = [
+            ("add", 7, 15),
+            ("as_much_as_fits", 7, 16),
+            ("declaration", 5, 1),
+            ("fail", 7, 15),
+            ("hold", 7, 14),
+            ("inhibitor", 9, 15),
+            ("land", 7, 22),
+            ("level", 18, 38),
+            ("number", 7, 11),
+            ("put", 8, 18),
+            ("read", 7, 14),
+            ("remove", 9, 15),
+            ("save", 7, 15),
+            ("set", 9, 20),
+            ("survey", 10, 14),
+            ("take", 12, 14),
+            ("text", 1, 14),
+            ("total", 7, 14),
+        ];
+        let expected = expected.into_iter().flat_map(|(question, whole, real)| {
+            [(i64::KIND, whole), (f64::KIND, real)]
+                .map(|(kind, count)| ((question.to_owned(), kind.to_owned()), count))
+        });
+        assert_eq!(replayed, expected.collect());
+        assert_eq!(replayed.values().sum::<usize>(), 429);
     }
 }

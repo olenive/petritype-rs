@@ -544,16 +544,22 @@ impl Net {
     /// as it built the net is counted only where the counts, given back by
     /// now, record it. Nothing is in flight in a net just made.
     fn number_firings_by_its_counts(&mut self) {
-        let ended = self.transitions.iter().fold(0_u64, |sum, slot| {
-            sum.saturating_add(slot.counts.landed)
-                .saturating_add(slot.counts.failed)
-        });
-        self.next_firing = FiringId::new(ended.saturating_add(1));
+        self.next_firing = self.after_its_counts();
         for slot in &mut self.places {
             if let Some(subnet) = slot.subnet.as_deref_mut() {
                 subnet.net.number_firings_by_its_counts();
             }
         }
+    }
+
+    /// One more than the landed and failed firings this net's counts record,
+    /// summed over its transitions.
+    pub(crate) fn after_its_counts(&self) -> FiringId {
+        let ended = self.transitions.iter().fold(0_u64, |sum, slot| {
+            sum.saturating_add(slot.counts.landed)
+                .saturating_add(slot.counts.failed)
+        });
+        FiringId::new(ended.saturating_add(1))
     }
 
     /// Every count at zero, here and in every subnet: what a factory fired

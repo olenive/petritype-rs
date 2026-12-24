@@ -230,9 +230,11 @@ impl Net {
     /// it by these same rules, its saved parameters set, its saved switches
     /// thrown and its saved counts given back, each transition's launched
     /// the sum of its landed and failed and every count it does not save at
-    /// zero. A subnet place the marking does not mention has its subnet's
-    /// marking loaded empty, its parameters, switches and counts as they
-    /// were. A port's tokens come in with its subnet's marking.
+    /// zero; its next firing is numbered the larger of its own next number
+    /// and one more than the landed and failed firings those counts record
+    /// ([`FiringId`](crate::FiringId)). A subnet place the marking does not
+    /// mention has its subnet's marking loaded empty, its parameters,
+    /// switches and counts, and its next number, as they were. A port's tokens come in with its subnet's marking.
     ///
     /// # Events
     ///
@@ -422,6 +424,11 @@ impl Net {
             if let Some(counts) = decoded.counts {
                 for (slot, counts) in net.transitions.iter_mut().zip(counts) {
                     slot.counts = counts;
+                }
+                // It lives on, so it gives no number again.
+                let after = net.after_its_counts();
+                if after.0 > net.next_firing.0 {
+                    net.next_firing = after;
                 }
             }
         });

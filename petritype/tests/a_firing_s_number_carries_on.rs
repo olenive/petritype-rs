@@ -4,10 +4,14 @@
 //! own counts (`rules/from-outside.md` 12, 15). A firing reserved, in flight
 //! or between tries as the save was made was never made, so its number is
 //! given again. A net built in place of another, as a runner builds one at a
-//! reset, goes on where the other stopped.
+//! reset, goes on where the other stopped. A net that lives, given counts by a
+//! load, a subnet by its entry in a marking, goes on from the larger of its
+//! own next number and one more than those counts record.
 #![cfg(feature = "serde")]
 
-use petritype::{BuildError, Launch, Lent, Net, NetBuilder, Params, Stepping, TakeArc, Templates};
+use petritype::{
+    BuildError, Launch, Lent, Marking, Net, NetBuilder, Params, Stepping, TakeArc, Templates,
+};
 
 /// `Sell` sells a jar and fails on a cracked one, one below 0; `Weigh` waits
 /// for its launch.
@@ -234,4 +238,81 @@ fn a_net_built_in_place_of_another_goes_on_from_the_larger() {
         built.continue_firing_ids(&before);
         assert_eq!(built.next_firing_id().get(), next);
     }
+}
+
+/// The street's marking, its corner shop given these landed and failed
+/// firings of `Sell`, or, `None`, left out.
+fn street_with(net: &Net, corner: Option<(u64, u64)>) -> Marking {
+    let mut marking = net.export_marking().expect("it exports");
+    let mut entry = marking.get("Corner").expect("a corner")[0].clone();
+    if let Some((landed, failed)) = corner {
+        entry["marking"]["Shelf"] = serde_json::json!([1, 2]);
+        entry["counts"] = serde_json::json!({
+            "Sell": {"landed": landed, "failed": 0}, "Weigh": {"landed": 0, "failed": failed},
+        });
+        marking.insert("Corner", vec![entry]);
+        return marking;
+    }
+    let all = serde_json::to_value(&marking).expect("JSON");
+    let mut all = all.as_object().expect("an object").clone();
+    all.remove("Corner");
+    serde_json::from_value(all.into()).expect("a marking")
+}
+
+/// Of a subnet that lives: the larger of its own next number and one more
+/// than the landed and the failed it is given, summed over its transitions.
+#[test]
+fn a_subnet_that_lives_goes_on_from_the_larger() {
+    let templates = templates();
+    for (before, landed, failed, next) in [
+        (0, 20, 0, 21),
+        (3, 1, 0, 4),
+        (3, 2, 1, 4),
+        (2, 1, 2, 4),
+        (1, 0, 0, 2),
+    ] {
+        let mut net = build(&templates, "Street");
+        let corner = net.place_named("Corner").expect("declared");
+        net.subnet_scope(corner, |shop| {
+            for _ in 0..before {
+                fired(shop, "Sell");
+            }
+        })
+        .expect("free");
+        let marking = street_with(&net, Some((landed, failed)));
+        net.import_marking(&marking).expect("it loads");
+        let given = net.subnet(corner).expect("a shop").next_firing_id().get();
+        assert_eq!(given, next, "{before} {landed} {failed}");
+        let sold = net.subnet_scope(corner, |shop| fired(shop, "Sell"));
+        assert_eq!(sold.expect("free"), next);
+    }
+}
+
+/// A marking alone moves no number of its net, nor of a subnet it leaves
+/// out, whose counts stay too; the net a loaded token carries is a new net,
+/// numbered by the counts of its save; and a refused load moves none.
+#[test]
+fn a_load_moves_no_number_it_gives_no_counts_for() {
+    let templates = templates();
+    let mut net = build(&templates, "Street");
+    assert_eq!(fired(&mut net, "Tick"), 1);
+    inside(&mut net, |shop| {
+        assert_eq!([fired(shop, "Sell"), fired(shop, "Sell")], [1, 2]);
+    });
+    let corner = net.place_named("Corner").expect("declared");
+    let left_out = street_with(&net, None);
+    net.import_marking(&left_out).expect("it loads");
+    let shop = net.subnet(corner).expect("a shop");
+    assert_eq!((shop.counts().landed, shop.next_firing_id().get()), (2, 3));
+    assert_eq!(net.next_firing_id().get(), 2);
+    let shops = net.place_named("Shops").expect("declared");
+    let (token, _) = net.tokens(shops).next().expect("a shop");
+    let carried = &net.nested(shops, token).expect("a net")[0].1;
+    assert_eq!(carried.next_firing_id().get(), 3);
+
+    let mut refused = street_with(&net, Some((9, 0)));
+    refused.insert("Days", vec!["x".into()]);
+    assert!(net.import_marking(&refused).is_err());
+    let shop = net.subnet(corner).expect("a shop");
+    assert_eq!(shop.next_firing_id().get(), 3);
 }

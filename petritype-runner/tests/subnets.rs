@@ -2226,13 +2226,13 @@ fn a_change_into_a_level_a_firing_on_its_port_holds_is_refused_held_by_firing() 
         let listed = if reserved { "reserved" } else { "firings" };
         assert_eq!(fired[listed][0]["transition"], "Enter", "{fired}");
         let state = if reserved {
-            "has a firing reserved"
+            "is reserved"
         } else {
             "is in flight"
         };
         let held = format!(
-            "is refused: the subnet of place \"Level 1\" is held still while \"Enter\", which has \
-             an arc on one of its ports, {state}; the change can be made once that firing has ended"
+            "is refused: the subnet of place \"Level 1\" is held still while firing 1 of \
+             transition \"Enter\", which has an arc on one of its ports, {state}; the change can be made once that firing has ended"
         );
         let cy = json!({"name": "Cy", "xp": 0, "fought": false});
         for (method, params) in [

@@ -224,9 +224,10 @@ pub(super) fn encapsulated_around<'a>(way: &[&'a Net]) -> Vec<&'a Net> {
 }
 
 /// Why a write is refused by a firing that holds a subnet still which the
-/// net written to is, or is `inside`, `held` the core's refusal, where it
-/// follows another reason.
-fn held_subnet(held: &NetError, inside: bool) -> String {
+/// net written to is, or is `inside`, `held` the core's refusal, naming the
+/// firing: where it leads, after the act refused, and where it follows
+/// another reason.
+pub(super) fn held_subnet(held: &NetError, inside: bool) -> String {
     let NetError::SubnetHeld {
         place,
         name,

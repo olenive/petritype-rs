@@ -419,28 +419,11 @@ fn listed(items: &[String]) -> String {
 /// [`NetError::SubnetHeld`], which says of which place it is, whose firing
 /// holds it and what that firing is.
 pub(super) fn port_held(act: &str, net: &WireNet, held: &NetError, inside: bool) -> RpcError {
-    let NetError::SubnetHeld {
-        place,
-        name,
-        reserved,
-        between_tries,
-        ..
-    } = held
-    else {
-        unreachable!("the words of a SubnetHeld: {held}");
-    };
-    let state = match (reserved, between_tries) {
-        (_, true) => "has a firing between tries, until it lands, fails for good or is cancelled",
-        (true, false) => "has a firing reserved",
-        (false, false) => "is in flight",
-    };
-    let inside = if inside { ", which it is inside," } else { "" };
     RpcError::new(
         ErrorCode::HeldByFiring,
         format!(
-            "{act} into {net} is refused: the subnet of place {place:?}{inside} is held still \
-             while {name:?}, which has an arc on one of its ports, {state}; the change can be \
-             made once that firing has ended"
+            "{act} into {net} is refused: {}; the change can be made once that firing has ended",
+            super::refused::held_subnet(held, inside)
         ),
     )
 }

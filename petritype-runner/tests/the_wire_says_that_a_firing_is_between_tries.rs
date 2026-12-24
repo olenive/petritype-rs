@@ -166,8 +166,8 @@ fn a_subnet_held_by_a_firing_between_tries() {
         let said = refused["message"].as_str().unwrap();
         assert!(
             said.contains(&format!(
-                "the subnet of place \"Level\" is held still while \"Enter\", which has an arc \
-                 on one of its ports, has a firing between tries, {ENDS}; the change can be made \
+                "the subnet of place \"Level\" is held still while firing 1 of transition \
+                 \"Enter\", which has an arc on one of its ports, is between tries, {ENDS}; the change can be made \
                  once that firing has ended"
             )),
             "{method}: {said}"

@@ -155,6 +155,16 @@
          "name": "Rung",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Window",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Lit",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
@@ -252,6 +262,25 @@
          "auto_concurrency": 1,
          "per_thread": 1,
          "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Look",
+         "detail": "<any>",
+         "guard": {
+          "function": "dark"
+         },
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "reads_external_state": {
+          "recheck_every": 43200.0,
+          "what": "the daylight"
+         },
          "tries": 1,
          "switched_off_when_failed": false
         }
@@ -353,6 +382,23 @@
          "name": "token",
          "place": "Rung",
          "transition": "Ring",
+         "direction": "out",
+         "count": {
+          "as_many_as": "token"
+         },
+         "passes_on": "token"
+        },
+        {
+         "name": "token",
+         "place": "Window",
+         "transition": "Look",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "token",
+         "place": "Lit",
+         "transition": "Look",
          "direction": "out",
          "count": {
           "as_many_as": "token"
@@ -474,6 +520,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Look": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -530,6 +593,19 @@
          "tokens": []
         },
         "Rung": {
+         "count": 0,
+         "tokens": []
+        },
+        "Window": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:window>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Lit": {
          "count": 0,
          "tokens": []
         }
@@ -1152,6 +1228,16 @@
          "name": "Rung",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Window",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Lit",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
@@ -1249,6 +1335,25 @@
          "auto_concurrency": 1,
          "per_thread": 1,
          "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Look",
+         "detail": "<any>",
+         "guard": {
+          "function": "dark"
+         },
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "reads_external_state": {
+          "recheck_every": 43200.0,
+          "what": "the daylight"
+         },
          "tries": 1,
          "switched_off_when_failed": false
         }
@@ -1350,6 +1455,23 @@
          "name": "token",
          "place": "Rung",
          "transition": "Ring",
+         "direction": "out",
+         "count": {
+          "as_many_as": "token"
+         },
+         "passes_on": "token"
+        },
+        {
+         "name": "token",
+         "place": "Window",
+         "transition": "Look",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "token",
+         "place": "Lit",
+         "transition": "Look",
          "direction": "out",
          "count": {
           "as_many_as": "token"
@@ -1474,6 +1596,23 @@
          "landed": 1,
          "failed": 0
         }
+       },
+       "Look": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -1542,6 +1681,19 @@
            "label": "<label>"
           }
          ]
+        },
+        "Window": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:window>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Lit": {
+         "count": 0,
+         "tokens": []
         }
        }
       },

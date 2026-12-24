@@ -2722,7 +2722,9 @@ pub mod bakery {
     use std::sync::{Arc, Condvar, Mutex, PoisonError};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use petritype::{Lent, Net, NetBuilder, Parameter, PassOn, TakeArc, Timing};
+    use petritype::{
+        ExternalState, Guard, Lent, Net, NetBuilder, Parameter, PassOn, TakeArc, Timing,
+    };
     use petritype_runner::LoadError;
     use serde::Deserialize;
 
@@ -2795,6 +2797,11 @@ pub mod bakery {
         start.checked_add(*rising)
     }
 
+    /// The guard of `Look`: it never gets light.
+    fn dark(_token: &String) -> bool {
+        false
+    }
+
     /// The transition function of every transition but `Proof` and `Ring`.
     fn passed_on(token: Lent<'_, String>) -> (PassOn<String>,) {
         (token.pass_on(),)
@@ -2802,9 +2809,9 @@ pub mod bakery {
 
     /// The net as loaded, each place of strings and serializable:
     /// `Kneaded`, `Rested`, `Shaped` (`"loaf"`), `Risen`, `Starter`
-    /// (`"starter"`), `Door` (`"door"`), `Tray`, `Proofed`, `Bell` and
-    /// `Rung`. Each transition takes one token on an arc named `token` and
-    /// passes it on by one of that name:
+    /// (`"starter"`), `Door` (`"door"`), `Tray`, `Proofed`, `Bell`, `Rung`,
+    /// `Window` (`"window"`) and `Lit`. Each transition takes one token on
+    /// an arc named `token` and passes it on by one of that name:
     ///
     /// - `Rest`, `Kneaded` to `Rested`, due `rising` after its start by the
     ///   designer's timing [`rested`];
@@ -2818,7 +2825,10 @@ pub mod bakery {
     ///   thread, is held open until a `Ring` lets it go, and fails after
     ///   [`HELD_AT_MOST`];
     /// - `Ring`, `Bell` to `Rung`, untimed; its transition function lets
-    ///   one `Proof` go, now or when one next starts.
+    ///   one `Proof` go, now or when one next starts;
+    /// - `Look`, `Window` to `Lit`, untimed; its guard, the designer's
+    ///   `dark`, is always false and reads outside state, `the daylight`,
+    ///   asked again every 12 hours.
     ///
     /// Every transition function but `Proof`'s is inline. The net is
     /// declared exposed, so that a transcript injects into any place.
@@ -2829,7 +2839,7 @@ pub mod bakery {
         b.param("proving", params.proving);
         let places = [
             "Kneaded", "Rested", "Shaped", "Risen", "Starter", "Door", "Tray", "Proofed", "Bell",
-            "Rung",
+            "Rung", "Window", "Lit",
         ]
         .map(|name| b.place::<String>(name));
         for place in places {
@@ -2846,10 +2856,13 @@ pub mod bakery {
             proofed,
             bell,
             rung,
+            window,
+            lit,
         ] = places;
         b.seed(shaped, ["loaf".to_owned()]);
         b.seed(starter, ["starter".to_owned()]);
         b.seed(door, ["door".to_owned()]);
+        b.seed(window, ["window".to_owned()]);
         b.exposed();
         let token = |from| (TakeArc::new(from).named("token"),);
         b.transition(
@@ -2911,6 +2924,19 @@ pub mod bakery {
             },
         )
         .inline();
+        b.transition(
+            "Look",
+            token(window),
+            (lit.named("token").passing_on("token"),),
+            passed_on,
+        )
+        .inline()
+        .guard(Guard::function("dark", ("token",), dark))
+        .reads_external_state(
+            ExternalState::new()
+                .what("the daylight")
+                .recheck_every(Duration::from_secs(43_200)),
+        );
         Ok(b.build()?)
     }
 }

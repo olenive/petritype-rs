@@ -546,9 +546,9 @@ const BEFORE: [(&str, usize, u64); 59] = [
     ("crew, down", 81, 0xf451c6f5ffa61370),
     ("crew, right", 81, 0x24d79e9f087c5c80),
     ("crew, down, labels not fitted", 81, 0xf451c6f5ffa61370),
-    ("bakery, down", 209, 0x8c3948a3e7aa5664),
-    ("bakery, right", 209, 0x9db5227b7c3ddc66),
-    ("bakery, down, labels not fitted", 209, 0x8c3948a3e7aa5664),
+    ("bakery, down", 247, 0xa1a9df197c3154b3),
+    ("bakery, right", 247, 0xed1b7172b60fe51d),
+    ("bakery, down, labels not fitted", 247, 0xa1a9df197c3154b3),
 ];
 
 #[test]

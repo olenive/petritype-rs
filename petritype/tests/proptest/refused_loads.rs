@@ -64,6 +64,10 @@ pub enum BuiltWith {
     /// Nothing, which says that it was built with its `params`.
     LeftOut,
     Another,
+    /// No parameter.
+    Empty,
+    Kind,
+    NoData,
 }
 
 /// What a form gives a subnet place.
@@ -150,7 +154,7 @@ impl Side {
     /// value that is none of it says nothing.
     fn built_otherwise(&self) -> bool {
         match self.built_with {
-            BuiltWith::Fits => false,
+            BuiltWith::Fits | BuiltWith::Empty | BuiltWith::Kind | BuiltWith::NoData => false,
             BuiltWith::LeftOut => self.rate == Rate::Fits && self.left_out != LeftOut::Params,
             BuiltWith::Another => true,
         }
@@ -391,6 +395,12 @@ impl Scene {
             BuiltWith::Fits => form["built_with"] = json!({"rate": 1.0}),
             BuiltWith::LeftOut => {}
             BuiltWith::Another => form["built_with"] = json!({"rate": 3.0}),
+            BuiltWith::Empty => form["built_with"] = json!({}),
+            BuiltWith::Kind => form["built_with"] = json!({"rate": "slow"}),
+            BuiltWith::NoData => form["built_with"] = json!({"rate": 0.0}),
+        }
+        if side.absent && side.built_with != BuiltWith::LeftOut {
+            form["built_with"]["hoses"] = json!(1);
         }
         let left_out = |of: &mut Value, name: &str| {
             of.as_object_mut().expect("an object").remove(name);
@@ -431,11 +441,17 @@ impl Scene {
         };
         let mut found: Vec<Reason> = Vec::new();
         let mut add = |depth: usize, what: &str| found.push((depth, what.to_owned()));
+        if let Some((depth, _, what)) = apart {
+            add(depth, what);
+        }
         for &(depth, side) in given.iter().filter(|(_, side)| side.absent) {
             if form(depth) {
                 add(depth, "absent key");
                 if side.left_out != LeftOut::Params {
                     add(depth, "absent parameter");
+                }
+                if side.built_with != BuiltWith::LeftOut {
+                    add(depth, "absent built_with");
                 }
                 // Its counts name the transition too.
                 add(depth, "absent transition");
@@ -444,11 +460,13 @@ impl Scene {
                 add(depth, "absent place");
             }
         }
-        if let Some((depth, side, what)) = apart {
-            if side.absent {
-                add(depth, "absent key");
+        if let Some((depth, side, what)) = apart
+            && side.absent
+        {
+            add(depth, "absent key");
+            if what == "built otherwise" && side.built_with != BuiltWith::LeftOut {
+                add(depth, "absent built_with");
             }
-            add(depth, what);
         }
         // What each leaves out: a key, and every name under it.
         for &(depth, side) in given.iter().filter(|(depth, _)| form(*depth)) {
@@ -457,6 +475,9 @@ impl Scene {
             }
             if side.rate == Rate::LeftOut || side.left_out == LeftOut::Params {
                 add(depth, "left out params");
+            }
+            if side.built_with == BuiltWith::Empty {
+                add(depth, "left out built_with");
             }
             if matches!(side.left_out, LeftOut::Switch | LeftOut::Switches) {
                 add(depth, "left out switched_on");
@@ -506,6 +527,11 @@ impl Scene {
             match side.rate {
                 Rate::Kind => add(depth, "kind"),
                 Rate::NoData => add(depth, "no data"),
+                _ => {}
+            }
+            match side.built_with {
+                BuiltWith::Kind => add(depth, "kind built_with"),
+                BuiltWith::NoData => add(depth, "no data built_with"),
                 _ => {}
             }
         }
@@ -581,7 +607,10 @@ impl Scene {
                 side.bins[at.expect("one")] = false;
             }
             "kind" | "no data" => side.rate = Rate::Fits,
-            "built otherwise" => side.built_with = BuiltWith::Fits,
+            "built otherwise"
+            | "left out built_with"
+            | "kind built_with"
+            | "no data built_with" => side.built_with = BuiltWith::Fits,
             "switches" => side.switches = true,
             "counts" => side.counts = true,
             "unsaved" => side.saved = true,
@@ -680,12 +709,6 @@ pub fn as_reckoned(refusal: &CommandError) -> Vec<Reason> {
     let mut each = |reason: &NetError| net_reason(reason, &mut around);
     match refusal {
         CommandError::Net(first) => first.reasons().map(&mut each).collect(),
-        CommandError::NoSuchPlaceName { also, .. } => std::iter::once(command_reason(refusal))
-            .chain(also.iter().map(|other| match other {
-                CommandError::Net(reason) => each(reason),
-                other => command_reason(other),
-            }))
-            .collect(),
         other => panic!("no reason of a load: {other:?}"),
     }
 }
@@ -694,7 +717,13 @@ fn command_reason(reason: &CommandError) -> Reason {
     let what = match reason {
         CommandError::Net(reason) => return net_reason(reason, &mut 0),
         CommandError::InvalidParam { .. } => "kind",
-        CommandError::NoSuchPlaceName { .. } => "absent place",
+        CommandError::InBuiltWith { source } => {
+            let what = match command_reason(source).1.as_str() {
+                "absent parameter" => "absent built_with".to_owned(),
+                what => format!("{what} built_with"),
+            };
+            return (0, what);
+        }
         CommandError::NoSuchParamName { .. } => "absent parameter",
         CommandError::NoSuchTransitionName { .. } => "absent transition",
         other => panic!("no reason of a load: {other:?}"),
@@ -720,6 +749,7 @@ fn net_reason(reason: &NetError, around: &mut usize) -> Reason {
         },
         NetError::IncompleteSave { part, .. } => return (0, format!("left out {part}")),
         NetError::BuiltOtherwise { params, .. } if params == &["rate"] => "built otherwise",
+        NetError::NoSuchPlaceName { .. } => "absent place",
         NetError::InvalidToken { .. } => "token",
         NetError::KeyRefused { .. } => "key",
         NetError::ReachWithoutMost { .. } => "net",
@@ -834,7 +864,12 @@ fn said(words: &str) -> Vec<Reason> {
                 (depth, rest) = (depth + 1, inside);
             }
             let has = |words: &str| rest.contains(words);
+            let built_with = rest.starts_with("in \"built_with\": ");
             let what = match () {
+                () if built_with && has("the net declares no parameter") => "absent built_with",
+                () if built_with && has("gives no parameter") => "left out built_with",
+                () if built_with && has("cannot be saved") => "no data built_with",
+                () if built_with && has("value does not parse") => "kind built_with",
                 () if has("was built with another value of parameter \"rate\"") => {
                     "built otherwise"
                 }
@@ -855,7 +890,7 @@ fn said(words: &str) -> Vec<Reason> {
                 () if has("the saved net gives no switch") => "left out switched_on",
                 () if has("the saved net gives no entry") => "left out marking",
                 () if has("a saved net has no key") => "absent key",
-                () if has("no parameter named") => "absent parameter",
+                () if has("the net declares no parameter") => "absent parameter",
                 () if has("no transition named") => "absent transition",
                 () if has("no place named") => "absent place",
                 () if has("the saved net is a") => "template",
@@ -881,6 +916,8 @@ fn three_of_each(reasons: &[Reason]) -> Vec<Reason> {
         what if what.starts_with("firing") || what.starts_with("carried") => "under way".to_owned(),
         "list" | "entry" => "part".to_owned(),
         what if what.starts_with("around") => "around".to_owned(),
+        "kind built_with" => "kind".to_owned(),
+        "no data built_with" => "no data".to_owned(),
         what => what.to_owned(),
     };
     reasons
@@ -912,6 +949,7 @@ pub fn scene() -> impl Strategy<Value = Scene> {
     ];
     let built_with = prop_oneof![
         8 => Just(BuiltWith::Fits), 1 => Just(BuiltWith::LeftOut), 1 => Just(BuiltWith::Another),
+        1 => Just(BuiltWith::Empty), 2 => Just(BuiltWith::Kind), 2 => Just(BuiltWith::NoData),
     ];
     let left_out = prop_oneof![
         30 => Just(LeftOut::Nothing), 1 => Just(LeftOut::Switch), 1 => Just(LeftOut::Template),

@@ -6,8 +6,9 @@
 //! A load is checked whole before anything changes, each designer's function
 //! asked once. A refused one asks nothing more, and tells every reason that
 //! holds, in the order of a refused write's
-//! ([`outside`](crate::outside)): what the form names that is not there and
-//! what it leaves out, told alone; what is given; the net's definition; the
+//! ([`outside`](crate::outside)): the forms of a net of another template or
+//! built otherwise, what the form names that is not there and what it leaves
+//! out, told alone; what is given; the net's definition; the
 //! places' capacities; the firings under way. A subnet's reason is told
 //! within its subnet place, as [`NetError::CannotLoadSubnet`].
 
@@ -188,14 +189,15 @@ pub(crate) struct Decoded {
     pub(crate) subnets: Vec<(usize, DecodedForm)>,
 }
 
-/// What refuses a load alone, before anything it gives is decoded.
+/// What refuses a load alone, before anything it gives is decoded, in the
+/// order told.
 #[derive(Default)]
 struct Misfits {
+    /// The forms saved from another template than built their nets, or from
+    /// a net it built otherwise.
+    others: Vec<CommandError>,
     /// The names it gives that are not there.
     absent: Vec<CommandError>,
-    /// The forms saved from another template than built their subnets, or
-    /// from a net it built otherwise.
-    others: Vec<CommandError>,
     left_out: Vec<CommandError>,
 }
 
@@ -203,8 +205,8 @@ impl Misfits {
     /// Adds what is told alone of the form of the subnet of `place`.
     fn within(&mut self, place: PlaceId, name: &str, inner: Misfits) {
         let within = |why| in_subnet(place, name, why);
-        self.absent.extend(inner.absent.into_iter().map(within));
         self.others.extend(inner.others.into_iter().map(within));
+        self.absent.extend(inner.absent.into_iter().map(within));
         self.left_out.extend(inner.left_out.into_iter().map(within));
     }
 }
@@ -266,6 +268,17 @@ fn malformed(what: &str, why: String) -> CommandError {
     })
 }
 
+/// `reason`, why a parameter's name or value given under the key `part` is
+/// refused, saying so where that is what the net was built with.
+fn of_part(part: &str, reason: CommandError) -> CommandError {
+    match part {
+        BUILT_WITH => CommandError::InBuiltWith {
+            source: Box::new(reason),
+        },
+        _ => reason,
+    }
+}
+
 /// The refusal of a saved form for the names of `part` it leaves out, if any.
 fn incomplete(part: &'static str, missing: Vec<String>) -> Option<CommandError> {
     (!missing.is_empty()).then(|| {
@@ -323,8 +336,8 @@ impl Net {
     pub(crate) fn judge_load(&self, form: &Form<'_>) -> Result<DecodedForm, Vec<CommandError>> {
         let mut misfits = Misfits::default();
         self.not_there(form, &mut misfits);
-        let mut alone = misfits.absent;
-        alone.extend(misfits.others);
+        let mut alone = misfits.others;
+        alone.extend(misfits.absent);
         alone.extend(misfits.left_out);
         if !alone.is_empty() {
             return Err(alone);
@@ -363,25 +376,24 @@ impl Net {
 
     /// Adds to `found` what is told alone of `form`: each key that no saved
     /// form has, then each name it gives of what this net lacks, its
-    /// parameters, transitions and places, each kind in name order; what it
+    /// parameters, those in `built_with`, transitions and places, each kind
+    /// in name order; what it
     /// leaves out ([`Net::left_out`]); and then its subnets', in the order of
     /// their places. Of a form saved from another template than built its
-    /// subnet, or from a net built otherwise than it, only the keys are
-    /// looked at.
+    /// subnet only the keys are looked at, and of one from a net built
+    /// otherwise than it the names in `built_with` too: any other name would
+    /// only repeat the difference.
     fn not_there(&self, form: &Form<'_>, found: &mut Misfits) {
         found.absent.extend(form.no_such_keys());
         if let Some(otherwise) = self.built_otherwise(form) {
             found.others.push(otherwise.into());
+            found.absent.extend(self.no_such_params(BUILT_WITH, form));
             found.left_out.extend(form.keys_left_out());
+            found.left_out.extend(self.not_built_with(form));
             return;
         }
-        let params: BTreeSet<&String> = keys(form.params).chain(keys(form.built_with)).collect();
-        found.absent.extend(
-            params
-                .into_iter()
-                .filter(|name| crate::param::param_slot_index(&self.params, name).is_none())
-                .map(|name| CommandError::NoSuchParamName { name: name.clone() }),
-        );
+        found.absent.extend(self.no_such_params("params", form));
+        found.absent.extend(self.no_such_params(BUILT_WITH, form));
         let transitions: BTreeSet<&String> =
             keys(form.switched_on).chain(keys(form.counts)).collect();
         found.absent.extend(
@@ -395,9 +407,11 @@ impl Net {
             places
                 .into_iter()
                 .filter(|name| self.place_named(name).is_none())
-                .map(|name| CommandError::NoSuchPlaceName {
-                    name: name.to_owned(),
-                    also: Box::default(),
+                .map(|name| {
+                    CommandError::Net(NetError::NoSuchPlaceName {
+                        name: name.to_owned(),
+                        also: Box::default(),
+                    })
                 }),
         );
         if form.template.is_some() {
@@ -426,6 +440,33 @@ impl Net {
             }
             found.within(place, name, inner);
         }
+    }
+
+    /// The refusal of each name that the part `part` of `form`, its `params` or
+    /// its `built_with`, gives of no parameter of this net, in name order.
+    fn no_such_params<'f>(
+        &self,
+        part: &'static str,
+        form: &Form<'f>,
+    ) -> impl Iterator<Item = CommandError> {
+        let given = match part {
+            BUILT_WITH => form.built_with,
+            _ => form.params,
+        };
+        let absent: BTreeSet<&String> = keys(given)
+            .filter(|name| crate::param::param_slot_index(&self.params, name).is_none())
+            .collect();
+        absent
+            .into_iter()
+            .map(move |name| of_part(part, CommandError::NoSuchParamName { name: name.clone() }))
+    }
+
+    /// The refusal of `form` for the parameters whose values its `built_with`
+    /// leaves out, if any: none where it gives no `built_with`.
+    fn not_built_with(&self, form: &Form<'_>) -> Option<CommandError> {
+        let given = Some(form.built_with?);
+        let params = self.params.iter().map(|slot| &slot.name);
+        incomplete(BUILT_WITH, not_in(given, params))
     }
 
     /// The refusal of `form` where this net, just built for it or one that
@@ -468,10 +509,8 @@ impl Net {
     /// no saved form to give: each is a reason of its own.
     fn left_out(&self, form: &Form<'_>, found: &mut Vec<CommandError>) {
         let params = self.params.iter().map(|slot| &slot.name);
-        found.extend(incomplete("params", not_in(form.params, params.clone())));
-        if form.built_with.is_some() {
-            found.extend(incomplete(BUILT_WITH, not_in(form.built_with, params)));
-        }
+        found.extend(incomplete("params", not_in(form.params, params)));
+        found.extend(self.not_built_with(form));
         let transitions = self.transitions.iter().map(|slot| &slot.name);
         found.extend(incomplete(
             "switched_on",
@@ -535,18 +574,13 @@ impl Net {
     }
 
     /// The values `given` under the key `part`, by the index of each one's
-    /// slot. What refuses one of what the net was built with says that it
-    /// stands there.
+    /// slot.
     fn decode_params(
         &self,
         part: &'static str,
         given: Option<&Value>,
         found: &mut Found,
     ) -> Vec<(usize, ErasedToken)> {
-        let there = match part {
-            BUILT_WITH => format!("in {part:?}: "),
-            _ => String::new(),
-        };
         let mut params = Vec::new();
         match given {
             None => {}
@@ -559,20 +593,19 @@ impl Net {
                     match (slot.form.from_json)(value.clone()) {
                         Ok(value) => match (slot.form.not_kept)(&*value) {
                             None => params.push((index, ErasedToken::from(value))),
-                            Some(mut not_kept) => {
-                                not_kept.why.insert_str(0, &there);
+                            Some(not_kept) => {
                                 let refused = self.param_not_kept(name, not_kept);
-                                found.params.push(CommandError::Net(refused));
+                                found.params.push(of_part(part, refused.into()));
                             }
                         },
-                        Err(source) => found.params.push(CommandError::InvalidParam {
-                            param: name.clone(),
-                            expected: slot.type_name,
-                            source: match part {
-                                BUILT_WITH => serde::de::Error::custom(format!("{there}{source}")),
-                                _ => source,
-                            },
-                        }),
+                        Err(source) => {
+                            let refused = CommandError::InvalidParam {
+                                param: name.clone(),
+                                expected: slot.type_name,
+                                source,
+                            };
+                            found.params.push(of_part(part, refused));
+                        }
                     }
                 }
             }

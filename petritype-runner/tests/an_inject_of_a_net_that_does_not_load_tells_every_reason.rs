@@ -172,7 +172,7 @@ fn the_names_that_are_not_there_are_told_alone() {
         })),
         [
             "\"crate\": a saved net has no key \"swiched_on\"",
-            "no parameter named \"heat\"",
+            "the net declares no parameter \"heat\"",
             "no transition named \"Fly\"",
             "no place named \"Attic\"",
             "no place named \"Loft\"",
@@ -188,9 +188,9 @@ fn the_names_that_are_not_there_are_told_alone() {
             "params": {}, "switched_on": {"Stow": true},
         })),
         [
-            "\"Ship\": no place named \"Attic\"",
+            "\"Ship\": in subnet place \"Hold\": the saved net is a \"Ship\", this net a \"Hold\"",
+            "no place named \"Attic\"",
             "in subnet place \"Hold\": a saved net has no key \"lamps\"",
-            "in subnet place \"Hold\": the saved net is a \"Ship\", this net a \"Hold\"",
         ]
     );
 }

@@ -252,7 +252,7 @@ fn everything_left_out_at_every_depth_is_told_after_the_names_that_are_not_there
             "a saved net has no key \"extra\"".to_owned(),
             "no transition named \"Dry\"".to_owned(),
             "no place named \"Attic\"".to_owned(),
-            kiln("no parameter named \"size\""),
+            kiln("the net declares no parameter \"size\""),
             "the saved net leaves out \"params\"".to_owned(),
             "the saved net gives no parameter \"clay\"".to_owned(),
             "the saved net gives no switch for transition \"Glaze\"".to_owned(),
@@ -263,7 +263,7 @@ fn everything_left_out_at_every_depth_is_told_after_the_names_that_are_not_there
     );
     // Of a marking, the name that is not there leads and tells the others.
     let refusal = build("Pottery").import_marking(&marking(&form));
-    let Err(CommandError::NoSuchPlaceName { name, also }) = refusal else {
+    let Err(CommandError::Net(NetError::NoSuchPlaceName { name, also })) = refusal else {
         panic!("{refusal:?}");
     };
     assert_eq!((name.as_str(), also.len()), ("Attic", 4));

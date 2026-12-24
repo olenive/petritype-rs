@@ -16,6 +16,8 @@ use std::error::Error;
 
 use crate::drivers::DriverError;
 use crate::encapsulated::RefusedNets;
+#[cfg(feature = "serde")]
+use crate::error::reasons_pieces;
 use crate::error::{
     BuildError, CommandError, DeadlinePassed, DueFirst, FiringFailed, FunctionStillRunning,
     LandError, LaterFailure, NetError, NetHeld, NoSpawner, NotDue, NotReserved, PassOnRefused,
@@ -24,8 +26,6 @@ use crate::error::{
     inside_net, leading, not_outermost_pieces, not_reserved_pieces, reason_pieces, refusal_alone,
     refusal_nets, refusal_pieces, selection_pieces, tokens_being_read_pieces,
 };
-#[cfg(feature = "serde")]
-use crate::error::{command_pieces, reasons_pieces};
 use crate::ids::NetId;
 use crate::placement::PlacementError;
 
@@ -308,12 +308,6 @@ impl Said {
         if let Some(error) = error.downcast_ref::<CommandError>() {
             return Some(match error {
                 CommandError::Net(error) => net_error(error, nets),
-                #[cfg(feature = "serde")]
-                CommandError::NoSuchPlaceName { also, .. } if !also.is_empty() => {
-                    let (pieces, named) =
-                        command_pieces(error).expect("an error that tells other reasons");
-                    refused_write(pieces, named, nets)
-                }
                 #[cfg(feature = "serde")]
                 CommandError::NotSerializable { place, name }
                 | CommandError::CannotEncodeToken { place, name, .. } => {

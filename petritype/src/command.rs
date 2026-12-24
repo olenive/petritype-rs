@@ -1005,7 +1005,6 @@ fn place_id(net: &Net, name: &str) -> Result<PlaceId, CommandError> {
     net.place_named(name)
         .ok_or_else(|| CommandError::NoSuchPlaceName {
             name: name.to_owned(),
-            also: Box::default(),
         })
 }
 

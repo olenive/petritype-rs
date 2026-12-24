@@ -899,9 +899,7 @@ mod json {
             },
         );
         match rejected {
-            Err(CommandError::NoSuchPlaceName { name, also }) => {
-                assert_eq!((name.as_str(), also.len()), ("Nowhere", 0));
-            }
+            Err(CommandError::NoSuchPlaceName { name }) => assert_eq!(name, "Nowhere"),
             other => panic!("expected NoSuchPlaceName, got {other:?}"),
         }
 

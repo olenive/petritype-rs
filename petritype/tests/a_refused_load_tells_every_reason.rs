@@ -254,7 +254,6 @@ fn kind(reason: &(dyn std::error::Error + 'static)) -> String {
         return match reason {
             CommandError::Net(reason) => kind(reason),
             CommandError::InvalidParam { param, .. } => format!("InvalidParam {param}"),
-            CommandError::NoSuchPlaceName { name, .. } => format!("NoSuchPlaceName {name}"),
             CommandError::NoSuchParamName { name } => format!("NoSuchParamName {name}"),
             CommandError::NoSuchTransitionName { name } => format!("NoSuchTransitionName {name}"),
             CommandError::NotSerializable { name, .. } => format!("NotSerializable {name}"),
@@ -268,6 +267,7 @@ fn kind(reason: &(dyn std::error::Error + 'static)) -> String {
         NetError::CannotLoadSubnet { name, source, .. } => format!("{name} > {}", kind(&**source)),
         NetError::InvalidToken { name, .. } => format!("InvalidToken {name}"),
         NetError::MalformedSave { what, .. } => format!("MalformedSave {what}"),
+        NetError::NoSuchPlaceName { name, .. } => format!("NoSuchPlaceName {name}"),
         NetError::SubnetNotSaved { name, .. } => format!("SubnetNotSaved {name}"),
         NetError::KeyRefused { refused, .. } => format!("KeyRefused {}", refused.name),
         NetError::ReachWithoutMost { reached, .. } => format!("ReachWithoutMost {reached}"),
@@ -290,9 +290,6 @@ fn kind(reason: &(dyn std::error::Error + 'static)) -> String {
 /// The kinds of the reasons a refused load tells, in order.
 fn kinds(refusal: &CommandError) -> Vec<String> {
     match refusal {
-        CommandError::NoSuchPlaceName { also, .. } => std::iter::once(kind(refusal))
-            .chain(also.iter().map(|each| kind(each)))
-            .collect(),
         CommandError::Net(first) => first.reasons().map(|each| kind(each)).collect(),
         other => vec![kind(other)],
     }
@@ -564,10 +561,10 @@ fn every_name_that_is_not_there_is_told_alone_at_every_depth() {
     }));
     assert_eq!(
         words,
-        "template \"Yard\": no parameter named \"colour\"; also, no transition named \"Fly\"; \
+        "template \"Yard\": the net declares no parameter \"colour\"; also, no transition named \"Fly\"; \
          also, no place named \"Attic\"; also, no place named \"Cellar\"; also, no place named \
          \"Den\"; also, no place named \"Loft\"; also, in subnet place \"North\": no place named \
-         \"Roof\"; also, in subnet place \"South\": no parameter named \"age\"; also, in subnet \
+         \"Roof\"; also, in subnet place \"South\": the net declares no parameter \"age\"; also, in subnet \
          place \"South\": no transition named \"Fly\"; also, in subnet place \"South\": no \
          transition named \"Swim\""
     );
@@ -606,6 +603,7 @@ fn a_key_no_saved_form_has_is_told_with_the_names_that_are_not_there() {
     assert_eq!(
         kinds(&refused(&mut net, fault.clone())),
         [
+            "South > the saved net is a \"Bin\", this net a \"Bay\"",
             "NoSuchPlaceName Attic",
             "North > MalformedSave Rack",
             "North > MalformedSave count",
@@ -613,7 +611,6 @@ fn a_key_no_saved_form_has_is_told_with_the_names_that_are_not_there() {
             "North > MalformedSave swiched_on",
             "North > NoSuchPlaceName Roof",
             "South > MalformedSave param",
-            "South > the saved net is a \"Bin\", this net a \"Bay\"",
         ]
     );
     assert_eq!(asked(), (vec![], vec![]), "nothing was asked or built");
@@ -625,15 +622,14 @@ fn a_key_no_saved_form_has_is_told_with_the_names_that_are_not_there() {
     }));
     assert_eq!(
         words,
-        "template \"Yard\": a saved net has no key \"a\"; also, a saved net has no key \"b\"; \
-         also, a saved net has no key \"c\"; also, a saved net has no key \"d\"; also, no \
-         parameter named \"colour\"; also, no place named \"Attic\"; also, in subnet place \
+        "template \"Yard\": in subnet place \"South\": the saved net is a \"Bin\", this net a \
+         \"Bay\"; also, a saved net has no key \"a\"; also, a saved net has no key \"b\"; \
+         also, a saved net has no key \"c\"; also, a saved net has no key \"d\"; also, the net declares no parameter \"colour\"; also, no place named \"Attic\"; also, in subnet place \
          \"North\": a saved net has no key \"Rack\"; also, in subnet place \"North\": a saved net \
          has no key \"count\"; also, in subnet place \"North\": a saved net has no key \"places\"; \
          also, in subnet place \"North\": a saved net has no key \"swiched_on\"; also, in subnet \
          place \"North\": no place named \"Roof\"; also, in subnet place \"South\": a saved net has \
-         no key \"param\"; also, in subnet place \"South\": the saved net is a \"Bin\", this net a \
-         \"Bay\""
+         no key \"param\""
     );
 
     // The net a token carries, which is restored.
@@ -669,7 +665,7 @@ fn a_form_saved_from_another_template_is_told_alone_and_none_of_its_names() {
     fault["Attic"] = json!([]);
     assert_eq!(
         kinds(&refused(&mut net, fault)),
-        ["NoSuchPlaceName Attic", another]
+        [another, "NoSuchPlaceName Attic"]
     );
     assert!(
         restore_refused(json!({"template": "Zeppelin", "marking": 7})).contains("\"Zeppelin\"")

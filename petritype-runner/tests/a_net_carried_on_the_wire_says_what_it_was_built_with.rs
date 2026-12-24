@@ -122,7 +122,7 @@ fn an_inject_of_what_get_token_wrote_gives_the_same_net() {
     let answer = wire.ask("inject", json!({"place": "Bays", "token": form}));
     assert_eq!(answer["error"]["code"], "invalid_token", "{answer}");
     let message = answer["error"]["message"].as_str().expect("words");
-    let reasons = "template \"Rack\": no parameter named \"hoses\"; also, the saved net gives no \
-                   value it was built with for parameter \"pumps\"";
+    let reasons = "template \"Rack\": in \"built_with\": the net declares no parameter \"hoses\"; \
+                   also, in \"built_with\": the saved net gives no parameter \"pumps\"";
     assert!(message.ends_with(reasons), "{message}");
 }

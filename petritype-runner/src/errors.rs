@@ -50,7 +50,9 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // Also a filter whose `places` names a place the net does not
             // have, from `Net::query` and `Net::query_ids` (PROTOCOL.md
             // §13.2).
-            NetError::NoSuchPlace { .. } => ErrorCode::UnknownPlace,
+            NetError::NoSuchPlace { .. } | NetError::NoSuchPlaceName { .. } => {
+                ErrorCode::UnknownPlace
+            }
             NetError::UnknownTransition { .. } => ErrorCode::UnknownTransition,
             NetError::NoSuchToken { .. } => ErrorCode::UnknownToken,
             NetError::NoSuchParam { .. } => ErrorCode::Unsupported,

@@ -304,16 +304,16 @@ fn a_duplicate_hands_its_template_what_is_no_parameter_too() {
 #[test]
 fn a_form_whose_built_with_does_not_fit_is_refused_with_every_reason() {
     let head = "template \"Rack\": ";
-    let left_out = "the saved net gives no value it was built with for parameter \"pumps\"";
+    let left_out = "in \"built_with\": the saved net gives no parameter \"pumps\"";
     assert_eq!(
         refused(&form(3, 2, Some(json!({})))),
         format!("{head}{left_out}")
     );
-    let hoses = "no parameter named \"hoses\"";
+    let hoses = "the net declares no parameter \"hoses\"";
     let more = json!({"pumps": 2, "hoses": 1});
     assert_eq!(
         refused(&form(3, 2, Some(more))),
-        format!("{head}{hoses}"),
+        format!("{head}in \"built_with\": {hoses}"),
         "a name the net lacks"
     );
     let mut both = form(3, 2, Some(json!({"hoses": 1})));
@@ -322,10 +322,10 @@ fn a_form_whose_built_with_does_not_fit_is_refused_with_every_reason() {
     assert_eq!(
         refused(&both),
         format!(
-            "{head}{hoses}; also, the saved net gives no parameter \"pumps\"; also, {left_out}; \
+            "{head}{hoses}; also, in \"built_with\": {hoses}; also, the saved net gives no parameter \"pumps\"; also, {left_out}; \
              also, the saved net gives no switch for transition \"Pump 2\""
         ),
-        "a name both parts give is told once"
+        "a name both parts give is told of each"
     );
     let mut fast = form(3, 2, Some(json!({"pumps": "two"})));
     fast["params"] = json!({"pumps": "three"});
@@ -333,8 +333,8 @@ fn a_form_whose_built_with_does_not_fit_is_refused_with_every_reason() {
     assert_eq!(
         refused(&fast),
         format!(
-            "{head}{of_u64}invalid type: string \"three\", expected u64; also, {of_u64}in \
-             \"built_with\": invalid type: string \"two\", expected u64"
+            "{head}{of_u64}invalid type: string \"three\", expected u64; also, in \"built_with\": \
+             {of_u64}invalid type: string \"two\", expected u64"
         )
     );
     for given in [Value::Null, json!([2])] {
@@ -396,8 +396,9 @@ fn a_form_whose_template_builds_otherwise_than_it_says_is_refused() {
     assert_eq!(shape(&back), (2, 3, 2));
 }
 
-/// Of a net built otherwise its keys are looked at, and no name in it nor
-/// any value: these only repeat the difference.
+/// Of a net built otherwise its keys and the names in its `built_with` are
+/// looked at, and no other name in it nor any value: these only repeat the
+/// difference.
 #[test]
 fn a_form_of_a_net_built_otherwise_is_told_alone() {
     let mut form = form(3, 0, None);
@@ -411,8 +412,8 @@ fn a_form_of_a_net_built_otherwise_is_told_alone() {
     assert_eq!(
         reasons,
         [
-            "template \"Fixed\": a saved net has no key \"extra\"",
-            OTHERWISE,
+            &format!("template \"Fixed\": {OTHERWISE}"),
+            "a saved net has no key \"extra\"",
             "the saved net leaves out \"switched_on\"",
         ]
     );
@@ -448,6 +449,17 @@ fn a_form_of_a_net_built_otherwise_names_the_parameters() {
          \"c\", and 2 more than this net"
     );
     assert!(refused([2, 1, 1, 1, 2]).ends_with(" of parameter \"e\", \"a\" than this net"));
+    let mut short = form([1; 5].map(|value: i64| json!(value)));
+    short["built_with"] = json!({"d": 2, "z": 1, "y": 1});
+    short["params"] = json!({"x": 1});
+    let refused = templates.restore(short).expect_err("refused").to_string();
+    assert_eq!(
+        refused,
+        "template \"Panel\": the saved net was built with another value of parameter \"d\" than \
+         this net; also, in \"built_with\": the net declares no parameter \"y\"; also, in \
+         \"built_with\": the net declares no parameter \"z\"; also, in \"built_with\": the saved \
+         net gives no parameter \"e\", \"c\", \"b\", and 1 more"
+    );
     let unread = form([json!("x"), json!(1), json!(1), json!(1), json!(1)]);
     let refused = templates.restore(unread).expect_err("refused").to_string();
     assert!(
@@ -524,7 +536,11 @@ fn a_form_of_a_net_built_otherwise_is_refused_by_one_that_lives() {
         assert!(
             matches!(
                 &refusal,
-                CommandError::Net(NetError::CannotLoadSubnet { .. })
+                CommandError::Net(NetError::CannotLoadSubnet { source, .. }) if matches!(
+                    source.downcast_ref::<CommandError>(),
+                    Some(CommandError::Net(NetError::BuiltOtherwise { params, .. }))
+                        if params == &["pumps"]
+                )
             ),
             "{refusal:?}"
         );
@@ -539,7 +555,7 @@ fn a_form_of_a_net_built_otherwise_is_refused_by_one_that_lives() {
     assert_eq!(
         told(&mut yard, &other),
         format!(
-            "in subnet place \"Rack\": a saved net has no key \"extra\"; also, {words}; also, in \
+            "{words}; also, in subnet place \"Rack\": a saved net has no key \"extra\"; also, in \
              subnet place \"Rack\": the saved net leaves out \"switched_on\""
         )
     );
@@ -611,20 +627,34 @@ fn an_entry_whose_built_with_does_not_fit_is_refused_with_its_subnet_place() {
         (
             json!({"hoses": 1}),
             format!(
-                "{within}no parameter named \"hoses\"; also, {within}the saved net gives no value \
-                 it was built with for parameter \"pumps\""
+                "{within}in \"built_with\": the net declares no parameter \"hoses\"; also, \
+                 {within}in \"built_with\": the saved net gives no parameter \"pumps\""
             ),
         ),
         (
             json!({"pumps": true}),
             format!(
-                "{within}parameter \"pumps\": value does not parse as u64: in \"built_with\": \
+                "{within}in \"built_with\": parameter \"pumps\": value does not parse as u64: \
                  invalid type: boolean `true`, expected u64"
             ),
         ),
     ] {
         let refusal = into_yard(&mut yard, &form(3, 2, Some(built_with))).expect_err("refused");
         assert_eq!(refusal.message_naming(None, None), words);
+        let CommandError::Net(NetError::CannotLoadSubnet { source, .. }) = &refusal else {
+            panic!("{refusal:?}");
+        };
+        let Some(CommandError::InBuiltWith { source }) = source.downcast_ref() else {
+            panic!("{source:?}");
+        };
+        assert!(
+            matches!(
+                &**source,
+                CommandError::NoSuchParamName { name } | CommandError::InvalidParam { param: name, .. }
+                    if ["hoses", "pumps"].contains(&&**name)
+            ),
+            "{source:?}"
+        );
     }
 }
 

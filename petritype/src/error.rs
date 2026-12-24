@@ -2884,7 +2884,8 @@ pub enum NetError {
     /// ([`Net::import_marking`](crate::Net::import_marking)). Such a key is
     /// told alone, with the other names that are not there. A token that
     /// does not decode is an [`InvalidToken`](NetError::InvalidToken), and a parameter's
-    /// value a [`CommandError::InvalidParam`].
+    /// value a [`CommandError::InvalidParam`], within a
+    /// [`CommandError::InBuiltWith`] for one the net was built with.
     #[cfg(feature = "serde")]
     #[error("{}", refusal_words(self))]
     MalformedSave {
@@ -2894,6 +2895,19 @@ pub enum NetError {
         what: String,
         /// What it must be, and is not, in words.
         why: String,
+        /// The other reasons the load is refused for, in their order: see
+        /// [`Net::import_marking`](crate::Net::import_marking).
+        also: Box<Vec<NetError>>,
+    },
+    /// A marking gives tokens to a place this net does not have
+    /// ([`Net::import_marking`](crate::Net::import_marking)). Told alone,
+    /// with whatever else is not there, one of these for each name. A JSON
+    /// command that names no place is a [`CommandError::NoSuchPlaceName`].
+    #[cfg(feature = "serde")]
+    #[error("{}", refusal_words(self))]
+    NoSuchPlaceName {
+        /// The name that matched no place.
+        name: String,
         /// The other reasons the load is refused for, in their order: see
         /// [`Net::import_marking`](crate::Net::import_marking).
         also: Box<Vec<NetError>>,
@@ -5392,23 +5406,13 @@ pub enum CommandError {
     /// and it survives a change in declaration order.
     ///
     /// The name alone, and no id: the place does not exist, so there is no id
-    /// to report, and the name is what the sender said.
-    ///
-    /// A load that names several things that are not there tells them all
-    /// ([`Net::import_marking`](crate::Net::import_marking)): this is the
-    /// first, and `also` holds the others.
+    /// to report, and the name is what the sender said. A load that names one
+    /// is refused with [`NetError::NoSuchPlaceName`].
     #[cfg(feature = "serde")]
-    #[error("{}", command_words(self))]
+    #[error("no place named {name:?}")]
     NoSuchPlaceName {
         /// The name that matched no place.
         name: String,
-        /// Of a load, every other name that is not there, each a
-        /// `NoSuchPlaceName` of its own, then, each a
-        /// [`Net`](CommandError::Net) with its
-        /// [`CannotLoadSubnet`](NetError::CannotLoadSubnet), those of its
-        /// subnets and each subnet's form saved from another template.
-        /// Otherwise none.
-        also: Box<Vec<CommandError>>,
     },
     /// A JSON command named a transition that does not exist.
     ///
@@ -5426,10 +5430,22 @@ pub enum CommandError {
     /// The name alone: a parameter has no id at all, and this one has no
     /// value either.
     #[cfg(feature = "serde")]
-    #[error("no parameter named {name:?}")]
+    #[error("the net declares no parameter {name:?}")]
     NoSuchParamName {
         /// The name that matched no parameter.
         name: String,
+    },
+    /// A saved form of a subnet is refused for a part of its `built_with`,
+    /// what it says its net was built with: `source` is what the same part
+    /// of its `params` would be refused for. A parameter that `built_with`
+    /// leaves out is a [`NetError::IncompleteSave`].
+    #[cfg(feature = "serde")]
+    #[error("{IN_BUILT_WITH}{source}")]
+    InBuiltWith {
+        /// The reason: a [`NoSuchParamName`](CommandError::NoSuchParamName),
+        /// an [`InvalidParam`](CommandError::InvalidParam) or a
+        /// [`NetError::ParamNotSerializable`].
+        source: Box<CommandError>,
     },
     /// [`Command::to_json`](crate::Command::to_json) was given a command at
     /// a window, the place a net has for a port of one of its subnet places
@@ -5511,26 +5527,17 @@ impl CommandError {
     /// their order, at least one, telling the others.
     #[cfg(feature = "serde")]
     pub(crate) fn first_of_a_load(reasons: Vec<CommandError>) -> CommandError {
-        let mut reasons = reasons.into_iter();
-        match reasons.next().expect("a refused load has a reason") {
-            CommandError::Net(first) => {
-                // Only the names that are not there are no reasons of the
-                // net's, and they are told alone, the net's own first.
-                let others = reasons.map(|each| match each {
-                    CommandError::Net(reason) => reason,
-                    other => unreachable!("told before every reason of the net's: {other}"),
-                });
-                let all = std::iter::once(first).chain(others).collect();
-                NetError::first_of(all)
-                    .expect_err("a refused load has a reason")
-                    .into()
+        let mut of_the_net = Vec::with_capacity(reasons.len());
+        for reason in reasons {
+            match reason {
+                CommandError::Net(reason) => of_the_net.push(reason),
+                // A place that no load could fill, told alone.
+                alone => return alone,
             }
-            CommandError::NoSuchPlaceName { name, .. } => CommandError::NoSuchPlaceName {
-                name,
-                also: Box::new(reasons.collect()),
-            },
-            alone => alone,
         }
+        NetError::first_of(of_the_net)
+            .expect_err("a refused load has a reason")
+            .into()
     }
 
     /// What kind of reason this is among those of one load, as
@@ -5542,6 +5549,7 @@ impl CommandError {
             CommandError::NoSuchPlaceName { .. }
             | CommandError::NoSuchTransitionName { .. }
             | CommandError::NoSuchParamName { .. } => ReasonKind(KindOf::Absent),
+            CommandError::InBuiltWith { source } => source.reason_kind(),
             other => ReasonKind(KindOf::Unread(std::mem::discriminant(other))),
         }
     }
@@ -5580,10 +5588,7 @@ impl CommandError {
         match self {
             CommandError::Net(error) => error.message_naming(net, around),
             #[cfg(feature = "serde")]
-            other => match command_pieces(other) {
-                Some((pieces, nets)) => refusal_naming(&pieces, nets, net, around),
-                None => other.place_alone(),
-            },
+            other => other.place_alone(),
         }
     }
 
@@ -7835,25 +7840,6 @@ fn joined<'a, K: PartialEq>(
     (pieces, nets)
 }
 
-/// The message of a [`CommandError`] that tells other reasons, with each.
-#[cfg(feature = "serde")]
-fn command_words(error: &CommandError) -> String {
-    let (pieces, nets) = command_pieces(error).expect("an error that tells other reasons");
-    refusal_own_words(&pieces, nets)
-}
-
-/// The pieces of the message of a [`CommandError`] of the JSON route that
-/// tells other reasons, with every one, and the net in each of its numbered
-/// places, as [`refusal_pieces`] gives them; `None` for any other.
-#[cfg(feature = "serde")]
-pub(crate) fn command_pieces(error: &CommandError) -> Option<(Vec<Piece>, Vec<RefusalNet<'_>>)> {
-    let CommandError::NoSuchPlaceName { also, .. } = error else {
-        return None;
-    };
-    let reasons: Vec<&CommandError> = std::iter::once(error).chain(&**also).collect();
-    Some(reasons_pieces(&reasons))
-}
-
 /// The pieces of the message of `reasons` told together, in their order.
 #[cfg(feature = "serde")]
 pub(crate) fn reasons_pieces<'a>(
@@ -7881,8 +7867,10 @@ fn command_reason(error: &CommandError, follows: bool) -> (Vec<Piece>, Vec<Refus
             pieces.push(Piece::text(" is not marked serializable"));
             pieces
         }
-        CommandError::NoSuchPlaceName { name, .. } => {
-            vec![Piece::text(format!("no place named {name:?}"))]
+        CommandError::InBuiltWith { source } => {
+            let mut pieces = vec![Piece::text(IN_BUILT_WITH)];
+            pieces.extend(command_reason(source, follows).0);
+            pieces
         }
         other => vec![Piece::text(other.to_string())],
     };
@@ -8094,6 +8082,10 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
         NetError::CannotLoadSubnet { .. } => in_subnet_pieces(error),
         #[cfg(feature = "serde")]
         NetError::MalformedSave { why, .. } => vec![Piece::text(&**why)],
+        #[cfg(feature = "serde")]
+        NetError::NoSuchPlaceName { name, .. } => {
+            vec![Piece::text(format!("no place named {name:?}"))]
+        }
         #[cfg(feature = "serde")]
         NetError::IncompleteSave { part, missing, .. } => {
             vec![Piece::text(left_out_words(part, missing))]
@@ -8378,6 +8370,7 @@ impl NetError {
             | NetError::MalformedSave { also, .. }
             | NetError::IncompleteSave { also, .. }
             | NetError::BuiltOtherwise { also, .. }
+            | NetError::NoSuchPlaceName { also, .. }
             | NetError::SubnetNotSaved { also, .. } => Some(also),
             _ => None,
         }
@@ -8413,6 +8406,7 @@ impl NetError {
             | NetError::MalformedSave { also, .. }
             | NetError::IncompleteSave { also, .. }
             | NetError::BuiltOtherwise { also, .. }
+            | NetError::NoSuchPlaceName { also, .. }
             | NetError::SubnetNotSaved { also, .. } => **also = reasons.collect(),
             other => debug_assert!(
                 reasons.next().is_none(),
@@ -8444,9 +8438,9 @@ impl NetError {
                     None => ReasonKind(KindOf::Absent),
                 };
             }
-            NetError::IncompleteSave { .. } | NetError::BuiltOtherwise { .. } => {
-                return ReasonKind(KindOf::Absent);
-            }
+            NetError::NoSuchPlaceName { .. }
+            | NetError::IncompleteSave { .. }
+            | NetError::BuiltOtherwise { .. } => return ReasonKind(KindOf::Absent),
             // A key that no saved form has is a name that is not there.
             NetError::MalformedSave { what, why, .. } if *why == no_key_words(what) => {
                 return ReasonKind(KindOf::Absent);
@@ -8468,6 +8462,11 @@ impl NetError {
     }
 }
 
+/// What begins a reason about a part of what a saved form says its net was
+/// built with, before the words of the same in its `params`.
+#[cfg(feature = "serde")]
+const IN_BUILT_WITH: &str = "in \"built_with\": ";
+
 /// What a [`NetError::MalformedSave`] says of `key`, which no saved form has.
 #[cfg(feature = "serde")]
 pub(crate) fn no_key_words(key: &str) -> String {
@@ -8477,17 +8476,21 @@ pub(crate) fn no_key_words(key: &str) -> String {
 /// What a [`NetError::IncompleteSave`] says of the `missing` of `part`.
 #[cfg(feature = "serde")]
 fn left_out_words(part: &str, missing: &[String]) -> String {
+    let within = if part == "built_with" {
+        IN_BUILT_WITH
+    } else {
+        ""
+    };
     let (verb, said) = match part {
         "keys" => ("leaves out", missing.len()),
-        "params" => ("gives no parameter", SAID_OF_A_KIND),
-        "built_with" => (
-            "gives no value it was built with for parameter",
-            SAID_OF_A_KIND,
-        ),
+        "params" | "built_with" => ("gives no parameter", SAID_OF_A_KIND),
         "switched_on" => ("gives no switch for transition", SAID_OF_A_KIND),
         _ => ("gives no entry for subnet place", SAID_OF_A_KIND),
     };
-    format!("the saved net {verb} {}", first_names(missing, said))
+    format!(
+        "{within}the saved net {verb} {}",
+        first_names(missing, said)
+    )
 }
 
 /// The first `said` of `names`, and how many more there are.

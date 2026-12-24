@@ -270,16 +270,16 @@ impl Net {
     /// # Errors
     ///
     /// A rejected import leaves the net untouched and silent, subnets
-    /// included. What is not there is told first and alone:
-    /// [`CommandError::NoSuchPlaceName`] for a place the marking names and
-    /// this net does not have, telling every other name that the marking, or
-    /// a subnet's saved form in it, gives of what its net lacks, each key of
-    /// such a form that no saved form has ([`NetError::MalformedSave`]),
-    /// each subnet's form saved from another template than built it, or from
-    /// a net built with other values of its parameters
-    /// ([`NetError::BuiltOtherwise`]), of which only the keys are looked at,
-    /// and what each form leaves out that a saved
-    /// form gives ([`NetError::IncompleteSave`]). Then, alone too,
+    /// included. What is not there is told first and alone, all at once, the
+    /// first leading and the others its `also`: each subnet's form saved from
+    /// another template than built it, or from a net built with other values
+    /// of its parameters ([`NetError::BuiltOtherwise`]), of which only the
+    /// keys, and the names in its `built_with`, are looked at; then
+    /// [`NetError::NoSuchPlaceName`] for each place the marking names and this
+    /// net does not have, and every name that a subnet's saved form gives of
+    /// what its net lacks, each key that no saved form has among them
+    /// ([`NetError::MalformedSave`]); then what each form leaves out that a
+    /// saved form gives ([`NetError::IncompleteSave`]). Then, alone too,
     /// [`CommandError::NotSerializable`] for the first place, in id order,
     /// that was not marked serializable, this net's before its subnets',
     /// whether or not the marking mentions it: it could not be filled, and

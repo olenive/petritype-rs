@@ -707,10 +707,10 @@ fn an_error_of_the_json_route_names_its_place_alone_and_keeps_its_display() {
     let subnet = CommandError::Net(NetError::CannotLoadSubnet {
         place: place(4),
         name: "Branch".into(),
-        source: Box::new(CommandError::NoSuchPlaceName {
+        source: Box::new(CommandError::Net(NetError::NoSuchPlaceName {
             name: "Shelf".into(),
             also: Box::default(),
-        }),
+        })),
         also: Box::default(),
     });
     let encode = CommandError::CannotEncodeToken {

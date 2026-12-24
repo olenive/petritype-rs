@@ -483,7 +483,7 @@ fn restoring_checks_each_saved_subnet_against_the_template_that_built_it() {
     );
     assert_eq!(
         source(&|m| m["Level 1"][0]["params"]["speed"] = json!(3)),
-        "no parameter named \"speed\""
+        "the net declares no parameter \"speed\""
     );
     assert_eq!(
         source(&|m| m["Level 1"][0]["switched_on"]["Fly"] = json!(true)),

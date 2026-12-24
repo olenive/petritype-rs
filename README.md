@@ -306,8 +306,9 @@ Every net is **encapsulated** unless its definition declares it exposed (`b.expo
 written only at its ports, so a drawing shows every way in. A transition function changes a net its token carries only
 at the places its arc names in `.reaching([..])`, and the program writes no net inside an encapsulated net. A write
 refused is `NetError::EncapsulatedNet`, whose message says how to put it right; `put`, `extend` and `set_tokens` panic
-with it, and `try_put` and the rest return it. A write refused for several reasons at once tells them all: the error is the
-first, and its field `also` holds the others (`rules/from-outside.md` 2). The rules are in `rules/nets-inside-nets.md`.
+with it, and `try_put` and the rest return it. A write refused for several reasons at once, a transition function's too,
+tells them all: the error is the first, and its field `also` holds the others (`rules/from-outside.md` 2). The rules are
+in `rules/nets-inside-nets.md`.
 
 A *group* (`b.group`) is a named set of places and transitions that only drawings read: `petritype/examples/hike.rs`.
 

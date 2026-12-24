@@ -1,0 +1,27 @@
+error[E0501]: cannot borrow `*net` as mutable because previous closure requires unique access
+  --> tests/ui/fail_a_run_in_a_net_inside_borrows_the_net_around.rs:8:5
+   |
+ 8 |       net.subnet_scope(level, |level| {
+   |       ^   ------------        ------- closure construction occurs here
+   |       |   |
+   |  _____|   first borrow later used by call
+   | |
+ 9 | |         std::thread::scope(|threads| {
+10 | |             threads.spawn(move || drivers::run(level, Mode::Concurrent, Limits::default()));
+11 | |             net.fire(tend)
+   | |             --- first borrow occurs due to use of `*net` in closure
+12 | |         })
+13 | |     });
+   | |______^ second borrow occurs here
+
+error[E0500]: closure requires unique access to `*net` but it is already borrowed
+  --> tests/ui/fail_a_run_in_a_net_inside_borrows_the_net_around.rs:8:29
+   |
+ 8 |     net.subnet_scope(level, |level| {
+   |     --- ------------        ^^^^^^^ closure construction occurs here
+   |     |   |
+   |     |   first borrow later used by call
+   |     borrow occurs here
+...
+11 |             net.fire(tend)
+   |             --- second borrow occurs due to use of `*net` in closure

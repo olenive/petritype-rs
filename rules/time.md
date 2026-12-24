@@ -15,9 +15,10 @@
 4. Nothing inside a net moves its clock: no transition, nor any of its
    functions. A clock is moved at its outermost net.
 5. Every instant a net tells is on its clock, a whole millisecond: a
-   reading is rounded down, and a due instant, a deadline or a recheck
-   up. A clock's reading never goes back, even when the machine's time
-   of day is set back.
+   reading is the exact sum of what the clock was advanced and what each
+   rate gave, rounded down once, and a due instant, a deadline or a
+   recheck is rounded up. A clock's reading never goes back, even when
+   the machine's time of day is set back.
 6. A firing's real-time limit is counted in real time, whatever the
    net's clock, and a transition function may be told how much of it is
    left.
@@ -48,7 +49,8 @@
    So a transition enabled at 09:02 is due at 09:07 with after 5
    minutes, and at 09:05 with every 5 minutes and no anchor given. A
    designer's timing is a named function. A timing may take its
-   arguments from net parameters.
+   arguments from net parameters. A time of day and an offset are
+   written in the digits 0 to 9.
 10. The start is set when the transition becomes enabled, set again each
     time it is chosen to fire while it stays enabled, and cleared when
     it stops being enabled. So a delay counts only while its transition
@@ -117,7 +119,10 @@ in angle brackets: `after <grace>`.
 19. How often a transition that reads external state is asked again is
     counted on the net's clock. On a clock that stands still, an advance
     and a run given an instant stop at a recheck as at a due instant. A
-    recheck makes no net waiting (rule 20).
+    recheck is due from the asking until the transition is next asked,
+    whatever changes in the net meanwhile, but not while the transition
+    is switched off or has no room for another firing; an asking that
+    fails ends it. A recheck makes no net waiting (rule 20).
 
 Drawn: a row in the transition's box, `lands by after 5min`, a net
 parameter in angle brackets: `lands by after <grace>`.

@@ -7,7 +7,8 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
 1. Fire launches one transition: the one named, or the net's choice. A
    step launches a maximal step: of the transitions firable when it
    starts, every firing that can start now, a timed transition once. The
-   selector is asked again after each launch. A launch lets nothing new
+   net chooses again after each launch, and asks its selector again
+   where the names it offers have changed. A launch lets nothing new
    into the step. Its inline firings land, fail or go between tries only
    after its last launch.
 2. Fire and step answer at launch unless asked to wait for the end; an

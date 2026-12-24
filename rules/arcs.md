@@ -156,7 +156,8 @@ arc is neither named nor counted.
     its own place keeps its old position (rule 20).
 22. Refused when the net is built:
     - a count or a most below 1;
-    - a least above a fixed most;
+    - a least above a most that is a number, or that follows an arc
+      that takes a number;
     - a count together with a range;
     - a least with no most on an arc that does not pass on;
     - a name that is not an input arc of the same transition that takes;

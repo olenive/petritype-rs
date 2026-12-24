@@ -97,15 +97,39 @@ beside its firings. Firing it is in `firing.md`.
    thread. What a firing does is told on the thread that lands it, never
    on its transition function's. Unless told otherwise it is called for
    the nets inside too; a net that arrives inside is told as it stands.
+
+   An observer changes no net of the tree it is told of: a change made
+   from inside its call, to that net or to any net of its tree, is
+   refused as one made from inside a guard is, and nothing changes. What
+   it starts for later, a task or a command sent to a run, is the
+   program's own.
 9. An observer's failure leaves the change it was told of whole, and
    every other observer is called. By default the net then carries on.
 
 ## Saving, loading and duplicating
 
 10. A net built from a registered template saves as the template's name,
-    its marking, which transitions are switched on, and each
-    transition's landed and failed counts. A net inside a token or a
-    subnet place is saved within it and restored through its template.
+    its marking, its parameters, what it was built with where a
+    parameter has changed since, which transitions are switched on, and
+    each transition's landed and failed counts. A net inside a token or
+    a subnet place is saved within it and restored through its template.
+
+    A net built from a template keeps the value each parameter had as
+    its build returned: what it was built with. Setting a parameter
+    changes its value, never what the net was built with nor its shape;
+    what a template sets on the net it has built is a change made since.
+
+    A saved form says what its net was built with: its `built_with`,
+    every parameter the net declares, or its `params` where it gives
+    none. A net built for a form, by a restore, an inject or for a token
+    that carries it, is built by its template with exactly that, and the
+    parameters the form gives are then set. The net a form ends in,
+    built for it or one that lives, a subnet among them, which the net
+    around it builds, must have been built with what the form says, or
+    the form is one saved from a net built otherwise and is refused. So
+    a net comes back with the shape and the values it had, or not at
+    all: a template that builds otherwise than it is handed, or that
+    works a parameter out as it builds, cannot restore its nets.
 11. A save holds only landed work: a token a firing reserved, in flight
     or between tries took is written in its place, where it was among
     the others, and the nets it carries as they were before the firing
@@ -129,7 +153,8 @@ beside its firings. Firing it is in `firing.md`.
     subnet's within its outer load, naming its subnet place. What the
     form names that the net or a subnet lacks, a key that no saved form
     has among it, what it leaves out, and a form saved from another
-    template, are told alone, all of them at once. A malformed part of
+    template or from a net built otherwise, are told alone, all of them
+    at once. A malformed part of
     the form is of the second step, a subnet that has no saved form of
     the third. The capacity counts the tokens given alone, and each
     firing that holds the net or is under way in it is a reason of its
@@ -138,7 +163,8 @@ beside its firings. Firing it is in `firing.md`.
     A saved form never takes a value from the template, which may have
     changed since the save: it gives its marking, every parameter the
     net declares, the switch of every transition and an entry for every
-    subnet place, which gives its template too. Any other place it
+    subnet place, which gives its template too; a `built_with` it gives
+    is judged as its parameters are. Any other place it
     leaves out loads empty, and a transition its counts leave out has
     counted none. A marking alone gives no parameter and no switch: a
     subnet place it leaves out has its subnet's places emptied and
@@ -148,7 +174,8 @@ beside its firings. Firing it is in `firing.md`.
     around it as a whole.
 15. A duplicate is what a save and a restore would give, in a new net:
     the same marking, each token with the id a restore gives it, the
-    same parameters, switches, and landed and failed counts, their sum
+    same parameters and what it was built with, switches, and landed
+    and failed counts, their sum
     counted as reserved and launched. The nets inside it are duplicated
     alike. In the duplicate:
     - no observer of the original observes it;

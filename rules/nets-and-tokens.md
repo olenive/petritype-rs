@@ -9,13 +9,15 @@
    transitions, parameters or controls, nor two keys of one place, nor
    two input arcs or two output arcs of one transition. None of these
    has the empty name, nor does a group, a template or a designer's
-   function of a kind rule 13 lists.
+   function of a kind rule 13 lists. No name and no parameter's value
+   holds half a character, which could not be written as UTF-8.
 3. A net may carry named parameters. Its guards, priorities, selector,
    timings, deadlines, waits between tries, binding functions and
    transition functions are handed the ones they name, and a standard
    filter may compare a key with one. A designer's filter is handed its
    token alone, or its tokens alone where it is over all, and a key its
-   token alone.
+   token alone. Whoever is handed a parameter is handed its value as it
+   stands, and what they do to it changes nothing in the net.
 4. A group is a named set of places and transitions of one net. A node
    is in at most one group, and groups change nothing about how a net
    runs.
@@ -115,10 +117,13 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
     transition whose guard says no is not enabled in that piece of work,
     and holds no lower priority back.
 15. Within one net, one name stands for one function among those of the
-    kinds rule 13 lists, keys apart. No designer's function takes the
-    name of a standard filter or guard, no designer's timing or deadline
-    that of a standard timing, no designer's wait that of a standard
-    wait, and no designer's binding function that of a standard one.
+    kinds rule 13 lists, keys apart. A function given as functions of
+    two kinds is two functions, a filter of one token and one over all
+    included; a deadline and a wait between tries are timings. No
+    designer's function takes the name of a standard filter or guard, no
+    designer's timing or deadline that of a standard timing, no
+    designer's wait that of a standard wait, and no designer's binding
+    function that of a standard one.
 
 Drawn: a row in the transition's box, `reads external state`, followed
 by `: the clock` where it says what it reads, and by

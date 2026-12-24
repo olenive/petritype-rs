@@ -14,8 +14,9 @@
    and each arc's tokens oldest first, passing over a token for as long
    as it is in use. Where a later arc or the guard finds nothing, or a
    limit that depends on the tokens chosen refuses them (`places.md`),
-   it goes back to an earlier arc's next token. It takes the first
-   binding it finds. With a binding function it searches the arcs the
+   it goes back to an earlier arc's next token. It asks a filter about a
+   token only once it has come to it. It takes the first binding it
+   finds. With a binding function it searches the arcs the
    function does not decide, and asks the function at each choice (rule
    20).
 

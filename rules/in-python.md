@@ -28,7 +28,9 @@ library reads each, and when it checks; `in-rust.md` is its twin.
    and an arc that declares `list_of` hands a list of lists.
 5. A token of a frozen type is handed as itself, any other as a deep
    copy, so a change to a copy never reaches the token in its place,
-   but for what a `Shared` in it holds. Carried nets are not copied.
+   but for what a `Shared` in it holds. Carried nets are not copied. A
+   net's parameter is copied alike wherever it is read, `net.params`
+   included, and so is the value given for one.
    Frozen, a class judged by its fields' annotations and not by what
    they hold, a tuple or frozenset by its values:
    - exactly `None`, `bool`, `int`, `float`, `complex`, `str`, `bytes`,
@@ -295,3 +297,10 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     what does not exist, is told alone, by a plain `ValueError` or
     `KeyError`. A transition function's write is refused so too, and so
     is a load.
+27. A command taken from a run's inbox and refused, a malformed one too,
+    is told to the net's observers as `CommandRefused`, with the command
+    and the refusal. The run then drops it with a warning and goes on,
+    or raises the refusal under `strict` and wherever an encapsulated
+    net refuses it. A call's refusal is raised to its caller alone, and
+    so is that of a command given by a function of the net, whose
+    question or firing fails with it.

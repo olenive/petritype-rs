@@ -107,6 +107,7 @@ mod fire;
 mod hand_over;
 mod in_flight;
 mod land;
+pub(crate) use land::holds_stand_in;
 mod launch;
 mod outcome;
 mod selection;

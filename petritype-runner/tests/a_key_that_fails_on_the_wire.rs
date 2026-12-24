@@ -12,7 +12,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use petritype::{Filter, Lent, Net, NetBuilder, NetError, Reach, Stepping, TakeArc};
+use petritype::{Filter, Lent, Net, NetBuilder, NetError, Reach, Stepping, TakeArc, Timing};
 use petritype_runner::protocol::Request;
 use petritype_runner::{Hosting, Input, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
@@ -227,6 +227,36 @@ fn harbour(shared: &Shared) -> Net {
     net
 }
 
+/// A yard whose `Weigh` puts a weight that is not a number on the scales of the
+/// shed it takes, whatever that comes to, and passes the shed on. Its next try
+/// is due a minute after one failed.
+fn yard() -> Net {
+    let mut b = NetBuilder::new();
+    let scales = b.place::<f64>("Scales");
+    b.port(scales);
+    b.key(scales, "weight", |weight: &f64| *weight);
+    let shed = b.build().expect("a shed");
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let sheds = b.place_nested::<Net>("Sheds");
+    b.stepping(sheds, Stepping::Passive);
+    b.seed(sheds, [shed]);
+    b.transition(
+        "Weigh",
+        (TakeArc::new(sheds).reaching(["Scales"]).named("shed"),),
+        (sheds.named("out").passing_on("shed"),),
+        |shed: Lent<Net>| {
+            let scales = shed.place_ref::<f64>("Scales").expect("Scales");
+            assert!(shed.net().put(scales, f64::NAN).is_err());
+            (shed.pass_on(),)
+        },
+    )
+    .inline()
+    .tries(2)
+    .wait_between_tries(Timing::after(Duration::from_secs(60)));
+    b.build().expect("a yard")
+}
+
 /// An owner of the nets here, each request followed while a firing is in
 /// flight.
 struct H {
@@ -252,6 +282,7 @@ impl H {
                 let shared = shared.clone();
                 move |_: &Params| Ok(harbour(&shared))
             }),
+            NetEntry::new("yard", |_: &Params| Ok(yard())),
             NetEntry::new("dock", {
                 let shared = shared.clone();
                 move |_: &Params| Ok(port(&shared, true, false))
@@ -689,4 +720,39 @@ fn a_request_that_fails_a_key_while_the_net_runs_leaves_it_running() {
         "the run goes on: {notified:#?}"
     );
     assert_eq!(h.result("get_state", json!({}))["running"], true);
+}
+
+/// A transition function's put of a token whose key cannot be read is no
+/// change, and no `key_failed`: it fails the firing's try, though the function
+/// makes nothing of the refusal, of `kind` `transition_function` (PROTOCOL.md
+/// §12.7), and another follows.
+#[test]
+fn a_function_s_put_whose_key_fails_is_told_as_a_failed_try() {
+    let mut h = H::loaded("yard");
+    let shed = h.tokens("Sheds", None)[0].clone();
+    let nested_id = shed["nets"][0]["nested_id"].as_str().expect("a net");
+    let lines = h.send("fire", json!({"transition": "Weigh"}));
+    let told = told(&lines);
+    assert!(
+        !told.iter().any(|method| method == "key_failed"),
+        "{told:?}"
+    );
+    let failed = lines.iter().find(|line| line["method"] == "try_failed");
+    let failed = &failed.unwrap_or_else(|| panic!("{lines:#?}"))["params"];
+    assert_eq!(
+        (&failed["kind"], &failed["try_number"]),
+        (&json!("transition_function"), &json!(1))
+    );
+    assert_eq!(failed["next_try_at"], "2030-01-01T00:01:00.000Z");
+    let error = failed["error"].as_str().expect("words");
+    assert!(error.contains("\"weight\""), "{error}");
+    let answer = &lines.last().expect("an answer")["result"];
+    assert_eq!(answer["firings"][0]["transition"], "Weigh", "{answer}");
+
+    h.send("advance", json!({}));
+    let lines = h.send("step", json!({}));
+    let failed = lines.iter().find(|line| line["method"] == "failed");
+    let failed = &failed.unwrap_or_else(|| panic!("{lines:#?}"))["params"];
+    assert_eq!(failed["kind"], "transition_function", "{failed}");
+    assert!(h.tokens("Scales", Some(nested_id)).is_empty());
 }

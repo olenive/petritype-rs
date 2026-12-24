@@ -949,6 +949,9 @@ fn a_bay_moved_into_the_dock_passed_on_is_asked_before_it() {
             let came = met(|| net.fire(enter).expect("not refused").expect("named"));
             let asked = keys.asked();
             assert_eq!(asked.len(), 4, "{case}: {asked:?}");
+            let names = |call: &String| call.split_once('(').map(|(name, _)| name.to_owned());
+            let first: Vec<_> = asked[..2].iter().filter_map(names).collect();
+            assert_eq!(first, ["Bays", "Full"], "{case}: as put, then as passed on");
             assert_eq!(asked[2..], as_it_ends, "{case}: once the landing is made");
             let broke = as_it_ends.each_ref().map(|call| format!("{call} broke"));
             assert_eq!(
@@ -961,7 +964,8 @@ fn a_bay_moved_into_the_dock_passed_on_is_asked_before_it() {
 }
 
 /// So where the harbour is itself carried, and a call on the net around it
-/// lands `Enter`: the harbour comes last.
+/// lands `Enter`: the harbour comes last. The bay was asked as the function
+/// moved it in, before the call, and the dock is asked as it is put out.
 #[test]
 fn the_carrier_around_them_both_is_asked_last() {
     let keys = Keys::default();
@@ -983,7 +987,7 @@ fn the_carrier_around_them_both_is_asked_last() {
     returns.next();
     keys.asked();
     sea.catch_up().expect("nothing is refused");
-    assert_eq!(keys.asked()[2..], ["Bays(4)", "Full(4)", "Harbours(0)"]);
+    assert_eq!(keys.asked()[1..], ["Bays(4)", "Full(4)", "Harbours(0)"]);
 }
 
 /// The yard is in a firing's hold as the call ends, not used up: its bay

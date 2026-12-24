@@ -461,22 +461,21 @@ fn a_bad_output_cancels_the_writes_and_a_bad_write_the_outputs() {
         let failed = failure(net.fire_and_wait(town.work).unwrap_err());
         assert_eq!(as_built(&net, town), before, "{work:?}");
         assert_eq!(net.count(town.done.id()), 0, "{work:?}");
-        if work == Work::Refused {
-            assert!(
-                matches!(
-                    failed.error.downcast_ref::<NetError>(),
-                    Some(NetError::EncapsulatedNet { .. })
-                ),
+        // A write is refused as it is made, and an output as it lands.
+        let refused = failed.error.downcast_ref::<NetError>();
+        match work {
+            Work::Refused => assert!(
+                matches!(refused, Some(NetError::EncapsulatedNet { .. })),
                 "{failed}"
-            );
-        } else {
-            let refused = failed.error.downcast_ref::<KeyRefused>().expect("a key");
-            let name = if work == Work::BadWrite {
-                "Bay"
-            } else {
-                "Done"
-            };
-            assert_eq!(refused.name, name);
+            ),
+            Work::BadWrite => assert!(
+                matches!(refused, Some(NetError::KeyRefused(key)) if key.name == "Bay"),
+                "{failed}"
+            ),
+            _ => {
+                let key = failed.error.downcast_ref::<KeyRefused>().expect("a key");
+                assert_eq!(key.name, "Done");
+            }
         }
     }
 }

@@ -1834,12 +1834,12 @@ impl Net {
     pub(crate) fn read_keys(
         &self,
         place: PlaceId,
-        value: &ErasedToken,
+        value: &dyn std::any::Any,
     ) -> Result<Option<crate::index::KeyValues>, Box<crate::KeyRefused>> {
         let Some(slot) = self.places.get(place.0 as usize) else {
             return Ok(None);
         };
-        checked_keys(self.id, place, &slot.meta, &**value)
+        checked_keys(self.id, place, &slot.meta, value)
     }
 
     /// The net that holds a place's tokens, and the place there: this net
@@ -2008,7 +2008,7 @@ impl Net {
             .into_iter()
             .map(|token| {
                 let keys = self
-                    .read_keys(place, &token)
+                    .read_keys(place, &*token)
                     .map_err(NetError::KeyRefused)?;
                 Ok((token, keys))
             })

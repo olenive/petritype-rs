@@ -5,8 +5,8 @@
 #![cfg(feature = "serde")]
 
 use petritype::{
-    BuildError, Counts, FailureKind, KeyRefused, Launch, Lent, Marking, Net, NetBuilder, NetError,
-    Params, PlaceRef, ReadArc, Stepping, TakeArc, Templates, Timing,
+    BuildError, Counts, Launch, Lent, Marking, Net, NetBuilder, NetError, Params, ReadArc, TakeArc,
+    Templates, Timing,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -116,43 +116,6 @@ fn a_subnet_s_entry_throws_only_the_switches_it_lists() {
     })
     .expect("no firing holds it");
     assert_eq!(fires(&mut net), "B", "the round robin goes on after A");
-}
-
-/// A token whose key fails, put into a carried net by a transition
-/// function: the put is taken, and the firing fails as it lands, whatever
-/// tries remain.
-#[test]
-fn a_transition_function_s_put_whose_key_fails_is_refused_as_its_firing_lands() {
-    let mut b = NetBuilder::new();
-    let scales = b.place::<f64>("Scales");
-    b.port(scales);
-    b.key(scales, "weight", |weight: &f64| *weight);
-    let shed = b.build().expect("it builds");
-    let mut b = NetBuilder::new();
-    let sheds = b.place_nested::<Net>("Sheds");
-    b.stepping(sheds, Stepping::Passive);
-    b.seed(sheds, [shed]);
-    let weigh = b
-        .transition(
-            "Weigh",
-            (TakeArc::new(sheds).reaching(["Scales"]).named("shed"),),
-            (sheds.named("out").passing_on("shed"),),
-            |shed: Lent<Net>| {
-                let scales: PlaceRef<f64> = shed.net().place_ref("Scales").expect("a port");
-                assert!(shed.net().put(scales, f64::NAN).is_ok());
-                (shed.pass_on(),)
-            },
-        )
-        .inline()
-        .tries(2)
-        .wait_between_tries(Timing::after(Duration::ZERO))
-        .id();
-    let mut net = b.build().expect("it builds");
-    let fired = net.fire(weigh).expect("Weigh fires").expect("named");
-    let failed = fired.outcome().and_then(|outcome| outcome.failure());
-    let failed = failed.expect("it failed, with a try left");
-    assert_eq!(failed.kind, FailureKind::Unplaced);
-    assert!(failed.error.downcast_ref::<KeyRefused>().is_some());
 }
 
 /// Taking tokens out and removing one ask the place's minimum first;

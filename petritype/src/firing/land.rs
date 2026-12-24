@@ -104,13 +104,13 @@ fn tried_again(kind: FailureKind) -> bool {
 /// What a landing has checked and settled before it writes
 /// ([`prepare`](Net::prepare)): each output resolved, beside the output arc
 /// it goes by, the outputs whose nets were swapped in, and the keys of each
-/// output and of each token the transition function's writes put or move.
+/// output. Those of what the transition function's writes put or move are
+/// with each [`Write`], read as it was made.
 struct Prepared {
     resolved: Vec<(PlaceId, Checked)>,
     out_arcs: Vec<usize>,
     swapped: Vec<usize>,
     out_keys: Vec<Option<KeyValues>>,
-    write_keys: Vec<Option<KeyValues>>,
 }
 
 /// One output, checked: a new token, the position among the tokens the
@@ -720,7 +720,6 @@ impl Net {
             mut resolved,
             out_arcs,
             out_keys,
-            write_keys,
             ..
         } = prepared;
 
@@ -758,7 +757,7 @@ impl Net {
             (&consumed, &cancelled),
             &mut kept,
             &mut resolved,
-            (writes, write_keys),
+            writes,
         );
         for (written, cancelled) in written.iter_mut().zip(cancelled) {
             *written |= cancelled;
@@ -928,18 +927,18 @@ impl Net {
             self.swap_back(firing, &mut resolved, &swapped);
             return Err(error.into());
         }
-        // Every token's keys are read for its place, once: a number with a
+        // Every output's keys are read for its place, once: a number with a
         // fraction that is not finite, or a key function that panics, fails
         // the firing, and the values read are the ones the token is indexed
         // by when it lands. A token that carries nets the transition
-        // function wrote into is read again once they are written.
+        // function wrote into is read again once they are written. The keys
+        // of what the function put were read as it was put.
         match self.read_landing_keys(firing, &resolved, writes) {
-            Ok((out_keys, write_keys)) => Ok(Prepared {
+            Ok(out_keys) => Ok(Prepared {
                 resolved,
                 out_arcs,
                 swapped,
                 out_keys,
-                write_keys,
             }),
             Err(error) => {
                 self.swap_back(firing, &mut resolved, &swapped);
@@ -1091,7 +1090,7 @@ impl Net {
             }
         };
         if let Checked::New(value) = &checked
-            && holds_stand_in(slot_of(&self.places, place), value)
+            && holds_stand_in(slot_of(&self.places, place), &**value)
         {
             return Err(self.refused(transition, PassOnFault::StandIn));
         }
@@ -1564,18 +1563,18 @@ impl Net {
             .1
     }
 
-    /// The key values of every output, and of every token a write puts or
-    /// moves into a port, which must hold no stand-in; each output refused
-    /// when it carries a net from another clock with a firing reserved or
-    /// in flight ([`admit_nets`](Net::admit_nets)). A write was asked that
-    /// as it was made ([`CarriedNet::put`](crate::CarriedNet::put)).
-    #[allow(clippy::type_complexity)]
+    /// The key values of every output, each refused when it carries a net
+    /// from another clock with a firing reserved or in flight
+    /// ([`admit_nets`](Net::admit_nets)). A write was asked both as it was
+    /// made ([`CarriedNet::put`](crate::CarriedNet::put)); what it puts must
+    /// hold no stand-in, and what it moves in is asked what
+    /// [`admit_reach`](Net::admit_reach) asks.
     fn read_landing_keys(
         &self,
         firing: &Landing,
         resolved: &[(PlaceId, Checked)],
         writes: &[Write],
-    ) -> Result<(Vec<Option<KeyValues>>, Vec<Option<KeyValues>>), BoxedError> {
+    ) -> Result<Vec<Option<KeyValues>>, BoxedError> {
         let boxed = |refused: Box<KeyRefused>| refused as BoxedError;
         let mut out = Vec::with_capacity(resolved.len());
         for (place, checked) in resolved {
@@ -1604,42 +1603,34 @@ impl Net {
                     }
                     Some(keys.clone())
                 }
-                None => self.read_keys(*place, value).map_err(boxed)?,
+                None => self.read_keys(*place, &**value).map_err(boxed)?,
             });
         }
-        let mut written = Vec::with_capacity(writes.len());
         for write in writes {
             let net = self.landing_net(&firing.consumed, resolved, write.at);
-            let value = match &write.act {
-                Act::Remove(_) => {
-                    written.push(None);
-                    continue;
-                }
+            match &write.act {
+                Act::Remove(_) => {}
                 Act::Put(value) => {
-                    if holds_stand_in(slot_of(&net.places, write.place), value) {
+                    if holds_stand_in(slot_of(&net.places, write.place), &**value) {
                         return Err(self.refused(firing.transition, PassOnFault::StandIn));
                     }
-                    value
                 }
                 Act::Move(ticket) => {
                     let (from, token) = firing.consumed[ticket.token];
-                    let value = &self.kept(from, token).value;
                     // A net arriving there by a move is asked what one
                     // arriving by any other way is.
-                    net.admit_reach(write.place, value)
+                    net.admit_reach(write.place, &self.kept(from, token).value)
                         .map_err(|refused| Box::new(refused) as BoxedError)?;
-                    value
                 }
-            };
-            written.push(net.read_keys(write.place, value).map_err(boxed)?);
+            }
         }
-        Ok((out, written))
+        Ok(out)
     }
 
     /// Applies what the transition function wrote into the nets it reaches,
     /// each net's writes in the order it made them, those into a token
-    /// moved into a port before it moves, with the keys worked out for each
-    /// token a write puts or moves, worked out again for a token moved whose
+    /// moved into a port before it moves, with the keys worked out as each
+    /// token was put or moved, worked out again for a token moved whose
     /// own nets were written, or `cancelled` says changed. Gives, per token
     /// taken, whether its nets were written, and the first panic of an
     /// observer told of a write, kept to go on once the firing has landed.
@@ -1654,18 +1645,17 @@ impl Net {
         (consumed, cancelled): (&[(PlaceId, TokenId)], &[bool]),
         kept: &mut [Option<Taken>],
         resolved: &mut [(PlaceId, Checked)],
-        (writes, keys): (Vec<Write>, Vec<Option<KeyValues>>),
+        writes: Vec<Write>,
     ) -> (Vec<bool>, Option<Panic>) {
         let mut written = vec![false; consumed.len()];
         let mut panicked = None;
         if writes.is_empty() {
             return (written, panicked);
         }
-        let mut by_carrier: Vec<Vec<(Write, Option<KeyValues>)>> =
-            (0..consumed.len()).map(|_| Vec::new()).collect();
-        for (write, keys) in writes.into_iter().zip(keys) {
+        let mut by_carrier: Vec<Vec<Write>> = (0..consumed.len()).map(|_| Vec::new()).collect();
+        for write in writes {
             written[write.at.0] = true;
-            by_carrier[write.at.0].push((write, keys));
+            by_carrier[write.at.0].push(write);
         }
         // A token moved into a port has its own writes applied first: the
         // moves of one transition function make a forest, since each loan
@@ -1687,7 +1677,8 @@ impl Net {
             // The writes into each net are one change of it, noted once
             // they are all made: the nets written, by position.
             let mut written_nets: Vec<usize> = Vec::new();
-            for (write, keys) in std::mem::take(&mut by_carrier[carrier]) {
+            for write in std::mem::take(&mut by_carrier[carrier]) {
+                let keys = write.keys;
                 let moved = match write.act {
                     Act::Move(ticket) => Some((
                         kept[ticket.token]
@@ -1980,11 +1971,11 @@ fn swap(
 
 /// Whether `value`, a token for `slot`, holds a stand-in: only a token of
 /// a nested place can.
-fn holds_stand_in(slot: Option<&PlaceSlot>, value: &ErasedToken) -> bool {
+pub(crate) fn holds_stand_in(slot: Option<&PlaceSlot>, value: &dyn std::any::Any) -> bool {
     let Some(nested) = slot.and_then(|slot| slot.meta.nested) else {
         return false;
     };
-    (nested.nets)(&**value)
+    (nested.nets)(value)
         .iter()
         .any(|(_, net)| net.is_stand_in())
 }
@@ -2006,16 +1997,11 @@ fn carrier_value<'a>(
 }
 
 /// Puts `carrier` in `order` after every token moved into its nets.
-fn visit(
-    carrier: usize,
-    writes: &[Vec<(Write, Option<KeyValues>)>],
-    seen: &mut [bool],
-    order: &mut Vec<usize>,
-) {
+fn visit(carrier: usize, writes: &[Vec<Write>], seen: &mut [bool], order: &mut Vec<usize>) {
     if std::mem::replace(&mut seen[carrier], true) {
         return;
     }
-    for (write, _) in &writes[carrier] {
+    for write in &writes[carrier] {
         if let Act::Move(ticket) = write.act {
             visit(ticket.token, writes, seen, order);
         }

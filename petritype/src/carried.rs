@@ -49,9 +49,11 @@ use std::sync::Arc;
 
 use crate::encapsulated::{Hold, PUT, REMOVE};
 use crate::error::{EncapsulatedRefusal, NetError};
+use crate::firing::holds_stand_in;
 use crate::ids::{NetId, PlaceId, PlaceRef, TokenId};
+use crate::index::KeyValues;
 use crate::lent::{Lent, Ticket};
-use crate::net::Net;
+use crate::net::{Net, slot_of};
 use crate::place::ErasedToken;
 
 /// A net a token carries, lent to the transition function that took the
@@ -71,11 +73,12 @@ use crate::place::ErasedToken;
 /// took, [`put_lent`](CarriedNet::put_lent), each where and as many as the
 /// reach allows: a token moved in only where the reach passes on its arc,
 /// and a new one only where it does not. Each write is kept on the firing
-/// and checked with its outputs, the keys of what it puts included, and
-/// they land together, in the order the function wrote, or none does. The
-/// function does not see its own writes: the net reads as it was. A write
-/// the net refuses fails the firing, whatever the function makes of the
-/// `Err` that tells it.
+/// and checked with its outputs, and they land together, in the order the
+/// function wrote, or none does; the keys of what it puts are worked out as
+/// it is put. The function does not see its own writes: the net reads as it
+/// was. A write the net refuses fails the firing's try, whatever the function
+/// makes of the `Err` that tells it, and another follows where tries are
+/// left.
 pub struct CarriedNet<'a> {
     net: &'a Net,
     /// The ticket of the token that carries the net, and the net's place
@@ -94,6 +97,9 @@ pub(crate) struct Write {
     pub(crate) place: PlaceId,
     /// What was written.
     pub(crate) act: Act,
+    /// The key values of a token put or moved in, as it was written; `None`
+    /// at a place without keys, and for a removal.
+    pub(crate) keys: Option<KeyValues>,
 }
 
 /// What a [`Write`] does.
@@ -121,13 +127,37 @@ impl<'a> CarriedNet<'a> {
             .expect("a net a firing lends is marked with the firing's hold")
     }
 
-    /// Where the write goes, as the firing's records name it.
-    fn record(&self, hold: &Hold, place: PlaceId, act: Act) {
+    /// Where the write goes, as the firing's records name it, with the keys
+    /// of what it brings in.
+    fn record(&self, hold: &Hold, place: PlaceId, act: Act, keys: Option<KeyValues>) {
         hold.write(Write {
             at: (self.at.0.token, self.at.1),
             place,
             act,
+            keys,
         });
+    }
+
+    /// The key values of `token` for `place`, each asked once, now, for the
+    /// landing to index it by. One that cannot be read, its function
+    /// panicking or giving a number that is not finite, refuses the write,
+    /// which is kept on the hold and fails the firing's try
+    /// (`nets-inside-nets.md` 15). A place without keys asks nothing, and nor
+    /// is a token that holds a stand-in asked: it fails the firing as it
+    /// lands.
+    fn keys_of(
+        &self,
+        hold: &Hold,
+        place: PlaceId,
+        token: &dyn Any,
+    ) -> Result<Option<KeyValues>, NetError> {
+        let slot = slot_of(&self.net.places, place);
+        if slot.is_none_or(|slot| slot.meta.keys.is_none()) || holds_stand_in(slot, token) {
+            return Ok(None);
+        }
+        self.net
+            .read_keys(place, token)
+            .map_err(|refused| hold.refuse_write(self.net.id(), NetError::KeyRefused(refused)))
     }
 
     /// The checks every write makes first: the firing has not been
@@ -221,12 +251,13 @@ impl<'a> CarriedNet<'a> {
             .map_err(|refused| hold.refuse_write(self.net.id(), refused))
     }
 
-    /// Puts `token` into `place` as the firing lands. It lands only if the
-    /// place takes its keys, then, with every other output and write of the
-    /// firing.
+    /// Puts `token` into `place` as the firing lands, with every other output
+    /// and write of the firing.
     ///
     /// # Errors
     ///
+    /// [`NetError::KeyRefused`] for a token a key of which cannot be read,
+    /// its function panicking or giving a number that is not finite;
     /// [`NetError::NoSuchPlace`] for a place of another net,
     /// [`NetError::EncapsulatedNet`] for a place the transition function's
     /// arc does not reach, or that is no port of an encapsulated net,
@@ -238,7 +269,7 @@ impl<'a> CarriedNet<'a> {
     /// net from another clock with a firing reserved or in flight, as
     /// [`Net::put`] refuses it, and [`NetError::PlaceFull`] for a place
     /// this and the function's earlier writes would take over its
-    /// [capacity](crate::NetBuilder::capacity). Each fails the firing. A
+    /// [capacity](crate::NetBuilder::capacity). Each fails the firing's try. A
     /// new token put where the reach passes on fails the firing as it lands
     /// ([`ReachRefused`](crate::ReachRefused)).
     pub fn put<T: Send + Sync + 'static>(
@@ -248,13 +279,14 @@ impl<'a> CarriedNet<'a> {
     ) -> Result<(), NetError> {
         let hold = self.hold();
         self.admit(&hold, place, PUT)?;
+        let keys = self.keys_of(&hold, place.id(), &token)?;
         self.within_reach(&hold, place.id())?;
         self.within_limits(&hold, place.id(), (1, 0))?;
         let token: ErasedToken = Arc::new(token);
         self.net
             .admit_nets(place.id(), &token)
             .map_err(|refused| hold.refuse_write(self.net.id(), refused))?;
-        self.record(&hold, place.id(), Act::Put(token));
+        self.record(&hold, place.id(), Act::Put(token), keys);
         Ok(())
     }
 
@@ -325,7 +357,7 @@ impl<'a> CarriedNet<'a> {
         self.net
             .admit_leaving(place.id(), token)
             .map_err(|refused| hold.refuse_write(self.net.id(), refused))?;
-        self.record(&hold, place.id(), Act::Remove(token));
+        self.record(&hold, place.id(), Act::Remove(token), None);
         Ok(found)
     }
 
@@ -340,7 +372,7 @@ impl<'a> CarriedNet<'a> {
     ///
     /// As [`put`](CarriedNet::put), but for [`NetError::InFlight`]: a
     /// token the firing took goes by this net's clock already. The loan is
-    /// spent either way, and a refusal fails the firing, which puts the
+    /// spent either way, and a refusal fails the firing's try, which puts the
     /// token back. A token moved where the reach does not pass on its arc
     /// fails the firing as it lands
     /// ([`ReachRefused`](crate::ReachRefused)).
@@ -351,9 +383,10 @@ impl<'a> CarriedNet<'a> {
     ) -> Result<(), NetError> {
         let hold = self.hold();
         self.admit(&hold, place, PUT)?;
+        let keys = self.keys_of(&hold, place.id(), &*token)?;
         self.within_reach(&hold, place.id())?;
         self.within_limits(&hold, place.id(), (1, 0))?;
-        self.record(&hold, place.id(), Act::Move(token.ticket()));
+        self.record(&hold, place.id(), Act::Move(token.ticket()), keys);
         Ok(())
     }
 }

@@ -13897,8 +13897,16 @@
          "Front"
         ]
        },
-       "params": {},
-       "switched_on": {}
+       "params": {
+        "seats": 4,
+        "capacity": 4
+       },
+       "switched_on": {
+        "Sit": true,
+        "Go To Door": true,
+        "Close Doors": true,
+        "Clear Announcement": true
+       }
       }
      }
     }

@@ -2872,7 +2872,8 @@ pub enum NetError {
         name: String,
         /// The one reason, a [`CommandError`] of the subnet's own load whose
         /// `also` is empty, or words, where the form was saved from another
-        /// template than built this net's subnet.
+        /// template than built this net's subnet, or from a net it built with
+        /// other values of its parameters.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
         /// The other reasons the load is refused for, in their order: see
@@ -2889,8 +2890,8 @@ pub enum NetError {
     #[error("{}", refusal_words(self))]
     MalformedSave {
         /// The part: the place whose entry it is, or else `"template"`,
-        /// `"marking"`, `"params"`, `"switched_on"` or `"counts"`, or the key
-        /// that no saved form has.
+        /// `"marking"`, `"params"`, `"built_with"`, `"switched_on"` or
+        /// `"counts"`, or the key that no saved form has.
         what: String,
         /// What it must be, and is not, in words.
         why: String,
@@ -2907,8 +2908,8 @@ pub enum NetError {
     #[error("{}", refusal_words(self))]
     IncompleteSave {
         /// What the `missing` are: `"keys"` of the form, or else, under one
-        /// of its keys, the `"params"`, the transitions of `"switched_on"`
-        /// or the subnet places of `"marking"`.
+        /// of its keys, the parameters of `"params"` or `"built_with"`, the
+        /// transitions of `"switched_on"` or the subnet places of `"marking"`.
         part: &'static str,
         /// Every name left out, in the order declared; the message says the
         /// first three, and every key.
@@ -7601,7 +7602,7 @@ fn subnet_held_words(reserved: bool, between_tries: bool) -> String {
 const ALSO: &str = "; also, ";
 
 /// How many reasons of one kind a refused write's message says.
-const SAID_OF_A_KIND: usize = 3;
+pub(crate) const SAID_OF_A_KIND: usize = 3;
 
 /// Which of the reasons of a refused write its message says, by their
 /// `kinds` in their order: each by its position, with how many more of its
@@ -8424,7 +8425,7 @@ impl NetError {
                 return ReasonKind(KindOf::Absent);
             }
             NetError::MalformedSave { what, .. } => {
-                let part = ["params", "switched_on", "counts"]
+                let part = ["params", "built_with", "switched_on", "counts"]
                     .into_iter()
                     .find(|part| part == what);
                 return ReasonKind(KindOf::Part(part.unwrap_or("")));
@@ -8452,19 +8453,25 @@ fn left_out_words(part: &str, missing: &[String]) -> String {
     let (verb, said) = match part {
         "keys" => ("leaves out", missing.len()),
         "params" => ("gives no parameter", SAID_OF_A_KIND),
+        "built_with" => (
+            "gives no value it was built with for parameter",
+            SAID_OF_A_KIND,
+        ),
         "switched_on" => ("gives no switch for transition", SAID_OF_A_KIND),
         _ => ("gives no entry for subnet place", SAID_OF_A_KIND),
     };
-    let names: Vec<String> = missing
-        .iter()
-        .take(said)
-        .map(|n| format!("{n:?}"))
-        .collect();
-    let more = match missing.len() - names.len() {
+    format!("the saved net {verb} {}", first_names(missing, said))
+}
+
+/// The first `said` of `names`, and how many more there are.
+#[cfg(feature = "serde")]
+pub(crate) fn first_names(names: &[String], said: usize) -> String {
+    let first: Vec<String> = names.iter().take(said).map(|n| format!("{n:?}")).collect();
+    let more = match names.len() - first.len() {
         0 => String::new(),
         more => format!(", and {more} more"),
     };
-    format!("the saved net {verb} {}{more}", names.join(", "))
+    format!("{}{more}", first.join(", "))
 }
 
 /// [`BuildError::InFlight`]'s message: the place, and the transition, by

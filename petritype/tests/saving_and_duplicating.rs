@@ -476,7 +476,7 @@ fn the_builder_takes_templates_one_by_one_or_a_registry_at_a_time() {
 // ----- R5: a net as JSON --------------------------------------------------------
 
 #[test]
-fn a_stamped_net_saves_as_template_marking_params_and_switches() {
+fn a_stamped_net_saves_as_template_marking_params_built_with_and_switches() {
     let mut net = queues().build("Queue", &Params::new()).unwrap();
     let todo = net.place_ref::<u64>("Todo").unwrap();
     net.extend(todo, [4, 5]);
@@ -491,10 +491,11 @@ fn a_stamped_net_saves_as_template_marking_params_and_switches() {
             "template": "Queue",
             "marking": {"Done": [], "Todo": [4, 5]},
             "params": {"note": "changed", "speed": 2},
+            "built_with": {"note": "as built", "speed": 1},
             "switched_on": {"Work": false},
             "counts": {},
         }),
-        "exactly five keys, counts written when there are none, and every parameter",
+        "every key, counts written when there are none, and every parameter",
     );
 }
 
@@ -543,7 +544,7 @@ fn a_saved_net_is_restored_through_the_registry_in_scope() {
     assert_eq!(
         restored.param::<Speed>("speed"),
         Some(&Speed(5)),
-        "the factory was given 5 and it was set again"
+        "the factory was given 1, and 5 was set"
     );
     assert!(!restored.is_switched_on(restored.transition_named("Work").unwrap()));
     assert_ne!(restored.id(), net.id());

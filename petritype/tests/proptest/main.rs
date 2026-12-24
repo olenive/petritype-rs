@@ -9,6 +9,8 @@ mod nested;
 mod refused_loads;
 mod refused_writes;
 mod search;
+#[cfg(feature = "serde")]
+mod shapes;
 
 #[path = "../support/mod.rs"]
 mod support;

@@ -100,9 +100,7 @@ pub fn has_fought(hero: &Hero) -> bool {
 
 /// The factory of the template `Level`: `Lobby` and `Exit Hall` its ports,
 /// `Arena` its own, all empty. Its one parameter, `reward`, a whole number,
-/// is the level's net parameter of that name; 1 when not given, which is
-/// what rebuilding a saved level starts from before its saved parameters are
-/// set.
+/// is the level's net parameter of that name; 1 when not given.
 ///
 /// # Errors
 ///

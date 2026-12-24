@@ -768,17 +768,20 @@ and driven nets and one rotation in place of the four rules.
   unbounded. Adding a vehicle is adding a token, never a place.
 
 **Saving and duplicating** (`serde`). The saved form of a net is
-`{"template", "marking", "params", "switched_on", "counts"}` (PROTOCOL.md
-§12.5): the template that built it, its marking, every parameter, every
-transition's switch, and the landed and
-failed counts. A template is a factory of the runner's shape registered
+`{"template", "marking", "params", "built_with"?, "switched_on",
+"counts"}` (PROTOCOL.md §12.5): the template that built it, its marking,
+every parameter, the value each had as the net was built where one has
+changed since, every transition's switch, and the landed and failed
+counts. A template is a factory of the runner's shape registered
 by name; a net built through it is stamped with its name, its `Params` and
 an `Arc` of the factory, so that saving and `duplicate` need no registry.
 Serialising a net that could not be restored is an error, not a quiet
 loss. Decisions that differ from the first proposal, and why:
 
-1. The factory is given the saved `params`, as PROTOCOL.md §12.5 settled
-   with the Python library; what a factory was given beyond its net's
+1. The factory is given what the net was built with, and the present
+   values are then set, by a restore and a duplicate alike: a net whose
+   places or transitions follow a parameter comes back with the shape it
+   had, whatever the parameter was set to since. What a factory was given beyond its net's
    parameters is kept on the stamp for `duplicate`, not saved.
 2. A snapshot of a nested place whose token's net no template built is a
    run-time error naming the place and token, since the builder cannot

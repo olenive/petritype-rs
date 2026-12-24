@@ -41,6 +41,8 @@
 use std::any::{TypeId, type_name};
 use std::fmt;
 use std::marker::PhantomData;
+#[cfg(feature = "serde")]
+use std::sync::Arc;
 use std::sync::OnceLock;
 
 use crate::arc::{InputArc, InputSpec, Reads, owned_token};
@@ -50,7 +52,7 @@ use crate::place::{CloneFn, ErasedToken};
 #[cfg(feature = "serde")]
 use crate::place::{FromJsonFn, ToJsonFn};
 #[cfg(feature = "serde")]
-use crate::read_back::NotKept;
+use crate::read_back::{NotKept, Order};
 use crate::sealed::ArcSealed;
 use crate::wiring::Extract;
 
@@ -195,6 +197,10 @@ pub(crate) struct ParamSlot {
     /// The current value. Replaced whole by
     /// [`Net::set_param`](crate::Net::set_param).
     pub(crate) value: ErasedToken,
+    /// The value the net was built with, which no set changes: what a
+    /// template is handed to build the net again.
+    #[cfg(feature = "serde")]
+    pub(crate) built_with: ErasedToken,
     /// `clone_of::<T>`: what the launch hands the transition function, and
     /// what a [`Snapshot`](crate::Snapshot) takes a copy with.
     pub(crate) clone: CloneFn,
@@ -227,6 +233,8 @@ impl ParamSlot {
             name,
             type_id,
             type_name,
+            #[cfg(feature = "serde")]
+            built_with: ErasedToken::clone(&value),
             value,
             clone,
             #[cfg(feature = "serde")]
@@ -247,6 +255,24 @@ impl ParamSlot {
     pub(crate) fn set(&mut self, value: ErasedToken) {
         self.value = value;
         self.key = OnceLock::new();
+    }
+
+    /// Whether a save must say what the net was built with: whether the
+    /// value is another than that one, two lists in another order among them.
+    #[cfg(feature = "serde")]
+    pub(crate) fn was_changed(&self) -> bool {
+        !Arc::ptr_eq(&self.value, &self.built_with)
+            && !(self.form.same)(&*self.value, &*self.built_with, Order::Told)
+    }
+
+    /// Of a net just built again from one whose value was what it was built
+    /// with: the value is so here too, where the two differ in the order of
+    /// a set alone, each having been read from JSON for itself.
+    #[cfg(feature = "serde")]
+    pub(crate) fn take_as_built(&mut self) {
+        if (self.form.same)(&*self.value, &*self.built_with, Order::Any) {
+            self.built_with = ErasedToken::clone(&self.value);
+        }
     }
 
     /// The kind of key a standard filter compares it as: its type's, for
@@ -281,6 +307,8 @@ impl Clone for ParamSlot {
             type_id: self.type_id,
             type_name: self.type_name,
             value: self.clone_value(),
+            #[cfg(feature = "serde")]
+            built_with: ErasedToken::clone(&self.built_with),
             clone: self.clone,
             #[cfg(feature = "serde")]
             form: self.form,
@@ -335,6 +363,9 @@ pub(crate) struct ParamForm {
     /// Why a save does not keep a value, `None` where it does; a value of
     /// another type is not judged.
     pub(crate) not_kept: fn(&dyn std::any::Any) -> Option<NotKept>,
+    /// Whether two values of the type are one, by all their `Serialize`
+    /// tells.
+    pub(crate) same: fn(&dyn std::any::Any, &dyn std::any::Any, Order) -> bool,
 }
 
 #[cfg(feature = "serde")]
@@ -354,6 +385,10 @@ impl ParamForm {
             not_kept: |value| {
                 let (to_json, from_json) = json_codecs::<T>();
                 crate::read_back::not_kept(value.downcast_ref::<T>()?, to_json, from_json)
+            },
+            same: |one, other, order| match (one.downcast_ref::<T>(), other.downcast_ref::<T>()) {
+                (Some(one), Some(other)) => crate::read_back::same(one, other, order),
+                _ => false,
             },
         }
     }

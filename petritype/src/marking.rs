@@ -27,8 +27,8 @@ use crate::place::{ErasedToken, PlaceSlot, Taken};
 ///
 /// A [subnet place](crate::NetBuilder::subnet_place)'s entry is a list of
 /// one: its subnet in the subnet's saved form (`Net`'s `Serialize`,
-/// `{"template", "marking", "params", "switched_on", "counts"}`), whose
-/// `marking` is this form again. A port's tokens are written once, in its
+/// `{"template", "marking", "params", "built_with"?, "switched_on",
+/// "counts"}`), whose `marking` is this form again. A port's tokens are written once, in its
 /// subnet's marking, so the net around the subnet has no entry of its own
 /// for a port:
 ///
@@ -226,7 +226,9 @@ impl Net {
     /// A [subnet place](crate::NetBuilder::subnet_place)'s entry, a list of
     /// one subnet in its saved form, goes into the subnet this net already
     /// holds, which keeps its id: the saved subnet must have been saved from
-    /// the template that built this one, and its marking is imported into
+    /// the template that built this one, and built with what this one was,
+    /// where its form says ([`param_built_with`](Net::param_built_with)),
+    /// and its marking is imported into
     /// it by these same rules, its saved parameters set, its saved switches
     /// thrown and its saved counts given back, each transition's launched
     /// the sum of its landed and failed and every count it does not save at
@@ -272,8 +274,8 @@ impl Net {
     /// this net does not have, telling every other name that the marking, or
     /// a subnet's saved form in it, gives of what its net lacks, each key of
     /// such a form that no saved form has ([`NetError::MalformedSave`]),
-    /// each subnet's form saved from another template than built it, of which
-    /// only the keys are looked at, and what each form leaves out that a saved
+    /// each subnet's form saved from another template than built it, or from
+    /// a net built with other values of its parameters, of which only the keys are looked at, and what each form leaves out that a saved
     /// form gives ([`NetError::IncompleteSave`]). Then, alone too,
     /// [`CommandError::NotSerializable`] for the first place, in id order,
     /// that was not marked serializable, this net's before its subnets',

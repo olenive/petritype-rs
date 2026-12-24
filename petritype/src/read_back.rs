@@ -77,6 +77,27 @@ pub(crate) fn not_kept<T: Serialize + 'static>(
     }
 }
 
+/// How two values are compared where serde tells a set and a list alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Order {
+    /// Two sequences in another order are two values: right for a list, and
+    /// a set may be taken for another.
+    Told,
+    /// They are one value: right for a set, and a list's order goes unseen.
+    Any,
+}
+
+/// Whether `one` and `other` are one value, by all their `Serialize` tells.
+pub(crate) fn same<T: Serialize>(one: &T, other: &T, order: Order) -> bool {
+    match (one.serialize(Teller), other.serialize(Teller)) {
+        (Ok(one), Ok(other)) => match order {
+            Order::Told => one == other,
+            Order::Any => one.lost(&other).is_none(),
+        },
+        _ => false,
+    }
+}
+
 /// What a value's `Serialize` tells of it, whole. A struct's fields and a
 /// map's entries are in order of their keys.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

@@ -16,17 +16,34 @@ use std::collections::{BTreeSet, VecDeque};
 use serde_json::{Map, Value};
 
 use crate::encapsulated::IMPORT;
-use crate::error::{CommandError, EncapsulatedRefusal, NetError, PathStep, no_key_words};
+use crate::error::{
+    CommandError, EncapsulatedRefusal, NetError, PathStep, SAID_OF_A_KIND, first_names,
+    no_key_words,
+};
 use crate::ids::{PlaceId, TransitionId};
 use crate::marking::Marking;
 use crate::net::{CheckedToken, Net};
 use crate::outside::Way;
+use crate::param::ParamSlot;
 use crate::place::{ErasedToken, PlaceSlot, count_u32};
+use crate::read_back::Order;
 use crate::template::landed_counts;
 use crate::transition::Counts;
 
-/// The keys a saved form has: what `Serialize` for [`Net`] writes.
-const SAVED_KEYS: [&str; 5] = ["template", "marking", "params", "switched_on", "counts"];
+/// The keys a saved form has, those it must give first: what `Serialize`
+/// for [`Net`] writes.
+const SAVED_KEYS: [&str; 6] = [
+    "template",
+    "marking",
+    "params",
+    "switched_on",
+    "counts",
+    BUILT_WITH,
+];
+
+/// The key under which a saved form gives what its net was built with, where
+/// it is not what `params` gives.
+pub(crate) const BUILT_WITH: &str = "built_with";
 
 /// What a load gives one net: a saved form's parts, as they were given.
 pub(crate) struct Form<'a> {
@@ -34,6 +51,8 @@ pub(crate) struct Form<'a> {
     template: Option<Option<&'a Value>>,
     marking: Marked<'a>,
     params: Option<&'a Value>,
+    /// What its net was built with, where the form gives it.
+    built_with: Option<&'a Value>,
     switched_on: Option<&'a Value>,
     counts: Option<&'a Value>,
     /// The keys it gives that no saved form has, in order.
@@ -99,6 +118,7 @@ impl<'a> Form<'a> {
             template: Some(form.get("template")),
             marking: Marked::Json(form.get("marking")),
             params: form.get("params"),
+            built_with: form.get(BUILT_WITH),
             switched_on: form.get("switched_on"),
             counts: form.get("counts"),
             unknown: form
@@ -117,7 +137,7 @@ impl<'a> Form<'a> {
     }
 
     /// The refusal of a saved form for the keys it leaves out, if any; its
-    /// `counts` it may leave out.
+    /// `counts` and what its net was built with it may leave out.
     fn keys_left_out(&self) -> Option<CommandError> {
         let marking = match self.marking {
             Marked::Json(marking) => marking,
@@ -135,6 +155,7 @@ impl<'a> Form<'a> {
             template: None,
             marking,
             params: None,
+            built_with: None,
             switched_on: None,
             counts: None,
             unknown: BTreeSet::new(),
@@ -169,7 +190,8 @@ pub(crate) struct Decoded {
 struct Misfits {
     /// The names it gives that are not there.
     absent: Vec<CommandError>,
-    /// The forms saved from another template than built their subnets.
+    /// The forms saved from another template than built their subnets, or
+    /// from a net it built otherwise.
     others: Vec<CommandError>,
     left_out: Vec<CommandError>,
 }
@@ -341,10 +363,11 @@ impl Net {
     /// parameters, transitions and places, each kind in name order; what it
     /// leaves out ([`Net::left_out`]); and then its subnets', in the order of
     /// their places. Of a form saved from another template than built its
-    /// subnet, only the keys are looked at.
+    /// subnet, or from a net built otherwise than it, only the keys are
+    /// looked at.
     fn not_there(&self, form: &Form<'_>, found: &mut Misfits) {
         found.absent.extend(form.no_such_keys());
-        let params: BTreeSet<&String> = keys(form.params).collect();
+        let params: BTreeSet<&String> = keys(form.params).chain(keys(form.built_with)).collect();
         found.absent.extend(
             params
                 .into_iter()
@@ -384,27 +407,56 @@ impl Net {
             let name = &slot.meta.name;
             let saved = Form::of_saved(saved);
             let mut inner = Misfits::default();
-            match saved.template {
-                Some(Some(Value::String(template))) if template != built => {
-                    let why = format!("the saved net is a {template:?}, this net a {built:?}");
-                    found.others.push(in_subnet(place, name, why));
-                    inner.absent.extend(saved.no_such_keys());
-                    inner.left_out.extend(saved.keys_left_out());
-                }
-                _ => subnet.net.not_there(&saved, &mut inner),
+            let other = match saved.template {
+                Some(Some(Value::String(template))) if template != built => Some(format!(
+                    "the saved net is a {template:?}, this net a {built:?}"
+                )),
+                _ => subnet.net.built_otherwise(&saved),
+            };
+            if let Some(why) = other {
+                found.others.push(in_subnet(place, name, why));
+                inner.absent.extend(saved.no_such_keys());
+                inner.left_out.extend(saved.keys_left_out());
+            } else {
+                subnet.net.not_there(&saved, &mut inner);
             }
             found.within(place, name, inner);
         }
     }
 
+    /// Why `form` is one saved from a net built otherwise than this one,
+    /// which lives, if it is: the parameters it says were built with another
+    /// value. One it leaves out, or whose value does not read, is a reason of
+    /// its own.
+    fn built_otherwise(&self, form: &Form<'_>) -> Option<String> {
+        let given = form.built_with?.as_object()?;
+        let differs = |slot: &&ParamSlot| {
+            let read = |given: &Value| (slot.form.from_json)(given.clone()).ok();
+            given.get(&slot.name).and_then(read).is_some_and(|given| {
+                // A set's own order is no order.
+                !(slot.form.same)(&*given, &*slot.built_with, Order::Any)
+            })
+        };
+        let names = self.params.iter().filter(differs).map(|slot| &slot.name);
+        let names: Vec<String> = names.cloned().collect();
+        (!names.is_empty()).then(|| {
+            let names = first_names(&names, SAID_OF_A_KIND);
+            format!("the saved net was built with another value of parameter {names} than this net")
+        })
+    }
+
     /// Adds to `found` what the saved `form` leaves out of what this net has,
-    /// each kind in the order declared: its parameters, the switches of its
+    /// each kind in the order declared: its parameters, their values in what
+    /// its net was built with, where it says that, the switches of its
     /// transitions, and the entries of its subnet places. A part that is
     /// malformed leaves nothing out, and a subnet that no template built has
     /// no saved form to give: each is a reason of its own.
     fn left_out(&self, form: &Form<'_>, found: &mut Vec<CommandError>) {
         let params = self.params.iter().map(|slot| &slot.name);
-        found.extend(incomplete("params", not_in(form.params, params)));
+        found.extend(incomplete("params", not_in(form.params, params.clone())));
+        if form.built_with.is_some() {
+            found.extend(incomplete(BUILT_WITH, not_in(form.built_with, params)));
+        }
         let transitions = self.transitions.iter().map(|slot| &slot.name);
         found.extend(incomplete(
             "switched_on",
@@ -450,7 +502,9 @@ impl Net {
             let why = "a saved net names the template that rebuilds it";
             found.tokens.push(malformed("template", why.to_owned()));
         }
-        let params = self.decode_params(form.params, found);
+        let params = self.decode_params("params", form.params, found);
+        // Judged as the parameters are; the net is built by now.
+        self.decode_params(BUILT_WITH, form.built_with, found);
         let switched_on = self.decode_switches(form.switched_on, found);
         let counts = self.decode_counts(form.counts, found);
         DecodedForm {
@@ -465,7 +519,19 @@ impl Net {
         }
     }
 
-    fn decode_params(&self, given: Option<&Value>, found: &mut Found) -> Vec<(usize, ErasedToken)> {
+    /// The values `given` under the key `part`, by the index of each one's
+    /// slot. What refuses one of what the net was built with says that it
+    /// stands there.
+    fn decode_params(
+        &self,
+        part: &'static str,
+        given: Option<&Value>,
+        found: &mut Found,
+    ) -> Vec<(usize, ErasedToken)> {
+        let there = match part {
+            BUILT_WITH => format!("in {part:?}: "),
+            _ => String::new(),
+        };
         let mut params = Vec::new();
         match given {
             None => {}
@@ -478,22 +544,26 @@ impl Net {
                     match (slot.form.from_json)(value.clone()) {
                         Ok(value) => match (slot.form.not_kept)(&*value) {
                             None => params.push((index, ErasedToken::from(value))),
-                            Some(why) => {
-                                let refused = self.param_not_kept(name, why);
+                            Some(mut not_kept) => {
+                                not_kept.why.insert_str(0, &there);
+                                let refused = self.param_not_kept(name, not_kept);
                                 found.params.push(CommandError::Net(refused));
                             }
                         },
                         Err(source) => found.params.push(CommandError::InvalidParam {
                             param: name.clone(),
                             expected: slot.type_name,
-                            source,
+                            source: match part {
+                                BUILT_WITH => serde::de::Error::custom(format!("{there}{source}")),
+                                _ => source,
+                            },
                         }),
                     }
                 }
             }
             Some(_) => found
                 .params
-                .push(malformed("params", "params must be an object".to_owned())),
+                .push(malformed(part, format!("{part} must be an object"))),
         }
         params
     }

@@ -10,10 +10,10 @@ use petritype::{
 use serde_json::json;
 use std::time::Duration;
 
-/// A subnet's entry in a marking throws only the switches it lists and
-/// leaves the round robin where it was.
+/// A subnet's entry in a marking throws each switch it gives, which is every
+/// one, and leaves the round robin where it was.
 #[test]
-fn a_subnet_s_entry_throws_only_the_switches_it_lists() {
+fn a_subnet_s_entry_leaves_the_round_robin_where_it_was() {
     let mut templates = Templates::new();
     templates.register("Level", |_: &Params| -> Result<Net, BuildError> {
         let mut b = NetBuilder::new();
@@ -58,7 +58,7 @@ fn a_subnet_s_entry_throws_only_the_switches_it_lists() {
         "Level",
         vec![json!({
             "template": "Level", "marking": {"Bells": [2]}, "params": {},
-            "switched_on": {"A": true}, "counts": {"A": {"landed": 5, "failed": 1}},
+            "switched_on": {"A": true, "B": false}, "counts": {"A": {"landed": 5, "failed": 1}},
         })],
     );
     net.import_marking(&marking).expect("it loads");

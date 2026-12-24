@@ -1,8 +1,8 @@
 //! An `inject` of a token that carries a net whose saved form does not load
 //! is one `invalid_token` whose message tells every reason the net does not
 //! load (PROTOCOL.md §12.5), in the order of §3: what is given, at every
-//! depth, then the capacities; and the names that are not there, told
-//! alone. The reasons and their order are the Python runner's for the same
+//! depth, then the capacities; and the names that are not there and what
+//! the net leaves out, told alone. The reasons and their order are the Python runner's for the same
 //! requests on the same conformance nets, `kiln` and `harbour`.
 
 use std::time::Duration;
@@ -77,6 +77,36 @@ fn ship(token: Value) -> Vec<String> {
     inject(nets::harbour_registry(), "harbour", "Quay", token)
 }
 
+/// What the form leaves out is told alone too, after the names that are not
+/// there, at every depth.
+#[test]
+fn what_the_net_leaves_out_is_told_alone() {
+    assert_eq!(
+        crate_of_pots(json!({"template": "crate", "marking": {"Slots": [7]}})),
+        ["\"crate\": the saved net leaves out \"params\", \"switched_on\""]
+    );
+    assert_eq!(
+        ship(json!({"template": "Ship", "params": {}, "switched_on": {}})),
+        [
+            "\"Ship\": the saved net leaves out \"marking\"",
+            "the saved net gives no switch for transition \"Stow\"",
+            "the saved net gives no entry for subnet place \"Hold\"",
+        ]
+    );
+    assert_eq!(
+        ship(json!({
+            "template": "Ship",
+            "marking": {"Deck": [1], "Attic": [], "Hold": [{"switched_on": {"Settle": 1}}]},
+            "params": {}, "switched_on": {"Stow": true},
+        })),
+        [
+            "\"Ship\": no place named \"Attic\"",
+            "in subnet place \"Hold\": the saved net leaves out \"template\", \"marking\", \
+             \"params\"",
+        ]
+    );
+}
+
 /// `reasons` each begin as `expected` says.
 fn assert_begin(reasons: &[String], expected: &[&str]) {
     assert_eq!(reasons.len(), expected.len(), "{reasons:#?}");
@@ -92,6 +122,7 @@ fn each_token_that_does_not_decode_and_then_the_capacity() {
         &crate_of_pots(json!({
             "template": "crate",
             "marking": {"Slots": [pot("a"), {"id": 7}, pot("b"), "x"]},
+            "params": {}, "switched_on": {},
             "counts": [],
         })),
         &[
@@ -111,9 +142,11 @@ fn a_subnet_s_reasons_each_in_its_turn() {
             "marking": {"Deck": [1], "Hold": [{
                 "template": "Hold",
                 "marking": {"Hatch": [2], "Bay": 3},
+                "params": {},
                 "switched_on": {"Settle": "no"},
                 "counts": {"Settle": {"landed": -1, "failed": 0}},
             }]},
+            "params": {},
             "switched_on": {"Stow": 1},
             "counts": {"Stow": 1},
         })),
@@ -149,8 +182,10 @@ fn the_names_that_are_not_there_are_told_alone() {
         ship(json!({
             "template": "Ship",
             "marking": {"Deck": [1], "Attic": [], "Hold": [{
-                "template": "Ship", "marking": {"Roof": []}, "lamps": 1,
+                "template": "Ship", "marking": {"Roof": []}, "params": {}, "switched_on": {},
+                "lamps": 1,
             }]},
+            "params": {}, "switched_on": {"Stow": true},
         })),
         [
             "\"Ship\": no place named \"Attic\"",

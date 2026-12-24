@@ -3819,7 +3819,7 @@ fn an_injected_tokens_inner_nets_are_known_from_the_inject_on() {
     h.send("fire", json!({"wait": true}));
     h.send("fire", json!({"wait": true}));
     let truck = json!({"name": "T2", "bin": {"template": "Bin", "marking": {"In": [9]},
-                                            "params": {}, "switched_on": {}}});
+                                            "params": {"lid": false}, "switched_on": {"Move": true}}});
     let lines = h.send("inject", json!({"place": "Gate", "token": truck}));
     assert_eq!(
         tags(&lines),

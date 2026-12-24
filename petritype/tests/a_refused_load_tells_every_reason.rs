@@ -14,7 +14,7 @@ use petritype::{
     BuildError, CommandError, EncapsulatedRefusal, Launch, Lent, Marking, Net, NetBuilder,
     NetError, Params, PathStep, ReadArc, Stepping, TakeArc, Templates,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 thread_local! {
     static ASKED: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
@@ -192,7 +192,58 @@ fn reserve(net: &mut Net, transition: &str) {
     assert!(firing.expect("it may").expect("one").is_reserved());
 }
 
-fn marking(places: Value) -> Marking {
+/// `form` with every key, parameter, switch and subnet's entry that its
+/// template asks for and it does not give, at every depth, so that each test
+/// here writes what it is about: what a form leaves out is refused, which
+/// `a_saved_form_gives_every_parameter_and_switch.rs` holds.
+fn complete(form: &mut Value) {
+    let (params, switches, subnets): (_, &[&str], &[&str]) = match form["template"].as_str() {
+        Some("Bay") => (json!({"heat": 1, "share": 2.0}), &["Lift"], &[]),
+        Some("Yard") => {
+            let switches = &["Pick", "Open", "Call"];
+            (json!({"speed": 3}), switches, &["North", "South"])
+        }
+        Some("Bin" | "Tight Bin") => (json!({}), &["Work"], &[]),
+        _ => return,
+    };
+    let switches = switches.iter().map(|&name| (name, json!(true))).collect();
+    let entry = json!([{"template": "Bay", "marking": {}}]);
+    let entries = subnets.iter().map(|&name| (name, entry.clone())).collect();
+    for (key, whole) in [
+        ("params", params),
+        ("switched_on", switches),
+        ("marking", entries),
+    ] {
+        let form = form.as_object_mut().expect("a form");
+        let Value::Object(given) = form.entry(key).or_insert(json!({})) else {
+            continue;
+        };
+        for (name, value) in whole.as_object().expect("an object") {
+            given.entry(name).or_insert(value.clone());
+        }
+    }
+    complete_within(&mut form["marking"]);
+}
+
+/// Every form in `marking`, [`complete`].
+fn complete_within(marking: &mut Value) {
+    for tokens in marking
+        .as_object_mut()
+        .into_iter()
+        .flat_map(Map::values_mut)
+    {
+        for token in tokens.as_array_mut().into_iter().flatten() {
+            match token.get("bin").is_some() {
+                true => complete(&mut token["bin"]),
+                false if token.is_object() => complete(token),
+                false => {}
+            }
+        }
+    }
+}
+
+fn marking(mut places: Value) -> Marking {
+    complete_within(&mut places);
     serde_json::from_value(places).expect("a marking")
 }
 
@@ -252,7 +303,8 @@ fn refused(net: &mut Net, places: Value) -> CommandError {
 }
 
 /// What a restore is refused for, in words.
-fn restore_refused(saved: Value) -> String {
+fn restore_refused(mut saved: Value) -> String {
+    complete(&mut saved);
     templates().restore(saved).expect_err("refused").to_string()
 }
 
@@ -636,14 +688,17 @@ fn a_malformed_part_is_told_beside_what_else_is_wrong() {
         (json!({"North": [{}, {}]}), "MalformedSave North", entry),
         (json!({"North": [7]}), "MalformedSave North", entry),
         (
-            north(json!({"marking": {}})),
+            north(
+                json!({"template": 7, "marking": {}, "params": {"heat": 1, "share": 2.0},
+                         "switched_on": {"Lift": true}}),
+            ),
             "North > MalformedSave template",
             "a saved net names the template that rebuilds it",
         ),
         (
-            north(json!({"template": "Bay"})),
+            north(json!({"template": "Bay", "marking": null})),
             "North > MalformedSave marking",
-            "a marking is an object of place name to list of tokens, not left out",
+            "a marking is an object of place name to list of tokens, not null",
         ),
         (
             north(json!({"template": "Bay", "marking": []})),
@@ -717,7 +772,7 @@ fn malformed_switches_and_counts_are_two_reasons_in_the_words() {
             .collect()
     };
     let saved = json!({
-        "template": "Four", "marking": {}, "switched_on": each(json!("no")), "counts": each(json!(1)),
+        "template": "Four", "marking": {}, "params": {}, "switched_on": each(json!("no")), "counts": each(json!(1)),
     });
     let words = templates.restore(saved).unwrap_err().to_string();
     let said: Vec<&str> = words.split("; also, ").collect();

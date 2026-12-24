@@ -7,14 +7,15 @@
 //! nets around it, or rest in a token of one, each exposed or not. Firings
 //! that wait for their launch go on in each net and in a net a token of each
 //! carries. What is given names what is not there or not, was saved from
-//! another template or not, is no list where it must be one, and holds
+//! another template or not, leaves out a name or a key it must give or not,
+//! is no list where it must be one, and holds
 //! tokens of another type, with a key that cannot be read or whose net an
 //! arc could reserve no room in, parameters of another kind or that are no
 //! data, and counts and switches that are malformed. The reckoning is told
 //! what was drawn, reads no refusal of the library's, and writes down each
 //! reason as the rule words it. The library must tell the same ones, in the
 //! same order, change nothing, and ask the key function of each number that
-//! is one once, or, where a name is not there, nothing.
+//! is one once, or, where a name is not there or is left out, nothing.
 //!
 //! The same form is restored, too: a refusal there is words, which must say
 //! the reasons reckoned, three of a kind.
@@ -67,6 +68,32 @@ pub enum Entry {
     OtherTemplate,
 }
 
+/// What a form leaves out that it must give, beside its `Rate` and its
+/// `Entry`: the switch of `Tip`, or a key whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LeftOut {
+    Nothing,
+    Switch,
+    Template,
+    Marking,
+    Params,
+    Switches,
+}
+
+impl LeftOut {
+    /// The key left out of the form of the net at `depth`: a restore needs
+    /// its template to build a net at all, so the outermost form gives one.
+    fn key(self, depth: usize) -> Option<&'static str> {
+        match self {
+            LeftOut::Nothing | LeftOut::Switch => None,
+            LeftOut::Template => (depth > 0).then_some("template"),
+            LeftOut::Marking => Some("marking"),
+            LeftOut::Params => Some("params"),
+            LeftOut::Switches => Some("switched_on"),
+        }
+    }
+}
+
 /// What is given to one net, and what the net is.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Side {
@@ -80,6 +107,7 @@ pub struct Side {
     /// Whether a place, a parameter and a transition are named that are not
     /// there, and a key that no saved form has.
     pub absent: bool,
+    pub left_out: LeftOut,
     /// The bins given: whether each is tight.
     pub bins: Vec<bool>,
     /// How many firings wait in the net.
@@ -252,17 +280,20 @@ fn make_wait(net: &mut Net, sides: &[Side; 3], depth: usize) {
 
 impl Scene {
     /// The depths a form is given to: the net loaded's, and each subnet's a
-    /// form reaches.
-    fn given(&self) -> usize {
-        1 + (0..2)
-            .take_while(|&at| self.sides[at].saved && self.sides[at].inside == Entry::Form)
-            .count()
+    /// form reaches. Of a marking alone, not `whole`, the outermost form's
+    /// marking is given whatever the form leaves out.
+    fn given(&self, whole: bool) -> usize {
+        let marked = |at: usize| (at == 0 && !whole) || self.sides[at].left_out != LeftOut::Marking;
+        let reached = |&at: &usize| {
+            self.sides[at].saved && self.sides[at].inside == Entry::Form && marked(at)
+        };
+        1 + (0..2).take_while(reached).count()
     }
 
     /// The nets a form is given to, each as the turn of its `P` comes.
-    fn in_turn(&self) -> Vec<(usize, &Side)> {
+    fn in_turn(&self, whole: bool) -> Vec<(usize, &Side)> {
         let mut turns = Vec::new();
-        for (depth, side) in self.sides[..self.given()].iter().enumerate().rev() {
+        for (depth, side) in self.sides[..self.given(whole)].iter().enumerate().rev() {
             let at = if side.inside_first { turns.len() } else { 0 };
             turns.insert(at, (depth, side));
         }
@@ -285,7 +316,9 @@ impl Scene {
             .iter()
             .map(|tight| {
                 let name = if *tight { "Tight Bin" } else { "Plain Bin" };
-                json!({"template": name, "marking": {}})
+                json!({
+                    "template": name, "marking": {}, "params": {}, "switched_on": {"Work": true},
+                })
             })
             .collect();
         let mut marking = json!({"P": numbers, "Bins": bins});
@@ -321,7 +354,9 @@ impl Scene {
                 Rate::Kind => json!({"rate": "fast"}),
                 Rate::NoData => json!({"rate": 0.0}),
             },
-            "switched_on": {"Wait": if side.switches { json!(true) } else { json!("no") }},
+            "switched_on": {
+                "Wait": if side.switches { json!(true) } else { json!("no") }, "Tip": true,
+            },
             "counts": {"Wait": if side.counts { json!({"landed": 1, "failed": 0}) } else { json!(1) }},
         });
         if side.absent {
@@ -330,38 +365,78 @@ impl Scene {
             form["counts"]["Fly"] = json!({});
             form["swiched_on"] = json!({});
         }
+        let left_out = |of: &mut Value, name: &str| {
+            of.as_object_mut().expect("an object").remove(name);
+        };
+        if side.left_out == LeftOut::Switch {
+            left_out(&mut form["switched_on"], "Tip");
+        }
+        if let Some(key) = side.left_out.key(depth) {
+            left_out(&mut form, key);
+        }
         form
     }
 
     /// Every reason a load of a marking alone, or, `whole`, of a saved form,
     /// is refused for, by the rule's order, from what the scene says alone.
     pub fn reckoned(&self, whole: bool) -> Vec<Reason> {
-        let given: Vec<(usize, &Side)> = self.sides[..self.given()].iter().enumerate().collect();
+        let given = self.sides[..self.given(whole)].iter().enumerate();
+        let given: Vec<(usize, &Side)> = given.collect();
         let form = |depth: usize| whole || depth > 0;
         let mut found: Vec<Reason> = Vec::new();
         let mut add = |depth: usize, what: &str| found.push((depth, what.to_owned()));
-        for &(depth, _) in given.iter().filter(|(_, side)| side.absent) {
+        for &(depth, side) in given.iter().filter(|(_, side)| side.absent) {
             if form(depth) {
                 add(depth, "absent key");
-                add(depth, "absent parameter");
+                if side.left_out != LeftOut::Params {
+                    add(depth, "absent parameter");
+                }
+                // Its counts name the transition too.
                 add(depth, "absent transition");
             }
-            add(depth, "absent place");
+            if !(form(depth) && side.left_out == LeftOut::Marking) {
+                add(depth, "absent place");
+            }
         }
         // Of a form saved from another template, its keys alone are looked at.
-        for &(depth, side) in &given {
-            if depth < 2 && side.saved && side.inside == Entry::OtherTemplate {
-                if self.sides[depth + 1].absent {
-                    add(depth + 1, "absent key");
-                }
-                add(depth + 1, "template");
+        let other = given.iter().find(|(depth, side)| {
+            let marked = !(form(*depth) && side.left_out == LeftOut::Marking);
+            *depth < 2 && side.saved && side.inside == Entry::OtherTemplate && marked
+        });
+        let other = other.map(|(depth, _)| (depth + 1, &self.sides[depth + 1]));
+        if let Some((depth, side)) = other {
+            if side.absent {
+                add(depth, "absent key");
+            }
+            add(depth, "template");
+        }
+        // What each leaves out: a key, and every name under it.
+        for &(depth, side) in given.iter().filter(|(depth, _)| form(*depth)) {
+            if side.left_out.key(depth).is_some() {
+                add(depth, "left out keys");
+            }
+            if side.rate == Rate::LeftOut || side.left_out == LeftOut::Params {
+                add(depth, "left out params");
+            }
+            if matches!(side.left_out, LeftOut::Switch | LeftOut::Switches) {
+                add(depth, "left out switched_on");
+            }
+            let unmarked = side.inside == Entry::LeftOut || side.left_out == LeftOut::Marking;
+            if depth < 2 && side.saved && unmarked {
+                add(depth, "left out marking");
+            }
+        }
+        if let Some((depth, side)) = other {
+            let key = side.left_out.key(depth);
+            if key.is_some_and(|key| key != "template") {
+                add(depth, "left out keys");
             }
         }
         if !found.is_empty() {
             return found;
         }
         let mut add = |depth: usize, what: &str| found.push((depth, what.to_owned()));
-        let turns = self.in_turn();
+        let turns = self.in_turn(whole);
         for &(depth, side) in &turns {
             let entry = depth < 2 && side.saved && side.inside == Entry::Malformed;
             if entry && side.inside_first {
@@ -471,6 +546,9 @@ impl Scene {
             "unsaved" => side.saved = true,
             "full" => side.capacity = None,
             "template" => self.sides[*depth - 1].inside = Entry::Form,
+            "left out params" if side.left_out != LeftOut::Params => side.rate = Rate::Fits,
+            "left out marking" if side.left_out != LeftOut::Marking => side.inside = Entry::Form,
+            what if what.starts_with("left out") => side.left_out = LeftOut::Nothing,
             what if what.starts_with("absent") => side.absent = false,
             what if what.starts_with("firing") => side.firings -= 1,
             what if what.starts_with("carried") => side.carried -= 1,
@@ -484,7 +562,9 @@ impl Scene {
 
     /// The numbers the key functions are asked of: each that is one, once.
     fn numbers(&self) -> Vec<i64> {
-        let given = self.sides[..self.given()].iter().filter(|side| side.list);
+        let given = self.sides[..self.given(false)]
+            .iter()
+            .filter(|side| side.list);
         let mut numbers: Vec<i64> = given
             .flat_map(|side| &side.tokens)
             .filter_map(|number| match number {
@@ -597,6 +677,7 @@ fn net_reason(reason: &NetError, around: &mut usize) -> Reason {
             "swiched_on" => "absent key",
             other => other,
         },
+        NetError::IncompleteSave { part, .. } => return (0, format!("left out {part}")),
         NetError::InvalidToken { .. } => "token",
         NetError::KeyRefused { .. } => "key",
         NetError::ReachWithoutMost { .. } => "net",
@@ -666,8 +747,7 @@ pub fn told(scene: &Scene) -> Result<Vec<Reason>, TestCaseError> {
         };
         prop_assert_eq!(standing(net), before, "a refused load changes nothing");
         let found = as_reckoned(&refusal);
-        let alone =
-            matches!(&*found[0].1, what if what.starts_with("absent") || what == "template");
+        let alone = told_alone(&found[0].1);
         let expected = if alone { Vec::new() } else { scene.numbers() };
         prop_assert_eq!(numbers, expected, "each number is asked once, or none");
         prop_assert_eq!(
@@ -676,6 +756,11 @@ pub fn told(scene: &Scene) -> Result<Vec<Reason>, TestCaseError> {
         );
         Ok(found)
     })
+}
+
+/// Whether the reason `what` is told alone, and each of its kind said.
+fn told_alone(what: &str) -> bool {
+    what.starts_with("absent") || what.starts_with("left out") || what == "template"
 }
 
 /// The words of a restore of the scene's form, none where it lands.
@@ -718,6 +803,10 @@ fn said(words: &str) -> Vec<Reason> {
                 () if has("counts must") => "counts",
                 () if has("no saved form") => "unsaved",
                 () if has("has a capacity of 1 ") || has("has a capacity of 2 ") => "full",
+                () if has("the saved net leaves out") => "left out keys",
+                () if has("the saved net gives no parameter") => "left out params",
+                () if has("the saved net gives no switch") => "left out switched_on",
+                () if has("the saved net gives no entry") => "left out marking",
                 () if has("a saved net has no key") => "absent key",
                 () if has("no parameter named") => "absent parameter",
                 () if has("no transition named") => "absent transition",
@@ -739,7 +828,7 @@ fn said(words: &str) -> Vec<Reason> {
 }
 
 /// `reasons` as a message says them ([`said`]): of one kind the first three,
-/// but each name that is not there.
+/// but each that is told alone.
 fn three_of_each(reasons: &[Reason]) -> Vec<Reason> {
     let kind = |what: &str| match what {
         what if what.starts_with("firing") || what.starts_with("carried") => "under way".to_owned(),
@@ -752,9 +841,7 @@ fn three_of_each(reasons: &[Reason]) -> Vec<Reason> {
         .enumerate()
         .filter(|(at, (_, what))| {
             let alike = |other: &&Reason| kind(&other.1) == kind(what);
-            what.starts_with("absent")
-                || what == "template"
-                || reasons[..*at].iter().filter(alike).count() < 3
+            told_alone(what) || reasons[..*at].iter().filter(alike).count() < 3
         })
         .map(|(_, (depth, what))| {
             let first = what.split(' ').next().expect("a word");
@@ -773,10 +860,12 @@ pub fn scene() -> impl Strategy<Value = Scene> {
         2 => Just(Number::Fits), 1 => Just(Number::Wrong), 1 => Just(Number::BadKey),
     ];
     let rate = prop_oneof![
-        Just(Rate::LeftOut),
-        Just(Rate::Fits),
-        Just(Rate::Kind),
-        Just(Rate::NoData),
+        1 => Just(Rate::LeftOut), 5 => Just(Rate::Fits), 5 => Just(Rate::Kind),
+        5 => Just(Rate::NoData),
+    ];
+    let left_out = prop_oneof![
+        30 => Just(LeftOut::Nothing), 1 => Just(LeftOut::Switch), 1 => Just(LeftOut::Template),
+        1 => Just(LeftOut::Marking), 1 => Just(LeftOut::Params), 1 => Just(LeftOut::Switches),
     ];
     let entry = prop_oneof![
         1 => Just(Entry::LeftOut), 6 => Just(Entry::Form),
@@ -786,13 +875,13 @@ pub fn scene() -> impl Strategy<Value = Scene> {
         (prop::collection::vec(number, 0..4), often()),
         prop::option::of(1..3_u32),
         (rate, often(), often()),
-        prop::bool::weighted(0.08),
+        (prop::bool::weighted(0.08), left_out),
         prop::collection::vec(prop::bool::weighted(0.4), 0..3),
         (0..3_u64, 0..3_u64),
         (entry, prop::bool::weighted(0.9), any::<bool>()),
     )
         .prop_map(
-            |((tokens, list), capacity, (rate, switches, counts), absent, bins, waits, inside)| {
+            |((tokens, list), capacity, (rate, switches, counts), alone, bins, waits, inside)| {
                 Side {
                     tokens,
                     list,
@@ -800,7 +889,8 @@ pub fn scene() -> impl Strategy<Value = Scene> {
                     rate,
                     switches,
                     counts,
-                    absent,
+                    absent: alone.0,
+                    left_out: alone.1,
                     bins,
                     firings: waits.0,
                     carried: waits.1,

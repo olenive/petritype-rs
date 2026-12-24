@@ -660,9 +660,12 @@ impl serde::Serialize for Net {
 /// The saved `params` are handed to the factory and then set on what it
 /// built. A form that does not load is an error that tells every reason, as
 /// a refused [`Net::import_marking`] does: an unknown name, or a value of the
-/// wrong shape, among them. `template` and `marking` are required; `params`,
-/// `switched_on` and `counts` may be left out, as empty, which loads every
-/// count at zero. A key other than those five is refused.
+/// wrong shape, among them. Nothing is taken from the template, which may have
+/// changed since the save: a form gives every key but `counts`, every
+/// parameter, every transition's switch and an entry for every subnet place, or
+/// is refused with all it leaves out ([`NetError::IncompleteSave`]). Any other
+/// place left out of `marking` loads empty, and a transition left out of
+/// `counts` has none. A key other than those five is refused.
 impl<'de> serde::Deserialize<'de> for Net {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Net, D::Error> {
         let form = Map::<String, Value>::deserialize(deserializer)?;

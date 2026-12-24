@@ -474,7 +474,9 @@ fn restoring_checks_each_saved_subnet_against_the_template_that_built_it() {
         "Level 1: the entry of subnet place \"Level 1\" is a list of one, its subnet in its saved \
          form"
     );
-    assert!(source(&|m| m["Level 1"] = json!([{"marking": {}}])).contains("template"));
+    assert!(
+        source(&|m| m["Level 1"] = json!([{"marking": {}}])).contains("leaves out \"template\"")
+    );
     assert_eq!(
         source(&|m| m["Level 1"][0]["marking"]["Kitchen"] = json!([])),
         "no place named \"Kitchen\""

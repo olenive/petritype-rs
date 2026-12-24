@@ -6,10 +6,10 @@
 //! A load is checked whole before anything changes, each designer's function
 //! asked once. A refused one asks nothing more, and tells every reason that
 //! holds, in the order of a refused write's
-//! ([`outside`](crate::outside)): what the form names that is not there,
-//! told alone; what is given; the net's definition; the places' capacities;
-//! the firings under way. A subnet's reason is told within its subnet
-//! place, as [`NetError::CannotLoadSubnet`].
+//! ([`outside`](crate::outside)): what the form names that is not there and
+//! what it leaves out, told alone; what is given; the net's definition; the
+//! places' capacities; the firings under way. A subnet's reason is told
+//! within its subnet place, as [`NetError::CannotLoadSubnet`].
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -21,7 +21,7 @@ use crate::ids::{PlaceId, TransitionId};
 use crate::marking::Marking;
 use crate::net::{CheckedToken, Net};
 use crate::outside::Way;
-use crate::place::{ErasedToken, count_u32};
+use crate::place::{ErasedToken, PlaceSlot, count_u32};
 use crate::template::landed_counts;
 use crate::transition::Counts;
 
@@ -46,7 +46,7 @@ enum Marked<'a> {
     /// Of a subnet the marking around it does not mention: every place empty.
     LeftOut,
     Whole(&'a Marking),
-    /// As a saved form gives it, `None` where it has none.
+    /// As a saved form gives it, `None` where it leaves it out.
     Json(Option<&'a Value>),
 }
 
@@ -116,6 +116,20 @@ impl<'a> Form<'a> {
             .map(|key| malformed(key, no_key_words(key)))
     }
 
+    /// The refusal of a saved form for the keys it leaves out, if any; its
+    /// `counts` it may leave out.
+    fn keys_left_out(&self) -> Option<CommandError> {
+        let marking = match self.marking {
+            Marked::Json(marking) => marking,
+            Marked::LeftOut | Marked::Whole(_) => return None,
+        };
+        let template = self.template.flatten().filter(|given| !given.is_null());
+        let given = [template, marking, self.params, self.switched_on];
+        let left_out = SAVED_KEYS.iter().zip(given);
+        let left_out = left_out.filter(|(_, given)| given.is_none());
+        incomplete("keys", left_out.map(|(key, _)| (*key).to_owned()).collect())
+    }
+
     fn unsaved(marking: Marked<'a>) -> Form<'a> {
         Form {
             template: None,
@@ -148,6 +162,26 @@ pub(crate) struct Decoded {
     pub(crate) tokens: Vec<Vec<CheckedToken>>,
     /// What goes into each subnet, by the index of its subnet place.
     pub(crate) subnets: Vec<(usize, DecodedForm)>,
+}
+
+/// What refuses a load alone, before anything it gives is decoded.
+#[derive(Default)]
+struct Misfits {
+    /// The names it gives that are not there.
+    absent: Vec<CommandError>,
+    /// The forms saved from another template than built their subnets.
+    others: Vec<CommandError>,
+    left_out: Vec<CommandError>,
+}
+
+impl Misfits {
+    /// Adds what is told alone of the form of the subnet of `place`.
+    fn within(&mut self, place: PlaceId, name: &str, inner: Misfits) {
+        let within = |why| in_subnet(place, name, why);
+        self.absent.extend(inner.absent.into_iter().map(within));
+        self.others.extend(inner.others.into_iter().map(within));
+        self.left_out.extend(inner.left_out.into_iter().map(within));
+    }
 }
 
 /// What refuses a load, by kind, as it is found.
@@ -207,6 +241,30 @@ fn malformed(what: &str, why: String) -> CommandError {
     })
 }
 
+/// The refusal of a saved form for the names of `part` it leaves out, if any.
+fn incomplete(part: &'static str, missing: Vec<String>) -> Option<CommandError> {
+    (!missing.is_empty()).then(|| {
+        CommandError::Net(NetError::IncompleteSave {
+            part,
+            missing,
+            also: Box::default(),
+        })
+    })
+}
+
+/// Those of `names` that `part` of a form does not give: all where the form
+/// leaves the part out, none where it is malformed.
+fn not_in<'n>(part: Option<&Value>, names: impl Iterator<Item = &'n String>) -> Vec<String> {
+    let given = part.map(Value::as_object);
+    names
+        .filter(|name| match given {
+            None => true,
+            Some(given) => given.is_some_and(|given| !given.contains_key(*name)),
+        })
+        .cloned()
+        .collect()
+}
+
 /// What a JSON value is, in words.
 fn a_kind(value: &Value) -> &'static str {
     match value {
@@ -238,11 +296,13 @@ impl Net {
     /// `form` decoded for this net, or every reason it is refused for, in
     /// order, with nothing changed.
     pub(crate) fn judge_load(&self, form: &Form<'_>) -> Result<DecodedForm, Vec<CommandError>> {
-        let (mut absent, mut others) = (Vec::new(), Vec::new());
-        self.not_there(form, &mut absent, &mut others);
-        absent.append(&mut others);
-        if !absent.is_empty() {
-            return Err(absent);
+        let mut misfits = Misfits::default();
+        self.not_there(form, &mut misfits);
+        let mut alone = misfits.absent;
+        alone.extend(misfits.others);
+        alone.extend(misfits.left_out);
+        if !alone.is_empty() {
+            return Err(alone);
         }
         if let Some(unread) = self.never_decoded() {
             return Err(vec![unread]);
@@ -276,20 +336,16 @@ impl Net {
         }
     }
 
-    /// Adds to `absent` each key of `form` that no saved form has, then each
-    /// name it gives of what this net lacks, its parameters, transitions and
-    /// places, each kind in name order, and then its subnets', in the order
-    /// of their places; and to `others` each subnet's form saved from another
-    /// template than built it, of which only the keys are then looked at.
-    fn not_there(
-        &self,
-        form: &Form<'_>,
-        absent: &mut Vec<CommandError>,
-        others: &mut Vec<CommandError>,
-    ) {
-        absent.extend(form.no_such_keys());
+    /// Adds to `found` what is told alone of `form`: each key that no saved
+    /// form has, then each name it gives of what this net lacks, its
+    /// parameters, transitions and places, each kind in name order; what it
+    /// leaves out ([`Net::left_out`]); and then its subnets', in the order of
+    /// their places. Of a form saved from another template than built its
+    /// subnet, only the keys are looked at.
+    fn not_there(&self, form: &Form<'_>, found: &mut Misfits) {
+        found.absent.extend(form.no_such_keys());
         let params: BTreeSet<&String> = keys(form.params).collect();
-        absent.extend(
+        found.absent.extend(
             params
                 .into_iter()
                 .filter(|name| crate::param::param_slot_index(&self.params, name).is_none())
@@ -297,14 +353,14 @@ impl Net {
         );
         let transitions: BTreeSet<&String> =
             keys(form.switched_on).chain(keys(form.counts)).collect();
-        absent.extend(
+        found.absent.extend(
             transitions
                 .into_iter()
                 .filter(|name| self.transition_named(name).is_none())
                 .map(|name| CommandError::NoSuchTransitionName { name: name.clone() }),
         );
         let places: BTreeSet<&str> = form.marking.names().into_iter().collect();
-        absent.extend(
+        found.absent.extend(
             places
                 .into_iter()
                 .filter(|name| self.place_named(name).is_none())
@@ -313,6 +369,10 @@ impl Net {
                     also: Box::default(),
                 }),
         );
+        if form.template.is_some() {
+            found.left_out.extend(form.keys_left_out());
+            self.left_out(form, &mut found.left_out);
+        }
         for (index, slot) in self.places.iter().enumerate() {
             let Some(subnet) = &slot.subnet else { continue };
             let (Some(built), Some(saved)) =
@@ -322,20 +382,42 @@ impl Net {
             };
             let place = PlaceId(index as u32);
             let name = &slot.meta.name;
-            let within = |why| in_subnet(place, name, why);
             let saved = Form::of_saved(saved);
-            if let Some(Some(Value::String(template))) = saved.template
-                && template != built
-            {
-                let why = format!("the saved net is a {template:?}, this net a {built:?}");
-                others.push(in_subnet(place, name, why));
-                absent.extend(saved.no_such_keys().map(within));
-                continue;
+            let mut inner = Misfits::default();
+            match saved.template {
+                Some(Some(Value::String(template))) if template != built => {
+                    let why = format!("the saved net is a {template:?}, this net a {built:?}");
+                    found.others.push(in_subnet(place, name, why));
+                    inner.absent.extend(saved.no_such_keys());
+                    inner.left_out.extend(saved.keys_left_out());
+                }
+                _ => subnet.net.not_there(&saved, &mut inner),
             }
-            let (mut inner, mut inner_others) = (Vec::new(), Vec::new());
-            subnet.net.not_there(&saved, &mut inner, &mut inner_others);
-            absent.extend(inner.into_iter().map(within));
-            others.extend(inner_others.into_iter().map(within));
+            found.within(place, name, inner);
+        }
+    }
+
+    /// Adds to `found` what the saved `form` leaves out of what this net has,
+    /// each kind in the order declared: its parameters, the switches of its
+    /// transitions, and the entries of its subnet places. A part that is
+    /// malformed leaves nothing out, and a subnet that no template built has
+    /// no saved form to give: each is a reason of its own.
+    fn left_out(&self, form: &Form<'_>, found: &mut Vec<CommandError>) {
+        let params = self.params.iter().map(|slot| &slot.name);
+        found.extend(incomplete("params", not_in(form.params, params)));
+        let transitions = self.transitions.iter().map(|slot| &slot.name);
+        found.extend(incomplete(
+            "switched_on",
+            not_in(form.switched_on, transitions),
+        ));
+        if let Marked::Json(marking) = form.marking {
+            let saved = |slot: &&PlaceSlot| {
+                let subnet = slot.subnet.as_deref();
+                subnet.is_some_and(|subnet| subnet.net.template().is_some())
+            };
+            let subnets = self.places.iter().filter(saved);
+            let names = subnets.map(|slot| &slot.meta.name);
+            found.extend(incomplete("marking", not_in(marking, names)));
         }
     }
 
@@ -359,11 +441,11 @@ impl Net {
         })
     }
 
-    /// `form`, whose names this net has, decoded at every depth; what
-    /// refuses it is added to `found`.
+    /// `form`, which leaves out nothing it must give and whose names this
+    /// net has, decoded at every depth; what refuses it is added to `found`.
     fn decode_form(&self, form: &Form<'_>, found: &mut Found) -> DecodedForm {
-        if let Some(template) = form.template
-            && !matches!(template, Some(Value::String(_)))
+        if let Some(Some(template)) = form.template
+            && !template.is_string()
         {
             let why = "a saved net names the template that rebuilds it";
             found.tokens.push(malformed("template", why.to_owned()));
@@ -467,10 +549,10 @@ impl Net {
     }
 
     fn decode_marking(&self, marking: Marked<'_>, found: &mut Found) -> Decoded {
-        if let Marked::Json(given) = marking
-            && !matches!(given, Some(Value::Object(_)))
+        if let Marked::Json(Some(given)) = marking
+            && !given.is_object()
         {
-            let given = given.map_or("left out", a_kind);
+            let given = a_kind(given);
             found.tokens.push(malformed(
                 "marking",
                 format!("a marking is an object of place name to list of tokens, not {given}"),

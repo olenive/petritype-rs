@@ -2898,6 +2898,25 @@ pub enum NetError {
         /// [`Net::import_marking`](crate::Net::import_marking).
         also: Box<Vec<NetError>>,
     },
+    /// A saved form does not give all that one gives: nothing is taken from
+    /// the template, which may have changed since the save
+    /// ([`Net::import_marking`](crate::Net::import_marking)). Told alone,
+    /// with the names that are not there, one of these for each part that
+    /// leaves something out.
+    #[cfg(feature = "serde")]
+    #[error("{}", refusal_words(self))]
+    IncompleteSave {
+        /// What the `missing` are: `"keys"` of the form, or else, under one
+        /// of its keys, the `"params"`, the transitions of `"switched_on"`
+        /// or the subnet places of `"marking"`.
+        part: &'static str,
+        /// Every name left out, in the order declared; the message says the
+        /// first three, and every key.
+        missing: Vec<String>,
+        /// The other reasons the load is refused for, in their order: see
+        /// [`Net::import_marking`](crate::Net::import_marking).
+        also: Box<Vec<NetError>>,
+    },
     /// A load into a net with a subnet place whose subnet was built without
     /// a template, and so has no saved form
     /// ([`Net::import_marking`](crate::Net::import_marking)); a save of it is
@@ -7658,8 +7677,8 @@ enum KindOf {
     /// any other part.
     #[cfg(feature = "serde")]
     Part(&'static str),
-    /// What is not there, told alone and each by its name, however many: no
-    /// two are one kind.
+    /// What is not there or is left out, told alone and each by its name,
+    /// however many: no two are one kind.
     #[cfg(feature = "serde")]
     Absent,
 }
@@ -8057,6 +8076,10 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
         #[cfg(feature = "serde")]
         NetError::MalformedSave { why, .. } => vec![Piece::text(&**why)],
         #[cfg(feature = "serde")]
+        NetError::IncompleteSave { part, missing, .. } => {
+            vec![Piece::text(left_out_words(part, missing))]
+        }
+        #[cfg(feature = "serde")]
         NetError::SubnetNotSaved { place, name, .. } => {
             let mut pieces = vec![Piece::text("subnet ")];
             pieces.extend(place_pieces(name, *place));
@@ -8329,6 +8352,7 @@ impl NetError {
             | NetError::InvalidToken { also, .. }
             | NetError::CannotLoadSubnet { also, .. }
             | NetError::MalformedSave { also, .. }
+            | NetError::IncompleteSave { also, .. }
             | NetError::SubnetNotSaved { also, .. } => Some(also),
             _ => None,
         }
@@ -8362,6 +8386,7 @@ impl NetError {
             | NetError::InvalidToken { also, .. }
             | NetError::CannotLoadSubnet { also, .. }
             | NetError::MalformedSave { also, .. }
+            | NetError::IncompleteSave { also, .. }
             | NetError::SubnetNotSaved { also, .. } => **also = reasons.collect(),
             other => debug_assert!(
                 reasons.next().is_none(),
@@ -8393,6 +8418,7 @@ impl NetError {
                     None => ReasonKind(KindOf::Absent),
                 };
             }
+            NetError::IncompleteSave { .. } => return ReasonKind(KindOf::Absent),
             // A key that no saved form has is a name that is not there.
             NetError::MalformedSave { what, why, .. } if *why == no_key_words(what) => {
                 return ReasonKind(KindOf::Absent);
@@ -8418,6 +8444,27 @@ impl NetError {
 #[cfg(feature = "serde")]
 pub(crate) fn no_key_words(key: &str) -> String {
     format!("a saved net has no key {key:?}")
+}
+
+/// What a [`NetError::IncompleteSave`] says of the `missing` of `part`.
+#[cfg(feature = "serde")]
+fn left_out_words(part: &str, missing: &[String]) -> String {
+    let (verb, said) = match part {
+        "keys" => ("leaves out", missing.len()),
+        "params" => ("gives no parameter", SAID_OF_A_KIND),
+        "switched_on" => ("gives no switch for transition", SAID_OF_A_KIND),
+        _ => ("gives no entry for subnet place", SAID_OF_A_KIND),
+    };
+    let names: Vec<String> = missing
+        .iter()
+        .take(said)
+        .map(|n| format!("{n:?}"))
+        .collect();
+    let more = match missing.len() - names.len() {
+        0 => String::new(),
+        more => format!(", and {more} more"),
+    };
+    format!("the saved net {verb} {}{more}", names.join(", "))
 }
 
 /// [`BuildError::InFlight`]'s message: the place, and the transition, by

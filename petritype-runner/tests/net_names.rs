@@ -1806,7 +1806,8 @@ fn a_saved_net_that_does_not_load_names_its_places_by_name_alone() {
         b.serializable(sheds);
         Ok(b.build()?)
     };
-    let shed = json!({"template": "Shed", "marking": {"Bays": [1], "Loft": [2]}});
+    let shed = json!({"template": "Shed", "marking": {"Bays": [1], "Loft": [2]},
+                      "params": {}, "switched_on": {}});
     let refused = answered(
         build,
         &[

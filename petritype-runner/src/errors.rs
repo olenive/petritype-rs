@@ -1107,33 +1107,37 @@ mod tests {
 
     #[test]
     fn a_nested_token_the_core_refuses_is_invalid_token() {
-        assert!(inject_net(json!({"template": "Box", "marking": {"Items": [1]}})).is_ok());
-        for (saved, why) in [
+        let whole = json!({
+            "template": "Box", "marking": {"Items": [1]}, "params": {"size": 1}, "switched_on": {},
+        });
+        assert!(inject_net(whole.clone()).is_ok());
+        for (key, value, why) in [
+            ("template", json!("Crate"), "an unknown template"),
             (
-                json!({"template": "Crate", "marking": {}}),
-                "an unknown template",
-            ),
-            (
-                json!({"template": "Box", "marking": {}, "params": {"weight": 3}}),
+                "params",
+                json!({"size": 1, "weight": 3}),
                 "a parameter the template does not declare",
             ),
             (
-                json!({"template": "Box", "marking": {}, "params": {"size": "big"}}),
+                "params",
+                json!({"size": "big"}),
                 "a parameter value that does not decode",
             ),
+            ("params", json!({}), "a parameter left out"),
+            ("marking", json!({"Shelf": []}), "an unknown inner place"),
             (
-                json!({"template": "Box", "marking": {"Shelf": []}}),
-                "an unknown inner place",
-            ),
-            (
-                json!({"template": "Box", "marking": {"Items": ["one"]}}),
+                "marking",
+                json!({"Items": ["one"]}),
                 "an inner token that does not decode",
             ),
             (
-                json!({"template": "Box", "marking": {}, "switched_on": {"Pack": true}}),
+                "switched_on",
+                json!({"Pack": true}),
                 "an unknown inner transition",
             ),
         ] {
+            let mut saved = whole.clone();
+            saved[key] = value;
             let e = inject_net(saved).expect_err(why);
             assert!(
                 matches!(e, CommandError::Net(NetError::InvalidToken { .. })),

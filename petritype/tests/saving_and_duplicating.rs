@@ -318,7 +318,8 @@ fn the_text_of_a_saved_net_that_does_not_load_spells_no_id() {
         b.place::<u32>("Loft");
         b.build()
     });
-    let saved = json!({"template": "Shed", "marking": {"Loft": [1]}});
+    let saved =
+        json!({"template": "Shed", "marking": {"Loft": [1]}, "params": {}, "switched_on": {}});
     let read = templates.scope(|| serde_json::from_value::<Net>(saved));
     assert_eq!(
         read.unwrap_err().to_string(),
@@ -344,7 +345,7 @@ fn the_text_of_a_saved_net_that_does_not_load_spells_no_id() {
         b.seed(sheds, [around]);
         b.build()
     });
-    let saved = json!({"template": "Yard", "marking": {}});
+    let saved = json!({"template": "Yard", "marking": {}, "params": {}, "switched_on": {}});
     let read = templates.scope(|| serde_json::from_value::<Net>(saved));
     let refused = read.unwrap_err().to_string();
     assert!(refused.contains(" in a net, "), "{refused}");
@@ -613,8 +614,11 @@ fn restoring_says_what_is_wrong() {
             r#"a saved net has no key "swiched_on""#,
         ),
     ] {
+        // Beside what the whole form gives there.
         let mut bad = saved.clone();
-        bad[field] = value;
+        for (name, value) in value.as_object().expect("an object") {
+            bad[field][name] = value.clone();
+        }
         let error = templates.restore(bad).expect_err(says).to_string();
         assert!(
             error.starts_with("template \"Queue\": ") && error.contains(says),
@@ -812,7 +816,7 @@ fn a_json_command_rebuilds_a_nested_token_from_the_nets_templates() {
         tokens: vec![json!({
             "name": "Bus 2",
             "cabin": {"template": "Queue", "marking": {"Todo": [9]},
-                      "params": {"speed": 2}, "switched_on": {}},
+                      "params": {"speed": 2, "note": "as built"}, "switched_on": {"Work": true}},
         })],
     })
     .expect("injects");

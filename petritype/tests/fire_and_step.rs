@@ -1044,7 +1044,8 @@ fn a_hold_goes_on_while_its_transition_waits_for_a_token_a_launched_firing_reads
             format!(
                 "the net is held still, since transition \"Eat\" of net \"{:?}\" is firable and \
                  waits; it launches nothing until that transition has its turn in its net, is no \
-                 longer firable or waits only for firings reserved",
+                 longer firable or waits only for firings reserved or \
+                 between tries",
                 net.id()
             ),
             "{case}: the transition and its net by name"

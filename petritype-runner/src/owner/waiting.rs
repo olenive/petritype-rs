@@ -306,6 +306,7 @@ fn holder(
             petritype::HolderState::Keeps => WaitingHolderState::Keeps,
             petritype::HolderState::InFlight => WaitingHolderState::InFlight,
             petritype::HolderState::Reserved => WaitingHolderState::Reserved,
+            petritype::HolderState::BetweenTries => WaitingHolderState::BetweenTries,
             _ => WaitingHolderState::Reads,
         },
         cancel_asked: holder.cancel_asked,
@@ -423,8 +424,8 @@ const KEPT_WHY: &str = "a firing that ran out of time, passed its deadline or wa
 
 /// The nets the library's words for `free`, a token in use that `holder`
 /// holds, name by the library's name for each, as they name them, each
-/// with the words just before it: where the holder is a firing in flight or
-/// reserved in a net the token carries, that net, ` in net "NetId(9)"`,
+/// with the words just before it: where the holder is a firing in flight,
+/// reserved or between tries in a net the token carries, that net, ` in net "NetId(9)"`,
 /// and where it is deeper, the net the token carries,
 /// `, a net inside net "Ship"`; where it reads the token across a port, the
 /// subnet, ` of net "Desk"`. None where the holder is in the net of the
@@ -443,7 +444,9 @@ fn holder_nets<'a>(
         return Vec::new();
     }
     match holder.state {
-        petritype::HolderState::InFlight | petritype::HolderState::Reserved => {
+        petritype::HolderState::InFlight
+        | petritype::HolderState::Reserved
+        | petritype::HolderState::BetweenTries => {
             let busy = nets[nets.len() - 1];
             // The net the token carries is the one its token's step leads
             // to, after a step into a subnet where the token is at a port.

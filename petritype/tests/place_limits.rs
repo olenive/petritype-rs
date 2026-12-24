@@ -724,7 +724,7 @@ fn two_transitions_fill_one_place_in_turn() {
         refused.to_string(),
         format!(
             "place \"Shelf\" ({:?}) has a capacity of 1 and holds 1, 1 of them held by firings \
-             reserved or in flight, so it has room for 0 and not for 1",
+             reserved, in flight or between tries, so it has room for 0 and not for 1",
             shelf.id()
         )
     );

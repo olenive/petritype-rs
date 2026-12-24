@@ -1052,6 +1052,7 @@ mod tests {
                     path: path.clone(),
                     token_use: TokenUse::Take,
                     reserved: true,
+                    between_tries: false,
                     names: names.clone().expect("names"),
                 }),
                 vec![own],
@@ -1342,6 +1343,7 @@ mod tests {
                     transition,
                     name: "Enter".to_owned(),
                     reserved: true,
+                    between_tries: false,
                 }),
                 "the subnet of place \"Level\" is held still while transition \"Enter\", which has \
                  an arc on one of its ports, has a firing reserved",
@@ -1479,7 +1481,8 @@ mod tests {
                 }),
                 "the run was refused: the net is held still, since transition \"Unload\" of <4 \
                  NetId(4)> is firable and waits; it launches nothing until that transition has its \
-                 turn in its net, is no longer firable or waits only for firings reserved",
+                 turn in its net, is no longer firable or waits only for firings reserved or \
+                 between tries",
             ),
             (
                 Box::new(DueFirst {

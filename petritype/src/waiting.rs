@@ -17,6 +17,7 @@ use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::At;
 use crate::net::Net;
 use crate::thread_limit::{InUse, ThreadsElsewhere};
+use crate::transition::UnderWay;
 
 /// What a net waits for where a run that went on would launch nothing
 /// ([`Net::waiting`]), and it is not quiescent: the first of these kinds
@@ -123,7 +124,8 @@ pub struct ClockWaiting {
     /// to be asked again since ...`, `the next try of ... has been due since
     /// ...` and `reached its net_time_deadline at ...`; and where a firing
     /// holds its net, `..., its net held by firing 1 of transition "Look" of
-    /// net "yard", until it lands or is cancelled`.
+    /// net "yard", until it lands or is cancelled`, or, for a holder between
+    /// tries, `until it lands, fails for good or is cancelled`.
     pub words: String,
     /// The instant, on the tree's clock. At or before the clock's reading
     /// where a run given an instant, on either clock, ended at something
@@ -287,10 +289,23 @@ pub enum HolderState {
     /// enabled in, it has taken the token that carries the net or has an arc on a port
     /// of its subnet.
     InFlight,
-    /// The firing is reserved, or between tries, in a net the token
-    /// carries, at any depth; or, holding a net something is due or enabled
-    /// in, as one in flight does.
+    /// The firing is reserved in a net the token carries, at any depth; or,
+    /// holding a net something is due or enabled in, as one in flight does.
     Reserved,
+    /// The firing is between tries, in a net the token carries or holding a
+    /// net as one reserved does: until it lands, fails for good or is
+    /// cancelled.
+    BetweenTries,
+}
+
+impl From<UnderWay> for HolderState {
+    fn from(under_way: UnderWay) -> HolderState {
+        match under_way {
+            UnderWay::InFlight => HolderState::InFlight,
+            UnderWay::Reserved => HolderState::Reserved,
+            UnderWay::BetweenTries => HolderState::BetweenTries,
+        }
+    }
 }
 
 impl Waiting {
@@ -1347,7 +1362,7 @@ impl Net {
     /// [`net_held_by`](Net::net_held_by) lists, for one held by a token; for
     /// one held at a port, the first firing of the transition that holds the
     /// nearest subnet around it so ([`subnet_held_by`](Net::subnet_held_by)),
-    /// one in flight before one reserved. `None` where none is listed, as
+    /// one in flight before one that waits. `None` where none is listed, as
     /// while the thread of a firing that has ended still has its tokens.
     fn net_holder(&self, net: NetId, held: HeldAs) -> Option<NetHolder> {
         let (side, firing, index) = match held {
@@ -1369,10 +1384,7 @@ impl Net {
                     at = at.step_into(&level.step)?;
                 }
                 let (side, index) = nearest?;
-                let first = side.transitions[index]
-                    .flights
-                    .iter()
-                    .min_by_key(|flight| (flight.is_waiting(), flight.id.0))?;
+                let first = side.transitions[index].first_under_way()?;
                 (side, first.id, index)
             }
         };
@@ -1380,12 +1392,10 @@ impl Net {
         let flight = slot.flight(firing);
         let took = held == HeldAs::AtPort
             || flight.is_some_and(|flight| side.any_carries(&flight.consumed, net));
-        let waits = flight.is_some_and(crate::transition::Flight::is_waiting);
         let state = match flight {
             None => HolderState::Keeps,
             Some(_) if !took => HolderState::Reads,
-            Some(_) if waits => HolderState::Reserved,
-            Some(_) => HolderState::InFlight,
+            Some(flight) => flight.under_way().into(),
         };
         let whose = format!(
             "{} of net {:?}",
@@ -1393,8 +1403,7 @@ impl Net {
             side.display_name()
         );
         let who = match flight {
-            Some(_) if waits => format!("{whose}, until it lands or is cancelled"),
-            Some(_) => format!("{whose}, until it lands"),
+            Some(flight) => format!("{whose}, {}", flight.under_way().until()),
             None => {
                 let kept = side
                     .abandoned
@@ -1567,7 +1576,6 @@ impl Net {
             }
             Held::Inside {
                 inside,
-                reserved,
                 place,
                 carrier,
                 token_use,
@@ -1579,7 +1587,7 @@ impl Net {
                 };
                 let (who, why) = carrier_said(
                     &inside.name,
-                    reserved,
+                    inside.under_way,
                     (
                         &inside.net_name,
                         (inside.path.len() > 1).then_some(carrier.as_str()),
@@ -1592,11 +1600,7 @@ impl Net {
                     transition: inside.transition,
                     name: inside.name,
                     path: Some(below(path, &self.way_by_ports(inside.path))),
-                    state: if reserved {
-                        HolderState::Reserved
-                    } else {
-                        HolderState::InFlight
-                    },
+                    state: inside.under_way.into(),
                     cancel_asked: inside.cancel_asked,
                 };
                 (place, id, token_use, Some(holder), who, why)

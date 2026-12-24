@@ -336,7 +336,7 @@ fn assert_held(depot: &mut Depot, at: (PlaceId, TokenId), worker: Worker, case: 
     let said = format!(
         "the net is held still, since transition \"Sweep\" of net \"{around:?}\" is firable and \
          waits; it launches nothing until that transition has its turn in its net, is no longer \
-         firable or waits only for firings reserved"
+         firable or waits only for firings reserved or between tries"
     );
     in_worker(&mut depot.net, at, |inner| {
         let todo = ids(inner, worker.todo);

@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use crate::firing::Completed;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::keys::{KeyKind, KeyValue};
+use crate::transition::UnderWay;
 
 /// A net that cannot be built, returned by
 /// [`NetBuilder::build`](crate::NetBuilder::build).
@@ -2901,11 +2902,11 @@ pub enum NetError {
         /// Its capacity.
         capacity: u32,
         /// What it holds against it, before the write: the tokens present,
-        /// and what firings reserved or in flight hold there
+        /// and what firings reserved, in flight or between tries hold there
         /// ([`Holding`](crate::Holding)).
         held: u32,
         /// The tokens present: of `held`, the rest are held by firings
-        /// reserved or in flight.
+        /// reserved, in flight or between tries.
         present: u32,
         /// How many tokens the write would add, beyond those it takes
         /// away.
@@ -3133,17 +3134,18 @@ pub enum NetError {
     /// in flight, at any depth, whoever launched it, or takes, by an arc that
     /// does not pass on every token it takes and does not
     /// [cancel what is reserved](crate::TakeArc::cancels_reserved), one whose
-    /// carried net has a firing reserved, at any depth; or, for a reset arc, one of the tokens
-    /// it would take carries such a net, or, where its filter is handed the
-    /// tokens, any token the other arcs leave. Where none of those is in
-    /// use and it cannot launch all the same, as where a survey arc's filter
-    /// over all answers otherwise once a busy carrier is left out, it names
-    /// the first token at one of its places whose nets have such a firing.
-    /// A landing inside never waits for an
-    /// arc of the net around it, so every arc but an inhibitor arc passes the
-    /// token over until the firing lands; and a reservation lands in the tree
-    /// it was made in, so an arc that would take it out of the tree passes it
-    /// over until it lands or is cancelled. It stays
+    /// carried net has a firing reserved or between tries, at any depth; or,
+    /// for a reset arc, one of the tokens it would take carries such a net,
+    /// or, where its filter is handed the tokens, any token the other arcs
+    /// leave. Where none of those is in use and it cannot launch all the
+    /// same, as where a survey arc's filter over all answers otherwise once a
+    /// busy carrier is left out, it names the first token at one of its
+    /// places whose nets have such a firing. A landing inside never waits for
+    /// an arc of the net around it, so every arc but an inhibitor arc passes
+    /// the token over until the firing lands; and a firing reserved or between
+    /// tries lands in the tree it was made in, so an arc that would take it
+    /// out of the tree passes it over until it lands or is cancelled, or,
+    /// between tries, fails for good. It stays
     /// [enabled](crate::Net::enabled). The net is untouched.
     #[error("{}", own_words(&carrier_busy_pieces(self)))]
     CarrierBusy {
@@ -3151,11 +3153,10 @@ pub enum NetError {
         transition: TransitionId,
         /// Its name, for the message.
         name: String,
-        /// The net in which the firing is in flight or reserved, a net the
-        /// token carries or one inside it.
+        /// The net in which the firing is in flight, reserved or between
+        /// tries, a net the token carries or one inside it.
         net: NetId,
-        /// The transition in flight or reserved there, the first in walk
-        /// order.
+        /// The transition whose firing it is, the first in walk order.
         busy: TransitionId,
         /// Its name, for the message.
         busy_name: String,
@@ -3164,9 +3165,12 @@ pub enum NetError {
         path: Vec<PathStep>,
         /// What the transition would do with the token.
         token_use: TokenUse,
-        /// Whether the firing is reserved, waiting for its launch; false for
-        /// one in flight. A firing in flight is named first.
+        /// Whether the firing, the first of its transition by id, is
+        /// reserved, waiting for its launch. A firing in flight is named
+        /// first, and then both flags are false.
         reserved: bool,
+        /// Whether it is between tries, and `reserved` then false.
+        between_tries: bool,
         /// The place and the nets, by the names the message gives them.
         names: Box<CarrierNames>,
     },
@@ -3178,16 +3182,16 @@ pub enum NetError {
     /// transition that is enabled and not yet due: see [`NotDue`].
     #[error(transparent)]
     NotDue(#[from] NotDue),
-    /// A subnet held still by a firing of the net around it, reserved or in
-    /// flight, with an arc on one of its ports, other than an inhibitor arc
-    /// ([`Net::subnet_held_by`](crate::Net::subnet_held_by)): a
+    /// A subnet held still by a firing of the net around it, reserved, in
+    /// flight or between tries, with an arc on one of its ports, other than an
+    /// inhibitor arc ([`Net::subnet_held_by`](crate::Net::subnet_held_by)): a
     /// [`subnet_scope`](crate::Net::subnet_scope) into it, and a write at one
     /// of its ports through its place, by the program, a command or a
     /// control's press, are refused until that firing ends. Nothing changed.
     #[error(
         "the subnet of place {place:?} is held still while transition {name:?} ({transition:?}), \
          which has an arc on one of its ports, {}",
-        if *.reserved { "has a firing reserved" } else { "is in flight" }
+        subnet_held_words(*.reserved, *.between_tries)
     )]
     SubnetHeld {
         /// The subnet place, by its name.
@@ -3196,8 +3200,12 @@ pub enum NetError {
         transition: TransitionId,
         /// Its name, for the message.
         name: String,
-        /// Whether that firing is reserved, waiting for its launch.
+        /// Whether that firing, the first of the transition's by id, is
+        /// reserved, waiting for its launch. One in flight is named first,
+        /// and then both flags are false.
         reserved: bool,
+        /// Whether it is between tries, and `reserved` then false.
+        between_tries: bool,
     },
     /// The net is held still, and launches nothing: see
     /// [`NetHeld`]. Nothing changed.
@@ -4238,9 +4246,10 @@ fn reach_without_most(transition: &str, arc: &str, reached: &str) -> String {
 /// a held net is refused, and so is a run when it starts. It lasts until a
 /// choice of the net around (an unnamed `fire`, a `step` or a step of a run)
 /// finds that transition offered to the selector, no longer firable, or
-/// waiting only for firings reserved: it goes on while the transition waits
-/// for a thread, or, on an arc that takes, for one of those tokens that a
-/// launched firing reads or an abandoned function keeps. Nothing changed.
+/// waiting only for firings reserved or between tries: it goes on while the
+/// transition waits for a thread, or, on an arc that takes, for one of those
+/// tokens that a launched firing reads or an abandoned function keeps.
+/// Nothing changed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error("{}", own_words(&self.pieces()))]
@@ -4270,7 +4279,8 @@ impl NetHeld {
             Piece::named(Some(self.net), &self.around),
             Piece::text(
                 " is firable and waits; it launches nothing until that transition has its turn \
-                 in its net, is no longer firable or waits only for firings reserved",
+                 in its net, is no longer firable or waits only for firings reserved or between \
+                 tries",
             ),
         ]
     }
@@ -7184,8 +7194,8 @@ impl CarrierNames {
 }
 
 /// What a transition that waits would do with the token a
-/// [`NetError::CarrierBusy`] names, whose net has a firing in flight or
-/// reserved.
+/// [`NetError::CarrierBusy`] names, whose net has a firing in flight,
+/// reserved or between tries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TokenUse {
@@ -7212,6 +7222,7 @@ pub(crate) fn carrier_busy_pieces(error: &NetError) -> Vec<Piece> {
         busy_name,
         token_use,
         reserved,
+        between_tries,
         names,
         ..
     } = error
@@ -7220,7 +7231,7 @@ pub(crate) fn carrier_busy_pieces(error: &NetError) -> Vec<Piece> {
     };
     let (mut pieces, why) = carrier_pieces(
         busy_name,
-        *reserved,
+        UnderWay::of(*reserved, *between_tries),
         (Piece::named(Some(*net), &names.net), names.carrier_piece()),
         *token_use,
         &format!("place {:?}", names.place),
@@ -7233,22 +7244,22 @@ pub(crate) fn carrier_busy_pieces(error: &NetError) -> Vec<Piece> {
     pieces
 }
 
-/// A firing of transition `busy_name`, in flight or `reserved`, in the net
-/// `net`, a net inside the net `carrier` where that is named, which the
+/// A firing of transition `busy_name`, `under_way` so, in the net `net`,
+/// a net inside the net `carrier` where that is named, which the
 /// token at `place` carries, as a transition that would `token_use` it is
 /// told it: who holds the token, and why the transition waits, with when
 /// to fire it again. What [`NetError::CarrierBusy`] and
 /// [`Net::waiting`](crate::Net::waiting) say.
 pub(crate) fn carrier_said(
     busy_name: &str,
-    reserved: bool,
+    under_way: UnderWay,
     (net, carrier): (&str, Option<&str>),
     token_use: TokenUse,
     place: &str,
 ) -> (String, String) {
     let (who, why) = carrier_pieces(
         busy_name,
-        reserved,
+        under_way,
         (
             Piece::named(None, net),
             carrier.map(|carrier| Piece::named(None, carrier)),
@@ -7263,32 +7274,29 @@ pub(crate) fn carrier_said(
 /// the nets it names.
 fn carrier_pieces(
     busy_name: &str,
-    reserved: bool,
+    under_way: UnderWay,
     (net, carrier): (Piece, Option<Piece>),
     token_use: TokenUse,
     place: &str,
 ) -> (Vec<Piece>, String) {
-    let (stage, until, passed_over, once) = if reserved {
-        (
-            "reserved",
-            "until it lands or is cancelled",
-            "an arc that takes passes over a token whose net, at any depth, has a firing \
-             reserved, unless every token the arc takes is passed on, so that the firing lands in \
-             the tree it began in, or the arc declares that it cancels what is reserved",
-            "that firing has landed or has been cancelled",
-        )
-    } else {
-        (
-            "in flight",
-            "until it lands",
-            "every arc passes over a token whose net, at any depth, has a firing in flight, so \
-             that the firing lands in a net no firing of the net around it has",
-            "that firing has landed",
-        )
+    let (stage, until) = (under_way.stage(), under_way.until());
+    let once = match under_way {
+        UnderWay::InFlight => "that firing has landed",
+        UnderWay::Reserved => "that firing has landed or has been cancelled",
+        UnderWay::BetweenTries => "that firing has ended",
     };
-    let why = match token_use {
-        TokenUse::Handed => HANDED_WHY,
-        TokenUse::Take | TokenUse::Read | TokenUse::AtPlace => passed_over,
+    let why = match (token_use, under_way) {
+        (TokenUse::Handed, _) => HANDED_WHY.to_owned(),
+        (_, UnderWay::InFlight) => {
+            "every arc passes over a token whose net, at any depth, has a firing in flight, so \
+             that the firing lands in a net no firing of the net around it has"
+                .to_owned()
+        }
+        (_, UnderWay::Reserved | UnderWay::BetweenTries) => format!(
+            "an arc that takes passes over a token whose net, at any depth, has a firing {stage}, \
+             unless every token the arc takes is passed on, so that the firing lands in the tree \
+             it began in, or the arc declares that it cancels what is reserved"
+        ),
     };
     let mut who = vec![
         Piece::text(format!(
@@ -7348,23 +7356,29 @@ pub(crate) fn abandoned_how(kind: crate::event::FailureKind) -> &'static str {
 }
 
 /// What of a full place's tokens firings hold, for a [`NetError::PlaceFull`]:
-/// `, 1 of them held by firings reserved or in flight`, or nothing where
-/// they hold none.
+/// `, 1 of them held by firings reserved, in flight or between tries`, or
+/// nothing where they hold none.
 fn held_by_firings(held: u32, present: u32) -> String {
     match held.saturating_sub(present) {
         0 => String::new(),
-        firings => format!(", {firings} of them held by firings reserved or in flight"),
+        firings => {
+            format!(", {firings} of them held by firings reserved, in flight or between tries")
+        }
     }
 }
 
-/// What the firings of a transition are, in a refusal's words, the Python
-/// library's: in flight where one is, `reserved` where none is, and between
-/// tries where each is.
-fn stage(reserved: bool, between_tries: bool) -> &'static str {
-    match (reserved, between_tries) {
-        (false, _) => "in flight",
-        (true, false) => "reserved",
-        (true, true) => "between tries",
+/// What the transition that holds a subnet still does, in a refusal's words,
+/// its firing as the two fields say: `is in flight`, `has a firing reserved`
+/// or `has a firing between tries, until it lands, fails for good or is
+/// cancelled`.
+fn subnet_held_words(reserved: bool, between_tries: bool) -> String {
+    let under_way = UnderWay::of(reserved, between_tries);
+    match under_way {
+        UnderWay::InFlight => "is in flight".to_owned(),
+        UnderWay::Reserved => "has a firing reserved".to_owned(),
+        UnderWay::BetweenTries => {
+            format!("has a firing between tries, {}", under_way.until())
+        }
     }
 }
 
@@ -7383,7 +7397,7 @@ pub(crate) fn build_in_flight_pieces(error: &BuildError) -> Vec<Piece> {
     else {
         unreachable!("the words of an InFlight");
     };
-    let stage = stage(*reserved, *between_tries);
+    let stage = UnderWay::of(*reserved, *between_tries).stage();
     let mut pieces = vec![
         Piece::text(format!(
             "place {place:?} is given a net that cannot come under this net's clock: transition \
@@ -7410,7 +7424,7 @@ pub(crate) fn in_flight_pieces(error: &NetError) -> Vec<Piece> {
     else {
         unreachable!("the words of an InFlight");
     };
-    let stage = stage(*reserved, *between_tries);
+    let stage = UnderWay::of(*reserved, *between_tries).stage();
     let mut pieces = vec![
         Piece::text(format!("transition {name:?}")),
         Piece::ids(format!(" ({transition:?})"), ""),

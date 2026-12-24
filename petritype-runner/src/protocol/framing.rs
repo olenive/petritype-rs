@@ -214,7 +214,7 @@ pub enum ErrorCode {
     /// message names what is due and when. Nothing changed.
     DueFirst,
     /// A request's write that would take a place over its capacity,
-    /// counted over the firings reserved or in flight: an `inject`, a
+    /// counted over the firings reserved, in flight or between tries: an `inject`, a
     /// control's, a `load`'s, or any other that puts or replaces tokens.
     /// Of an `inject`'s refusals it comes after every other. Nothing
     /// changed.

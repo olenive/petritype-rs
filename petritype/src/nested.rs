@@ -70,6 +70,7 @@ use crate::net::{Net, slot_of};
 use crate::observe::{Above, Lifted, resume};
 use crate::place::{Arrival, ErasedToken, PlaceSlot, exclusive, is_read};
 use crate::thread_limit::{Stands, ThreadLimit};
+use crate::transition::{Flight, UnderWay};
 
 /// A token type that owns Petri nets of its own, each under a name.
 ///
@@ -1940,8 +1941,9 @@ impl Net {
 
     /// The transition of this net that holds the subnet of `place` still:
     /// the first, in declaration order, with an arc on one of its ports,
-    /// other than an inhibitor arc, and a firing reserved or in flight
-    /// ([`is_in_flight`](Net::is_in_flight) tells which). While one does,
+    /// other than an inhibitor arc, and a firing in flight, reserved or
+    /// between tries ([`is_in_flight`](Net::is_in_flight) tells the first
+    /// from the others). While one does,
     /// nothing from outside reaches the subnet or a net inside it:
     /// [`subnet_scope`](Net::subnet_scope) and a write at a port through the
     /// subnet place are refused with [`NetError::SubnetHeld`]. `None` for a
@@ -1978,12 +1980,20 @@ impl Net {
     /// [`NetError::SubnetHeld`] for the subnet of `place`, held still by
     /// `transition` of this net, as [`subnet_scope`](Net::subnet_scope) and a
     /// write at one of its ports are refused.
-    pub(crate) fn held_at_port(&self, place: PlaceId, transition: TransitionId) -> NetError {
+    ///
+    /// Hidden: for the runner crate, which refuses a request made of the
+    /// subnet or of a net inside it.
+    #[doc(hidden)]
+    pub fn held_at_port(&self, place: PlaceId, transition: TransitionId) -> NetError {
+        let under_way = self.transitions[transition.0 as usize]
+            .first_under_way()
+            .map(Flight::under_way);
         NetError::SubnetHeld {
             place: self.place_name(place),
             transition,
             name: self.transition_name(transition),
-            reserved: !self.transitions[transition.0 as usize].in_flight(),
+            reserved: under_way == Some(UnderWay::Reserved),
+            between_tries: under_way == Some(UnderWay::BetweenTries),
         }
     }
 

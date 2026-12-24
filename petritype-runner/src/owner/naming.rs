@@ -142,7 +142,7 @@ impl Loaded {
     /// names, when that net is a subnet a firing of the net around it holds
     /// at its ports, or a net inside such a subnet (PROTOCOL.md §12.3):
     /// `held_by_firing`, naming the subnet place, the transition whose
-    /// firing holds it, reserved or in flight. `None` when no subnet on the
+    /// firing holds it, reserved, in flight or between tries. `None` when no subnet on the
     /// way is so held.
     pub(super) fn port_held_refusal(&self, act: &str, found: &Found) -> Option<RpcError> {
         let net = WireNet::Inner {
@@ -159,21 +159,19 @@ impl Loaded {
             let inside = at + 1 < found.levels.len();
             around
                 .subnet_held_by(place)
-                .map(|transition| port_held(act, &net, around, place, transition, inside))
+                .map(|by| port_held(act, &net, &around.held_at_port(place, by), inside))
         })
     }
 
     /// The refusal of `act`, a write into the net `levels` leads to that
     /// the core refused as
-    /// [`NetError::SubnetHeld`](petritype::NetError::SubnetHeld): a write at
-    /// a port of the subnet of the place `held` names, held still by the
-    /// transition it names, its firing reserved or not (PROTOCOL.md §12.3),
-    /// `held_by_firing`.
+    /// `held`, a [`NetError::SubnetHeld`]: a write at a port of a subnet that
+    /// a firing holds still (PROTOCOL.md §12.3), `held_by_firing`.
     pub(super) fn port_write_refusal(
         &self,
         act: &str,
         levels: &[Level],
-        held: (&str, &str, bool),
+        held: &NetError,
     ) -> RpcError {
         let net = match descend(&self.net, levels) {
             Some(at) if !levels.is_empty() => WireNet::Inner {
@@ -182,7 +180,7 @@ impl Loaded {
             },
             _ => WireNet::Loaded(self.name),
         };
-        port_held_words(act, &net, held, false)
+        port_held(act, &net, held, false)
     }
 
     /// One firing that holds a net, as a refusal names it, and whether it is
@@ -420,45 +418,25 @@ fn listed(items: &[String]) -> String {
     }
 }
 
-/// `held_by_firing` for `act` into `net`, a subnet of the place `place` of
-/// `around`, or a net `inside` it, held still by `transition` of `around`,
-/// which has an arc on one of the subnet's ports.
-fn port_held(
-    act: &str,
-    net: &WireNet,
-    around: &Net,
-    place: petritype::PlaceId,
-    transition: petritype::TransitionId,
-    inside: bool,
-) -> RpcError {
-    let place = around
-        .places()
-        .find(|(id, _)| *id == place)
-        .map_or_else(|| place.to_string(), |(_, info)| info.name.to_owned());
-    let name = around
-        .transitions()
-        .find(|(id, _)| *id == transition)
-        .map_or_else(|| transition.to_string(), |(_, info)| info.name.to_owned());
-    port_held_words(
-        act,
-        net,
-        (&place, &name, !around.is_in_flight(transition)),
-        inside,
-    )
-}
-
-/// The words of [`port_held`]: `act` into `net` refused, the subnet of
-/// `place`, or the net it is `inside`, held still by the transition `name`.
-fn port_held_words(
-    act: &str,
-    net: &WireNet,
-    (place, name, reserved): (&str, &str, bool),
-    inside: bool,
-) -> RpcError {
-    let state = if reserved {
-        "has a firing reserved"
-    } else {
-        "is in flight"
+/// `held_by_firing` for `act` into `net`, a subnet that a firing of the net
+/// around holds still, or a net `inside` it, `held` the core's refusal, a
+/// [`NetError::SubnetHeld`], which says of which place it is, whose firing
+/// holds it and what that firing is.
+fn port_held(act: &str, net: &WireNet, held: &NetError, inside: bool) -> RpcError {
+    let NetError::SubnetHeld {
+        place,
+        name,
+        reserved,
+        between_tries,
+        ..
+    } = held
+    else {
+        unreachable!("the words of a SubnetHeld: {held}");
+    };
+    let state = match (reserved, between_tries) {
+        (_, true) => "has a firing between tries, until it lands, fails for good or is cancelled",
+        (true, false) => "has a firing reserved",
+        (false, false) => "is in flight",
     };
     let inside = if inside { ", which it is inside," } else { "" };
     RpcError::new(

@@ -322,6 +322,14 @@ impl TransitionSlot {
         self.flights.iter().any(|flight| !flight.is_waiting())
     }
 
+    /// The first firing of this transition under way, by id, one in flight
+    /// before one that waits, reserved or between tries.
+    pub(crate) fn first_under_way(&self) -> Option<&Flight> {
+        self.flights
+            .iter()
+            .min_by_key(|flight| (flight.is_waiting(), flight.id.0))
+    }
+
     /// Whether a firing of this transition is between tries.
     pub(crate) fn has_between_tries(&self) -> bool {
         self.flights.iter().any(Flight::is_between_tries)
@@ -592,6 +600,15 @@ impl Flight {
         !matches!(self.stage, Stage::Launched(_))
     }
 
+    /// Which of the three it is.
+    pub(crate) fn under_way(&self) -> UnderWay {
+        match self.stage {
+            Stage::Launched(_) => UnderWay::InFlight,
+            Stage::Reserved(_) => UnderWay::Reserved,
+            Stage::BetweenTries(_) => UnderWay::BetweenTries,
+        }
+    }
+
     /// Asks its cancel, `clock` its tree's: from now it says so wherever it
     /// is listed, its function's writes are refused, and it launches no try
     /// (`firing.md` 23).
@@ -659,6 +676,48 @@ pub(crate) enum Stage {
     /// with no seat, until its next try is launched, it is cancelled, or
     /// its deadline passes.
     BetweenTries(Box<BetweenTries>),
+}
+
+/// What a firing under way is, as a refusal and what a net waits for say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnderWay {
+    /// Launched, its try not ended.
+    InFlight,
+    /// Waiting for its launch.
+    Reserved,
+    /// A try failed, and the next is to come.
+    BetweenTries,
+}
+
+impl UnderWay {
+    /// As the fields `reserved` and `between_tries` of an error tell it, a
+    /// firing between tries whether or not the first says that it waits.
+    pub(crate) fn of(reserved: bool, between_tries: bool) -> UnderWay {
+        match (reserved, between_tries) {
+            (_, true) => UnderWay::BetweenTries,
+            (true, false) => UnderWay::Reserved,
+            (false, false) => UnderWay::InFlight,
+        }
+    }
+
+    /// What it is, in words: `is reserved`, say.
+    pub(crate) fn stage(self) -> &'static str {
+        match self {
+            UnderWay::InFlight => "in flight",
+            UnderWay::Reserved => "reserved",
+            UnderWay::BetweenTries => "between tries",
+        }
+    }
+
+    /// Until when it holds what it took (`firing.md` 9, 26): no request
+    /// launches one between tries, and a try that fails may be its last.
+    pub(crate) fn until(self) -> &'static str {
+        match self {
+            UnderWay::InFlight => "until it lands",
+            UnderWay::Reserved => "until it lands or is cancelled",
+            UnderWay::BetweenTries => "until it lands, fails for good or is cancelled",
+        }
+    }
 }
 
 /// What the net keeps of a firing between tries.

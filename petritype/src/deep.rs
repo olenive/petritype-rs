@@ -23,8 +23,8 @@
 //! token free, one that takes or reads, holds the nets of its binding's
 //! tokens still ([`NetHeld`](crate::NetHeld)): they launch nothing until it
 //! has been offered to the selector, is no longer firable or waits only for
-//! firings reserved. A token a firing reads is passed over the other way:
-//! its nets launch nothing while it is held.
+//! firings reserved or between tries. A token a firing reads is passed over
+//! the other way: its nets launch nothing while it is held.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -36,7 +36,7 @@ use crate::nested::{At, Member, Stepping};
 use crate::net::Net;
 use crate::observe::{Lifted, Panic, resume};
 use crate::place::{Arrival, PlaceSlot, exclusive, is_read};
-use crate::transition::{Flight, TransitionSlot};
+use crate::transition::{Flight, TransitionSlot, UnderWay};
 
 /// One level of the way down to a net inside another: the step a path
 /// names it by, and the net's own id.
@@ -138,11 +138,11 @@ pub(crate) fn split(way: &[Level]) -> (Vec<PathStep>, Vec<NetId>) {
         .unzip()
 }
 
-/// A firing in flight or reserved inside a net, as
-/// [`Net::first_in_flight_deep`] and [`Net::first_reserved_deep`] find it:
+/// A firing in flight, reserved or between tries inside a net, as
+/// [`Net::first_in_flight_deep`] and [`Net::first_waiting_deep`] find it:
 /// the way down to its net, that net's id and its name in a message, its
 /// transition, and the firing itself, its transition's first so found, with
-/// whether its cancel was asked.
+/// which of the three it is and whether its cancel was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FiringInside {
     pub(crate) path: Vec<PathStep>,
@@ -151,6 +151,7 @@ pub(crate) struct FiringInside {
     pub(crate) transition: TransitionId,
     pub(crate) name: String,
     pub(crate) firing: FiringId,
+    pub(crate) under_way: UnderWay,
     pub(crate) cancel_asked: bool,
 }
 
@@ -352,11 +353,11 @@ impl Net {
     }
 
     /// [`first_in_flight_deep`](Net::first_in_flight_deep) for a firing
-    /// reserved: in this net the first transition, in declaration order,
-    /// with a firing reserved, else the first such in a net inside it, in
-    /// walk order. A net with nothing reserved in its tree, as its kept
-    /// summary says, is not walked.
-    pub(crate) fn first_reserved_deep(&self) -> Option<FiringInside> {
+    /// that waits, reserved or between tries: in this net the first
+    /// transition, in declaration order, with one, else the first such in a
+    /// net inside it, in walk order. A net with none in its tree, as its
+    /// kept summary says, is not walked.
+    pub(crate) fn first_waiting_deep(&self) -> Option<FiringInside> {
         if self.summary().waiting() == 0 {
             return None;
         }
@@ -382,6 +383,7 @@ impl Net {
                 transition: TransitionId::of(self.id, index),
                 name: self.transitions[index].name.clone(),
                 firing: flight.id,
+                under_way: flight.under_way(),
                 cancel_asked: flight.cancel_asked(),
             });
         }

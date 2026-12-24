@@ -213,10 +213,12 @@ pub enum WaitingHolderState {
     /// or, of a net something is due or enabled in, one that has taken the
     /// token that carries it or has an arc on a port of its subnet.
     InFlight,
-    /// A firing reserved, or between tries, in a net the token carries; or,
-    /// of a net something is due or enabled in, holding it as one in flight
-    /// does.
+    /// A firing reserved in a net the token carries; or, of a net something
+    /// is due or enabled in, holding it as one in flight does.
     Reserved,
+    /// A firing between tries, in a net the token carries or holding a net as
+    /// one reserved does.
+    BetweenTries,
 }
 
 /// The clock a net goes by, as a state tells it: `{"kind": "real", "now"}`

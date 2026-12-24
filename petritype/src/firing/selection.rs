@@ -17,7 +17,7 @@ use crate::place::{PlaceSlot, is_read};
 use crate::priority::Offered;
 use crate::sealed::GuardInput;
 use crate::search::{Found, search_without_limits};
-use crate::transition::TransitionSlot;
+use crate::transition::{TransitionSlot, UnderWay};
 use crate::waits::Gate;
 
 use super::in_flight::Outranker;
@@ -1163,8 +1163,8 @@ impl Net {
     /// launched firing reads or an abandoned function keeps
     /// ([`kept_past_reservations`](Net::kept_past_reservations)). So a hold
     /// ends once the transition has been offered, is no longer firable, or
-    /// waits only for firings reserved. Nothing is held where the choice
-    /// could not be made. Each net comes with the transition that holds it.
+    /// waits only for firings reserved or between tries. Nothing is held
+    /// where the choice could not be made. Each net comes with the transition that holds it.
     pub(crate) fn holding_nets(
         &self,
         held: impl Fn(TransitionId) -> bool,
@@ -1245,7 +1245,7 @@ impl Net {
     /// would take ([`NetError::TokensBeingRead`]), or one in the net a token
     /// it would take or read carries ([`NetError::CarrierBusy`]): in flight,
     /// or else, for an arc that takes and does not pass on every token it
-    /// takes, reserved. A reset arc whose filter is handed the tokens is
+    /// takes, reserved or between tries. A reset arc whose filter is handed the tokens is
     /// judged by every token the arcs of a number on its place leave, those
     /// it would take first. Where none of those is in use, as where a filter
     /// over all answers otherwise once a busy carrier is left out, the
@@ -1277,7 +1277,6 @@ impl Net {
             }
             Some(Held::Inside {
                 inside,
-                reserved,
                 place,
                 carrier,
                 carrier_id,
@@ -1296,7 +1295,8 @@ impl Net {
                 busy_name: inside.name,
                 path: inside.path,
                 token_use,
-                reserved,
+                reserved: inside.under_way == UnderWay::Reserved,
+                between_tries: inside.under_way == UnderWay::BetweenTries,
             },
             // Nothing at its places is in use. No state reaches this: one
             // working-out finds a transition enabled and unable to launch
@@ -1308,8 +1308,8 @@ impl Net {
     /// The first token of `transition`'s binding a launch passes over for
     /// a firing that holds it, as [`cannot_launch`](Net::cannot_launch)
     /// names it, and why: a token being read, with whether the transition
-    /// would take it, or one whose nets have a firing in flight or
-    /// reserved; `None` where no token at its places is in use.
+    /// would take it, or one whose nets have a firing in flight, reserved or
+    /// between tries; `None` where no token at its places is in use.
     pub(crate) fn token_in_use(&self, transition: TransitionId) -> Option<Held> {
         let slot = &self.transitions[transition.0 as usize];
         let found = self.kept_enabling(transition.0 as usize);
@@ -1352,7 +1352,7 @@ impl Net {
     /// to an arc that takes a token of its binding or one its filter would
     /// be handed; carrying a net with a firing in flight, at any depth; or,
     /// to an arc that takes and neither passes on every token it takes nor
-    /// cancels what is reserved, one with a firing reserved.
+    /// cancels what is reserved, one with a firing reserved or between tries.
     fn first_token_in_use(
         &self,
         slot: &TransitionSlot,
@@ -1375,16 +1375,15 @@ impl Net {
                 }
                 let nested = holder.meta.nested?;
                 let nets = (nested.nets)(&**value);
-                let in_flight = nets.iter().find_map(|(net, inner)| {
-                    Some((*net, *inner, inner.first_in_flight_deep()?, false))
-                });
-                let reserved_inside = || {
-                    nets.iter().find_map(|(net, inner)| {
-                        Some((*net, *inner, inner.first_reserved_deep()?, true))
-                    })
+                let in_flight = nets
+                    .iter()
+                    .find_map(|(net, inner)| Some((*net, *inner, inner.first_in_flight_deep()?)));
+                let waiting_inside = || {
+                    nets.iter()
+                        .find_map(|(net, inner)| Some((*net, *inner, inner.first_waiting_deep()?)))
                 };
-                let busy = in_flight.or_else(|| over_reserved.then(reserved_inside).flatten());
-                let (net, carrier, mut inside, reserved) = busy?;
+                let busy = in_flight.or_else(|| over_reserved.then(waiting_inside).flatten());
+                let (net, carrier, mut inside) = busy?;
                 let step = PathStep::Token {
                     place,
                     token: *token,
@@ -1393,7 +1392,6 @@ impl Net {
                 inside.path.insert(0, step);
                 Some(Held::Inside {
                     inside,
-                    reserved,
                     place,
                     carrier: carrier.display_name(),
                     carrier_id: carrier.id(),
@@ -1795,7 +1793,7 @@ enum Role {
 
 /// What holds a token a transition cannot launch for: a firing that reads
 /// it, with whether the arc would take it rather than hand it its filter,
-/// or a firing in flight, or reserved, in a net it carries, with the place,
+/// or a firing in flight, reserved or between tries in a net it carries, with the place,
 /// the name of the net the token carries and what the transition would do
 /// with it.
 /// A token a launch passes over for a firing that holds it
@@ -1804,13 +1802,11 @@ pub(crate) enum Held {
     /// The token of this place, read by a firing, which the transition
     /// would take (`true`) or its filter over all be handed (`false`).
     Read(PlaceId, TokenId, bool),
-    /// A token whose nets have a firing in flight or reserved.
+    /// A token whose nets have a firing in flight, reserved or between tries.
     Inside {
         /// That firing, and the way down to its net from the transition's,
         /// the token's step first.
         inside: FiringInside,
-        /// Whether that firing is reserved or between tries.
-        reserved: bool,
         /// The token's place, as the transition names it.
         place: PlaceId,
         /// The name of the net the token carries.

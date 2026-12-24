@@ -236,7 +236,7 @@ these that holds, its names and instants as fields and `words()` for people.
 | `Thread` | in a net inside another, a thread that a firing outside it has | run it again once that firing has ended | `firing.md` 15 |
 | `Clock` | something due at an instant, or due already in a net a firing holds | `advance` a clock that stands still; wait for that firing | `time.md` 20 |
 | `Switch` | a firing between tries, its transition switched off | `switch_on` the transition, or `cancel` the firing | `firing.md` 27, 28 |
-| `FreeToken` | a token in use that an enabled transition needs | wait for the firing that holds it, or `cancel` it if reserved | `enabling.md` 8 |
+| `FreeToken` | a token in use that an enabled transition needs | wait for the firing that holds it, or `cancel` it if reserved or between tries | `enabling.md` 8 |
 | `Held` | a firing that holds a token whose net has something enabled | the same | `nets-inside-nets.md` 20 |
 
 A firing that has taken or reads a token holds the nets the token carries, as does an abandoned function handed it; a

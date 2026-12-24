@@ -225,8 +225,8 @@
 //! it waits, on an arc that takes, for one of those tokens that a launched
 //! firing reads or an abandoned function keeps. Once the transition has been offered to the
 //! selector, chosen or not, is no longer firable, or waits only for firings
-//! reserved, which only a launch or a cancel can end, it holds nothing and
-//! the nets go on, so a selector that never chooses it slows those nets but
+//! reserved, which only a launch or a cancel can end, or between tries, it
+//! holds nothing and the nets go on, so a selector that never chooses it slows those nets but
 //! never stops them for good; an outranked transition holds nothing. A pass that let go of a net it had
 //! passed over is followed by another. A token a firing reads holds its nets
 //! still the other way: they launch nothing until every reader has landed.

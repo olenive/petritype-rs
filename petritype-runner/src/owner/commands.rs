@@ -137,15 +137,9 @@ impl Owner {
         match not_put {
             NotPut::Answer(answer) => answer,
             // A put at a port of a subnet a firing holds at its ports.
-            NotPut::Core(CommandError::Net(NetError::SubnetHeld {
-                place,
-                name,
-                reserved,
-                ..
-            })) => {
-                self.loaded_ref()
-                    .port_write_refusal("an inject", levels, (&place, &name, reserved))
-            }
+            NotPut::Core(CommandError::Net(held @ NetError::SubnetHeld { .. })) => self
+                .loaded_ref()
+                .port_write_refusal("an inject", levels, &held),
             NotPut::Core(error) => RpcError::core_reached(
                 CoreError::Command(&error),
                 self.loaded_ref().reached(levels).as_ref(),
@@ -258,17 +252,8 @@ impl Owner {
                     return Err(self.refusal(&act, &[], (&error, done)).answer);
                 }
                 // A write at a port of a subnet a firing holds at its ports.
-                PressError::Write(NetError::SubnetHeld {
-                    place,
-                    name,
-                    reserved,
-                    ..
-                }) => {
-                    return Err(self.loaded_ref().port_write_refusal(
-                        &act,
-                        &[],
-                        (&place, &name, reserved),
-                    ));
+                PressError::Write(held @ NetError::SubnetHeld { .. }) => {
+                    return Err(self.loaded_ref().port_write_refusal(&act, &[], &held));
                 }
                 // Any other refusal by its own code, a function's in its own
                 // words, a write's with each net inside named as the wire

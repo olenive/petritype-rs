@@ -2461,7 +2461,7 @@ impl Net {
     /// thread, its tokens free, or for one of those tokens that a launched
     /// firing reads or an abandoned function keeps. One `offered` at this choice, chosen or
     /// not, holds nothing, and neither does one no longer firable or one
-    /// that waits only for firings reserved.
+    /// that waits only for firings reserved or between tries.
     pub(crate) fn set_holds(
         &mut self,
         offered: &[bool],

@@ -683,7 +683,11 @@ fn a_subnet_held_at_a_port_by_the_net_around_is_told_with_its_holder() {
     for (net, holds, until) in [
         ("office", "in_flight", "lands"),
         ("office-reserved", "reserved", "lands or is cancelled"),
-        ("office-tries", "reserved", "lands or is cancelled"),
+        (
+            "office-tries",
+            "between_tries",
+            "lands, fails for good or is cancelled",
+        ),
     ] {
         let gate = Gate::new();
         let mut h = H::new(&gate);

@@ -798,6 +798,9 @@ pub enum BuildError {
         transition: TransitionId,
         /// Its name, for the message.
         name: String,
+        /// The first of its firings that is as `reserved` and
+        /// `between_tries` say, as [`NetError::InFlight`]'s.
+        firing: FiringId,
         /// The way down to the transition from the net given, as
         /// [`NetError::InFlight`]'s `path`.
         path: Vec<PathStep>,
@@ -8415,6 +8418,7 @@ pub(crate) fn build_in_flight_pieces(error: &BuildError) -> Vec<Piece> {
         reserved,
         between_tries,
         names,
+        ..
     } = error
     else {
         unreachable!("the words of an InFlight");

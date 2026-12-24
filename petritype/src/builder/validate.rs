@@ -1507,6 +1507,7 @@ fn under_no_clock(place: &str, refusal: NetError) -> BuildError {
         NetError::InFlight {
             transition,
             name,
+            firing,
             path,
             reserved,
             between_tries,
@@ -1516,6 +1517,7 @@ fn under_no_clock(place: &str, refusal: NetError) -> BuildError {
             place: place.to_owned(),
             transition,
             name,
+            firing,
             path,
             reserved,
             between_tries,

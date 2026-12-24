@@ -551,8 +551,9 @@ fn the_room_reserved_is_the_most_put_less_the_least_removed() {
             net_error(failed),
             NetError::PlaceFull {
                 capacity: 4,
-                held: 3,
-                adding: 2,
+                held: 4,
+                present: 4,
+                adding: 1,
                 ..
             }
         ),

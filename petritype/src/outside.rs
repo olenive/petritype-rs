@@ -348,8 +348,7 @@ impl Net {
                         if adding == 0 {
                             return None;
                         }
-                        let (put, removed) = before;
-                        self.check_room(place, put + adding, removed + leaving.len())
+                        self.check_room_after(place, before, adding, leaving.len())
                             .err()
                     }),
             }

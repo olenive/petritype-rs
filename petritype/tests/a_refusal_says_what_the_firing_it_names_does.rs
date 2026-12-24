@@ -127,8 +127,10 @@ fn a_firing_between_tries_is_said_to_be_between_tries() {
         b.seed(sheds, [net]);
         let built = b.build().expect_err("a net under way built in");
         assert!(
-            matches!(built, BuildError::InFlight { reserved, between_tries, .. }
-                if between_tries == (under == Under::BetweenTries) && reserved != between_tries),
+            matches!(built, BuildError::InFlight { firing, reserved, between_tries, .. }
+                if firing.get() == told
+                    && between_tries == (under == Under::BetweenTries)
+                    && reserved != between_tries),
             "{built:?}"
         );
         let said = format!("transition \"Fetch\" (TransitionId(0)) {}", words(under));

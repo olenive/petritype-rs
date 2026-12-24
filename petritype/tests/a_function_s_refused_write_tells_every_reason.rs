@@ -625,6 +625,70 @@ fn a_reason_that_follows_another_names_no_act() {
     );
 }
 
+/// A full place counts what the function put there before as held, and what
+/// it removed as gone, so that the numbers speak of the write refused.
+#[test]
+fn a_full_place_counts_the_function_s_own_writes_before() {
+    /// What each write of `most` puts meets at a shelf with room for
+    /// `capacity`, holding `present`: a put, or a removal of the next oldest.
+    fn met(capacity: u32, present: i64, writes: &'static [&'static str]) -> Vec<Option<[u32; 3]>> {
+        let mut b = NetBuilder::new();
+        let shelf = b.place::<i64>("Shelf");
+        b.port(shelf);
+        b.capacity(shelf, capacity);
+        b.seed(shelf, 0..present);
+        let net = b.build().expect("a shed");
+        let told: Arc<Mutex<Vec<_>>> = Arc::default();
+        let tell = Arc::clone(&told);
+        let mut b = NetBuilder::new();
+        let sheds = b.place_nested::<Net>("Sheds");
+        b.seed(sheds, [net]);
+        let reach = Reach::new("Shelf").at_most(1).removes_at_most(9);
+        b.transition(
+            "Sort",
+            (TakeArc::new(sheds).reaching([reach]).named("shed"),),
+            (sheds.named("out").passing_on("shed"),),
+            move |shed: Lent<Net>| {
+                let mut jars = at(&shed, "Shelf").into_iter();
+                for write in writes {
+                    let refused = match *write {
+                        "put" => put(&shed, "Shelf", 1_i64),
+                        _ => remove::<i64>(&shed, "Shelf", jars.next().expect("a jar")),
+                    };
+                    let full =
+                        refused
+                            .iter()
+                            .flat_map(NetError::reasons)
+                            .find_map(|each| match each {
+                                NetError::PlaceFull {
+                                    held,
+                                    present,
+                                    adding,
+                                    ..
+                                } => Some([*held, *present, *adding]),
+                                _ => None,
+                            });
+                    tell.lock().unwrap().push(full);
+                }
+                (shed.pass_on(),)
+            },
+        )
+        .inline();
+        let mut yard = b.build().expect("a yard");
+        let sort = yard.transition_named("Sort").expect("declared");
+        yard.fire(sort).expect("enabled");
+        std::mem::take(&mut *told.lock().unwrap())
+    }
+    let full = |held| Some([held, held, 1]);
+    assert_eq!(met(1, 0, &["put", "put", "put"]), [None, full(1), full(1)]);
+    assert_eq!(met(3, 2, &["put", "put"]), [None, full(3)]);
+    // A removal makes room, and is no more counted.
+    assert_eq!(
+        met(2, 1, &["put", "put", "remove", "put"]),
+        [None, full(2), None, None]
+    );
+}
+
 // --- one failure -------------------------------------------------------------
 
 /// The firing keeps the first refused write, whole; the function alone is

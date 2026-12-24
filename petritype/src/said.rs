@@ -1560,6 +1560,7 @@ mod tests {
                     place: "Yard".to_owned(),
                     transition,
                     name: "Work".to_owned(),
+                    firing: FiringId::new(1),
                     path: path.clone(),
                     reserved: true,
                     between_tries: false,

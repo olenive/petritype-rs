@@ -735,6 +735,20 @@ impl Net {
         adding: usize,
         leaving: usize,
     ) -> Result<(), NetError> {
+        self.check_room_after(place, (0, 0), adding, leaving)
+    }
+
+    /// [`check_room`](Net::check_room) for a write of a transition function
+    /// that `put` and `removed` as many there before: the place counts what
+    /// it put as held and what it removed as gone, though all of it lands
+    /// with the firing, so that the refusal speaks of this write alone.
+    pub(crate) fn check_room_after(
+        &self,
+        place: PlaceId,
+        (put, removed): (usize, usize),
+        adding: usize,
+        leaving: usize,
+    ) -> Result<(), NetError> {
         // The place's own declaration first, a window's its port's: a place
         // with no capacity costs one look.
         if self
@@ -752,13 +766,19 @@ impl Net {
         };
         let holding = slot.holding();
         let adding = count_u32(adding).saturating_sub(count_u32(leaving));
-        if adding > holding.room.unwrap_or(0) {
+        let after = |count: u32| {
+            count
+                .saturating_add(count_u32(put))
+                .saturating_sub(count_u32(removed))
+        };
+        let held = after(holding.held);
+        if adding > 0 && held.saturating_add(adding) > capacity {
             return Err(NetError::PlaceFull {
                 place,
                 name: self.place_name(place),
                 capacity,
-                held: holding.held,
-                present: holding.present,
+                held,
+                present: after(holding.present),
                 adding,
                 also: Box::default(),
             });

@@ -358,9 +358,9 @@ impl Control {
 /// where the template has seats, and `capacity`.
 fn parameters(b: &mut NetBuilder, seats: Option<usize>, capacity: usize) {
     if let Some(seats) = seats {
-        b.serializable_param("seats", SeatCount(seats));
+        b.param("seats", SeatCount(seats));
     }
-    b.serializable_param("capacity", Capacity(capacity));
+    b.param("capacity", Capacity(capacity));
 }
 
 /// `Sit`'s guard: fewer are seated than the cabin has seats.
@@ -760,7 +760,7 @@ pub fn build_city_tied(
         b.serializable(place);
     }
     b.port(stations.at(Location::Depot));
-    b.serializable_param("destination", Destination(destination));
+    b.param("destination", Destination(destination));
 
     b.seed(
         stations.at(Location::Depot),

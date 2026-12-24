@@ -40,6 +40,7 @@ use support::{Waiting, timeless};
 
 /// A parameter of a unit, for the knobs.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Speed(u32);
 
 /// A unit, a net a token carries: `Orders In`, a port unless `port` is

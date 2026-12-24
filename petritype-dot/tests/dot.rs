@@ -26,10 +26,6 @@ struct Cfg(u32);
 #[derive(Debug, Clone, PartialEq)]
 struct Tally(u32);
 
-/// A parameter type, which a diagram names but never prints.
-#[derive(Clone)]
-struct ApiToken(String);
-
 /// A transition function's refusal, so that a firing can fail on purpose.
 #[derive(Debug)]
 struct Refused;
@@ -804,18 +800,18 @@ fn parameters_are_a_last_label_line_of_their_names_in_angle_brackets() {
     let mut b = NetBuilder::new();
     let urls = b.place::<String>("Urls");
     let pages = b.place::<String>("Pages");
-    b.param("api_token", ApiToken(String::from("secret")));
-    b.param("cfgs", vec![Cfg(1)]);
+    b.param("site", String::from("elsewhere"));
+    b.param("factors", vec![1_u32]);
     b.transition(
         "Fetch",
         (
             TakeArc::new(urls).named("urls"),
-            Param::<ApiToken>::named("api_token"),
-            Param::<Vec<Cfg>>::named("cfgs"),
+            Param::<String>::named("site"),
+            Param::<Vec<u32>>::named("factors"),
         ),
         (pages.named("pages"),),
-        |url: Lent<String>, token: ApiToken, cfgs: Vec<Cfg>| {
-            (format!("{}/{}/{}", *url, token.0, cfgs.len()),)
+        |url: Lent<String>, site: String, factors: Vec<u32>| {
+            (format!("{}/{}/{}", *url, site, factors.len()),)
         },
     );
     let net = b.build().expect("the net builds");
@@ -823,15 +819,15 @@ fn parameters_are_a_last_label_line_of_their_names_in_angle_brackets() {
     let line = lines_for(&dot(&net), "t0")[0].to_owned();
     assert!(
         line.ends_with(
-            "label=\"Fetch\\n<api_token, cfgs>\", tooltip=\"Fetch: the transition's name\\n\
-             <api_token, cfgs>: parameters the transition function reads\"];"
+            "label=\"Fetch\\n<site, factors>\", tooltip=\"Fetch: the transition's name\\n\
+             <site, factors>: parameters the transition function reads\"];"
         ),
         "the names, in the function's order: {line}",
     );
     // A parameter is not an arc: the transition still has exactly two.
     assert_eq!(dot(&net).matches(" -> ").count(), 2);
-    // And the value is never printed, secret or not.
-    assert!(!dot(&net).contains("secret"));
+    // And the value is never printed.
+    assert!(!dot(&net).contains("elsewhere"));
 }
 
 /// Two parameters of one type are two names; a parameter that only the

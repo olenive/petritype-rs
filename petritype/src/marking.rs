@@ -566,10 +566,7 @@ fn decode_subnet(
             }
         })?;
         let slot = &subnet.params[index];
-        let Some(from_json) = slot.from_json else {
-            return Err(CommandError::ParamNotSerializable { name: param }.into());
-        };
-        let value = from_json(value).map_err(|source| CommandError::InvalidParam {
+        let value = (slot.form.from_json)(value).map_err(|source| CommandError::InvalidParam {
             param,
             expected: slot.type_name,
             source,

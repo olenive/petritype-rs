@@ -10,6 +10,7 @@ struct Order(u32);
 struct Promo(u32);
 
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Prices(u32);
 
 #[derive(Inputs)]

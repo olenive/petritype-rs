@@ -120,3 +120,14 @@ freely; an entry moves out when it is designed.
   followed without running a function, which specialising a net needs.
   Not designed. It is a new declaration on the transition, so it waits
   for a net that needs it.
+- **A place whose tokens are not saved.** A place could declare that its
+  tokens are deliberately left out of a save and made again after a
+  restore: a connection, or a cache that is dearer to write than to work
+  out. Today every place's tokens are saved or the save is refused. Not
+  designed: what makes them again, and what a transition that needs one
+  does until then.
+- **A secret value type.** A value that is never shown, logged, drawn or
+  saved, for a key a transition function needs. A parameter is saved and
+  shown, so it holds none, and today a program hands a secret to a function
+  through what the function captures. Not designed: where such a value
+  lives, and how a restored net is given it again.

@@ -2929,7 +2929,7 @@ mod nested_serde {
             b.port(bay);
             b.port(out);
             b.capacity(bay, 3);
-            b.serializable_param("bonus", bonus);
+            b.param("bonus", bonus);
             b.transition(
                 "PodProcess",
                 (TakeArc::new(bay).named("x"), Param::<u64>::named("bonus")),
@@ -2955,7 +2955,7 @@ mod nested_serde {
                 }
                 b.port(port_in);
                 b.port(port_out);
-                b.serializable_param("shift", shift);
+                b.param("shift", shift);
                 b.templates(&pods_for_station);
                 b.transition(
                     "Stage",

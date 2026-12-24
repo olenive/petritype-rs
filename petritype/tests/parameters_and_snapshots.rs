@@ -41,12 +41,15 @@ const TAKE: ArcKind = ArcKind {
 
 /// A parameter type with no `Debug`, as a secret would be.
 #[derive(Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct ApiToken(String);
 
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Scale(u32);
 
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Cfg(u32);
 
 /// Reads a place back as plain values, oldest first.
@@ -362,8 +365,10 @@ fn param_reads_the_current_value_and_nothing_else() {
 #[test]
 fn two_newtypes_over_one_type_are_two_parameters() {
     #[derive(Clone, PartialEq, Debug)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct GithubToken(String);
     #[derive(Clone, PartialEq, Debug)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct OpenAiToken(String);
 
     let mut b = NetBuilder::new();
@@ -987,8 +992,7 @@ mod json {
     use petritype::serde_json::{self, json};
     use serde::{Deserialize, Serialize};
 
-    /// The token of `wire_net`'s `api_token` parameter, which crosses a
-    /// wire; its `scale` parameter was never marked, and so cannot.
+    /// The value of `wire_net`'s `api_token` parameter.
     #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
     struct WireToken(String);
 
@@ -998,7 +1002,7 @@ mod json {
         let pages = b.place::<String>("Pages");
         b.serializable(pages);
         b.port(urls);
-        b.serializable_param("api_token", WireToken(String::from("first")));
+        b.param("api_token", WireToken(String::from("first")));
         b.param("scale", Scale(2));
         b.transition(
             "Fetch",
@@ -1021,7 +1025,7 @@ mod json {
             param: String::from("api_token"),
             value: json!("second"),
         })
-        .expect("a marked parameter");
+        .expect("a parameter");
 
         assert!(
             net.param::<WireToken>("api_token")
@@ -1078,7 +1082,7 @@ mod json {
         let (net, _, _) = wire_net();
         let command = Command::set_param("api_token", WireToken(String::from("secret")));
 
-        let wire = command.to_json(&net).expect("a marked parameter");
+        let wire = command.to_json(&net).expect("a parameter");
         assert_eq!(
             wire,
             JsonCommand::SetParam {
@@ -1093,20 +1097,8 @@ mod json {
     }
 
     #[test]
-    fn an_unmarked_parameter_cannot_be_encoded() {
+    fn a_parameter_of_no_such_name_or_type_cannot_be_encoded() {
         let (net, _, _) = wire_net();
-
-        // A parameter of this net, but not one that crosses a wire.
-        let error = Command::set_param("scale", Scale(3))
-            .to_json(&net)
-            .expect_err("scale was never marked");
-        assert!(
-            matches!(
-                error,
-                CommandError::ParamNotSerializable { ref name } if name == "scale"
-            ),
-            "{error:?}",
-        );
 
         // Not a parameter of this net at all.
         let error = Command::set_param("cfg", Cfg(1))
@@ -1138,8 +1130,8 @@ mod json {
     #[test]
     fn two_parameters_with_one_wire_name_are_refused() {
         let mut b = NetBuilder::new();
-        b.serializable_param("api_token", WireToken(String::from("a")));
-        b.serializable_param("api_token", OtherToken(String::from("b")));
+        b.param("api_token", WireToken(String::from("a")));
+        b.param("api_token", OtherToken(String::from("b")));
 
         let error = b.build().expect_err("one name, two types");
         assert!(
@@ -1154,22 +1146,18 @@ mod json {
     #[derive(Debug, Clone, Serialize, Deserialize)]
     struct Speed(u32);
 
-    /// A parameter that never crosses a wire.
-    #[derive(Debug, Clone)]
-    struct Secret;
-
-    /// A `ParamChanged` names its parameter, whether it crosses a wire or
-    /// not; for one that does, a JSON command sets it by that name.
+    /// A `ParamChanged` names its parameter, and a JSON command sets it by
+    /// that name.
     #[test]
     fn a_param_changed_names_the_parameter_a_json_command_sets() {
         let mut b = NetBuilder::new();
-        b.serializable_param("speed", Speed(1));
-        b.param("secret", Secret);
+        b.param("speed", Speed(1));
+        b.param("label", "slow".to_owned());
         let mut net = b.build().unwrap();
         net.record_events(true);
 
         net.set_param("speed", Speed(2)).unwrap();
-        net.set_param("secret", Secret).unwrap();
+        net.set_param("label", "fast".to_owned()).unwrap();
         let changed: Vec<String> = net
             .drain_events()
             .map(|event| match event {
@@ -1177,24 +1165,14 @@ mod json {
                 other => panic!("only parameters changed: {other:?}"),
             })
             .collect();
-        assert_eq!(changed, ["speed", "secret"]);
+        assert_eq!(changed, ["speed", "label"]);
 
-        net.apply_json(JsonCommand::SetParam {
-            param: changed[0].clone(),
-            value: json!(3),
-        })
-        .expect("speed crosses a wire");
+        for (name, value) in changed.into_iter().zip([json!(3), json!("faster")]) {
+            net.apply_json(JsonCommand::SetParam { param: name, value })
+                .expect("every parameter crosses a wire");
+        }
         assert_eq!(net.param::<Speed>("speed").map(|speed| speed.0), Some(3));
-        let refused = net
-            .apply_json(JsonCommand::SetParam {
-                param: changed[1].clone(),
-                value: json!(null),
-            })
-            .expect_err("secret does not cross a wire");
-        assert!(
-            matches!(&refused, CommandError::ParamNotSerializable { name } if name == "secret"),
-            "{refused:?}"
-        );
+        assert_eq!(net.param::<String>("label").unwrap(), "faster");
     }
 
     #[test]

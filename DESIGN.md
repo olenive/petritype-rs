@@ -769,8 +769,8 @@ and driven nets and one rotation in place of the four rules.
 
 **Saving and duplicating** (`serde`). The saved form of a net is
 `{"template", "marking", "params", "switched_on", "counts"}` (PROTOCOL.md
-§12.5): the template that built it, its marking, every parameter given
-with `serializable_param`, every transition's switch, and the landed and
+§12.5): the template that built it, its marking, every parameter, every
+transition's switch, and the landed and
 failed counts. A template is a factory of the runner's shape registered
 by name; a net built through it is stamped with its name, its `Params` and
 an `Arc` of the factory, so that saving and `duplicate` need no registry.
@@ -778,7 +778,7 @@ Serialising a net that could not be restored is an error, not a quiet
 loss. Decisions that differ from the first proposal, and why:
 
 1. The factory is given the saved `params`, as PROTOCOL.md §12.5 settled
-   with the Python library; what a factory was given beyond its net's wire
+   with the Python library; what a factory was given beyond its net's
    parameters is kept on the stamp for `duplicate`, not saved.
 2. A snapshot of a nested place whose token's net no template built is a
    run-time error naming the place and token, since the builder cannot
@@ -1203,9 +1203,8 @@ built typed and travels erased, and `net.apply(cmd)` is the one runtime
 
 ## 10. Parameters
 
-Python's `kwargs` injected run-varying values (secrets, API tokens, tuning
-constants) into a transition, changeable at run time, without adding
-places to the diagram. Here a transition asks for a named parameter with
+Python's `kwargs` injected run-varying values (tuning constants, say) into
+a transition, changeable at run time, without adding places to the diagram. Here a transition asks for a named parameter with
 `Param::<T>::named(name)`, a non-arc input beside its arcs, and `build()`
 refuses to build until every parameter asked for has a value of its type.
 A parameter no transition asks for is allowed: a value for a guard, a
@@ -1217,12 +1216,18 @@ filter or a reader.
 - **The transition function receives a clone**, taken at launch: the
   function may run off-thread and cannot borrow the net, and a firing in
   flight keeps the value it was given.
-- **No `Debug` bound**, deliberately: `label()` and inspectors can never
-  print a secret; a visualiser is told the name and the type name only.
+- **Data that a save keeps** (decided 2026-12-24), so that no save fails,
+  or loses a value unseen, because of a parameter: with the `serde` feature
+  the bound is serde's, and a value that is not written as JSON and read
+  back as itself is refused as the net is built and at every set. Without it
+  nothing is saved, so nothing is asked. A live thing, a connection say, is
+  made by a transition function from details held in parameters; a secret is
+  no parameter's value, since a parameter is saved and shown.
+- **No `Debug` bound**: a visualiser is told the name and the type name
+  only.
 - **Not an arc and not a node**: excluded from `arcs()` and the opt-in
   checks; `TransitionInfo` lists each transition's parameters so a
-  renderer can badge it. A parameter crosses the wire only when given with
-  `serializable_param`.
+  renderer can badge it.
 
 Closures may also simply capture values. That is plain Rust, not a
 feature: the net knows nothing about captured values, they cannot be

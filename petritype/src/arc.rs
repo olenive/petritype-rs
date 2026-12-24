@@ -1983,19 +1983,16 @@ pub trait InputArc: ArcSealed {}
 /// ```
 /// use petritype::{Inputs, Launch, Lent, NetBuilder, Param, SurveyArc, TakeArc};
 ///
-/// #[derive(Debug, Clone)]
-/// struct Rate(u32);
-///
 /// // The library side: no place and no arc in sight.
 /// #[derive(Inputs)]
 /// struct Pricing<'a> {
 ///     order: Lent<'a, u32>,
 ///     promos: Vec<&'a u32>,
-///     rate: Rate,
+///     rate: u32,
 /// }
 ///
 /// fn price(p: Pricing<'_>) -> (u32,) {
-///     (*p.order * p.rate.0 - p.promos.iter().copied().sum::<u32>(),)
+///     (*p.order * p.rate - p.promos.iter().copied().sum::<u32>(),)
 /// }
 ///
 /// // The net side: each field wired to an input that reads its type.
@@ -2003,7 +2000,7 @@ pub trait InputArc: ArcSealed {}
 /// let orders = b.place::<u32>("Orders");
 /// let promos = b.place::<u32>("Promos");
 /// let priced = b.place::<u32>("Priced");
-/// b.param("rate", Rate(3));
+/// b.param("rate", 3_u32);
 /// b.seed(orders, [10]);
 /// b.seed(promos, [1, 2]);
 /// b.transition(

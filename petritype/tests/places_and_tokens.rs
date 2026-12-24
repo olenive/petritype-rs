@@ -535,7 +535,9 @@ fn a_refused_set_of_a_place_s_tokens_changes_nothing() {
     b.capacity(ships, 3);
     b.minimum(ships, 1);
     b.key(ships, "weight", |ship: &Net| {
-        ship.param::<f64>("weight").copied().unwrap_or(0.0)
+        // One of less than nothing is not weighed: its key is no number.
+        let weight = ship.param::<f64>("weight").copied().unwrap_or(0.0);
+        if weight < 0.0 { f64::NAN } else { weight }
     });
     b.seed(ships, [ship(None, 1.0), ship(None, 2.0)]);
     b.transition(
@@ -584,7 +586,7 @@ fn a_refused_set_of_a_place_s_tokens_changes_nothing() {
             "a key the place refuses",
             Box::new(move |net| {
                 matches!(
-                    net.try_set_tokens(ships, [ship(None, f64::NAN)]),
+                    net.try_set_tokens(ships, [ship(None, -1.0)]),
                     Err(NetError::KeyRefused { .. })
                 )
             }),

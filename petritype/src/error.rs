@@ -888,8 +888,22 @@ pub enum BuildError {
         /// The parameter's own type.
         has: &'static str,
     },
+    /// The value a parameter was given is none a save keeps: it cannot be
+    /// written as JSON, or does not read back as itself. A parameter is data
+    /// ([`param`](crate::NetBuilder::param)). A value set later is refused so
+    /// by [`NetError::ParamNotSerializable`]. Nothing here tells the value.
+    #[cfg(feature = "serde")]
+    #[error("{}", param_not_kept_words(.name, .why))]
+    ParamNotSerializable {
+        /// The net being built, by its id's `Debug` form.
+        net: String,
+        /// The parameter.
+        name: String,
+        /// Why, in words.
+        why: String,
+    },
     /// Two parameters were given one name, with
-    /// [`param`](crate::NetBuilder::param) or `serializable_param`.
+    /// [`param`](crate::NetBuilder::param).
     ///
     /// The name is how a transition, a filter and a command pick a
     /// parameter out, as a place's name is how they pick a place.
@@ -2724,6 +2738,31 @@ pub enum NetError {
         expected: &'static str,
         /// The type of the value given, or `"<erased>"`.
         found: &'static str,
+    },
+    /// [`Net::set_param`](crate::Net::set_param), or an erased
+    /// [`Command::SetParam`](crate::Command::SetParam), or a load, gave a
+    /// parameter a value no save keeps: it cannot be written as JSON, or does
+    /// not read back as itself. A parameter is data
+    /// ([`NetBuilder::param`](crate::NetBuilder::param)). Neither the message
+    /// nor a field tells the value.
+    #[cfg(feature = "serde")]
+    #[error("{}", refusal_words(self))]
+    ParamNotSerializable {
+        /// The net, named as
+        /// [`EncapsulatedNet::net`](NetError::EncapsulatedNet) is.
+        net: String,
+        /// The parameter.
+        name: String,
+        /// Why, in words.
+        why: String,
+        /// What serde said, where it said anything. Its words may quote the
+        /// value where the value was not read back, which `why` then leaves
+        /// out.
+        #[source]
+        source: Option<serde_json::Error>,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
     },
     /// [`Net::snapshot`](crate::Net::snapshot) was asked for a net holding a
     /// place declared with
@@ -5307,19 +5346,6 @@ pub enum CommandError {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// A JSON command named a parameter, or
-    /// [`Command::to_json`](crate::Command::to_json) was given a
-    /// [`SetParam`](crate::Command::SetParam) of one, that was not given
-    /// with [`serializable_param`](crate::NetBuilder::serializable_param),
-    /// so it has no JSON form to cross a wire in.
-    ///
-    /// Serialisation is opt-in per parameter, as it is per place.
-    #[cfg(feature = "serde")]
-    #[error("parameter {name:?} does not cross a wire: it was not given with serializable_param")]
-    ParamNotSerializable {
-        /// The parameter.
-        name: String,
-    },
     /// [`Command::to_json`](crate::Command::to_json) was given a command at
     /// a window, the place a net has for a port of one of its subnet places
     /// ([`port_of`](crate::NetBuilder::port_of)).
@@ -7109,6 +7135,16 @@ pub(crate) fn encapsulated_pieces(
     }
 }
 
+/// A parameter whose value a save does not keep, in words.
+#[cfg(feature = "serde")]
+fn param_not_kept_words(name: &str, why: &str) -> String {
+    format!(
+        "parameter {name:?} cannot be saved: {why}. A parameter is data, written into a save and \
+         read back as it was; a connection, a client, an open file or a function is made by a \
+         transition function from details held in parameters"
+    )
+}
+
 /// A refused key, in words: the place, the key, and the value its function
 /// gave, which is a number with a fraction that is not finite.
 fn key_sentence(place: &str, key: &str, value: &KeyValue) -> String {
@@ -7754,6 +7790,10 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             ..
         } => at_place(name, *place, format!(" holds {expected}, not {found}")),
         NetError::KeyRefused { refused, .. } => vec![Piece::text(key_refused_words(refused))],
+        #[cfg(feature = "serde")]
+        NetError::ParamNotSerializable { name, why, .. } => {
+            vec![Piece::text(param_not_kept_words(name, why))]
+        }
         NetError::NetsShareName { place, name, .. } => {
             vec![Piece::text(nets_share_name_words(place, name))]
         }
@@ -8080,6 +8120,8 @@ impl NetError {
             | NetError::BeingRead { also, .. }
             | NetError::SubnetHeld { also, .. }
             | NetError::KeyRefused { also, .. } => Some(also),
+            #[cfg(feature = "serde")]
+            NetError::ParamNotSerializable { also, .. } => Some(also),
             _ => None,
         }
     }
@@ -8107,6 +8149,8 @@ impl NetError {
             | NetError::BeingRead { also, .. }
             | NetError::SubnetHeld { also, .. }
             | NetError::KeyRefused { also, .. } => **also = reasons.collect(),
+            #[cfg(feature = "serde")]
+            NetError::ParamNotSerializable { also, .. } => **also = reasons.collect(),
             other => debug_assert!(
                 reasons.next().is_none(),
                 "told alone, whatever else holds: {other}"

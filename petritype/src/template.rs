@@ -115,9 +115,7 @@ impl Templates {
     /// of the author's own.
     ///
     /// When a saved net is restored, its factory is given the net's saved
-    /// parameters (those given with
-    /// [`serializable_param`](crate::NetBuilder::serializable_param), by
-    /// name), and each is then set again over what the factory built, so a
+    /// parameters by name, and each is then set again over what the factory built, so a
     /// value changed at run time wins. A factory therefore reads what it
     /// needs from its net's own saved parameters, with a default for each.
     pub fn register<F, E>(&mut self, name: impl Into<String>, factory: F) -> &mut Self
@@ -390,11 +388,10 @@ impl Net {
     /// A `Net` cannot be cloned (its transition functions are closures, and
     /// an airborne transition function is not even in it), but the factory
     /// that built it can be called again, and the rest is data. The factory
-    /// is given the [`Params`] it was given first, with every wire
-    /// parameter's current value over them. Then the marking goes across as
+    /// is given the [`Params`] it was given first, with every parameter's
+    /// current value over them. Then the marking goes across as
     /// [`export_marking`](Net::export_marking) writes it, every parameter
-    /// value is cloned across (all of them, not only the ones with wire
-    /// names: a duplicate never leaves the process), and every switch, each
+    /// value is cloned across, and every switch, each
     /// transition's landed and failed [counts](Net::counts), its launched
     /// their sum as for a save, the [label limit](Net::label_limit) and
     /// every nested place's [stepping rule](Net::set_stepping) are copied.
@@ -533,14 +530,11 @@ impl Net {
         self.mark_all();
     }
 
-    /// The current value of every parameter that crosses a wire, by its
-    /// name.
+    /// The current value of every parameter, by its name.
     fn wire_params(&self) -> Result<Params, serde_json::Error> {
         let mut params = Params::new();
         for slot in &self.params {
-            if let Some(to_json) = slot.to_json {
-                params.insert(slot.name.clone(), to_json(&*slot.value)?);
-            }
+            params.insert(slot.name.clone(), (slot.form.to_json)(&*slot.value)?);
         }
         Ok(params)
     }
@@ -681,10 +675,8 @@ fn landed_counts(landed: u64, failed: u64) -> Counts {
 /// wire).
 ///
 /// `template` is the name of the template that built it; `marking` is
-/// [`Net::export_marking`]; `params` the current value of every parameter
-/// given with
-/// [`serializable_param`](crate::NetBuilder::serializable_param), by name
-/// (any other parameter is not saved); `switched_on` every transition's
+/// [`Net::export_marking`]; `params` the current value of every parameter,
+/// by name; `switched_on` every transition's
 /// switch, by name; and `counts` the landed and failed firings of every
 /// transition with either above zero, `{"Sit": {"landed": 2, "failed": 0}}`,
 /// and `{}` for none: a save holds only landed work, so what is in flight is

@@ -486,9 +486,9 @@ fn build_workbench_net(hand: &ManualTime, slow_gate: Gate) -> Result<Net, LoadEr
     b.clock(Clock::real().source(hand.clone()));
     b.exposed();
 
-    b.serializable_param("delay", Duration::from_secs(10));
-    b.serializable_param("retry_wait", Duration::from_secs(5));
-    b.serializable_param("bonus", 1_u32);
+    b.param("delay", Duration::from_secs(10));
+    b.param("retry_wait", Duration::from_secs(5));
+    b.param("bonus", 1_u32);
 
     let inbox = b.place::<u32>("Inbox");
     let mid = b.place::<u32>("Mid");
@@ -1399,7 +1399,7 @@ fn build_nested_net(hand: &ManualTime) -> Result<Net, LoadError> {
     b.clock(Clock::real().source(hand.clone()));
     b.exposed();
     b.templates(&templates);
-    b.serializable_param("outer_delay", Duration::from_secs(8));
+    b.param("outer_delay", Duration::from_secs(8));
 
     let outer_in = b.place::<u32>("OuterIn");
     let outer_out = b.place::<u32>("OuterOut");

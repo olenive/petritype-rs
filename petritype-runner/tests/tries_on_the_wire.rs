@@ -98,8 +98,9 @@ fn till_with(
 }
 
 /// A net parameter whose `Clone` panics once after `breaks` is set.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct Recipe {
+    #[serde(skip)]
     breaks: Arc<std::sync::atomic::AtomicBool>,
 }
 

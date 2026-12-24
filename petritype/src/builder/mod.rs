@@ -159,9 +159,8 @@ pub struct NetBuilder {
     /// function's type tells of each output arc's tokens, empty where it
     /// tells nothing per arc.
     shapes: Vec<Vec<crate::transition_fn::Shape>>,
-    /// One entry per call of [`param`](NetBuilder::param) or
-    /// [`serializable_param`](NetBuilder::serializable_param), in the order
-    /// of the calls, a name given twice included, which
+    /// One entry per call of [`param`](NetBuilder::param), in the order of
+    /// the calls, a name given twice included, which
     /// [`build`](NetBuilder::build) refuses. A short linear list: a net has
     /// a handful of parameters at most.
     params: Vec<ParamSlot>,
@@ -1193,8 +1192,8 @@ impl NetBuilder {
     /// `Clone`.
     ///
     /// A parameter is a run-varying value a transition needs but that is not
-    /// a token: an API key, a tuning constant, the configuration of this
-    /// run. A transition asks for it by name with
+    /// a token: a tuning constant, the address of a service, the
+    /// configuration of this run. A transition asks for it by name with
     /// [`Param::<T>::named(name)`](crate::Param), and its transition
     /// function is handed a clone; a [guard](crate::Guard) that names it is
     /// handed a reference, whether the transition function takes it or not;
@@ -1207,19 +1206,16 @@ impl NetBuilder {
     ///
     /// ```
     /// # use petritype::{Launch, Lent, NetBuilder, Param, TakeArc};
-    /// #[derive(Clone)]
-    /// struct Scale(u32);
-    ///
     /// let mut b = NetBuilder::new();
     /// let inbox = b.place::<u32>("Inbox");
     /// let out = b.place::<u32>("Out");
     /// b.seed(inbox, [7]);
-    /// b.param("scale", Scale(3));
+    /// b.param("scale", 3_u32);
     /// b.transition(
     ///     "Scale",
-    ///     (TakeArc::new(inbox).named("inbox"), Param::<Scale>::named("scale")),
+    ///     (TakeArc::new(inbox).named("inbox"), Param::<u32>::named("scale")),
     ///     (out.named("out"),),
-    ///     |n: Lent<u32>, scale: Scale| (*n * scale.0,),
+    ///     |n: Lent<u32>, scale: u32| (*n * scale,),
     /// );
     /// let mut net = b.build()?;
     ///
@@ -1230,18 +1226,101 @@ impl NetBuilder {
     /// ```
     ///
     /// A parameter is found by its name, so two of one type need no
-    /// newtypes. The bound is the token bound minus `Debug` (deliberately,
-    /// since a parameter may be a secret and nothing in the engine ever
-    /// prints one) plus `Clone`, because every firing gets a copy.
+    /// newtypes. Giving a parameter no transition asks for is allowed: it is
+    /// a value the net carries, for a guard, a filter or a reader.
     ///
-    /// Giving a parameter no transition asks for is allowed: it is a value
-    /// the net carries, for a guard, a filter or a reader.
+    /// # A parameter is data
+    ///
+    /// Its value is written into a save and read back as itself, which is
+    /// checked as the net is built and at every set
+    /// ([`NetError::ParamNotSerializable`](crate::NetError::ParamNotSerializable)),
+    /// so that no save fails, or loses a value unseen, because of a
+    /// parameter. A `NaN`, a map whose keys JSON has no text for, a
+    /// `Some(None)` and a length or an instant finer than JSON keeps are
+    /// refused. A type is asked nothing beyond serde's traits, so what its
+    /// `Serialize` leaves out, a field it skips, is not seen to be lost. A
+    /// type that serde does not both write and read, a connection, a
+    /// function or a `&'static str` among them, does not compile.
+    ///
+    /// ```compile_fail,E0277
+    /// # use petritype::NetBuilder;
+    /// let mut b = NetBuilder::new();
+    /// b.param("double", (|n| 2 * n) as fn(u32) -> u32);
+    /// ```
+    ///
+    /// A live thing, a connection say, is made by a transition function from
+    /// details held in parameters. A secret is no parameter's value: a
+    /// parameter is saved, and shown to readers of the wire.
+    ///
+    /// A `JsonCommand::SetParam` sets a parameter by its name. A length, a
+    /// [`Duration`](std::time::Duration), is written as a number of seconds,
+    /// and an instant, a [`SystemTime`](crate::SystemTime), as its text,
+    /// `"2027-01-15T09:00:00.000Z"`, as the protocol writes them; any other
+    /// value in its serde form.
+    ///
+    /// ```
+    /// # use petritype::{JsonCommand, NetBuilder};
+    /// # use petritype::serde_json::json;
+    /// let mut b = NetBuilder::new();
+    /// b.param("season", "Autumn".to_owned());
+    /// let mut net = b.build()?;
+    ///
+    /// net.apply_json(JsonCommand::SetParam { param: "season".into(), value: json!("Winter") })?;
+    /// assert_eq!(net.param::<String>("season").map(String::as_str), Some("Winter"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// Without the `serde` feature nothing is saved or sent, so nothing is
+    /// checked, and the bound is `Clone + Send + Sync + 'static` alone. The
+    /// cost: turning the feature on refuses, as the net is compiled, a
+    /// parameter that is no data.
+    ///
+    /// # Errors
+    ///
+    /// From [`build`](NetBuilder::build):
+    /// [`BuildError::DuplicateParamName`] for a name given twice,
+    /// [`BuildError::EmptyName`] for the empty string, and
+    /// [`BuildError::ParamNotSerializable`] for a value a save does not keep.
+    #[cfg(feature = "serde")]
+    pub fn param<T>(&mut self, name: impl Into<String>, value: T)
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Clone + Send + Sync + 'static,
+    {
+        self.params.push(ParamSlot::new(
+            name.into(),
+            TypeId::of::<T>(),
+            type_name::<T>(),
+            Arc::new(value) as ErasedToken,
+            clone_of::<T> as CloneFn,
+            crate::param::ParamForm::of::<T>(),
+        ));
+    }
+
+    /// Gives the net a parameter: a named value a transition needs that is
+    /// no token, a tuning constant or the configuration of this run. A
+    /// transition asks for it by name with
+    /// [`Param::<T>::named(name)`](crate::Param), and its transition function
+    /// is handed a clone, hence the bound; a [guard](crate::Guard) that names
+    /// it is handed a reference; and, when its type is a [key
+    /// type](crate::KeyType), a standard filter compares a key with it
+    /// ([`Parameter`](crate::Parameter)). It is found by its name, so two of
+    /// one type need no newtypes. [`Net::set_param`](crate::Net::set_param)
+    /// replaces it once the net runs.
+    ///
+    /// A parameter is data. Without the `serde` feature, as here, nothing is
+    /// saved or sent, so nothing is checked. With it the bound is serde's
+    /// too, `Serialize + DeserializeOwned`, and a value a save does not keep
+    /// is refused as the net is built and at every set. The cost: turning the
+    /// feature on refuses, as the net is compiled, a parameter that is no
+    /// data, a connection say, which a transition function makes from details
+    /// held in parameters.
     ///
     /// # Errors
     ///
     /// [`BuildError::DuplicateParamName`] from [`build`](NetBuilder::build)
-    /// for a name given twice, by this call or by
-    /// `serializable_param`, and [`BuildError::EmptyName`] for the empty string.
+    /// for a name given twice, and [`BuildError::EmptyName`] for the empty
+    /// string.
+    #[cfg(not(feature = "serde"))]
     pub fn param<T: Clone + Send + Sync + 'static>(&mut self, name: impl Into<String>, value: T) {
         self.params.push(ParamSlot::new(
             name.into(),
@@ -1250,51 +1329,6 @@ impl NetBuilder {
             Arc::new(value) as ErasedToken,
             clone_of::<T> as CloneFn,
         ));
-    }
-
-    /// Gives the net a parameter, as [`param`](NetBuilder::param) does, that
-    /// may also cross a wire: a `JsonCommand::SetParam` sets it by its name,
-    /// and a saved net carries it. A length, a
-    /// [`Duration`](std::time::Duration), crosses as a number of seconds,
-    /// and an instant, a [`SystemTime`](crate::SystemTime), as its text,
-    /// `"2027-01-15T09:00:00.000Z"`, as the protocol writes them; any other
-    /// value as its serde form.
-    ///
-    /// ```
-    /// # #[cfg(feature = "serde")] {
-    /// # use petritype::{JsonCommand, Lent, NetBuilder, Param, TakeArc};
-    /// # use petritype::serde_json::json;
-    /// #[derive(Clone, serde::Serialize, serde::Deserialize)]
-    /// struct ApiToken(String);
-    ///
-    /// let mut b = NetBuilder::new();
-    /// # let inbox = b.place::<u32>("Inbox");
-    /// b.serializable_param("api_token", ApiToken("old".into()));
-    /// # b.transition("Use", (TakeArc::new(inbox).named("inbox"), Param::<ApiToken>::named("api_token")), (), |_: Lent<u32>, _: ApiToken| {});
-    /// let mut net = b.build()?;
-    ///
-    /// net.apply_json(JsonCommand::SetParam {
-    ///     param: "api_token".into(),
-    ///     value: json!("new"),
-    /// })?;
-    /// assert_eq!(net.param::<ApiToken>("api_token").map(|t| t.0.as_str()), Some("new"));
-    /// # }
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// As for [`param`](NetBuilder::param).
-    #[cfg(feature = "serde")]
-    pub fn serializable_param<T>(&mut self, name: impl Into<String>, value: T)
-    where
-        T: serde::Serialize + serde::de::DeserializeOwned + Clone + Send + Sync + 'static,
-    {
-        self.param(name, value);
-        let slot = self.params.last_mut().expect("the parameter just given");
-        let (to_json, from_json) = crate::param::json_codecs::<T>();
-        slot.to_json = Some(to_json);
-        slot.from_json = Some(from_json);
     }
 
     /// Registers one template for the net's nested tokens: the function that

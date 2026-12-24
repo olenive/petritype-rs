@@ -158,6 +158,7 @@ fn a_priority_a_timing_a_deadline_and_a_selector_are_refused_the_empty_name() {
 #[test]
 fn a_parameter_is_refused_the_empty_name() {
     #[derive(Clone)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct Limit;
 
     let mut b = NetBuilder::new();
@@ -215,7 +216,7 @@ mod with_serde {
     #[test]
     fn a_parameter_that_crosses_a_wire_is_refused_the_empty_name() {
         let mut b = NetBuilder::new();
-        b.serializable_param("", Limit(3));
+        b.param("", Limit(3));
         assert!(matches!(
             empty(b),
             Named::Parameter { type_name } if type_name.ends_with("Limit")

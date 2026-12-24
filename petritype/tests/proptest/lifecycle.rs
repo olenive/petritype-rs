@@ -2466,7 +2466,7 @@ proptest! {
                         PauseChoice::Zero => Duration::ZERO,
                         PauseChoice::OneSec => Duration::from_secs(1),
                         PauseChoice::FiveSecs => Duration::from_secs(5),
-                        PauseChoice::OverflowMax => Duration::MAX,
+                        PauseChoice::OverflowMax => Duration::from_secs(1 << 63),
                     };
                     net.set_param("pause_secs", dur).unwrap();
                 }
@@ -2577,8 +2577,8 @@ mod serde_roundtrip {
         b.minimum(a, 1);
         b.capacity(bp, 5);
 
-        b.serializable_param("scale", scale);
-        b.serializable_param("allow", allow);
+        b.param("scale", scale);
+        b.param("allow", allow);
 
         // T0: MoveAB (inline, uses `scale`)
         b.transition(

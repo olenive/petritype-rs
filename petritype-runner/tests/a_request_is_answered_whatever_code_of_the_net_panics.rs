@@ -114,7 +114,7 @@ fn net(_: &Params) -> Result<Net, LoadError> {
     b.seed(jobs, [1, 2]);
     let forms = b.place::<u32>("Forms");
     b.seed(forms, [1, 2, 3]);
-    b.serializable_param("limit", Tok(7));
+    b.param("limit", Tok(7));
     b.transition(
         "Timed",
         (TakeArc::new(input).named("x"),),
@@ -329,8 +329,11 @@ fn every_request_is_answered_once_whatever_panics() {
                 {
                     continue;
                 }
-                // Its factory works out the keys of the tokens it seeds.
-                if code == "key" && ["load", "reset"].contains(&method) {
+                // Its factory works out the keys of the tokens it seeds, and
+                // writes its parameter and reads it back.
+                if ["key", "deserialize", "serialize"].contains(&code)
+                    && ["load", "reset"].contains(&method)
+                {
                     assert_eq!(answer["error"]["code"], "load_failed", "{case}");
                     continue;
                 }

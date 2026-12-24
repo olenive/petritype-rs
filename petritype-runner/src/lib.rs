@@ -111,9 +111,8 @@
 //!   `"..."` that ends a cut one among them; a token on a place marked
 //!   `serializable` also has a JSON form, which is what `inject` and
 //!   `get_token`'s `kind: "json"` need.
-//! - `set_param` sets a net-wide parameter registered with
-//!   `NetBuilder::serializable_param`; one that names a `transition` is
-//!   `invalid_params`.
+//! - `set_param` sets a net-wide parameter (`NetBuilder::param`); one that
+//!   names a `transition` is `invalid_params`.
 //! - A token that carries nets of its own (`petritype::Nested`, a place
 //!   declared with `place_nested`) lists them in `nets` wherever a token is
 //!   given in full, and the reads and `inject` take a `path`, a list of

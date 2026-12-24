@@ -395,7 +395,7 @@ fn with_filter(filter: Filter) -> Result<Net, BuildError> {
     b.key(dock, "rush", |p: &Parcel| p.zone == 7);
     b.param("limit", 20.0);
     b.param("label", "depot".to_owned());
-    #[derive(Clone)]
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
     struct Opaque;
     b.param("opaque", Opaque);
     b.transition(

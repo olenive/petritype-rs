@@ -75,7 +75,7 @@ fn oven(params: &Params, source: Option<&ManualTime>) -> Result<Net, LoadError> 
         b.clock(Clock::real().source(source.clone()));
     }
     b.exposed();
-    b.serializable_param("proof", given.proof);
+    b.param("proof", given.proof);
     let dough = b.place::<u32>("Dough");
     let bread = b.place::<u32>("Bread");
     b.seed(dough, [1]);

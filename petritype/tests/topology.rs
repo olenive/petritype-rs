@@ -40,6 +40,7 @@ const TAKE: ArcKind = ArcKind {
 };
 
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Scale(u32);
 
 /// `Inbox -Take-> Weigh -> Heavy`, with a `Scale` parameter, and

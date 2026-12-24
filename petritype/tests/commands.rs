@@ -992,7 +992,7 @@ mod json {
         let mut b = NetBuilder::new();
         let odd = b.place::<Unwritable>("Odd");
         b.serializable(odd);
-        b.serializable_param("odd", Unwritable);
+        b.param("fraction", 0.5_f64);
         let net = b.build().expect("a well-formed net");
 
         let refused = Command::put(odd, Unwritable).to_json(&net);
@@ -1002,9 +1002,9 @@ mod json {
             }
             other => panic!("expected CannotEncodeToken, got {other:?}"),
         }
-        let refused = Command::set_param("odd", Unwritable).to_json(&net);
+        let refused = Command::set_param("fraction", f64::NAN).to_json(&net);
         match refused {
-            Err(CommandError::CannotEncodeParam { param, .. }) => assert_eq!(param, "odd"),
+            Err(CommandError::CannotEncodeParam { param, .. }) => assert_eq!(param, "fraction"),
             other => panic!("expected CannotEncodeParam, got {other:?}"),
         }
     }

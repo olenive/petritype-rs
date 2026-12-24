@@ -76,8 +76,10 @@ fn panics<R>(act: impl FnOnce() -> R) -> String {
 
 /// A parameter value whose `Clone` panics while its flag is set.
 #[derive(Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Brittle {
     n: u32,
+    #[cfg_attr(feature = "serde", serde(skip))]
     breaks: Arc<AtomicBool>,
 }
 

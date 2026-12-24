@@ -1566,6 +1566,7 @@ mod several_arcs_per_position {
     impl<A: InputArc, B: InputArc> InputArc for Pair<A, B> {}
 
     #[derive(Clone)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct Scale(u32);
 
     /// As `tests::erase`: wraps a transition function as

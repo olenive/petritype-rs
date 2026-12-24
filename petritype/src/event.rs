@@ -342,9 +342,8 @@ pub enum Event {
     /// [`set_param`](crate::Net::set_param) or an erased
     /// [`Command::SetParam`](crate::Command::SetParam).
     ///
-    /// Parameters are deliberately not `Debug`, so only the parameter's
-    /// name is reported: a parameter may be a secret, and an event log is
-    /// the last place for one. Firings already in flight are unaffected:
+    /// A parameter need not be `Debug`, so only its name is reported.
+    /// Firings already in flight are unaffected:
     /// each took its clone at launch.
     ParamChanged {
         /// The name of the parameter whose value changed.

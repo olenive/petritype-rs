@@ -102,6 +102,7 @@ struct Basket<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Rate(u32);
 
 /// A vote passed on, and a total and a leader that go back changed.
@@ -1020,6 +1021,7 @@ fn a_struct_that_is_both_routed_and_named_is_read_by_its_outputs() {
 
 /// The till's price list: cents per item.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Prices(BTreeMap<String, u32>);
 
 /// `Serve`'s inputs, fourteen of them: the order, the till's marker, the

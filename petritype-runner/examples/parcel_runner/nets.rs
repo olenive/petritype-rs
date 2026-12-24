@@ -2461,8 +2461,8 @@ pub mod depot {
         b.port(bookings);
         b.capacity(crane, 5);
         b.capacity(trailer, 4);
-        b.serializable_param("limit", 20.0_f64);
-        b.serializable_param("home", 1_i64);
+        b.param("limit", 20.0_f64);
+        b.param("home", 1_i64);
         b.tie_break(TieBreak::LastDeclared);
         let within = || Filter::at_most("weight", Parameter::named("limit"));
         b.transition(
@@ -2825,8 +2825,8 @@ pub mod bakery {
     pub fn bakery(params: BakeryParams) -> Result<Net, LoadError> {
         let oven = Oven::default();
         let mut b = NetBuilder::new();
-        b.serializable_param("rising", params.rising);
-        b.serializable_param("proving", params.proving);
+        b.param("rising", params.rising);
+        b.param("proving", params.proving);
         let places = [
             "Kneaded", "Rested", "Shaped", "Risen", "Starter", "Door", "Tray", "Proofed", "Bell",
             "Rung",

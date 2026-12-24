@@ -605,8 +605,8 @@ fn a_length_crosses_as_seconds_and_an_instant_as_its_text() {
     use petritype::{Command, CommandError, JsonCommand};
 
     let mut b = still();
-    b.serializable_param("wait", secs(10));
-    b.serializable_param("from", nine());
+    b.param("wait", secs(10));
+    b.param("from", nine());
     let every = timed(
         &mut b,
         "Every",

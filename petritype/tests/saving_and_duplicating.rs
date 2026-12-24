@@ -26,9 +26,10 @@ use support::Waiting;
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 struct Speed(u64);
 
-/// A note on a queue: a parameter that does not cross a wire, which a save leaves
-/// out and a duplicate keeps.
+/// A note on a queue: a parameter its factory does not read from the save,
+/// so the value saved is set over the one built.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Note(String);
 
 /// `Queue`: `Todo -> Work -> Done`, numbers, `speed` from its parameters.
@@ -44,7 +45,7 @@ fn queue(params: &Params) -> Result<Net, Box<dyn std::error::Error + Send + Sync
     b.serializable(todo);
     b.serializable(done);
     b.port(todo);
-    b.serializable_param("speed", Speed(speed));
+    b.param("speed", Speed(speed));
     b.param("note", Note(String::from("as built")));
     // Part of the definition, so a duplicate has it from the factory.
     b.tie_break(TieBreak::LastDeclared);
@@ -488,12 +489,11 @@ fn a_stamped_net_saves_as_template_marking_params_and_switches() {
         json!({
             "template": "Queue",
             "marking": {"Done": [], "Todo": [4, 5]},
-            "params": {"speed": 2},
+            "params": {"note": "changed", "speed": 2},
             "switched_on": {"Work": false},
             "counts": {},
         }),
-        "exactly five keys, counts written when there are none; note does not cross a wire \
-         and is not saved",
+        "exactly five keys, counts written when there are none, and every parameter",
     );
 }
 
@@ -772,7 +772,7 @@ fn a_nested_place_saves_and_loads_its_tokens_inner_nets() {
         json!({"Yard": [{
             "name": "Bus 1",
             "cabin": {"template": "Queue", "marking": {"Done": [], "Todo": [1, 2]},
-                      "params": {"speed": 1}, "switched_on": {"Work": true}, "counts": {}},
+                      "params": {"note": "as built", "speed": 1}, "switched_on": {"Work": true}, "counts": {}},
         }]}),
     );
 
@@ -986,7 +986,7 @@ fn a_duplicate_is_a_new_net_with_the_same_state() {
     assert_eq!(
         duplicate.param::<Note>("note"),
         Some(&Note("kept".into())),
-        "every parameter, whether it crosses a wire or not"
+        "every parameter"
     );
     let work_copy = duplicate.transition_named("Work").unwrap();
     assert!(

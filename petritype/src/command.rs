@@ -147,7 +147,7 @@ pub(crate) const ERASED: &str = "<erased>";
 /// {"command": "remove", "place": "Inbox", "token": 4}
 /// {"command": "replace", "place": "Inbox", "token": 4, "value": 9}
 /// {"command": "switch_off", "transition": "Double"}
-/// {"command": "set_param", "param": "api_token", "value": "s3cret"}
+/// {"command": "set_param", "param": "season", "value": "Winter"}
 /// {"command": "fire", "transition": "Double"}
 /// {"command": "launch", "transition": "Ship", "value": 2}
 /// {"command": "cancel", "firing": 7}
@@ -162,8 +162,7 @@ pub(crate) const ERASED: &str = "<erased>";
 /// resolves the names and decodes the tokens against a net without changing
 /// it, `Command::to_json` goes the other way, and `Net::apply_json` is the
 /// two steps in one call. Both directions need the place to be marked
-/// `NetBuilder::serializable` or, for a parameter,
-/// `NetBuilder::serializable_param`.
+/// `NetBuilder::serializable`.
 #[non_exhaustive]
 pub enum Command {
     /// Append tokens to a place, in order: [`Net::extend`] erased.
@@ -227,7 +226,9 @@ pub enum Command {
     /// of another type a
     /// [`NetError::ParamTypeMismatch`](crate::NetError::ParamTypeMismatch)
     /// naming `"<erased>"` for the value's type, since an erased value
-    /// cannot be asked for its type's name.
+    /// cannot be asked for its type's name. With the `serde` feature a value
+    /// a save does not keep is refused too
+    /// ([`NetBuilder::param`](crate::NetBuilder::param)).
     SetParam {
         /// The parameter's name.
         param: String,
@@ -336,21 +337,34 @@ impl Command {
     ///
     /// ```
     /// # use petritype::{Command, NetBuilder};
-    /// #[derive(Clone, PartialEq, Debug)]
-    /// struct Scale(u32);
-    ///
     /// # let mut b = NetBuilder::new();
-    /// b.param("scale", Scale(2));
+    /// b.param("scale", 2_u32);
     /// let mut net = b.build()?;
     ///
-    /// net.apply(Command::set_param("scale", Scale(10)))?;
-    /// assert_eq!(net.param::<Scale>("scale"), Some(&Scale(10)));
+    /// net.apply(Command::set_param("scale", 10_u32))?;
+    /// assert_eq!(net.param::<u32>("scale"), Some(&10));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
-    /// The `Clone` bound is the parameter bound, not something the command
-    /// needs: it is here so that a value that could never *be* a parameter is
-    /// refused where it is written rather than where it lands.
+    /// The bounds are a parameter's, not something the command needs: they
+    /// are here so that a value that could never *be* a parameter is refused
+    /// where it is written rather than where it lands.
+    #[cfg(feature = "serde")]
+    pub fn set_param<T>(name: impl Into<String>, value: T) -> Command
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Clone + Send + Sync + 'static,
+    {
+        Command::SetParam {
+            param: name.into(),
+            value: Box::new(value),
+        }
+    }
+
+    /// Replaces the value of the parameter named `name`:
+    /// [`Net::set_param`] sent down a channel. The `Clone` bound is the
+    /// parameter's, so that a value that could never *be* one is refused
+    /// where it is written.
+    #[cfg(not(feature = "serde"))]
     pub fn set_param<T: Clone + Send + Sync + 'static>(
         name: impl Into<String>,
         value: T,
@@ -427,8 +441,8 @@ impl fmt::Debug for Command {
                 .debug_struct("SwitchOff")
                 .field("transition", transition)
                 .finish(),
-            // The name alone: a parameter may be a secret, and an erased
-            // value cannot name its type anyway (DESIGN §10).
+            // The name alone: an erased value cannot name its type
+            // (DESIGN §10).
             Command::SetParam { param, .. } => f
                 .debug_struct("SetParam")
                 .field("param", param)
@@ -493,8 +507,9 @@ impl Net {
     /// [`TypeMismatch`](crate::NetError::TypeMismatch) for each token of
     /// another type before any other; for a switch,
     /// [`UnknownTransition`](crate::NetError::UnknownTransition); for a
-    /// `SetParam`, [`NoSuchParam`](crate::NetError::NoSuchParam) or
-    /// [`ParamTypeMismatch`](crate::NetError::ParamTypeMismatch); for a
+    /// `SetParam`, [`NoSuchParam`](crate::NetError::NoSuchParam),
+    /// [`ParamTypeMismatch`](crate::NetError::ParamTypeMismatch) or, with the
+    /// `serde` feature, `ParamNotSerializable`; for a
     /// `Fire`, a `Launch` or a `Cancel`, what [`fire`](Net::fire),
     /// [`launch`](Net::launch) or [`cancel`](Net::cancel) refuses.
     /// **The net is untouched and silent in every case**: a batch is checked
@@ -654,8 +669,7 @@ pub enum JsonCommand {
     },
     /// Replace a parameter value: [`Command::SetParam`].
     SetParam {
-        /// The parameter's name, given with
-        /// [`serializable_param`](crate::NetBuilder::serializable_param).
+        /// The parameter's name.
         param: String,
         /// The new value, parsed as the parameter's type.
         value: serde_json::Value,
@@ -781,14 +795,12 @@ impl Command {
                         name: param.clone(),
                     }
                 })?;
-                let Some(from_json) = slot.from_json else {
-                    return Err(CommandError::ParamNotSerializable { name: param }.into());
-                };
-                let value = from_json(value).map_err(|source| CommandError::InvalidParam {
-                    param: param.clone(),
-                    expected: slot.type_name,
-                    source,
-                })?;
+                let value =
+                    (slot.form.from_json)(value).map_err(|source| CommandError::InvalidParam {
+                        param: param.clone(),
+                        expected: slot.type_name,
+                        source,
+                    })?;
                 Ok(Command::SetParam { param, value })
             }
             JsonCommand::Fire { transition } => Ok(Command::Fire {
@@ -819,9 +831,7 @@ impl Command {
     /// # Errors
     ///
     /// [`CommandError::NotSerializable`] for a place with no encoder
-    /// recorded, [`CommandError::ParamNotSerializable`] for a
-    /// [`SetParam`](Command::SetParam) of a parameter not given with
-    /// `serializable_param`; [`CommandError::Net`] wrapping
+    /// recorded; [`CommandError::Net`] wrapping
     /// [`NoSuchParam`](crate::NetError::NoSuchParam) or
     /// [`ParamTypeMismatch`](crate::NetError::ParamTypeMismatch) for a
     /// parameter this net does not have by that name or that type, and
@@ -1030,9 +1040,7 @@ fn reservation_wire(
 /// [`CommandError::Net`] wrapping a
 /// [`NoSuchParam`](crate::NetError::NoSuchParam) for a name the net has no
 /// parameter by, or a [`ParamTypeMismatch`](crate::NetError::ParamTypeMismatch)
-/// for a value of another type, and [`CommandError::ParamNotSerializable`]
-/// for a parameter not given with
-/// [`serializable_param`](crate::NetBuilder::serializable_param).
+/// for a value of another type.
 #[cfg(feature = "serde")]
 fn param_wire(
     net: &Net,
@@ -1053,12 +1061,7 @@ fn param_wire(
         }
         .into());
     }
-    match slot.to_json {
-        Some(to_json) => Ok((name.to_owned(), to_json)),
-        None => Err(CommandError::ParamNotSerializable {
-            name: name.to_owned(),
-        }),
-    }
+    Ok((name.to_owned(), slot.form.to_json))
 }
 
 /// The name of a place, [`NetError::NoSuchPlace`](crate::NetError::NoSuchPlace)

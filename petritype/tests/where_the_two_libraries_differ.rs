@@ -10,28 +10,6 @@ use petritype::{
 use serde_json::json;
 use std::time::Duration;
 
-/// A parameter declared with `param` alone is left out of a save, which
-/// says nothing of it: a restored net has the factory's value.
-#[test]
-fn a_save_leaves_out_a_parameter_not_declared_to_cross_the_wire() {
-    let mut templates = Templates::new();
-    templates.register("Rated", |_: &Params| -> Result<Net, BuildError> {
-        let mut b = NetBuilder::new();
-        b.param("rate", 1_u32);
-        b.serializable_param("load", 1_u32);
-        b.build()
-    });
-    let mut net = templates.build("Rated", &Params::new()).expect("it builds");
-    net.set_param("rate", 7_u32).expect("a parameter");
-    net.set_param("load", 7_u32).expect("a parameter");
-    let saved = net.to_json().expect("it saves");
-    assert_eq!(saved["params"], json!({"load": 7}));
-    let restored = templates.restore(saved).expect("it restores");
-    assert_eq!(restored.param::<u32>("rate"), Some(&1));
-    let copy = net.duplicate().expect("it duplicates");
-    assert_eq!(copy.param::<u32>("rate"), Some(&7));
-}
-
 /// A subnet's entry in a marking throws only the switches it lists and
 /// leaves the round robin where it was.
 #[test]

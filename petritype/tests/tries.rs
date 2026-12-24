@@ -2249,7 +2249,9 @@ fn a_try_held_by_its_switch_is_what_a_run_waits_for() {
     );
     let firing = till.net.fire(till.charge).unwrap().unwrap();
     wait(&mut till.net, &firing);
-    till.net.set_param("pause", Duration::MAX).unwrap();
+    till.net
+        .set_param("pause", Duration::from_secs(1 << 63))
+        .unwrap();
     assert_eq!(till.net.next_due(), Some(nine()), "due at once");
     assert!(firing.is_between_tries(), "a setting fails nothing");
     till.net.catch_up().unwrap();
@@ -3815,7 +3817,8 @@ fn catch_up_hands_back_firings_swept_while_landing_another() {
     assert!(f2.is_between_tries());
     gate.open();
     returns.next();
-    net.set_param("pause", Duration::MAX).unwrap();
+    net.set_param("pause", Duration::from_secs(1 << 63))
+        .unwrap();
     let ended = net.catch_up().unwrap();
     assert_eq!(ended, std::slice::from_ref(&f2));
     assert!(f1.is_between_tries());
@@ -4213,7 +4216,9 @@ fn assert_between_tries(firing: &petritype::Firing) {
 
 /// A net parameter whose `Clone` panics once after `breaks` is set.
 #[derive(Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Recipe {
+    #[cfg_attr(feature = "serde", serde(skip))]
     breaks: Arc<std::sync::atomic::AtomicBool>,
 }
 

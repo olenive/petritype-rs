@@ -63,7 +63,7 @@ fn watched(mut net: Net, seen: fn(&Event) -> bool) -> Net {
 fn house(_: &Params) -> Result<Net, LoadError> {
     let mut b = room();
     b.subnet_place("Hall", room().build()?);
-    b.serializable_param("limit", Lucky(1));
+    b.param("limit", Lucky(1));
     let place = b.place::<u32>("Pressed");
     b.control(Control::inject("add", "Add", place, |_, _| 3));
     b.control(Control::button("raise", "Raise", |_, _| {

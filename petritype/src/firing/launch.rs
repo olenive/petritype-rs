@@ -1502,23 +1502,20 @@ mod tests {
     /// launch sees the new.
     #[test]
     fn the_clone_a_transition_function_gets_is_taken_at_launch() {
-        #[derive(Clone, Debug)]
-        struct ApiToken(String);
-
         let mut b = NetBuilder::new();
         let urls = b.place::<String>("Urls");
         let pages = b.place::<String>("Pages");
         b.seed(urls, [String::from("a"), String::from("b")]);
-        b.param("api_token", ApiToken(String::from("first")));
+        b.param("site", String::from("first"));
         let fetch = b
             .transition(
                 "Fetch",
                 (
                     TakeArc::new(urls).named("urls"),
-                    Param::<ApiToken>::named("api_token"),
+                    Param::<String>::named("site"),
                 ),
                 (pages.named("pages"),),
-                |url: Lent<String>, token: ApiToken| (format!("{url}/{}", token.0),),
+                |url: Lent<String>, site: String| (format!("{url}/{site}"),),
             )
             .id();
         let mut net = b.build().expect("a well-formed net");
@@ -1529,7 +1526,7 @@ mod tests {
         };
 
         let firing = net.launch_by_hand(fetch).expect("enabled");
-        net.set_param("api_token", ApiToken(String::from("second")))
+        net.set_param("site", String::from("second"))
             .expect("registered");
         net.land(firing.run()).expect("in flight");
         assert_eq!(

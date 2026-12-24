@@ -70,7 +70,7 @@ fn pipeline_at(gate: Option<Gate>) -> Result<Net, LoadError> {
     b.seed(inbox, [1, 2]);
     b.seed(total, [0]);
     b.seed(notes, ["z".repeat(1500)]);
-    b.serializable_param("limit", Limit(10));
+    b.param("limit", Limit(10));
     let held = gate.clone();
     b.transition(
         "Double",
@@ -2560,7 +2560,7 @@ fn bin(_: &Params) -> Result<Net, LoadError> {
     b.serializable(output);
     b.port(input);
     b.port(output);
-    b.serializable_param("lid", Lid(false));
+    b.param("lid", Lid(false));
     b.transition(
         "Move",
         (TakeArc::new(input).named("input"),),
@@ -4296,8 +4296,8 @@ fn zoo_at(gate: Option<Gate>) -> Result<Net, LoadError> {
         ],
     );
     b.seed(notes, ["counted in spring".to_owned()]);
-    b.serializable_param("wanted", "Bird".to_owned());
-    b.serializable_param("sighted", None::<String>);
+    b.param("wanted", "Bird".to_owned());
+    b.param("sighted", None::<String>);
     b.transition(
         "Move",
         (TakeArc::new(pen).named("pen"),),
@@ -6215,7 +6215,7 @@ fn a_pressed_firing_carries_the_time_its_transition_function_took() {
 
 /// A parameter whose `Clone` panics: a parameter arc copies it while its
 /// transition launches, before the transition function runs.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct Brittle;
 
 impl Clone for Brittle {

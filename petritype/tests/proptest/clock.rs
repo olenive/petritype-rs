@@ -904,7 +904,7 @@ proptest! {
                         WaitParam::Zero => Duration::ZERO,
                         WaitParam::Ms(ms) => Duration::from_millis(ms),
                         WaitParam::SubMsUs(us) => Duration::from_micros(us),
-                        WaitParam::OverflowMax => Duration::MAX,
+                        WaitParam::OverflowMax => Duration::from_secs(1 << 63),
                     };
                     let t_param = fix.timed[1];
                     let since_before = fix.net.transition_status(t_param).unwrap().enabled_since;
@@ -3605,7 +3605,7 @@ proptest! {
                     let dur = match choice {
                         RetryWaitParam::Zero => Duration::ZERO,
                         RetryWaitParam::Ms(ms) => Duration::from_millis(ms),
-                        RetryWaitParam::OverflowMax => Duration::MAX,
+                        RetryWaitParam::OverflowMax => Duration::from_secs(1 << 63),
                     };
                     net.set_param("retry_wait", dur).unwrap();
                     audit.mark_wait_failed(reserved_t, matches!(choice, RetryWaitParam::OverflowMax));
@@ -3614,7 +3614,7 @@ proptest! {
                     let dur = match choice {
                         DeadlineLenParam::Zero => Duration::ZERO,
                         DeadlineLenParam::Ms(ms) => Duration::from_millis(ms),
-                        DeadlineLenParam::OverflowMax => Duration::MAX,
+                        DeadlineLenParam::OverflowMax => Duration::from_secs(1 << 63),
                     };
                     net.set_param("deadline_len", dur).unwrap();
                 }

@@ -47,8 +47,8 @@ fn till(b: &mut NetBuilder, failing: u32) {
     b.seed(orders, [7]);
     let dough = b.place::<u32>("Dough");
     b.seed(dough, [1]);
-    b.serializable_param("pause", 60.0_f64);
-    b.serializable_param("limit", 600.0_f64);
+    b.param("pause", 60.0_f64);
+    b.param("limit", 600.0_f64);
     let after = |start: SystemTime, seconds: f64| {
         assert!(seconds >= 0.0, "no wait below nothing");
         start.checked_add(Duration::from_secs_f64(seconds))

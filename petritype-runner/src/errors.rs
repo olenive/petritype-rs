@@ -45,9 +45,6 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // parameters (§6.4), the request named one that is not there.
             // The shared transcript `05_nested_nets.json` pins it.
             CommandError::NoSuchParamName { .. } => ErrorCode::InvalidParams,
-            // A parameter not given with `serializable_param` cannot cross
-            // the wire at all: this runtime cannot do it.
-            CommandError::ParamNotSerializable { .. } => ErrorCode::Unsupported,
             // The value is a request parameter that did not decode, not a
             // token: `invalid_params`.
             CommandError::InvalidParam { .. } => ErrorCode::InvalidParams,
@@ -64,6 +61,9 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             NetError::UnknownTransition { .. } => ErrorCode::UnknownTransition,
             NetError::NoSuchToken { .. } => ErrorCode::UnknownToken,
             NetError::NoSuchParam { .. } => ErrorCode::Unsupported,
+            // A parameter's value that a save does not keep: the request's
+            // `value` is wrong.
+            NetError::ParamNotSerializable { .. } => ErrorCode::InvalidParams,
             // A write the rule of encapsulated nets refuses (PROTOCOL.md §3): an
             // `inject` outside the ports of an encapsulated net, at the top
             // level or by path, or at any place of a net inside an
@@ -994,7 +994,7 @@ mod tests {
     }
 
     /// A net with one serializable place, its port, one plain place and one
-    /// serializable parameter, for errors produced the honest way.
+    /// parameter of a key type beside one of none, for errors produced the honest way.
     fn sample() -> Net {
         let mut b = NetBuilder::new();
         let numbers = b.place::<u32>("Numbers");
@@ -1004,8 +1004,8 @@ mod tests {
         b.key(numbers, "n", |n: &u32| *n);
         b.key(numbers, "half", |n: &u32| f64::from(*n) / 2.0);
         b.key(numbers, "odd", |n: &u32| n % 2 == 1);
-        b.serializable_param("limit", 1_u32);
-        b.param("secret", "s3cret".to_owned());
+        b.param("limit", 1_u32);
+        b.param("season", "Autumn".to_owned());
         b.build().unwrap()
     }
 
@@ -1085,7 +1085,7 @@ mod tests {
             let mut b = NetBuilder::new();
             let items = b.place::<u32>("Items");
             b.serializable(items);
-            b.serializable_param("size", Size(1));
+            b.param("size", Size(1));
             b.build()
         });
         let mut b = NetBuilder::new();
@@ -1140,16 +1140,16 @@ mod tests {
         }
     }
 
-    /// A parameter the net has, given without `serializable_param`, cannot
-    /// cross the wire: this runtime cannot set it from there.
+    /// A value of the parameter's type that no save keeps is the request's
+    /// fault.
     #[test]
-    fn param_not_serializable_is_unsupported() {
-        let e = apply(JsonCommand::SetParam {
-            param: "secret".into(),
-            value: json!("new"),
-        });
-        assert!(matches!(e, CommandError::ParamNotSerializable { ref name } if name == "secret"));
-        assert_eq!(command(e), ErrorCode::Unsupported);
+    fn a_parameter_that_is_no_data_is_invalid_params() {
+        let mut b = NetBuilder::new();
+        b.param("limit", Some(1.0_f64));
+        let refused = b.build().unwrap().set_param("limit", Some(f64::NAN));
+        let refused = refused.unwrap_err();
+        assert!(matches!(refused, NetError::ParamNotSerializable { .. }));
+        assert_eq!(code_of(CoreError::Net(&refused)), ErrorCode::InvalidParams);
     }
 
     #[test]
@@ -1522,7 +1522,7 @@ mod tests {
                 "a parameter the net does not have",
             ),
             (
-                json!({"function": "equal", "key": "n", "parameter": "secret"}),
+                json!({"function": "equal", "key": "n", "parameter": "season"}),
                 "a parameter of another kind",
             ),
         ] {

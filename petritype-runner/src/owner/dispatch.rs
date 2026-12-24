@@ -882,7 +882,7 @@ mod tests {
         b.key(shelf, "size", |size: &u32| i64::from(*size));
         b.serializable(input);
         b.port(input);
-        b.serializable_param("offset", 0_u32);
+        b.param("offset", 0_u32);
         b.seed(shelf, [1]);
         b.seed(input, [2]);
         b.seed(forms, [4]);

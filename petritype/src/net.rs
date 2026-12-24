@@ -1489,8 +1489,7 @@ impl Net {
     ///
     /// Emits [`ParamChanged`](Event::ParamChanged) and so bumps
     /// [`state_counter`](Net::state_counter) once. The name is all the
-    /// event carries: a parameter has no `Debug` bound, deliberately, so that
-    /// a secret cannot leak into a log or a label.
+    /// event carries: a parameter has no `Debug` bound.
     ///
     /// **Atomic between steps.** A firing that has already been
     /// launched keeps the clone it was given at launch, so a
@@ -1501,16 +1500,15 @@ impl Net {
     ///
     /// ```
     /// # use petritype::{Event, Launch, Lent, NetBuilder, Param, TakeArc};
-    /// # #[derive(Clone)] struct Scale(u32);
     /// # let mut b = NetBuilder::new();
     /// # let inbox = b.place::<u32>("Inbox");
     /// # let out = b.place::<u32>("Out");
     /// # b.seed(inbox, [1, 1]);
-    /// # b.param("scale", Scale(2));
-    /// # b.transition("Scale", (TakeArc::new(inbox).named("inbox"), Param::<Scale>::named("scale")), (out.named("out"),), |n: Lent<u32>, s: Scale| (*n * s.0,));
+    /// # b.param("scale", 2_u32);
+    /// # b.transition("Scale", (TakeArc::new(inbox).named("inbox"), Param::<u32>::named("scale")), (out.named("out"),), |n: Lent<u32>, s: u32| (*n * s,));
     /// # let mut net = b.build()?;
     /// net.fire_with(None, Launch::WAIT)?;
-    /// net.set_param("scale", Scale(10))?;
+    /// net.set_param("scale", 10_u32)?;
     /// net.fire_with(None, Launch::WAIT)?;
     ///
     /// let values: Vec<u32> = net
@@ -1524,9 +1522,30 @@ impl Net {
     /// # Errors
     ///
     /// [`NetError::NoSuchParam`] if this net has no parameter named `name`,
+    /// [`NetError::ParamTypeMismatch`] if it has one of another type, and
+    /// [`NetError::ParamNotSerializable`] for a value a save does not keep
+    /// ([`NetBuilder::param`](crate::NetBuilder::param)).
+    /// Parameters are fixed at [`build`](crate::NetBuilder::build): this adds
+    /// none, and the net is unchanged and silent when it refuses.
+    #[cfg(feature = "serde")]
+    pub fn set_param<T>(&mut self, name: &str, value: T) -> Result<(), NetError>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Clone + Send + Sync + 'static,
+    {
+        self.set_param_erased(name, Arc::new(value), type_name::<T>())
+    }
+
+    /// Replaces the value of the parameter named `name`, and tells
+    /// [`ParamChanged`](Event::ParamChanged), which carries the name alone. A
+    /// firing already launched keeps the clone it was given at launch.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::NoSuchParam`] if this net has no parameter named `name`,
     /// and [`NetError::ParamTypeMismatch`] if it has one of another type.
     /// Parameters are fixed at [`build`](crate::NetBuilder::build): this adds
     /// none, and the net is unchanged and silent when it refuses.
+    #[cfg(not(feature = "serde"))]
     pub fn set_param<T: Clone + Send + Sync + 'static>(
         &mut self,
         name: &str,
@@ -2110,7 +2129,8 @@ impl Net {
 
     /// The shared body of [`set_param`](Net::set_param) and
     /// [`Command::SetParam`](crate::Command::SetParam): find the parameter by
-    /// its name, check the value's type against it, replace it, say so.
+    /// its name, check the value's type against it, and that a save keeps it,
+    /// replace it, say so.
     /// `found` is the value's type name, for the refusal.
     pub(crate) fn set_param_erased(
         &mut self,
@@ -2133,6 +2153,10 @@ impl Net {
                 found,
             });
         }
+        #[cfg(feature = "serde")]
+        if let Some(not_kept) = (slot.form.not_kept)(&*value) {
+            return Err(self.param_not_kept(name, not_kept));
+        }
         self.params[index].set(value);
         self.kept.mark_param(index);
         self.kept.shared_answers.forget_param(name);
@@ -2143,6 +2167,23 @@ impl Net {
             name: name.to_owned(),
         });
         Ok(())
+    }
+
+    /// The refusal of a value for the parameter `name` that a save does not
+    /// keep.
+    #[cfg(feature = "serde")]
+    pub(crate) fn param_not_kept(
+        &self,
+        name: &str,
+        not_kept: crate::read_back::NotKept,
+    ) -> NetError {
+        NetError::ParamNotSerializable {
+            net: self.display_name(),
+            name: name.to_owned(),
+            why: not_kept.why,
+            source: not_kept.source,
+            also: Box::default(),
+        }
     }
 
     /// [`NetError::NoSuchPlace`] for a handle from another net: the

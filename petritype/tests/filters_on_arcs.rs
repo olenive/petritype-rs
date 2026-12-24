@@ -440,6 +440,7 @@ fn a_keyed_take_puts_the_chosen_token_back_changed_as_the_newest() {
 #[test]
 fn keyed_and_plain_arcs_mix_in_one_transition() {
     #[derive(Clone)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct Bonus(i64);
 
     let Farm { mut b, barn, yard } = farm(&[("Cow", "Mammal", 4), ("Hen", "Bird", 2)]);
@@ -604,6 +605,7 @@ fn a_filter_on_a_parameter_on_an_arc_follows_set_param() {
 #[test]
 fn a_filter_on_a_parameter_of_another_type_or_kind_is_refused() {
     #[derive(Clone)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct Wanted;
 
     let fetch_by = |filter: Filter, param: Option<fn(&mut NetBuilder)>| {
@@ -904,13 +906,13 @@ fn an_inhibitor_arc_counts_by_a_parameter_holding_none() {
     );
 }
 
-/// A parameter that may cross a wire is compared with a key only when its
-/// type is a key type, as without the `serde` feature: one of a type of the
+/// A parameter is compared with a key only when its type is a key type, with
+/// the `serde` feature as without: one of a type of the
 /// designer's own is refused at build, on an arc, and in a query when it is
 /// asked, whatever its JSON form is.
 #[cfg(feature = "serde")]
 #[test]
-fn a_serializable_parameter_of_another_type_is_refused_in_a_filter() {
+fn a_parameter_of_another_type_is_refused_in_a_filter_whatever_its_json_form() {
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
     struct Legs(u32);
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -939,31 +941,27 @@ fn a_serializable_parameter_of_another_type_is_refused_in_a_filter() {
         type_name,
     };
 
-    let (built, ..) = fetch(two_legs(), |b| b.serializable_param("wanted", Legs(2)));
+    let (built, ..) = fetch(two_legs(), |b| b.param("wanted", Legs(2)));
     assert_eq!(
         refusal(built),
         of_another_type(std::any::type_name::<Legs>()),
         "its JSON form is 2"
     );
     let (built, ..) = fetch(Filter::equal("class", Parameter::named("wanted")), |b| {
-        b.serializable_param("wanted", Class("Bird".to_owned()))
+        b.param("wanted", Class("Bird".to_owned()))
     });
     assert_eq!(
         refusal(built),
         of_another_type(std::any::type_name::<Class>()),
         "its JSON form is \"Bird\""
     );
-    let (built, fetch_legs, yard) = fetch(two_legs(), |b| b.serializable_param("wanted", 2_i64));
+    let (built, fetch_legs, yard) = fetch(two_legs(), |b| b.param("wanted", 2_i64));
     let mut net = built.unwrap();
     net.fire_and_wait(fetch_legs).unwrap();
-    assert_eq!(
-        names(&net, yard),
-        ["Hen"],
-        "a key type that may cross a wire"
-    );
+    assert_eq!(names(&net, yard), ["Hen"], "a key type");
 
     let Farm { mut b, .. } = farm(&[("Hen", "Bird", 2)]);
-    b.serializable_param("wanted", Legs(2));
+    b.param("wanted", Legs(2));
     let net = b.build().unwrap();
     match net.query(&Query::from(two_legs())) {
         Err(NetError::FilterRefused(refused)) => {

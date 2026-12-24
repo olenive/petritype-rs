@@ -51,7 +51,8 @@ struct Receipt {
 
 /// The price list, in pence: a parameter of the net, not a place.
 #[derive(Clone)]
-struct Prices(Vec<(&'static str, u32)>);
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct Prices(Vec<(String, u32)>);
 
 impl Prices {
     fn of(&self, item: &str) -> u32 {
@@ -185,10 +186,10 @@ fn till() -> (Net, Till) {
     b.param(
         "prices",
         Prices(vec![
-            ("milk", 120),
-            ("bread", 250),
-            ("eggs", 300),
-            ("rice", 180),
+            (s("milk"), 120),
+            (s("bread"), 250),
+            (s("eggs"), 300),
+            (s("rice"), 180),
         ]),
     );
     b.seed(till_open, [s("open")]);

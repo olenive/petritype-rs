@@ -265,7 +265,7 @@ fn moody(_: &Params) -> Result<petritype::Net, LoadError> {
     let input = b.place::<u32>("In");
     let output = b.place::<u32>("Out");
     b.seed(input, [1]);
-    b.serializable_param("mood", "fine".to_owned());
+    b.param("mood", "fine".to_owned());
     b.transition(
         "Act",
         (TakeArc::new(input).named("x"),),
@@ -384,7 +384,7 @@ fn harbour(binding: bool) -> impl Fn(&Params) -> Result<petritype::Net, LoadErro
         b.seed(dock, [1, 2]);
         b.seed(crates, [10, 20]);
         b.seed(bench, [7]);
-        b.serializable_param("strict", false);
+        b.param("strict", false);
         let mut ship = if binding {
             let mut ship = b.transition(
                 "Ship",

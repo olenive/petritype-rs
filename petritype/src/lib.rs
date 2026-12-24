@@ -299,7 +299,7 @@
 //!   `serde_json` values, which `Command::from_json`, `Command::to_json`
 //!   and `Net::apply_json` translate.
 //! - A net parameter is a named value the net carries that is not a token
-//!   (a secret, a tuning constant, this run's configuration), given with
+//!   (a tuning constant, an address, this run's configuration), given with
 //!   [`NetBuilder::param`]. [`Param<T>`](Param) is the input that asks for
 //!   one by name, `Param::<T>::named("rate")`, beside the arcs, and hands
 //!   the transition function a clone; a name the net lacks is a
@@ -521,8 +521,9 @@
 //!   that want structure rather than a `Debug` string, and `JsonCommand`
 //!   with `Command::from_json`, `Command::to_json` and `Net::apply_json`, for
 //!   input that arrives as JSON rather than as Rust values.
-//!   `NetBuilder::serializable_param` is the parameter half of that, giving
-//!   the net a parameter a `set_param` command may set by its name. [`PlaceId`],
+//!   With it a parameter ([`NetBuilder::param`]) is data that a save keeps,
+//!   checked as it is given and at every set, which a `set_param` command may
+//!   set by its name. [`PlaceId`],
 //!   [`TransitionId`] and [`TokenId`] become `Serialize`/`Deserialize` as
 //!   bare numbers; [`NetId`] becomes `Serialize` only, as the opaque,
 //!   process-local id an [`Event::Nested`] names its inner net by, never
@@ -597,6 +598,8 @@ mod place;
 mod placement;
 pub mod priority;
 mod reach;
+#[cfg(feature = "serde")]
+mod read_back;
 pub mod routing;
 mod said;
 mod sealed;

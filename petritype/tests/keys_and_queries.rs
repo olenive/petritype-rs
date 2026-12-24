@@ -900,8 +900,7 @@ fn keys_read_by_name_and_in_order() {
 /// A filter compares a key with a parameter of a key type by its value
 /// now, read by its name. A filter that names a parameter of any other type
 /// is refused rather than answered with a quiet no, with or without the
-/// `serde` feature and whether or not it was given with
-/// `serializable_param`.
+/// `serde` feature.
 #[test]
 fn a_filter_on_a_parameter() {
     #[derive(Clone)]
@@ -913,9 +912,6 @@ fn a_filter_on_a_parameter() {
     declare_keys(&mut b, inbox);
     b.seed(inbox, [parcel("Book", false, 2), parcel("Vase", true, 3)]);
     b.param("wanted", "Vase".to_owned());
-    #[cfg(feature = "serde")]
-    b.serializable_param("label", Label("Vase".into()));
-    #[cfg(not(feature = "serde"))]
     b.param("label", Label("Vase".into()));
     let mut net = b.build().unwrap();
 

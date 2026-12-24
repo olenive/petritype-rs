@@ -50,7 +50,7 @@ fn library(name: &'static str) -> Net {
         )
         .waits_for_launch()
         .auto_concurrency(4);
-        b.serializable_param("lamps", 3_i64);
+        b.param("lamps", 3_i64);
         b.control(Control::button("remove", "Remove", |_, net| {
             let reference = net.place_named("Reference").expect("declared");
             let (token, _) = net.tokens(reference).next().expect("a book");
@@ -72,7 +72,7 @@ fn library(name: &'static str) -> Net {
             }))
         }));
         b.control(Control::button("lamps", "Lamps", |_, _| {
-            Ok(Some(Command::set_param("lamps", "many")))
+            Ok(Some(Command::set_param("lamps", "many".to_owned())))
         }));
         b.build()
     });

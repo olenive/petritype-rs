@@ -218,6 +218,7 @@ fn intake(_: &Params) -> Result<Net, LoadError> {
 }
 
 /// A parameter whose copy panics, as a transition function is handed it.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Brittle;
 
 impl Clone for Brittle {

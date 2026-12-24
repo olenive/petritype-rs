@@ -52,9 +52,10 @@ fn hero(name: &str) -> Hero {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Depth(u64);
 
-/// A toll, `"toll"`, a parameter that does not cross a wire: a save does not
-/// carry it, a duplicate does.
+/// A toll, `"toll"`, a parameter the level's factory does not read from the
+/// save.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Toll(u64);
 
 /// How many levels a world has: its parameter `"levels"`, which crosses a
@@ -76,7 +77,7 @@ fn level(params: &Params) -> Result<Net, BuildError> {
     b.key(lobby, "name", |h: &Hero| h.name.clone());
     b.port(lobby);
     b.port(hall);
-    b.serializable_param("depth", Depth(depth));
+    b.param("depth", Depth(depth));
     b.param("toll", Toll(0));
     b.transition(
         "Walk",
@@ -117,7 +118,7 @@ fn world_net(levels: &Templates, params: &Params, exposed: bool) -> Result<Net, 
     if exposed {
         b.exposed();
     }
-    b.serializable_param("levels", Levels(count));
+    b.param("levels", Levels(count));
     let mut from = door;
     for n in 1..=count {
         let mut given = Params::new();
@@ -270,7 +271,7 @@ fn a_subnet_place_is_saved_as_a_list_of_one_and_a_port_once() {
         json!([{
             "template": "Level",
             "marking": {"Arena": [], "Exit Hall": [], "Lobby": lobby},
-            "params": {"depth": depth},
+            "params": {"depth": depth, "toll": 0},
             "switched_on": {"Out": true, "Walk": true},
             "counts": {},
         }])
@@ -963,7 +964,7 @@ fn a_net_without_subnet_places_saves_to_the_bytes_it_always_did() {
         b.serializable(seats);
         b.serializable(door);
         b.seed(seats, ["Ada".to_owned()]);
-        b.serializable_param("stopped", Stopped(true));
+        b.param("stopped", Stopped(true));
         b.transition(
             "Stand",
             (TakeArc::new(seats).named("seats"),),

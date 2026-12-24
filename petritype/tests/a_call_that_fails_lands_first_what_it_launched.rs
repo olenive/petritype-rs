@@ -1230,7 +1230,9 @@ fn a_wait_that_fails_lands_first_a_try_it_launched_that_has_returned() {
 }
 
 /// A net parameter whose copy panics once it is `armed`.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Rate {
+    #[cfg_attr(feature = "serde", serde(skip))]
     armed: Arc<std::sync::atomic::AtomicBool>,
 }
 

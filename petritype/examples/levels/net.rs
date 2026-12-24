@@ -121,7 +121,7 @@ pub fn level(params: &Params) -> Result<Net, BoxedError> {
     }
     b.port(lobby);
     b.port(exit_hall);
-    b.serializable_param("reward", reward);
+    b.param("reward", reward);
     b.transition(
         "Walk In",
         (TakeArc::new(lobby).named("hero"),),

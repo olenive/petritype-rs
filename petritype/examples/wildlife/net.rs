@@ -317,8 +317,8 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
     for habitat in habitats {
         b.port(habitat);
     }
-    b.serializable_param("season", "Autumn".to_owned());
-    b.serializable_param("spread_threshold", 200_u32);
+    b.param("season", "Autumn".to_owned());
+    b.param("spread_threshold", 200_u32);
 
     let [forest, wetland, savanna, reef, tundra] = habitats;
     use {Class::*, Diet::*};

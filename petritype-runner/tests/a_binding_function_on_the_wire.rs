@@ -115,8 +115,8 @@ fn merging(name: &'static str, binding: fn() -> BindingFunction) -> NetEntry {
             let idle = b.place::<u32>("Idle");
             let done = b.place::<u32>("Done");
             b.capacity(c, 5);
-            b.serializable_param("low", 1_u32);
-            b.serializable_param("high", 3_u32);
+            b.param("low", 1_u32);
+            b.param("high", 3_u32);
             b.seed(a, ["a1", "a2", "a3"].map(String::from));
             b.seed(bb, ["b1", "b2", "b3", "b4"].map(String::from));
             b.seed(idle, [0]);
@@ -272,7 +272,7 @@ fn loading(_: &Params) -> Result<petritype::Net, LoadError> {
     let loaded = b.place::<u32>("Loaded");
     let idle = b.place::<u32>("Idle");
     let done = b.place::<u32>("Done");
-    b.serializable_param("mood", "fine".to_owned());
+    b.param("mood", "fine".to_owned());
     b.seed(shelf, [3, 9, 4, 8]);
     b.seed(spares, [1]);
     b.seed(pallets, [20]);

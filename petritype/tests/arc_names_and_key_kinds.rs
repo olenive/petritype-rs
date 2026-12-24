@@ -186,6 +186,7 @@ struct Bill<'a> {
 
 /// A parameter, which an arc's name does not cover.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Scale(u32);
 
 /// A transition function's outputs, wired by name.

@@ -1,9 +1,9 @@
 //! Parameters: named values a net carries that are not tokens (DESIGN §10).
 //!
-//! Python petritype injected run-varying values (secrets, API tokens, tuning
-//! constants) into a transition as `kwargs`, and changed them at run time
-//! with `SetParam`, without adding a node to the diagram. A net parameter is
-//! the same in Rust: a value with a name, given with
+//! Python petritype injected run-varying values (tuning constants, say) into
+//! a transition as `kwargs`, and changed them at run time with `SetParam`,
+//! without adding a node to the diagram. A net parameter is the same in
+//! Rust: a value with a name, given with
 //! [`NetBuilder::param`](crate::NetBuilder::param), asked for by a
 //! transition with [`Param<T>`], which hands the transition function a
 //! **clone** of the net's current value, and, when its type is a [key
@@ -12,22 +12,24 @@
 //!
 //! ```
 //! # use petritype::{Lent, NetBuilder, Param, TakeArc};
-//! #[derive(Clone)]
-//! struct ApiToken(String);
-//!
 //! let mut b = NetBuilder::new();
-//! let urls = b.place::<String>("Urls");
+//! let paths = b.place::<String>("Paths");
 //! let pages = b.place::<String>("Pages");
-//! b.param("token", ApiToken("s3cret".into()));
+//! b.param("host", "https://example.org".to_owned());
 //! b.transition(
 //!     "Fetch",
-//!     (TakeArc::new(urls).named("urls"), Param::<ApiToken>::named("token")),
+//!     (TakeArc::new(paths).named("paths"), Param::<String>::named("host")),
 //!     (pages.named("pages"),),
-//!     |url: Lent<String>, token: ApiToken| (format!("{url}?token={}", token.0),),
+//!     |path: Lent<String>, host: String| (format!("{host}/{path}"),),
 //! );
 //! # let net = b.build()?;
 //! # Ok::<(), petritype::BuildError>(())
 //! ```
+//!
+//! A parameter is data: a save keeps its value, and a reader of the wire is
+//! shown it. A live thing, a connection say, is made by the transition
+//! function from details held in parameters, and a secret is no parameter's
+//! value.
 //!
 //! A parameter is found by its name, so two parameters of one type need no
 //! newtypes. It is not a place and not an arc: it never appears in
@@ -47,6 +49,8 @@ use crate::keys::{ErasedKeyType, KeyKind, KeyValue, erased_key_type};
 use crate::place::{CloneFn, ErasedToken};
 #[cfg(feature = "serde")]
 use crate::place::{FromJsonFn, ToJsonFn};
+#[cfg(feature = "serde")]
+use crate::read_back::NotKept;
 use crate::sealed::ArcSealed;
 use crate::wiring::Extract;
 
@@ -58,16 +62,15 @@ use crate::wiring::Extract;
 ///
 /// ```
 /// # use petritype::{Lent, NetBuilder, Param, TakeArc};
-/// # #[derive(Clone)] struct Scale(u32);
 /// # let mut b = NetBuilder::new();
 /// # let inbox = b.place::<u32>("Inbox");
 /// # let out = b.place::<u32>("Out");
-/// b.param("scale", Scale(3));
+/// b.param("scale", 3_u32);
 /// b.transition(
 ///     "Scale",
-///     (TakeArc::new(inbox).named("inbox"), Param::<Scale>::named("scale")),
+///     (TakeArc::new(inbox).named("inbox"), Param::<u32>::named("scale")),
 ///     (out.named("out"),),
-///     |n: Lent<u32>, scale: Scale| (*n * scale.0,),
+///     |n: Lent<u32>, scale: u32| (*n * scale,),
 /// );
 /// # let net = b.build()?;
 /// # Ok::<(), petritype::BuildError>(())
@@ -84,12 +87,14 @@ use crate::wiring::Extract;
 /// run on another thread and cannot borrow the net, and a
 /// [`set_param`](crate::Net::set_param) between the launch and the landing
 /// must not change what an airborne function is working with. A
-/// parameter with heavy fields puts them in an `Arc`, as a token does.
+/// parameter with heavy fields puts them in an `Arc`, as a token does, which
+/// serde writes with its `rc` feature.
 ///
 /// # Bounds
 ///
-/// `T: Clone + Send + Sync + 'static`, and deliberately **not** `Debug`: a
-/// parameter may be a secret, and nothing in the engine ever prints one. A
+/// `T: Clone + Send + Sync + 'static`, and those of
+/// [`NetBuilder::param`](crate::NetBuilder::param), which gives the net the
+/// parameter asked for. Not `Debug`: nothing in the engine prints a value. A
 /// visualiser is told the name and the type name
 /// ([`TransitionInfo::params`](crate::TransitionInfo::params)) and no more.
 pub struct Param<T> {
@@ -169,8 +174,8 @@ impl<'a, T: Clone + Send + Sync + 'static> Extract<'a, T> for Param<T> {
 }
 
 /// One parameter as the net holds it: its name, its value erased, the
-/// cloner that copies it for a transition function and, under `serde`, the
-/// codecs that let a JSON command replace it.
+/// cloner that copies it for a transition function and, under `serde`, how a
+/// save and a JSON command write and read it.
 ///
 /// The same hand-rolled vtable idea as [`PlaceMeta`](crate::place::PlaceMeta),
 /// and the same functions ([`clone_of`](crate::place::clone_of),
@@ -193,15 +198,9 @@ pub(crate) struct ParamSlot {
     /// `clone_of::<T>`: what the launch hands the transition function, and
     /// what a [`Snapshot`](crate::Snapshot) takes a copy with.
     pub(crate) clone: CloneFn,
-    /// `to_json_of::<T>`, for a parameter given with
-    /// [`serializable_param`](crate::NetBuilder::serializable_param):
-    /// `Some` exactly for one that may cross a wire.
+    /// How it is written as JSON and read back.
     #[cfg(feature = "serde")]
-    pub(crate) to_json: Option<ToJsonFn>,
-    /// `from_json_of::<T>`, `Some` exactly when
-    /// [`to_json`](ParamSlot::to_json) is.
-    #[cfg(feature = "serde")]
-    pub(crate) from_json: Option<FromJsonFn>,
+    pub(crate) form: ParamForm,
     /// What its type is to a standard filter, read off the type when the
     /// parameter is given: `Some` for a [key type](crate::KeyType) or an
     /// `Option` of one, whatever the value holds, since
@@ -222,6 +221,7 @@ impl ParamSlot {
         type_name: &'static str,
         value: ErasedToken,
         clone: CloneFn,
+        #[cfg(feature = "serde")] form: ParamForm,
     ) -> ParamSlot {
         ParamSlot {
             name,
@@ -230,9 +230,7 @@ impl ParamSlot {
             value,
             clone,
             #[cfg(feature = "serde")]
-            to_json: None,
-            #[cfg(feature = "serde")]
-            from_json: None,
+            form,
             key_type: erased_key_type(type_id),
             key: OnceLock::new(),
         }
@@ -285,9 +283,7 @@ impl Clone for ParamSlot {
             value: self.clone_value(),
             clone: self.clone,
             #[cfg(feature = "serde")]
-            to_json: self.to_json,
-            #[cfg(feature = "serde")]
-            from_json: self.from_json,
+            form: self.form,
             key_type: self.key_type,
             // The copy's key is read from the copy, when a filter asks.
             key: OnceLock::new(),
@@ -295,8 +291,8 @@ impl Clone for ParamSlot {
     }
 }
 
-/// The name and the type name, never the value: a parameter may be a
-/// secret, and there is no `Debug` bound on one anyway (DESIGN §10).
+/// The name and the type name, never the value: there is no `Debug` bound on
+/// one (DESIGN §10).
 impl fmt::Debug for ParamSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ParamSlot")
@@ -329,12 +325,43 @@ pub(crate) fn param_of<'p, T: 'static>(params: &'p [ParamSlot], name: &str) -> O
     param_slot(params, name)?.value.downcast_ref::<T>()
 }
 
-/// The JSON form of a parameter of type `T`, as the protocol writes it:
-/// a length, a [`Duration`](std::time::Duration), as a number of seconds,
-/// and an instant, a [`SystemTime`](crate::SystemTime), as its text,
-/// `YYYY-MM-DDTHH:MM:SS.mmmZ`; any other type as serde writes it.
+/// How a parameter of one type is written into a save, and as a JSON command
+/// carries it, and read back.
 #[cfg(feature = "serde")]
-pub(crate) fn json_codecs<T>() -> (ToJsonFn, FromJsonFn)
+#[derive(Clone, Copy)]
+pub(crate) struct ParamForm {
+    pub(crate) to_json: ToJsonFn,
+    pub(crate) from_json: FromJsonFn,
+    /// Why a save does not keep a value, `None` where it does; a value of
+    /// another type is not judged.
+    pub(crate) not_kept: fn(&dyn std::any::Any) -> Option<NotKept>,
+}
+
+#[cfg(feature = "serde")]
+impl ParamForm {
+    /// The form of `T`, as the protocol writes it: a length, a
+    /// [`Duration`](std::time::Duration), as a number of seconds, and an
+    /// instant, a [`SystemTime`](crate::SystemTime), as its text,
+    /// `YYYY-MM-DDTHH:MM:SS.mmmZ`; any other type as serde writes it.
+    pub(crate) fn of<T>() -> ParamForm
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
+    {
+        let (to_json, from_json) = json_codecs::<T>();
+        ParamForm {
+            to_json,
+            from_json,
+            not_kept: |value| {
+                let (to_json, from_json) = json_codecs::<T>();
+                crate::read_back::not_kept(value.downcast_ref::<T>()?, to_json, from_json)
+            },
+        }
+    }
+}
+
+/// The two halves of [`ParamForm::of`].
+#[cfg(feature = "serde")]
+fn json_codecs<T>() -> (ToJsonFn, FromJsonFn)
 where
     T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync + 'static,
 {
@@ -422,32 +449,48 @@ mod tests {
     #[test]
     fn a_param_describes_itself_by_name_and_type() {
         #[derive(Clone)]
-        struct ApiToken;
+        struct Speed;
 
         let mut specs = Vec::new();
-        ArcSealed::describe(&Param::<ApiToken>::named("token"), &mut specs);
+        ArcSealed::describe(&Param::<Speed>::named("speed"), &mut specs);
         assert_eq!(
             specs,
             [InputSpec::Param {
-                name: "token".to_owned(),
-                type_id: TypeId::of::<ApiToken>(),
-                type_name: type_name::<ApiToken>(),
+                name: "speed".to_owned(),
+                type_id: TypeId::of::<Speed>(),
+                type_name: type_name::<Speed>(),
             }],
         );
     }
 
     #[test]
     fn debug_names_the_type_and_the_name_and_nothing_else() {
-        struct Secret;
-        let printed = format!("{:?}", Param::<Secret>::named("key"));
+        struct Speed;
+        let printed = format!("{:?}", Param::<Speed>::named("key"));
         assert!(
-            printed.contains("Secret") && printed.contains("\"key\""),
+            printed.contains("Speed") && printed.contains("\"key\""),
             "{printed}"
         );
     }
 
     /// A slot holding `value`, as [`NetBuilder::param`](crate::NetBuilder::param)
     /// gives it.
+    #[cfg(feature = "serde")]
+    fn slot<T>(value: T) -> ParamSlot
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Clone + Send + Sync + 'static,
+    {
+        ParamSlot::new(
+            "p".into(),
+            TypeId::of::<T>(),
+            type_name::<T>(),
+            Arc::new(value),
+            crate::place::clone_of::<T>,
+            ParamForm::of::<T>(),
+        )
+    }
+
+    #[cfg(not(feature = "serde"))]
     fn slot<T: Clone + Send + Sync + 'static>(value: T) -> ParamSlot {
         ParamSlot::new(
             "p".into(),
@@ -465,7 +508,10 @@ mod tests {
         assert_eq!(slot(20.5_f64).key(), Some(&KeyValue::Float(20.5)));
         assert_eq!(slot(7_u8).key(), Some(&KeyValue::Int(7)));
         assert_eq!(slot(-3_i64).key(), Some(&KeyValue::Int(-3)));
-        assert_eq!(slot("north").key(), Some(&KeyValue::from("north")));
+        assert_eq!(
+            slot("north".to_owned()).key(),
+            Some(&KeyValue::from("north"))
+        );
         assert_eq!(
             slot("south".to_owned()).key(),
             Some(&KeyValue::from("south"))
@@ -481,7 +527,7 @@ mod tests {
     /// value.
     #[test]
     fn a_parameter_s_kind_is_its_type_s_whatever_it_holds() {
-        assert_eq!(slot("north").key_kind(), Some(KeyKind::Str));
+        assert_eq!(slot("north".to_owned()).key_kind(), Some(KeyKind::Str));
         assert_eq!(slot(7_u8).key_kind(), Some(KeyKind::Int));
         assert_eq!(slot(true).key_kind(), Some(KeyKind::Bool));
         assert_eq!(slot(None::<String>).key_kind(), Some(KeyKind::Str));
@@ -508,6 +554,7 @@ mod tests {
     #[test]
     fn a_parameter_of_another_type_has_no_key_value() {
         #[derive(Clone)]
+        #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
         struct Opaque;
         for slot in [slot(Opaque), slot(200_u64), slot(1.5_f32)] {
             assert_eq!(slot.key_kind(), None, "{}", slot.type_name);
@@ -515,24 +562,14 @@ mod tests {
         }
     }
 
-    /// A parameter that may cross a wire has no kind and no key value
-    /// either when its type is not a key type, whatever its JSON form is: a
+    /// A parameter has no kind and no key value either when its type is not a key type, whatever its JSON form is: a
     /// number, a string, true or false.
     #[cfg(feature = "serde")]
     #[test]
-    fn a_serializable_parameter_of_another_type_has_no_key_value() {
-        use serde::{Serialize, de::DeserializeOwned};
+    fn the_json_form_of_another_type_gives_a_parameter_no_key_value() {
+        use serde::Serialize;
         use serde_json::json;
 
-        fn serializable<T>(value: T) -> ParamSlot
-        where
-            T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
-        {
-            let mut slot = slot(value);
-            slot.to_json = Some(crate::place::to_json_of::<T>);
-            slot.from_json = Some(crate::place::from_json_of::<T>);
-            slot
-        }
         #[derive(Clone, Serialize, serde::Deserialize)]
         struct Threshold(u32);
         #[derive(Clone, Serialize, serde::Deserialize)]
@@ -541,20 +578,23 @@ mod tests {
         struct Open(bool);
 
         for (slot, json) in [
-            (serializable(Threshold(200)), json!(200)),
-            (serializable(Season("Autumn".to_owned())), json!("Autumn")),
-            (serializable(Open(true)), json!(true)),
-            (serializable(200_u64), json!(200)),
+            (slot(Threshold(200)), json!(200)),
+            (slot(Season("Autumn".to_owned())), json!("Autumn")),
+            (slot(Open(true)), json!(true)),
+            (slot(200_u64), json!(200)),
         ] {
-            let to_json = slot.to_json.expect("a parameter that may cross a wire");
-            assert_eq!(to_json(&*slot.value).unwrap(), json, "its JSON form");
+            assert_eq!(
+                (slot.form.to_json)(&*slot.value).unwrap(),
+                json,
+                "its JSON form"
+            );
             assert_eq!(slot.key_kind(), None, "{}", slot.type_name);
             assert_eq!(slot.key(), None, "{}", slot.type_name);
         }
         assert_eq!(
-            serializable(200_u32).key(),
+            slot(200_u32).key(),
             Some(&KeyValue::Int(200)),
-            "a key type that may cross a wire is still its own key value"
+            "a key type is its own key value"
         );
     }
 }

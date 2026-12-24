@@ -198,7 +198,9 @@ impl NetBuilder {
     /// and [`BuildError::PortInGroup`] for a port of a subnet place.
     ///
     /// Then the parameters: [`BuildError::DuplicateParamName`] if two were
-    /// given one name, and [`BuildError::MissingParam`] or
+    /// given one name, with the `serde` feature
+    /// `BuildError::ParamNotSerializable` for the first whose value a save
+    /// does not keep, and [`BuildError::MissingParam`] or
     /// [`BuildError::ParamTypeMismatch`] if a transition asks with a
     /// [`Param<T>`](crate::Param) for a name the net was not given, or for
     /// one at another type: the first offender in transition order, then in
@@ -838,6 +840,16 @@ impl NetBuilder {
             if !seen.insert(slot.name.as_str()) {
                 return Err(BuildError::DuplicateParamName {
                     name: slot.name.clone(),
+                });
+            }
+        }
+        #[cfg(feature = "serde")]
+        for slot in &self.params {
+            if let Some(not_kept) = (slot.form.not_kept)(&*slot.value) {
+                return Err(BuildError::ParamNotSerializable {
+                    net: format!("{:?}", self.net),
+                    name: slot.name.clone(),
+                    why: not_kept.why,
                 });
             }
         }

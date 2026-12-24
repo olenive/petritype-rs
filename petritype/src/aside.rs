@@ -7,8 +7,8 @@
 //! found set aside ([`Aside`]). Whether a token is set aside is read from
 //! its position ([`Marks`]), and each arc's search goes on where a token may
 //! still be found: a position whose token was set aside, or refused by the
-//! arc's filter, stays passed over for as long as the count goes
-//! ([`Walk`]). So a count goes through the tokens about once, and not once
+//! arc's filter or by a guard asked of that token alone, stays passed over
+//! for as long as the count goes ([`Walk`]). So a count goes through the tokens about once, and not once
 //! for each firing it finds.
 
 use std::cell::RefCell;
@@ -35,6 +35,16 @@ impl Marked {
     pub(crate) fn holds(&self, at: usize) -> bool {
         self.at.get(at).copied().unwrap_or(false)
     }
+
+    /// Marks the position `at`: false where it was marked already.
+    fn mark(&mut self, at: usize) -> bool {
+        if self.at.len() <= at {
+            self.at.resize(at + 1, false);
+        }
+        let new = !std::mem::replace(&mut self.at[at], true);
+        self.count += usize::from(new);
+        new
+    }
 }
 
 impl Marks {
@@ -48,13 +58,7 @@ impl Marks {
                 self.0.len() - 1
             }
         };
-        let marked = &mut self.0[index].1;
-        if marked.at.len() <= at {
-            marked.at.resize(at + 1, false);
-        }
-        let new = !std::mem::replace(&mut marked.at[at], true);
-        marked.count += usize::from(new);
-        new
+        self.0[index].1.mark(at)
     }
 
     /// The positions marked in `place`; `None` for none.
@@ -87,6 +91,9 @@ pub(crate) struct Aside {
     /// transition pass over this, each over all the one before it did
     /// ([`counting`](Aside::counting)); `None` for a search of its own.
     walks: Option<Walks>,
+    /// In a count, by the arc, the positions of the tokens that a guard
+    /// asked of the arc's token alone refused ([`refuse`](Aside::refuse)).
+    refused: RefCell<HashMap<usize, Marked>>,
 }
 
 /// The walks of a count, by the arc, by its index, and the values its keys
@@ -107,6 +114,28 @@ impl Aside {
     /// that does not change, and between them this only grows.
     pub(crate) fn counting(&mut self) {
         self.walks.get_or_insert_default();
+    }
+
+    /// Whether the searches are those of a count, the launch's found
+    /// already.
+    pub(crate) fn is_counting(&self) -> bool {
+        self.walks.is_some()
+    }
+
+    /// Has the later searches of a count pass over the token at `at` for the
+    /// arc at `arc`, whose guard, asked of that token alone, refused it: its
+    /// answer stands for them all.
+    pub(crate) fn refuse(&self, arc: usize, at: usize) {
+        if self.is_counting() {
+            self.refused.borrow_mut().entry(arc).or_default().mark(at);
+        }
+    }
+
+    /// Whether a search of the count before refused the token at `at` to the
+    /// arc at `arc` ([`refuse`](Aside::refuse)).
+    pub(crate) fn is_refused(&self, arc: usize, at: usize) -> bool {
+        let refused = self.refused.borrow();
+        refused.get(&arc).is_some_and(|marked| marked.holds(at))
     }
 
     /// The room passed over as if reserved, by place.

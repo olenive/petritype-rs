@@ -40,9 +40,9 @@
 //! The notes go with the answer. A filter is asked once of a token in a
 //! piece of work, whichever transitions carry it: what it answered is read
 //! beside the notes ([`filter_answers`](crate::filter_answers)). So is a
-//! guard, a priority function or a binding function that several transitions
-//! are given, of the same tokens, parameters and levels
-//! ([`shared_answers`](crate::shared_answers)).
+//! guard, a priority function or a binding function, of the same tokens,
+//! parameters and levels ([`shared_answers`](crate::shared_answers)),
+//! whatever dropped the answer it was noted for since.
 //!
 //! An answer of a transition that reads external state holds for the piece
 //! of work it was asked in ([`Work`](crate::clock::Work)): a call into the
@@ -352,9 +352,8 @@ pub(crate) struct Kept {
     /// piece of work under way, whichever transition or net asked
     /// ([`filter_answers`](crate::filter_answers)).
     pub(crate) filter_answers: FilterAnswers,
-    /// What the guards, priority functions and binding functions several
-    /// transitions of this net are given answered in the piece of work
-    /// under way ([`shared_answers`](crate::shared_answers)).
+    /// What the guards, priority functions and binding functions of this
+    /// net answered in the piece of work under way ([`shared_answers`](crate::shared_answers)).
     pub(crate) shared_answers: SharedAnswers,
     /// The tokens of ports of this net whose nets a change of its own
     /// reached, or whose value it replaced, since the net around last
@@ -505,7 +504,7 @@ impl Kept {
             on_param,
             on_level,
             filter_answers: FilterAnswers::default(),
-            shared_answers: SharedAnswers::new(transitions),
+            shared_answers: SharedAnswers::default(),
             changed_at_ports: (0, Vec::new()),
             ports: Vec::new(),
             level_ports: Vec::new(),
@@ -1355,8 +1354,8 @@ impl Net {
         self.priority_in(index, binding, None)
     }
 
-    /// [`priority_now`](Net::priority_now), a function that several
-    /// transitions are given asked once of the same tokens and parameters in
+    /// [`priority_now`](Net::priority_now), its function asked once of the
+    /// same tokens and parameters in
     /// the piece of work under way
     /// ([`shared_answers`](crate::shared_answers)).
     fn priority_once(&self, index: usize, binding: &Found) -> Result<f64, SelectionFailed> {

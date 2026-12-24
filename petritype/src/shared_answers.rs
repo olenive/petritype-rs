@@ -1,9 +1,9 @@
-//! What the guards, priority functions and binding functions that several
-//! transitions of a net are given answered, for one piece of work: each is
-//! asked once there of what it is handed, whichever transition asks
-//! (`rules/nets-and-tokens.md` 14).
+//! What the guards, priority functions and binding functions of a net
+//! answered, for one piece of work: each is asked once there of what it is
+//! handed, whichever transition asks, and however often a change marked that
+//! transition since (`rules/nets-and-tokens.md` 14).
 //!
-//! Two transitions ask one question ([`Question`]) where they are given
+//! Two askings are one question ([`Question`]) where they ask
 //! one function ([`FunctionId`]) and hand it the same: under each name the
 //! same tokens, known by their ids and the net that holds them, a level of
 //! the same figures, or the same parameter. An answer is kept with the net
@@ -15,12 +15,12 @@
 //! for itself: whether a priority is a finite number, and whether the
 //! tokens a binding function gives an arc are what the arc takes.
 //!
-//! A function that one transition alone is given is asked as that
-//! transition's own notes say ([`Notes`](crate::search::Notes)), and
-//! nothing is kept of it here. A filter's answers are kept for every
-//! transition that carries it ([`filter_answers`](crate::filter_answers)).
+//! The notes of a transition's working-out
+//! ([`Notes`](crate::search::Notes)) are read first, and go as a change
+//! marks the transition. A filter's answers are kept by the token
+//! ([`filter_answers`](crate::filter_answers)).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -28,7 +28,6 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::error::Panicked;
 use crate::filter::FunctionId;
 use crate::ids::{PlaceId, TokenId};
-use crate::transition::TransitionSlot;
 
 /// What a function is asked: which function, and what it is handed, in the
 /// order of its arguments.
@@ -84,7 +83,7 @@ impl Answers {
     }
 }
 
-/// A kind of function whose answers are shared, by the type of its answer.
+/// A kind of function whose answers are kept, by the type of its answer.
 pub(crate) trait Answered: Clone {
     fn table(answers: &mut Answers) -> &mut Table<Self>;
 }
@@ -107,46 +106,23 @@ impl Answered for Given {
     }
 }
 
-/// The answers kept with one net, and which of its functions they are of.
+/// The answers kept with one net.
 #[derive(Debug, Default)]
 pub(crate) struct SharedAnswers {
-    /// The guards, priority functions and binding functions that two
-    /// transitions of the net or more are given.
-    functions: HashSet<FunctionId>,
     answers: Mutex<Answers>,
 }
 
 impl SharedAnswers {
-    /// What a net of `transitions`, just built, keeps: no answer yet.
-    pub(crate) fn new(transitions: &[TransitionSlot]) -> SharedAnswers {
-        let mut given = HashSet::new();
-        let mut functions = HashSet::new();
-        for slot in transitions {
-            let own: HashSet<FunctionId> = functions_of(slot).collect();
-            functions.extend(own.into_iter().filter(|&function| !given.insert(function)));
-        }
-        SharedAnswers {
-            functions,
-            answers: Mutex::default(),
-        }
-    }
-
     fn lock(&self) -> MutexGuard<'_, Answers> {
         self.answers.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Whether several transitions are given `function`.
-    fn shares(&self, function: FunctionId) -> bool {
-        !self.functions.is_empty() && self.functions.contains(&function)
     }
 
     /// What `function` answers to the question of what `handed` says, with
     /// its gives: what it answered in the pieces of work `works`, whose
     /// answers hold now, to whichever transition asked, or what `ask`, which
     /// asks it, answers, kept from here. What it failed with before goes on
-    /// again, as a panic with the same words. A function one transition
-    /// alone is given is asked and nothing is kept, and so is every one
-    /// outside any piece of work, `None`.
+    /// again, as a panic with the same words. Outside any piece of work,
+    /// `None`, it is asked and nothing is kept.
     pub(crate) fn once<A: Answered>(
         &self,
         function: FunctionId,
@@ -154,7 +130,7 @@ impl SharedAnswers {
         handed: impl FnOnce() -> (Vec<Part>, Vec<usize>),
         ask: impl FnOnce() -> A,
     ) -> A {
-        let Some(works) = works.filter(|_| self.shares(function)) else {
+        let Some(works) = works else {
             return ask();
         };
         let (handed, gives) = handed();
@@ -218,16 +194,4 @@ impl SharedAnswers {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// The designer's guards, priority function and binding function `slot` is
-/// given; its filters, whose answers are kept apart, are not among them.
-fn functions_of(slot: &TransitionSlot) -> impl Iterator<Item = FunctionId> + '_ {
-    let guards = slot.asked.iter().map(|asked| asked.function.id());
-    let priority = slot.priority.function().map(crate::PriorityFunction::id);
-    let binding = slot
-        .binding_function
-        .as_deref()
-        .and_then(crate::BindingFunction::id);
-    guards.chain(priority).chain(binding)
 }

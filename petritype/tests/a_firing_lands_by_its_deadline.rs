@@ -9,17 +9,17 @@
 //! run wakes for it. None of it sleeps: clocks stand still or follow a
 //! `ManualTime`, and gates hold functions open.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
-    AskFiring, BuildError, Clock, DeadlineFailed, DeadlinePassed, Event, ExternalState,
-    FailureKind, FiringFailed, FiringInfo, FunctionUse, Guard, Launch, Lent, Loan, ManualTime, Net,
-    NetBuilder, NetError, Outcome, Parameter, TakeArc, TimedOut, Timing, TimingRefusal,
-    TransitionId, control::Value,
+    AskFiring, BuildError, Clock, DeadlineFailed, DeadlinePassed, DueKind, Event, ExternalState,
+    FailureKind, FiringFailed, FiringId, FiringInfo, FunctionUse, Guard, Launch, Lent, Loan,
+    ManualTime, Net, NetBuilder, NetError, Outcome, Parameter, Stepping, TakeArc, TimedOut, Timing,
+    TimingRefusal, TransitionId, Waiting, control::Value,
 };
 
 mod support;
@@ -1188,6 +1188,128 @@ fn what_is_due_at_one_instant_in_one_net_comes_in_order() {
             other => panic!("due first, not {other:?}"),
         }
         gate.open();
+    }
+}
+
+/// `b` with `Charge`, whose next try is due ten seconds after its first
+/// failed, and `Glaze`, whose deadline is ten seconds after its launch:
+/// inline, two tries each, the first failing.
+fn a_try_and_a_deadline(b: &mut NetBuilder) {
+    for (name, wait) in [("Charge", 10), ("Glaze", 60)] {
+        let from = b.place::<u32>(format!("{name} in"));
+        b.seed(from, [1]);
+        let tried = AtomicBool::new(false);
+        let mut t = b.transition(
+            name,
+            (TakeArc::new(from).named("n"),),
+            (),
+            move |_: Lent<u32>| match tried.swap(true, Ordering::SeqCst) {
+                true => Ok(()),
+                false => Err(std::io::Error::other("not yet")),
+            },
+        );
+        t.inline()
+            .tries(2)
+            .wait_between_tries(Timing::after(secs(wait)));
+        if name == "Glaze" {
+            t.net_time_deadline(Timing::after(secs(10)));
+        }
+    }
+}
+
+/// `Charge` and `Glaze` of `net` fired, `first` first.
+fn both_fired(net: &mut Net, first: &str) {
+    let second = if first == "Glaze" { "Charge" } else { "Glaze" };
+    for name in [first, second] {
+        let transition = net.transition_named(name).unwrap();
+        let firing = net.fire(transition).unwrap().expect("named");
+        assert!(firing.is_between_tries());
+    }
+}
+
+/// Where one firing's deadline and another's next try are due at one
+/// instant, the deadline comes first, whichever firing was launched first:
+/// a refused `advance` names it; a net that a firing holds, in which neither
+/// can happen, is said to wait for it; and the next call that lands fails
+/// that firing before it launches the try (`rules/firing.md` 2).
+#[test]
+fn a_deadline_comes_before_another_firing_s_try_due_at_the_same_instant() {
+    let at = nine() + secs(10);
+    for first in ["Charge", "Glaze"] {
+        let mut b = still();
+        a_try_and_a_deadline(&mut b);
+        let mut net = b.build().unwrap();
+        net.record_events(true);
+        both_fired(&mut net, first);
+        let glaze = net.transition_named("Glaze").unwrap();
+        let of_glaze = FiringId::new(if first == "Glaze" { 1 } else { 2 });
+        assert_eq!(net.next_due(), Some(at), "{first}");
+        for reached in [false, true] {
+            if reached {
+                assert_eq!(net.advance().unwrap(), at, "{first}");
+            }
+            match net.advance_to(at + secs(1)) {
+                Err(NetError::DueFirst(due)) => {
+                    assert_eq!((due.transition, due.due), (glaze, at), "{first}");
+                    let words = format!(
+                        "firing {of_glaze} of transition \"Glaze\" reaches its net_time_deadline at"
+                    );
+                    assert!(due.to_string().contains(&words), "{first}: {due}");
+                }
+                other => panic!("{first}: due first, not {other:?}"),
+            }
+        }
+        net.drain_events().for_each(drop);
+        net.catch_up().unwrap();
+        let told: Vec<&str> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::Failed { transition, .. } if transition == glaze => Some("Glaze failed"),
+                Event::TryLaunched { .. } => Some("Charge tried"),
+                Event::Landed { .. } => Some("Charge landed"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            ["Glaze failed", "Charge tried", "Charge landed"],
+            "{first}"
+        );
+
+        // The same net, its token taken by a reservation as they come due.
+        let mut inner = NetBuilder::new();
+        a_try_and_a_deadline(&mut inner);
+        let mut b = still();
+        let [shop, moved] = ["Shop", "Moved"].map(|name| {
+            let place = b.place_nested::<Net>(name);
+            b.stepping(place, Stepping::Passive);
+            place
+        });
+        b.seed(shop, [inner.build().unwrap()]);
+        let carry = b
+            .transition(
+                "Carry",
+                (TakeArc::new(shop).named("shop"),),
+                (moved.named("moved").passing_on("shop"),),
+                |shop: Lent<Net>| (shop.pass_on(),),
+            )
+            .waits_for_launch()
+            .id();
+        let mut net = b.build().unwrap();
+        let token = net.tokens(shop.id()).next().unwrap().0;
+        net.nested_scope(shop.id(), token, |nets| both_fired(nets[0].1, first))
+            .unwrap();
+        net.fire(carry).unwrap().expect("reserved");
+        assert_eq!(net.advance().unwrap(), at, "{first}");
+        let waits = match net.waiting() {
+            Some(Waiting::Launch(launch)) => launch.clock.expect("and for the clock"),
+            other => panic!("{first}: waits for the clock, not {other:?}"),
+        };
+        assert_eq!(
+            (waits.at, waits.what),
+            (at, DueKind::Deadline(of_glaze)),
+            "{first}"
+        );
     }
 }
 

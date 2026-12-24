@@ -1225,7 +1225,11 @@ fn a_cancel_tells_the_return_of_an_abandoned_function_where_nothing_is_under_way
                     let work = desk.transition_named("Work").unwrap();
                     let firing = desk.fire(work).unwrap().expect("named");
                     gate.arrivals(1);
-                    assert_eq!(desk.cancel_in_flight(), [firing.clone()], "{case}");
+                    assert_eq!(
+                        desk.cancel_in_flight(),
+                        std::slice::from_ref(&firing),
+                        "{case}"
+                    );
                     assert_eq!(desk.abandoned().len(), 1, "{case}");
                     ((firing.id(), work), desk.id())
                 });

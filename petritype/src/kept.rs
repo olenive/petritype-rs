@@ -381,9 +381,10 @@ pub(crate) struct Kept {
     readiness: Mutex<Option<std::sync::Arc<crate::summary::Summary>>>,
     /// Per transition, by index, for one that reads external state with a
     /// `recheck_every`: the instant on the net's clock its last answer
-    /// holds until, set each time it is asked. What is due: kept while the
-    /// answer is forgotten or marked, since forgetting asks nothing, and
-    /// replaced only as the transition is asked again.
+    /// holds until, set each time it is asked, and `None` once an asking
+    /// failed, which gave no answer. What is due: kept while the answer is
+    /// forgotten or marked, since forgetting asks nothing, and replaced only
+    /// as the transition is asked again.
     rechecks: Mutex<Vec<Option<SystemTime>>>,
     /// Per transition, by index, whether it is timed; empty in a net with
     /// none, which then pays nothing for timing.
@@ -1079,6 +1080,9 @@ impl Net {
                         answer
                     }
                     Err(payload) => {
+                        // Asked too, and with no answer to hold for a time:
+                        // the recheck that was due is over, and none is next.
+                        self.kept.rechecks()[index] = None;
                         let (fault, payload) = Fault::of_payload(payload);
                         let failed = Answer::failed(
                             fault,

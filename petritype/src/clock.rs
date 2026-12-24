@@ -1360,7 +1360,8 @@ impl Net {
     /// transition that reads external state
     /// ([`ExternalState::recheck_every`](crate::ExternalState::recheck_every)),
     /// once asked: due when its answer runs out, it has happened once the
-    /// transition is asked again, in its net's next piece of work; and the
+    /// transition is asked again, in its net's next piece of work, also
+    /// where that asking fails, which sets no next one; and the
     /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) of
     /// a firing in flight, which has happened once the firing has ended,
     /// landed or failed. Among instants alike, the net's own comes first,

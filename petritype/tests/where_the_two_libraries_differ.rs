@@ -108,6 +108,32 @@ fn the_time_until_a_recheck_is_real_time_and_counts_a_timed_transition() {
     }
 }
 
+/// `Net::recheck_in` asks what reads external state, and fails with a guard
+/// that panics as it is asked, as every reading that needs its answer does.
+/// Python's passes over that transition and tells the next recheck.
+#[test]
+fn the_time_until_a_recheck_fails_with_the_guard_it_asks() {
+    use petritype::{ExternalState, Guard};
+    let mut b = NetBuilder::new();
+    let sky = b.place::<u32>("Sky");
+    b.seed(sky, [1]);
+    b.transition(
+        "Look",
+        (TakeArc::new(sky).named("sky"),),
+        (),
+        |_: Lent<u32>| (),
+    )
+    .guard(Guard::function("clear", ("sky",), |_: &u32| -> bool {
+        panic!("no view")
+    }))
+    .reads_external_state(ExternalState::new().recheck_every(Duration::from_secs(10)));
+    let net = b.build().expect("it builds");
+    let asked = std::panic::AssertUnwindSafe(|| net.recheck_in());
+    let panic = std::panic::catch_unwind(asked).expect_err("the guard's failure goes on");
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"no view"));
+    assert_eq!(net.next_due(), None, "and ends the recheck");
+}
+
 /// An output arc of a least of 2 and a most of as many as an arc of one
 /// token took, which no firing could keep to, is refused when the net is
 /// built, where Python builds it.

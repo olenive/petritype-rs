@@ -69,7 +69,9 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
 11. A key with a fraction is compared by order only, never for equality.
     A key that is true or false has no order.
 12. A token with a key that is not finite is refused wherever it would
-    enter a place, and a firing that would land it fails. A key that
+    enter a place, and a firing that would land it fails; one a
+    transition function puts into a net it took is refused as it is put,
+    and fails the try (`nets-inside-nets.md` 15). A key that
     cannot be worked out again as a net its token carries changes, its
     function raising or answering a key that is not finite, fails there:
     - The change stands.

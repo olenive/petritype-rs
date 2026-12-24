@@ -154,8 +154,9 @@ parameter in angle brackets: `lands by after <grace>`.
     for a firing to let go, what a net waits for on the clock, the held
     net itself included and whatever is in flight, is the first thing
     that does, its instant and that firing. A held net asked itself
-    answers so only where nothing in it is enabled; else it answers
-    that it is held, the first of the list below.
+    answers so only where nothing in it is enabled or waits for a
+    launch; else it answers that it is held, the first of the list
+    below.
 
     What a net waits for is told where one more round of a run would
     launch nothing, counted as rule 21 counts it except for the threads
@@ -163,8 +164,9 @@ parameter in angle brackets: `lands by after <grace>`.
     from the net asked down: the first that holds of these, in this
     order:
     - the net asked itself, where a firing holds it
-      (`nets-inside-nets.md` 5, 20) and it has something enabled: that
-      firing, since nothing there launches, a reservation included;
+      (`nets-inside-nets.md` 5, 20) and it has something enabled, or a
+      firing reserved whose cancel was not asked: that firing, since
+      nothing there launches;
     - a firing reserved whose cancel was not asked (`firing.md` 9, 23),
       with the clock beside it;
     - what was due by a run's instant, or is due in a net held;
@@ -181,7 +183,8 @@ parameter in angle brackets: `lands by after <grace>`.
     The tries and those deadlines in the nets of passive places count
     too, since it launches and fails them there (`nets-inside-nets.md`
     22), and so do the next try and the deadline of a firing around that
-    holds the run's net.
+    holds the run's net. A run that waits for a firing in flight wakes
+    for those tries and deadlines too.
 
     Given an instant to run until, a run launches nothing once that
     instant has passed, a due try included, and names what was due by

@@ -92,9 +92,11 @@ nor a subnet place has a dashed outline.
       follows an input arc;
     - an entry whose number follows an input arc, or that passes on,
       where the reaching arc takes other than exactly one token.
-15. Each of these is refused as it is made, and fails the firing,
+15. Each of these is refused as it is made, and fails the firing's try,
     whatever the function makes of the refusal:
     - a change at a place the reach does not name or the net lacks;
+    - a put of a token not of its place's type, or whose key cannot be
+      read (`nets-and-tokens.md` 12);
     - a put beyond an entry's most, or where it puts nothing;
     - a removal beyond an entry's most, or where it removes nothing;
     - a removal of a token the place does not hold, of a token a firing

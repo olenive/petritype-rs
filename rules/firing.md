@@ -37,7 +37,10 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
 
    A run with no instant to run until (`time.md`), and not meant to go
    on until stopped, ends at a limit it was given or once nothing it can
-   launch or land remains. A run on a net inside another that ends while
+   launch or land remains. Once its limit on launches is spent it takes
+   no command given to it, the one whose launch spent it being the
+   last: they wait, in the order given, for the next run
+   (`from-outside.md` 7). A run on a net inside another that ends while
    all it would launch waits for a thread that a firing outside that net
    has is not at rest, and says so (`time.md` 20). A run about to end or
    to sleep (`time.md` 21) asks nothing again: it rests on its round's
@@ -312,8 +315,10 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     holds its tokens and room, takes no thread, runs no transition
     function and no real-time limit, counts against auto-concurrency,
     holds back nothing of lower priority, is cancelled by its id, and
-    whatever is refused while a firing is reserved is refused. It
-    differs from a reservation in three ways:
+    whatever is refused while a firing is reserved is refused, the
+    refusal saying that the firing is between tries. It holds what it
+    took until it lands, fails for good or is cancelled. It differs from
+    a reservation in three ways:
 
     - its next try is due at an instant (`time.md` 24);
     - its deadline still holds (`time.md` 17);

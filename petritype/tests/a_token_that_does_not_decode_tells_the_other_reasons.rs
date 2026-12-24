@@ -15,38 +15,32 @@ use petritype::{
 use serde_json::{Value, json};
 
 /// A reason by its kind, as its variant names it.
-fn kind(reason: &CommandError) -> &'static str {
+fn kind(reason: &NetError) -> &'static str {
     match reason {
-        CommandError::InvalidToken { .. } => "InvalidToken",
-        CommandError::Net(reason) => match reason {
-            NetError::KeyRefused { .. } => "KeyRefused",
-            NetError::EncapsulatedNet {
-                why: EncapsulatedRefusal::NotAPort,
-                ..
-            } => "NotAPort",
-            NetError::EncapsulatedNet {
-                why: EncapsulatedRefusal::Around { .. },
-                ..
-            } => "Around",
-            NetError::NoSuchToken { .. } => "NoSuchToken",
-            NetError::PlaceFull { .. } => "PlaceFull",
-            NetError::BelowMinimum { .. } => "BelowMinimum",
-            NetError::BeingRead { .. } => "BeingRead",
-            other => panic!("no reason here: {other}"),
-        },
-        other => panic!("no reason of a write: {other}"),
+        NetError::InvalidToken { .. } => "InvalidToken",
+        NetError::KeyRefused { .. } => "KeyRefused",
+        NetError::EncapsulatedNet {
+            why: EncapsulatedRefusal::NotAPort,
+            ..
+        } => "NotAPort",
+        NetError::EncapsulatedNet {
+            why: EncapsulatedRefusal::Around { .. },
+            ..
+        } => "Around",
+        NetError::NoSuchToken { .. } => "NoSuchToken",
+        NetError::PlaceFull { .. } => "PlaceFull",
+        NetError::BelowMinimum { .. } => "BelowMinimum",
+        NetError::BeingRead { .. } => "BeingRead",
+        other => panic!("no reason here: {other}"),
     }
 }
 
 fn kinds(refused: &CommandError) -> Vec<&'static str> {
-    let CommandError::InvalidToken { also, .. } = refused else {
+    let CommandError::Net(first @ NetError::InvalidToken { also, .. }) = refused else {
         panic!("a token that does not decode leads: {refused}");
     };
-    assert!(also.iter().all(|each| match each {
-        CommandError::InvalidToken { also, .. } => also.is_empty(),
-        _ => true,
-    }));
-    std::iter::once(refused).chain(&**also).map(kind).collect()
+    assert!(also.iter().all(|each| each.reasons().count() == 1));
+    first.reasons().map(kind).collect()
 }
 
 /// What the key function was asked, in order.

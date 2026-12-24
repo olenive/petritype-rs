@@ -585,6 +585,8 @@ mod kept;
 mod keys;
 mod lent;
 mod limits;
+#[cfg(feature = "serde")]
+mod load;
 mod loan;
 #[cfg(feature = "serde")]
 mod marking;

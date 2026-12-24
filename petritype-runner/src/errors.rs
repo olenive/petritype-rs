@@ -34,13 +34,6 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             CommandError::NoSuchPlaceName { .. } => ErrorCode::UnknownPlace,
             CommandError::NoSuchTransitionName { .. } => ErrorCode::UnknownTransition,
             CommandError::NotSerializable { .. } => ErrorCode::NotSerializable,
-            // Also a nested token whose saved net the core refuses
-            // (PROTOCOL.md §12.5): an unknown template, a parameter the
-            // template does not declare, an unknown inner place, an inner
-            // token that does not decode. The core reports each through the
-            // token's `Deserialize`, so each is the token that did not
-            // decode.
-            CommandError::InvalidToken { .. } => ErrorCode::InvalidToken,
             // A name no parameter of the net goes by: the runtime can set
             // parameters (§6.4), the request named one that is not there.
             // The shared transcript `05_nested_nets.json` pins it.
@@ -77,6 +70,13 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // finite or a key function that panics on it: the token brought
             // is refused, as one that does not decode is.
             NetError::KeyRefused { .. } => ErrorCode::InvalidToken,
+            // Also a nested token whose saved net the core refuses
+            // (PROTOCOL.md §12.5): an unknown template, a parameter the
+            // template does not declare, an unknown inner place, an inner
+            // token that does not decode. The core reports each through the
+            // token's `Deserialize`, so each is the token that did not
+            // decode.
+            NetError::InvalidToken { .. } => ErrorCode::InvalidToken,
             // A launch while a function the engine abandoned has not
             // returned (§6.3).
             NetError::FunctionStillRunning(_) => ErrorCode::FunctionStillRunning,
@@ -1135,7 +1135,10 @@ mod tests {
             ),
         ] {
             let e = inject_net(saved).expect_err(why);
-            assert!(matches!(e, CommandError::InvalidToken { .. }), "{why}: {e}");
+            assert!(
+                matches!(e, CommandError::Net(NetError::InvalidToken { .. })),
+                "{why}: {e}"
+            );
             assert_eq!(command(e), ErrorCode::InvalidToken, "{why}");
         }
     }

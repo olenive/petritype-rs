@@ -1335,8 +1335,9 @@ fn a_library_error_a_transition_function_returns_names_each_place_and_transition
         // the way to it, as the error's own words name it.
         (
             "function-in-flight",
-            "transition \"Turn\" is in flight in a net that is not loaded, the subnet of place \
-             \"Yard\"",
+            "subnet place \"Yard\" holds a net built without a template, so it has no saved form to \
+             load; also, firing 1 of transition \"Turn\" is in flight in a net that is not loaded, \
+             the subnet of place \"Yard\", until it lands",
         ),
         (
             "weigh",

@@ -704,13 +704,15 @@ fn an_error_of_the_json_route_names_its_place_alone_and_keeps_its_display() {
     };
     let place = |n: u32| -> PlaceId { serde_json::from_value(json!(n)).expect("a place id") };
     let parse = || serde_json::from_str::<u32>("\"seven\"").unwrap_err();
-    let subnet = CommandError::CannotLoadSubnet {
+    let subnet = CommandError::Net(NetError::CannotLoadSubnet {
         place: place(4),
         name: "Branch".into(),
         source: Box::new(CommandError::NoSuchPlaceName {
             name: "Shelf".into(),
+            also: Box::default(),
         }),
-    };
+        also: Box::default(),
+    });
     let encode = CommandError::CannotEncodeToken {
         place: place(2),
         name: "Tally".into(),
@@ -731,9 +733,8 @@ fn an_error_of_the_json_route_names_its_place_alone_and_keeps_its_display() {
         ),
         (
             subnet,
-            "place \"Branch\" (PlaceId(4)): the saved subnet does not load: no place named \
-             \"Shelf\"",
-            "place \"Branch\": the saved subnet does not load: no place named \"Shelf\"",
+            "in subnet place \"Branch\" (PlaceId(4)): no place named \"Shelf\"",
+            "in subnet place \"Branch\": no place named \"Shelf\"",
         ),
         (
             encode,
@@ -800,15 +801,16 @@ fn a_net_with_a_subnet_in_flight() -> (Net, petritype::NetId) {
 #[test]
 fn a_firing_in_flight_in_a_subnet_names_the_subnet_by_where_it_is_not_by_its_place_id() {
     let (mut built, yard) = a_net_with_a_subnet_in_flight();
-    // Refused before the marking is read.
+    // Its subnet, which no template built, has no saved form either.
     let refused = built
         .import_marking(&petritype::Marking::new())
         .expect_err("in flight");
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Turn\" (TransitionId(0)) is in flight in net \"{yard:?}\", the subnet of \
-             place \"Yard\""
+            "subnet place \"Yard\" (PlaceId(0)) holds a net built without a template, so it has no \
+             saved form to load; also, firing 1 of transition \"Turn\" is in flight in net \
+             \"{yard:?}\", the subnet of place \"Yard\", until it lands"
         ),
         "the error's own words"
     );
@@ -818,8 +820,8 @@ fn a_firing_in_flight_in_a_subnet_names_the_subnet_by_where_it_is_not_by_its_pla
     net.record_events(true);
     let said = fail_use(&mut net);
     let subnet = said[0]
-        .strip_prefix("transition \"Turn\" is in flight in <")
-        .and_then(|rest| rest.strip_suffix(">, the subnet of place \"Yard\""))
+        .split_once("; also, firing 1 of transition \"Turn\" is in flight in <")
+        .and_then(|(_, rest)| rest.strip_suffix(">, the subnet of place \"Yard\", until it lands"))
         .and_then(|net| net.split_once(' '));
     assert!(
         subnet.is_some_and(|(id, name)| name == format!("NetId({id})")),

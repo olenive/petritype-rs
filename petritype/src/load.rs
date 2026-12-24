@@ -1,0 +1,640 @@
+//! The one ordered check of a load (`rules/from-outside.md` 13): of a
+//! marking into a net that lives ([`Net::import_marking`]), of a saved form
+//! as a net is restored, and of a subnet's saved form within either, at any
+//! depth.
+//!
+//! A load is checked whole before anything changes, each designer's function
+//! asked once. A refused one asks nothing more, and tells every reason that
+//! holds, in the order of a refused write's
+//! ([`outside`](crate::outside)): what the form names that is not there,
+//! told alone; what is given; the net's definition; the places' capacities;
+//! the firings under way. A subnet's reason is told within its subnet
+//! place, as [`NetError::CannotLoadSubnet`].
+
+use std::collections::{BTreeSet, VecDeque};
+
+use serde_json::{Map, Value};
+
+use crate::encapsulated::IMPORT;
+use crate::error::{CommandError, EncapsulatedRefusal, NetError, PathStep};
+use crate::ids::{PlaceId, TransitionId};
+use crate::marking::Marking;
+use crate::net::{CheckedToken, Net};
+use crate::outside::Way;
+use crate::place::{ErasedToken, count_u32};
+use crate::template::landed_counts;
+use crate::transition::Counts;
+
+/// What a load gives one net: a saved form's parts, as they were given.
+pub(crate) struct Form<'a> {
+    /// The template it names, where it is a saved form.
+    template: Option<Option<&'a Value>>,
+    marking: Marked<'a>,
+    params: Option<&'a Value>,
+    switched_on: Option<&'a Value>,
+    counts: Option<&'a Value>,
+}
+
+/// The marking of a [`Form`].
+#[derive(Clone, Copy)]
+enum Marked<'a> {
+    /// Of a subnet the marking around it does not mention: every place empty.
+    LeftOut,
+    Whole(&'a Marking),
+    /// As a saved form gives it, `None` where it has none.
+    Json(Option<&'a Value>),
+}
+
+impl<'a> Marked<'a> {
+    /// The places it names.
+    fn names(self) -> Vec<&'a str> {
+        match self {
+            Marked::Whole(marking) => marking.iter().map(|(name, _)| name).collect(),
+            Marked::Json(Some(Value::Object(places))) => {
+                places.keys().map(String::as_str).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The tokens it gives a place, none where it does not name it; or what
+    /// it gives that is no list.
+    fn get(self, place: &str) -> Option<Result<&'a [Value], &'a Value>> {
+        match self {
+            Marked::Whole(marking) => marking.get(place).map(Ok),
+            Marked::Json(Some(Value::Object(places))) => {
+                places.get(place).map(|given| match given {
+                    Value::Array(tokens) => Ok(tokens.as_slice()),
+                    other => Err(other),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The saved form it gives a subnet place: a list of one object; `None`
+    /// for anything else.
+    fn subnet(self, place: &str) -> Option<&'a Map<String, Value>> {
+        match self.get(place) {
+            Some(Ok([Value::Object(form)])) => Some(form),
+            _ => None,
+        }
+    }
+}
+
+impl<'a> Form<'a> {
+    /// A marking alone, which sets nothing else of its net.
+    pub(crate) fn of_marking(marking: &'a Marking) -> Form<'a> {
+        Form::unsaved(Marked::Whole(marking))
+    }
+
+    /// A saved form.
+    pub(crate) fn of_saved(form: &'a Map<String, Value>) -> Form<'a> {
+        Form {
+            template: Some(form.get("template")),
+            marking: Marked::Json(form.get("marking")),
+            params: form.get("params"),
+            switched_on: form.get("switched_on"),
+            counts: form.get("counts"),
+        }
+    }
+
+    fn unsaved(marking: Marked<'a>) -> Form<'a> {
+        Form {
+            template: None,
+            marking,
+            params: None,
+            switched_on: None,
+            counts: None,
+        }
+    }
+}
+
+/// A form decoded for one net, ready to go in: what [`Net::judge_load`]
+/// makes and [`Net::load_form`] puts in.
+pub(crate) struct DecodedForm {
+    pub(crate) marking: Decoded,
+    /// The parameters, by the index of each one's slot.
+    pub(crate) params: Vec<(usize, ErasedToken)>,
+    pub(crate) switched_on: Vec<(TransitionId, bool)>,
+    /// Every transition's counts in declaration order, or `None` to leave
+    /// them as they are, where the form is no saved one.
+    pub(crate) counts: Option<Vec<Counts>>,
+}
+
+/// A marking decoded for one net.
+#[derive(Default)]
+pub(crate) struct Decoded {
+    /// Every place's incoming tokens, in id order, each with the key values
+    /// worked out for it: empty for a port's place and for a subnet place.
+    pub(crate) tokens: Vec<Vec<CheckedToken>>,
+    /// What goes into each subnet, by the index of its subnet place.
+    pub(crate) subnets: Vec<(usize, DecodedForm)>,
+}
+
+/// What refuses a load, by kind, as it is found.
+#[derive(Default)]
+struct Found {
+    tokens: Vec<CommandError>,
+    keys: Vec<CommandError>,
+    nets: Vec<CommandError>,
+    params: Vec<CommandError>,
+    /// The switches and the counts.
+    counts: Vec<CommandError>,
+    definition: Vec<CommandError>,
+    limits: Vec<CommandError>,
+}
+
+impl Found {
+    /// Adds what refuses the load of the subnet of `place`, in its turn.
+    fn within(&mut self, place: PlaceId, name: &str, inner: Found) {
+        for (all, inner) in [
+            (&mut self.tokens, inner.tokens),
+            (&mut self.keys, inner.keys),
+            (&mut self.nets, inner.nets),
+            (&mut self.params, inner.params),
+            (&mut self.counts, inner.counts),
+            (&mut self.definition, inner.definition),
+            (&mut self.limits, inner.limits),
+        ] {
+            all.extend(
+                inner
+                    .into_iter()
+                    .map(|reason| in_subnet(place, name, reason)),
+            );
+        }
+    }
+}
+
+/// `why` the subnet of `place` does not load.
+fn in_subnet(
+    place: PlaceId,
+    name: &str,
+    why: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+) -> CommandError {
+    CommandError::Net(NetError::CannotLoadSubnet {
+        place,
+        name: name.to_owned(),
+        source: why.into(),
+        also: Box::default(),
+    })
+}
+
+/// A part of a saved form that is not of its shape.
+fn malformed(what: &str, why: String) -> CommandError {
+    CommandError::Net(NetError::MalformedSave {
+        what: what.to_owned(),
+        why,
+        also: Box::default(),
+    })
+}
+
+/// What a JSON value is, in words.
+fn a_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "true or false",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// The keys of a part of a form that is an object.
+fn keys(part: Option<&Value>) -> impl Iterator<Item = &String> {
+    part.and_then(Value::as_object)
+        .into_iter()
+        .flat_map(Map::keys)
+}
+
+/// The landed and failed firings an entry of `counts` says: both, whole
+/// numbers from 0, and nothing else.
+fn counts_of(entry: &Value) -> Option<Counts> {
+    let entry = entry.as_object().filter(|entry| entry.len() == 2)?;
+    let count = |name: &str| entry.get(name)?.as_u64();
+    Some(landed_counts(count("landed")?, count("failed")?))
+}
+
+impl Net {
+    /// `form` decoded for this net, or every reason it is refused for, in
+    /// order, with nothing changed.
+    pub(crate) fn judge_load(&self, form: &Form<'_>) -> Result<DecodedForm, Vec<CommandError>> {
+        let (mut absent, mut others) = (Vec::new(), Vec::new());
+        self.not_there(form, &mut absent, &mut others);
+        absent.append(&mut others);
+        if !absent.is_empty() {
+            return Err(absent);
+        }
+        if let Some(unread) = self.never_decoded() {
+            return Err(vec![unread]);
+        }
+        let mut found = Found::default();
+        let decoded = self.decode_form(form, &mut found);
+        let mut reasons = found.tokens;
+        reasons.extend(found.keys);
+        reasons.extend(found.nets);
+        reasons.extend(found.params);
+        reasons.extend(found.counts);
+        reasons.extend(found.definition);
+        let around = std::iter::successors(self.live_shield(), |shield| shield.outer.clone());
+        reasons.extend(around.map(|around| {
+            CommandError::Net(NetError::EncapsulatedNet {
+                net: self.display_name(),
+                place: None,
+                act: IMPORT,
+                why: EncapsulatedRefusal::Around {
+                    net: around.name.clone(),
+                },
+                also: Box::default(),
+            })
+        }));
+        reasons.extend(found.limits);
+        reasons.extend(self.under_a_load().into_iter().map(CommandError::Net));
+        if reasons.is_empty() {
+            Ok(decoded)
+        } else {
+            Err(reasons)
+        }
+    }
+
+    /// Adds to `absent` each name `form` gives of what this net lacks, its
+    /// parameters, transitions and places, each kind in name order, and then
+    /// its subnets', in the order of their places; and to `others` each
+    /// subnet's form saved from another template than built it, whose names
+    /// are then not looked at.
+    fn not_there(
+        &self,
+        form: &Form<'_>,
+        absent: &mut Vec<CommandError>,
+        others: &mut Vec<CommandError>,
+    ) {
+        let params: BTreeSet<&String> = keys(form.params).collect();
+        absent.extend(
+            params
+                .into_iter()
+                .filter(|name| crate::param::param_slot_index(&self.params, name).is_none())
+                .map(|name| CommandError::NoSuchParamName { name: name.clone() }),
+        );
+        let transitions: BTreeSet<&String> =
+            keys(form.switched_on).chain(keys(form.counts)).collect();
+        absent.extend(
+            transitions
+                .into_iter()
+                .filter(|name| self.transition_named(name).is_none())
+                .map(|name| CommandError::NoSuchTransitionName { name: name.clone() }),
+        );
+        let places: BTreeSet<&str> = form.marking.names().into_iter().collect();
+        absent.extend(
+            places
+                .into_iter()
+                .filter(|name| self.place_named(name).is_none())
+                .map(|name| CommandError::NoSuchPlaceName {
+                    name: name.to_owned(),
+                    also: Box::default(),
+                }),
+        );
+        for (index, slot) in self.places.iter().enumerate() {
+            let Some(subnet) = &slot.subnet else { continue };
+            let (Some(built), Some(saved)) =
+                (subnet.net.template(), form.marking.subnet(&slot.meta.name))
+            else {
+                continue;
+            };
+            let place = PlaceId(index as u32);
+            let name = &slot.meta.name;
+            if let Some(Value::String(template)) = saved.get("template")
+                && template != built
+            {
+                let why = format!("the saved net is a {template:?}, this net a {built:?}");
+                others.push(in_subnet(place, name, why));
+                continue;
+            }
+            let (mut inner, mut inner_others) = (Vec::new(), Vec::new());
+            subnet
+                .net
+                .not_there(&Form::of_saved(saved), &mut inner, &mut inner_others);
+            let within = |why| in_subnet(place, name, why);
+            absent.extend(inner.into_iter().map(within));
+            others.extend(inner_others.into_iter().map(within));
+        }
+    }
+
+    /// The refusal of the first place, here or in a subnet, whose tokens no
+    /// load could decode, whether or not the form mentions it.
+    fn never_decoded(&self) -> Option<CommandError> {
+        let own = self.places.iter().enumerate().find(|(_, slot)| {
+            slot.meta.window.is_none() && slot.subnet.is_none() && slot.meta.from_json.is_none()
+        });
+        if let Some((index, slot)) = own {
+            return Some(CommandError::NotSerializable {
+                place: PlaceId(index as u32),
+                name: slot.meta.name.clone(),
+            });
+        }
+        self.places.iter().enumerate().find_map(|(index, slot)| {
+            let subnet = &slot.subnet.as_deref()?.net;
+            subnet.template()?;
+            let why = subnet.never_decoded()?;
+            Some(in_subnet(PlaceId(index as u32), &slot.meta.name, why))
+        })
+    }
+
+    /// `form`, whose names this net has, decoded at every depth; what
+    /// refuses it is added to `found`.
+    fn decode_form(&self, form: &Form<'_>, found: &mut Found) -> DecodedForm {
+        if let Some(template) = form.template
+            && !matches!(template, Some(Value::String(_)))
+        {
+            let why = "a saved net names the template that rebuilds it";
+            found.tokens.push(malformed("template", why.to_owned()));
+        }
+        let params = self.decode_params(form.params, found);
+        let switched_on = self.decode_switches(form.switched_on, found);
+        let counts = self.decode_counts(form.counts, found);
+        DecodedForm {
+            // Its tokens find a template in this net's registry, and in
+            // those of the nets around it.
+            marking: self
+                .templates
+                .scope(|| self.decode_marking(form.marking, found)),
+            params,
+            switched_on,
+            counts: form.template.is_some().then_some(counts),
+        }
+    }
+
+    fn decode_params(&self, given: Option<&Value>, found: &mut Found) -> Vec<(usize, ErasedToken)> {
+        let mut params = Vec::new();
+        match given {
+            None => {}
+            Some(Value::Object(given)) => {
+                for (name, value) in given {
+                    let Some(index) = crate::param::param_slot_index(&self.params, name) else {
+                        continue;
+                    };
+                    let slot = &self.params[index];
+                    match (slot.form.from_json)(value.clone()) {
+                        Ok(value) => match (slot.form.not_kept)(&*value) {
+                            None => params.push((index, ErasedToken::from(value))),
+                            Some(why) => {
+                                let refused = self.param_not_kept(name, why);
+                                found.params.push(CommandError::Net(refused));
+                            }
+                        },
+                        Err(source) => found.params.push(CommandError::InvalidParam {
+                            param: name.clone(),
+                            expected: slot.type_name,
+                            source,
+                        }),
+                    }
+                }
+            }
+            Some(_) => found
+                .params
+                .push(malformed("params", "params must be an object".to_owned())),
+        }
+        params
+    }
+
+    fn decode_switches(
+        &self,
+        given: Option<&Value>,
+        found: &mut Found,
+    ) -> Vec<(TransitionId, bool)> {
+        let shape = "switched_on must be an object of transition name to boolean";
+        let mut switched_on = Vec::new();
+        match given {
+            None => {}
+            Some(Value::Object(given)) => {
+                for (name, value) in given {
+                    match (self.transition_named(name), value) {
+                        (Some(transition), Value::Bool(on)) => switched_on.push((transition, *on)),
+                        _ => found.counts.push(malformed(
+                            "switched_on",
+                            format!("{shape}, not {value} for {name:?}"),
+                        )),
+                    }
+                }
+            }
+            Some(_) => found
+                .counts
+                .push(malformed("switched_on", shape.to_owned())),
+        }
+        switched_on
+    }
+
+    /// Every transition's counts, in declaration order, those not given at
+    /// zero.
+    fn decode_counts(&self, given: Option<&Value>, found: &mut Found) -> Vec<Counts> {
+        let shape = r#"counts must be an object of transition name to {"landed": n, "failed": n}"#;
+        let mut counts = vec![Counts::default(); self.transitions.len()];
+        match given {
+            None => {}
+            Some(Value::Object(given)) => {
+                for (name, entry) in given {
+                    match (self.transition_named(name), counts_of(entry)) {
+                        (Some(transition), Some(saved)) => counts[transition.0 as usize] = saved,
+                        _ => found.counts.push(malformed(
+                            "counts",
+                            format!("{shape}, not {entry} for {name:?}"),
+                        )),
+                    }
+                }
+            }
+            Some(_) => found.counts.push(malformed("counts", shape.to_owned())),
+        }
+        counts
+    }
+
+    fn decode_marking(&self, marking: Marked<'_>, found: &mut Found) -> Decoded {
+        if let Marked::Json(given) = marking
+            && !matches!(given, Some(Value::Object(_)))
+        {
+            let given = given.map_or("left out", a_kind);
+            found.tokens.push(malformed(
+                "marking",
+                format!("a marking is an object of place name to list of tokens, not {given}"),
+            ));
+        }
+        let mut decoded = Decoded::default();
+        for (index, slot) in self.places.iter().enumerate() {
+            let place = PlaceId(index as u32);
+            let mut tokens = Vec::new();
+            if let Some(subnet) = &slot.subnet {
+                let form = self.decode_subnet(place, &subnet.net, marking, found);
+                decoded.subnets.extend(form.map(|form| (index, form)));
+            } else if slot.meta.window.is_none() {
+                // A port's tokens come in with its subnet's marking.
+                match marking.get(&slot.meta.name) {
+                    None => {}
+                    Some(Ok(given)) => tokens = self.decode_tokens(place, given, found),
+                    Some(Err(other)) => found.tokens.push(malformed(
+                        &slot.meta.name,
+                        format!(
+                            "the tokens of {:?} must be a list, not {}",
+                            slot.meta.name,
+                            a_kind(other)
+                        ),
+                    )),
+                }
+            }
+            decoded.tokens.push(tokens);
+        }
+        decoded
+    }
+
+    /// What `marking` gives the subnet of `place`, decoded for it: its saved
+    /// form, or, not mentioned, the empty marking with nothing else to set.
+    fn decode_subnet(
+        &self,
+        place: PlaceId,
+        subnet: &Net,
+        marking: Marked<'_>,
+        found: &mut Found,
+    ) -> Option<DecodedForm> {
+        let name = &self.places[place.0 as usize].meta.name;
+        if subnet.template().is_none() {
+            found
+                .definition
+                .push(CommandError::Net(NetError::SubnetNotSaved {
+                    place,
+                    name: name.clone(),
+                    also: Box::default(),
+                }));
+            return None;
+        }
+        let form = match (marking.get(name), marking.subnet(name)) {
+            (None, _) => Form::unsaved(Marked::LeftOut),
+            (Some(_), Some(saved)) => Form::of_saved(saved),
+            (Some(_), None) => {
+                found.tokens.push(malformed(
+                    name,
+                    format!(
+                        "the entry of subnet place {name:?} is a list of one, its subnet in its \
+                         saved form"
+                    ),
+                ));
+                return None;
+            }
+        };
+        let mut inner = Found::default();
+        let decoded = subnet.decode_form(&form, &mut inner);
+        found.within(place, name, inner);
+        Some(decoded)
+    }
+
+    /// The tokens `given` to `place`, each with its key values.
+    fn decode_tokens(
+        &self,
+        place: PlaceId,
+        given: &[Value],
+        found: &mut Found,
+    ) -> Vec<CheckedToken> {
+        let slot = &self.places[place.0 as usize];
+        let meta = &slot.meta;
+        let Some(from_json) = meta.from_json else {
+            return Vec::new();
+        };
+        let mut tokens: Vec<ErasedToken> = Vec::with_capacity(given.len());
+        for value in given {
+            match from_json(value.clone()) {
+                Ok(token) => tokens.push(token.into()),
+                Err(source) => found.tokens.push(CommandError::Net(NetError::InvalidToken {
+                    place,
+                    name: meta.name.clone(),
+                    expected: meta.type_name,
+                    source,
+                    also: Box::default(),
+                })),
+            }
+        }
+        // Every key and every net's reach asked here, once, as a write asks
+        // them, and kept to go in with the token.
+        let mut refused = Vec::new();
+        let keys: Vec<_> = tokens
+            .iter()
+            .map(|token| self.each_key(place, meta, &**token, &mut refused))
+            .collect();
+        found
+            .keys
+            .extend(refused.into_iter().map(CommandError::Net));
+        if let Some(nested) = meta.nested {
+            for token in &tokens {
+                self.reach_reasons(place, &(nested.nets)(&**token), &mut |refused| {
+                    found.nets.push(CommandError::Net(refused));
+                });
+            }
+        }
+        // The tokens given alone: the marking is replaced whole, and what
+        // firings hold there is refused for each of them. A load restores a
+        // place below its minimum.
+        if let Some(capacity) = meta.capacity
+            && given.len() > capacity as usize
+        {
+            let present = count_u32(slot.tokens.len());
+            found.limits.push(CommandError::Net(NetError::PlaceFull {
+                place,
+                name: meta.name.clone(),
+                capacity,
+                held: present,
+                present,
+                adding: count_u32(given.len()).saturating_sub(present),
+                also: Box::default(),
+            }));
+        }
+        tokens.into_iter().zip(keys).collect()
+    }
+
+    /// The refusal of a load of this net for each firing under way that would
+    /// land, or launch, into the marking loaded, or in a net the load throws
+    /// away: this net's own first, then its subnets', level by level, each
+    /// with those of the nets its tokens carry, at rest or taken, places in
+    /// order.
+    fn under_a_load(&self) -> Vec<NetError> {
+        let mut found = Vec::new();
+        let mut add = |path: Vec<PathStep>, firing: crate::outside::Found<'_>| {
+            found.push(self.under_way(path, firing));
+        };
+        for firing in self.under_way_of(|_| true) {
+            add(Vec::new(), firing);
+        }
+        let mut levels = VecDeque::from([(Vec::new(), self)]);
+        while let Some((path, net)) = levels.pop_front() {
+            net.each_inside(&mut |inside| {
+                let path = || -> Vec<PathStep> {
+                    path.iter().cloned().chain([inside.step.clone()]).collect()
+                };
+                if let PathStep::Subnet { place } = inside.step {
+                    for firing in inside.net.under_way_of(|_| true) {
+                        add(path(), firing);
+                    }
+                    let subnet = net.subnet(place).expect("a subnet place holds its subnet");
+                    levels.push_back((path(), subnet));
+                } else {
+                    Way::to(inside.net).each_under_way(&mut |way, firing| {
+                        let mut path = path();
+                        path.extend(way.steps());
+                        add(path, firing);
+                    });
+                }
+            });
+        }
+        found
+    }
+
+    /// [`NetError::InFlight`] for `firing`, in the net `path` leads to.
+    fn under_way(&self, path: Vec<PathStep>, firing: crate::outside::Found<'_>) -> NetError {
+        use crate::transition::UnderWay;
+        NetError::InFlight {
+            transition: firing.transition,
+            name: firing.name.to_owned(),
+            firing: firing.firing,
+            names: self.way_names(&path),
+            path,
+            reserved: firing.state == UnderWay::Reserved,
+            between_tries: firing.state == UnderWay::BetweenTries,
+            also: Box::default(),
+        }
+    }
+}

@@ -5,6 +5,8 @@ mod clock;
 mod common;
 mod lifecycle;
 mod nested;
+#[cfg(feature = "serde")]
+mod refused_loads;
 mod refused_writes;
 mod search;
 

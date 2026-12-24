@@ -84,12 +84,21 @@ fn built(name: &str) -> Net {
         .expect("the template builds")
 }
 
-/// The refusal, if `import` was refused for a firing in flight.
+/// The one firing in flight that `import` was refused for, whatever else
+/// refused it.
 fn in_flight(import: Result<(), CommandError>) -> (String, Vec<PathStep>) {
-    match import {
-        Err(CommandError::Net(NetError::InFlight { name, path, .. })) => (name, path),
-        other => panic!("expected InFlight, got {other:?}"),
-    }
+    let Err(CommandError::Net(refused)) = import else {
+        panic!("expected a refusal, got {import:?}");
+    };
+    let mut firings = refused.reasons().filter_map(|reason| match reason {
+        NetError::InFlight { name, path, .. } => Some((name.clone(), path.clone())),
+        _ => None,
+    });
+    let first = firings
+        .next()
+        .unwrap_or_else(|| panic!("no firing: {refused:?}"));
+    assert_eq!(firings.next(), None);
+    first
 }
 
 #[test]

@@ -932,8 +932,7 @@ impl Net {
     }
 
     /// [`NetError::InFlight`] for the first transition of this net with a
-    /// firing in flight or reserved, if any: an import made now would have
-    /// that firing land, or launch, into the marking imported.
+    /// firing in flight or reserved, if any.
     pub(crate) fn check_landed(&self) -> Result<(), NetError> {
         let holding = self
             .transitions
@@ -969,9 +968,7 @@ impl Net {
     /// at any depth, subnets and the nets tokens carry, at rest or taken, in
     /// walk order, the error's `path` naming the way down to the one found:
     /// what giving the tree a new clock asks, since a firing reserved or in
-    /// flight keeps instants of the clock it was launched on, and what an
-    /// import asks, since such a firing would land, or launch, into the
-    /// marking imported or into a net the import throws away.
+    /// flight keeps instants of the clock it was launched on.
     pub(crate) fn check_landed_in_tree(&self) -> Result<(), NetError> {
         self.check_landed()?;
         let mut found = Ok(());

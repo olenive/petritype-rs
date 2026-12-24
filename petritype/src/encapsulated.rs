@@ -30,7 +30,7 @@
 //!   The net's own moves go round the check by internal paths: its seeds,
 //!   a firing's outputs, a failed firing's restore, an import, a duplicate,
 //!   and the firings it makes in the nets inside it.
-//! - **Imports** ([`Net::admit_import`]). An import writes every place:
+//! - **Imports** (`Net::judge_load`). An import writes every place:
 //!   refused into a shielded net.
 //!
 //! A net's knobs, firing it by name and draining its events need `&mut
@@ -866,29 +866,6 @@ impl Net {
             }
         }
         found
-    }
-
-    /// The import check: [`NetError::InFlight`] while a firing of this
-    /// net, or of any net inside it at any depth, is reserved or in flight,
-    /// which would land, or launch, into the marking imported or into a net
-    /// it throws away; and [`NetError::EncapsulatedNet`] with no place while
-    /// a scope lends it from inside an encapsulated net, since an import
-    /// writes every place.
-    #[cfg(feature = "serde")]
-    pub(crate) fn admit_import(&self) -> Result<(), NetError> {
-        self.check_landed_in_tree()?;
-        match self.live_shield() {
-            None => Ok(()),
-            Some(around) => Err(NetError::EncapsulatedNet {
-                net: self.display_name(),
-                place: None,
-                act: IMPORT,
-                why: EncapsulatedRefusal::Around {
-                    net: around.name.clone(),
-                },
-                also: Box::default(),
-            }),
-        }
     }
 }
 

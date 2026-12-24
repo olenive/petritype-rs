@@ -1300,16 +1300,25 @@ fn an_import_and_a_subnet_scope_are_refused_while_a_reservation_stands() {
         .unwrap()
         .expect("the subnet reserves first");
     assert_eq!((inside.transition(), inside.path().len()), (wait, 1));
-    let refused = refusal(&mut world).expect("a subnet's reservation");
+    let Err(CommandError::Net(refused)) = world.import_marking(&Marking::new()) else {
+        panic!("a subnet's reservation");
+    };
+    let reasons: Vec<&NetError> = refused.reasons().collect();
     assert!(
-        matches!(&refused, NetError::InFlight { transition, path, reserved: true, .. } if *transition == wait && path.len() == 1)
+        matches!(reasons[..], [
+            NetError::SubnetNotSaved { .. },
+            NetError::InFlight { transition, path, reserved: true, .. },
+        ] if *transition == wait && path.len() == 1),
+        "no template built the level either"
     );
     let level = world.subnet(level_3.id()).unwrap().id();
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Wait\" ({wait:?}) is reserved in net \"{level:?}\", the subnet of place \
-             \"Level 3\""
+            "subnet place \"Level 3\" ({:?}) holds a net built without a template, so it has no \
+             saved form to load; also, firing 1 of transition \"Wait\" is reserved in net \
+             \"{level:?}\", the subnet of place \"Level 3\"",
+            level_3.id()
         )
     );
     world.fire(leave).unwrap().expect("reserved");

@@ -18,14 +18,15 @@ use std::sync::Arc;
 
 use serde::de::Error as _;
 use serde::ser::Error as _;
+use serde_json::{Map, Value};
 
-use crate::command::JsonCommand;
-use crate::error::{CommandError, NetError, TemplateError};
+use crate::error::{NetError, TemplateError};
 use crate::ids::FiringId;
+use crate::load::Form;
 use crate::marking::Marking;
 use crate::net::Net;
 use crate::param::param_slot_index;
-use crate::said::words_without_ids;
+use crate::said::{words_of_a_load, words_without_ids};
 use crate::transition::Counts;
 
 /// What a template's factory is given: parameters by name, as JSON.
@@ -212,11 +213,10 @@ impl Templates {
     ///
     /// # Errors
     ///
-    /// A serde error for a value of the wrong shape (a count that is not
-    /// `{"landed": n, "failed": n}` among them), an unknown template, a
-    /// factory that failed, a place or a transition or a parameter the
-    /// rebuilt net does not have, or a token or a parameter value that does
-    /// not decode, each saying which.
+    /// A serde error for a value that names no template, an unknown template
+    /// or a factory that failed; and for a form the net does not take, which
+    /// tells every reason, as a refused [`Net::import_marking`] does, in
+    /// words alone.
     pub fn restore(&self, value: serde_json::Value) -> Result<Net, serde_json::Error> {
         self.scope(|| serde_json::from_value(value))
     }
@@ -326,27 +326,11 @@ struct Saved<'a> {
 
 /// A transition's landed and failed firings as a save writes them: what a
 /// save holds of its [`Counts`](crate::Counts), since a save holds only
-/// landed work. Both are required, and nothing else is taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SavedCounts {
-    pub(crate) landed: u64,
-    pub(crate) failed: u64,
-}
-
-/// A net as it is read back, before anything is built: a saved net, or a
-/// subnet's entry in a saved marking, which goes into the subnet already
-/// there ([`Net::import_marking`]).
-#[derive(serde::Deserialize)]
-pub(crate) struct Loaded {
-    pub(crate) template: String,
-    pub(crate) marking: Marking,
-    #[serde(default)]
-    pub(crate) params: Params,
-    #[serde(default)]
-    pub(crate) switched_on: BTreeMap<String, bool>,
-    #[serde(default)]
-    pub(crate) counts: BTreeMap<String, SavedCounts>,
+/// landed work.
+#[derive(serde::Serialize)]
+struct SavedCounts {
+    landed: u64,
+    failed: u64,
 }
 
 impl Net {
@@ -586,42 +570,6 @@ impl Net {
         }
     }
 
-    /// Each transition's counts given back from a save, `saved` by
-    /// transition name: those it does not name at zero, and each one's
-    /// launched the sum of its landed and failed. A name no transition of
-    /// this net has is refused, and nothing is set.
-    fn load_counts(&mut self, saved: &BTreeMap<String, SavedCounts>) -> Result<(), CommandError> {
-        let counts = self.decode_counts(saved)?;
-        self.set_counts(&counts);
-        Ok(())
-    }
-
-    /// Each transition's counts from a save, by id, every transition of
-    /// this net once, in declaration order; or
-    /// [`CommandError::NoSuchTransitionName`] for the first name, in name
-    /// order, that no transition has.
-    pub(crate) fn decode_counts(
-        &self,
-        saved: &BTreeMap<String, SavedCounts>,
-    ) -> Result<Vec<Counts>, CommandError> {
-        let mut counts = vec![Counts::default(); self.transitions.len()];
-        for (name, entry) in saved {
-            let transition = self
-                .transition_named(name)
-                .ok_or_else(|| CommandError::NoSuchTransitionName { name: name.clone() })?;
-            counts[transition.0 as usize] = landed_counts(entry.landed, entry.failed);
-        }
-        Ok(counts)
-    }
-
-    /// Sets every transition's counts, in declaration order, from what
-    /// [`decode_counts`](Net::decode_counts) made.
-    pub(crate) fn set_counts(&mut self, counts: &[Counts]) {
-        for (slot, counts) in self.transitions.iter_mut().zip(counts) {
-            slot.counts = *counts;
-        }
-    }
-
     /// This net in its saved form, as a JSON value, or why it has none: a
     /// subnet's entry in the marking of the net around it
     /// ([`export_marking`](Net::export_marking)).
@@ -661,7 +609,7 @@ impl Net {
 
 /// The counts of a transition with `landed` firings landed and `failed`
 /// failed and none in flight: what a save or a duplicate gives back.
-fn landed_counts(landed: u64, failed: u64) -> Counts {
+pub(crate) fn landed_counts(landed: u64, failed: u64) -> Counts {
     Counts {
         reserved: landed.saturating_add(failed),
         launched: landed.saturating_add(failed),
@@ -704,45 +652,37 @@ impl serde::Serialize for Net {
 /// and in what order.
 ///
 /// The saved `params` are handed to the factory and then set on what it
-/// built through the JSON parameter route, so an unknown name or a value of
-/// the wrong shape is an error, as it is for a `set_param` command. An
-/// `switched_on` or `counts` entry that names no transition of the rebuilt
-/// net is an error too, and so is a count that is not `{"landed": n,
-/// "failed": n}`. `template` and `marking` are required; `params`,
+/// built. A form that does not load is an error that tells every reason, as
+/// a refused [`Net::import_marking`] does: an unknown name, or a value of the
+/// wrong shape, among them. `template` and `marking` are required; `params`,
 /// `switched_on` and `counts` may be left out, as empty, which loads every
 /// count at zero. A key other than the five of the saved form is ignored.
 impl<'de> serde::Deserialize<'de> for Net {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Net, D::Error> {
-        let loaded = Loaded::deserialize(deserializer)?;
-        let factory = in_scope(&loaded.template).map_err(D::Error::custom)?;
-        let template = loaded.template.clone();
-        loaded.restore(&factory).map_err(|error| {
-            let why = words_without_ids(&*error);
-            D::Error::custom(format!("template {template:?}: {why}"))
-        })
+        let form = Map::<String, Value>::deserialize(deserializer)?;
+        let Some(template) = form.get("template").and_then(Value::as_str) else {
+            return Err(D::Error::custom(
+                "a saved net names the template that rebuilds it",
+            ));
+        };
+        let factory = in_scope(template).map_err(D::Error::custom)?;
+        restored(template, &factory, &form)
+            .map_err(|why| D::Error::custom(format!("template {template:?}: {why}")))
     }
 }
 
-impl Loaded {
-    /// Builds the net and puts back what was saved: the marking, then the
-    /// parameters, then the switches, then the counts.
-    fn restore(self, factory: &Factory) -> Result<Net, BoxedError> {
-        let mut net = build_stamped(&self.template, factory, &self.params)?;
-        net.clear_counts();
-        net.import_marking(&self.marking)?;
-        for (param, value) in self.params {
-            net.apply_json(JsonCommand::SetParam { param, value })?;
-        }
-        for (name, switched_on) in self.switched_on {
-            let transition = net
-                .transition_named(&name)
-                .ok_or_else(|| format!("no transition named {name:?}"))?;
-            net.transitions[transition.0 as usize].switched_on = switched_on;
-        }
-        net.mark_all();
-        net.load_counts(&self.counts)?;
-        net.number_firings_by_its_counts();
-        net.forget_setup();
-        Ok(net)
-    }
+/// A net built by `factory` and given back what `form` saved of it, or why
+/// it is not, in words.
+fn restored(template: &str, factory: &Factory, form: &Map<String, Value>) -> Result<Net, String> {
+    let params = form.get("params").and_then(Value::as_object);
+    let mut net = build_stamped(template, factory, &params.cloned().unwrap_or_default())
+        .map_err(|error| words_without_ids(&*error))?;
+    net.clear_counts();
+    let decoded = net
+        .judge_load(&Form::of_saved(form))
+        .map_err(|reasons| words_of_a_load(&reasons))?;
+    net.load_form(decoded);
+    net.number_firings_by_its_counts();
+    net.forget_setup();
+    Ok(net)
 }

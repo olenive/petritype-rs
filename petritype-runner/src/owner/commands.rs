@@ -129,7 +129,7 @@ impl Owner {
         let mut reasons = Vec::new();
         let tokens = match decoded(net, (place, port), token) {
             Ok(tokens) => Some(tokens),
-            Err(unread @ CommandError::InvalidToken { .. }) => {
+            Err(unread @ CommandError::Net(NetError::InvalidToken { .. })) => {
                 reasons.push(Reason::unread(unread.message_naming(None, None)));
                 None
             }

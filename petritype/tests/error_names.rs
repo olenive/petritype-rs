@@ -416,7 +416,7 @@ mod json {
             })
             .expect_err("\"seven\" is not a u32");
         assert!(
-            matches!(error, CommandError::InvalidToken { place, .. } if place == counts.id()),
+            matches!(error, CommandError::Net(petritype::NetError::InvalidToken { place, .. }) if place == counts.id()),
             "{error:?}",
         );
         let message = error.to_string();

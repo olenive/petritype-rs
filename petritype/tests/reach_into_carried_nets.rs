@@ -1900,7 +1900,7 @@ fn a_marking_loaded_with_such_a_net_at_a_port_is_refused() {
     let marking = saved.export_marking().unwrap();
     let (mut net, lot) = world(Reach::from("Seats"));
     match net.import_marking(&marking) {
-        Err(CommandError::CannotLoadSubnet { source, .. }) => {
+        Err(CommandError::Net(NetError::CannotLoadSubnet { source, .. })) => {
             match source.downcast_ref::<CommandError>() {
                 Some(CommandError::Net(error)) => assert!(refused_by(error, "Park"), "{error}"),
                 other => panic!("a reach with no most, not {other:?}"),

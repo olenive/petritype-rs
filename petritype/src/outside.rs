@@ -75,16 +75,23 @@ pub(crate) enum Writer<'a> {
 /// A net on the way down from a carried net to one inside it, borrowed from
 /// the walk that goes there.
 #[derive(Clone, Copy)]
-struct Way<'a> {
+pub(crate) struct Way<'a> {
     net: &'a Net,
     /// The step that led here, and the net it was taken from; `None` for the
     /// carried net itself.
     from: Option<(&'a PathStep, &'a Way<'a>)>,
 }
 
+impl<'a> Way<'a> {
+    /// The way to `net` itself, a carried net.
+    pub(crate) fn to(net: &'a Net) -> Way<'a> {
+        Way { net, from: None }
+    }
+}
+
 impl Way<'_> {
     /// The steps from the carried net to here.
-    fn steps(&self) -> Vec<PathStep> {
+    pub(crate) fn steps(&self) -> Vec<PathStep> {
         let mut steps = Vec::new();
         let mut at = self;
         while let Some((step, before)) = at.from {
@@ -387,7 +394,7 @@ impl Net {
     /// The key values of `value` for `place`, each key asked once whatever
     /// another answers; the refusal of each that cannot be read is added to
     /// `reasons`, in the order the keys are declared.
-    fn each_key(
+    pub(crate) fn each_key(
         &self,
         place: PlaceId,
         meta: &PlaceMeta,
@@ -420,11 +427,7 @@ impl Net {
     /// order the tree is walked. The walk is the one an accepted write
     /// makes, so that a token's nets are asked for no more often.
     fn busy(&self, inner: &Net, carrier: Carrier<'_>, reasons: &mut Vec<NetError>) {
-        let way = Way {
-            net: inner,
-            from: None,
-        };
-        way.each_under_way(&mut |way, found| {
+        Way::to(inner).each_under_way(&mut |way, found| {
             let Found {
                 transition,
                 name,
@@ -513,7 +516,7 @@ fn each_any(tokens: &[ErasedToken]) -> Vec<&dyn Any> {
 impl Way<'_> {
     /// Calls `visit` with each firing under way here and in each net inside,
     /// at any depth, a net before those inside it, with the way to its net.
-    fn each_under_way(&self, visit: &mut dyn FnMut(&Way<'_>, Found<'_>)) {
+    pub(crate) fn each_under_way(&self, visit: &mut dyn FnMut(&Way<'_>, Found<'_>)) {
         for firing in self.net.under_way_of(|_| true) {
             visit(self, firing);
         }

@@ -730,14 +730,14 @@ impl Command {
     /// [`CommandError::NotOneReservation`] for a `launch` or a `cancel`
     /// that names a transition and a firing, or neither,
     /// [`CommandError::NotSerializable`] for a place with no decoder
-    /// recorded, and [`CommandError::InvalidToken`] or
+    /// recorded, and [`NetError::InvalidToken`] or
     /// [`CommandError::InvalidParam`] for a value that does not parse as the
     /// type it is meant for, with nothing half-decoded kept: the first token
     /// that fails, telling the others that do. What the net would refuse the
     /// command for is not told, since it is judged as it is applied.
     pub fn from_json(net: &Net, command: JsonCommand) -> Result<Command, CommandError> {
         Command::read(net, command).map_err(|unread| match unread {
-            Unread::Tokens(tokens) => CommandError::first_unread(tokens.refused, Vec::new()),
+            Unread::Tokens(tokens) => first_unread(tokens.refused),
             Unread::Alone(refused) => refused,
         })
     }
@@ -929,7 +929,7 @@ impl Net {
     /// # Errors
     ///
     /// Whatever [`Command::from_json`] or [`apply`](Net::apply) returns. An
-    /// [`InvalidToken`](CommandError::InvalidToken) tells every other reason
+    /// [`NetError::InvalidToken`] tells every other reason
     /// too, as every refused write does: each other token that does not
     /// parse, then what the net refuses the rest of the command for.
     ///
@@ -945,8 +945,8 @@ impl Net {
     ///
     /// let tokens = vec!["one".into(), 2.into()];
     /// let refused = net.apply_json(JsonCommand::Extend { place: "Shelf".into(), tokens });
-    /// let Err(CommandError::InvalidToken { also, .. }) = refused else { panic!("one") };
-    /// assert!(matches!(also[..], [CommandError::Net(NetError::PlaceFull { adding: 2, .. })]));
+    /// let Err(CommandError::Net(NetError::InvalidToken { also, .. })) = refused else { panic!("one") };
+    /// assert!(matches!(also[..], [NetError::PlaceFull { adding: 2, .. }]));
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
     pub fn apply_json(&mut self, command: JsonCommand) -> Result<Option<Firing>, CommandError> {
@@ -954,8 +954,10 @@ impl Net {
             Ok(command) => self.apply(command),
             Err(Unread::Alone(refused)) => Err(refused),
             Err(Unread::Tokens(tokens)) => {
-                let (_, reasons) = self.judge_outside(tokens.write, &tokens.given);
-                Err(CommandError::first_unread(tokens.refused, reasons))
+                let (_, others) = self.judge_outside(tokens.write, &tokens.given);
+                let mut reasons = tokens.refused;
+                reasons.extend(others);
+                Err(first_unread(reasons))
             }
         }
     }
@@ -970,13 +972,21 @@ enum Unread {
     Alone(CommandError),
 }
 
+/// The first of `reasons`, a token that does not parse, telling the others.
+#[cfg(feature = "serde")]
+fn first_unread(reasons: Vec<NetError>) -> CommandError {
+    NetError::first_of(reasons)
+        .expect_err("a token that does not parse")
+        .into()
+}
+
 /// A write some token of which does not parse, for the net to judge what
 /// else it is refused for.
 #[cfg(feature = "serde")]
 struct UnreadTokens {
-    /// An [`InvalidToken`](CommandError::InvalidToken) for each token that
+    /// An [`NetError::InvalidToken`] for each token that
     /// does not parse, in order, at least one.
-    refused: Vec<CommandError>,
+    refused: Vec<NetError>,
     write: TokenWrite,
     /// The tokens that do.
     given: Vec<ErasedToken>,
@@ -995,6 +1005,7 @@ fn place_id(net: &Net, name: &str) -> Result<PlaceId, CommandError> {
     net.place_named(name)
         .ok_or_else(|| CommandError::NoSuchPlaceName {
             name: name.to_owned(),
+            also: Box::default(),
         })
 }
 
@@ -1126,7 +1137,7 @@ fn decode_all(
         for value in values {
             match from_json(value) {
                 Ok(token) => tokens.push(token),
-                Err(source) => refused.push(CommandError::InvalidToken {
+                Err(source) => refused.push(NetError::InvalidToken {
                     place,
                     name: slot.meta.name.clone(),
                     expected: slot.meta.type_name,

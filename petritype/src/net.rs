@@ -1946,48 +1946,6 @@ impl Net {
         self.insert_read(place, value, values)
     }
 
-    /// Checks the tokens a loaded marking gives a place before any of it is
-    /// written: the place exists, every token has the place's type, the
-    /// place takes every token's keys, and an arc's reach takes its nets.
-    /// Gives them back, each with its key values, so that one load asks
-    /// each key function once.
-    #[cfg(feature = "serde")]
-    pub(crate) fn check_tokens(
-        &self,
-        place: PlaceId,
-        tokens: Vec<ErasedToken>,
-        found: &'static str,
-    ) -> Result<Vec<CheckedToken>, NetError> {
-        let slot = self
-            .places
-            .get(place.0 as usize)
-            .ok_or(NetError::NoSuchPlace { place })?;
-        for token in &tokens {
-            // `(**token).type_id()`: the inner `dyn Any`'s type, not the
-            // `Arc`'s. See [`insert_erased`](Net::insert_erased).
-            if (**token).type_id() != slot.meta.type_id {
-                return Err(NetError::TypeMismatch {
-                    place,
-                    name: slot.meta.name.clone(),
-                    expected: slot.meta.type_name,
-                    found,
-                    also: Box::default(),
-                });
-            }
-        }
-        let tokens = tokens
-            .into_iter()
-            .map(|token| {
-                let keys = self.read_keys(place, &*token).map_err(|refused| *refused)?;
-                Ok((token, keys))
-            })
-            .collect::<Result<Vec<CheckedToken>, NetError>>()?;
-        for (token, _) in &tokens {
-            self.admit_reach(place, token)?;
-        }
-        Ok(tokens)
-    }
-
     /// The shared body of [`extend`](Net::extend) and
     /// [`Command::Extend`](crate::Command::Extend): check the whole batch
     /// ([`admit_outside`](Net::admit_outside)), then push every token with its

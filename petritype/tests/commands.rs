@@ -899,7 +899,9 @@ mod json {
             },
         );
         match rejected {
-            Err(CommandError::NoSuchPlaceName { name }) => assert_eq!(name, "Nowhere"),
+            Err(CommandError::NoSuchPlaceName { name, also }) => {
+                assert_eq!((name.as_str(), also.len()), ("Nowhere", 0));
+            }
             other => panic!("expected NoSuchPlaceName, got {other:?}"),
         }
 
@@ -925,9 +927,9 @@ mod json {
             tokens: vec![Value::from(1), Value::from("seven")],
         });
         match rejected {
-            Err(CommandError::InvalidToken {
+            Err(CommandError::Net(NetError::InvalidToken {
                 place, expected, ..
-            }) => {
+            })) => {
                 assert_eq!(place, counts.id());
                 assert_eq!(expected, "u32");
             }

@@ -2572,6 +2572,8 @@ pub enum PressError {
 ///    token, then a net a token carries, one that would enter before one
 ///    that would leave.
 ///
+/// A load is refused so too, in the order `Net::import_marking` tells.
+///
 /// The message says each after its own words, `...; also, <reason>; also,
 /// <reason>`; of one reason that holds many times it says the first three
 /// and how many more there are.
@@ -2826,6 +2828,85 @@ pub enum NetError {
         /// Why the subnet has no saved form.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    /// A token given as JSON, by a command or a load, did not parse as the
+    /// place's type.
+    ///
+    /// The JSON is well-formed but the wrong shape: `"seven"` for a place of
+    /// `u32`. Nothing is applied. Each such token is a reason of its own.
+    #[cfg(feature = "serde")]
+    #[error("{}", refusal_words(self))]
+    InvalidToken {
+        /// The place the token was meant for.
+        place: PlaceId,
+        /// The place's name, for the message; the id is the field to match
+        /// on.
+        name: String,
+        /// The type that place holds, `std::any::type_name::<T>()`.
+        expected: &'static str,
+        /// What `serde_json` made of it.
+        #[source]
+        source: serde_json::Error,
+        /// The other reasons, in their order: each other token that does not
+        /// parse; then, where the command was to be applied
+        /// ([`Net::apply_json`](crate::Net::apply_json)), what the net
+        /// refuses the rest of it for, or whatever else a load is refused for
+        /// ([`Net::import_marking`](crate::Net::import_marking)).
+        also: Box<Vec<NetError>>,
+    },
+    /// A marking's entry for a subnet place does not load into its subnet
+    /// ([`Net::import_marking`](crate::Net::import_marking)): one reason of
+    /// it, met in that subnet. A refused load tells each reason of a subnet
+    /// so, in its order among the others, and a subnet of the subnet by this
+    /// error again in `source`, so that the message names every level.
+    #[cfg(feature = "serde")]
+    #[error("{}", refusal_words(self))]
+    CannotLoadSubnet {
+        /// The subnet place.
+        place: PlaceId,
+        /// The place's name, for the message; the id is the field to match
+        /// on.
+        name: String,
+        /// The one reason, a [`CommandError`] of the subnet's own load whose
+        /// `also` is empty, or words, where the form was saved from another
+        /// template than built this net's subnet.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+        /// The other reasons the load is refused for, in their order: see
+        /// [`Net::import_marking`](crate::Net::import_marking).
+        also: Box<Vec<NetError>>,
+    },
+    /// A part of a saved form is not of the shape a save writes
+    /// ([`Net::import_marking`](crate::Net::import_marking)). A token that
+    /// does not decode is an [`InvalidToken`](NetError::InvalidToken), and a parameter's
+    /// value a [`CommandError::InvalidParam`].
+    #[cfg(feature = "serde")]
+    #[error("{}", refusal_words(self))]
+    MalformedSave {
+        /// The part: the place whose entry it is, or else `"template"`,
+        /// `"marking"`, `"params"`, `"switched_on"` or `"counts"`.
+        what: String,
+        /// What it must be, and is not, in words.
+        why: String,
+        /// The other reasons the load is refused for, in their order: see
+        /// [`Net::import_marking`](crate::Net::import_marking).
+        also: Box<Vec<NetError>>,
+    },
+    /// A load into a net with a subnet place whose subnet was built without
+    /// a template, and so has no saved form
+    /// ([`Net::import_marking`](crate::Net::import_marking)); a save of it is
+    /// [`CannotSaveSubnet`](NetError::CannotSaveSubnet).
+    #[cfg(feature = "serde")]
+    #[error("{}", refusal_words(self))]
+    SubnetNotSaved {
+        /// The subnet place.
+        place: PlaceId,
+        /// The place's name, for the message; the id is the field to match
+        /// on.
+        name: String,
+        /// The other reasons the load is refused for, in their order: see
+        /// [`Net::import_marking`](crate::Net::import_marking).
+        also: Box<Vec<NetError>>,
     },
     /// [`Net::export_marking`](crate::Net::export_marking), a save or a
     /// [`duplicate`](crate::Net::duplicate) met a place that was not marked
@@ -5260,34 +5341,6 @@ pub enum CommandError {
         /// on.
         name: String,
     },
-    /// A token in a JSON command did not parse as the place's type.
-    ///
-    /// The JSON is well-formed but the wrong shape: `"seven"` for a place of
-    /// `u32`. Nothing is applied. A refused command tells every reason that
-    /// holds, as every refused write does
-    /// ([the reasons of a refused write](NetError#the-reasons-of-a-refused-write)):
-    /// this is the first token that does not parse, and `also` holds the
-    /// others.
-    #[cfg(feature = "serde")]
-    #[error("{}", unread_words(self))]
-    InvalidToken {
-        /// The place the token was meant for.
-        place: PlaceId,
-        /// The place's name, for the message; the id is the field to match
-        /// on.
-        name: String,
-        /// The type that place holds, `std::any::type_name::<T>()`.
-        expected: &'static str,
-        /// What `serde_json` made of it.
-        #[source]
-        source: serde_json::Error,
-        /// The other reasons, in their order: each other token that does not
-        /// parse, an `InvalidToken` of its own; then, where the command was
-        /// to be applied ([`Net::apply_json`](crate::Net::apply_json)), what
-        /// the net refuses the rest of it for, each a
-        /// [`Net`](CommandError::Net). Of a load, none.
-        also: Box<Vec<CommandError>>,
-    },
     /// A JSON command named a place that does not exist.
     ///
     /// The JSON form addresses places by name rather than by
@@ -5296,11 +5349,22 @@ pub enum CommandError {
     ///
     /// The name alone, and no id: the place does not exist, so there is no id
     /// to report, and the name is what the sender said.
+    ///
+    /// A load that names several things that are not there tells them all
+    /// ([`Net::import_marking`](crate::Net::import_marking)): this is the
+    /// first, and `also` holds the others.
     #[cfg(feature = "serde")]
-    #[error("no place named {name:?}")]
+    #[error("{}", command_words(self))]
     NoSuchPlaceName {
         /// The name that matched no place.
         name: String,
+        /// Of a load, every other name that is not there, each a
+        /// `NoSuchPlaceName` of its own, then, each a
+        /// [`Net`](CommandError::Net) with its
+        /// [`CannotLoadSubnet`](NetError::CannotLoadSubnet), those of its
+        /// subnets and each subnet's form saved from another template.
+        /// Otherwise none.
+        also: Box<Vec<CommandError>>,
     },
     /// A JSON command named a transition that does not exist.
     ///
@@ -5322,29 +5386,6 @@ pub enum CommandError {
     NoSuchParamName {
         /// The name that matched no parameter.
         name: String,
-    },
-    /// A marking's entry for a subnet place did not load into its subnet
-    /// ([`Net::import_marking`](crate::Net::import_marking), and so a
-    /// restore): it is not a list of one subnet in its saved form, the
-    /// subnet it holds was saved from another template than the one that
-    /// built this net's subnet, this net's subnet was built without a
-    /// template, or the saved subnet's marking, parameters or switches do
-    /// not fit it.
-    ///
-    /// `source` says which, in the subnet's own words: a [`CommandError`]
-    /// of the subnet's import, this error again for a subnet of the subnet,
-    /// so that the message names every level.
-    #[cfg(feature = "serde")]
-    #[error("place {name:?} ({place:?}): the saved subnet does not load: {source}")]
-    CannotLoadSubnet {
-        /// The subnet place.
-        place: PlaceId,
-        /// The place's name, for the message; the id is the field to match
-        /// on.
-        name: String,
-        /// Why the entry did not load.
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// [`Command::to_json`](crate::Command::to_json) was given a command at
     /// a window, the place a net has for a port of one of its subnet places
@@ -5395,7 +5436,7 @@ pub enum CommandError {
     },
     /// The value of a JSON `set_param` did not parse as the parameter's type.
     ///
-    /// The parameter twin of [`InvalidToken`](CommandError::InvalidToken),
+    /// The parameter twin of [`NetError::InvalidToken`],
     /// and separate from it because a parameter has no place to blame: it is
     /// named on the wire and typed in the net, and neither is a
     /// [`PlaceId`]. Nothing is applied: decoding happens before the net is
@@ -5422,21 +5463,43 @@ pub enum CommandError {
 }
 
 impl CommandError {
-    /// The first of `unread`, an [`InvalidToken`](CommandError::InvalidToken)
-    /// for each token of a command that does not parse, at least one, telling
-    /// the others and then `reasons`, what else the net refuses the command
-    /// for.
+    /// The first of `reasons`, those a load of a marking is refused for in
+    /// their order, at least one, telling the others.
     #[cfg(feature = "serde")]
-    pub(crate) fn first_unread(unread: Vec<CommandError>, reasons: Vec<NetError>) -> CommandError {
-        let mut unread = unread.into_iter();
-        let mut first = unread.next().expect("a token that does not parse");
-        let CommandError::InvalidToken { also, .. } = &mut first else {
-            unreachable!("a token that does not parse: {first}");
-        };
-        **also = unread
-            .chain(reasons.into_iter().map(CommandError::Net))
-            .collect();
-        first
+    pub(crate) fn first_of_a_load(reasons: Vec<CommandError>) -> CommandError {
+        let mut reasons = reasons.into_iter();
+        match reasons.next().expect("a refused load has a reason") {
+            CommandError::Net(first) => {
+                // Only the names that are not there are no reasons of the
+                // net's, and they are told alone, the net's own first.
+                let others = reasons.map(|each| match each {
+                    CommandError::Net(reason) => reason,
+                    other => unreachable!("told before every reason of the net's: {other}"),
+                });
+                let all = std::iter::once(first).chain(others).collect();
+                NetError::first_of(all)
+                    .expect_err("a refused load has a reason")
+                    .into()
+            }
+            CommandError::NoSuchPlaceName { name, .. } => CommandError::NoSuchPlaceName {
+                name,
+                also: Box::new(reasons.collect()),
+            },
+            alone => alone,
+        }
+    }
+
+    /// What kind of reason this is among those of one load, as
+    /// [`NetError::reason_kind`].
+    #[cfg(feature = "serde")]
+    fn reason_kind(&self) -> ReasonKind {
+        match self {
+            CommandError::Net(reason) => reason.reason_kind(),
+            CommandError::NoSuchPlaceName { .. }
+            | CommandError::NoSuchTransitionName { .. }
+            | CommandError::NoSuchParamName { .. } => ReasonKind(KindOf::Absent),
+            other => ReasonKind(KindOf::Unread(std::mem::discriminant(other))),
+        }
     }
 
     /// This error's message for a reader outside the process: the place it
@@ -5473,12 +5536,10 @@ impl CommandError {
         match self {
             CommandError::Net(error) => error.message_naming(net, around),
             #[cfg(feature = "serde")]
-            CommandError::InvalidToken { .. } => {
-                let (pieces, nets) = unread_pieces(self);
-                refusal_naming(&pieces, nets, net, around)
-            }
-            #[cfg(feature = "serde")]
-            other => other.place_alone(),
+            other => match command_pieces(other) {
+                Some((pieces, nets)) => refusal_naming(&pieces, nets, net, around),
+                None => other.place_alone(),
+            },
         }
     }
 
@@ -5488,7 +5549,6 @@ impl CommandError {
     fn place_alone(&self) -> String {
         let text = self.to_string();
         if let CommandError::NotSerializable { place, name }
-        | CommandError::CannotLoadSubnet { place, name, .. }
         | CommandError::CannotEncodeToken { place, name, .. } = self
         {
             let named = format!("place {name:?}");
@@ -7578,7 +7638,45 @@ pub fn told_together<K: PartialEq>(reasons: Vec<(K, String)>) -> String {
 /// come in and one that would leave are two.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReasonKind(std::mem::Discriminant<NetError>, bool);
+pub struct ReasonKind(KindOf);
+
+/// What a [`ReasonKind`] tells apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KindOf {
+    /// A refusal of the net's, and whether it is of a net that would come in.
+    Net(std::mem::Discriminant<NetError>, bool),
+    /// What was given does not decode.
+    #[cfg(feature = "serde")]
+    Unread(std::mem::Discriminant<CommandError>),
+    /// A saved form's switches and its counts, which are two kinds apart from
+    /// any other part.
+    #[cfg(feature = "serde")]
+    Part(&'static str),
+    /// What is not there, told alone and each by its name, however many: no
+    /// two are one kind.
+    #[cfg(feature = "serde")]
+    Absent,
+}
+
+impl ReasonKind {
+    fn is_absent(self) -> bool {
+        #[cfg(feature = "serde")]
+        let absent = self.0 == KindOf::Absent;
+        #[cfg(not(feature = "serde"))]
+        let absent = false;
+        absent
+    }
+}
+
+/// `kinds`, those of the reasons told together, each with its place where no
+/// other is of its kind.
+fn told_apart(kinds: Vec<ReasonKind>) -> Vec<(ReasonKind, usize)> {
+    kinds
+        .into_iter()
+        .enumerate()
+        .map(|(at, kind)| (kind, if kind.is_absent() { at } else { 0 }))
+        .collect()
+}
 
 /// A net that the message of a refused write names in a numbered place
 /// ([`Piece::Net`]), by the error's own name for it.
@@ -7651,7 +7749,7 @@ pub(crate) fn refusal_pieces(error: &NetError) -> Option<(Vec<Piece>, Vec<Refusa
         return Some((refusal_alone(error), refusal_nets(error)));
     }
     let reasons: Vec<&NetError> = std::iter::once(error).chain(also).collect();
-    let kinds: Vec<ReasonKind> = reasons.iter().map(|each| each.reason_kind()).collect();
+    let kinds = told_apart(reasons.iter().map(|each| each.reason_kind()).collect());
     Some(joined(&kinds, |at| {
         let pieces = match at {
             0 => refusal_alone(error),
@@ -7693,48 +7791,58 @@ fn joined<'a, K: PartialEq>(
     (pieces, nets)
 }
 
-/// The message of a [`CommandError::InvalidToken`], with every other reason
-/// it tells.
+/// The message of a [`CommandError`] that tells other reasons, with each.
 #[cfg(feature = "serde")]
-fn unread_words(error: &CommandError) -> String {
-    let (pieces, nets) = unread_pieces(error);
+fn command_words(error: &CommandError) -> String {
+    let (pieces, nets) = command_pieces(error).expect("an error that tells other reasons");
     refusal_own_words(&pieces, nets)
 }
 
-/// The pieces of the message of a [`CommandError::InvalidToken`], with every
-/// other reason it tells, and the net in each of its numbered places, as
-/// [`refusal_pieces`] gives them.
+/// The pieces of the message of a [`CommandError`] of the JSON route that
+/// tells other reasons, with every one, and the net in each of its numbered
+/// places, as [`refusal_pieces`] gives them; `None` for any other.
 #[cfg(feature = "serde")]
-pub(crate) fn unread_pieces(error: &CommandError) -> (Vec<Piece>, Vec<RefusalNet<'_>>) {
-    let CommandError::InvalidToken { also, .. } = error else {
-        unreachable!("the words of an InvalidToken");
+pub(crate) fn command_pieces(error: &CommandError) -> Option<(Vec<Piece>, Vec<RefusalNet<'_>>)> {
+    let CommandError::NoSuchPlaceName { also, .. } = error else {
+        return None;
     };
     let reasons: Vec<&CommandError> = std::iter::once(error).chain(&**also).collect();
-    // A token that does not parse has no kind among the net's reasons.
-    let kinds: Vec<Option<ReasonKind>> = reasons
-        .iter()
-        .map(|each| match each {
-            CommandError::Net(reason) => Some(reason.reason_kind()),
-            _ => None,
-        })
-        .collect();
-    joined(&kinds, |at| match reasons[at] {
-        CommandError::Net(reason) => (reason_pieces(reason), refusal_nets(reason)),
-        CommandError::InvalidToken {
-            place,
-            name,
-            expected,
-            source,
-            ..
-        } => {
-            let mut pieces = Vec::from(place_pieces(name, *place));
-            pieces.push(Piece::text(format!(
-                ": token does not parse as {expected}: {source}"
-            )));
-            (pieces, Vec::new())
+    Some(reasons_pieces(&reasons))
+}
+
+/// The pieces of the message of `reasons` told together, in their order.
+#[cfg(feature = "serde")]
+pub(crate) fn reasons_pieces<'a>(
+    reasons: &[&'a CommandError],
+) -> (Vec<Piece>, Vec<RefusalNet<'a>>) {
+    let kinds = told_apart(reasons.iter().map(|each| each.reason_kind()).collect());
+    joined(&kinds, |at| command_reason(reasons[at], at > 0))
+}
+
+/// The pieces of `error` as one reason, without the others it tells, as it
+/// leads or as it `follows` another, and the nets it names in numbered
+/// places.
+#[cfg(feature = "serde")]
+fn command_reason(error: &CommandError, follows: bool) -> (Vec<Piece>, Vec<RefusalNet<'_>>) {
+    let pieces = match error {
+        CommandError::Net(reason) => {
+            let pieces = match follows {
+                true => reason_pieces(reason),
+                false => refusal_alone(reason),
+            };
+            return (pieces, refusal_nets(reason));
         }
-        other => unreachable!("no reason beside a token that does not parse: {other}"),
-    })
+        CommandError::NotSerializable { place, name } => {
+            let mut pieces = Vec::from(place_pieces(name, *place));
+            pieces.push(Piece::text(" is not marked serializable"));
+            pieces
+        }
+        CommandError::NoSuchPlaceName { name, .. } => {
+            vec![Piece::text(format!("no place named {name:?}"))]
+        }
+        other => vec![Piece::text(other.to_string())],
+    };
+    (pieces, Vec::new())
 }
 
 /// Drops one full stop that ends `pieces`, as another reason follows.
@@ -7926,6 +8034,31 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
         ],
         NetError::BeingRead { .. } => being_read_pieces(error),
         NetError::InFlight { .. } => in_flight_pieces(error),
+        #[cfg(feature = "serde")]
+        NetError::InvalidToken {
+            place,
+            name,
+            expected,
+            source,
+            ..
+        } => at_place(
+            name,
+            *place,
+            format!(": token does not parse as {expected}: {source}"),
+        ),
+        #[cfg(feature = "serde")]
+        NetError::CannotLoadSubnet { .. } => in_subnet_pieces(error),
+        #[cfg(feature = "serde")]
+        NetError::MalformedSave { why, .. } => vec![Piece::text(&**why)],
+        #[cfg(feature = "serde")]
+        NetError::SubnetNotSaved { place, name, .. } => {
+            let mut pieces = vec![Piece::text("subnet ")];
+            pieces.extend(place_pieces(name, *place));
+            pieces.push(Piece::text(
+                " holds a net built without a template, so it has no saved form to load",
+            ));
+            pieces
+        }
         other => unreachable!("no write is refused so beside others: {other}"),
     }
 }
@@ -8095,8 +8228,73 @@ pub(crate) fn reason_pieces(error: &NetError) -> Vec<Piece> {
             }));
             pieces
         }
+        // One that a load would replace what it lands in.
+        NetError::InFlight {
+            name,
+            firing,
+            path,
+            reserved,
+            between_tries,
+            names,
+            ..
+        } => {
+            let under_way = UnderWay::of(*reserved, *between_tries);
+            let mut pieces = vec![Piece::text(format!(
+                "{} is {}",
+                firing_of(*firing, name),
+                under_way.stage()
+            ))];
+            pieces.extend(way_pieces(path, names.as_deref()));
+            if under_way == UnderWay::InFlight {
+                let clause = if path.is_empty() { "" } else { "," };
+                pieces.push(Piece::text(format!("{clause} until it lands")));
+            }
+            pieces
+        }
+        NetError::EncapsulatedNet {
+            place: None,
+            why: EncapsulatedRefusal::Around { .. },
+            ..
+        } => vec![
+            net(0, false),
+            Piece::text(" is inside "),
+            net(1, false),
+            Piece::text(
+                ", which is encapsulated, and an import replaces the tokens of every place, so \
+                 from outside ",
+            ),
+            net(1, true),
+            Piece::text(" it is not done. Import a marking into "),
+            net(1, true),
+            Piece::text(" as a whole, which loads the nets inside it, or declare "),
+            net(1, true),
+            Piece::text(" exposed."),
+        ],
         other => refusal_alone(other),
     }
+}
+
+/// The pieces of a [`NetError::CannotLoadSubnet`]: its subnet place, and its
+/// reason, which names no act wherever it stands.
+#[cfg(feature = "serde")]
+fn in_subnet_pieces(error: &NetError) -> Vec<Piece> {
+    let NetError::CannotLoadSubnet {
+        place,
+        name,
+        source,
+        ..
+    } = error
+    else {
+        unreachable!("the words of a CannotLoadSubnet");
+    };
+    let mut pieces = vec![Piece::text("in subnet ")];
+    pieces.extend(place_pieces(name, *place));
+    pieces.push(Piece::text(": "));
+    pieces.extend(match source.downcast_ref::<CommandError>() {
+        Some(reason) => command_reason(reason, false).0,
+        None => vec![Piece::text(source.to_string())],
+    });
+    pieces
 }
 
 impl NetError {
@@ -8121,7 +8319,11 @@ impl NetError {
             | NetError::SubnetHeld { also, .. }
             | NetError::KeyRefused { also, .. } => Some(also),
             #[cfg(feature = "serde")]
-            NetError::ParamNotSerializable { also, .. } => Some(also),
+            NetError::ParamNotSerializable { also, .. }
+            | NetError::InvalidToken { also, .. }
+            | NetError::CannotLoadSubnet { also, .. }
+            | NetError::MalformedSave { also, .. }
+            | NetError::SubnetNotSaved { also, .. } => Some(also),
             _ => None,
         }
     }
@@ -8150,7 +8352,11 @@ impl NetError {
             | NetError::SubnetHeld { also, .. }
             | NetError::KeyRefused { also, .. } => **also = reasons.collect(),
             #[cfg(feature = "serde")]
-            NetError::ParamNotSerializable { also, .. } => **also = reasons.collect(),
+            NetError::ParamNotSerializable { also, .. }
+            | NetError::InvalidToken { also, .. }
+            | NetError::CannotLoadSubnet { also, .. }
+            | NetError::MalformedSave { also, .. }
+            | NetError::SubnetNotSaved { also, .. } => **also = reasons.collect(),
             other => debug_assert!(
                 reasons.next().is_none(),
                 "told alone, whatever else holds: {other}"
@@ -8172,12 +8378,29 @@ impl NetError {
     /// [`told_together`].
     #[doc(hidden)]
     pub fn reason_kind(&self) -> ReasonKind {
+        #[cfg(feature = "serde")]
+        match self {
+            // The reason met there: a subnet's and its net's are one kind.
+            NetError::CannotLoadSubnet { source, .. } => {
+                return match source.downcast_ref::<CommandError>() {
+                    Some(reason) => reason.reason_kind(),
+                    None => ReasonKind(KindOf::Absent),
+                };
+            }
+            NetError::MalformedSave { what, .. } => {
+                let part = ["params", "switched_on", "counts"]
+                    .into_iter()
+                    .find(|part| part == what);
+                return ReasonKind(KindOf::Part(part.unwrap_or("")));
+            }
+            _ => {}
+        }
         let enters = matches!(
             self,
             NetError::InFlight { names: Some(names), .. }
                 if names.carried.as_ref().is_some_and(|carried| carried.token.is_none())
         );
-        ReasonKind(std::mem::discriminant(self), enters)
+        ReasonKind(KindOf::Net(std::mem::discriminant(self), enters))
     }
 }
 

@@ -374,12 +374,12 @@ fn a_missing_place_loads_empty_and_a_rejected_import_changes_nothing() {
     for (marking, check) in [
         (
             json!({"A": [1], "B": [2]}),
-            (|e: &CommandError| matches!(e, CommandError::NoSuchPlaceName { name } if name == "B"))
+            (|e: &CommandError| matches!(e, CommandError::NoSuchPlaceName { name, .. } if name == "B"))
                 as fn(&CommandError) -> bool,
         ),
         (
             json!({"A": [1], "C": ["three"]}),
-            |e| matches!(e, CommandError::InvalidToken { name, .. } if name == "C"),
+            |e| matches!(e, CommandError::Net(NetError::InvalidToken { name, .. }) if name == "C"),
         ),
     ] {
         let marking: Marking = serde_json::from_value(marking).unwrap();
@@ -734,26 +734,21 @@ fn a_save_keeps_landed_and_failed_and_a_restored_or_duplicated_net_has_launched_
     assert_eq!(fresh.counts(), Counts::default());
 
     // A name no transition has, and every malformed entry, are refused.
+    let shape = r#"an object of transition name to {"landed": n, "failed": n}"#;
     for (counts, says) in [
         (
             json!({"Wrok": {"landed": 1, "failed": 0}}),
             r#"no transition named "Wrok""#,
         ),
-        (json!({"Work": {"landed": 1}}), "missing field `failed`"),
-        (
-            json!({"Work": {"landed": -1, "failed": 0}}),
-            "invalid value",
-        ),
-        (
-            json!({"Work": {"landed": "1", "failed": 0}}),
-            "invalid type",
-        ),
+        (json!({"Work": {"landed": 1}}), shape),
+        (json!({"Work": {"landed": -1, "failed": 0}}), shape),
+        (json!({"Work": {"landed": "1", "failed": 0}}), shape),
         (
             json!({"Work": {"landed": 1, "failed": 0, "launched": 1}}),
-            "unknown field `launched`",
+            shape,
         ),
-        (json!({"Work": 3}), "invalid type"),
-        (json!([]), "invalid type"),
+        (json!({"Work": 3}), shape),
+        (json!([]), shape),
     ] {
         let mut bad = saved.clone();
         bad["counts"] = counts.clone();
@@ -848,7 +843,7 @@ fn a_json_command_rebuilds_a_nested_token_from_the_nets_templates() {
         })
         .expect_err("no Queue template here");
     assert!(
-        matches!(&error, CommandError::InvalidToken { .. })
+        matches!(&error, CommandError::Net(NetError::InvalidToken { .. }))
             && error.to_string().contains("no template named \"Queue\""),
         "{error}"
     );

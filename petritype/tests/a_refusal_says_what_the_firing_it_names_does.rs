@@ -110,6 +110,13 @@ fn a_firing_between_tries_is_said_to_be_between_tries() {
         {
             let marking = fetching().export_marking().unwrap();
             match net.import_marking(&marking) {
+                // A load tells each, by their numbers.
+                Err(CommandError::Net(load)) if under == Under::Both => {
+                    says(&load, Under::BetweenTries, 1);
+                    let words = load.to_string();
+                    let also = "; also, firing 2 of transition \"Fetch\" is reserved";
+                    assert!(words.ends_with(also), "{words}");
+                }
                 Err(CommandError::Net(load)) => says(&load, under, told),
                 other => panic!("{under:?}: {other:?}"),
             }

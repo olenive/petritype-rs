@@ -1,0 +1,645 @@
+{
+ "net": "transit",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "transit",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "1",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Depot",
+     "token": {
+      "name": "Tram Seven",
+      "kind": "Bus",
+      "destination": null,
+      "cabin": {
+       "template": "Cabin",
+       "marking": {
+        "Seats": [
+         "Iris",
+         "Jo"
+        ],
+        "Doors Open": [
+         "Front"
+        ]
+       },
+       "params": {
+        "seats": 3,
+        "capacity": 6
+       },
+       "built_with": {
+        "seats": 2,
+        "capacity": 6
+       },
+       "switched_on": {
+        "Sit": true,
+        "Stand": true,
+        "Go To Door": true,
+        "Go To Door From Standing": true,
+        "Close Doors": true,
+        "Clear Announcement": true
+       }
+      }
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Depot",
+      "id": "<id:tram_seven>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "injected",
+      "id": "<id:tram_seven>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:tram_seven>"
+    }
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "id": "<id:tram_seven>",
+      "place": "Depot",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": {
+       "name": "Tram Seven",
+       "kind": "Bus",
+       "destination": null,
+       "cabin": {
+        "template": "Cabin",
+        "marking": {
+         "Door": [],
+         "Seats": [
+          "Iris",
+          "Jo"
+         ],
+         "Standing": [],
+         "Announcements": [],
+         "Doors Open": [
+          "Front"
+         ],
+         "Doors Closed": []
+        },
+        "params": {
+         "seats": 3,
+         "capacity": 6
+        },
+        "built_with": {
+         "seats": 2,
+         "capacity": 6
+        },
+        "switched_on": {
+         "Sit": true,
+         "Stand": true,
+         "Go To Door": true,
+         "Go To Door From Standing": true,
+         "Close Doors": true,
+         "Clear Announcement": true
+        },
+        "counts": {}
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "nets": [
+       {
+        "name": "cabin",
+        "nested_id": "<id:tram_seven_cabin>",
+        "path": [
+         {
+          "place": "Depot",
+          "token": "<id:tram_seven>",
+          "net": "cabin"
+         }
+        ],
+        "template": "Cabin",
+        "marking_stamp": "<stamp>",
+        "count": 3
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Depot",
+     "token": {
+      "name": "Night Owl",
+      "kind": "Bus",
+      "destination": null,
+      "cabin": {
+       "template": "Cabin",
+       "marking": {
+        "Seats": [
+         "Iris",
+         "Jo"
+        ],
+        "Doors Open": [
+         "Front"
+        ]
+       },
+       "params": {
+        "seats": 3,
+        "capacity": 6
+       },
+       "built_with": {
+        "seats": 2
+       },
+       "switched_on": {
+        "Sit": true,
+        "Stand": true,
+        "Go To Door": true,
+        "Go To Door From Standing": true,
+        "Close Doors": true,
+        "Clear Announcement": true
+       }
+      }
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "4",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_token"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Depot",
+     "token": {
+      "name": "Night Owl",
+      "kind": "Bus",
+      "destination": null,
+      "cabin": {
+       "template": "Cabin",
+       "marking": {
+        "Seats": [
+         "Iris",
+         "Jo"
+        ],
+        "Doors Open": [
+         "Front"
+        ]
+       },
+       "params": {
+        "seats": 3,
+        "capacity": 6
+       },
+       "built_with": {
+        "seats": 2,
+        "capacity": 6,
+        "wheels": 4
+       },
+       "switched_on": {
+        "Sit": true,
+        "Stand": true,
+        "Go To Door": true,
+        "Go To Door From Standing": true,
+        "Close Doors": true,
+        "Clear Announcement": true
+       }
+      }
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "5",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_token"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Depot",
+     "token": {
+      "name": "Night Owl",
+      "kind": "Bus",
+      "destination": null,
+      "cabin": {
+       "template": "Cabin",
+       "marking": {
+        "Seats": [
+         "Iris",
+         "Jo"
+        ],
+        "Doors Open": [
+         "Front"
+        ]
+       },
+       "params": {
+        "seats": 3,
+        "capacity": 6
+       },
+       "built_with": {
+        "seats": "two",
+        "capacity": 6
+       },
+       "switched_on": {
+        "Sit": true,
+        "Stand": true,
+        "Go To Door": true,
+        "Go To Door From Standing": true,
+        "Close Doors": true,
+        "Clear Announcement": true
+       }
+      }
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "6",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_token"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Depot",
+     "token": {
+      "name": "Night Owl",
+      "kind": "Bus",
+      "destination": null,
+      "cabin": {
+       "template": "Cabin",
+       "marking": {
+        "Seats": [
+         "Iris",
+         "Jo"
+        ],
+        "Doors Open": [
+         "Front"
+        ]
+       },
+       "params": {
+        "seats": 3,
+        "capacity": 6
+       },
+       "switched_on": {
+        "Sit": true,
+        "Stand": true,
+        "Go To Door": true,
+        "Go To Door From Standing": true,
+        "Close Doors": true,
+        "Clear Announcement": true
+       }
+      }
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Depot",
+      "id": "<id:night_owl>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "status": "injected",
+      "id": "<id:night_owl>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:night_owl>"
+    }
+   },
+   "expect": [
+    {
+     "id": "8",
+     "result": {
+      "id": "<id:night_owl>",
+      "place": "Depot",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": {
+       "name": "Night Owl",
+       "kind": "Bus",
+       "destination": null,
+       "cabin": {
+        "template": "Cabin",
+        "marking": {
+         "Door": [],
+         "Seats": [
+          "Iris",
+          "Jo"
+         ],
+         "Standing": [],
+         "Announcements": [],
+         "Doors Open": [
+          "Front"
+         ],
+         "Doors Closed": []
+        },
+        "params": {
+         "seats": 3,
+         "capacity": 6
+        },
+        "switched_on": {
+         "Sit": true,
+         "Stand": true,
+         "Go To Door": true,
+         "Go To Door From Standing": true,
+         "Close Doors": true,
+         "Clear Announcement": true
+        },
+        "counts": {}
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "nets": [
+       {
+        "name": "cabin",
+        "nested_id": "<id:night_owl_cabin>",
+        "path": [
+         {
+          "place": "Depot",
+          "token": "<id:night_owl>",
+          "net": "cabin"
+         }
+        ],
+        "template": "Cabin",
+        "marking_stamp": "<stamp>",
+        "count": 3
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Depot",
+     "token": {
+      "name": "Pod Nine",
+      "kind": "Shuttle",
+      "destination": null,
+      "cabin": {
+       "template": "Pod",
+       "marking": {
+        "Seats": [
+         "Kit"
+        ],
+        "Doors Open": [
+         "Front"
+        ]
+       },
+       "params": {
+        "seats": 4,
+        "capacity": 3
+       },
+       "switched_on": {
+        "Sit": true,
+        "Go To Door": true,
+        "Close Doors": true,
+        "Clear Announcement": true
+       }
+      }
+     }
+    }
+   },
+   "expect": [
+    {
+     "id": "9",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_token"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Depot",
+     "token": {
+      "name": "Pod Nine",
+      "kind": "Shuttle",
+      "destination": null,
+      "cabin": {
+       "template": "Pod",
+       "marking": {
+        "Seats": [
+         "Kit"
+        ],
+        "Doors Open": [
+         "Front"
+        ]
+       },
+       "params": {
+        "seats": 4,
+        "capacity": 3
+       },
+       "built_with": {
+        "seats": 4,
+        "capacity": 4
+       },
+       "switched_on": {
+        "Sit": true,
+        "Go To Door": true,
+        "Close Doors": true,
+        "Clear Announcement": true
+       }
+      }
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Depot",
+      "id": "<id:pod_nine>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "10",
+     "result": {
+      "status": "injected",
+      "id": "<id:pod_nine>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:pod_nine>"
+    }
+   },
+   "expect": [
+    {
+     "id": "11",
+     "result": {
+      "id": "<id:pod_nine>",
+      "place": "Depot",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": {
+       "name": "Pod Nine",
+       "kind": "Shuttle",
+       "destination": null,
+       "cabin": {
+        "template": "Pod",
+        "marking": {
+         "Door": [],
+         "Seats": [
+          "Kit"
+         ],
+         "Announcements": [],
+         "Doors Open": [
+          "Front"
+         ],
+         "Doors Closed": []
+        },
+        "params": {
+         "seats": 4,
+         "capacity": 3
+        },
+        "built_with": {
+         "seats": 4,
+         "capacity": 4
+        },
+        "switched_on": {
+         "Sit": true,
+         "Go To Door": true,
+         "Close Doors": true,
+         "Clear Announcement": true
+        },
+        "counts": {}
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "nets": [
+       {
+        "name": "cabin",
+        "nested_id": "<id:pod_nine_cabin>",
+        "path": [
+         {
+          "place": "Depot",
+          "token": "<id:pod_nine>",
+          "net": "cabin"
+         }
+        ],
+        "template": "Pod",
+        "marking_stamp": "<stamp>",
+        "count": 2
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -7,12 +7,16 @@ use std::any::Any;
 use std::fmt;
 
 use crate::control::Value;
+#[cfg(feature = "serde")]
+use crate::encapsulated::{ADD, REPLACE, SET};
 use crate::error::{CommandError, NetError};
 use crate::firing::{Firing, Launch, Reservation};
 #[cfg(feature = "serde")]
 use crate::ids::FiringId;
 use crate::ids::{NetId, PlaceId, PlaceRef, TokenId, TransitionId};
 use crate::net::Net;
+#[cfg(feature = "serde")]
+use crate::outside::{Leaving, TokenWrite};
 use crate::place::{ErasedToken, box_all, store_all};
 
 /// The type name to blame in a [`NetError::TypeMismatch`](crate::NetError::TypeMismatch)
@@ -714,16 +718,26 @@ impl Command {
     /// [`CommandError::NotSerializable`] for a place with no decoder
     /// recorded, and [`CommandError::InvalidToken`] or
     /// [`CommandError::InvalidParam`] for a value that does not parse as the
-    /// type it is meant for: the first one that fails, with nothing
-    /// half-decoded kept.
+    /// type it is meant for, with nothing half-decoded kept: the first token
+    /// that fails, telling the others that do. What the net would refuse the
+    /// command for is not told, since it is judged as it is applied.
     pub fn from_json(net: &Net, command: JsonCommand) -> Result<Command, CommandError> {
+        Command::read(net, command).map_err(|unread| match unread {
+            Unread::Tokens(tokens) => CommandError::first_unread(tokens.refused, Vec::new()),
+            Unread::Alone(refused) => refused,
+        })
+    }
+
+    /// [`from_json`](Command::from_json), a write some token of which does
+    /// not parse kept for the net to judge.
+    fn read(net: &Net, command: JsonCommand) -> Result<Command, Unread> {
         let made_for = Some(net.id());
         match command {
             JsonCommand::Extend { place, tokens } => {
                 let place = place_id(net, &place)?;
                 Ok(Command::Extend {
                     place,
-                    tokens: decode_all(net, place, tokens)?,
+                    tokens: decode_all(net, (place, ADD), tokens, Leaving::None)?,
                     net: made_for,
                 })
             }
@@ -731,7 +745,7 @@ impl Command {
                 let place = place_id(net, &place)?;
                 Ok(Command::SetTokens {
                     place,
-                    tokens: decode_all(net, place, tokens)?,
+                    tokens: decode_all(net, (place, SET), tokens, Leaving::All)?,
                     net: made_for,
                 })
             }
@@ -746,7 +760,8 @@ impl Command {
                 value,
             } => {
                 let place = place_id(net, &place)?;
-                let mut decoded = decode_all(net, place, vec![value])?;
+                let mut decoded =
+                    decode_all(net, (place, REPLACE), vec![value], Leaving::One(token))?;
                 Ok(Command::Replace {
                     place,
                     token,
@@ -767,7 +782,7 @@ impl Command {
                     }
                 })?;
                 let Some(from_json) = slot.from_json else {
-                    return Err(CommandError::ParamNotSerializable { name: param });
+                    return Err(CommandError::ParamNotSerializable { name: param }.into());
                 };
                 let value = from_json(value).map_err(|source| CommandError::InvalidParam {
                     param: param.clone(),
@@ -903,10 +918,64 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// Whatever [`Command::from_json`] or [`apply`](Net::apply) returns.
+    /// Whatever [`Command::from_json`] or [`apply`](Net::apply) returns. An
+    /// [`InvalidToken`](CommandError::InvalidToken) tells every other reason
+    /// too, as every refused write does: each other token that does not
+    /// parse, then what the net refuses the rest of the command for.
+    ///
+    /// ```
+    /// use petritype::{CommandError, JsonCommand, NetBuilder, NetError};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let shelf = b.place::<u32>("Shelf");
+    /// b.port(shelf);
+    /// b.capacity(shelf, 1);
+    /// b.serializable(shelf);
+    /// let mut net = b.build()?;
+    ///
+    /// let tokens = vec!["one".into(), 2.into()];
+    /// let refused = net.apply_json(JsonCommand::Extend { place: "Shelf".into(), tokens });
+    /// let Err(CommandError::InvalidToken { also, .. }) = refused else { panic!("one") };
+    /// assert!(matches!(also[..], [CommandError::Net(NetError::PlaceFull { adding: 2, .. })]));
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
     pub fn apply_json(&mut self, command: JsonCommand) -> Result<Option<Firing>, CommandError> {
-        let command = Command::from_json(self, command)?;
-        self.apply(command)
+        match Command::read(self, command) {
+            Ok(command) => self.apply(command),
+            Err(Unread::Alone(refused)) => Err(refused),
+            Err(Unread::Tokens(tokens)) => {
+                let (_, reasons) = self.judge_outside(tokens.write, &tokens.given);
+                Err(CommandError::first_unread(tokens.refused, reasons))
+            }
+        }
+    }
+}
+
+/// Why a JSON command could not be read for its net.
+#[cfg(feature = "serde")]
+enum Unread {
+    /// Some token of a write does not parse.
+    Tokens(Box<UnreadTokens>),
+    /// Told alone: what is named does not exist, or cannot be read here.
+    Alone(CommandError),
+}
+
+/// A write some token of which does not parse, for the net to judge what
+/// else it is refused for.
+#[cfg(feature = "serde")]
+struct UnreadTokens {
+    /// An [`InvalidToken`](CommandError::InvalidToken) for each token that
+    /// does not parse, in order, at least one.
+    refused: Vec<CommandError>,
+    write: TokenWrite,
+    /// The tokens that do.
+    given: Vec<ErasedToken>,
+}
+
+#[cfg(feature = "serde")]
+impl From<CommandError> for Unread {
+    fn from(refused: CommandError) -> Unread {
+        Unread::Alone(refused)
     }
 }
 
@@ -1025,8 +1094,10 @@ fn transition_name(net: &Net, transition: TransitionId) -> Result<String, Comman
     Ok(net.transitions[transition.0 as usize].name.clone())
 }
 
-/// Parses a batch of wire values as the place's type, with the place's
-/// recorded `from_json`.
+/// Parses the values a write `act` at `place` gives as the place's type,
+/// with the place's recorded `from_json`, the write taking `leaving` out:
+/// every token, or, where any does not parse, the write as [`Unread`] keeps
+/// it.
 ///
 /// `place` has already been resolved from a name, so it indexes this net.
 /// The net's [`Templates`](crate::Templates) are in scope while the values
@@ -1035,9 +1106,10 @@ fn transition_name(net: &Net, transition: TransitionId) -> Result<String, Comman
 #[cfg(feature = "serde")]
 fn decode_all(
     net: &Net,
-    place: PlaceId,
+    (place, act): (PlaceId, &'static str),
     values: Vec<serde_json::Value>,
-) -> Result<Vec<Box<dyn Any + Send + Sync>>, CommandError> {
+    leaving: Leaving,
+) -> Result<Vec<Box<dyn Any + Send + Sync>>, Unread> {
     let slot = &net.places[place.0 as usize];
     let from_json = slot
         .meta
@@ -1046,19 +1118,36 @@ fn decode_all(
             place,
             name: slot.meta.name.clone(),
         })?;
+    let (mut tokens, mut refused) = (Vec::with_capacity(values.len()), Vec::new());
     net.templates.scope(|| {
-        values
-            .into_iter()
-            .map(|value| {
-                from_json(value).map_err(|source| CommandError::InvalidToken {
+        for value in values {
+            match from_json(value) {
+                Ok(token) => tokens.push(token),
+                Err(source) => refused.push(CommandError::InvalidToken {
                     place,
                     name: slot.meta.name.clone(),
                     expected: slot.meta.type_name,
                     source,
-                })
-            })
-            .collect()
-    })
+                    also: Box::default(),
+                }),
+            }
+        }
+    });
+    if refused.is_empty() {
+        return Ok(tokens);
+    }
+    let write = TokenWrite {
+        place,
+        act,
+        found: ERASED,
+        unread: refused.len(),
+        leaving,
+    };
+    Err(Unread::Tokens(Box::new(UnreadTokens {
+        refused,
+        write,
+        given: store_all(tokens),
+    })))
 }
 
 /// Renders a batch of erased tokens as the place's type would, with the

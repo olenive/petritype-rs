@@ -5161,25 +5161,8 @@ impl NetError {
         net: Option<(&str, &str)>,
         around: Option<(&str, &str)>,
     ) -> String {
-        fn wording<'a>(given: Option<(&'a str, &'a str)>, own: &'a str) -> Wording<'a> {
-            match given {
-                Some((first, again)) => Wording::Given(first, again),
-                None => Wording::Own(own),
-            }
-        }
         if let Some((pieces, nets)) = refusal_pieces(self) {
-            // The caller's phrase for the net around is the nearest one's,
-            // which is told first.
-            let mut around = around;
-            let words: Vec<Wording<'_>> = nets
-                .into_iter()
-                .map(|named| match named {
-                    RefusalNet::Written(own) => wording(net, own),
-                    RefusalNet::Around(own) => wording(around.take(), own),
-                    RefusalNet::Landing(own) => Wording::Own(own),
-                })
-                .collect();
-            return written(&pieces, &words, true);
+            return refusal_naming(&pieces, nets, net, around);
         }
         match self {
             NetError::FiringAbandoned { net_name: own, .. } => written(
@@ -5241,10 +5224,13 @@ pub enum CommandError {
     /// A token in a JSON command did not parse as the place's type.
     ///
     /// The JSON is well-formed but the wrong shape: `"seven"` for a place of
-    /// `u32`. Nothing is applied: the command is rejected at the first token
-    /// that fails, before the net is touched.
+    /// `u32`. Nothing is applied. A refused command tells every reason that
+    /// holds, as every refused write does
+    /// ([the reasons of a refused write](NetError#the-reasons-of-a-refused-write)):
+    /// this is the first token that does not parse, and `also` holds the
+    /// others.
     #[cfg(feature = "serde")]
-    #[error("place {name:?} ({place:?}): token does not parse as {expected}: {source}")]
+    #[error("{}", unread_words(self))]
     InvalidToken {
         /// The place the token was meant for.
         place: PlaceId,
@@ -5256,6 +5242,12 @@ pub enum CommandError {
         /// What `serde_json` made of it.
         #[source]
         source: serde_json::Error,
+        /// The other reasons, in their order: each other token that does not
+        /// parse, an `InvalidToken` of its own; then, where the command was
+        /// to be applied ([`Net::apply_json`](crate::Net::apply_json)), what
+        /// the net refuses the rest of it for, each a
+        /// [`Net`](CommandError::Net). Of a load, none.
+        also: Box<Vec<CommandError>>,
     },
     /// A JSON command named a place that does not exist.
     ///
@@ -5404,6 +5396,23 @@ pub enum CommandError {
 }
 
 impl CommandError {
+    /// The first of `unread`, an [`InvalidToken`](CommandError::InvalidToken)
+    /// for each token of a command that does not parse, at least one, telling
+    /// the others and then `reasons`, what else the net refuses the command
+    /// for.
+    #[cfg(feature = "serde")]
+    pub(crate) fn first_unread(unread: Vec<CommandError>, reasons: Vec<NetError>) -> CommandError {
+        let mut unread = unread.into_iter();
+        let mut first = unread.next().expect("a token that does not parse");
+        let CommandError::InvalidToken { also, .. } = &mut first else {
+            unreachable!("a token that does not parse: {first}");
+        };
+        **also = unread
+            .chain(reasons.into_iter().map(CommandError::Net))
+            .collect();
+        first
+    }
+
     /// This error's message for a reader outside the process: the place it
     /// names first by its name alone, without the id `Display` writes
     /// beside it, and the nets a refusal names as the caller names them,
@@ -5438,6 +5447,11 @@ impl CommandError {
         match self {
             CommandError::Net(error) => error.message_naming(net, around),
             #[cfg(feature = "serde")]
+            CommandError::InvalidToken { .. } => {
+                let (pieces, nets) = unread_pieces(self);
+                refusal_naming(&pieces, nets, net, around)
+            }
+            #[cfg(feature = "serde")]
             other => other.place_alone(),
         }
     }
@@ -5448,7 +5462,6 @@ impl CommandError {
     fn place_alone(&self) -> String {
         let text = self.to_string();
         if let CommandError::NotSerializable { place, name }
-        | CommandError::InvalidToken { place, name, .. }
         | CommandError::CannotLoadSubnet { place, name, .. }
         | CommandError::CannotEncodeToken { place, name, .. } = self
         {
@@ -7546,6 +7559,11 @@ pub(crate) enum RefusalNet<'a> {
 /// The message of a refusal of a write, with every other reason it tells.
 fn refusal_words(error: &NetError) -> String {
     let (pieces, nets) = refusal_pieces(error).expect("a refusal of a write");
+    refusal_own_words(&pieces, nets)
+}
+
+/// `pieces` in the message's own words, `nets` those in its numbered places.
+fn refusal_own_words(pieces: &[Piece], nets: Vec<RefusalNet<'_>>) -> String {
     let words: Vec<Wording<'_>> = nets
         .into_iter()
         .map(|net| match net {
@@ -7554,7 +7572,37 @@ fn refusal_words(error: &NetError) -> String {
             }
         })
         .collect();
-    worded(&pieces, &words)
+    worded(pieces, &words)
+}
+
+/// `pieces` for a reader outside the process, `nets` those in its numbered
+/// places: the net written to and the nearest encapsulated net around in the
+/// phrases the caller gives, `None` for the error's own name
+/// ([`NetError::message_naming`]).
+fn refusal_naming(
+    pieces: &[Piece],
+    nets: Vec<RefusalNet<'_>>,
+    net: Option<(&str, &str)>,
+    mut around: Option<(&str, &str)>,
+) -> String {
+    let words: Vec<Wording<'_>> = nets
+        .into_iter()
+        .map(|named| match named {
+            RefusalNet::Written(own) => wording(net, own),
+            // The nearest net around is told first.
+            RefusalNet::Around(own) => wording(around.take(), own),
+            RefusalNet::Landing(own) => Wording::Own(own),
+        })
+        .collect();
+    written(pieces, &words, true)
+}
+
+/// The phrases a caller gave for a net, or else the error's own name for it.
+fn wording<'a>(given: Option<(&'a str, &'a str)>, own: &'a str) -> Wording<'a> {
+    match given {
+        Some((first, again)) => Wording::Given(first, again),
+        None => Wording::Own(own),
+    }
 }
 
 /// The pieces of the message of a refusal of a write, with every other
@@ -7563,37 +7611,94 @@ fn refusal_words(error: &NetError) -> String {
 /// beside others.
 pub(crate) fn refusal_pieces(error: &NetError) -> Option<(Vec<Piece>, Vec<RefusalNet<'_>>)> {
     let also = error.also_list()?;
-    let mut pieces = refusal_alone(error);
-    let mut nets = refusal_nets(error);
     if also.is_empty() {
-        return Some((pieces, nets));
+        return Some((refusal_alone(error), refusal_nets(error)));
     }
     let reasons: Vec<&NetError> = std::iter::once(error).chain(also).collect();
     let kinds: Vec<ReasonKind> = reasons.iter().map(|each| each.reason_kind()).collect();
-    for (at, more) in reasons_said(&kinds) {
+    Some(joined(&kinds, |at| {
+        let pieces = match at {
+            0 => refusal_alone(error),
+            at => reason_pieces(reasons[at]),
+        };
+        (pieces, refusal_nets(reasons[at]))
+    }))
+}
+
+/// The pieces of reasons told together, of these `kinds` in their order,
+/// each with the nets in its numbered places as `say` gives them, by its
+/// position: `<first>; also, <reason>`, of one kind the first three and how
+/// many more.
+fn joined<'a, K: PartialEq>(
+    kinds: &[K],
+    say: impl Fn(usize) -> (Vec<Piece>, Vec<RefusalNet<'a>>),
+) -> (Vec<Piece>, Vec<RefusalNet<'a>>) {
+    let (mut pieces, mut nets) = (Vec::new(), Vec::new());
+    for (at, more) in reasons_said(kinds) {
         if at > 0 {
             without_full_stop(&mut pieces);
             pieces.push(Piece::text(ALSO));
-            let before = nets.len();
-            pieces.extend(
-                reason_pieces(reasons[at])
-                    .into_iter()
-                    .map(|piece| match piece {
-                        Piece::Net { which, again } => Piece::Net {
-                            which: before + which,
-                            again,
-                        },
-                        piece => piece,
-                    }),
-            );
-            nets.extend(refusal_nets(reasons[at]));
         }
+        let before = nets.len();
+        let (said, named) = say(at);
+        pieces.extend(said.into_iter().map(|piece| match piece {
+            Piece::Net { which, again } => Piece::Net {
+                which: before + which,
+                again,
+            },
+            piece => piece,
+        }));
+        nets.extend(named);
         if more > 0 {
             without_full_stop(&mut pieces);
             pieces.push(Piece::text(format!(", and {more} more")));
         }
     }
-    Some((pieces, nets))
+    (pieces, nets)
+}
+
+/// The message of a [`CommandError::InvalidToken`], with every other reason
+/// it tells.
+#[cfg(feature = "serde")]
+fn unread_words(error: &CommandError) -> String {
+    let (pieces, nets) = unread_pieces(error);
+    refusal_own_words(&pieces, nets)
+}
+
+/// The pieces of the message of a [`CommandError::InvalidToken`], with every
+/// other reason it tells, and the net in each of its numbered places, as
+/// [`refusal_pieces`] gives them.
+#[cfg(feature = "serde")]
+pub(crate) fn unread_pieces(error: &CommandError) -> (Vec<Piece>, Vec<RefusalNet<'_>>) {
+    let CommandError::InvalidToken { also, .. } = error else {
+        unreachable!("the words of an InvalidToken");
+    };
+    let reasons: Vec<&CommandError> = std::iter::once(error).chain(&**also).collect();
+    // A token that does not parse has no kind among the net's reasons.
+    let kinds: Vec<Option<ReasonKind>> = reasons
+        .iter()
+        .map(|each| match each {
+            CommandError::Net(reason) => Some(reason.reason_kind()),
+            _ => None,
+        })
+        .collect();
+    joined(&kinds, |at| match reasons[at] {
+        CommandError::Net(reason) => (reason_pieces(reason), refusal_nets(reason)),
+        CommandError::InvalidToken {
+            place,
+            name,
+            expected,
+            source,
+            ..
+        } => {
+            let mut pieces = Vec::from(place_pieces(name, *place));
+            pieces.push(Piece::text(format!(
+                ": token does not parse as {expected}: {source}"
+            )));
+            (pieces, Vec::new())
+        }
+        other => unreachable!("no reason beside a token that does not parse: {other}"),
+    })
 }
 
 /// Drops one full stop that ends `pieces`, as another reason follows.

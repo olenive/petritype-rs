@@ -16,6 +16,8 @@ use std::error::Error;
 
 use crate::drivers::DriverError;
 use crate::encapsulated::RefusedNets;
+#[cfg(feature = "serde")]
+use crate::error::unread_pieces;
 use crate::error::{
     BuildError, CommandError, DeadlinePassed, DueFirst, FiringFailed, FunctionStillRunning,
     LandError, LaterFailure, NetError, NetHeld, NoSpawner, NotDue, NotReserved, PassOnRefused,
@@ -306,6 +308,11 @@ impl Said {
         if let Some(error) = error.downcast_ref::<CommandError>() {
             return Some(match error {
                 CommandError::Net(error) => net_error(error, nets),
+                #[cfg(feature = "serde")]
+                CommandError::InvalidToken { also, .. } if !also.is_empty() => {
+                    let (pieces, named) = unread_pieces(error);
+                    refused_write(pieces, named, nets)
+                }
                 #[cfg(feature = "serde")]
                 CommandError::NotSerializable { place, name }
                 | CommandError::InvalidToken { place, name, .. }

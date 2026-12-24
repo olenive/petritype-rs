@@ -406,6 +406,7 @@ impl Net {
                                 name: slot.meta.name.clone(),
                                 expected: slot.meta.type_name,
                                 source,
+                                also: Box::default(),
                             })
                     })
                     .collect::<Result<_, _>>()?;

@@ -131,14 +131,23 @@ impl Net {
         write: TokenWrite,
         given: Vec<ErasedToken>,
     ) -> Result<Vec<CheckedToken>, NetError> {
+        let (keys, reasons) = self.judge_outside(write, &given);
+        NetError::first_of(reasons)?;
+        Ok(given.into_iter().zip(keys).collect())
+    }
+
+    /// [`judge_write`](Net::judge_write) of a write from outside a firing.
+    pub(crate) fn judge_outside(
+        &self,
+        write: TokenWrite,
+        given: &[ErasedToken],
+    ) -> (Vec<Option<KeyValues>>, Vec<NetError>) {
         let around = || {
             std::iter::successors(self.live_shield(), |shield| shield.outer.clone())
                 .map(|shield| shield.name.clone())
                 .collect()
         };
-        let (keys, reasons) = self.judge_write(write, &each_any(&given), Writer::Outside(&around));
-        NetError::first_of(reasons)?;
-        Ok(given.into_iter().zip(keys).collect())
+        self.judge_write(write, &each_any(given), Writer::Outside(&around))
     }
 
     /// Every reason an [`extend`](Net::extend) of `place` with `tokens` is

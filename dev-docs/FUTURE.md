@@ -137,3 +137,9 @@ freely; an entry moves out when it is designed.
   and tell its instants as a count of whole steps from its start; the
   real clock keeps milliseconds and dates. Instants stay whole numbers,
   so firings due at one instant stay in one order in every library.
+- **A refused command of a run is told to the net's observers** (decided
+  2026-12-24, not built). In Python a command put on a run's inbox and
+  refused is dropped with a warning in the log, or raised out of the run
+  where the run is strict. It would also be told to observers, with the
+  command and every reason, so that the program can act and the run
+  carries on. Rust hands every refusal back to the caller already.

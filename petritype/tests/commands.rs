@@ -752,6 +752,70 @@ fn a_driver_applies_commands_from_its_each_round_hook() {
     assert_eq!(net.count(inbox.id()), 0);
 }
 
+/// A command sent to a running net and refused is refused to the program's
+/// own `each_round`, which applies it, and to nobody else: no observer is
+/// told and the record holds nothing of it, since nothing changed. The run
+/// goes on, and takes the next command.
+#[test]
+fn a_refused_command_of_a_run_is_told_to_the_program_alone() {
+    let (mut net, inbox, out, double) = net_with_a_transition();
+    net.record_events(true);
+    let (told, observed) = mpsc::channel::<Event>();
+    net.observe(move |event, _, _| told.send(event.clone()).expect("the test listens"));
+    let (sender, receiver) = mpsc::channel::<Command>();
+    for command in [
+        Command::put(out, 5),
+        Command::SetTokens {
+            place: inbox.id(),
+            tokens: vec![Box::new("not a u32")],
+            net: Some(net.id()),
+        },
+        Command::cancel(double),
+        Command::set_param("speed", 3_u32),
+        Command::put(inbox, 7),
+    ] {
+        sender.send(command).expect("held here");
+    }
+    let bell = RunSignal::new();
+    let mut refused = Vec::new();
+    let summary = drivers::run_indefinitely(&mut net, Mode::Sequential, None, &bell, |net| {
+        for command in receiver.try_iter() {
+            refused.extend(net.apply(command).err());
+        }
+        if net.count(out.id()) == 1 {
+            bell.stop();
+        }
+    })
+    .expect("a refusal ends no run");
+    assert!(
+        matches!(
+            refused.as_slice(),
+            [
+                CommandError::Net(NetError::EncapsulatedNet { .. }),
+                CommandError::Net(NetError::TypeMismatch { .. }),
+                CommandError::Net(NetError::NotReserved(_)),
+                CommandError::Net(NetError::NoSuchParam { .. }),
+            ]
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(summary.counts.landed, 1);
+    assert_eq!(values::<u32>(&net, out.id()), [14]);
+    let told: Vec<Event> = observed.try_iter().collect();
+    assert!(
+        matches!(
+            told.as_slice(),
+            [
+                Event::Added { .. },
+                Event::Launched { .. },
+                Event::Landed { .. }
+            ]
+        ),
+        "of the last command alone: {told:?}"
+    );
+    assert_eq!(net.drain_events().collect::<Vec<_>>(), told);
+}
+
 // ----- the JSON form ------------------------------------------------------
 
 #[cfg(feature = "serde")]
@@ -786,6 +850,56 @@ mod json {
     /// one, which is itself part of the JSON form tested here.
     fn token_id(id: u64) -> TokenId {
         serde_json::from_str::<TokenId>(&id.to_string()).expect("a bare number")
+    }
+
+    /// A malformed command is refused the same way, to the program that
+    /// reads or applies it: one that is no command as it is read, before
+    /// any net is asked, and one whose names or values do not fit the net
+    /// as it is applied. No observer is told of either.
+    #[test]
+    fn a_malformed_command_of_a_run_is_told_to_the_program_alone() {
+        let (mut net, counts, _, _) = json_net();
+        let (told, observed) = mpsc::channel::<Event>();
+        net.observe(move |event, _, _| told.send(event.clone()).expect("the test listens"));
+        let mut lines = [
+            r#"{"command":"explode"}"#,
+            r#"{"command":"extend","place":"Nowhere","tokens":[1]}"#,
+            r#"{"command":"extend","place":"Counts","tokens":["one"]}"#,
+            r#"{"command":"cancel"}"#,
+            r#"{"command":"extend","place":"Counts","tokens":[1]}"#,
+        ]
+        .into_iter();
+        let bell = RunSignal::new();
+        let (mut unread, mut refused) = (Vec::new(), Vec::new());
+        let summary = drivers::run_indefinitely(&mut net, Mode::Sequential, None, &bell, |net| {
+            for line in lines.by_ref() {
+                match serde_json::from_str::<JsonCommand>(line) {
+                    Ok(command) => refused.extend(net.apply_json(command).err()),
+                    Err(error) => unread.push(error.to_string()),
+                }
+            }
+            if net.counts().landed == 1 {
+                bell.stop();
+            }
+        })
+        .expect("a refusal ends no run");
+        assert!(
+            matches!(unread.as_slice(), [line] if line.contains("unknown variant `explode`")),
+            "{unread:?}"
+        );
+        assert!(
+            matches!(
+                refused.as_slice(),
+                [
+                    CommandError::NoSuchPlaceName { .. },
+                    CommandError::Net(NetError::InvalidToken { .. }),
+                    CommandError::NotOneReservation { .. },
+                ]
+            ),
+            "{refused:?}"
+        );
+        assert_eq!((summary.counts.landed, net.count(counts.id())), (1, 0));
+        assert_eq!(observed.try_iter().count(), 3, "added, launched, landed");
     }
 
     #[test]

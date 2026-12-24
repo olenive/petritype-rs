@@ -1941,6 +1941,43 @@ fn stop_is_answered_while_a_transition_function_runs_and_its_firing_lands_normal
     assert!(h.tick().is_empty());
 }
 
+/// A request a started net refuses, a malformed one too, has its answer
+/// and nothing beside it: no notification tells of it, and the net runs on
+/// and takes the next.
+#[test]
+fn a_request_a_started_net_refuses_is_told_in_its_answer_alone() {
+    let mut h = H::loaded_still("watcher");
+    h.send("start", json!({}));
+    for (method, params, code) in [
+        (
+            "inject",
+            json!({"place": "Out", "token": 7}),
+            "not_serializable",
+        ),
+        (
+            "inject",
+            json!({"place": "Inbox", "token": "x"}),
+            "invalid_token",
+        ),
+        (
+            "inject",
+            json!({"place": "Nowhere", "token": 7}),
+            "unknown_place",
+        ),
+        ("inject", json!({"token": 7}), "invalid_params"),
+        ("explode", json!({}), "unknown_method"),
+    ] {
+        let lines = h.send(method, params);
+        assert_eq!(tags(&lines), [format!("#{}", h.next)], "{lines:#?}");
+        assert_eq!(lines[0]["error"]["code"], code);
+        assert!(h.tick().is_empty(), "nor later");
+    }
+    h.send("inject", json!({"place": "Inbox", "token": 7}));
+    let s = h.result("get_state", json!({}));
+    assert_eq!(s["running"], true);
+    assert_eq!(s["marking"]["places"]["Out"]["count"], 1);
+}
+
 #[test]
 fn a_continuous_net_idles_once_per_spell() {
     let mut h = H::loaded_still("watcher");

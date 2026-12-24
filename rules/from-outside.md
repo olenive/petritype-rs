@@ -128,12 +128,21 @@ beside its firings. Firing it is in `firing.md`.
     A refused load tells every reason, in the order of rule 2, a
     subnet's within its outer load, naming its subnet place. What the
     form names that the net or a subnet lacks, a key that no saved form
-    has among it, and a form saved from another template, are told
-    alone, all of them at once. A malformed
-    part of the form is of the second step, a subnet that has no saved
-    form of the third. The capacity counts the tokens given alone, and
-    each firing that holds the net or is under way in it is a reason of
-    its own.
+    has among it, what it leaves out, and a form saved from another
+    template, are told alone, all of them at once. A malformed part of
+    the form is of the second step, a subnet that has no saved form of
+    the third. The capacity counts the tokens given alone, and each
+    firing that holds the net or is under way in it is a reason of its
+    own.
+
+    A saved form never takes a value from the template, which may have
+    changed since the save: it gives its marking, every parameter the
+    net declares, the switch of every transition and an entry for every
+    subnet place, which gives its template too. Any other place it
+    leaves out loads empty, and a transition its counts leave out has
+    counted none. A marking alone gives no parameter and no switch: a
+    subnet place it leaves out has its subnet's places emptied and
+    nothing else changed.
 14. A load restores a marking below a minimum, never over a capacity. A
     load into a net inside an encapsulated net is refused; load the net
     around it as a whole.

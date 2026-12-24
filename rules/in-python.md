@@ -279,7 +279,8 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 26. A refused write (`from-outside.md` 2) raises the reason that leads;
     its `also` holds the others, each an error of its own, in their
     order. Each is the library's own error and still the plain one:
-    `NoSuchTokenError` a `KeyError`; `TooFewTokensError`,
+    `NoSuchTokenError` and `IncompleteSaveError` a `KeyError`;
+    `TooFewTokensError`,
     `KeyFailedError`, `NetInTwoPlacesError`, `ReachWithoutMostError`,
     `EncapsulatedNetError`, `PlaceFullError`, `BelowMinimumError`,
     `BeyondReachError`, `RemovalBeyondReachError`,

@@ -239,7 +239,7 @@ fn everything_left_out_at_every_depth_is_told_after_the_names_that_are_not_there
     let form = json!({
         "template": "Pottery",
         "marking": {
-            "Kiln": [{"params": {"heat": 1, "size": 2}}],
+            "Kiln": [{"params": {"heat": 900, "size": 2}}],
             "Attic": ["never read"], "Crates": ["never read"],
         },
         "switched_on": {"Throw": true, "Dry": true},

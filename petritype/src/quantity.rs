@@ -190,6 +190,8 @@ pub(crate) enum QuantityContradiction<Q> {
     LeastAboveMost { least: Q, most: Q },
     /// "As much as fits" is given no most, and no place bounds its amount.
     Unbounded,
+    /// An amount to add or remove from outside is 0 or below.
+    NotAboveZero { amount: Q },
 }
 
 impl<Q: Quantity> fmt::Display for QuantityContradiction<Q> {
@@ -230,6 +232,11 @@ impl<Q: Quantity> fmt::Display for QuantityContradiction<Q> {
             Self::Unbounded => {
                 f.write_str("as much as fits is given no most, and no place bounds its amount")
             }
+            Self::NotAboveZero { amount } => write!(
+                f,
+                "the amount is {}: an amount added or removed is above 0",
+                amount.text()
+            ),
         }
     }
 }
@@ -287,6 +294,159 @@ impl<Q: Quantity> QuantityLimits<Q> {
     /// range where it declares none.
     fn top(&self) -> Q {
         self.capacity.unwrap_or(Q::HIGHEST)
+    }
+
+    /// `number`, a sum that ends at the place's number, within the place's
+    /// limits: what rounding alone would carry past a limit is at the limit.
+    /// It is lifted to the minimum only where an amount was `taken_from` the
+    /// place, since a place may stand below its minimum.
+    fn at_rest(&self, number: Q::Reckoned, taken_from: bool) -> Q {
+        let capped = smaller(Q::within(number), self.top());
+        if taken_from {
+            larger(capped, self.minimum)
+        } else {
+            capped
+        }
+    }
+
+    /// The number once the firing of `hold` lands and gives `put` there:
+    /// less its take and then plus the put. What it took before a set is no
+    /// longer in the number, so it only adds its put.
+    pub(crate) fn landed(&self, number: Q, hold: &QuantityHold<Q>, put: Option<Q>) -> Q {
+        let take = if hold.before_set { Q::ZERO } else { hold.take };
+        let left = Q::step(number.reckoned() - take.reckoned());
+        self.at_rest(left + or_zero(put), take > Q::ZERO)
+    }
+
+    /// The number once the firing of `hold` fails: untouched, but for what
+    /// it took before a set, which comes back, added.
+    pub(crate) fn failed(&self, number: Q, hold: &QuantityHold<Q>) -> Q {
+        if hold.before_set {
+            self.at_rest(number.reckoned() + hold.take.reckoned(), false)
+        } else {
+            number
+        }
+    }
+
+    /// The number a save writes: the number, with the total of what was
+    /// taken before a set added, and so the exact number where there was no
+    /// set.
+    pub(crate) fn saved<'a>(
+        &self,
+        number: Q,
+        holds: impl IntoIterator<Item = &'a QuantityHold<Q>>,
+    ) -> Q
+    where
+        Q: 'a,
+    {
+        let taken = holds
+            .into_iter()
+            .filter(|hold| hold.before_set)
+            .map(|hold| hold.take);
+        self.at_rest(number.reckoned() + total(taken), false)
+    }
+
+    /// The number after `amount` is added from outside: `PlaceFull` where it
+    /// is more than the room.
+    pub(crate) fn added<'a>(
+        &self,
+        number: Q,
+        holds: impl IntoIterator<Item = &'a QuantityHold<Q>> + Clone,
+        amount: Q,
+    ) -> Result<Q, Vec<QuantityRefusal<Q>>>
+    where
+        Q: 'a,
+    {
+        let had = QuantityStanding::new(*self, number, holds).room();
+        if amount > had {
+            return Err(vec![QuantityRefusal {
+                reason: QuantityRefusalReason::PlaceFull,
+                asked: amount,
+                had,
+            }]);
+        }
+        Ok(self.at_rest(number.reckoned() + amount.reckoned(), false))
+    }
+
+    /// The number after `amount` is removed from outside: `BelowMinimum`
+    /// where it is more than what is present above the minimum, and
+    /// `AmountBeingRead` where it is more than what is present above the
+    /// most that is being read.
+    pub(crate) fn removed<'a>(
+        &self,
+        number: Q,
+        holds: impl IntoIterator<Item = &'a QuantityHold<Q>> + Clone,
+        amount: Q,
+    ) -> Result<Q, Vec<QuantityRefusal<Q>>>
+    where
+        Q: 'a,
+    {
+        let standing = QuantityStanding::new(*self, number, holds);
+        let refused: Vec<_> = [
+            (QuantityRefusalReason::BelowMinimum, Some(self.minimum)),
+            (QuantityRefusalReason::AmountBeingRead, standing.reading),
+        ]
+        .into_iter()
+        .filter_map(|(reason, floor)| {
+            let had = standing.above(floor?);
+            (amount > had).then_some(QuantityRefusal {
+                reason,
+                asked: amount,
+                had,
+            })
+        })
+        .collect();
+        if !refused.is_empty() {
+            return Err(refused);
+        }
+        Ok(self.at_rest(number.reckoned() - amount.reckoned(), true))
+    }
+
+    /// The number after what is present is set to `value` from outside, what
+    /// firings had taken staying out beside it
+    /// ([`QuantityHold::as_a_set_leaves`]). `PlaceFull` where `value`, plus
+    /// what is out, plus what is coming, added in that order, passes the
+    /// capacity: that sum was asked. `BelowMinimum` where `value` is less
+    /// than is present and less than the minimum. `AmountBeingRead` while
+    /// any firing reads the place.
+    pub(crate) fn set_to<'a>(
+        &self,
+        number: Q,
+        holds: impl IntoIterator<Item = &'a QuantityHold<Q>> + Clone,
+        value: Q,
+    ) -> Result<Q, Vec<QuantityRefusal<Q>>>
+    where
+        Q: 'a,
+    {
+        let standing = QuantityStanding::new(*self, number, holds);
+        let in_all = value.reckoned() + standing.out + standing.coming;
+        let mut refused = Vec::new();
+        if in_all > self.top().reckoned() {
+            refused.push(QuantityRefusal {
+                reason: QuantityRefusalReason::PlaceFull,
+                asked: Q::within(in_all),
+                had: self.top(),
+            });
+        }
+        if value.reckoned() < standing.amount && value < self.minimum {
+            refused.push(QuantityRefusal {
+                reason: QuantityRefusalReason::BelowMinimum,
+                asked: value,
+                had: self.minimum,
+            });
+        }
+        if let Some(reading) = standing.reading {
+            refused.push(QuantityRefusal {
+                reason: QuantityRefusalReason::AmountBeingRead,
+                asked: value,
+                had: reading,
+            });
+        }
+        if refused.is_empty() {
+            Ok(value)
+        } else {
+            Err(refused)
+        }
     }
 }
 
@@ -684,6 +844,40 @@ pub(crate) fn as_much_as_fits<Q: Quantity>(
         .into_iter()
         .chain(places.iter().filter_map(NamedAmountAt::bound));
     Ok(bounds.reduce(smaller).filter(|&fits| fits >= least))
+}
+
+// ----- writes from outside --------------------------------------------------------
+
+/// Why a write from outside is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuantityRefusalReason {
+    /// It would pass the capacity, or the range where none is declared.
+    PlaceFull,
+    /// It would leave less than the minimum, and less than before.
+    BelowMinimum,
+    /// A firing reads what it would take away.
+    AmountBeingRead,
+}
+
+/// One reason a write from outside is refused. It is refused whole, every
+/// reason told, those of the place's own limits first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct QuantityRefusal<Q> {
+    pub(crate) reason: QuantityRefusalReason,
+    /// The figure that does not fit.
+    pub(crate) asked: Q,
+    /// The figure it was compared with.
+    pub(crate) had: Q,
+}
+
+/// `amount` as one to add or remove from outside: a number above 0.
+pub(crate) fn written_amount<Q: Quantity>(amount: Q) -> Result<Q, QuantityContradiction<Q>> {
+    let amount = settled_number(amount, "the amount")?;
+    if amount > Q::ZERO {
+        Ok(amount)
+    } else {
+        Err(QuantityContradiction::NotAboveZero { amount })
+    }
 }
 
 #[cfg(test)]
@@ -1318,5 +1512,373 @@ mod tests {
         for place in [vat, water] {
             assert_eq!(check_as_much_as_fits(&[place, anywhere], 0.0, None), Ok(()));
         }
+    }
+
+    // ----- a landing and a failure -----
+
+    #[test]
+    fn a_landing_takes_and_then_puts() {
+        let whole = QuantityHold::of_firing(Some(3), Some(5), None);
+        assert_eq!(limits(0, Some(9)).landed(7, &whole, Some(5)), 9);
+        let real = QuantityHold::of_firing(Some(0.1), Some(0.1), None);
+        assert_eq!(limits(0.0, None).landed(0.3, &real, Some(0.1)), 0.3);
+        assert_eq!((0.3 + 0.1) - 0.1, 0.300_000_000_000_000_04);
+    }
+
+    #[test]
+    fn what_is_left_to_the_transition_function_frees_what_it_does_not_use() {
+        let place = limits(0.0, Some(3.0));
+        let up_to_2 = put(2.0);
+        assert_eq!(level(place, 0.0, &[up_to_2]).room, Some(1.0));
+        let number = place.landed(0.0, &up_to_2, Some(0.5));
+        assert_eq!(level(place, number, &[]).room, Some(2.5));
+    }
+
+    #[test]
+    fn filling_a_place_that_rounding_would_carry_past_its_capacity_lands_at_it() {
+        let dissolved = limits(0.0, Some(0.9));
+        let room = level(dissolved, 0.3, &[]).room.unwrap();
+        assert_eq!(room, 0.600_000_000_000_000_1);
+        assert_eq!(0.3 + room, 0.900_000_000_000_000_1);
+        let fits = as_much_as_fits(&[puts(standing(dissolved, 0.3, &[]))], 0.0, None);
+        assert_eq!(fits, Ok(Some(room)));
+        assert_eq!(dissolved.landed(0.3, &put(room), Some(room)), 0.9);
+        assert_eq!(dissolved.added(0.3, &[], room), Ok(0.9));
+    }
+
+    #[test]
+    fn emptying_a_place_that_rounding_would_carry_below_its_minimum_lands_at_it() {
+        let vat = limits(0.1, None);
+        let fits = as_much_as_fits(&[takes(standing(vat, 0.7, &[]))], 0.0, None);
+        assert_eq!(fits, Ok(Some(0.6)));
+        let out = take(0.6);
+        assert_eq!(level(vat, 0.7, &[out]).amount, 0.099_999_999_999_999_98);
+        assert_eq!(vat.landed(0.7, &out, None), 0.1);
+        assert_eq!(vat.removed(0.7, &[], 0.6), Ok(0.1));
+    }
+
+    #[test]
+    fn ten_takes_of_a_tenth_in_flight_at_once() {
+        let place = limits(0.0, None);
+        let tenths = [take(0.1); 10];
+        for already in 0..10 {
+            let there = standing(place, 1.0, &tenths[..already]);
+            assert_eq!(there.judge_take(0.1, None), []);
+        }
+        let handed = level(place, 1.0, &tenths);
+        assert_eq!(handed.out, 0.999_999_999_999_999_9);
+        assert_eq!(handed.amount, 1.110_223_024_625_156_5e-16);
+        let number = tenths
+            .iter()
+            .fold(1.0, |number, tenth| place.landed(number, tenth, None));
+        assert_eq!(number, 1.387_778_780_781_445_7e-16);
+    }
+
+    #[test]
+    fn a_put_beside_a_fixed_take_lands_at_the_capacity() {
+        let mix = limits(0.0, Some(0.5));
+        let left = standing(mix, 0.3, &[]).as_own_arcs_leave(Some(0.1), None, None);
+        let room = 0.300_000_000_000_000_04;
+        assert_eq!(left.level().amount, 0.199_999_999_999_999_98);
+        assert_eq!(left.level().room, Some(room));
+        assert_eq!(as_much_as_fits(&[puts(left)], 0.0, None), Ok(Some(room)));
+        assert_eq!(left.judge_put(room, None), None);
+        let stir = QuantityHold::of_firing(Some(0.1), Some(room), None);
+        assert_eq!(mix.landed(0.3, &stir, Some(room)), 0.5);
+    }
+
+    #[test]
+    fn a_put_beside_a_named_take_that_its_function_made_by_adding_misses_by_a_step() {
+        let mix = standing(limits(0.0, Some(0.5)), 0.3, &[]);
+        assert_eq!((mix.available(), mix.room()), (0.3, 0.2));
+        assert_eq!(mix.judge_take(0.1, None), []);
+        assert_eq!(
+            mix.judge_put(0.1 + 0.2, Some(0.1)),
+            Some(back(QuantityBound::Room, 0.200_000_000_000_000_04, 0.2))
+        );
+    }
+
+    #[test]
+    fn the_order_firings_land_in_can_change_a_real_by_a_step() {
+        let vessel = limits(0.0, Some(1.0));
+        let coming = level(vessel, 0.0, &[put(0.3), put(0.2), put(0.1)]);
+        assert_eq!((coming.coming, coming.room), (0.6, Some(0.4)));
+        let landed_in = |order: [f64; 3]| {
+            let number = order.iter().fold(0.0, |number, &amount| {
+                vessel.landed(number, &put(amount), Some(amount))
+            });
+            let there = standing(vessel, number, &[]);
+            (number, there.room(), there.judge_put(0.4, None).is_none())
+        };
+        assert_eq!(landed_in([0.3, 0.2, 0.1]), (0.6, 0.4, true));
+        assert_eq!(
+            landed_in([0.1, 0.2, 0.3]),
+            (0.600_000_000_000_000_1, 0.399_999_999_999_999_9, false)
+        );
+    }
+
+    #[test]
+    fn a_landing_may_end_a_step_short_of_the_limit_it_was_handed() {
+        let place = limits(0.0, Some(0.9));
+        assert_eq!(standing(place, 0.2, &[]).room(), 0.7);
+        let number = place.landed(0.2, &put(0.7), Some(0.7));
+        assert_eq!(number, 0.899_999_999_999_999_9);
+    }
+
+    #[test]
+    fn a_landing_lifts_to_the_minimum_only_a_place_it_took_from() {
+        let low = limits(5, None);
+        assert_eq!(low.landed(2, &put(1), Some(1)), 3);
+        let took_nothing = QuantityHold::of_firing(Some(0), Some(1), None);
+        assert_eq!(low.landed(2, &took_nothing, Some(1)), 3);
+        assert_eq!(low.landed(2, &take(1).as_a_set_leaves(), Some(1)), 3);
+        assert_eq!(low.added(2, &[], 1), Ok(3));
+    }
+
+    #[test]
+    fn a_failure_does_not_touch_the_number() {
+        let place = limits(0.0, None);
+        assert_eq!(place.failed(0.9, &take(0.2)), 0.9);
+        assert_eq!((0.9 - 0.2) + 0.2, 0.899_999_999_999_999_9);
+    }
+
+    #[test]
+    fn a_landing_ends_at_the_range_where_no_capacity_is_declared() {
+        let more = put(LARGEST);
+        assert_eq!(
+            limits(0.0, None).landed(LARGEST, &more, Some(LARGEST)),
+            LARGEST
+        );
+        assert_eq!(limits(0, None).landed(i64::MAX, &put(5), Some(5)), i64::MAX);
+        // Past the range between the take and the put.
+        let both = QuantityHold::of_firing(Some(LARGEST), Some(LARGEST), None);
+        let lowest = limits(-LARGEST, None);
+        assert_eq!(lowest.landed(-LARGEST, &both, Some(LARGEST)), 0.0);
+    }
+
+    // ----- writes from outside, and a save -----
+
+    fn refused<Q: Quantity, const N: usize>(
+        reasons: [(QuantityRefusalReason, Q, Q); N],
+    ) -> Result<Q, Vec<QuantityRefusal<Q>>> {
+        Err(reasons
+            .map(|(reason, asked, had)| QuantityRefusal { reason, asked, had })
+            .to_vec())
+    }
+
+    use QuantityRefusalReason::{AmountBeingRead, BelowMinimum, PlaceFull};
+
+    #[test]
+    fn a_set_makes_what_is_present_the_number_set() {
+        let tank = limits(1.0, Some(10.0));
+        let holds = [take(2.5), put(3.0)];
+        let before = level(tank, 6.0, &holds);
+        assert_eq!((before.amount, before.out), (3.5, 2.5));
+        assert_eq!((before.coming, before.room), (3.0, Some(1.0)));
+        assert_eq!(tank.set_to(6.0, &holds, 4.0), Ok(4.0));
+        let since = holds.map(QuantityHold::as_a_set_leaves);
+        let after = level(tank, 4.0, &since);
+        assert_eq!((after.amount, after.room), (4.0, Some(0.5)));
+        assert_eq!(tank.saved(4.0, &since), 6.5);
+        let [drain, fill] = since;
+        assert_eq!(tank.failed(4.0, &drain), 6.5);
+        assert_eq!(tank.landed(4.0, &drain, None), 4.0);
+        assert_eq!(tank.landed(6.5, &fill, Some(3.0)), 9.5);
+        assert_eq!(tank.landed(4.0, &fill, Some(3.0)), 7.0);
+    }
+
+    #[test]
+    fn a_set_is_refused_past_the_capacity_below_the_minimum_or_while_the_place_is_read() {
+        let tank = limits(1.0, Some(10.0));
+        let quiet = [take(2.5), put(3.0)];
+        let gauged = [take(2.5), put(3.0), read(1.0)];
+        assert_eq!(tank.set_to(6.0, &quiet, 4.5), Ok(4.5));
+        assert_eq!(tank.set_to(6.0, &quiet, 1.0), Ok(1.0));
+        let too_much = (PlaceFull, 10.5, 10.0);
+        let too_little = (BelowMinimum, 0.5, 1.0);
+        for (value, alone) in [(5.0, too_much), (0.5, too_little)] {
+            assert_eq!(tank.set_to(6.0, &quiet, value), refused([alone]));
+            assert_eq!(
+                tank.set_to(6.0, &gauged, value),
+                refused([alone, (AmountBeingRead, value, 1.0)])
+            );
+        }
+        assert_eq!(
+            tank.set_to(6.0, &gauged, 4.0),
+            refused([(AmountBeingRead, 4.0, 1.0)])
+        );
+    }
+
+    #[test]
+    fn a_set_adds_what_is_out_and_then_what_is_coming_to_the_number_set() {
+        assert_eq!(0.1 + (0.2 + 0.3), 0.6);
+        assert_eq!(
+            limits(0.0, Some(0.6)).set_to(0.2, &[take(0.2), put(0.3)], 0.1),
+            refused([(PlaceFull, 0.600_000_000_000_000_1, 0.6)])
+        );
+    }
+
+    #[test]
+    fn a_set_past_the_range_is_refused_where_no_capacity_is_declared() {
+        const TOP: i64 = i64::MAX;
+        let place = limits(0, None);
+        assert_eq!(place.set_to(10, &[take(10)], TOP - 10), Ok(TOP - 10));
+        assert_eq!(
+            place.set_to(10, &[take(10)], TOP - 9),
+            refused([(PlaceFull, TOP, TOP)])
+        );
+        assert_eq!(
+            limits(0.0, None).set_to(LARGEST, &[take(LARGEST)], LARGEST),
+            refused([(PlaceFull, LARGEST, LARGEST)])
+        );
+    }
+
+    #[test]
+    fn a_set_below_the_minimum_may_raise_a_place_that_stands_lower() {
+        let low = limits(5, None);
+        assert_eq!(low.set_to(2, &[], 3), Ok(3));
+        assert_eq!(low.set_to(2, &[], 2), Ok(2));
+        assert_eq!(low.set_to(2, &[], 1), refused([(BelowMinimum, 1, 5)]));
+    }
+
+    #[test]
+    fn a_set_to_what_is_present_is_done_though_that_shows_a_step_below_the_minimum() {
+        let place = limits(-0.1, Some(1.0));
+        let out = [take(0.1 + 0.2)];
+        let present = level(place, 0.2, &out).amount;
+        assert_eq!(present, -0.100_000_000_000_000_03);
+        assert_eq!(place.set_to(0.2, &out, present), Ok(present));
+        assert_eq!(place.landed(0.2, &out[0], None), -0.1);
+    }
+
+    #[test]
+    fn what_comes_back_after_a_set_ends_at_the_capacity() {
+        let place = limits(0.0, Some(0.9));
+        let taken = [take(0.600_000_000_000_000_1).as_a_set_leaves()];
+        assert_eq!(place.failed(0.3, &taken[0]), 0.9);
+        assert_eq!(place.saved(0.3, &taken), 0.9);
+        let low = limits(5, None).failed(2, &take(1).as_a_set_leaves());
+        assert_eq!(low, 3, "and is not lifted to the minimum");
+    }
+
+    #[test]
+    fn a_save_writes_the_exact_number_and_adds_the_total_of_what_a_set_left_out() {
+        let place = limits(0.0, None);
+        let holds = [take(0.2), take(0.3)];
+        assert_eq!(place.saved(0.7, &holds), 0.7);
+        let since = holds.map(QuantityHold::as_a_set_leaves);
+        assert_eq!(place.saved(0.1, &since), 0.6);
+        assert_eq!((0.1 + 0.2) + 0.3, 0.600_000_000_000_000_1);
+        assert_eq!(limits(5, None).saved(2, &[]), 2, "never lifted");
+    }
+
+    #[test]
+    fn an_amount_past_the_room_is_not_added() {
+        let place = limits(0, Some(10));
+        assert_eq!(place.added(5, &[put(3)], 2), Ok(7));
+        assert_eq!(place.added(5, &[put(3)], 3), refused([(PlaceFull, 3, 2)]));
+        assert_eq!(
+            limits(0, None).added(i64::MAX - 1, &[], 2),
+            refused([(PlaceFull, 2, 1)])
+        );
+    }
+
+    #[test]
+    fn an_amount_that_a_read_or_the_minimum_keeps_is_not_removed() {
+        let wine = limits(1, None);
+        let taste = [QuantityHold::of_firing(Some(2), None, Some(5))];
+        assert_eq!(wine.removed(10, &taste, 3), Ok(7));
+        assert_eq!(
+            wine.removed(10, &taste, 4),
+            refused([(AmountBeingRead, 4, 3)])
+        );
+        assert_eq!(
+            wine.removed(10, &taste, 8),
+            refused([(BelowMinimum, 8, 7), (AmountBeingRead, 8, 3)])
+        );
+        assert_eq!(
+            wine.set_to(10, &taste, 9),
+            refused([(AmountBeingRead, 9, 5)])
+        );
+        assert_eq!(
+            limits(5, None).removed(3, &[], 1),
+            refused([(BelowMinimum, 1, 0)])
+        );
+    }
+
+    #[test]
+    fn an_amount_added_or_removed_is_above_0() {
+        assert_eq!(written_amount(1), Ok(1));
+        assert_eq!(written_amount(0.1), Ok(0.1));
+        let words = |refused: QuantityContradiction<f64>| refused.to_string();
+        assert_eq!(
+            written_amount(0).unwrap_err().to_string(),
+            "the amount is 0: an amount added or removed is above 0"
+        );
+        assert_eq!(
+            written_amount(-0.5).map_err(words),
+            Err("the amount is -0.5: an amount added or removed is above 0".to_owned())
+        );
+        assert_eq!(
+            written_amount(f64::NAN).map_err(words),
+            Err("the amount is nan: a real number is finite".to_owned())
+        );
+    }
+
+    // ----- the story of one place -----
+
+    /// `Taste` takes 2, reads 5 and surveys what is left; `Pour` takes 3;
+    /// `Restock`, inhibited at 4, puts 7.
+    #[test]
+    fn wine_tasted_poured_and_restocked() {
+        let place = limits(1, None);
+        let tasting = |tastes| {
+            let there = wine(10, tastes);
+            let fits = there.judge_take(2, Some(5)).is_empty()
+                && there.judge_survey(Some(1), Some(2), Some(5)).is_none();
+            (fits, there.surveyed(Some(2), Some(5)))
+        };
+        assert_eq!((tasting(0), tasting(1)), ((true, 3), (true, 1)));
+        assert!(!tasting(2).0);
+
+        let one_out = wine(10, 1).level();
+        assert_eq!((one_out.amount, one_out.out), (8, 2));
+        assert_eq!((one_out.available, one_out.room), (3, None));
+        let two_out = wine(10, 2).level();
+        assert_eq!((two_out.amount, two_out.reading), (6, Some(5)));
+        assert_eq!(two_out.available, 1);
+
+        let taste = QuantityHold::of_firing(Some(2), None, Some(5));
+        let tasted = place.landed(place.landed(10, &taste, None), &taste, None);
+        assert_eq!(tasted, 6);
+        assert!(wine(tasted, 0).judge_inhibitor(4).is_some());
+        let poured = place.landed(tasted, &take(3), None);
+        assert_eq!(poured, 3);
+        assert_eq!(wine(poured, 0).judge_inhibitor(4), None);
+        assert_eq!(place.landed(poured, &put(7), Some(7)), 10);
+    }
+
+    /// Up to 1.0 of acid reacts at each firing; its gas dissolves in
+    /// proportion to the room left in the water, and the rest escapes.
+    #[test]
+    fn the_figures_of_a_reaction() {
+        let (anywhere, water) = (limits(0.0, None), limits(0.0, Some(2.0)));
+        let (mut acid, mut dissolved, mut escaped) = (3.0, 0.0, 0.0);
+        let mut moved = Vec::new();
+        loop {
+            let extent = standing(anywhere, acid, &[]).available().min(1.0);
+            if extent <= 0.0 {
+                break;
+            }
+            let room = standing(water, dissolved, &[]).room();
+            let into_water = (extent * room / 2.0).min(room);
+            let into_air = extent - into_water;
+            moved.push((into_water, into_air));
+            acid = anywhere.landed(acid, &take(extent), None);
+            dissolved = water.landed(dissolved, &put(into_water), Some(into_water));
+            escaped = anywhere.landed(escaped, &put(into_air), Some(into_air));
+        }
+        assert_eq!(moved, [(1.0, 0.0), (0.5, 0.5), (0.25, 0.75)]);
+        assert_eq!((acid, dissolved, escaped), (0.0, 1.75, 1.25));
     }
 }

@@ -3878,11 +3878,11 @@ mod tests {
             let hold = hold.expect("made at the first lending");
             assert!(watch.begin(), "before {before}: the function starts");
             if before {
-                hold.refuse_write(net.id(), refused);
+                hold.refuse_write(net.id(), refused());
             }
             assert!(watch.abandon(true), "before {before}: abandoned as it runs");
             if !before {
-                let answered = hold.refuse_write(net.id(), refused);
+                let answered = hold.refuse_write(net.id(), refused());
                 assert_eq!(answered.to_string(), refused().to_string(), "its own");
                 assert!(matches!(
                     hold.refuse_if_abandoned("put a token into", PlaceId::new(0), || {

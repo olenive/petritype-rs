@@ -157,6 +157,7 @@ Async transition functions, as in the Python library, and protocol version 4, wh
 - **A change that can alter how a program behaves: a sequential run makes its last round where its own firing returned by the run's instant and the clock passes it only as that lands** (`rules/time.md` 21), as in the Python library. It launched nothing more, and named what was due by then.
 - **A sequential run at its limit on launches lands and counts a later try that its last fire launched** of a firing in flight before that fire. It could end with that try in flight, or leave its landing out of `RunSummary::counts`.
 - **A run on a net a scope lends launches no try due in a net around it**, as before, where the Python library's run now does: a scope reaches its net and the nets inside it alone (`rules/in-rust.md` 19), so the first call on the net around launches it. `dev-docs/LIBRARY_DIFFERENCES.md` says so.
+- **A change that can alter how a program behaves: one write asks each key of a token it brings in once**, accepted or refused. `Command::Extend`, `SetTokens` and `Replace`, by `apply`, `apply_json`, a control's press or an `inject`, asked each key twice, and so did a marking loaded, restored or duplicated. A write refused to a transition function is refused once, the refusal its function is answered kept for its firing; it was worked out again for the one kept.
 
 ## 0.5.0, 2026-12-15
 

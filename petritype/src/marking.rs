@@ -8,7 +8,7 @@ use crate::error::{CommandError, NetError, PathStep};
 use crate::event::Event;
 use crate::ids::{PlaceId, TokenId, TransitionId};
 use crate::nested::forget_inner_events;
-use crate::net::Net;
+use crate::net::{CheckedToken, Net};
 use crate::place::{ErasedToken, PlaceSlot, Taken};
 use crate::template::Loaded;
 use crate::transition::Counts;
@@ -394,39 +394,29 @@ impl Net {
                     tokens.push(Vec::new());
                     continue;
                 };
-                tokens.push(
-                    marking
-                        .get(&slot.meta.name)
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|value| {
-                            from_json(value.clone())
-                                .map(ErasedToken::from)
-                                .map_err(|source| CommandError::InvalidToken {
-                                    place,
-                                    name: slot.meta.name.clone(),
-                                    expected: slot.meta.type_name,
-                                    source,
-                                })
-                        })
-                        .collect::<Result<_, _>>()?,
-                );
+                let incoming: Vec<ErasedToken> = marking
+                    .get(&slot.meta.name)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|value| {
+                        from_json(value.clone())
+                            .map(ErasedToken::from)
+                            .map_err(|source| CommandError::InvalidToken {
+                                place,
+                                name: slot.meta.name.clone(),
+                                expected: slot.meta.type_name,
+                                source,
+                            })
+                    })
+                    .collect::<Result<_, _>>()?;
                 // Within its capacity, which a load restores to as it was
                 // saved; below its minimum or not.
-                let count = tokens.last().map_or(0, Vec::len);
-                self.check_room(place, count, slot.tokens.len())?;
+                self.check_room(place, incoming.len(), slot.tokens.len())?;
                 // Every token's keys before anything changes, as an inject
-                // asks them.
-                for token in tokens.last().into_iter().flatten() {
-                    self.read_keys(place, token)
-                        .map_err(|refused| CommandError::Net(NetError::KeyRefused(refused)))?;
-                }
-                // Every token's nets, as an arrival by any other way: a net
-                // with a capacity where an arc here would reach it with no
-                // most is refused.
-                for token in tokens.last().into_iter().flatten() {
-                    self.admit_reach(place, token).map_err(CommandError::Net)?;
-                }
+                // asks them, kept to go in with it; then its nets, as an
+                // arrival by any other way: a net with a capacity where an
+                // arc here would reach it with no most is refused.
+                tokens.push(self.check_tokens(place, incoming, "<imported>")?);
             }
             Ok(Decoded { tokens, subnets })
         })
@@ -462,14 +452,13 @@ impl Net {
             let nested = meta.nested;
             self.places[index].tokens.clear();
             let place = PlaceId(index as u32);
-            for mut token in tokens {
+            for (mut token, keys) in tokens {
                 // What an incoming token's inner nets logged while they were
                 // being rebuilt is setup, as for a seed (DESIGN §9).
                 if let Some(nested) = nested {
                     forget_inner_events(nested, &mut token);
                 }
-                self.insert_erased(place, token, "<imported>")
-                    .expect("a token decoded by its own place's decoder has the place's type");
+                self.insert_read(place, token, keys);
             }
         }
         for (index, decoded) in decoded.subnets {
@@ -510,8 +499,8 @@ impl Net {
 /// [`Net::decode_marking`] makes and [`Net::load_marking`] puts in.
 pub(crate) struct Decoded {
     /// Every place's incoming tokens, in id order: empty for a port's place
-    /// and for a subnet place.
-    tokens: Vec<Vec<ErasedToken>>,
+    /// and for a subnet place. Each with the key values worked out for it.
+    tokens: Vec<Vec<CheckedToken>>,
     /// What goes into each subnet, by the index of its subnet place.
     subnets: Vec<(usize, DecodedSubnet)>,
 }

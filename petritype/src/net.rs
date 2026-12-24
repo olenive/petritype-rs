@@ -1049,7 +1049,7 @@ impl Net {
     ///
     /// The erased [`Command::Extend`](crate::Command::Extend) is the same
     /// call with the type forgotten, and goes through the same internal
-    /// `extend_erased` as this one, so the two cannot drift.
+    /// `extend_checked` as this one, so the two cannot drift.
     ///
     /// # Panics
     ///
@@ -1070,7 +1070,8 @@ impl Net {
     {
         self.checked_index(place, "extend");
         self.admit_or_panic(place.id(), ADD);
-        self.extend_erased(place.id(), erase_all(tokens), type_name::<T>())
+        self.check_tokens(place.id(), erase_all(tokens), type_name::<T>())
+            .and_then(|tokens| self.extend_checked(place.id(), tokens))
             .unwrap_or_else(|refused| panic!("{refused}"))
     }
 
@@ -1118,7 +1119,8 @@ impl Net {
     {
         self.own(place)?;
         self.admit(place.id(), ADD)?;
-        self.extend_erased(place.id(), erase_all(tokens), type_name::<T>())
+        let tokens = self.check_tokens(place.id(), erase_all(tokens), type_name::<T>())?;
+        self.extend_checked(place.id(), tokens)
     }
 
     /// Appends one token to a place and returns its new id. Sugar for an
@@ -1173,7 +1175,7 @@ impl Net {
     ///
     /// The erased [`Command::SetTokens`](crate::Command::SetTokens) is the
     /// same call with the type forgotten, and goes through the same internal
-    /// `set_erased` as this one, so the two cannot drift.
+    /// `set_checked` as this one, so the two cannot drift.
     ///
     /// # Panics
     ///
@@ -1191,7 +1193,8 @@ impl Net {
         // the panic.
         self.checked_index(place, "set_tokens");
         self.admit_or_panic(place.id(), SET);
-        self.set_erased(place.id(), erase_all(tokens), type_name::<T>())
+        self.check_tokens(place.id(), erase_all(tokens), type_name::<T>())
+            .and_then(|tokens| self.set_checked(place.id(), tokens))
             .unwrap_or_else(|refused| panic!("{refused}"));
     }
 
@@ -1221,8 +1224,8 @@ impl Net {
     {
         self.own(place)?;
         self.admit(place.id(), SET)?;
-        self.set_erased(place.id(), erase_all(tokens), type_name::<T>())
-            .map(drop)
+        let tokens = self.check_tokens(place.id(), erase_all(tokens), type_name::<T>())?;
+        self.set_checked(place.id(), tokens).map(drop)
     }
 
     /// Removes one token by id.
@@ -1539,7 +1542,8 @@ impl Net {
     ) -> Result<(), NetError> {
         self.own(place)?;
         self.admit(place.id(), REPLACE)?;
-        self.replace_erased(place.id(), token, Arc::new(value), type_name::<T>())
+        let value: ErasedToken = Arc::new(value);
+        self.replace_erased(place.id(), token, (value, None), type_name::<T>())
     }
 
     /// Replaces the value of the parameter named `name`.
@@ -1968,8 +1972,10 @@ impl Net {
     }
 
     /// Checks a whole batch before any of it is written: the place exists,
-    /// every token in it has the place's type, and the place takes every
-    /// token's keys, which it gives back, read once, in batch order.
+    /// every token in it has the place's type, the place takes every token's
+    /// keys, and an arc's reach takes its nets. Gives the batch back, each
+    /// token with its key values, which are worked out here and nowhere
+    /// else on the way in, so that one write asks each key function once.
     ///
     /// This is what makes an [`Extend`](crate::Command::Extend) or a
     /// [`SetTokens`](crate::Command::SetTokens) all-or-nothing. Without it a
@@ -1979,14 +1985,14 @@ impl Net {
     pub(crate) fn check_tokens(
         &self,
         place: PlaceId,
-        tokens: &[ErasedToken],
+        tokens: Vec<ErasedToken>,
         found: &'static str,
-    ) -> Result<Vec<Option<crate::index::KeyValues>>, NetError> {
+    ) -> Result<Vec<CheckedToken>, NetError> {
         let slot = self
             .places
             .get(place.0 as usize)
             .ok_or(NetError::NoSuchPlace { place })?;
-        for token in tokens {
+        for token in &tokens {
             // `(**token).type_id()`: the inner `dyn Any`'s type, not the
             // `Arc`'s. See [`insert_erased`](Net::insert_erased).
             if (**token).type_id() != slot.meta.type_id {
@@ -1998,34 +2004,37 @@ impl Net {
                 });
             }
         }
-        let keys = tokens
-            .iter()
-            .map(|token| self.read_keys(place, token).map_err(NetError::KeyRefused))
-            .collect::<Result<Vec<_>, _>>()?;
-        for token in tokens {
+        let tokens = tokens
+            .into_iter()
+            .map(|token| {
+                let keys = self
+                    .read_keys(place, &token)
+                    .map_err(NetError::KeyRefused)?;
+                Ok((token, keys))
+            })
+            .collect::<Result<Vec<CheckedToken>, NetError>>()?;
+        for (token, _) in &tokens {
             self.admit_reach(place, token)?;
         }
-        Ok(keys)
+        Ok(tokens)
     }
 
     /// The shared body of [`extend`](Net::extend) and
-    /// [`Command::Extend`](crate::Command::Extend): check the whole batch,
-    /// then push every token with its [`Added`](Event::Added), several
-    /// [one change](Net::one_change).
-    pub(crate) fn extend_erased(
+    /// [`Command::Extend`](crate::Command::Extend), of a batch
+    /// [`check_tokens`](Net::check_tokens) gave back: check the rest of
+    /// what refuses it, then push every token with its
+    /// [`Added`](Event::Added), several [one change](Net::one_change).
+    pub(crate) fn extend_checked(
         &mut self,
         place: PlaceId,
-        tokens: Vec<ErasedToken>,
-        found: &'static str,
+        tokens: Vec<CheckedToken>,
     ) -> Result<Vec<TokenId>, NetError> {
-        // The whole batch before any of it is written: its type and keys,
-        // its room, and the nets its tokens carry. Each token's keys are
-        // read once, here, so that it is placed with what was checked.
-        let keys = self.check_tokens(place, &tokens, found)?;
+        // The whole batch before any of it is written: its room, and the
+        // nets its tokens carry.
         self.check_room(place, tokens.len(), 0)?;
         self.admit_all_nets(place, &tokens)?;
         let several = tokens.len() > 1;
-        let push = |net: &mut Net| net.push_all_checked(place, tokens, keys);
+        let push = |net: &mut Net| net.push_all_checked(place, tokens);
         Ok(if several {
             self.one_change(push)
         } else {
@@ -2034,41 +2043,34 @@ impl Net {
     }
 
     /// [`admit_nets`](Net::admit_nets) for every token of a batch.
-    fn admit_all_nets(&self, place: PlaceId, tokens: &[ErasedToken]) -> Result<(), NetError> {
+    fn admit_all_nets(&self, place: PlaceId, tokens: &[CheckedToken]) -> Result<(), NetError> {
         tokens
             .iter()
-            .try_for_each(|token| self.admit_nets(place, token))
+            .try_for_each(|(token, _)| self.admit_nets(place, token))
     }
 
     /// Every token of a batch checked whole into `place`, in order, each
     /// with the key values read for it.
-    fn push_all_checked(
-        &mut self,
-        place: PlaceId,
-        tokens: Vec<ErasedToken>,
-        keys: Vec<Option<crate::index::KeyValues>>,
-    ) -> Vec<TokenId> {
+    fn push_all_checked(&mut self, place: PlaceId, tokens: Vec<CheckedToken>) -> Vec<TokenId> {
         tokens
             .into_iter()
-            .zip(keys)
             .map(|(token, values)| self.push_checked(place, token, values))
             .collect()
     }
 
     /// The shared body of [`set_tokens`](Net::set_tokens) and
-    /// [`Command::SetTokens`](crate::Command::SetTokens): check the whole
-    /// batch, *then* clear and push, several events
+    /// [`Command::SetTokens`](crate::Command::SetTokens), of a batch
+    /// [`check_tokens`](Net::check_tokens) gave back: check the rest of
+    /// what refuses it, *then* clear and push, several events
     /// [one change](Net::one_change).
     ///
     /// Every check comes first, so that a refused batch leaves the place,
     /// its tokens, their ids and order and the record as they were.
-    pub(crate) fn set_erased(
+    pub(crate) fn set_checked(
         &mut self,
         place: PlaceId,
-        tokens: Vec<ErasedToken>,
-        found: &'static str,
+        tokens: Vec<CheckedToken>,
     ) -> Result<Vec<TokenId>, NetError> {
-        let keys = self.check_tokens(place, &tokens, found)?;
         // A token a firing reads stays until it lands: the place is not
         // emptied under it.
         let mut leaving = 0;
@@ -2089,7 +2091,7 @@ impl Net {
         let several = leaving + tokens.len() > 1;
         let set = |net: &mut Net| {
             net.clear(place);
-            net.push_all_checked(place, tokens, keys)
+            net.push_all_checked(place, tokens)
         };
         Ok(if several {
             self.one_change(set)
@@ -2100,12 +2102,15 @@ impl Net {
 
     /// The shared body of [`replace`](Net::replace) and
     /// [`Command::Replace`](crate::Command::Replace): type first, then the
-    /// token, then the write and its [`Mutated`](Event::Mutated).
+    /// token, then the write and its [`Mutated`](Event::Mutated). `keys`
+    /// are the value's key values where the caller has worked them out
+    /// already ([`check_tokens`](Net::check_tokens)), and `None` where they
+    /// are to be worked out here, last.
     pub(crate) fn replace_erased(
         &mut self,
         place: PlaceId,
         token: TokenId,
-        value: ErasedToken,
+        (value, keys): (ErasedToken, Option<Option<crate::index::KeyValues>>),
         found: &'static str,
     ) -> Result<(), NetError> {
         if place.0 as usize >= self.places.len() {
@@ -2146,8 +2151,12 @@ impl Net {
             let id = self.id;
             let (holder, at) = self.holder_mut(place);
             let slot = &mut holder.places[at.0 as usize];
-            let values =
-                checked_keys(id, place, &slot.meta, &*value).map_err(NetError::KeyRefused)?;
+            let values = match keys {
+                Some(values) => values,
+                None => {
+                    checked_keys(id, place, &slot.meta, &*value).map_err(NetError::KeyRefused)?
+                }
+            };
             // Same token, same id, same place in the queue: only its keys
             // may have changed. The new value's are worked out, and the old
             // are those kept beside it; one that rested without keys is in
@@ -2415,6 +2424,10 @@ pub(crate) fn places_of<'a>(
 pub(crate) fn group_name(groups: &[String], group: Option<u32>) -> Option<&str> {
     group.map(|index| groups[index as usize].as_str())
 }
+
+/// A token on its way into a place, its type and keys checked, with the key
+/// values worked out for it ([`Net::check_tokens`]).
+pub(crate) type CheckedToken = (ErasedToken, Option<crate::index::KeyValues>);
 
 /// The first of a token's key values, read already, that the place's
 /// declaration refuses, as a [`KeyRefused`](crate::KeyRefused) of a token

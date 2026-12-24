@@ -155,15 +155,18 @@ impl<'a> CarriedNet<'a> {
         })?;
         if held_in.is_none_or(|(net, _)| net.id() != self.net.id()) {
             return Err(match held_in {
-                Some((inner, at)) => hold.refuse_write(inner.id(), || NetError::EncapsulatedNet {
-                    net: inner.display_name(),
-                    place: Some(inner.place_name(at)),
-                    act,
-                    why: EncapsulatedRefusal::Deeper,
-                }),
-                None => hold.refuse_write(self.net.id(), || NetError::NoSuchPlace {
-                    place: place.id(),
-                }),
+                Some((inner, at)) => hold.refuse_write(
+                    inner.id(),
+                    NetError::EncapsulatedNet {
+                        net: inner.display_name(),
+                        place: Some(inner.place_name(at)),
+                        act,
+                        why: EncapsulatedRefusal::Deeper,
+                    },
+                ),
+                None => {
+                    hold.refuse_write(self.net.id(), NetError::NoSuchPlace { place: place.id() })
+                }
             });
         }
         // A refusal of the rule is kept on the hold as it is made.
@@ -210,19 +213,12 @@ impl<'a> CarriedNet<'a> {
         }
         hold.note_limited();
         let (added, removed) = hold.written((self.at.0.token, self.at.1), place);
-        let check = || {
-            if adding > 0 {
-                self.net
-                    .check_room(place, added + adding, removed + leaving)?;
-            }
-            Ok::<(), NetError>(())
-        };
-        if check().is_err() {
-            return Err(hold.refuse_write(self.net.id(), || {
-                check().expect_err("a write refused once is refused again")
-            }));
+        if adding == 0 {
+            return Ok(());
         }
-        Ok(())
+        self.net
+            .check_room(place, added + adding, removed + leaving)
+            .map_err(|refused| hold.refuse_write(self.net.id(), refused))
     }
 
     /// Puts `token` into `place` as the firing lands. It lands only if the
@@ -255,14 +251,9 @@ impl<'a> CarriedNet<'a> {
         self.within_reach(&hold, place.id())?;
         self.within_limits(&hold, place.id(), (1, 0))?;
         let token: ErasedToken = Arc::new(token);
-        // Asked again for the refusal kept on the hold, since a `NetError`
-        // is not `Clone`; nothing between can change the answer.
-        let refused = || self.net.admit_nets(place.id(), &token).err();
-        if refused().is_some() {
-            return Err(hold.refuse_write(self.net.id(), || {
-                refused().expect("a token refused once is refused again")
-            }));
-        }
+        self.net
+            .admit_nets(place.id(), &token)
+            .map_err(|refused| hold.refuse_write(self.net.id(), refused))?;
         self.record(&hold, place.id(), Act::Put(token));
         Ok(())
     }
@@ -304,37 +295,36 @@ impl<'a> CarriedNet<'a> {
         self.within_removal(&hold, place.id())?;
         let name = || self.net.place_name(place.id());
         let Some(found) = self.net.token::<T>(place.id(), token) else {
-            return Err(hold.refuse_write(self.net.id(), || NetError::NoSuchToken {
-                place: place.id(),
-                name: name(),
-                token,
-            }));
-        };
-        // A token a firing of this net reads stays until it lands.
-        if self.net.token_is_read(place.id(), token) {
-            return Err(hold.refuse_write(self.net.id(), || {
-                self.net.being_read(place.id(), token, REMOVE)
-            }));
-        }
-        if hold.removed((self.at.0.token, self.at.1), place.id(), token) {
-            return Err(
-                hold.refuse_write(self.net.id(), || NetError::RemovedAlready {
+            return Err(hold.refuse_write(
+                self.net.id(),
+                NetError::NoSuchToken {
                     place: place.id(),
                     name: name(),
                     token,
-                }),
-            );
+                },
+            ));
+        };
+        // A token a firing of this net reads stays until it lands.
+        if self.net.token_is_read(place.id(), token) {
+            let refused = self.net.being_read(place.id(), token, REMOVE);
+            return Err(hold.refuse_write(self.net.id(), refused));
+        }
+        if hold.removed((self.at.0.token, self.at.1), place.id(), token) {
+            return Err(hold.refuse_write(
+                self.net.id(),
+                NetError::RemovedAlready {
+                    place: place.id(),
+                    name: name(),
+                    token,
+                },
+            ));
         }
         self.within_limits(&hold, place.id(), (0, 1))?;
         // A busy carrier stays where it is, as the program's removal leaves
         // it: a firing lands in the tree it began in.
-        if self.net.admit_leaving(place.id(), token).is_err() {
-            return Err(hold.refuse_write(self.net.id(), || {
-                self.net
-                    .admit_leaving(place.id(), token)
-                    .expect_err("a carrier refused once is refused again")
-            }));
-        }
+        self.net
+            .admit_leaving(place.id(), token)
+            .map_err(|refused| hold.refuse_write(self.net.id(), refused))?;
         self.record(&hold, place.id(), Act::Remove(token));
         Ok(found)
     }

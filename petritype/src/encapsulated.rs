@@ -140,7 +140,7 @@ pub(crate) struct RefusedNets {
 }
 
 impl Hold {
-    /// Keeps `refusal`, which names `nets`, unless an earlier one is kept
+    /// Keeps a copy of `refusal`, which names `nets`, unless an earlier one is kept
     /// already, or the engine has abandoned the transition function that
     /// met it. Judged under the lock of the function's watch, which the
     /// engine takes as it abandons the function and takes what the hold
@@ -149,14 +149,14 @@ impl Hold {
     /// a refusal kept before that is told so; one met after it is a write
     /// of an abandoned function, which is not told (`firing.md` 19) and not
     /// kept here. The function is answered its refusal either way.
-    fn record(&self, refusal: NetError, nets: RefusedNets) {
+    fn record(&self, refusal: &NetError, nets: RefusedNets) {
         let watch = Arc::clone(&self.watch.lock().unwrap_or_else(PoisonError::into_inner));
         // An error of the function's own may quote it, whenever it was met.
-        watch.keep_refused(&refusal, nets);
+        watch.keep_refused(refusal, nets);
         watch.unless_abandoned(|| {
             let mut kept = self.refusal.lock().unwrap_or_else(PoisonError::into_inner);
             if kept.1.is_none() {
-                *kept = (Some(refusal), Some(nets));
+                *kept = (Some(refusal.copied()), Some(nets));
             }
         });
     }
@@ -180,10 +180,11 @@ impl Hold {
     }
 
     /// Keeps `refusal` of a write through a [`CarriedNet`](crate::CarriedNet)
-    /// into the net `net`, which the firing fails with, and gives it back.
-    pub(crate) fn refuse_write(&self, net: NetId, refusal: impl Fn() -> NetError) -> NetError {
-        self.record(refusal(), RefusedNets { net, around: None });
-        refusal()
+    /// into the net `net`, which the firing fails with, and gives it back:
+    /// one refusal, so that nothing is asked again for the one kept.
+    pub(crate) fn refuse_write(&self, net: NetId, refusal: NetError) -> NetError {
+        self.record(&refusal, RefusedNets { net, around: None });
+        refusal
     }
 
     /// The refusal of every write by a transition function the engine has
@@ -203,16 +204,16 @@ impl Hold {
         };
         let firing = watch.firing;
         let (place_name, net, net_name) = at();
-        let refusal = || NetError::FiringAbandoned {
+        let refusal = NetError::FiringAbandoned {
             firing,
             transition: self.reach.transition_id,
             name: self.reach.transition.as_str().into(),
             kind,
             act,
             place,
-            place_name: place_name.as_str().into(),
+            place_name: place_name.into(),
             net,
-            net_name: net_name.as_str().into(),
+            net_name: net_name.into(),
         };
         Err(self.refuse_write(net, refusal))
     }
@@ -775,13 +776,13 @@ impl Net {
         format!("{:?}", self.id)
     }
 
-    /// The refusal `refusal()` makes, which names `nets`, recorded on the
-    /// mark first when a transition function holds this net.
-    fn refuse(&self, nets: RefusedNets, refusal: impl Fn() -> NetError) -> NetError {
+    /// `refusal`, which names `nets`, recorded on the mark first when a
+    /// transition function holds this net.
+    fn refuse(&self, nets: RefusedNets, refusal: NetError) -> NetError {
         if let Some(hold) = self.live_mark().and_then(|mark| mark.hold.upgrade()) {
-            hold.record(refusal(), nets);
+            hold.record(&refusal, nets);
         }
-        refusal()
+        refusal
     }
 
     /// The token check, as the module comment orders it:
@@ -836,12 +837,15 @@ impl Net {
                 place,
                 why,
                 ids,
-            }) => Err(self.refuse(ids, || NetError::EncapsulatedNet {
-                net: net.clone(),
-                place: Some(place.clone()),
-                act,
-                why: why.clone(),
-            })),
+            }) => Err(self.refuse(
+                ids,
+                NetError::EncapsulatedNet {
+                    net,
+                    place: Some(place),
+                    act,
+                    why,
+                },
+            )),
         }
     }
 
@@ -904,24 +908,22 @@ impl Net {
         let most = rule.at_most.map(|most| most.of(took));
         let transition = &hold.reach.transition;
         let arc = &hold.reach.arcs[mark.arc];
-        let refusal: Box<dyn Fn() -> NetError> = match (most, slot.meta.capacity) {
-            (Some(most), _) if crate::place::count_u32(put) >= most => {
-                Box::new(move || NetError::BeyondReach {
-                    net: self.display_name(),
-                    place: slot.meta.name.clone(),
-                    transition: transition.clone(),
-                    arc: arc.clone(),
-                    most,
-                    put: crate::place::count_u32(put),
-                })
-            }
-            (None, Some(capacity)) => Box::new(move || NetError::ReachWithoutMost {
+        let refusal = match (most, slot.meta.capacity) {
+            (Some(most), _) if crate::place::count_u32(put) >= most => NetError::BeyondReach {
+                net: self.display_name(),
+                place: slot.meta.name.clone(),
+                transition: transition.clone(),
+                arc: arc.clone(),
+                most,
+                put: crate::place::count_u32(put),
+            },
+            (None, Some(capacity)) => NetError::ReachWithoutMost {
                 arriving: None,
                 transition: transition.clone(),
                 arc: arc.clone(),
                 reached: slot.meta.name.clone(),
                 capacity,
-            }),
+            },
             _ => return Ok(()),
         };
         Err(hold.refuse_write(self.id, refusal))
@@ -953,14 +955,17 @@ impl Net {
         };
         let transition = &hold.reach.transition;
         let arc = &hold.reach.arcs[mark.arc];
-        Err(hold.refuse_write(self.id, || NetError::RemovalBeyondReach {
-            net: self.display_name(),
-            place: slot.meta.name.clone(),
-            transition: transition.clone(),
-            arc: arc.clone(),
-            most,
-            removed,
-        }))
+        Err(hold.refuse_write(
+            self.id,
+            NetError::RemovalBeyondReach {
+                net: self.display_name(),
+                place: slot.meta.name.clone(),
+                transition: transition.clone(),
+                arc: arc.clone(),
+                most,
+                removed,
+            },
+        ))
     }
 
     /// [`admit`](Net::admit) for a method that has no `Result` to return

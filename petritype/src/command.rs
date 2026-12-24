@@ -552,17 +552,15 @@ impl Net {
             // (`unknown_place`, `invalid_token`, then `encapsulated_net`).
             Command::Extend { place, tokens, net } => {
                 self.own_place(place, net)?;
-                let tokens = store_all(tokens);
-                self.check_tokens(place, &tokens, ERASED)?;
+                let tokens = self.check_tokens(place, store_all(tokens), ERASED)?;
                 self.admit(place, ADD)?;
-                self.extend_erased(place, tokens, ERASED)?;
+                self.extend_checked(place, tokens)?;
             }
             Command::SetTokens { place, tokens, net } => {
                 self.own_place(place, net)?;
-                let tokens = store_all(tokens);
-                self.check_tokens(place, &tokens, ERASED)?;
+                let tokens = self.check_tokens(place, store_all(tokens), ERASED)?;
                 self.admit(place, SET)?;
-                self.set_erased(place, tokens, ERASED)?;
+                self.set_checked(place, tokens)?;
             }
             Command::Remove { place, token, net } => {
                 self.own_place(place, net)?;
@@ -575,10 +573,12 @@ impl Net {
                 net,
             } => {
                 self.own_place(place, net)?;
-                let value = ErasedToken::from(value);
-                self.check_tokens(place, std::slice::from_ref(&value), ERASED)?;
+                let (value, keys) = self
+                    .check_tokens(place, vec![ErasedToken::from(value)], ERASED)?
+                    .pop()
+                    .expect("one token in, one token out");
                 self.admit(place, REPLACE)?;
-                self.replace_erased(place, token, value, ERASED)?;
+                self.replace_erased(place, token, (value, Some(keys)), ERASED)?;
             }
             Command::SwitchOn { transition } => self.set_switched_on(transition, true)?,
             Command::SwitchOff { transition } => self.set_switched_on(transition, false)?,

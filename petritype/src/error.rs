@@ -4855,6 +4855,162 @@ fn seconds_g(limit: std::time::Duration) -> String {
 }
 
 impl NetError {
+    /// A copy of a refusal a net gives its transition function's write: one
+    /// answers the function and one is kept for its firing, which fails with
+    /// it, so that a refusal is made once. A `NetError` is not `Clone`, since
+    /// some hold an error of another's making; no such refusal does.
+    ///
+    /// # Panics
+    ///
+    /// For an error that no write of a transition function is refused with.
+    pub(crate) fn copied(&self) -> NetError {
+        match self {
+            NetError::NoSuchPlace { place } => NetError::NoSuchPlace { place: *place },
+            NetError::NoSuchToken { place, name, token } => NetError::NoSuchToken {
+                place: *place,
+                name: name.clone(),
+                token: *token,
+            },
+            NetError::RemovedAlready { place, name, token } => NetError::RemovedAlready {
+                place: *place,
+                name: name.clone(),
+                token: *token,
+            },
+            NetError::InFlight {
+                transition,
+                name,
+                path,
+                reserved,
+                between_tries,
+                names,
+            } => NetError::InFlight {
+                transition: *transition,
+                name: name.clone(),
+                path: path.clone(),
+                reserved: *reserved,
+                between_tries: *between_tries,
+                names: names.clone(),
+            },
+            NetError::EncapsulatedNet {
+                net,
+                place,
+                act,
+                why,
+            } => NetError::EncapsulatedNet {
+                net: net.clone(),
+                place: place.clone(),
+                act,
+                why: why.clone(),
+            },
+            NetError::PlaceFull {
+                place,
+                name,
+                capacity,
+                held,
+                present,
+                adding,
+            } => NetError::PlaceFull {
+                place: *place,
+                name: name.clone(),
+                capacity: *capacity,
+                held: *held,
+                present: *present,
+                adding: *adding,
+            },
+            NetError::ReachWithoutMost {
+                arriving,
+                transition,
+                arc,
+                reached,
+                capacity,
+            } => NetError::ReachWithoutMost {
+                arriving: arriving.clone(),
+                transition: transition.clone(),
+                arc: arc.clone(),
+                reached: reached.clone(),
+                capacity: *capacity,
+            },
+            NetError::NetsShareName { place, name } => NetError::NetsShareName {
+                place: place.clone(),
+                name: name.clone(),
+            },
+            NetError::BeyondReach {
+                net,
+                place,
+                transition,
+                arc,
+                most,
+                put,
+            } => NetError::BeyondReach {
+                net: net.clone(),
+                place: place.clone(),
+                transition: transition.clone(),
+                arc: arc.clone(),
+                most: *most,
+                put: *put,
+            },
+            NetError::RemovalBeyondReach {
+                net,
+                place,
+                transition,
+                arc,
+                most,
+                removed,
+            } => NetError::RemovalBeyondReach {
+                net: net.clone(),
+                place: place.clone(),
+                transition: transition.clone(),
+                arc: arc.clone(),
+                most: *most,
+                removed: *removed,
+            },
+            NetError::BeingRead {
+                place,
+                name,
+                token,
+                act,
+                reader,
+                firing,
+                abandoned,
+                path,
+                names,
+            } => NetError::BeingRead {
+                place: *place,
+                name: name.clone(),
+                token: *token,
+                act,
+                reader: reader.clone(),
+                firing: *firing,
+                abandoned: *abandoned,
+                path: path.clone(),
+                names: names.clone(),
+            },
+            NetError::FiringAbandoned {
+                firing,
+                transition,
+                name,
+                kind,
+                act,
+                place,
+                place_name,
+                net,
+                net_name,
+            } => NetError::FiringAbandoned {
+                firing: *firing,
+                transition: *transition,
+                name: name.clone(),
+                kind: *kind,
+                act,
+                place: *place,
+                place_name: place_name.clone(),
+                net: *net,
+                net_name: net_name.clone(),
+            },
+            NetError::KeyRefused(refused) => NetError::KeyRefused(refused.clone()),
+            other => unreachable!("no write of a transition function is refused so: {other}"),
+        }
+    }
+
     /// This error's message for a reader outside the process, with the
     /// nets it names written as the caller names them: a runner by the
     /// names on its wire, say, where the message says `NetId(7)` of a net
@@ -7979,6 +8135,123 @@ mod tests {
             ] {
                 assert!(said.starts_with(&starts), "{said}");
             }
+        }
+    }
+
+    /// Every refusal a transition function's write may meet, copied for its
+    /// firing to keep, says what the one it is answered says.
+    #[test]
+    fn a_refusal_kept_for_a_firing_is_a_copy_of_the_one_answered() {
+        use super::CarrierNames;
+        use crate::event::FailureKind;
+        use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
+        use crate::{EncapsulatedRefusal, KeyFault, KeyRefused, NetError, PathStep};
+        let (place, token) = (PlaceId(1), TokenId(2));
+        let (transition, firing) = (TransitionId::new(3), FiringId(4));
+        let net = NetId(5);
+        let text = || "a \"name\"".to_owned();
+        let step = || PathStep::Subnet { place };
+        let names = || {
+            Box::new(CarrierNames {
+                place: text(),
+                net: "bay".into(),
+                carrier: Some("dock".into()),
+                ids: (net, Some(net)),
+            })
+        };
+        for refusal in [
+            NetError::NoSuchPlace { place },
+            NetError::NoSuchToken {
+                place,
+                name: text(),
+                token,
+            },
+            NetError::RemovedAlready {
+                place,
+                name: text(),
+                token,
+            },
+            NetError::InFlight {
+                transition,
+                name: text(),
+                path: vec![step()],
+                reserved: true,
+                between_tries: true,
+                names: Some(names()),
+            },
+            NetError::EncapsulatedNet {
+                net: text(),
+                place: Some(text()),
+                act: "put a token into",
+                why: EncapsulatedRefusal::Around { net: text() },
+            },
+            NetError::PlaceFull {
+                place,
+                name: text(),
+                capacity: 6,
+                held: 5,
+                present: 4,
+                adding: 3,
+            },
+            NetError::ReachWithoutMost {
+                arriving: Some(text()),
+                transition: text(),
+                arc: "arc".into(),
+                reached: "place".into(),
+                capacity: 7,
+            },
+            NetError::NetsShareName {
+                place: text(),
+                name: "bay".into(),
+            },
+            NetError::BeyondReach {
+                net: text(),
+                place: "seats".into(),
+                transition: "board".into(),
+                arc: "bus".into(),
+                most: 2,
+                put: 3,
+            },
+            NetError::RemovalBeyondReach {
+                net: text(),
+                place: "seats".into(),
+                transition: "board".into(),
+                arc: "bus".into(),
+                most: 2,
+                removed: 3,
+            },
+            NetError::BeingRead {
+                place,
+                name: "Shelf".into(),
+                token,
+                act: "remove",
+                reader: Some((transition, "Look".into())),
+                firing: Some(firing),
+                abandoned: Some(FailureKind::TimedOut),
+                path: Box::new([step()]),
+                names: Some(names()),
+            },
+            NetError::FiringAbandoned {
+                firing,
+                transition,
+                name: "Board".into(),
+                kind: FailureKind::Cancelled,
+                act: "put a token into",
+                place,
+                place_name: "Seats".into(),
+                net,
+                net_name: "Bus".into(),
+            },
+            NetError::KeyRefused(Box::new(KeyRefused::new(
+                net,
+                place,
+                text(),
+                "size",
+                KeyFault::Panicked("no scales".into()),
+                Some(token),
+            ))),
+        ] {
+            assert_eq!(format!("{:?}", refusal.copied()), format!("{refusal:?}"));
         }
     }
 }

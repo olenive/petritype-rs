@@ -923,6 +923,7 @@ mod tests {
             let error = NetError::InFlight {
                 transition: TransitionId::new(0),
                 name: "Approve".to_owned(),
+                firing: FiringId::new(3),
                 path,
                 reserved,
                 between_tries: false,
@@ -1083,6 +1084,7 @@ mod tests {
                 Box::new(NetError::InFlight {
                     transition: TransitionId::new(0),
                     name: "Turn".to_owned(),
+                    firing: FiringId::new(3),
                     path: path.clone(),
                     reserved: false,
                     between_tries: false,
@@ -1221,6 +1223,7 @@ mod tests {
         let gone = |reserved| NetError::InFlight {
             transition,
             name: "Turn".to_owned(),
+            firing: FiringId::new(3),
             path: path.clone(),
             reserved,
             between_tries: false,
@@ -1342,12 +1345,13 @@ mod tests {
                     place: "Level".to_owned(),
                     transition,
                     name: "Enter".to_owned(),
+                    firing: FiringId::new(3),
                     reserved: true,
                     between_tries: false,
                     also: Box::default(),
                 }),
-                "the subnet of place \"Level\" is held still while transition \"Enter\", which has \
-                 an arc on one of its ports, has a firing reserved",
+                "the subnet of place \"Level\" is held still while firing 3 of transition \"Enter\", \
+                 which has an arc on one of its ports, is reserved",
             ),
             (
                 Box::new(NotDue {

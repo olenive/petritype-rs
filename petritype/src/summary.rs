@@ -942,13 +942,21 @@ impl Net {
         match holding {
             Some(index) => {
                 let slot = &self.transitions[index];
-                let between_tries = slot.is_between_tries();
+                // One in flight, else one reserved, else one between tries.
+                let first = slot
+                    .flights
+                    .iter()
+                    .min_by_key(|flight| {
+                        (flight.is_waiting(), flight.is_between_tries(), flight.id.0)
+                    })
+                    .expect("it has a firing");
                 Err(NetError::InFlight {
                     transition: TransitionId::of(self.id, index),
                     name: slot.name.clone(),
+                    firing: first.id,
                     path: Vec::new(),
-                    reserved: !slot.in_flight() && !between_tries,
-                    between_tries,
+                    reserved: first.is_reserved(),
+                    between_tries: first.is_between_tries(),
                     names: None,
                     also: Box::default(),
                 })
@@ -974,6 +982,7 @@ impl Net {
             if let Err(NetError::InFlight {
                 transition,
                 name,
+                firing,
                 path,
                 reserved,
                 between_tries,
@@ -985,6 +994,7 @@ impl Net {
                 found = Err(NetError::InFlight {
                     transition,
                     name,
+                    firing,
                     names: self.way_names(&path),
                     path,
                     reserved,

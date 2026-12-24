@@ -70,7 +70,7 @@ use crate::net::{Net, slot_of};
 use crate::observe::{Above, Lifted, resume};
 use crate::place::{Arrival, ErasedToken, PlaceSlot, exclusive, is_read};
 use crate::thread_limit::{Stands, ThreadLimit};
-use crate::transition::{Flight, UnderWay};
+use crate::transition::UnderWay;
 
 /// A token type that owns Petri nets of its own, each under a name.
 ///
@@ -1986,39 +1986,40 @@ impl Net {
     /// subnet or of a net inside it.
     #[doc(hidden)]
     pub fn held_at_port(&self, place: PlaceId, transition: TransitionId) -> NetError {
-        let under_way = self.transitions[transition.0 as usize]
+        let first = self.transitions[transition.0 as usize]
             .first_under_way()
-            .map(Flight::under_way);
-        self.subnet_held(place, transition, under_way)
+            .expect("a transition that holds a subnet has a firing under way");
+        self.subnet_held(place, transition, (first.id, first.under_way()))
     }
 
-    /// [`NetError::SubnetHeld`] for the subnet of `place`, held still by a
-    /// firing of `transition` that is `under_way` so.
+    /// [`NetError::SubnetHeld`] for the subnet of `place`, held still by
+    /// `firing` of `transition`, which is `under_way` so.
     fn subnet_held(
         &self,
         place: PlaceId,
         transition: TransitionId,
-        under_way: Option<UnderWay>,
+        (firing, under_way): (FiringId, UnderWay),
     ) -> NetError {
         NetError::SubnetHeld {
             place: self.place_name(place),
             transition,
             name: self.transition_name(transition),
-            reserved: under_way == Some(UnderWay::Reserved),
-            between_tries: under_way == Some(UnderWay::BetweenTries),
+            firing,
+            reserved: under_way == UnderWay::Reserved,
+            between_tries: under_way == UnderWay::BetweenTries,
             also: Box::default(),
         }
     }
 
-    /// Each firing of this net that holds the subnet of `place` still
+    /// The refusal of a write at a port of the subnet of `place` for each
+    /// firing of this net that holds that subnet still
     /// ([`subnet_held_by`](Net::subnet_held_by) names the transition of
-    /// one), with the refusal of a write at one of its ports for it: those in
-    /// flight first, then those that wait, each in the order the
-    /// transitions are declared and by id.
+    /// one): those in flight first, then those that wait, each in the order
+    /// the transitions are declared and by id.
     ///
-    /// Hidden: for the runner crate, which tells each such firing by its id.
+    /// Hidden: for the runner crate, which tells each such firing.
     #[doc(hidden)]
-    pub fn holding_subnet(&self, place: PlaceId) -> Vec<(FiringId, NetError)> {
+    pub fn holding_subnet(&self, place: PlaceId) -> Vec<NetError> {
         let Some(subnet) = self
             .places
             .get(place.0 as usize)
@@ -2028,10 +2029,7 @@ impl Net {
         };
         self.under_way_of(|transition| subnet.through.contains(&transition))
             .into_iter()
-            .map(|each| {
-                let held = self.subnet_held(place, each.transition, Some(each.state));
-                (each.firing, held)
-            })
+            .map(|each| self.subnet_held(place, each.transition, (each.firing, each.state)))
             .collect()
     }
 

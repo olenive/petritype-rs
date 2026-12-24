@@ -335,11 +335,6 @@ impl TransitionSlot {
         self.flights.iter().any(Flight::is_between_tries)
     }
 
-    /// Whether each firing of this transition under way is between tries.
-    pub(crate) fn is_between_tries(&self) -> bool {
-        !self.flights.is_empty() && self.flights.iter().all(Flight::is_between_tries)
-    }
-
     /// Whether a firing of this transition is reserved, waiting for its
     /// launch.
     pub(crate) fn has_reserved(&self) -> bool {

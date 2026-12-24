@@ -62,11 +62,12 @@ fn start(net: &mut Net, under: Under) {
     }
 }
 
-/// Checks that `refused` is for `Fetch` and that it, and its flags, say
-/// what its firings are.
-fn says(refused: &NetError, under: Under) {
+/// Checks that `refused` is for `Fetch`, and that it, its flags and the
+/// firing it names, `which`, say what its firings are.
+fn says(refused: &NetError, under: Under, which: u64) {
     let NetError::InFlight {
         name,
+        firing,
         reserved,
         between_tries,
         ..
@@ -77,8 +78,8 @@ fn says(refused: &NetError, under: Under) {
     // A firing between tries is not said to be reserved.
     let waits = under == Under::BetweenTries;
     assert_eq!(
-        (name.as_str(), *reserved, *between_tries),
-        ("Fetch", !waits, waits)
+        (name.as_str(), firing.get(), *reserved, *between_tries),
+        ("Fetch", which, !waits, waits)
     );
     let own = format!("transition \"Fetch\" (TransitionId(0)) {}", words(under));
     assert!(refused.to_string().starts_with(&own), "{refused}");
@@ -98,12 +99,18 @@ fn a_firing_between_tries_is_said_to_be_between_tries() {
         let mut net = fetching();
         net.set_clock(still()).unwrap();
         start(&mut net, under);
-        says(&net.set_clock(still()).expect_err("a new clock"), under);
+        // Of one between tries and one reserved, the second.
+        let told = if under == Under::Both { 2 } else { 1 };
+        says(
+            &net.set_clock(still()).expect_err("a new clock"),
+            under,
+            told,
+        );
         #[cfg(feature = "serde")]
         {
             let marking = fetching().export_marking().unwrap();
             match net.import_marking(&marking) {
-                Err(CommandError::Net(load)) => says(&load, under),
+                Err(CommandError::Net(load)) => says(&load, under, told),
                 other => panic!("{under:?}: {other:?}"),
             }
         }
@@ -146,10 +153,10 @@ fn a_firing_between_tries_is_said_to_be_between_tries() {
                     }
                 ));
                 assert_eq!(also.len(), 1, "{also:?}");
-                says(&also[0], Under::Reserved);
+                says(&also[0], Under::Reserved, 2);
             }
             _ => {
-                says(&removed, under);
+                says(&removed, under, 1);
                 assert!(also.is_empty(), "{also:?}");
             }
         }

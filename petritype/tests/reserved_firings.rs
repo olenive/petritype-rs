@@ -1320,8 +1320,8 @@ fn an_import_and_a_subnet_scope_are_refused_while_a_reservation_stands() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "the subnet of place \"Level 3\" is held still while transition \"Leave\" ({leave:?}), \
-             which has an arc on one of its ports, has a firing reserved"
+            "the subnet of place \"Level 3\" is held still while firing 1 of transition \"Leave\" \
+             ({leave:?}), which has an arc on one of its ports, is reserved"
         )
     );
 }

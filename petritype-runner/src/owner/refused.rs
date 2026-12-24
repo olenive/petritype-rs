@@ -97,22 +97,13 @@ impl Loaded {
         let way = self.way(levels).unwrap_or_else(|| vec![&self.net]);
         let written = way[way.len() - 1];
         let mut around = encapsulated_around(&way).into_iter().map(Net::id);
-        // Each firing that holds a subnet is a reason, in the order the net
-        // lists them.
-        let mut holding = 0;
         reasons
             .into_iter()
             .map(|reason| {
                 let (alone, follows) = match reason {
-                    NetError::SubnetHeld { place, .. } => {
-                        let firings = written
-                            .place_named(place)
-                            .map(|place| written.holding_subnet(place))
-                            .unwrap_or_default();
-                        let firing = firings.get(holding).map(|(firing, _)| *firing);
-                        holding += 1;
+                    NetError::SubnetHeld { .. } => {
                         let refused = self.port_write_refusal(act, levels, reason);
-                        (refused.message, held_subnet(reason, firing, false))
+                        (refused.message, held_subnet(reason, false))
                     }
                     _ => {
                         let nets = match reason {
@@ -185,11 +176,11 @@ impl Loaded {
                 around
                     .holding_subnet(place)
                     .into_iter()
-                    .map(|(firing, held)| Reason {
+                    .map(|held| Reason {
                         kind: Kind::Core(held.reason_kind()),
                         code: ErrorCode::HeldByFiring,
                         alone: super::naming::port_held(act, &net, &held, inside).message,
-                        follows: held_subnet(&held, Some(firing), inside),
+                        follows: held_subnet(&held, inside),
                     })
                     .collect::<Vec<_>>(),
             )
@@ -232,13 +223,14 @@ pub(super) fn encapsulated_around<'a>(way: &[&'a Net]) -> Vec<&'a Net> {
         .collect()
 }
 
-/// Why a write is refused by `firing`, which holds a subnet still that the
+/// Why a write is refused by a firing that holds a subnet still which the
 /// net written to is, or is `inside`, `held` the core's refusal, where it
 /// follows another reason.
-fn held_subnet(held: &NetError, firing: Option<petritype::FiringId>, inside: bool) -> String {
+fn held_subnet(held: &NetError, inside: bool) -> String {
     let NetError::SubnetHeld {
         place,
         name,
+        firing,
         reserved,
         between_tries,
         ..
@@ -252,12 +244,8 @@ fn held_subnet(held: &NetError, firing: Option<petritype::FiringId>, inside: boo
         (false, false) => "is in flight",
     };
     let inside = if inside { ", which it is inside," } else { "" };
-    let firing = firing.map_or_else(
-        || "a firing".to_owned(),
-        |firing| format!("firing {firing}"),
-    );
     format!(
-        "the subnet of place {place:?}{inside} is held still while {firing} of transition {name:?}, \
+        "the subnet of place {place:?}{inside} is held still while firing {firing} of transition {name:?}, \
          which has an arc on one of its ports, {state}"
     )
 }

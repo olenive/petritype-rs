@@ -322,6 +322,7 @@ fn a_subnet_held_at_its_port_says_which_the_firing_is() {
         ];
         for refused in refusals {
             let NetError::SubnetHeld {
+                firing,
                 reserved,
                 between_tries,
                 ..
@@ -330,13 +331,15 @@ fn a_subnet_held_at_its_port_says_which_the_firing_is() {
                 panic!("{refused:?}");
             };
             assert_eq!((reserved, between_tries), state.fields());
-            let has = match state {
-                Reserved => "has a firing reserved".to_owned(),
-                BetweenTries => format!("has a firing between tries, {ENDS}"),
+            let is = match state {
+                Reserved => "is reserved".to_owned(),
+                BetweenTries => format!("is between tries, {ENDS}"),
             };
+            assert_eq!(firing.get(), 1);
             let said = refused.to_string();
             assert!(
-                said.ends_with(&format!("which has an arc on one of its ports, {has}")),
+                said.contains(" is held still while firing 1 of transition \"Enter\" ")
+                    && said.ends_with(&format!("which has an arc on one of its ports, {is}")),
                 "{said}"
             );
         }

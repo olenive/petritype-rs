@@ -2849,6 +2849,10 @@ pub enum NetError {
         transition: TransitionId,
         /// Its name, for the message.
         name: String,
+        /// The firing, by its id in its net: the one a refused write names,
+        /// or, for a new clock and an import, the first of the transition's
+        /// by id that is as `reserved` and `between_tries` say.
+        firing: FiringId,
         /// Where the transition is, when it is not in the net asked: one
         /// step per level, outer to inner, as [`FiringFailed::path`] names
         /// them. Empty for one of the net's own.
@@ -3266,6 +3270,8 @@ pub enum NetError {
         transition: TransitionId,
         /// Its name, for the message.
         name: String,
+        /// That firing, by its id in the net around.
+        firing: FiringId,
         /// Whether that firing, the first of the transition's by id, is
         /// reserved, waiting for its launch. One in flight is named first,
         /// and then both flags are false.
@@ -4954,6 +4960,7 @@ impl NetError {
             NetError::InFlight {
                 transition,
                 name,
+                firing,
                 path,
                 reserved,
                 between_tries,
@@ -4962,6 +4969,7 @@ impl NetError {
             } => NetError::InFlight {
                 transition: *transition,
                 name: name.clone(),
+                firing: *firing,
                 path: path.clone(),
                 reserved: *reserved,
                 between_tries: *between_tries,
@@ -7221,17 +7229,15 @@ pub struct CarrierNames {
     /// [`carrier`](CarrierNames::carrier), for a caller that names nets its
     /// own way ([`NetMention`](crate::NetMention)).
     pub(crate) ids: (NetId, Option<NetId>),
-    /// For a [`NetError::InFlight`] that refuses a write from outside: which
-    /// firing it is, and the token that carries the net.
+    /// For a [`NetError::InFlight`] that refuses a write: the token that
+    /// carries the net.
     pub(crate) carried: Option<Carried>,
 }
 
-/// The firing a [`NetError::InFlight`] of a refused write names, and what
-/// carries its net.
+/// What carries the net of the firing a [`NetError::InFlight`] of a refused
+/// write names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Carried {
-    /// The firing.
-    pub(crate) firing: FiringId,
     /// The token that would leave its place with the net; `None` for one
     /// given, whose net would come in with it.
     pub(crate) token: Option<TokenId>,
@@ -7445,18 +7451,15 @@ fn held_by_firings(held: u32, present: u32) -> String {
     }
 }
 
-/// What the transition that holds a subnet still does, in a refusal's words,
-/// its firing as the two fields say: `is in flight`, `has a firing reserved`
-/// or `has a firing between tries, until it lands, fails for good or is
-/// cancelled`.
+/// What the firing that holds a subnet still does, in a refusal's words, as
+/// the two fields say: `is in flight`, `is reserved` or `is between tries,
+/// until it lands, fails for good or is cancelled`.
 fn subnet_held_words(reserved: bool, between_tries: bool) -> String {
     let under_way = UnderWay::of(reserved, between_tries);
     match under_way {
         UnderWay::InFlight => "is in flight".to_owned(),
-        UnderWay::Reserved => "has a firing reserved".to_owned(),
-        UnderWay::BetweenTries => {
-            format!("has a firing between tries, {}", under_way.until())
-        }
+        UnderWay::Reserved => "is reserved".to_owned(),
+        UnderWay::BetweenTries => format!("is between tries, {}", under_way.until()),
     }
 }
 
@@ -7761,12 +7764,14 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             place,
             transition,
             name,
+            firing,
             reserved,
             between_tries,
             ..
         } => vec![
             Piece::text(format!(
-                "the subnet of place {place:?} is held still while transition {name:?}"
+                "the subnet of place {place:?} is held still while {}",
+                firing_of(*firing, name)
             )),
             Piece::ids(format!(" ({transition:?})"), ""),
             Piece::text(format!(
@@ -7905,6 +7910,7 @@ pub(crate) fn reason_pieces(error: &NetError) -> Vec<Piece> {
         }
         NetError::InFlight {
             name,
+            firing,
             path,
             reserved,
             between_tries,
@@ -7920,7 +7926,6 @@ pub(crate) fn reason_pieces(error: &NetError) -> Vec<Piece> {
                 None => vec![Piece::text("a token given")],
             };
             let (id, own) = &carried.net;
-            let firing = carried.firing;
             pieces.extend([
                 Piece::text(" carries "),
                 Piece::named(Some(*id), own),
@@ -8848,6 +8853,7 @@ mod tests {
             NetError::InFlight {
                 transition,
                 name: text(),
+                firing,
                 path: vec![step()],
                 reserved: true,
                 between_tries: true,

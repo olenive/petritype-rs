@@ -343,11 +343,7 @@ impl Net {
         // takes out, each net it would bring in, and each net of a token it
         // takes out.
         if let Some(window) = meta.window {
-            reasons.extend(
-                self.holding_subnet(window.subnet)
-                    .into_iter()
-                    .map(|(_, held)| held),
-            );
+            reasons.extend(self.holding_subnet(window.subnet));
         }
         for &token in &leaving {
             if self.token_is_read(place, token) {
@@ -455,13 +451,13 @@ impl Net {
             let mut names =
                 CarrierNames::new(first, named(way.net), deeper.then(|| named(leads_by)));
             names.carried = Some(Carried {
-                firing,
                 token: carrier.token.map(|(token, _)| token),
                 net: named(inner),
             });
             reasons.push(NetError::InFlight {
                 transition,
                 name: name.to_owned(),
+                firing,
                 path,
                 reserved: state == UnderWay::Reserved,
                 between_tries: state == UnderWay::BetweenTries,

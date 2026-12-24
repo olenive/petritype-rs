@@ -915,25 +915,28 @@ fn a_token_whose_net_has_firings_tells_each_entering_and_leaving() {
             kinds(&refused),
             ["BeingRead", "InFlight", "InFlight", "InFlight", "InFlight"]
         );
-        let ways: Vec<bool> = refused
+        let ways: Vec<(u64, bool)> = refused
             .reasons()
             .skip(1)
             .map(|each| match each {
                 NetError::InFlight {
+                    firing,
                     path,
                     reserved: true,
                     between_tries: false,
                     ..
                 } => {
-                    matches!(path[..], [PathStep::Token { token: at, .. }] if at == token)
+                    let leaves =
+                        matches!(path[..], [PathStep::Token { token: at, .. }] if at == token);
+                    (firing.get(), leaves)
                 }
                 other => panic!("{other}"),
             })
             .collect();
         assert_eq!(
             ways,
-            [false, false, true, true],
-            "what enters, then what leaves"
+            [(1, false), (2, false), (1, true), (2, true)],
+            "what enters, then what leaves, each firing by its id"
         );
         let said = refused.message_naming(None, None);
         assert!(
@@ -1141,6 +1144,23 @@ fn a_subnet_held_still_by_two_firings() {
     assert_eq!(
         kinds(&refused),
         ["TypeMismatch", "PlaceFull", "SubnetHeld", "SubnetHeld"]
+    );
+    let firings: Vec<u64> = refused
+        .reasons()
+        .filter_map(|each| match each {
+            NetError::SubnetHeld { firing, .. } => Some(firing.get()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(firings, [1, 2], "told apart by their firings");
+    assert!(
+        refused.message_naming(None, None).ends_with(
+            "; also, the subnet of place \"Room\" is held still while firing 1 of transition \
+             \"Enter\", which has an arc on one of its ports, is reserved; also, the subnet of \
+             place \"Room\" is held still while firing 2 of transition \"Enter\", which has an \
+             arc on one of its ports, is reserved"
+        ),
+        "{refused}"
     );
 }
 

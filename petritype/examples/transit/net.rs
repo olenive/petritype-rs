@@ -540,7 +540,9 @@ pub fn deck(params: &Params) -> Result<Net, BoxedError> {
 /// three are its ports.
 pub fn pod(params: &Params) -> Result<Net, BoxedError> {
     let seats = number(params, "seats", 4)?;
-    let capacity = number(params, "capacity", seats)?;
+    // Built from the seats alone, as the Python twin builds it: a pod
+    // whose capacity was set since says so in what it was built with.
+    let capacity = seats;
     let mut b = NetBuilder::new();
     b.tie_break(tie_break(params)?);
     let door = port(&mut b, "Door");

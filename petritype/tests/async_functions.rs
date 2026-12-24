@@ -628,6 +628,9 @@ fn cancel_in_flight_stops_every_async_function() {
     k.net.set_spawner(pool.spawner()).unwrap();
     let firings = k.net.step().unwrap();
     signal.arrivals(3);
+    // Between steps: a function cancelled inside one is abandoned until the
+    // step returns.
+    pool.steps_end();
     let ended = k.net.cancel_in_flight();
     assert_eq!(ended, firings);
     assert!(

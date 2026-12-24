@@ -158,6 +158,17 @@ impl Pool {
         lock(&self.queue.kept).len()
     }
 
+    /// Waits, blocking the test, until the step each task it keeps is in has
+    /// ended. A function whose arrival a [`Signal`] told is still inside the
+    /// step that told it.
+    pub fn steps_end(&self) {
+        let kept = lock(&self.queue.kept).clone();
+        for entry in kept {
+            // A poll holds its task's lock from its start to its end.
+            drop(lock(&entry.task));
+        }
+    }
+
     /// Lets go of every task it keeps, unfinished, as a runtime that shuts
     /// down does.
     pub fn let_go_of_all(&self) {

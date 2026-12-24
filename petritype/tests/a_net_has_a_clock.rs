@@ -291,6 +291,30 @@ fn a_simulated_reading_adds_up_its_moves() {
     assert_eq!(net.now(), start() + secs(41));
 }
 
+/// The reading is the exact sum of what the clock ran at each rate, taken
+/// down once: no change of the rate takes it down on its way, and no error
+/// of a rate no binary fraction holds leaves it a millisecond low
+/// (`rules/time.md` 2, 5).
+#[test]
+fn a_reading_after_changes_of_a_fractional_rate_is_the_exact_sum_taken_down_once() {
+    for (runs, reads) in [
+        (&[(0.2, 1), (0.4, 1), (0.4, 1)][..], 1),
+        (&[(0.2, 7), (0.9, 6), (0.9, 8)][..], 14),
+    ] {
+        let hand = ManualTime::new(start());
+        let mut net = on(Clock::simulated(start()).source(hand.clone()));
+        for &(rate, millis) in runs {
+            net.set_clock_rate(rate).unwrap();
+            hand.move_on(Duration::from_millis(millis));
+        }
+        assert_eq!(
+            net.now(),
+            start() + Duration::from_millis(reads),
+            "{runs:?}"
+        );
+    }
+}
+
 /// `advance` moves a simulated clock forward and hands back the new
 /// reading; to the reading itself it changes nothing; before it, it is a
 /// bad argument; with nothing due, the next time anything is due is no

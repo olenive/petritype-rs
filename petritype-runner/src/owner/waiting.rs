@@ -9,7 +9,7 @@
 //! net, as a field and in the words; and it finds from the loaded net the
 //! firing that has the thread a net inside waits for, and names the net of
 //! one that holds the net asked, or a net around it, where something is
-//! due or enabled there.
+//! due, enabled or reserved there.
 
 use petritype::{Net, NetId, PlaceId};
 

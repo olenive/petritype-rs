@@ -130,7 +130,8 @@ pub enum WaitingKind {
     /// A transition waits for a token in use.
     FreeToken,
     /// A net a firing holds still has something enabled: one a token carries,
-    /// or, with no `token`, the net whose state it is.
+    /// or, with no `token`, the net whose state it is, which may have a firing
+    /// reserved instead.
     Held,
 }
 

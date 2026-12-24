@@ -49,9 +49,9 @@ pub enum Waiting {
     /// A net a token carries has something enabled, at any depth, and is
     /// held still by a firing that reads the token, or whose abandoned
     /// function keeps it. Or, asked from the net around, as the runner asks,
-    /// the net asked has, and is itself held: nothing there launches until
-    /// that firing lets go, a reservation included, so this is then the first
-    /// answer.
+    /// the net asked has, or has a firing reserved whose cancel was not asked,
+    /// and is itself held: nothing there launches until that firing lets go, a
+    /// reservation included, so this is then the first answer.
     Held(HeldWaiting),
 }
 
@@ -204,9 +204,10 @@ pub struct FreeTokenWaiting {
 /// A net has something enabled and is held still by a firing
 /// ([`Waiting::Held`]), so that nothing launches there until that firing lands
 /// or fails, or that function returns. Either a net a token carries, which
-/// takes no turn of a deep step meanwhile; or the net asked itself, which a
-/// firing around it holds with a token it is carried by, at any depth, or at a
-/// port: [`token`](HeldWaiting::token) is then `None`,
+/// takes no turn of a deep step meanwhile; or the net asked itself, with
+/// something enabled in it or a firing reserved there, which a firing around it
+/// holds with a token it is carried by, at any depth, or at a port:
+/// [`token`](HeldWaiting::token) is then `None`,
 /// [`path`](HeldWaiting::path) empty. [`Net::waiting`] sees no net around the
 /// one it is asked of and never says the latter, which the runner tells of a
 /// net inside.
@@ -217,7 +218,8 @@ pub struct HeldWaiting {
     /// still: firing 3 of transition "Read" reads the token that carries
     /// it, until it lands`, said where; of the net asked itself, `the net has
     /// something enabled and is held by firing 1 of transition "Move" of net
-    /// "city", until it lands`.
+    /// "city", until it lands`, or, with nothing enabled there, `the net has
+    /// a firing reserved and is held by ...`.
     pub words: String,
     /// The way down from the net asked to the net the token rests in,
     /// empty for that net, and for the net asked itself held.
@@ -513,8 +515,9 @@ impl Net {
     /// but that a firing of a net around it, up to this one, that holds it
     /// is seen: what is due there and waits until that firing lets go is
     /// then the clock's answer, with that firing as its
-    /// [`holder`](ClockWaiting::holder); but where something is enabled there
-    /// the first answer of all is that the net is itself held
+    /// [`holder`](ClockWaiting::holder); but where something is enabled there, or
+    /// a firing reserved there or below whose cancel was not asked, the first
+    /// answer of all is that the net is itself held
     /// ([`HeldWaiting`] with no token), by that firing. Such a holder's
     /// [`path`](WaitingHolder::path) is `None`, no way down from `asked`
     /// leading to its net, whose id comes beside the answer.
@@ -1036,8 +1039,8 @@ impl Net {
 
     /// The first kind of [`Waiting`] that holds, nothing able to launch but
     /// for a thread a firing outside has: the firing that holds this net,
-    /// where something is enabled in it, since nothing there launches until
-    /// that lets go, a reservation included; else the kinds in their order;
+    /// where something is enabled in it or a firing reserved there waits for
+    /// its launch, since neither launches until that lets go; else the kinds in their order;
     /// `stuck`, where given, what the net waits for on the clock, and else
     /// what is due in a net a firing holds, `seen` where this net is looked
     /// at from ([`due_and_held`](Net::due_and_held)). With the net of a
@@ -1095,19 +1098,26 @@ impl Net {
     }
 
     /// This net held, looked at from `seen`, by a firing around it, with
-    /// something enabled in it ([`enabled_deep`](Net::enabled_deep)): that
-    /// firing, and the net it is of. `None` where none is seen to hold it.
+    /// something enabled in it ([`enabled_deep`](Net::enabled_deep)), or a
+    /// firing reserved that waits for its launch
+    /// ([`first_reserved`](Net::first_reserved)): the firing that holds it,
+    /// and the net that is of. `None` where none is seen to hold it.
     fn held_itself(&self, seen: Seen<'_>) -> Option<(HeldWaiting, NetId)> {
         let NetHolder { net, holder, who } = seen.from.net_holder(self.id, seen.held)?;
-        self.enabled_deep().then(|| {
-            let held = HeldWaiting {
-                words: format!("the net has something enabled and is held by {who}"),
-                path: Vec::new(),
-                token: None,
-                holder,
-            };
-            (held, net)
-        })
+        let has = if self.enabled_deep() {
+            "something enabled"
+        } else if self.first_reserved().is_some() {
+            "a firing reserved"
+        } else {
+            return None;
+        };
+        let held = HeldWaiting {
+            words: format!("the net has {has} and is held by {who}"),
+            path: Vec::new(),
+            token: None,
+            holder,
+        };
+        Some((held, net))
     }
 
     /// The first firing reserved in this net, by id, or else in a net

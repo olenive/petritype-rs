@@ -281,11 +281,12 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     order. Each is the library's own error and still the plain one:
     `NoSuchTokenError` a `KeyError`; `TooFewTokensError`,
     `KeyFailedError`, `NetInTwoPlacesError`, `ReachWithoutMostError`,
-    `EncapsulatedNetError`, `PlaceFullError` and `BelowMinimumError` a
-    `ValueError`; `TypeMismatchError` and `ParamTypeMismatchError` both
-    a `TypeError` and a `ValueError`. What a firing holds is a
+    `EncapsulatedNetError`, `PlaceFullError`, `BelowMinimumError`,
+    `BeyondReachError` and `RemovalBeyondReachError` a `ValueError`;
+    `TypeMismatchError` and `ParamTypeMismatchError` both a `TypeError`
+    and a `ValueError`. What a firing holds is a
     `HeldByFiringError`: a subnet a `SubnetHeldError`, a token being
     read a `BeingReadError`, one whose net has a firing under way an
     `InFlightError`. A malformed call or command, and one that names
     what does not exist, is told alone, by a plain `ValueError` or
-    `KeyError`.
+    `KeyError`. A transition function's write is refused so too.

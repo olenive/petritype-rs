@@ -18,8 +18,8 @@ beside its firings. Firing it is in `firing.md`.
    reasons come in this order, from what never changes to what soon
    does:
 
-   1. the caller may change nothing there, or what is named does not
-      exist: told alone;
+   1. the caller may change nothing there, which goes first, or what
+      is named does not exist: told alone;
    2. what is given cannot stand in the place: each token's type, then
       each key, then the nets it carries;
    3. the net's definition does not let the write in: a place that is
@@ -29,6 +29,9 @@ beside its firings. Firing it is in `firing.md`.
    5. what a firing holds, each firing a reason of its own: the net,
       the subnet, the token, or a net a token carries, one that would
       enter before one that would leave.
+
+   A transition function's write into a net it took goes by the same
+   order (`nets-inside-nets.md` 15).
 
    A reason leaves out only what it makes meaningless: a token the
    place does not hold has no reader, and its removal, or a take of
@@ -100,7 +103,10 @@ beside its firings. Firing it is in `firing.md`.
     wrote into them. The firing is not saved, so after a restore its
     tokens are free and its transition may fire again.
 12. A restored net counts the sum of landed and failed as both reserved
-    and launched. A save holds no note.
+    and launched. Its next firing is numbered one more than that sum
+    over its transitions, each net inside by its own; a firing under way
+    when the save was made was never made, so its number is given again.
+    A save holds no note.
 13. A load replaces the whole marking, a place not listed being emptied,
     each token with a new id, and changes nothing if any of it is
     refused. It is refused while a firing is reserved, in flight or
@@ -116,7 +122,8 @@ beside its firings. Firing it is in `firing.md`.
     counted as reserved and launched. The nets inside it are duplicated
     alike. In the duplicate:
     - no observer of the original observes it;
-    - it numbers its firings from 1;
+    - it numbers its firings on from its landed and failed ones, as a
+      restored net does (rule 12);
     - its round robin, its turns and its waits start afresh;
     - it goes by a copy of the original's clock;
     - a firing reserved, in flight or between tries in the original was

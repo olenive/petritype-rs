@@ -184,7 +184,9 @@ parameter in angle brackets: `lands by after <grace>`.
     too, since it launches and fails them there (`nets-inside-nets.md`
     22), and so do the next try and the deadline of a firing around that
     holds the run's net. A run that waits for a firing in flight wakes
-    for those tries and deadlines too.
+    for those tries and deadlines too. A run asleep as a firing around
+    comes to hold its net, reserved or launched, by its token or at a
+    port, looks again then.
 
     Given an instant to run until, a run launches nothing once that
     instant has passed, a due try included, and names what was due by

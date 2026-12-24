@@ -101,7 +101,17 @@ nor a subnet place has a dashed outline.
     - a removal beyond an entry's most, or where it removes nothing;
     - a removal of a token the place does not hold, of a token a firing
       of that net holds, or of a token whose net has a firing reserved
-      or in flight at any depth.
+      or in flight at any depth;
+    - a removal of a token the function removed already.
+
+    A write refused for several reasons tells them all, as one failure,
+    in the order of `from-outside.md` 2. A firing that has ended, a net
+    it only reads, a net inside the one it took and a replacement are of
+    the first step, told alone. What the reach does not allow is of the
+    third, after a place that is no port: a place it does not name, else
+    a put and then a removal beyond its most. A token the function
+    removed already is of the fourth. The firing keeps the first refused
+    write.
 
     Where its real-time limit, its deadline or a cancel then ends the
     firing, that is its failure, and the refusal is told after it

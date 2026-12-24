@@ -420,6 +420,12 @@ impl Selector {
         &self.asks
     }
 
+    /// The function it is, for the answers kept of it: a net has one
+    /// selector.
+    pub(crate) fn id(&self) -> FunctionId {
+        FunctionId::Type(self.function)
+    }
+
     /// Asks it to choose among `offered`, handed `inputs`, one per name it
     /// asks for.
     pub(crate) fn choose(

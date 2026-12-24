@@ -809,7 +809,9 @@ impl Net {
     ///
     /// let mut b = NetBuilder::new();
     /// let parcels = b.place::<u32>("Parcels");
-    /// b.seed(parcels, [1, 2]);
+    /// let letters = b.place::<u32>("Letters");
+    /// b.seed(parcels, [1]);
+    /// b.seed(letters, [1]);
     /// b.transition(
     ///     "Ship",
     ///     (TakeArc::new(parcels).named("parcel"),),
@@ -818,13 +820,11 @@ impl Net {
     ///         Err(std::io::Error::other(format!("parcel {} broke", *parcel)))
     ///     },
     /// )
-    /// .auto_concurrency(2)
     /// .inline();
-    /// // The selector chooses once, and then declines.
-    /// let left = std::sync::atomic::AtomicU32::new(1);
-    /// b.selector(Selector::function("once", (), move |offered: &[petritype::priority::Offered]| {
-    ///     let first = left.swap(0, std::sync::atomic::Ordering::Relaxed) == 1;
-    ///     offered.first().filter(|_| first).map(|each| each.transition)
+    /// b.transition("Post", (TakeArc::new(letters).named("letter"),), (), |_: Lent<u32>| {});
+    /// // The selector chooses among two, and declines the one left.
+    /// b.selector(Selector::function("of two", (), |offered: &[petritype::priority::Offered]| {
+    ///     offered.first().filter(|_| offered.len() > 1).map(|each| each.transition)
     /// }));
     /// let mut net = b.build()?;
     ///
@@ -2327,9 +2327,9 @@ impl Net {
     /// those of them that can launch now at the step's level
     /// ([`step_offer`](Net::step_offer)), whose transition function `seats`
     /// can start, that this step has not found unable to launch, in
-    /// declaration order, made afresh after each launch, guards and
-    /// priorities asked again, until none is offered or `seats` cuts it
-    /// short. A selector that declines is a choice that cannot be made.
+    /// declaration order, made afresh after each launch, a designer's
+    /// function asked again only of what has changed, until none is offered
+    /// or `seats` cuts it short. A selector that declines is a choice that cannot be made.
     ///
     /// Once the step is over, and not cut short, the net sets what it holds
     /// still ([`set_holds`](Net::set_holds)).

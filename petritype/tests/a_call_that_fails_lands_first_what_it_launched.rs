@@ -88,7 +88,11 @@ impl Fails {
             Fails::Filter => ["filter(1)", "ship(1)", "filter(2)"],
             Fails::BindingFunction => ["pick([1, 2])", "ship(1)", "pick([2])"],
             Fails::Priority => ["priority(1)", "ship(1)", "priority(2)"],
-            Fails::Selector => ["choose([\"Ship\"])", "ship(1)", "choose([\"Ship\"])"],
+            Fails::Selector => [
+                "choose([\"Ship\", \"Pallet\"])",
+                "ship(1)",
+                "choose([\"Ship\"])",
+            ],
         }
     }
 }
@@ -282,16 +286,16 @@ fn shipping<'a>(
     }
     let ship = ship.id();
     if fails == Fails::Selector {
-        let (noted, choices) = (asked.clone(), Mutex::new(0));
+        takes_two(b, place);
+        let noted = asked.clone();
         b.selector(Selector::function(
             "choose",
             (),
             move |offered: &[Offered]| {
                 let names: Vec<&str> = offered.iter().map(|each| each.name).collect();
                 noted.note(format!("choose({names:?})"));
-                let mut choices = choices.lock().unwrap_or_else(PoisonError::into_inner);
-                *choices += 1;
-                fail(Fails::Selector, *choices);
+                // Once a parcel is gone, there is no pallet to offer.
+                fail(Fails::Selector, if offered.len() == 1 { 2 } else { 1 });
                 offered.first().map(|each| each.transition)
             },
         ));
@@ -301,6 +305,14 @@ fn shipping<'a>(
         shipped,
         ship,
     }
+}
+
+/// `Pallet`, which takes two of `parcels` at once: of two parcels, it is
+/// offered beside `Ship` until one is shipped, so that a selector is asked
+/// again after that launch.
+fn takes_two(b: &mut NetBuilder, parcels: PlaceRef<u32>) {
+    let pair = TakeArc::new(parcels).list_of(2).named("pair");
+    b.transition("Pallet", (pair,), (), |_: Vec<Lent<u32>>| {});
 }
 
 /// The net of [`shipping`] alone, its parcels 1 and 2, its events kept.
@@ -409,7 +421,7 @@ fn a_step_lands_its_inline_firing_then_goes_on_with_the_failure() {
 }
 
 /// A choice that cannot be made is an error rather than a panic: the
-/// selector declines the second.
+/// selector declines once `Ship` is offered alone.
 #[test]
 fn a_step_whose_selector_declines_lands_first_what_it_launched() {
     let asked = Asked::default();
@@ -422,14 +434,13 @@ fn a_step_whose_selector_declines_lands_first_what_it_launched() {
         (&asked, &First::default()),
     );
     let returns: Arc<Mutex<Option<Returns>>> = Arc::default();
-    let (heard, choices) = (Arc::clone(&returns), Mutex::new(0));
+    let heard = Arc::clone(&returns);
+    takes_two(&mut b, at.parcels);
     b.selector(Selector::function(
         "one",
         (),
         move |offered: &[Offered]| {
-            let mut choices = choices.lock().unwrap_or_else(PoisonError::into_inner);
-            *choices += 1;
-            if *choices == 2 {
+            if offered.len() == 1 {
                 let heard = heard.lock().unwrap_or_else(PoisonError::into_inner);
                 heard.as_ref().expect("the net tells").next();
                 return None;

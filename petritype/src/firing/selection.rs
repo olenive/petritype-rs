@@ -1697,7 +1697,8 @@ impl Net {
         Ok((offered, priority))
     }
 
-    /// The choice itself, written once: the selector, or the tie-break,
+    /// The choice itself, written once: the selector, asked once of the same
+    /// transitions and parameters within a piece of work, or the tie-break,
     /// over the transitions offered, and the check that the answer is one
     /// of them.
     fn select_from(
@@ -1710,6 +1711,49 @@ impl Net {
         let Some(selector) = &self.selector else {
             return Ok(Some(tie_broken(self, first, offered)));
         };
+        let answer = self.kept.shared_answers.once(
+            selector.id(),
+            self.clock.works_under_way().as_ref(),
+            || {
+                let params = selector
+                    .asks()
+                    .iter()
+                    .cloned()
+                    .map(crate::shared_answers::Part::Param);
+                let offered = crate::shared_answers::Part::Offered(offered.to_vec());
+                (std::iter::once(offered).chain(params).collect(), Vec::new())
+            },
+            || self.ask_selector(selector, offered),
+        );
+        let named = || {
+            offered
+                .iter()
+                .map(|&transition| (transition, self.transition_name(transition)))
+                .collect()
+        };
+        match answer {
+            Some(chosen) if offered.contains(&chosen) => Ok(Some(chosen)),
+            Some(chosen) => Err(SelectionFailed::new(SelectionFault::NotOffered {
+                chosen,
+                name: self
+                    .transitions
+                    .get(chosen.0 as usize)
+                    .map(|slot| slot.name.clone()),
+                offered: named(),
+            })),
+            None => Err(SelectionFailed::new(SelectionFault::Declined {
+                offered: named(),
+            })),
+        }
+    }
+
+    /// What `selector` answers, handed the transitions offered and the
+    /// parameters it asks for.
+    fn ask_selector(
+        &self,
+        selector: &crate::priority::Selector,
+        offered: &[TransitionId],
+    ) -> Option<TransitionId> {
         let listed: Vec<Offered<'_>> = offered
             .iter()
             .map(|&transition| Offered {
@@ -1728,26 +1772,7 @@ impl Net {
                 )
             })
             .collect();
-        let named = || {
-            offered
-                .iter()
-                .map(|&transition| (transition, self.transition_name(transition)))
-                .collect()
-        };
-        match selector.choose(&listed, &inputs) {
-            Some(chosen) if offered.contains(&chosen) => Ok(Some(chosen)),
-            Some(chosen) => Err(SelectionFailed::new(SelectionFault::NotOffered {
-                chosen,
-                name: self
-                    .transitions
-                    .get(chosen.0 as usize)
-                    .map(|slot| slot.name.clone()),
-                offered: named(),
-            })),
-            None => Err(SelectionFailed::new(SelectionFault::Declined {
-                offered: named(),
-            })),
-        }
+        selector.choose(&listed, &inputs)
     }
 }
 

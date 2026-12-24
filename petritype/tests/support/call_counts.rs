@@ -643,38 +643,27 @@ pub fn check(act: &str, made: &[Call], expected: &str) {
 /// ends where a firing's transition function starts or a token made lands,
 /// each a change of the net (`function(..)`, and `key(Done:..)` where its
 /// piece has not asked it already), so a function asked again after it is
-/// asked a new question. The two repeats by design
-/// are told apart: the selector is asked once for each launch of a step,
-/// so each of its calls counts as the launch it chooses for, its number in
-/// the piece; and a transition function's next try begins a piece of its
-/// own. Where `Work` reads external state (`external`), the program's next
+/// asked a new question. A transition function's next try begins a piece of
+/// its own. Where `Work` reads external state (`external`), the program's next
 /// call begins a piece of its own too ([`Calls::next_call`]).
 pub fn repeats(calls: &[Call], external: bool) -> Vec<Call> {
     let mut seen: Vec<Call> = Vec::new();
     let mut repeated = Vec::new();
-    let mut launches = 0;
     for call in calls {
         if call.is_next_call() {
             if external {
                 seen.clear();
-                launches = 0;
             }
             continue;
         }
         let lands = call.function == "key" && call.arguments.starts_with("Done:");
         if call.function == "function" || (lands && !seen.contains(call)) {
             seen.clear();
-            launches = 0;
         }
-        let mut call = call.clone();
-        if call.function == "selector" {
-            launches += 1;
-            call.arguments = format!("{}, launch {launches}", call.arguments);
-        }
-        if seen.contains(&call) {
+        if seen.contains(call) {
             repeated.push(call.clone());
         }
-        seen.push(call);
+        seen.push(call.clone());
     }
     repeated
 }

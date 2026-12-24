@@ -319,14 +319,13 @@ fn auto_concurrency_two() {
     act(AUTO_CONCURRENCY_TWO, false, &[STEP], "
         selector(Work)                 -- choice, launch
         filter(2) guard(2) priority(2) -- choice after the launch: the job that stayed
-        =selector(Work)                -- again: by design, a choice for each launch
         key(Done:10) key(Done:20)      -- landing; other: the tokens made
     ");
     act(AUTO_CONCURRENCY_TWO, false, &[START], "
         selector(Work)                 -- choice, launch
         key(Done:10)                   -- landing: the token made
         filter(2) guard(2) priority(2) -- telling enabled: the job that stayed
-        =selector(Work)                -- again: by design, a choice for each launch
+        =selector(Work)                -- again: by design, a new round, a piece of work of its own
         key(Done:20)                   -- landing; other: the token made
     ");
 }

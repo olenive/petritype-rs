@@ -1,12 +1,13 @@
-//! What the guards, priority functions and binding functions of a net
-//! answered, for one piece of work: each is asked once there of what it is
+//! What the guards, priority functions, binding functions and selector of a
+//! net answered, for one piece of work: each is asked once there of what it is
 //! handed, whichever transition asks, and however often a change marked that
 //! transition since (`rules/nets-and-tokens.md` 14).
 //!
 //! Two askings are one question ([`Question`]) where they ask
 //! one function ([`FunctionId`]) and hand it the same: under each name the
 //! same tokens, known by their ids and the net that holds them, a level of
-//! the same figures, or the same parameter. An answer is kept with the net
+//! the same figures, the same parameter, or, to a selector, the same
+//! transitions. An answer is kept with the net
 //! whose transitions ask. It goes once the piece of work does
 //! ([`Work`](crate::clock::Work)), and before that where a change reaches
 //! what the function was handed: a token replaced, a net it carries
@@ -27,7 +28,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::error::Panicked;
 use crate::filter::FunctionId;
-use crate::ids::{PlaceId, TokenId};
+use crate::ids::{PlaceId, TokenId, TransitionId};
 
 /// What a function is asked: which function, and what it is handed, in the
 /// order of its arguments.
@@ -52,6 +53,8 @@ pub(crate) enum Part {
     Level(crate::Level<i64>),
     /// A parameter of the net, by its name, as it stands.
     Param(String),
+    /// The transitions a selector is offered.
+    Offered(Vec<TransitionId>),
 }
 
 /// What a binding function gives: `None` where nothing can move, else for
@@ -72,6 +75,7 @@ pub(crate) struct Answers {
     guards: Table<bool>,
     priorities: Table<f64>,
     bindings: Table<Given>,
+    selections: Table<Option<TransitionId>>,
 }
 
 impl Answers {
@@ -80,6 +84,7 @@ impl Answers {
         self.guards.retain(|question, _| keep(question));
         self.priorities.retain(|question, _| keep(question));
         self.bindings.retain(|question, _| keep(question));
+        self.selections.retain(|question, _| keep(question));
     }
 }
 
@@ -103,6 +108,12 @@ impl Answered for f64 {
 impl Answered for Given {
     fn table(answers: &mut Answers) -> &mut Table<Given> {
         &mut answers.bindings
+    }
+}
+
+impl Answered for Option<TransitionId> {
+    fn table(answers: &mut Answers) -> &mut Table<Option<TransitionId>> {
+        &mut answers.selections
     }
 }
 

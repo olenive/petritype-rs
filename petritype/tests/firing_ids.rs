@@ -4,14 +4,15 @@
 
 use petritype::control::{Control, Pressed, Value};
 use petritype::{
-    Distribution, Does, Event, FailureKind, FiringId, InputToken, Lent, Net, NetBuilder, PlaceId,
-    PlaceRef, PlacedToken, ReadArc, ResetArc, TakeArc, TokenId, TransitionId,
+    Does, Event, FailureKind, FiringId, InputToken, Lent, Net, NetBuilder, PassOn, PlaceId,
+    PlaceRef, PlacedToken, Placement, PlacementFunction, ReadArc, ResetArc, TakeArc, TokenId,
+    TransitionId,
 };
 
 mod support;
 use support::{UNTIMED, Waiting, timeless};
 
-/// A body's own failure.
+/// A transition function's own failure.
 #[derive(Debug)]
 struct Refused;
 
@@ -218,7 +219,7 @@ fn step_fire_and_a_press_each_log_both_moments() {
 }
 
 #[test]
-fn a_failed_body_logs_its_launch_then_failed_of_kind_body_with_the_tokens_put_back() {
+fn a_failed_function_logs_launched_then_failed_of_kind_transition_function_with_its_tokens_back() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let rules = b.place::<u32>("Rules");
@@ -244,12 +245,12 @@ fn a_failed_body_logs_its_launch_then_failed_of_kind_body_with_the_tokens_put_ba
     let items = ids(&net, inbox.id());
     let rule = ids(&net, rules.id())[0];
 
-    net.step_one().expect_err("the body returns Err");
+    net.step_one().expect_err("the function returns Err");
     assert_eq!(ids(&net, inbox.id()), items, "put back where it was");
     // The token put back stands first again: out of the way, so that the
-    // next firing takes the one the body panics on.
+    // next firing takes the one the transition function panics on.
     net.remove(inbox.id(), items[0]).expect("removes");
-    net.fire_and_wait(check).expect_err("the body panics");
+    net.fire_and_wait(check).expect_err("the function panics");
 
     let events: Vec<Event> = timeless(net.drain_events());
     assert_eq!(events.len(), 5, "{events:?}");
@@ -276,7 +277,7 @@ fn a_failed_body_logs_its_launch_then_failed_of_kind_body_with_the_tokens_put_ba
         Event::Failed {
             firing: id(1),
             transition: check,
-            kind: FailureKind::Body,
+            kind: FailureKind::TransitionFunction,
             error: "refused".into(),
             put_back: vec![placed(0, inbox.id(), items[0])],
             abandoned: false,
@@ -284,9 +285,9 @@ fn a_failed_body_logs_its_launch_then_failed_of_kind_body_with_the_tokens_put_ba
         "the token read never left its place, so is not put back"
     );
     assert!(
-        matches!(&events[4], Event::Failed { firing, kind: FailureKind::Body, error, .. }
+        matches!(&events[4], Event::Failed { firing, kind: FailureKind::TransitionFunction, error, .. }
             if *firing == id(2) && error.starts_with("panicked")),
-        "a panic is the body's failure too, and the id goes on: {:?}",
+        "a panic is the function's failure too, and the id goes on: {:?}",
         events[4]
     );
 }
@@ -296,21 +297,24 @@ fn a_result_that_cannot_be_placed_fails_as_result() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
-    let elsewhere = b.place::<u32>("Elsewhere");
+    let elsewhere = b.place::<u32>("Elsewhere").named("elsewhere").arc_ref();
     b.seed(inbox, [1]);
     let make = b
         .transition(
             "Make",
             (TakeArc::new(inbox).named("inbox"),),
             (out.named("out"),),
-            move |n: Lent<u32>| Distribution::new().to(elsewhere, n.pass_on()),
+            (|n: Lent<u32>| n.pass_on()).placement_function("astray", move |n: PassOn<u32>| {
+                Placement::new().along(&elsewhere, n)
+            }),
         )
         .id();
     let mut net = b.build().expect("builds");
     net.record_events(true);
     let item = ids(&net, inbox.id())[0];
 
-    net.step_one().expect_err("Elsewhere is not an output");
+    net.step_one()
+        .expect_err("no output arc of Make goes to Elsewhere");
 
     let events: Vec<Event> = net.drain_events().collect();
     assert!(
@@ -374,21 +378,25 @@ fn launched_lists_every_token_taken_or_read_in_arc_order() {
 }
 
 #[test]
-fn landed_names_the_output_arc_of_each_token_a_distribution_included() {
+fn landed_names_the_output_arc_of_each_token_a_placement_included() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let small = b.place::<u32>("Small");
     let large = b.place::<u32>("Large");
     b.seed(inbox, [7]);
+    let to_large = large.named("large").passing_on("item");
+    let along = to_large.arc_ref();
     let sort = b
         .transition(
             "Sort",
             (TakeArc::new(inbox).named("item"),),
             (
                 small.named("small").passing_on("item").at_least(0),
-                large.named("large").passing_on("item"),
+                to_large,
             ),
-            move |n: Lent<u32>| Distribution::new().to(large, n.pass_on()),
+            (|n: Lent<u32>| n.pass_on()).placement_function("large", move |n: PassOn<u32>| {
+                Placement::new().along(&along, n)
+            }),
         )
         .id();
     let mut net = b.build().expect("builds");
@@ -489,7 +497,7 @@ fn a_net_rebuilt_in_place_of_another_goes_on_with_its_firing_ids() {
 
 #[cfg(feature = "serde")]
 #[test]
-fn a_restored_or_duplicated_net_counts_from_one() {
+fn a_restored_or_duplicated_net_counts_on_from_its_landed_firings() {
     use petritype::{Params, Templates};
 
     let mut templates = Templates::new();
@@ -506,9 +514,9 @@ fn a_restored_or_duplicated_net_counts_from_one() {
         .expect("restores");
     assert_eq!(
         restored.next_firing_id(),
-        id(1),
-        "a save does not keep the count"
+        id(2),
+        "one more than the save counts"
     );
     let duplicate = net.duplicate().expect("duplicates");
-    assert_eq!(duplicate.next_firing_id(), id(1));
+    assert_eq!(duplicate.next_firing_id(), id(2));
 }

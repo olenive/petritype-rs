@@ -3,9 +3,9 @@
 
 use std::collections::HashSet;
 
-use crate::arc::{Count, Does};
+use crate::arc::{ArcKind, Count, Does};
 use crate::erased::RoutingProblem;
-use crate::error::{BuildError, FunctionRefusal, Named, NetError};
+use crate::error::{BuildError, FunctionRefusal, FunctionUse, Named, NetError};
 use crate::filter::{Comparison, Filter};
 use crate::guard::GuardInfo;
 use crate::ids::{FiringId, PlaceId, TransitionId};
@@ -105,6 +105,99 @@ impl NetBuilder {
 }
 
 impl NetBuilder {
+    /// Each designer's function given to the net, by its name, with where
+    /// it is given and what tells it from another: the selector, the
+    /// priorities, the timings, the net-time deadlines, the waits between
+    /// tries, the placement functions and the binding functions, each in
+    /// transition order, then transition by transition its guards and its
+    /// arcs' filters. Of two under one name the later is refused, so the
+    /// order is the Python library's.
+    fn designers(&self) -> Vec<(&str, FunctionUse, Designed<'_>)> {
+        fn timed(function: &crate::timing::TimingFunction) -> (&str, Designed<'_>) {
+            let designed = Designed::Timing(function.function, function.asks());
+            (function.name(), designed)
+        }
+        let mut found = Vec::new();
+        if let Some(selector) = &self.selector {
+            let designed = Designed::Selector(selector.function);
+            found.push((selector.name(), FunctionUse::NetSelector, designed));
+        }
+        for slot in &self.transitions {
+            if let Some(function) = slot.priority.function() {
+                let designed = Designed::Priority(function.function, function.asks());
+                let transition = slot.name.clone();
+                let given = FunctionUse::PriorityOf { transition };
+                found.push((function.name(), given, designed));
+            }
+        }
+        for slot in &self.transitions {
+            if let Some(function) = slot.timing.as_ref().and_then(|each| each.function_info()) {
+                let (name, designed) = timed(function);
+                let transition = slot.name.clone();
+                found.push((name, FunctionUse::TimingOf { transition }, designed));
+            }
+        }
+        for slot in &self.transitions {
+            let deadline = slot.net_time_deadline.as_ref();
+            if let Some(function) = deadline.and_then(|each| each.function_info()) {
+                let (name, designed) = timed(function);
+                let transition = slot.name.clone();
+                found.push((name, FunctionUse::DeadlineOf { transition }, designed));
+            }
+        }
+        // The net's before those of the transitions, which hold it too.
+        let net_wait = self.wait_between_tries.as_ref();
+        if let Some(function) = net_wait.and_then(|each| each.function_info()) {
+            let (name, designed) = timed(function);
+            found.push((name, FunctionUse::NetWait, designed));
+        }
+        for slot in &self.transitions {
+            let wait = slot.wait_between_tries.as_ref();
+            if let Some(function) = wait.and_then(|each| each.function_info()) {
+                let (name, designed) = timed(function);
+                let transition = slot.name.clone();
+                found.push((name, FunctionUse::WaitOf { transition }, designed));
+            }
+        }
+        for slot in &self.transitions {
+            if let Some((name, function)) = &slot.placement_function {
+                let transition = slot.name.clone();
+                let given = FunctionUse::PlacementOf { transition };
+                found.push((name.as_str(), given, Designed::Placement(*function)));
+            }
+        }
+        for slot in &self.transitions {
+            // A standard binding function has no function of its own.
+            let binding = slot.binding_function.as_ref();
+            if let Some(function) = binding.filter(|function| !function.is_standard()) {
+                let (asks, gives) = (function.asks(), function.gives());
+                let designed = Designed::Binding(function.type_id(), asks, gives);
+                let transition = slot.name.clone();
+                let given = FunctionUse::BindingFunctionOf { transition };
+                found.push((function.name(), given, designed));
+            }
+        }
+        for slot in &self.transitions {
+            let guards = slot.guard.iter().flat_map(|guard| guard.designers());
+            for (name, (function, asks)) in guards {
+                let transition = slot.name.clone();
+                let given = FunctionUse::GuardOf { transition };
+                found.push((name, given, Designed::Guard(function, asks)));
+            }
+            for (arc, filter) in slot.input_names.iter().zip(&slot.filters) {
+                let filters = filter.iter().flat_map(|filter| filter.designers());
+                for (name, function) in filters {
+                    let given = FunctionUse::FilterOf {
+                        transition: slot.name.clone(),
+                        arc: arc.clone(),
+                    };
+                    found.push((name, given, Designed::Filter(function)));
+                }
+            }
+        }
+        found
+    }
+
     /// Checks the declarations and produces the net.
     ///
     /// The fresh net holds the seeded marking, an empty event log, and every
@@ -149,8 +242,7 @@ impl NetBuilder {
     /// [`BuildError::ArcOnSubnetPlace`] if it has an arc on a subnet
     /// place, which the typed API already refuses when it compiles;
     /// [`BuildError::ArcCannotSharePlace`] if it reads one place through
-    /// two or more input arcs and one of them is not a
-    /// [`TakeArc`](crate::TakeArc); then, arc by arc,
+    /// two reset arcs or two survey arcs; then, arc by arc,
     /// [`BuildError::FilterRefused`] for what its filter cannot ask of its
     /// place; then, arc by arc, [`BuildError::ReachOnArcThatDoesNotTake`] for
     /// an arc that does not take and names ports it reaches,
@@ -161,32 +253,34 @@ impl NetBuilder {
     /// [`BuildError::CancelsReservedInNoNets`] for an arc that cancels what is
     /// reserved and reads, or takes from a place that holds no nets; then [`BuildError::GuardRefused`] for what its guard cannot ask
     /// of its arcs; then [`BuildError::DuplicateOutputPlace`] if two of its
-    /// output arcs go to one place; then, output arc by output arc,
+    /// output arcs into one place both carry new tokens or both pass on one
+    /// input arc; then, output arc by output arc,
     /// [`BuildError::InvalidOutputCount`] for a count, a least or a most no
     /// firing can keep to,
     /// [`BuildError::OutputNamesNoTakingArc`] for an
     /// input arc named that is not one of its arcs that take, and
-    /// [`BuildError::OutputDoesNotFit`] where the body's type gives another
-    /// number of tokens, or new tokens to an arc that passes on; and last,
-    /// its arcs against their places' capacities, for what would leave the
-    /// transition never enabled: input arc by input arc,
-    /// [`BuildError::InvalidCount`] for a read arc of more than its place's
-    /// capacity, or a take arc of more than the capacity less the place's
-    /// minimum, alone or with the take arcs before it on that place, and
-    /// [`BuildError::InvalidAtLeast`] for a survey arc whose least is above
-    /// the capacity, or a reset arc whose least is above the capacity less
-    /// the minimum; and then output arc by output arc,
+    /// [`BuildError::OutputDoesNotFit`] where the transition function's
+    /// type gives another number of tokens, or new tokens to an arc that
+    /// passes on; and last, its arcs against their places' capacities, for
+    /// what would leave the transition never enabled: input arc by input
+    /// arc, [`BuildError::InvalidCount`] for a read arc of more than its
+    /// place's capacity, or a take arc of more than the capacity less the
+    /// place's minimum, alone or with the take arcs before it on that
+    /// place, and [`BuildError::InvalidAtLeast`] for a survey arc whose
+    /// least is above the capacity, or a reset arc whose least is above the
+    /// capacity less the minimum; and then output arc by output arc,
     /// [`BuildError::InvalidOutputCount`] for an arc into a place with a
     /// capacity that has no most, or an exact count or a most above the
-    /// capacity: a number, as many as an input arc that takes a number above
-    /// it, or as many as a reset arc whose least is above it, which no
-    /// firing could reserve room for. An inhibitor arc is not judged against
-    /// a capacity.
-    /// Then, over the net,
-    /// [`BuildError::StandardFunctionName`] for a designer's filter or guard
-    /// named as a standard function is, and
+    /// capacity: a number, as many as an input arc that takes a number
+    /// above it, or as many as a reset arc whose least is above it, which
+    /// no firing could reserve room for; and then, place by place, the same
+    /// for its output arcs into one place whose mosts are above the
+    /// capacity together, the first declared of them named. An inhibitor
+    /// arc is not judged against a capacity. Then, over the net,
+    /// [`BuildError::StandardFunctionName`] for a designer's filter, guard
+    /// or placement function named as a standard function is, and
     /// [`BuildError::DuplicateFunctionName`] if two different designer's
-    /// filters or guards share a name.
+    /// functions share a name.
     ///
     /// Then [`BuildError::DuplicateControlName`] if two
     /// [controls](NetBuilder::control) share a name, and then the
@@ -197,7 +291,9 @@ impl NetBuilder {
     /// and [`BuildError::PortInGroup`] for a port of a subnet place.
     ///
     /// Then the parameters: [`BuildError::DuplicateParamName`] if two were
-    /// given one name, and [`BuildError::MissingParam`] or
+    /// given one name, with the `serde` feature
+    /// `BuildError::ParamNotSerializable` for the first whose value a save
+    /// does not keep, and [`BuildError::MissingParam`] or
     /// [`BuildError::ParamTypeMismatch`] if a transition asks with a
     /// [`Param<T>`](crate::Param) for a name the net was not given, or for
     /// one at another type: the first offender in transition order, then in
@@ -210,7 +306,7 @@ impl NetBuilder {
     /// [`BuildError::InvalidClockRate`] and
     /// [`BuildError::InvalidClockStart`] for the net's clock.
     ///
-    /// Then, for the first transition whose body
+    /// Then, for the first transition whose function
     /// [routes](crate::RoutedOutput) its outputs by type and cannot,
     /// [`BuildError::UnroutableOutput`], [`BuildError::AmbiguousOutput`] or
     /// [`BuildError::UnreachableOutput`].
@@ -270,6 +366,8 @@ impl NetBuilder {
         // Each transition's guard checked, found below with its other
         // checks and kept once every transition has passed.
         let mut guards = Vec::with_capacity(self.transitions.len());
+        // Each transition's binding function checked, kept as its guard is.
+        let mut bindings = Vec::with_capacity(self.transitions.len());
         let mut priorities: Vec<Vec<crate::guard::AskedInput>> =
             Vec::with_capacity(self.transitions.len());
         let mut outputs = Vec::with_capacity(self.transitions.len());
@@ -347,11 +445,7 @@ impl NetBuilder {
                 });
             }
             batch_refusal(slot)?;
-            // Several arcs on one place only where each takes a token of
-            // its own. Both halves of firing rely on it: the enabling check counts
-            // what the takes on a place need together, and the borrows a
-            // read arc hands the body are disjoint by construction, each
-            // such arc alone on its place, rather than by a run-time check.
+            // At most one reset arc and one survey arc on a place.
             crate::sharing::check(slot, &self.places)?;
             for (((place, kind), name), filter) in
                 slot.inputs.iter().zip(&slot.input_names).zip(&slot.filters)
@@ -377,7 +471,8 @@ impl NetBuilder {
             // A reach is declared by an arc that takes, into the nets a
             // place's tokens carry, so a place that holds none has nothing
             // to reach, and a name is not empty. Each entry declares what the
-            // body puts there as an output arc does, checked as one is.
+            // transition function puts there as an output arc does, checked
+            // as one is.
             for (((place, kind), name), reach) in slot
                 .inputs
                 .iter()
@@ -445,6 +540,19 @@ impl NetBuilder {
                     }
                 })?,
             );
+            // What its binding function asks for and the arcs it decides.
+            bindings.push(
+                crate::binding_function::check(
+                    slot,
+                    &self.places,
+                    &self.params,
+                    reach_rules.last().map_or(&[][..], Vec::as_slice),
+                )
+                .map_err(|refusal| BuildError::BindingFunctionRefused {
+                    transition: slot.name.clone(),
+                    refusal: Box::new(refusal),
+                })?,
+            );
             // The priority: a finite number, or a function asked of what
             // the transition's arcs and the net's parameters hand it.
             priorities.push(match &slot.priority {
@@ -475,14 +583,25 @@ impl NetBuilder {
                     });
                 }
             });
-            // One output arc per place: an output arc is one element of what
-            // the body returns, and one element carries any number of tokens.
-            let mut written = HashSet::with_capacity(slot.outputs.len());
-            if let Some(place) = slot.outputs.iter().find(|place| !written.insert(**place)) {
-                return Err(BuildError::DuplicateOutputPlace {
-                    transition: slot.name.clone(),
-                    place: self.places[place.0 as usize].meta.name.clone(),
-                });
+            // Output arcs into one place each carry something else, so that
+            // each token lands along one arc: at most one of new tokens, and
+            // at most one passing on each input arc.
+            let declared = &self.declared[index];
+            for (at, &place) in slot.outputs.iter().enumerate() {
+                let passes_on = &declared[at].passes_on;
+                if let Some(first) = (0..at).find(|&before| {
+                    slot.outputs[before] == place && declared[before].passes_on == *passes_on
+                }) {
+                    return Err(BuildError::DuplicateOutputPlace {
+                        transition: slot.name.clone(),
+                        place: self.places[place.0 as usize].meta.name.clone(),
+                        arcs: [
+                            slot.output_names[first].clone(),
+                            slot.output_names[at].clone(),
+                        ],
+                        passes_on: passes_on.clone(),
+                    });
+                }
             }
             let resolved =
                 super::outputs::resolve(slot, &self.declared[index], &self.shapes[index])?;
@@ -565,12 +684,26 @@ impl NetBuilder {
                     ),
                 });
             }
+            // The output arcs into one place with a capacity together: a
+            // firing reserves room for the sum of their mosts.
+            if let Some(refusal) = never_room_together(slot, &resolved, &self.places) {
+                return Err(refusal);
+            }
+            // Two arcs of all left to the default that share a room.
+            let decides = bindings
+                .last()
+                .and_then(Option::as_deref)
+                .map_or(&[][..], |binding| &binding.decides[..]);
+            if let Some(refusal) = room_shared_by_default(slot, &resolved, decides, &self.places) {
+                return Err(refusal);
+            }
             outputs.push(resolved);
         }
-        for (((((slot, checked), asked), resolved), reach_rules), whole) in self
+        for ((((((slot, checked), binding), asked), resolved), reach_rules), whole) in self
             .transitions
             .iter_mut()
             .zip(guards)
+            .zip(bindings)
             .zip(priorities)
             .zip(outputs)
             .zip(reach_rules)
@@ -579,6 +712,14 @@ impl NetBuilder {
             slot.pins = checked.pins;
             slot.whole = whole;
             slot.asked = checked.asked;
+            slot.chosen_by_binding_function = (0..slot.inputs.len())
+                .map(|arc| {
+                    binding
+                        .as_ref()
+                        .is_some_and(|binding| binding.decides.contains(&arc))
+                })
+                .collect();
+            slot.binding = binding;
             slot.priority_asked = asked;
             for (at, resolved) in resolved.into_iter().enumerate() {
                 slot.output_counts[at] = resolved.count;
@@ -598,82 +739,72 @@ impl NetBuilder {
                 .flatten()
                 .any(|reach| reach.removes_least() > 0);
             slot.reach_rules = reach_rules.into();
+            // Each designer's filter an arc carries, with the arc's place.
+            let carried: Vec<_> = slot
+                .inputs
+                .iter()
+                .zip(&slot.filters)
+                .flat_map(|(&(place, _), filter)| {
+                    let functions = filter.iter().flat_map(crate::Filter::function_ids);
+                    functions.map(move |function| (place, function))
+                })
+                .collect();
+            slot.repeats_a_filter =
+                (1..carried.len()).any(|at| carried[..at].contains(&carried[at]));
             slot.limited = crate::limits::concerns(&self.places, slot) || slot.reach_room;
             slot.frees_room = slot.inputs.iter().any(|&(place, kind)| {
                 kind.consumes() && self.places[place.0 as usize].meta.capacity.is_some()
             });
         }
-
-        // A designer's filter, guard, priority or selector is known by its
-        // name on the wire and in a drawing, so one name stands for one
-        // function in a net.
-        let mut named = std::collections::HashMap::new();
-        let selector = self
-            .selector
+        // The places without a capacity whose level a binding function of
+        // this net reads: a landing that lets go of tokens out of one marks
+        // its readers, as one out of a window or a port may mark those of a
+        // net inside or around.
+        let levels_read: Vec<PlaceId> = self
+            .transitions
             .iter()
-            .map(|selector| (selector.name(), Designed::Selector(selector.function)));
-        let functions =
-            self.transitions
-                .iter()
-                .flat_map(|slot| {
-                    let filters = slot
-                        .filters
-                        .iter()
-                        .flatten()
-                        .flat_map(|filter| filter.designers())
-                        .map(|(name, function)| (name, Designed::Filter(function)));
-                    let guards =
-                        slot.guard.iter().flat_map(|guard| guard.designers()).map(
-                            |(name, (function, asks))| (name, Designed::Guard(function, asks)),
-                        );
-                    let priority = slot.priority.function().map(|function| {
-                        (
-                            function.name(),
-                            Designed::Priority(function.function, function.asks()),
-                        )
-                    });
-                    // A net-time deadline is a timing function as a timing is,
-                    // and so is a wait between tries.
-                    let timing = slot
-                        .timing
-                        .iter()
-                        .chain(&slot.net_time_deadline)
-                        .chain(&slot.wait_between_tries)
-                        .filter_map(crate::timing::Timing::function_info)
-                        .map(|function| {
-                            (
-                                function.name(),
-                                Designed::Timing(function.function, function.asks()),
-                            )
-                        });
-                    filters.chain(guards).chain(priority).chain(timing)
-                })
-                .chain(selector)
-                .chain(
-                    self.wait_between_tries
-                        .iter()
-                        .filter_map(crate::timing::Timing::function_info)
-                        .map(|function| {
-                            (
-                                function.name(),
-                                Designed::Timing(function.function, function.asks()),
-                            )
-                        }),
-                );
-        for (name, function) in functions {
+            .flat_map(crate::kept::levels_read)
+            .collect();
+        for slot in &mut self.transitions {
+            slot.frees_levels = slot.inputs.iter().any(|&(place, kind)| {
+                let meta = &self.places[place.0 as usize].meta;
+                kind.consumes()
+                    && meta.capacity.is_none()
+                    && (meta.window.is_some() || meta.port || levels_read.contains(&place))
+            });
+        }
+
+        // A designer's filter, guard, placement function, priority, timing or
+        // selector is known by its name on the wire and in a drawing, so one
+        // name stands for one function in a net.
+        let mut named = std::collections::HashMap::new();
+        for (name, given, function) in self.designers() {
             let timing = matches!(function, Designed::Timing(..));
+            let binding = matches!(function, Designed::Binding(..));
             if STANDARD.contains(&name)
                 || Comparison::named(name).is_some()
                 || (timing && STANDARD_TIMINGS.contains(&name))
+                || (binding && STANDARD_BINDING_FUNCTIONS.contains(&name))
             {
                 return Err(BuildError::StandardFunctionName {
                     name: name.to_owned(),
                 });
             }
-            if *named.entry(name).or_insert(function) != function {
-                return Err(BuildError::DuplicateFunctionName {
-                    name: name.to_owned(),
-                });
+            match named.entry(name) {
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert((given, function));
+                }
+                std::collections::hash_map::Entry::Occupied(taken) => {
+                    let (first, theirs) = taken.get();
+                    if let Some(why) = function.differs_from(theirs, &given, first) {
+                        return Err(BuildError::DuplicateFunctionName {
+                            name: name.to_owned(),
+                            given: Box::new(given),
+                            first: Box::new(first.clone()),
+                            why,
+                        });
+                    }
+                }
             }
         }
 
@@ -737,6 +868,16 @@ impl NetBuilder {
             if !seen.insert(slot.name.as_str()) {
                 return Err(BuildError::DuplicateParamName {
                     name: slot.name.clone(),
+                });
+            }
+        }
+        #[cfg(feature = "serde")]
+        for slot in &self.params {
+            if let Some(not_kept) = (slot.form.not_kept)(&*slot.value) {
+                return Err(BuildError::ParamNotSerializable {
+                    net: format!("{:?}", self.net),
+                    name: slot.name.clone(),
+                    why: not_kept.why,
                 });
             }
         }
@@ -876,8 +1017,8 @@ impl NetBuilder {
                 transition: slot.name.clone(),
             });
         }
-        // Per thread: at least one body shares a thread, and an inline body,
-        // which uses none, shares none.
+        // Per thread: at least one transition function shares a thread, and
+        // an inline function, which uses none, shares none.
         for slot in &self.transitions {
             if slot.per_thread == 0 {
                 return Err(BuildError::InvalidPerThread {
@@ -890,6 +1031,7 @@ impl NetBuilder {
                     per_thread: slot.per_thread,
                 });
             }
+            async_refused(slot)?;
         }
         let default = self
             .real_time_limit
@@ -901,9 +1043,10 @@ impl NetBuilder {
 
         // Routing last: a net whose transitions are not yet distinct or
         // whose arcs are wrong has a more basic problem to report first.
-        // Each transition resolved its own table when it was declared; this
-        // is where the index an unreachable output was known by becomes the
-        // place's name.
+        // Each transition resolved its own table when it was declared, and
+        // a transition function with a placement function said whether it
+        // returns a `Placement`; this is where the index an output arc was
+        // known by becomes its name and its place's.
         for (index, problem) in self.routing.iter().enumerate() {
             let Some(problem) = problem else {
                 continue;
@@ -915,17 +1058,28 @@ impl NetBuilder {
                     transition,
                     type_name,
                 },
-                RoutingProblem::Ambiguous { type_name } => BuildError::AmbiguousOutput {
+                RoutingProblem::Ambiguous {
+                    type_name,
+                    ref outputs,
+                } => BuildError::AmbiguousOutput {
                     transition,
                     type_name,
+                    arcs: outputs
+                        .iter()
+                        .map(|&at| slot.output_names[at].clone())
+                        .collect(),
                 },
                 RoutingProblem::Unreachable { output } => BuildError::UnreachableOutput {
                     transition,
+                    arc: slot.output_names[output].clone(),
                     place: self.places[slot.outputs[output].0 as usize]
                         .meta
                         .name
                         .clone(),
                 },
+                RoutingProblem::TransitionFunctionGivesPlacement => {
+                    BuildError::TransitionFunctionGivesPlacement { transition }
+                }
             });
         }
 
@@ -1022,6 +1176,7 @@ impl NetBuilder {
             inside: false,
             abandoned: Vec::new(),
             unreleased: Vec::new(),
+            loaned: Vec::new(),
             elsewhere: Vec::new(),
             around: None,
             stand_in: false,
@@ -1037,9 +1192,9 @@ impl NetBuilder {
             clock: crate::clock::NetClock::new(&self.clock),
             thread_starter: crate::firing::start_thread,
             wake: None,
+            wake_lent: None,
             last_pick: None,
             ring_cursor: None,
-            threads: crate::capacity::Capacity::DEFAULT_CAP,
             holds: Vec::new(),
             held_still: None,
             resettable: self.resettable,
@@ -1050,6 +1205,10 @@ impl NetBuilder {
             // Filled by the seeds below, which go in through the one
             // insertion path like every other token.
             index: KeyIndex::new(),
+            keys_due: crate::one_call::KeysDue::default(),
+            failed_beside: Vec::new(),
+            own_change: Default::default(),
+            landing_took: None,
             kept,
             #[cfg(feature = "serde")]
             stamp: None,
@@ -1078,7 +1237,7 @@ impl NetBuilder {
             let nested = net.places[index].meta.nested;
             for mut token in tokens {
                 // Whatever a seeded token's inner nets logged while they were
-                // being set up is setup too (DESIGN §6.6).
+                // being set up is setup too (DESIGN §4.1).
                 if let Some(nested) = nested {
                     forget_inner_events(nested, &mut token);
                 }
@@ -1086,11 +1245,12 @@ impl NetBuilder {
                 // where the net starts, not a change to report.
                 match net.insert_erased(place, token, "<seed>") {
                     Ok(_) => {}
-                    Err(NetError::KeyRefused(refused)) => {
+                    Err(NetError::KeyRefused { refused, .. }) => {
+                        let crate::KeyRefused { name, key, why, .. } = *refused;
                         return Err(BuildError::SeedKeyRefused {
-                            place: refused.name,
-                            key: refused.key.to_owned(),
-                            why: refused.why,
+                            place: name,
+                            key: key.to_owned(),
+                            why,
                         });
                     }
                     Err(refusal @ NetError::InFlight { .. }) => {
@@ -1099,7 +1259,7 @@ impl NetBuilder {
                     Err(refusal @ NetError::ReachWithoutMost { .. }) => {
                         return Err(starts_without_most(&net.places[index].meta.name, refusal));
                     }
-                    Err(NetError::NetsShareName { place, name }) => {
+                    Err(NetError::NetsShareName { place, name, .. }) => {
                         return Err(BuildError::NetsShareName { place, name });
                     }
                     Err(other) => {
@@ -1260,6 +1420,24 @@ impl NetBuilder {
             };
             let transition = || slot.name.clone();
             if slot
+                .placement_function
+                .as_ref()
+                .is_some_and(|(name, _)| name.is_empty())
+            {
+                return Some(Named::PlacementOf {
+                    transition: transition(),
+                });
+            }
+            if slot
+                .binding_function
+                .as_ref()
+                .is_some_and(|function| function.name().is_empty())
+            {
+                return Some(Named::BindingFunctionOf {
+                    transition: transition(),
+                });
+            }
+            if slot
                 .priority
                 .function()
                 .is_some_and(|function| function.name().is_empty())
@@ -1330,6 +1508,11 @@ const STANDARD: [&str; 5] = ["one_of", "all_of", "absent", "present", "same_key"
 /// designer's function of another kind may.
 const STANDARD_TIMINGS: [&str; 4] = ["after", "every", "daily_at", "doubling"];
 
+/// The names of the standard binding functions, which no designer's binding
+/// function takes.
+const STANDARD_BINDING_FUNCTIONS: [&str; 3] =
+    ["as_much_as_fits", "declaration_order", "even_shares"];
+
 /// A designer's function as the one-name rule tells two apart: its kind,
 /// the type of the function, and what it asks for where that is declared
 /// beside it. Two under one name that differ in any of these are two
@@ -1341,6 +1524,71 @@ enum Designed<'a> {
     Priority(std::any::TypeId, &'a [String]),
     Selector(std::any::TypeId),
     Timing(std::any::TypeId, &'a [String]),
+    Placement(std::any::TypeId),
+    Binding(std::any::TypeId, &'a [String], &'a [String]),
+}
+
+impl Designed<'_> {
+    /// Why this function, of `given`, is another than `theirs`, of `first`,
+    /// in words that follow `but`; `None` where the two are one function.
+    fn differs_from(
+        &self,
+        theirs: &Designed<'_>,
+        given: &FunctionUse,
+        first: &FunctionUse,
+    ) -> Option<String> {
+        if self == theirs {
+            return None;
+        }
+        let another = || Some(String::from("is another function"));
+        if self.function() != theirs.function() {
+            return another();
+        }
+        let (kind, their_kind) = (given.kind(), first.kind());
+        if kind != their_kind {
+            return Some(format!(
+                "it is a {kind} where that is a {their_kind}, and so another function"
+            ));
+        }
+        let ((asks, gives), (their_asks, their_gives)) = (self.names(), theirs.names());
+        let (does, mine, others) = if asks == their_asks {
+            ("gives", gives, their_gives)
+        } else {
+            ("asks for", asks, their_asks)
+        };
+        if mine == others {
+            // One generic function asked of two types of token.
+            return another();
+        }
+        Some(format!(
+            "it {does} {mine:?} where that {does} {others:?}, and so is another function"
+        ))
+    }
+
+    /// The type of the function itself, whatever it is given as.
+    fn function(&self) -> std::any::TypeId {
+        match *self {
+            Designed::Filter((function, ..))
+            | Designed::Guard(function, _)
+            | Designed::Priority(function, _)
+            | Designed::Selector(function)
+            | Designed::Timing(function, _)
+            | Designed::Placement(function)
+            | Designed::Binding(function, ..) => function,
+        }
+    }
+
+    /// The names it asks for and those it gives, where they are declared
+    /// beside it.
+    fn names(&self) -> (&[String], &[String]) {
+        match *self {
+            Designed::Guard(_, asks) | Designed::Priority(_, asks) | Designed::Timing(_, asks) => {
+                (asks, &[])
+            }
+            Designed::Binding(_, asks, gives) => (asks, gives),
+            Designed::Filter(_) | Designed::Selector(_) | Designed::Placement(_) => (&[], &[]),
+        }
+    }
 }
 
 /// [`BuildError::InFlight`] for `place`, given a net that `refusal`, a
@@ -1350,15 +1598,20 @@ fn under_no_clock(place: &str, refusal: NetError) -> BuildError {
         NetError::InFlight {
             transition,
             name,
+            firing,
             path,
             reserved,
+            between_tries,
             names,
+            ..
         } => BuildError::InFlight {
             place: place.to_owned(),
             transition,
             name,
+            firing,
             path,
             reserved,
+            between_tries,
             names,
         },
         other => unreachable!("only a firing reserved or in flight is refused: {other}"),
@@ -1382,6 +1635,12 @@ fn batch_refusal(transition: &TransitionSlot) -> Result<(), BuildError> {
             transition: transition.name.clone(),
             at_least: batch.at_least,
             at_most: batch.at_most,
+        });
+    }
+    if let Some(refusal) = crate::binding_function::refused_on_batch(transition) {
+        return Err(BuildError::BindingFunctionRefused {
+            transition: transition.name.clone(),
+            refusal: Box::new(refusal),
         });
     }
     let refused = |arc: Option<&String>, why: String| BuildError::BatchRefused {
@@ -1446,8 +1705,10 @@ fn batch_refusal(transition: &TransitionSlot) -> Result<(), BuildError> {
 /// which is no more than the capacity. A take or a reset arc leaves the
 /// place's minimum, so the place gives no more than the capacity less the
 /// minimum: to a take arc, what it takes with the take arcs before it on
-/// that place, and to a reset arc its least. An inhibitor arc needs nothing
-/// present.
+/// that place, and to a reset arc its least. Beside a read or an arc of all
+/// before it on its place, an arc needs present what they take there with
+/// the arcs before it, and the larger of the minimum and what they read
+/// ([`never_present_together`]). An inhibitor arc needs nothing present.
 fn never_present(
     transition: &TransitionSlot,
     at: usize,
@@ -1456,6 +1717,16 @@ fn never_present(
     let (place, kind) = transition.inputs[at];
     let meta = &places[place.0 as usize].meta;
     let capacity = meta.capacity?;
+    let takes_a_number = |kind: ArcKind| kind.does == Does::Take && kind.count.weight().is_some();
+    if !kind.inhibits()
+        && transition.inputs[..at].iter().any(|&(other, other_kind)| {
+            other == place
+                && !other_kind.inhibits()
+                && !(takes_a_number(kind) && takes_a_number(other_kind))
+        })
+    {
+        return never_present_together(transition, at, places);
+    }
     let gives = capacity.saturating_sub(meta.minimum);
     let tokens = |n: u32| if n == 1 { "token" } else { "tokens" };
     let keeps = match meta.minimum {
@@ -1562,6 +1833,230 @@ fn never_present(
     }
 }
 
+/// The refusal owed to two arcs of all of `transition` that its binding
+/// function, deciding the arcs `decides`, leaves to the default, where
+/// output arcs into one place with a capacity, a window's its port's,
+/// follow the numbers of both, passing their tokens on or carrying as many
+/// new ones (`places.md` 11): how the default would share that room
+/// between them is not settled. Named by the first such place in output
+/// order, and the first two such arcs in declaration order. One arc of all
+/// followed by several output arcs into one place is not refused.
+fn room_shared_by_default(
+    transition: &TransitionSlot,
+    resolved: &[super::outputs::Resolved],
+    decides: &[usize],
+    places: &[PlaceSlot],
+) -> Option<BuildError> {
+    let left: Vec<usize> = (0..transition.inputs.len())
+        .filter(|&arc| transition.inputs[arc].1.takes_every() && !decides.contains(&arc))
+        .collect();
+    if left.len() < 2 {
+        return None;
+    }
+    // Each place with a capacity, by its first output arc, and the arcs
+    // left to the default whose numbers output arcs into it follow.
+    let mut feeding: Vec<(PlaceId, Vec<usize>)> = Vec::new();
+    for (resolved, &place) in resolved.iter().zip(&transition.outputs) {
+        let Some(Amount::Took(arc)) = resolved.rule.at_most else {
+            continue;
+        };
+        if !left.contains(&arc) || places[place.0 as usize].meta.capacity.is_none() {
+            continue;
+        }
+        match feeding.iter_mut().find(|(at, _)| *at == place) {
+            Some((_, arcs)) if !arcs.contains(&arc) => arcs.push(arc),
+            Some(_) => {}
+            None => feeding.push((place, vec![arc])),
+        }
+    }
+    let (place, mut arcs) = feeding.into_iter().find(|(_, arcs)| arcs.len() > 1)?;
+    arcs.sort_unstable();
+    let meta = &places[place.0 as usize].meta;
+    Some(BuildError::ArcsOfAllShareRoom {
+        transition: transition.name.clone(),
+        arcs: arcs[..2]
+            .iter()
+            .map(|&arc| transition.input_names[arc].clone())
+            .collect(),
+        place: meta.name.clone(),
+        capacity: meta.capacity.unwrap_or(0),
+        binding_function: transition
+            .binding_function
+            .as_ref()
+            .map(|function| function.name().to_owned()),
+    })
+}
+
+/// The refusal owed to the output arcs of `transition` into one place with
+/// a capacity whose mosts together are above it: a firing reserves room for
+/// their sum (`places.md` 8), so the transition could never be enabled. Each
+/// most as the arc-by-arc check reads it, a fixed number for each time of a
+/// batch firing of its least, and as many as a reset arc its least. Named
+/// by the first declared of the arcs, the places in the order of their
+/// first arcs. An arc with no most is refused before.
+fn never_room_together(
+    transition: &TransitionSlot,
+    resolved: &[super::outputs::Resolved],
+    places: &[PlaceSlot],
+) -> Option<BuildError> {
+    let least = transition.batch.map(|batch| batch.at_least);
+    let times = u64::from(least.unwrap_or(1));
+    for (first, &place) in transition.outputs.iter().enumerate() {
+        if transition.outputs[..first].contains(&place) {
+            continue;
+        }
+        let meta = &places[place.0 as usize].meta;
+        let Some(capacity) = meta.capacity else {
+            continue;
+        };
+        let into: Vec<usize> = (first..transition.outputs.len())
+            .filter(|&at| transition.outputs[at] == place)
+            .collect();
+        if into.len() < 2 {
+            continue;
+        }
+        let most = |at: usize| match resolved[at].rule.at_most {
+            Some(Amount::Number(most)) => u64::from(most) * times,
+            Some(Amount::Took(arc)) => match transition.inputs[arc].1.count {
+                Count::All { at_least } => u64::from(at_least),
+                count => u64::from(count.weight().unwrap_or(1)) * times,
+            },
+            None => 0,
+        };
+        let sum: u64 = into.iter().map(|&at| most(at)).sum();
+        if sum <= u64::from(capacity) {
+            continue;
+        }
+        let parts: Vec<String> = into
+            .iter()
+            .map(|&at| format!("{} along {:?}", most(at), transition.output_names[at]))
+            .collect();
+        let (parts, last) = parts.split_at(parts.len() - 1);
+        let others: Vec<String> = into[1..]
+            .iter()
+            .map(|&at| format!("{:?}", transition.output_names[at]))
+            .collect();
+        let (others, last_other) = others.split_at(others.len() - 1);
+        let others = if others.is_empty() {
+            last_other[0].clone()
+        } else {
+            format!("{} and {}", others.join(", "), last_other[0])
+        };
+        let batch = least.map_or_else(String::new, |least| {
+            format!(" at a batch firing's least of {least} times")
+        });
+        return Some(BuildError::InvalidOutputCount {
+            transition: transition.name.clone(),
+            arc: transition.output_names[first].clone(),
+            why: format!(
+                "and {others} carry up to {sum} tokens in all into place {:?}{batch}, {} and {}, \
+                 which has a capacity of {capacity}: a firing reserves room there for their sum, \
+                 so the transition could never be enabled",
+                meta.name,
+                parts.join(", "),
+                last[0]
+            ),
+        });
+    }
+    None
+}
+
+/// [`never_present`] for the arc at `at` of `transition` beside a read or
+/// an arc of all before it on its place: the arcs on the place up to it
+/// take `n` there, a fixed number for each time of a batch firing of its
+/// least and a reset arc its least, and read `r`, a survey arc its least,
+/// once; the place must hold `n` and the larger of `r` and its minimum.
+fn never_present_together(
+    transition: &TransitionSlot,
+    at: usize,
+    places: &[PlaceSlot],
+) -> Option<BuildError> {
+    let (place, kind) = transition.inputs[at];
+    let meta = &places[place.0 as usize].meta;
+    let capacity = u64::from(meta.capacity?);
+    let times = u64::from(transition.batch.map_or(1, |batch| batch.at_least));
+    let (mut takes, mut reads) = (0u64, 0u64);
+    let mut others: Vec<String> = Vec::new();
+    for (arc, &(other, other_kind)) in transition.inputs[..=at].iter().enumerate() {
+        if other != place || other_kind.inhibits() {
+            continue;
+        }
+        let (number, what) = match other_kind.count {
+            Count::All { at_least } => (at_least, "all, at least "),
+            count => (count.weight().unwrap_or(1), ""),
+        };
+        let does = match other_kind.does {
+            Does::Take => {
+                takes += u64::from(number)
+                    * if other_kind.count.weight().is_some() {
+                        times
+                    } else {
+                        1
+                    };
+                "takes"
+            }
+            _ => {
+                reads += u64::from(number);
+                "reads"
+            }
+        };
+        if arc < at {
+            others.push(format!(
+                "{:?} ({does} {what}{number})",
+                transition.input_names[arc]
+            ));
+        }
+    }
+    let left = reads.max(u64::from(meta.minimum));
+    let need = takes + left;
+    if need <= capacity {
+        return None;
+    }
+    let others = match others.as_slice() {
+        [one] => format!("arc {one}"),
+        [first @ .., last] => format!("arcs {} and {last}", first.join(", ")),
+        [] => unreachable!("another arc is on the place"),
+    };
+    let batch = transition.batch.map_or_else(String::new, |batch| {
+        format!(
+            ", a batch firing doing the transition at least {} times,",
+            batch.at_least
+        )
+    });
+    let what = match (takes, left) {
+        (_, 0) => format!("takes {takes} from place {:?}", meta.name),
+        (0, _) => format!("needs {left} in place {:?} to read", meta.name),
+        _ => format!(
+            "takes {takes} from place {:?} and needs {left} left there {}",
+            meta.name,
+            if reads >= u64::from(meta.minimum) {
+                "to read"
+            } else {
+                "to keep its minimum"
+            }
+        ),
+    };
+    let why = format!(
+        "together with {others}{batch} the transition {what}, but the place has a capacity of \
+         {capacity}, so it never holds {need}, and the transition could never be enabled"
+    );
+    let (transition, arc) = (transition.name.clone(), transition.input_names[at].clone());
+    Some(match kind.count {
+        Count::All { at_least } => BuildError::InvalidAtLeast {
+            transition,
+            arc,
+            at_least,
+            why,
+        },
+        count => BuildError::InvalidCount {
+            transition,
+            arc,
+            count: count.weight().unwrap_or(1),
+            why,
+        },
+    })
+}
+
 /// [`BuildError::ReachWithoutMost`] for a token `place` starts with, given
 /// the [`NetError::ReachWithoutMost`] its arrival there was refused with,
 /// or [`BuildError::NetsShareName`] for [`NetError::NetsShareName`].
@@ -1587,6 +2082,45 @@ fn starts_without_most(place: &str, refusal: NetError) -> BuildError {
         },
         other => unreachable!("only a reach with no most is refused here: {other}"),
     }
+}
+
+/// Why an async function is refused when its net is built: declared
+/// inline, a `per_thread` other than 1, or an arc that reaches into the nets
+/// of the tokens it takes or cancels what is reserved there, which an async
+/// function does not do yet. The first such arc in declaration order is
+/// named.
+fn async_refused(slot: &crate::transition::TransitionSlot) -> Result<(), BuildError> {
+    if !slot.function.is_async() {
+        return Ok(());
+    }
+    let refused = |arc: Option<&String>, why: &str| BuildError::AsyncRefused {
+        transition: slot.name.clone(),
+        arc: arc.cloned(),
+        why: why.to_owned(),
+    };
+    if slot.inline {
+        return Err(refused(
+            None,
+            "an async function is never inline: its task runs on the executor its net is handed",
+        ));
+    }
+    if slot.per_thread != 1 {
+        return Err(refused(
+            None,
+            "an async function takes no thread and uses none of the thread limit: leave \
+             per_thread at 1",
+        ));
+    }
+    let reaching = (0..slot.inputs.len())
+        .find(|&arc| !slot.reaches[arc].is_empty() || slot.cancels_reserved[arc]);
+    if let Some(arc) = reaching {
+        return Err(refused(
+            Some(&slot.input_names[arc]),
+            "an async function does not yet reach into the nets of the tokens it takes, nor \
+             cancel what is reserved there",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -4,15 +4,18 @@
 //! its ports, at the top level and by path, and lands at a port and in a net
 //! declared exposed, whose topology says `exposed: true`; inside an
 //! encapsulated net it answers `encapsulated_net` at any place of the nets
-//! inside, by path and by nested id alike, and a body's write at a port its
-//! arc does not name fails its firing; its message names each net as the
-//! wire does; and the `post-office` conformance net, firing by firing, as
-//! the nineteenth shared recorded fixture goes.
+//! inside, by path and by nested id alike, and a transition function's
+//! write at a port its arc does not name fails its firing; its message
+//! names each net as the wire does; and the `post-office` conformance net,
+//! firing by firing, as the nineteenth shared recorded fixture goes.
 
 use std::time::Duration;
 
+use std::time::SystemTime;
+
 use petritype::{
-    Guard, Lent, Net, NetBuilder, NetError, Params, PassOn, Stepping, TakeArc, Templates,
+    Clock, Guard, Lent, ManualTime, Net, NetBuilder, NetError, Params, PassOn, Stepping, TakeArc,
+    Templates,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner};
@@ -22,7 +25,7 @@ use serde_json::{Value, json};
 #[allow(dead_code)]
 mod gate;
 
-use gate::{Wakes, settle};
+use gate::{Gate, Wakes, settle};
 
 #[path = "../examples/parcel_runner/nets.rs"]
 #[allow(dead_code)]
@@ -31,8 +34,8 @@ mod nets;
 // ----- the harness -------------------------------------------------------------
 
 /// An owner over some nets: ids `"1"`, `"2"`, ... in order, and each
-/// request followed while a firing is in flight, each body's return fed as
-/// the owner's wake tells it.
+/// request followed while a firing is in flight, each transition function's
+/// return fed as the owner's wake tells it.
 struct H {
     owner: Owner,
     wakes: Wakes,
@@ -58,7 +61,27 @@ impl H {
     }
 
     fn feed(&mut self, input: Input) -> Vec<Value> {
-        settle(&mut self.owner, &self.wakes, input, true)
+        self.lines_of(input, true)
+    }
+
+    /// [`feed`](H::feed), following no function: a test that holds one at
+    /// its gate hears its return itself.
+    fn feed_only(&mut self, input: Input) -> Vec<Value> {
+        self.lines_of(input, false)
+    }
+
+    /// [`send`](H::send), following no function.
+    fn send_only(&mut self, method: &str, params: Value) -> Vec<Value> {
+        self.next += 1;
+        self.feed_only(Input::Request(Request {
+            id: self.next.to_string(),
+            method: method.into(),
+            params,
+        }))
+    }
+
+    fn lines_of(&mut self, input: Input, follow: bool) -> Vec<Value> {
+        settle(&mut self.owner, &self.wakes, input, follow)
             .into_iter()
             .filter_map(|outgoing| match outgoing {
                 Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
@@ -157,7 +180,7 @@ fn an_inject_at_the_top_level_lands_at_a_port_and_is_encapsulated_net_anywhere_e
     let landed = h.result("inject", json!({"place": "Inbox", "token": "Dear Ada"}));
     assert_eq!(landed["status"], "injected");
 
-    let before = h.result("get_state", json!({}))["marking_version"].clone();
+    let before = h.result("get_state", json!({}))["marking_stamp"].clone();
     let (error, lines) = h.error("inject", json!({"place": "Ledger", "token": "IOU"}));
     assert_eq!(error["code"], "encapsulated_net");
     let message = error["message"].as_str().expect("a message");
@@ -175,7 +198,7 @@ fn an_inject_at_the_top_level_lands_at_a_port_and_is_encapsulated_net_anywhere_e
     assert_eq!(error["code"], "encapsulated_net");
 
     let state = h.result("get_state", json!({}));
-    assert_eq!(state["marking_version"], before, "nothing changed");
+    assert_eq!(state["marking_stamp"], before, "nothing changed");
     assert_eq!(labels(&state, "Ledger"), Vec::<String>::new());
     assert!(
         state["topology"].get("exposed").is_none(),
@@ -348,7 +371,7 @@ fn unit_templates() -> Templates {
 
 /// `use`: `Orders` holding `"Hold"`, and `Field` holding a unit; `Use`
 /// takes the order and the unit, through an arc that names `Orders In`,
-/// and the body puts the order into `Shots Out`, which its arc does not
+/// and the transition function puts the order into `Shots Out`, which its arc does not
 /// name, and passes the unit on. Declared exposed when `exposed` is.
 fn field(exposed: bool) -> Result<Net, LoadError> {
     let templates = unit_templates();
@@ -384,7 +407,7 @@ fn field(exposed: bool) -> Result<Net, LoadError> {
 }
 
 #[test]
-fn the_runner_fails_the_body_s_write_and_injects_at_the_same_port_inside_an_exposed_net_only() {
+fn the_runner_fails_the_write_and_injects_at_the_same_port_inside_an_exposed_net_only() {
     for exposed in [false, true] {
         let entries = vec![NetEntry::new("use", move |_| field(exposed))];
         let mut h = H::loaded(entries, "use");
@@ -430,6 +453,16 @@ fn not_a_port(place: &str, net: &str) -> String {
         "cannot add tokens to {place:?} from outside {net}, which is encapsulated: from outside it, \
          tokens are written only at its ports, and {place:?} is not one. Mark the place as a \
          port, start the net with the token in its definition, or declare the net exposed"
+    )
+}
+
+/// Why a write into `net` is refused for `around`, an encapsulated net
+/// around it, after another reason.
+fn also_inside(net: &str, around: &str) -> String {
+    format!(
+        "{net} is inside {around}, which is encapsulated, so from outside {around} nothing inside \
+         it is written. Put the token at a port of {around} and let one of its transitions carry \
+         it in, or declare {around} exposed."
     )
 }
 
@@ -618,7 +651,11 @@ fn a_refusal_inside_an_encapsulated_net_names_the_net_written_to_and_the_loaded_
         // A place that is not a port: the net's own rule speaks first.
         assert_eq!(
             refused(&mut h, at("Ledger")),
-            not_a_port("Ledger", &wire_name(net))
+            format!(
+                "{}; also, {}",
+                not_a_port("Ledger", &wire_name(net)),
+                also_inside(&wire_name(net), "net \"shed\"")
+            )
         );
     }
 }
@@ -637,9 +674,12 @@ fn a_refusal_inside_an_encapsulated_net_names_the_nearest_encapsulated_net_aroun
                 json!({"place": "Inbox", "token": "Note", "nested_id": cabin["nested_id"]});
             // The first two ships are encapsulated; the third is exposed, so the
             // wharf around it decides.
-            let around = match (at, name) {
-                (0 | 1, _) => wire_name(ship),
-                (_, "wharf") => "net \"wharf\"".to_owned(),
+            // Each encapsulated net around is a reason, the nearest first.
+            let wharf = "net \"wharf\"".to_owned();
+            let (around, further) = match (at, name) {
+                (0 | 1, "wharf") => (wire_name(ship), Some(wharf)),
+                (0 | 1, _) => (wire_name(ship), None),
+                (_, "wharf") => (wharf, None),
                 _ => {
                     assert_eq!(h.result("inject", params)["status"], "injected");
                     continue;
@@ -647,7 +687,14 @@ fn a_refusal_inside_an_encapsulated_net_names_the_nearest_encapsulated_net_aroun
             };
             assert_eq!(
                 refused(&mut h, params),
-                inside("Inbox", &wire_name(&cabin), &around),
+                further.map_or_else(
+                    || inside("Inbox", &wire_name(&cabin), &around),
+                    |further| format!(
+                        "{}; also, {}",
+                        inside("Inbox", &wire_name(&cabin), &around),
+                        also_inside(&wire_name(&cabin), &further)
+                    )
+                ),
                 "{name}, ship {at}"
             );
         }
@@ -733,7 +780,7 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
         ],
         "{lines:#?}"
     );
-    for (at, held_by, version) in [
+    for (at, held_by, stamp) in [
         (1, json!([{"firing": 2, "transition": "Forge"}]), 1),
         (4, json!([]), 2),
     ] {
@@ -747,8 +794,8 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
             wrapper["event"],
             json!({"method": "held", "params": {
                 "held_by": held_by,
-                "marking_version": post_net["marking_version"].as_u64().unwrap() + version,
-                "running": false}})
+                "marking_stamp": post_net["marking_stamp"].as_u64().unwrap() + stamp,
+                "running": false, "running_stamp": 0}})
         );
     }
     // The rest as before the post's own lines, the answer last.
@@ -770,21 +817,21 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
     assert_eq!(
         (
             &lines[1]["params"]["transitions"],
-            &lines[1]["params"]["capacity"]
+            &lines[1]["params"]["threads"]
         ),
         (
             &json!({"Forge": {"enabling_degree": 0, "waiting_for_free_token": false,
                               "firable": false, "waiting_for_thread": false}}),
-            &json!({"threads": 4, "in_use": [[1, 1]]})
+            &json!({"limit": 4, "in_use": [[1, 1]]})
         ),
-        "its one firing is in flight, its body on a thread"
+        "its one firing is in flight, its function on a thread"
     );
     let failed = &lines[2]["params"];
     assert_eq!(failed["firing"], 2);
     assert_eq!(failed["transition"], "Forge");
     assert_eq!(
-        failed["kind"], "body",
-        "a body that broke the rule on encapsulated nets failed itself, found when it returned"
+        failed["kind"], "transition_function",
+        "a function that broke the rule on encapsulated nets failed itself, found when it returned"
     );
     assert_eq!(
         failed["put_back"],
@@ -795,12 +842,12 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
     assert_eq!(
         (
             &lines[3]["params"]["transitions"],
-            &lines[3]["params"]["capacity"]
+            &lines[3]["params"]["threads"]
         ),
         (
             &json!({"Forge": {"enabling_degree": 1, "waiting_for_free_token": false,
                               "firable": true, "waiting_for_thread": false}}),
-            &json!({"threads": 4, "in_use": []})
+            &json!({"limit": 4, "in_use": []})
         ),
         "enabled again, its tokens back and its thread free"
     );
@@ -811,7 +858,7 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
             &answer[0]["status"],
             &answer[0]["kind"]
         ),
-        (&json!(2), &json!("failed"), &json!("body")),
+        (&json!(2), &json!("failed"), &json!("transition_function")),
         "{answer:#}"
     );
 
@@ -843,4 +890,241 @@ fn the_post_office_delivers_at_a_port_refuses_an_inject_into_its_ledger_and_a_fo
         Vec::<String>::new(),
         "the post's net as it was: a failed firing's writes do not land"
     );
+}
+
+// ----- a refused write told on a try and on an abandoned function's return ----
+
+/// `Use`'s real-time limit in [`late_field`], on a clock moved by hand.
+const LATE_LIMIT: Duration = Duration::from_millis(10);
+
+/// `use` as [`field`], encapsulated, `Use` keeping the refusal of its write
+/// into `Shots Out` and passing it on once it has passed `gate`, of `tries`
+/// tries, the next at once, with a real-time limit on `hand`.
+fn late_field(gate: &Gate, hand: &ManualTime, tries: u32) -> Result<Net, LoadError> {
+    let templates = unit_templates();
+    let unit = templates
+        .build("Unit", &petritype::Params::new())
+        .map_err(|error| LoadError::Other(error.to_string()))?;
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    b.templates(&templates);
+    let orders = b.place::<String>("Orders");
+    let field = b.place_nested::<Net>("Field");
+    b.serializable(orders);
+    b.serializable(field);
+    b.seed(orders, ["Hold".to_owned()]);
+    b.seed(field, [unit]);
+    b.stepping(field, Stepping::Passive);
+    let gate = gate.clone();
+    let mut used = b.transition(
+        "Use",
+        (
+            TakeArc::new(orders).named("orders"),
+            TakeArc::new(field).reaching(["Orders In"]).named("field"),
+        ),
+        (field.named("field").passing_on("field"),),
+        move |order: Lent<String>, unit: Lent<Net>| -> Result<(PassOn<Net>,), NetError> {
+            let shots = unit.place_ref::<String>("Shots Out").expect("a unit");
+            let refused = unit.net().put(shots, (*order).clone());
+            gate.pass();
+            refused?;
+            Ok((unit.pass_on(),))
+        },
+    );
+    used.real_time_limit(LATE_LIMIT);
+    if tries > 1 {
+        used.tries(tries)
+            .wait_between_tries(petritype::Timing::after(Duration::ZERO));
+    }
+    Ok(b.build()?)
+}
+
+/// How the wire names the unit in `Field` of the loaded net.
+fn unit_named(h: &mut H) -> String {
+    let state = h.result("get_state", json!({}));
+    wire_name(&state["marking"]["places"]["Field"]["tokens"][0]["nets"][0])
+}
+
+/// A try that fails with a refused write is told `try_failed` with the net
+/// named as the wire names it, as the firing's `failed` is.
+#[test]
+fn a_try_s_refused_write_names_its_net_as_the_wire_does() {
+    let (gate, hand) = (Gate::new(), ManualTime::new(SystemTime::UNIX_EPOCH));
+    gate.open();
+    let entries = vec![NetEntry::new("use", move |_| late_field(&gate, &hand, 2))];
+    let mut h = H::loaded(entries, "use");
+    let unit = unit_named(&mut h);
+    let lines = h.send("fire", json!({"wait": true}));
+    let error = |method: &str| {
+        lines
+            .iter()
+            .find(|line| line["method"] == method)
+            .unwrap_or_else(|| panic!("a {method}: {lines:#?}"))["params"]["error"]
+            .clone()
+    };
+    let failed = error("failed");
+    assert!(
+        failed.as_str().is_some_and(|error| error.contains(&unit)),
+        "{failed}"
+    );
+    assert_eq!(error("try_failed"), failed, "each try met the same refusal");
+}
+
+/// An abandoned function that passes on the write refused to it before it
+/// was abandoned is told `function_returned` with that refusal, its net
+/// named as the wire names it, as the firing's `failed` names it.
+#[test]
+fn an_abandoned_function_s_refusal_passed_on_names_its_net_as_the_wire_does() {
+    let (gate, hand) = (Gate::new(), ManualTime::new(SystemTime::UNIX_EPOCH));
+    let (held, moved) = (gate.clone(), hand.clone());
+    let mut owner = Owner::new(
+        vec![NetEntry::new("use", move |_| late_field(&held, &moved, 1))],
+        Default::default(),
+        Duration::from_secs(30),
+    );
+    let wakes = Wakes::of(&mut owner);
+    let mut next = 0;
+    let send = |owner: &mut Owner, input: Input| -> Vec<Value> {
+        settle(owner, &wakes, input, false)
+            .into_iter()
+            .filter_map(|outgoing| match outgoing {
+                Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+                Outgoing::Exit => None,
+            })
+            .collect()
+    };
+    let mut request = |method: &str, params: Value| {
+        next += 1;
+        Input::Request(Request {
+            id: next.to_string(),
+            method: method.into(),
+            params,
+        })
+    };
+    send(
+        &mut owner,
+        request("load", json!({"net": "use", "threads": 4})),
+    );
+    let state = send(&mut owner, request("get_state", json!({})));
+    let unit = wire_name(
+        &state.last().unwrap()["result"]["marking"]["places"]["Field"]["tokens"][0]["nets"][0],
+    );
+    send(&mut owner, request("fire", json!({"transition": "Use"})));
+    gate.arrivals(1);
+    hand.move_on(LATE_LIMIT);
+    let lines = send(&mut owner, Input::Tick);
+    let failed = &lines
+        .iter()
+        .find(|line| line["method"] == "failed")
+        .unwrap_or_else(|| panic!("a failed: {lines:#?}"))["params"];
+    assert_eq!(failed["kind"], "timed_out");
+    let refusal = failed["error"]
+        .as_str()
+        .and_then(|error| error.split_once("; then its transition function failed: "))
+        .map(|(_, refusal)| refusal.to_owned())
+        .unwrap_or_else(|| panic!("the refusal follows the limit: {failed}"));
+    assert!(refusal.contains(&unit), "{refusal}");
+    wakes.all_taken();
+    gate.open();
+    wakes.take(1);
+    let lines = send(&mut owner, Input::Returned);
+    let returned = &lines
+        .iter()
+        .find(|line| line["method"] == "function_returned")
+        .unwrap_or_else(|| panic!("a function_returned: {lines:#?}"))["params"];
+    assert_eq!(returned["error"], json!(refusal), "{returned}");
+}
+
+/// How `Park` tells of the write refused to it once abandoned: as it is,
+/// quoted in an error of its own, or in the panic of an `unwrap`.
+#[derive(Debug, Clone, Copy)]
+enum Tells {
+    Itself,
+    Quoted,
+    Unwrapped,
+}
+
+/// A write refused to a function once it was abandoned is told in its
+/// `function_returned` with its net named as a request addresses it
+/// (PROTOCOL.md §3, §7.1), however the function passes the refusal on: by
+/// its nested id, and, once a `reset` has replaced it, as a net that is not
+/// loaded. No id of the library's is spelt.
+#[test]
+fn a_write_refused_once_abandoned_names_its_net_as_the_wire_does() {
+    for (tells, before, after) in [
+        (Tells::Itself, "", ""),
+        (Tells::Quoted, "no bay: ", " (it left)"),
+        (
+            Tells::Unwrapped,
+            "panicked: called `Result::unwrap()` on an `Err` value: ",
+            "",
+        ),
+    ] {
+        for reset in [false, true] {
+            let (gate, hand) = (Gate::new(), ManualTime::new(SystemTime::UNIX_EPOCH));
+            let (held, moved) = (gate.clone(), hand.clone());
+            let yard = move |_: &petritype_runner::Params| {
+                let mut b = NetBuilder::new();
+                let bays = b.place::<u32>("Bays");
+                b.port(bays);
+                let shed = b.build()?;
+                let mut b = NetBuilder::new();
+                b.clock(Clock::real().source(moved.clone()));
+                let sheds = b.place_nested::<Net>("Sheds");
+                b.seed(sheds, [shed]);
+                let held = held.clone();
+                b.transition(
+                    "Park",
+                    (TakeArc::new(sheds).reaching(["Bays"]).named("shed"),),
+                    (sheds.named("out").passing_on("shed"),),
+                    move |shed: Lent<Net>| -> Result<(PassOn<Net>,), std::io::Error> {
+                        held.pass();
+                        let bays = shed.net().place_ref::<u32>("Bays").expect("a port");
+                        let written = shed.net().put(bays, 1);
+                        match tells {
+                            Tells::Itself => written.map_err(std::io::Error::other)?,
+                            Tells::Quoted => written.map_err(|refused| {
+                                std::io::Error::other(format!("no bay: {refused} (it left)"))
+                            })?,
+                            Tells::Unwrapped => written.unwrap(),
+                        }
+                        Ok((shed.pass_on(),))
+                    },
+                )
+                .real_time_limit(LATE_LIMIT);
+                Ok(b.build()?)
+            };
+            let mut h = H::loaded(vec![NetEntry::new("yard", yard)], "yard");
+            let state = h.result("get_state", json!({}));
+            let shed = wire_name(&state["marking"]["places"]["Sheds"]["tokens"][0]["nets"][0]);
+            h.send_only("fire", json!({"transition": "Park"}));
+            gate.arrivals(1);
+            let (net, why) = if reset {
+                h.send_only("reset", json!({}));
+                ("a net that is not loaded", "was cancelled and abandoned")
+            } else {
+                hand.move_on(LATE_LIMIT);
+                h.feed_only(Input::Tick);
+                (shed.as_str(), "ran out of time and was abandoned")
+            };
+            h.wakes.all_taken();
+            gate.open();
+            h.wakes.take(1);
+            let lines = h.feed_only(Input::Returned);
+            let returned = lines
+                .iter()
+                .find(|line| line["method"] == "function_returned")
+                .unwrap_or_else(|| panic!("a function_returned: {lines:#?}"));
+            assert_eq!(
+                returned["params"]["error"],
+                json!(format!(
+                    "{before}cannot put a token into \"Bays\" of {net} from a transition \
+                     function: firing 1 of transition \"Park\" {why}, and a write by its \
+                     transition function is refused, since what it writes was to land with its \
+                     firing, which will not land{after}"
+                )),
+                "{tells:?}, reset {reset}"
+            );
+        }
+    }
 }

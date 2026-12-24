@@ -17,7 +17,7 @@ use petritype::{
 
 mod support;
 use support::Waiting;
-use support::gate::Deadline;
+use support::gate::{Deadline, Gate, within_patience};
 
 // ----- what an observer saw ---------------------------------------------------
 
@@ -93,7 +93,7 @@ impl fmt::Display for Loud {
     }
 }
 
-/// A body's error whose text counts how often it is made.
+/// A transition function's error whose text counts how often it is made.
 #[derive(Debug)]
 struct Told(Arc<AtomicUsize>);
 
@@ -221,7 +221,7 @@ fn an_observed_net_makes_the_failure_s_text_once() {
 fn the_version_and_the_counts_do_not_depend_on_observation() {
     for mode in [Mode::Sequential, Mode::Concurrent] {
         // A line that ends nothing early, so that what a concurrent run
-        // does is the same whichever body comes home first.
+        // does is the same whichever transition function comes home first.
         let run = |observed: bool| {
             let (renders, texts) = (Arc::default(), Arc::default());
             let (mut net, _) = carrying(line(3, &renders, &texts, false));
@@ -307,7 +307,7 @@ fn a_round_that_launches_in_several_steps_is_told_launch_by_launch_and_landing_b
     // `Free` waits, by an inhibitor arc, for `Gate` to be empty: the first
     // step of the round launches `Open`, which takes the gate's token, and
     // the second launches `Free` twice. All three land in the round's land
-    // phase, in the order launched. The bodies are inline, so all three
+    // phase, in the order launched. The functions are inline, so all three
     // have come home by then, whatever the clock says.
     let mut b = NetBuilder::new();
     let gate = b.place::<u32>("Gate");
@@ -616,7 +616,7 @@ fn a_write_through_a_scope_is_told_with_the_inner_net_as_it_left_it() {
 }
 
 #[test]
-fn a_body_s_writes_into_a_net_it_carries_are_told_before_its_landing_where_the_token_landed() {
+fn a_function_s_writes_into_a_net_it_carries_are_told_before_its_landing_where_the_token_landed() {
     let mut b = NetBuilder::new();
     let bay = b.place::<String>("Bay");
     b.port(bay);
@@ -724,12 +724,13 @@ fn the_record_is_kept_while_asked_and_holds_what_it_kept_until_read() {
 }
 
 /// `Inbox`, a port seeded with 1 and 2, and `Double`, inline if `inline`,
-/// putting each token doubled into `Out`, with an observer that counts its
+/// putting each token doubled into `Out` once it has passed `gate`, with an observer that counts its
 /// calls and panics at each launch, attached to stop if `stop`, and another
 /// after it that counts its own.
 fn doubling_watched_by_a_panic(
     inline: bool,
     stop: bool,
+    gate: &Gate,
 ) -> (
     Net,
     PlaceRef<u32>,
@@ -743,11 +744,15 @@ fn doubling_watched_by_a_panic(
     let out = b.place::<u32>("Out");
     b.port(inbox);
     b.seed(inbox, [1, 2]);
+    let gate = gate.clone();
     let mut double = b.transition(
         "Double",
         (TakeArc::new(inbox).named("inbox"),),
         (out.named("out"),),
-        |n: Lent<u32>| (*n * 2,),
+        move |n: Lent<u32>| {
+            gate.pass();
+            (*n * 2,)
+        },
     );
     if inline {
         double.inline();
@@ -778,14 +783,16 @@ fn doubling_watched_by_a_panic(
 }
 
 /// An observer's panic never disturbs the change it was told of: the firing
-/// is launched whole and stays in flight, the record holds
-/// the launch, the observer after it is still called, and the panic of one
+/// is launched whole and stays in flight while its function runs, the
+/// record holds the launch, the observer after it is still called, and the panic of one
 /// attached to stop goes on to the caller once the launch is whole. The
 /// firing lands at a later call, here a run, which lets the observer's next
 /// panic go on too, once what it launched has landed.
 #[test]
 fn an_observer_that_panics_at_a_launch_goes_on_once_the_launch_is_whole() {
-    let (mut net, inbox, out, double, calls, others) = doubling_watched_by_a_panic(false, true);
+    let gate = Gate::new();
+    let (mut net, inbox, out, double, calls, others) =
+        doubling_watched_by_a_panic(false, true, &gate);
 
     let fired = catch_unwind(AssertUnwindSafe(|| net.fire(None)));
     assert!(fired.is_err(), "the panic went on");
@@ -817,6 +824,7 @@ fn an_observer_that_panics_at_a_launch_goes_on_once_the_launch_is_whole() {
         "and called again at the next change"
     );
 
+    gate.open();
     let ran = catch_unwind(AssertUnwindSafe(|| {
         drivers::run(&mut net, Mode::Concurrent, Limits::default())
     }));
@@ -832,17 +840,19 @@ fn an_observer_that_panics_at_a_launch_goes_on_once_the_launch_is_whole() {
     );
 }
 
-/// An inline body runs within its launch: an observer attached to stop
-/// that panics at the launch goes on once the body has landed.
+/// An inline transition function runs within its launch: an observer
+/// attached to stop that panics at the launch goes on once the firing has
+/// landed.
 #[test]
-fn an_observer_that_panics_at_an_inline_launch_goes_on_once_the_body_has_landed() {
-    let (mut net, inbox, out, double, calls, others) = doubling_watched_by_a_panic(true, true);
+fn an_observer_that_panics_at_an_inline_launch_goes_on_once_the_firing_has_landed() {
+    let (mut net, inbox, out, double, calls, others) =
+        doubling_watched_by_a_panic(true, true, &Gate::opened());
 
     let fired = catch_unwind(AssertUnwindSafe(|| net.fire(double)));
     assert!(fired.is_err(), "the panic went on");
     assert!(
         net.in_flight().is_empty(),
-        "but only once the body had landed"
+        "but only once the firing had landed"
     );
     assert_eq!((net.count(inbox.id()), net.count(out.id())), (1, 1));
     assert_eq!(
@@ -864,7 +874,8 @@ fn an_observer_that_panics_at_an_inline_launch_goes_on_once_the_body_has_landed(
 /// again.
 #[test]
 fn by_default_the_net_carries_on_and_counts_an_observer_s_failure() {
-    let (mut net, inbox, _, double, calls, others) = doubling_watched_by_a_panic(false, false);
+    let (mut net, inbox, _, double, calls, others) =
+        doubling_watched_by_a_panic(false, false, &Gate::opened());
     assert_eq!(
         (net.observer_failures(), net.last_observer_failure()),
         (0, None)
@@ -958,6 +969,38 @@ fn by_default_an_observer_s_failure_does_not_end_a_run() {
     }
 }
 
+/// An observer's failure for an event of a net inside names that net in
+/// double quotes, as every message names a net.
+#[test]
+fn an_observer_s_failure_inside_names_the_net_in_quotes() {
+    let mut inner = NetBuilder::new();
+    let todo = inner.place::<u32>("Todo");
+    inner.seed(todo, [1]);
+    inner.transition(
+        "Work",
+        (TakeArc::new(todo).named("todo"),),
+        (),
+        |_: Lent<u32>| (),
+    );
+    let inner = inner.build().expect("an inner net");
+    let mut b = NetBuilder::new();
+    let desk = b.place_nested::<Net>("Desk");
+    b.seed(desk, [inner]);
+    let mut net = b.build().expect("a net");
+    let token = net.tokens(desk.id()).next().expect("a net at the desk").0;
+    let inside = net.nested(desk.id(), token).expect("its net")[0].1.id();
+    net.observe(|_, path, _| {
+        assert!(path.is_empty(), "an event inside it cannot draw");
+    });
+    net.fire_with(None, petritype::Launch::WAIT)
+        .expect("the net carries on");
+    let words = net.last_observer_failure().expect("its words");
+    assert!(
+        words.contains(&format!(" in the net \"{inside:?}\" inside it")),
+        "{words}"
+    );
+}
+
 // ----- a run notices the input its own code made -----------------------------
 
 #[test]
@@ -981,19 +1024,23 @@ fn a_round_whose_each_round_changed_the_net_is_followed_by_the_next_at_once() {
         let bell = RunSignal::new();
         let deadline = Deadline::on(&bell);
         // A token every other round, in a round in which nothing fired, and
-        // never a ring.
-        let mut calls = 0;
-        let mut sent = 0;
-        drivers::run_indefinitely(&mut net, mode, None, &bell, |net| {
-            calls += 1;
-            if calls % 2 == 0 && sent < 3 {
-                net.put(inbox, sent);
-                sent += 1;
-            } else if sent == 3 && net.count(out.id()) == 3 && net.in_flight().is_empty() {
-                bell.stop();
-            }
-        })
-        .expect("nothing fails");
+        // never a ring. Bounded beside the guard: a stop ends no wait of a
+        // sequential round for its firing.
+        let (run, net) = within_patience("the run", move || {
+            let mut calls = 0;
+            let mut sent = 0;
+            let run = drivers::run_indefinitely(&mut net, mode, None, &bell, |net| {
+                calls += 1;
+                if calls % 2 == 0 && sent < 3 {
+                    net.put(inbox, sent);
+                    sent += 1;
+                } else if sent == 3 && net.count(out.id()) == 3 && net.in_flight().is_empty() {
+                    bell.stop();
+                }
+            });
+            (run, net)
+        });
+        run.expect("nothing fails");
         drop(deadline);
         assert_eq!(
             net.count(out.id()),

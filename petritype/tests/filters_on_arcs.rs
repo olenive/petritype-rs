@@ -1,4 +1,4 @@
-//! Input arcs with a filter (DESIGN §8.3, "Arcs with a filter").
+//! Input arcs with a filter (DESIGN §8.3, "An arc with a filter").
 //!
 //! A `TakeArc` with a filter takes, and a `ReadArc` with a filter lends, the first
 //! token in queue order whose keys a filter accepts, leaving every other
@@ -170,7 +170,7 @@ fn a_keyed_arc_is_enabled_only_while_its_place_holds_a_match() {
     let mut net = b.build().unwrap();
 
     assert_eq!(net.count(barn.id()), 1, "not empty");
-    assert!(!net.is_enabled(pick), "but no bird");
+    assert!(!net.transition_status(pick).unwrap().enabled, "but no bird");
     assert!(net.enabled().is_empty());
     assert!(matches!(
         net.fire_and_wait(pick),
@@ -188,7 +188,10 @@ fn a_keyed_arc_is_enabled_only_while_its_place_holds_a_match() {
     net.put(barn, animal("Hen", "Bird", 2));
     assert_eq!(net.enabled(), [pick]);
     assert_eq!(net.step_one().unwrap(), Some(pick));
-    assert!(!net.is_enabled(pick), "the one bird is gone");
+    assert!(
+        !net.transition_status(pick).unwrap().enabled,
+        "the one bird is gone"
+    );
     assert_eq!(names(&net, barn), ["Cow"]);
     assert_eq!(names(&net, yard), ["Hen"]);
 }
@@ -213,13 +216,16 @@ fn the_guard_is_handed_what_the_filter_accepts_and_the_search_goes_past_a_refusa
         .id();
     let mut net = b.build().unwrap();
 
-    assert!(net.is_enabled(pick));
+    assert!(net.transition_status(pick).unwrap().enabled);
     net.fire_and_wait(pick).unwrap();
     assert_eq!(names(&net, yard), ["Emu"]);
-    assert!(!net.is_enabled(pick), "no bird");
+    assert!(!net.transition_status(pick).unwrap().enabled, "no bird");
 
     net.put(barn, animal("Ostrich", "Bird", 2));
-    assert!(!net.is_enabled(pick), "a bird, but the guard says no");
+    assert!(
+        !net.transition_status(pick).unwrap().enabled,
+        "a bird, but the guard says no"
+    );
     net.put(barn, animal("Hen", "Bird", 2));
     net.fire_and_wait(pick).unwrap();
     assert_eq!(names(&net, yard), ["Emu", "Hen"], "past the ostrich");
@@ -293,7 +299,7 @@ fn the_oldest_match_is_taken_not_the_front_and_nothing_else_moves() {
     assert!(outcomes[0].landed(), "{outcomes:?}");
     assert_eq!(ids(&net, barn), [cow, pig]);
     assert_eq!(names(&net, yard), ["Hen", "Duck"]);
-    assert!(!net.is_enabled(pick));
+    assert!(!net.transition_status(pick).unwrap().enabled);
     index_agrees(&net);
 }
 
@@ -422,7 +428,10 @@ fn a_keyed_take_puts_the_chosen_token_back_changed_as_the_newest() {
     assert_eq!(names(&net, barn), ["Hen", "Cow", "Pig"]);
     let pig = id_of(&net, barn, "Pig");
     assert_eq!(net.token::<Animal>(barn.id(), pig).unwrap().legs, 3);
-    assert!(!net.is_enabled(trip), "no four-legged mammal left");
+    assert!(
+        !net.transition_status(trip).unwrap().enabled,
+        "no four-legged mammal left"
+    );
     index_agrees(&net);
 }
 
@@ -431,6 +440,7 @@ fn a_keyed_take_puts_the_chosen_token_back_changed_as_the_newest() {
 #[test]
 fn keyed_and_plain_arcs_mix_in_one_transition() {
     #[derive(Clone)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct Bonus(i64);
 
     let Farm { mut b, barn, yard } = farm(&[("Cow", "Mammal", 4), ("Hen", "Bird", 2)]);
@@ -490,7 +500,7 @@ fn a_token_a_failed_firing_took_goes_back_where_it_was_with_its_id() {
         panic!("two animals")
     };
 
-    let failure = net.fire_and_wait(drop).expect_err("the body fails");
+    let failure = net.fire_and_wait(drop).expect_err("the function fails");
     assert!(matches!(failure, NetError::FiringFailed(_)));
     let firing = FiringId::new(1);
     assert_eq!(
@@ -511,7 +521,7 @@ fn a_token_a_failed_firing_took_goes_back_where_it_was_with_its_id() {
             Event::Failed {
                 firing,
                 transition: drop,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: String::from("dropped it"),
                 put_back: vec![placed(0, barn.id(), hen)],
                 abandoned: false,
@@ -538,7 +548,7 @@ fn a_token_a_failed_firing_took_goes_back_where_it_was_with_its_id() {
     assert!(
         matches!(&events[..], [
             Event::Launched { tokens: Some(tokens), .. },
-            Event::Failed { kind: FailureKind::Body, put_back, .. },
+            Event::Failed { kind: FailureKind::TransitionFunction, put_back, .. },
         ] if tokens == &[take(0, barn.id(), hen)] && put_back == &[placed(0, barn.id(), hen)]),
         "{events:?}"
     );
@@ -572,15 +582,18 @@ fn a_filter_on_a_parameter_on_an_arc_follows_set_param() {
 
     net.fire_and_wait(fetch).unwrap();
     assert_eq!(names(&net, yard), ["Hen"]);
-    assert!(!net.is_enabled(fetch), "no bird left");
+    assert!(
+        !net.transition_status(fetch).unwrap().enabled,
+        "no bird left"
+    );
 
     net.set_param("wanted", "Mammal".to_owned()).unwrap();
-    assert!(net.is_enabled(fetch));
+    assert!(net.transition_status(fetch).unwrap().enabled);
     net.fire_and_wait(fetch).unwrap();
     assert_eq!(names(&net, yard), ["Hen", "Cow"]);
 
     net.set_param("wanted", "Fish".to_owned()).unwrap();
-    assert!(!net.is_enabled(fetch));
+    assert!(!net.transition_status(fetch).unwrap().enabled);
 }
 
 /// A filter on an arc names a parameter the net has, of a key type or an
@@ -592,6 +605,7 @@ fn a_filter_on_a_parameter_on_an_arc_follows_set_param() {
 #[test]
 fn a_filter_on_a_parameter_of_another_type_or_kind_is_refused() {
     #[derive(Clone)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct Wanted;
 
     let fetch_by = |filter: Filter, param: Option<fn(&mut NetBuilder)>| {
@@ -697,7 +711,10 @@ fn a_filter_on_a_parameter_of_another_type_or_kind_is_refused() {
     );
     let (built, fetch, yard) = fetch_by(stride(), Some(|b| b.param("wanted", None::<i64>)));
     let mut net = built.expect("a whole number fits a key with a fraction, holding None too");
-    assert!(!net.is_enabled(fetch), "None has no order");
+    assert!(
+        !net.transition_status(fetch).unwrap().enabled,
+        "None has no order"
+    );
     net.set_param("wanted", Some(1_i64)).unwrap();
     net.fire_and_wait(fetch).unwrap();
     assert_eq!(names(&net, yard), ["Hen"], "a stride of 1.0 is at most 1");
@@ -767,7 +784,7 @@ fn kept_and_taken(
         .map(|&token| net.token::<Animal>(barn.id(), token).unwrap().name.clone())
         .collect();
     let before = net.count(yard.id());
-    while net.is_enabled(fetch) {
+    while net.transition_status(fetch).unwrap().enabled {
         net.fire_and_wait(fetch).unwrap();
     }
     let taken = names(net, yard)[before..].to_vec();
@@ -842,12 +859,12 @@ fn a_parameter_holding_none_is_equal_to_nothing_on_an_arc_and_in_a_query() {
     let by_class = Filter::equal("class", wanted());
     let (mut net, barn, _, fetch) = nothing_wanted(by_class.clone());
     let query = Query::from(by_class);
-    assert!(!net.is_enabled(fetch));
+    assert!(!net.transition_status(fetch).unwrap().enabled);
     net.set_param("wanted", Some("Bird".to_owned())).unwrap();
-    assert!(net.is_enabled(fetch));
+    assert!(net.transition_status(fetch).unwrap().enabled);
     assert_eq!(net.query_ids(&query).unwrap().len(), 1);
     net.set_param("wanted", None::<String>).unwrap();
-    assert!(!net.is_enabled(fetch));
+    assert!(!net.transition_status(fetch).unwrap().enabled);
     assert!(net.query_ids(&query).unwrap().is_empty());
     let hen = id_of(&net, barn, "Hen");
     assert!(!net.matches(&query, barn.id(), hen).unwrap());
@@ -873,9 +890,9 @@ fn an_inhibitor_arc_counts_by_a_parameter_holding_none() {
             .inhibitor(InhibitorArc::new(barn).filter(filter).named("quiet"))
             .id();
         let mut net = b.build().unwrap();
-        let enabled = net.is_enabled(ring);
+        let enabled = net.transition_status(ring).unwrap().enabled;
         net.set_param("wanted", Some("Fish".to_owned())).unwrap();
-        (enabled, net.is_enabled(ring))
+        (enabled, net.transition_status(ring).unwrap().enabled)
     };
     assert_eq!(
         ring(Filter::equal("class", Parameter::named("wanted"))),
@@ -889,13 +906,13 @@ fn an_inhibitor_arc_counts_by_a_parameter_holding_none() {
     );
 }
 
-/// A parameter that may cross a wire is compared with a key only when its
-/// type is a key type, as without the `serde` feature: one of a type of the
+/// A parameter is compared with a key only when its type is a key type, with
+/// the `serde` feature as without: one of a type of the
 /// designer's own is refused at build, on an arc, and in a query when it is
 /// asked, whatever its JSON form is.
 #[cfg(feature = "serde")]
 #[test]
-fn a_serializable_parameter_of_another_type_is_refused_in_a_filter() {
+fn a_parameter_of_another_type_is_refused_in_a_filter_whatever_its_json_form() {
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
     struct Legs(u32);
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -924,31 +941,27 @@ fn a_serializable_parameter_of_another_type_is_refused_in_a_filter() {
         type_name,
     };
 
-    let (built, ..) = fetch(two_legs(), |b| b.serializable_param("wanted", Legs(2)));
+    let (built, ..) = fetch(two_legs(), |b| b.param("wanted", Legs(2)));
     assert_eq!(
         refusal(built),
         of_another_type(std::any::type_name::<Legs>()),
         "its JSON form is 2"
     );
     let (built, ..) = fetch(Filter::equal("class", Parameter::named("wanted")), |b| {
-        b.serializable_param("wanted", Class("Bird".to_owned()))
+        b.param("wanted", Class("Bird".to_owned()))
     });
     assert_eq!(
         refusal(built),
         of_another_type(std::any::type_name::<Class>()),
         "its JSON form is \"Bird\""
     );
-    let (built, fetch_legs, yard) = fetch(two_legs(), |b| b.serializable_param("wanted", 2_i64));
+    let (built, fetch_legs, yard) = fetch(two_legs(), |b| b.param("wanted", 2_i64));
     let mut net = built.unwrap();
     net.fire_and_wait(fetch_legs).unwrap();
-    assert_eq!(
-        names(&net, yard),
-        ["Hen"],
-        "a key type that may cross a wire"
-    );
+    assert_eq!(names(&net, yard), ["Hen"], "a key type");
 
     let Farm { mut b, .. } = farm(&[("Hen", "Bird", 2)]);
-    b.serializable_param("wanted", Legs(2));
+    b.param("wanted", Legs(2));
     let net = b.build().unwrap();
     match net.query(&Query::from(two_legs())) {
         Err(NetError::FilterRefused(refused)) => {
@@ -1004,23 +1017,34 @@ fn key_not_declared(transition: &str, arc: &str, place: &str, key: &str) -> Buil
     }
 }
 
+/// A keyed arc shares its place like any other: the take has the first
+/// bird, and the read the first animal left beside it.
 #[test]
 fn a_keyed_arc_reads_its_place_like_any_other_arc() {
-    let Farm { mut b, barn, yard } = farm(&[]);
-    b.transition(
-        "Twice",
-        (
-            TakeArc::new(barn).filter(birds()).named("barn"),
-            ReadArc::new(barn).named("barn_2"),
-        ),
-        (yard.named("yard").passing_on("barn"),),
-        |a: Lent<Animal>, _: &Animal| (a.pass_on(),),
-    );
-    assert!(matches!(
-        b.build(),
-        Err(BuildError::ArcCannotSharePlace { transition, place, kind: READ })
-            if transition == "Twice" && place == "Barn"
-    ));
+    let Farm { mut b, barn, yard } = farm(&[("Daisy", "Mammal", 4), ("Hen", "Bird", 2)]);
+    let twice = b
+        .transition(
+            "Twice",
+            (
+                TakeArc::new(barn).filter(birds()).named("barn"),
+                ReadArc::new(barn).named("barn_2"),
+            ),
+            (yard.named("yard").passing_on("barn"),),
+            |a: Lent<Animal>, seen: &Animal| {
+                assert_eq!(seen.name, "Daisy", "the animal the take left");
+                (a.pass_on(),)
+            },
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(twice).unwrap();
+    let names = |place: PlaceRef<Animal>| -> Vec<String> {
+        net.tokens(place.id())
+            .map(|(_, value)| value.downcast_ref::<Animal>().unwrap().name.clone())
+            .collect()
+    };
+    assert_eq!(names(yard), ["Hen"]);
+    assert_eq!(names(barn), ["Daisy"]);
 }
 
 /// A `TakeArc` with a filter on a place that cannot clone builds, as a
@@ -1421,5 +1445,5 @@ fn a_keyed_arc_on_a_nested_place() {
         net.tokens(desks.id()).map(|(id, _)| id).collect::<Vec<_>>(),
         [idle_token]
     );
-    assert!(!net.is_enabled(take));
+    assert!(!net.transition_status(take).unwrap().enabled);
 }

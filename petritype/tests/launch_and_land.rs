@@ -1,9 +1,9 @@
 //! A firing's two moments, its launch and its landing, come in separate
-//! calls, so that a body runs on a thread of its own while the net stays the
-//! single writer.
+//! calls, so that a transition function runs on a thread of its own while
+//! the net stays the single writer.
 //!
-//! `fire` takes the tokens out of the net, starts the body and returns at
-//! once; the body's result waits with the net until a call lands it:
+//! `fire` takes the tokens out of the net, starts the function and returns
+//! at once; the function's result waits with the net until a call lands it:
 //! `wait`, `catch_up`, the next `fire` or `step`, or a run. Between the two
 //! the transition is *in flight*, a mark the net keeps, which is why it
 //! cannot be launched twice; a peer that wanted the same token is no longer
@@ -15,13 +15,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, mpsc};
 
 use petritype::{
-    Distribution, Does, Event, FailureKind, Firing, FiringId, InputToken, Launch, Lent, Net,
-    NetBuilder, NetError, NotEnabledReason, Outcome, PlaceId, PlaceRef, PlacedToken, ReadArc,
-    Routed, TakeArc, TokenId, TransitionId,
+    Does, Event, FailureKind, Firing, FiringId, InputToken, Launch, Lent, Net, NetBuilder,
+    NetError, NotEnabledReason, Outcome, PlaceId, PlaceRef, PlacedToken, Placement,
+    PlacementFunction, ReadArc, Routed, TakeArc, TokenId, TransitionId,
 };
 
 mod support;
-use support::gate::{Gate, Returns};
+use support::gate::{Gate, PATIENCE, Returns};
 use support::{UNTIMED, Waiting, timeless};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,7 +36,8 @@ struct Ball {
     color: String,
 }
 
-/// Two payload types, so that a routed body has somewhere to send each.
+/// Two payload types, so that a routed transition function has somewhere to
+/// send each.
 #[derive(Debug, Clone, PartialEq, Routed)]
 struct Small(u32);
 
@@ -49,7 +50,8 @@ enum Sorted {
     Large(Large),
 }
 
-/// A body's failure, erased into [`petritype::FiringFailed`] by the engine.
+/// A transition function's failure, erased into [`petritype::FiringFailed`]
+/// by the engine.
 #[derive(Debug)]
 struct Refused;
 
@@ -121,7 +123,8 @@ fn doubling_net() -> (Net, TransitionId, PlaceRef<u32>, PlaceRef<u32>) {
     doubling_net_with(|| {})
 }
 
-/// [`doubling_net`], its body calling `first` before it doubles.
+/// [`doubling_net`], its transition function calling `first` before it
+/// doubles.
 fn doubling_net_with(
     first: impl Fn() + Send + Sync + 'static,
 ) -> (Net, TransitionId, PlaceRef<u32>, PlaceRef<u32>) {
@@ -210,8 +213,8 @@ fn launch_consumes_its_inputs_now() {
     assert!(waited(&mut net, &firing).landed(), "it lands");
 }
 
-/// The body's return changes nothing in the net: its result waits there
-/// until a call lands it.
+/// The transition function's return changes nothing in the net: its result
+/// waits there until a call lands it.
 #[test]
 fn a_launched_transition_is_in_flight_until_it_lands() {
     let (told, ran) = mpsc::channel();
@@ -226,10 +229,11 @@ fn a_launched_transition_is_in_flight_until_it_lands() {
         "switched on, and in flight"
     );
 
-    ran.recv().expect("the body runs on its own thread");
+    ran.recv_timeout(PATIENCE)
+        .expect("the function runs on its own thread");
     assert!(
         net.is_in_flight(double),
-        "running the body changes nothing in the net"
+        "running the function changes nothing in the net"
     );
     assert!(firing.outcome().is_none());
 
@@ -249,8 +253,8 @@ fn an_in_flight_transition_is_not_enabled_but_stays_switched_on() {
     let firing = net.fire(double).unwrap().expect("named");
 
     assert!(
-        !net.is_enabled(double),
-        "its body is not in its slot, however full Inbox is"
+        !net.transition_status(double).unwrap().enabled,
+        "its function is not in its slot, however full Inbox is"
     );
     assert!(net.enabled().is_empty());
     assert!(net.is_switched_on(double), "in flight is not switched off");
@@ -262,12 +266,15 @@ fn an_in_flight_transition_is_not_enabled_but_stays_switched_on() {
     assert_eq!(
         net.fire(None).unwrap(),
         None,
-        "nothing can fire while its body is held"
+        "nothing can fire while its function is held"
     );
 
     gate.open();
     net.wait(&[firing]).unwrap();
-    assert!(net.is_enabled(double), "and now it can fire again");
+    assert!(
+        net.transition_status(double).unwrap().enabled,
+        "and now it can fire again"
+    );
 }
 
 #[test]
@@ -399,7 +406,7 @@ fn landed_moves_at_landing_and_not_before_and_launched_at_launch() {
     let firing = net.fire(double).unwrap().expect("named");
     assert_eq!(net.counts().landed, 0, "launched");
     assert_eq!(net.counts().launched, 1, "launched");
-    ran.recv().unwrap();
+    ran.recv_timeout(PATIENCE).expect("the function runs");
     assert_eq!(net.counts().landed, 0, "run, but nothing has landed");
     assert_eq!(net.counts().unended(), 1, "run, and still in flight");
 
@@ -426,14 +433,14 @@ fn a_transition_is_home_again_after_it_lands() {
     assert_eq!(net.count(out.id()), 1, "landed once");
 
     assert!(!net.is_in_flight(double));
-    assert!(net.is_enabled(double));
+    assert!(net.transition_status(double).unwrap().enabled);
     let again = net.fire(double).unwrap().expect("enabled again");
     assert_eq!(again.transition(), double);
     assert_ne!(again, firing, "another firing");
     net.wait(&[again]).unwrap();
 }
 
-// ----- the body's failure --------------------------------------------------
+// ----- the transition function's failure -----------------------------------
 
 /// A net whose `Fussy` refuses 1 and passes 2 on, both in its port `Inbox`.
 fn fussy_net() -> (Net, TransitionId, PlaceRef<u32>, PlaceRef<u32>) {
@@ -455,10 +462,10 @@ fn fussy_net() -> (Net, TransitionId, PlaceRef<u32>, PlaceRef<u32>) {
     (b.build().unwrap(), fussy, inbox, out)
 }
 
-/// A body's failure is its firing's outcome, set when the firing lands,
-/// not an error of the call that launched it.
+/// A transition function's failure is its firing's outcome, set when the
+/// firing lands, not an error of the call that launched it.
 #[test]
-fn a_failing_body_is_reported_when_it_lands() {
+fn a_failing_transition_function_is_reported_when_its_firing_lands() {
     let (mut net, fussy, inbox, out) = fussy_net();
     net.record_events(true);
     let refused = ids(&net, inbox.id())[0];
@@ -473,7 +480,7 @@ fn a_failing_body_is_reported_when_it_lands() {
         Outcome::Failed(failure) => {
             assert_eq!(failure.transition, fussy);
             assert_eq!(failure.firing, firing.id());
-            assert_eq!(failure.kind, FailureKind::Body);
+            assert_eq!(failure.kind, FailureKind::TransitionFunction);
             assert_eq!(failure.error.to_string(), "refused");
         }
         other => panic!("expected a failure, got {other:?}"),
@@ -487,7 +494,7 @@ fn a_failing_body_is_reported_when_it_lands() {
         [Event::Failed {
             firing: FiringId::new(1),
             transition: fussy,
-            kind: FailureKind::Body,
+            kind: FailureKind::TransitionFunction,
             error: "refused".to_owned(),
             put_back: vec![placed(0, inbox.id(), refused)],
             abandoned: false,
@@ -495,8 +502,8 @@ fn a_failing_body_is_reported_when_it_lands() {
         "Failed and not Landed"
     );
 
-    // The body came home on the failing path too, so with the refused token
-    // taken away the next one fires.
+    // The transition function came home on the failing path too, so with
+    // the refused token taken away the next one fires.
     assert!(!net.is_in_flight(fussy));
     net.remove(inbox.id(), refused).unwrap();
     let firing = net.fire(fussy).unwrap().expect("named");
@@ -511,10 +518,10 @@ fn a_failing_body_is_reported_when_it_lands() {
 // ----- reading firings -----------------------------------------------------
 
 /// A read arc leaves its token in its place and the firing holds a share of
-/// it, so its body runs in flight like any other, on a thread of its own,
-/// and the token read stays where it was, under its id.
+/// it, so its transition function runs in flight like any other, on a
+/// thread of its own, and the token read stays where it was, under its id.
 #[test]
-fn a_reading_transition_runs_its_body_in_flight() {
+fn a_reading_transition_runs_its_function_in_flight() {
     let ran = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&ran);
     let gate = Gate::new();
@@ -552,13 +559,13 @@ fn a_reading_transition_runs_its_body_in_flight() {
     assert_eq!(
         ran.load(Ordering::SeqCst),
         0,
-        "the body waits at its gate on its own thread"
+        "the function waits at its gate on its own thread"
     );
     assert_eq!(ids(&net, live.id()), lent, "the token read stays");
 
     gate.open();
     returns.next();
-    assert_eq!(ran.load(Ordering::SeqCst), 1, "the body ran");
+    assert_eq!(ran.load(Ordering::SeqCst), 1, "the function ran");
     assert_eq!(net.count(sums.id()), 0, "its output waits for the landing");
     assert!(waited(&mut net, &firing).landed());
 
@@ -631,7 +638,7 @@ fn taking_the_tokens_at_launch_is_what_resolves_a_conflict() {
         net.enabled().is_empty(),
         "the token is airborne, so the peer has nothing to take"
     );
-    assert!(!net.is_enabled(second));
+    assert!(!net.transition_status(second).unwrap().enabled);
     assert!(matches!(
         net.fire(second),
         Err(NetError::NotEnabled {
@@ -658,12 +665,12 @@ fn a_firing_and_its_outcome_can_cross_threads() {
     assert_send::<Outcome>();
 }
 
-/// Each body waits for the other two. If the three ran one after another
-/// this would never return, so reaching the end is the proof that they
-/// overlapped; `peak` says so in an assertion as well. The capacity in
-/// threads applies to every launch, so the fires ask for
-/// three: at a capacity of two, the third is refused
-/// while the other two bodies wait, and takes nothing.
+/// Each transition function waits for the other two. If the three ran one
+/// after another this would never return, so reaching the end is the proof
+/// that they overlapped; `peak` says so in an assertion as well. The
+/// thread limit applies to every launch, so the fires ask for three: at a
+/// limit of two, the third is refused while the other two functions wait,
+/// and takes nothing.
 #[test]
 fn three_firings_run_at_the_same_time_on_three_threads() {
     let gate = Arc::new(Barrier::new(3));
@@ -700,23 +707,27 @@ fn three_firings_run_at_the_same_time_on_three_threads() {
     }
     let mut net = b.build().expect("three independent transitions");
 
-    // Every token leaves its place at its launch, each body on a thread of
-    // its own.
-    let capacity = |threads| Launch {
+    // Every token leaves its place at its launch, each transition function
+    // on a thread of its own.
+    let limited = |threads| Launch {
         threads: NonZeroUsize::new(threads),
         wait: false,
     };
     let mut firings: Vec<Firing> = launched[..2]
         .iter()
-        .map(|&t| net.fire_with(t, capacity(3)).unwrap().expect("named"))
+        .map(|&t| net.fire_with(t, limited(3)).unwrap().expect("named"))
         .collect();
-    match net.fire_with(launched[2], capacity(2)) {
+    match net.fire_with(launched[2], limited(2)) {
         Err(NetError::WaitingForThread(waiting)) => {
             assert_eq!(waiting.transition, launched[2]);
-            assert_eq!(waiting.cap.get(), 2);
-            assert_eq!(waiting.in_use.values().sum::<u64>(), 2, "two bodies wait");
+            assert_eq!(waiting.limit.get(), 2);
+            assert_eq!(
+                waiting.in_use.values().sum::<u64>(),
+                2,
+                "two functions wait"
+            );
         }
-        other => panic!("a capacity of two is full: {other:?}"),
+        other => panic!("a thread limit of two is reached: {other:?}"),
     }
     assert_eq!(
         net.in_flight(),
@@ -724,7 +735,7 @@ fn three_firings_run_at_the_same_time_on_three_threads() {
         "the refused fire took nothing"
     );
     firings.push(
-        net.fire_with(launched[2], capacity(3))
+        net.fire_with(launched[2], limited(3))
             .unwrap()
             .expect("named"),
     );
@@ -732,13 +743,15 @@ fn three_firings_run_at_the_same_time_on_three_threads() {
     assert!(net.enabled().is_empty());
 
     for _ in 0..3 {
-        returning.recv().unwrap();
+        returning
+            .recv_timeout(PATIENCE)
+            .expect("each function passes the barrier");
     }
-    assert_eq!(peak.load(Ordering::SeqCst), 3, "three bodies at once");
+    assert_eq!(peak.load(Ordering::SeqCst), 3, "three functions at once");
     assert_eq!(
         net.in_flight(),
         launched,
-        "the bodies have run, but nothing has landed: the net changes only in a call"
+        "the functions have run, but nothing has landed: the net changes only in a call"
     );
 
     net.wait(&firings).unwrap();
@@ -873,34 +886,36 @@ fn balls_net() -> (Net, TransitionId, [PlaceId; 3]) {
             String::from("green"),
         ],
     );
+    let arcs = (
+        red.named("red").at_most(1),
+        blue.named("blue").at_most(1),
+        other.named("other").at_most(1),
+    );
+    let (to_red, to_blue, to_other) = (arcs.0.arc_ref(), arcs.1.arc_ref(), arcs.2.arc_ref());
     let make = b
         .transition(
             "Make a Ball",
             (TakeArc::new(paint).named("paint"),),
-            (
-                red.named("red").at_most(1),
-                blue.named("blue").at_most(1),
-                other.named("other").at_most(1),
-            ),
-            move |color: Lent<String>| {
-                let ball = Ball {
-                    color: (*color).clone(),
+            arcs,
+            (|color: Lent<String>| Ball {
+                color: (*color).clone(),
+            })
+            .placement_function("by_colour", move |ball: Ball| {
+                let arc = match ball.color.as_str() {
+                    "red" => &to_red,
+                    "blue" => &to_blue,
+                    _ => &to_other,
                 };
-                let target = match ball.color.as_str() {
-                    "red" => red,
-                    "blue" => blue,
-                    _ => other,
-                };
-                Distribution::new().to(target, ball)
-            },
+                Placement::new().along(arc, ball)
+            }),
         )
         .id();
-    let net = b.build().expect("a distribution needs no routing table");
+    let net = b.build().expect("a placement needs no routing table");
     (net, make, [red.id(), blue.id(), other.id()])
 }
 
 #[test]
-fn a_distribution_lands_where_it_says_through_launch_and_land() {
+fn a_placement_lands_where_it_says_through_launch_and_land() {
     let (mut split, make, places) = balls_net();
     let (mut sequential, _, _) = balls_net();
 
@@ -908,7 +923,7 @@ fn a_distribution_lands_where_it_says_through_launch_and_land() {
         let firing = split.fire(make).unwrap().expect("named");
         split.wait(&[firing]).expect("its own net");
         assert_eq!(
-            sequential.step_one().expect("this body cannot fail"),
+            sequential.step_one().expect("this function cannot fail"),
             Some(make)
         );
     }
@@ -929,8 +944,8 @@ fn a_distribution_lands_where_it_says_through_launch_and_land() {
     assert_eq!(split.counts().landed, sequential.counts().landed);
 }
 
-/// The routed form: no place is named and no position is counted, so the payload's
-/// own type picks its place, which landing does exactly as `step` does.
+/// The routed form: no arc is named and no position is counted, so the payload's
+/// own type picks its arc, which landing does exactly as `step` does.
 fn sorting_net() -> (Net, TransitionId, [PlaceId; 2]) {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
@@ -959,7 +974,7 @@ fn sorting_net() -> (Net, TransitionId, [PlaceId; 2]) {
 }
 
 #[test]
-fn a_routed_body_lands_by_type_through_launch_and_land() {
+fn a_routed_transition_function_lands_by_type_through_launch_and_land() {
     let (mut split, sort, places) = sorting_net();
     let (mut sequential, _, _) = sorting_net();
 
@@ -967,7 +982,7 @@ fn a_routed_body_lands_by_type_through_launch_and_land() {
         let firing = split.fire(sort).unwrap().expect("named");
         split.wait(&[firing]).expect("its own net");
         assert_eq!(
-            sequential.step_one().expect("this body cannot fail"),
+            sequential.step_one().expect("this function cannot fail"),
             Some(sort)
         );
     }

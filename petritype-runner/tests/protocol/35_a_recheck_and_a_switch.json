@@ -1,0 +1,936 @@
+{
+ "net": "bakery",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "bakery",
+     "threads": 4,
+     "clock": {
+      "kind": "simulated",
+      "start": "2026-12-12T06:00:00.000Z"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "1",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_off",
+    "params": {
+     "transition": "Rise"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Rise",
+      "switched_on": false,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Rise": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_off",
+    "params": {
+     "transition": "Stir"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Stir",
+      "switched_on": false,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Stir": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "3",
+     "result": {
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_off",
+    "params": {
+     "transition": "Open"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Open",
+      "switched_on": false,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Open": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "4",
+     "result": {
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "5",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "net": "bakery",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "clock": {
+       "kind": "simulated",
+       "now": "2026-12-12T06:00:00.000Z",
+       "rate": 0,
+       "next_due": "2026-12-12T18:00:00.000Z"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Kneaded",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Rested",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Shaped",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Risen",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Starter",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Door",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Tray",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Proofed",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Bell",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Rung",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Window",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Lit",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Rest",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "timing": {
+          "function": "rested"
+         },
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Rise",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "timing": {
+          "function": "after",
+          "length": {
+           "parameter": "rising"
+          }
+         },
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Stir",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 1.0,
+         "timing": {
+          "function": "every",
+          "length": 1800.0,
+          "anchor": "2026-12-12T06:10:00.000Z"
+         },
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Open",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "timing": {
+          "function": "daily_at",
+          "time": "07:30",
+          "utc_offset": "+01:00"
+         },
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Proof",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "net_time_deadline": {
+          "function": "after",
+          "length": {
+           "parameter": "proving"
+          }
+         },
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Ring",
+         "detail": "<any>",
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Look",
+         "detail": "<any>",
+         "guard": {
+          "function": "dark"
+         },
+         "runs": "inline",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "reads_external_state": {
+          "recheck_every": 43200.0,
+          "what": "the daylight"
+         },
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "token",
+         "place": "Kneaded",
+         "transition": "Rest",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "token",
+         "place": "Rested",
+         "transition": "Rest",
+         "direction": "out",
+         "count": {
+          "as_many_as": "token"
+         },
+         "passes_on": "token"
+        },
+        {
+         "name": "token",
+         "place": "Shaped",
+         "transition": "Rise",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "token",
+         "place": "Risen",
+         "transition": "Rise",
+         "direction": "out",
+         "count": {
+          "as_many_as": "token"
+         },
+         "passes_on": "token"
+        },
+        {
+         "name": "token",
+         "place": "Starter",
+         "transition": "Stir",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "token",
+         "place": "Starter",
+         "transition": "Stir",
+         "direction": "out",
+         "count": {
+          "as_many_as": "token"
+         },
+         "passes_on": "token"
+        },
+        {
+         "name": "token",
+         "place": "Door",
+         "transition": "Open",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "token",
+         "place": "Door",
+         "transition": "Open",
+         "direction": "out",
+         "count": {
+          "as_many_as": "token"
+         },
+         "passes_on": "token"
+        },
+        {
+         "name": "token",
+         "place": "Tray",
+         "transition": "Proof",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "token",
+         "place": "Proofed",
+         "transition": "Proof",
+         "direction": "out",
+         "count": {
+          "as_many_as": "token"
+         },
+         "passes_on": "token"
+        },
+        {
+         "name": "token",
+         "place": "Bell",
+         "transition": "Ring",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "token",
+         "place": "Rung",
+         "transition": "Ring",
+         "direction": "out",
+         "count": {
+          "as_many_as": "token"
+         },
+         "passes_on": "token"
+        },
+        {
+         "name": "token",
+         "place": "Window",
+         "transition": "Look",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "token",
+         "place": "Lit",
+         "transition": "Look",
+         "direction": "out",
+         "count": {
+          "as_many_as": "token"
+         },
+         "passes_on": "token"
+        }
+       ],
+       "exposed": true,
+       "tie_break": "first_declared"
+      },
+      "transitions": {
+       "Rest": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Rise": {
+        "switched_on": false,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Stir": {
+        "switched_on": false,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Open": {
+        "switched_on": false,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Proof": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Ring": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Look": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Kneaded": {
+         "count": 0,
+         "tokens": []
+        },
+        "Rested": {
+         "count": 0,
+         "tokens": []
+        },
+        "Shaped": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:loaf>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Risen": {
+         "count": 0,
+         "tokens": []
+        },
+        "Starter": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:starter>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Door": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:door>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Tray": {
+         "count": 0,
+         "tokens": []
+        },
+        "Proofed": {
+         "count": 0,
+         "tokens": []
+        },
+        "Bell": {
+         "count": 0,
+         "tokens": []
+        },
+        "Rung": {
+         "count": 0,
+         "tokens": []
+        },
+        "Window": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:window>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Lit": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "advance",
+    "params": {
+     "by": 46800
+    }
+   },
+   "expect": [
+    {
+     "id": "6",
+     "error": {
+      "message": "<label>",
+      "code": "due_first"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_off",
+    "params": {
+     "transition": "Look"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Look",
+      "switched_on": false,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "advance",
+    "params": {
+     "by": 46800
+    }
+   },
+   "expect": [
+    {
+     "method": "clock",
+     "params": {
+      "now": "2026-12-12T19:00:00.000Z",
+      "rate": 0,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "8",
+     "result": {
+      "now": "2026-12-12T19:00:00.000Z",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_on",
+    "params": {
+     "transition": "Look"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Look",
+      "switched_on": true,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "advance",
+    "params": {
+     "by": 46800
+    }
+   },
+   "expect": [
+    {
+     "id": "10",
+     "error": {
+      "message": "<label>",
+      "code": "due_first"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "advance"
+   },
+   "expect": [
+    {
+     "method": "clock",
+     "params": {
+      "now": "2026-12-13T07:00:00.000Z",
+      "rate": 0,
+      "next_due": "2026-12-13T19:00:00.000Z",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "11",
+     "result": {
+      "now": "2026-12-13T07:00:00.000Z",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "switch_on",
+    "params": {
+     "transition": "Rise"
+    }
+   },
+   "expect": [
+    {
+     "method": "switched",
+     "params": {
+      "transition": "Rise",
+      "switched_on": true,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Rise": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "enabled_since": "2026-12-13T07:00:00.000Z",
+        "due": "2026-12-13T08:00:00.000Z"
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "12",
+     "result": {
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "advance",
+    "params": {
+     "by": 46800
+    }
+   },
+   "expect": [
+    {
+     "id": "13",
+     "error": {
+      "message": "<label>",
+      "code": "due_first",
+      "data": {
+       "also": [
+        {
+         "code": "due_first",
+         "message": "<label>"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

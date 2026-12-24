@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -39,8 +39,9 @@
      "params": {
       "step": "build",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -48,8 +49,9 @@
      "params": {
       "generation": 1,
       "reason": "load",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -57,7 +59,9 @@
      "result": {
       "status": "loaded",
       "generation": 1,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -77,8 +81,9 @@
       "place": "Bench",
       "id": "<id:cracked_cup>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -92,8 +97,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -101,7 +107,9 @@
      "result": {
       "status": "injected",
       "id": "<id:cracked_cup>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -121,8 +129,9 @@
       "place": "Bench",
       "id": "<id:plate>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -130,7 +139,9 @@
      "result": {
       "status": "injected",
       "id": "<id:plate>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -157,8 +168,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -172,8 +184,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -181,8 +193,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -190,7 +203,7 @@
      "params": {
       "firing": 1,
       "transition": "Glaze",
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "put_back": [
        {
@@ -199,8 +212,9 @@
         "id": "<id:cracked_cup>"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -214,12 +228,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -230,12 +245,13 @@
         "firing": 1,
         "transition": "Glaze",
         "status": "failed",
-        "kind": "body",
+        "kind": "transition_function",
         "error": "<label>"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -248,12 +264,13 @@
     {
      "id": "6",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "workshop",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -303,13 +320,18 @@
          "name": "Rough",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Sent",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
         {
          "name": "Dry",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 0.05,
          "auto_concurrency": 1,
@@ -321,7 +343,7 @@
         {
          "name": "Mould",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -333,7 +355,7 @@
         {
          "name": "Glaze",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -345,7 +367,7 @@
         {
          "name": "Unload",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -357,7 +379,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -369,7 +391,7 @@
         {
          "name": "Polish",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -381,6 +403,18 @@
           "function": "doubling",
           "length": 1.0
          }
+        },
+        {
+         "name": "Ship",
+         "detail": "<any>",
+         "runs": "async",
+         "waits_for_launch": false,
+         "real_time_limit": 0.05,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -478,6 +512,23 @@
          "name": "pot",
          "place": "Shelf",
          "transition": "Polish",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pot"
+         },
+         "passes_on": "pot"
+        },
+        {
+         "name": "pot",
+         "place": "Crate",
+         "transition": "Ship",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Sent",
+         "transition": "Ship",
          "direction": "out",
          "count": {
           "as_many_as": "pot"
@@ -591,6 +642,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Ship": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -617,6 +685,7 @@
            }
           ],
           "template": "Kiln",
+          "marking_stamp": "<stamp>",
           "count": 0
          },
          "ports": {
@@ -645,6 +714,10 @@
         "Rough": {
          "count": 0,
          "tokens": []
+        },
+        "Sent": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -659,8 +732,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -680,8 +753,9 @@
      "params": {
       "transition": "Glaze",
       "switched_on": false,
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -695,14 +769,17 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "id": "7",
      "result": {
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -736,13 +813,15 @@
         "place": "Hatch",
         "id": "<id:kiln_cracked_vase>",
         "label": "<label>",
-        "outer_marking_version": "<version>",
-        "marking_version": "<version>",
-        "running": false
+        "outer_marking_stamp": "<stamp>",
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -756,8 +835,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -765,13 +845,15 @@
      "result": {
       "status": "injected",
       "id": "<id:kiln_cracked_vase>",
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "path": [
        {
         "place": "Kiln"
        }
       ],
-      "nested_id": "<id:kiln>"
+      "nested_id": "<id:kiln>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -799,11 +881,12 @@
         "does": "take"
        }
       ],
-      "subnet_marking_versions": {
-       "Kiln": "<version>"
+      "subnet_marking_stamps": {
+       "Kiln": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -817,8 +900,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -826,8 +909,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -835,7 +919,7 @@
      "params": {
       "firing": 2,
       "transition": "Unload",
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "put_back": [
        {
@@ -845,11 +929,12 @@
         "id": "<id:kiln_cracked_vase>"
        }
       ],
-      "subnet_marking_versions": {
-       "Kiln": "<version>"
+      "subnet_marking_stamps": {
+       "Kiln": "<stamp>"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -863,12 +948,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -879,12 +965,13 @@
         "firing": 2,
         "transition": "Unload",
         "status": "failed",
-        "kind": "body",
+        "kind": "transition_function",
         "error": "<label>"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -897,12 +984,13 @@
     {
      "id": "10",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "workshop",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -952,13 +1040,18 @@
          "name": "Rough",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Sent",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
         {
          "name": "Dry",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 0.05,
          "auto_concurrency": 1,
@@ -970,7 +1063,7 @@
         {
          "name": "Mould",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -982,7 +1075,7 @@
         {
          "name": "Glaze",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -994,7 +1087,7 @@
         {
          "name": "Unload",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1006,7 +1099,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1018,7 +1111,7 @@
         {
          "name": "Polish",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1030,6 +1123,18 @@
           "function": "doubling",
           "length": 1.0
          }
+        },
+        {
+         "name": "Ship",
+         "detail": "<any>",
+         "runs": "async",
+         "waits_for_launch": false,
+         "real_time_limit": 0.05,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -1127,6 +1232,23 @@
          "name": "pot",
          "place": "Shelf",
          "transition": "Polish",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pot"
+         },
+         "passes_on": "pot"
+        },
+        {
+         "name": "pot",
+         "place": "Crate",
+         "transition": "Ship",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Sent",
+         "transition": "Ship",
          "direction": "out",
          "count": {
           "as_many_as": "pot"
@@ -1240,6 +1362,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Ship": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -1266,6 +1405,7 @@
            }
           ],
           "template": "Kiln",
+          "marking_stamp": "<stamp>",
           "count": 1
          },
          "ports": {
@@ -1299,6 +1439,10 @@
         "Rough": {
          "count": 0,
          "tokens": []
+        },
+        "Sent": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -1313,8 +1457,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -1336,12 +1480,13 @@
     {
      "id": "11",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "Kiln",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -1384,8 +1529,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "path": [
@@ -1443,7 +1588,9 @@
         "produced": [],
         "error": "<label>"
        }
-      ]
+      ],
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1463,8 +1610,9 @@
       "place": "Clay",
       "id": "<id:jug>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1478,8 +1626,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1487,7 +1636,9 @@
      "result": {
       "status": "injected",
       "id": "<id:jug>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1514,8 +1665,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1529,8 +1681,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1538,8 +1690,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1556,8 +1709,9 @@
         "id": "<id:jug>"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1571,12 +1725,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1591,8 +1746,9 @@
         "error": "<label>"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1612,8 +1768,9 @@
       "place": "Rack",
       "id": "<id:teapot>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1627,8 +1784,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1636,7 +1794,9 @@
      "result": {
       "status": "injected",
       "id": "<id:teapot>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1663,8 +1823,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1678,8 +1839,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          10,
@@ -1687,8 +1848,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1706,8 +1868,9 @@
        }
       ],
       "abandoned": true,
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1721,12 +1884,9 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
-       "in_use": []
-      },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1741,8 +1901,9 @@
         "error": "<label>"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1755,12 +1916,13 @@
     {
      "id": "17",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "workshop",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -1810,13 +1972,18 @@
          "name": "Rough",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Sent",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
         {
          "name": "Dry",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 0.05,
          "auto_concurrency": 1,
@@ -1828,7 +1995,7 @@
         {
          "name": "Mould",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1840,7 +2007,7 @@
         {
          "name": "Glaze",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1852,7 +2019,7 @@
         {
          "name": "Unload",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1864,7 +2031,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1876,7 +2043,7 @@
         {
          "name": "Polish",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1888,6 +2055,18 @@
           "function": "doubling",
           "length": 1.0
          }
+        },
+        {
+         "name": "Ship",
+         "detail": "<any>",
+         "runs": "async",
+         "waits_for_launch": false,
+         "real_time_limit": 0.05,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -1985,6 +2164,23 @@
          "name": "pot",
          "place": "Shelf",
          "transition": "Polish",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pot"
+         },
+         "passes_on": "pot"
+        },
+        {
+         "name": "pot",
+         "place": "Crate",
+         "transition": "Ship",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Sent",
+         "transition": "Ship",
          "direction": "out",
          "count": {
           "as_many_as": "pot"
@@ -2100,6 +2296,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Ship": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -2126,6 +2339,7 @@
            }
           ],
           "template": "Kiln",
+          "marking_stamp": "<stamp>",
           "count": 1
          },
          "ports": {
@@ -2175,6 +2389,10 @@
         "Rough": {
          "count": 0,
          "tokens": []
+        },
+        "Sent": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -2196,9 +2414,14 @@
         "launched_at": "<time>"
        }
       ],
-      "capacity": {
-       "threads": 4,
-       "in_use": []
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         10,
+         1
+        ]
+       ]
       }
      }
     }
@@ -2224,8 +2447,9 @@
      "params": {
       "firing": 4,
       "transition": "Dry",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2239,8 +2463,295 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Crate",
+     "token": "Vase"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Crate",
+      "id": "<id:vase>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Ship": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "19",
+     "result": {
+      "status": "injected",
+      "id": "<id:vase>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Ship",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 5,
+      "transition": "Ship",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pot",
+        "place": "Crate",
+        "id": "<id:vase>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Ship": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "Ship",
+      "produced": [
+       {
+        "arc": "pot",
+        "place": "Sent",
+        "id": "<id:vase>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "20",
+     "result": {
+      "firings": [
+       {
+        "firing": 5,
+        "transition": "Ship",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "pot",
+          "place": "Sent",
+          "id": "<id:vase>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Crate",
+     "token": "Lost mug"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Crate",
+      "id": "<id:lost_mug>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Ship": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "21",
+     "result": {
+      "status": "injected",
+      "id": "<id:lost_mug>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Ship",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 6,
+      "transition": "Ship",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pot",
+        "place": "Crate",
+        "id": "<id:lost_mug>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Ship": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 6,
+      "transition": "Ship",
+      "kind": "timed_out",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "pot",
+        "place": "Crate",
+        "id": "<id:lost_mug>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Ship": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "22",
+     "result": {
+      "firings": [
+       {
+        "firing": 6,
+        "transition": "Ship",
+        "status": "failed",
+        "kind": "timed_out",
+        "error": "<label>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2255,16 +2766,19 @@
      "params": {
       "generation": 2,
       "reason": "reset",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
-     "id": "19",
+     "id": "23",
      "result": {
       "status": "reset",
       "generation": 2,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2284,8 +2798,9 @@
       "place": "Shelf",
       "id": "<id:cracked_jar>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2299,16 +2814,19 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
-     "id": "20",
+     "id": "24",
      "result": {
       "status": "injected",
       "id": "<id:cracked_jar>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2319,17 +2837,18 @@
    },
    "expect": [
     {
-     "id": "21",
+     "id": "25",
      "result": {
       "status": "started",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
      "method": "reserved",
      "params": {
-      "firing": 5,
+      "firing": 7,
       "transition": "Pack",
       "reserved_at": "<time>",
       "tokens": [
@@ -2340,8 +2859,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -2355,16 +2875,24 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
      "method": "idle",
      "params": {
       "idle_since": "<time>",
-      "marking_version": "<version>",
-      "running": true
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 7,
+       "transition": "Pack"
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     }
    ]
@@ -2380,7 +2908,7 @@
     {
      "method": "failed",
      "params": {
-      "firing": 5,
+      "firing": 7,
       "transition": "Pack",
       "kind": "cancelled",
       "error": "<label>",
@@ -2391,8 +2919,9 @@
         "id": "<id:cracked_jar>"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -2406,30 +2935,32 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
-     "id": "22",
+     "id": "26",
      "result": {
       "firings": [
        {
-        "firing": 5,
+        "firing": 7,
         "transition": "Pack",
         "status": "failed",
         "kind": "cancelled",
         "error": "<label>"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
      "method": "reserved",
      "params": {
-      "firing": 6,
+      "firing": 8,
       "transition": "Pack",
       "reserved_at": "<time>",
       "tokens": [
@@ -2440,8 +2971,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -2455,16 +2987,24 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
      "method": "idle",
      "params": {
       "idle_since": "<time>",
-      "marking_version": "<version>",
-      "running": true
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 8,
+       "transition": "Pack"
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     }
    ]
@@ -2480,19 +3020,20 @@
     {
      "method": "launched",
      "params": {
-      "firing": 6,
+      "firing": 8,
       "transition": "Pack",
       "launched_at": "<time>",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
      "method": "failed",
      "params": {
-      "firing": 6,
+      "firing": 8,
       "transition": "Pack",
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "put_back": [
        {
@@ -2501,8 +3042,9 @@
         "id": "<id:cracked_jar>"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -2516,24 +3058,26 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
-     "id": "23",
+     "id": "27",
      "result": {
       "firings": [
        {
-        "firing": 6,
+        "firing": 8,
         "transition": "Pack",
         "status": "failed",
-        "kind": "body",
+        "kind": "transition_function",
         "error": "<label>"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -2542,8 +3086,9 @@
       "reason": "transition_failed",
       "error_type": "<label>",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -2566,8 +3111,9 @@
      "params": {
       "step": "build",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     },
     {
@@ -2575,16 +3121,19 @@
      "params": {
       "generation": 3,
       "reason": "load",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     },
     {
-     "id": "24",
+     "id": "28",
      "result": {
       "status": "loaded",
       "generation": 3,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -2604,8 +3153,9 @@
       "place": "Rough",
       "id": "<id:bowl>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     },
     {
@@ -2619,16 +3169,19 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     },
     {
-     "id": "25",
+     "id": "29",
      "result": {
       "status": "injected",
       "id": "<id:bowl>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -2655,8 +3208,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     },
     {
@@ -2665,11 +3219,12 @@
       "firing": 1,
       "transition": "Polish",
       "try_number": 1,
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "next_try_at": "2026-12-14T08:00:01.000Z",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     },
     {
@@ -2683,12 +3238,13 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     },
     {
-     "id": "26",
+     "id": "30",
      "result": {
       "firings": [
        {
@@ -2696,8 +3252,9 @@
         "transition": "Polish"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -2708,14 +3265,15 @@
    },
    "expect": [
     {
-     "id": "27",
+     "id": "31",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "workshop",
       "generation": 3,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 2,
       "clock": {
        "kind": "simulated",
        "now": "2026-12-14T08:00:00.000Z",
@@ -2767,13 +3325,18 @@
          "name": "Rough",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Sent",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
         {
          "name": "Dry",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 0.05,
          "auto_concurrency": 1,
@@ -2785,7 +3348,7 @@
         {
          "name": "Mould",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2797,7 +3360,7 @@
         {
          "name": "Glaze",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2809,7 +3372,7 @@
         {
          "name": "Unload",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2821,7 +3384,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2833,7 +3396,7 @@
         {
          "name": "Polish",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2845,6 +3408,18 @@
           "function": "doubling",
           "length": 1.0
          }
+        },
+        {
+         "name": "Ship",
+         "detail": "<any>",
+         "runs": "async",
+         "waits_for_launch": false,
+         "real_time_limit": 0.05,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -2942,6 +3517,23 @@
          "name": "pot",
          "place": "Shelf",
          "transition": "Polish",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pot"
+         },
+         "passes_on": "pot"
+        },
+        {
+         "name": "pot",
+         "place": "Crate",
+         "transition": "Ship",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Sent",
+         "transition": "Ship",
          "direction": "out",
          "count": {
           "as_many_as": "pot"
@@ -3070,6 +3662,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Ship": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -3087,6 +3696,7 @@
            }
           ],
           "template": "Kiln",
+          "marking_stamp": "<stamp>",
           "count": 0
          },
          "ports": {
@@ -3115,6 +3725,10 @@
         "Rough": {
          "count": 0,
          "tokens": []
+        },
+        "Sent": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -3129,9 +3743,18 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
+      },
+      "waiting": {
+       "kind": "clock",
+       "words": "<label>",
+       "firing": 1,
+       "transition": "Polish",
+       "at": "2026-12-14T08:00:01.000Z",
+       "what": "try",
+       "switched_off": false
       }
      }
     }
@@ -3146,7 +3769,7 @@
    },
    "expect": [
     {
-     "id": "28",
+     "id": "32",
      "error": {
       "message": "<label>",
       "code": "due_first"
@@ -3165,14 +3788,17 @@
       "now": "2026-12-14T08:00:01.000Z",
       "rate": 0,
       "next_due": "2026-12-14T08:00:01.000Z",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     },
     {
-     "id": "29",
+     "id": "33",
      "result": {
-      "now": "2026-12-14T08:00:01.000Z"
+      "now": "2026-12-14T08:00:01.000Z",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -3189,8 +3815,9 @@
       "transition": "Polish",
       "try_number": 2,
       "launched_at": "2026-12-14T08:00:01.000Z",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     },
     {
@@ -3207,8 +3834,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     },
     {
@@ -3225,12 +3853,13 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     },
     {
-     "id": "30",
+     "id": "34",
      "result": {
       "firings": [],
       "reserved": [
@@ -3239,8 +3868,9 @@
         "transition": "Pack"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -3251,19 +3881,27 @@
    },
    "expect": [
     {
-     "id": "31",
+     "id": "35",
      "result": {
       "status": "started",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
      "method": "idle",
      "params": {
       "idle_since": "2026-12-14T08:00:01.000Z",
-      "marking_version": "<version>",
-      "running": true
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 2,
+       "transition": "Pack"
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     }
    ]
@@ -3283,8 +3921,9 @@
       "place": "Rough",
       "id": "<id:cracked_bowl>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
@@ -3298,16 +3937,19 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
-     "id": "32",
+     "id": "36",
      "result": {
       "status": "injected",
       "id": "<id:cracked_bowl>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
@@ -3324,8 +3966,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
@@ -3334,11 +3977,12 @@
       "firing": 3,
       "transition": "Polish",
       "try_number": 1,
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "next_try_at": "2026-12-14T08:00:02.000Z",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
@@ -3352,8 +3996,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
@@ -3361,8 +4006,24 @@
      "params": {
       "idle_since": "2026-12-14T08:00:01.000Z",
       "next_due": "2026-12-14T08:00:02.000Z",
-      "marking_version": "<version>",
-      "running": true
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 2,
+       "transition": "Pack",
+       "clock": {
+        "kind": "clock",
+        "words": "<label>",
+        "firing": 3,
+        "transition": "Polish",
+        "at": "2026-12-14T08:00:02.000Z",
+        "what": "try",
+        "switched_off": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     }
    ]
@@ -3378,14 +4039,17 @@
       "now": "2026-12-14T08:00:02.000Z",
       "rate": 0,
       "next_due": "2026-12-14T08:00:02.000Z",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
-     "id": "33",
+     "id": "37",
      "result": {
-      "now": "2026-12-14T08:00:02.000Z"
+      "now": "2026-12-14T08:00:02.000Z",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
@@ -3395,8 +4059,9 @@
       "transition": "Polish",
       "try_number": 2,
       "launched_at": "2026-12-14T08:00:02.000Z",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
@@ -3404,7 +4069,7 @@
      "params": {
       "firing": 3,
       "transition": "Polish",
-      "kind": "body",
+      "kind": "transition_function",
       "error": "<label>",
       "put_back": [
        {
@@ -3413,8 +4078,9 @@
         "id": "<id:cracked_bowl>"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
@@ -3422,16 +4088,24 @@
      "params": {
       "transition": "Polish",
       "switched_on": false,
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     },
     {
      "method": "idle",
      "params": {
       "idle_since": "2026-12-14T08:00:02.000Z",
-      "marking_version": "<version>",
-      "running": true
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 2,
+       "transition": "Pack"
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
      }
     }
    ]
@@ -3442,14 +4116,15 @@
    },
    "expect": [
     {
-     "id": "34",
+     "id": "38",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "workshop",
       "generation": 3,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": true,
+      "running_stamp": 3,
       "clock": {
        "kind": "simulated",
        "now": "2026-12-14T08:00:02.000Z",
@@ -3500,13 +4175,18 @@
          "name": "Rough",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Sent",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
         {
          "name": "Dry",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 0.05,
          "auto_concurrency": 1,
@@ -3518,7 +4198,7 @@
         {
          "name": "Mould",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -3530,7 +4210,7 @@
         {
          "name": "Glaze",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -3542,7 +4222,7 @@
         {
          "name": "Unload",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -3554,7 +4234,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -3566,7 +4246,7 @@
         {
          "name": "Polish",
          "detail": "<any>",
-         "inline": true,
+         "runs": "inline",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -3578,6 +4258,18 @@
           "function": "doubling",
           "length": 1.0
          }
+        },
+        {
+         "name": "Ship",
+         "detail": "<any>",
+         "runs": "async",
+         "waits_for_launch": false,
+         "real_time_limit": 0.05,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -3675,6 +4367,23 @@
          "name": "pot",
          "place": "Shelf",
          "transition": "Polish",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pot"
+         },
+         "passes_on": "pot"
+        },
+        {
+         "name": "pot",
+         "place": "Crate",
+         "transition": "Ship",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Sent",
+         "transition": "Ship",
          "direction": "out",
          "count": {
           "as_many_as": "pot"
@@ -3801,6 +4510,23 @@
          "landed": 1,
          "failed": 1
         }
+       },
+       "Ship": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -3818,6 +4544,7 @@
            }
           ],
           "template": "Kiln",
+          "marking_stamp": "<stamp>",
           "count": 0
          },
          "ports": {
@@ -3851,6 +4578,10 @@
            "label": "<label>"
           }
          ]
+        },
+        "Sent": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -3865,9 +4596,15 @@
        "last_progress_at": "2026-12-14T08:00:01.000Z"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
+      },
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 2,
+       "transition": "Pack"
       }
      }
     }
@@ -3879,11 +4616,437 @@
    },
    "expect": [
     {
-     "id": "35",
+     "id": "39",
      "result": {
       "status": "stopped",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Rack",
+     "token": "Cracked dish"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Rack",
+      "id": "<id:cracked_dish>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dry": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "id": "40",
+     "result": {
+      "status": "injected",
+      "id": "<id:cracked_dish>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Dry",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Dry",
+      "launched_at": "2026-12-14T08:00:02.000Z",
+      "tokens": [
+       {
+        "arc": "pot",
+        "place": "Rack",
+        "id": "<id:cracked_dish>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dry": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         10,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 4,
+      "transition": "Dry",
+      "kind": "timed_out",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "pot",
+        "place": "Rack",
+        "id": "<id:cracked_dish>"
+       }
+      ],
+      "abandoned": true,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dry": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": true,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "id": "41",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Dry",
+        "status": "failed",
+        "kind": "timed_out",
+        "error": "<label>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "method": "function_returned",
+     "params": {
+      "firing": 4,
+      "transition": "Dry",
+      "error": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Dry": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "reset"
+   },
+   "expect": [
+    {
+     "method": "failed",
+     "params": {
+      "firing": 2,
+      "transition": "Pack",
+      "kind": "cancelled",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "pot",
+        "place": "Shelf",
+        "id": "<id:bowl>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 4,
+      "reason": "reset",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "id": "42",
+     "result": {
+      "status": "reset",
+      "generation": 4,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Shelf",
+     "token": "Jar"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:jar>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "id": "43",
+     "result": {
+      "status": "injected",
+      "id": "<id:jar>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start"
+   },
+   "expect": [
+    {
+     "id": "44",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 5,
+      "transition": "Pack",
+      "reserved_at": "2026-12-14T08:00:00.000Z",
+      "tokens": [
+       {
+        "arc": "pot",
+        "place": "Shelf",
+        "id": "<id:jar>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "idle",
+     "params": {
+      "idle_since": "2026-12-14T08:00:00.000Z",
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 5,
+       "transition": "Pack"
+      },
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "reset"
+   },
+   "expect": [
+    {
+     "method": "failed",
+     "params": {
+      "firing": 5,
+      "transition": "Pack",
+      "kind": "cancelled",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "pot",
+        "place": "Shelf",
+        "id": "<id:jar>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 5,
+      "reason": "reset",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    },
+    {
+     "id": "45",
+     "result": {
+      "status": "reset",
+      "generation": 5,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
      }
     }
    ]

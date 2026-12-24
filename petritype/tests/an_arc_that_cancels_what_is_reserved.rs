@@ -22,7 +22,7 @@ use support::gate::Gate;
 
 /// A worker: `In`, holding 1 and 2, and `Out`, both ports, and `Work`, which
 /// waits for its launch and moves a number from `In` to `Out`, two at once,
-/// its body inline.
+/// its transition function inline.
 fn worker() -> Net {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("In");
@@ -346,12 +346,13 @@ fn it_is_not_held_back_by_a_reservation_and_the_same_arc_without_it_waits() {
             } = around(vec![carrier(depth)], eating(cancels));
             let at = (dock.id(), front(&net, dock.id()));
             reserve(&mut net, at, depth, 1);
+            let status = net.transition_status(t).unwrap();
             assert_eq!(
-                net.enabling_degree(t),
+                status.enabling_degree,
                 u32::from(cancels),
                 "depth {depth}, cancels {cancels}"
             );
-            assert_eq!(net.is_waiting_for_free_token(t), !cancels);
+            assert_eq!(status.waiting_for_free_token, !cancels);
             if !cancels {
                 assert!(matches!(
                     net.fire(t),
@@ -394,7 +395,11 @@ fn a_firing_in_flight_inside_still_holds_it_back() {
             worker.fire(work).unwrap().expect("named")
         });
         gate.arrivals(1);
-        assert_eq!(net.enabling_degree(t), 0, "depth {depth}");
+        assert_eq!(
+            net.transition_status(t).unwrap().enabling_degree,
+            0,
+            "depth {depth}"
+        );
         let refused = net.fire(t).unwrap_err();
         assert!(
             matches!(
@@ -723,10 +728,11 @@ fn a_take_that_passes_on_cancels_and_the_net_reserves_again_where_it_arrives() {
     }
 }
 
-/// The body's writes into a carried net land after the cancel: a token the
-/// reservation took is back where it stood, and the body's put is newest.
+/// The transition function's writes into a carried net land after the
+/// cancel: a token the reservation took is back where it stood, and the
+/// function's put is newest.
 #[test]
-fn the_body_s_writes_land_after_the_cancel() {
+fn the_transition_function_s_writes_land_after_the_cancel() {
     let Around {
         mut net,
         dock,
@@ -761,11 +767,12 @@ fn the_body_s_writes_land_after_the_cancel() {
     assert_eq!(numbers(worker_in(&net, arrived, 0), "In"), [1, 2, 9]);
 }
 
-/// A firing that fails cancels nothing, by its body or by its result: the
-/// carrier is back with its reservation standing, which is then launched.
+/// A firing that fails cancels nothing, by its transition function or by
+/// its result: the carrier is back with its reservation standing, which is
+/// then launched.
 #[test]
 fn a_firing_that_fails_cancels_nothing() {
-    for by_body in [true, false] {
+    for by_function in [true, false] {
         let Around {
             mut net, dock, t, ..
         } = around(vec![worker()], move |b, dock, _, gone| {
@@ -774,7 +781,7 @@ fn a_firing_that_fails_cancels_nothing() {
                 (TakeArc::new(dock).cancels_reserved().named("m"),),
                 (gone.named("n").at_least(2).at_most(3),),
                 move |_: Lent<Net>| -> Result<(Vec<u32>,), std::fmt::Error> {
-                    if by_body {
+                    if by_function {
                         return Err(std::fmt::Error);
                     }
                     Ok((vec![1],))
@@ -786,17 +793,20 @@ fn a_firing_that_fails_cancels_nothing() {
         let reserved = reserve(&mut net, at, 0, 1);
         let spoiled = net.fire_with(t, Launch::WAIT).unwrap().expect("named");
         let Some(Outcome::Failed(failed)) = spoiled.outcome() else {
-            panic!("by body {by_body}: {:?}", spoiled.outcome());
+            panic!("by function {by_function}: {:?}", spoiled.outcome());
         };
         assert_eq!(
             failed.kind,
-            if by_body {
-                FailureKind::Body
+            if by_function {
+                FailureKind::TransitionFunction
             } else {
                 FailureKind::Unplaced
             }
         );
-        assert!(reserved[0].is_reserved(), "by body {by_body}: it stands");
+        assert!(
+            reserved[0].is_reserved(),
+            "by function {by_function}: it stands"
+        );
         assert_eq!(net.in_flight_summary().reserved, 1);
         let at = (dock.id(), front(&net, dock.id()));
         let launched = in_worker(&mut net, at, 0, |worker| {

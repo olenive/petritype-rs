@@ -3,11 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::control::{ControlKind, Node};
 use petritype::{
-    ArcInfo, Does, Filter, FiringInFlight, FiringReserved, InputToken, Net, NotEnabledReason,
-    PlaceId, PlacedToken, Query, Stepping, TokenId, Topology, TransitionId,
+    ArcInfo, Does, Filter, FiringInFlight, FiringReserved, InputToken, Net, NetId,
+    NotEnabledReason, PlaceId, PlacedToken, Query, Stepping, TokenId, Topology, TransitionId,
 };
 use serde_json::Value;
 
@@ -33,16 +34,42 @@ pub(crate) fn cut(text: String) -> String {
     text
 }
 
-/// A token's wire label: its `Debug`, cut. Empty for a token that is gone.
+/// What a token's own code gives, or `None` where it panics: a token is told
+/// all the same, as the Python runner tells one, and no request, landing or
+/// turn ends the runner over it.
+fn asked<R>(code: impl FnOnce() -> R) -> Option<R> {
+    catch_unwind(AssertUnwindSafe(code)).ok()
+}
+
+/// A token as text: its `Debug`, or, where that panics, its place's type
+/// between angle brackets. `None` for a token that is gone.
+pub(crate) fn text(net: &Net, place: PlaceId, token: TokenId) -> Option<String> {
+    asked(|| net.debug(place, token)).unwrap_or_else(|| Some(type_text(net, place)))
+}
+
+/// What stands for a token of `place` of `net` whose `Debug` panics.
+fn type_text(net: &Net, place: PlaceId) -> String {
+    let held = net.places().find(|&(id, _)| id == place);
+    format!("<{}>", held.map_or("token", |(_, info)| info.type_name))
+}
+
+/// A token's JSON form; `None` for one that has none now, whose place cannot
+/// write it or whose `Serialize` fails or panics, and for one that is gone.
+pub(crate) fn json(net: &Net, place: PlaceId, token: TokenId) -> Option<serde_json::Value> {
+    asked(|| net.json(place, token))??.ok()
+}
+
+/// A token's wire label: its [`text`], cut. Empty for a token that is gone.
 pub(crate) fn label(net: &Net, place: PlaceId, token: TokenId) -> String {
-    net.debug(place, token).map(cut).unwrap_or_default()
+    text(net, place, token).map(cut).unwrap_or_default()
 }
 
 /// A token's wire fill (PROTOCOL.md §5.3): `#rrggbb` when its place has
-/// a style that gives it a fill, `None` otherwise, or for a token that is
-/// gone.
+/// a style that gives it a fill, `None` otherwise, where the style function
+/// panics, or for a token that is gone.
 pub(crate) fn fill(net: &Net, place: PlaceId, token: TokenId) -> Option<String> {
-    net.style(place, token)?.fill.map(|rgb| rgb.to_string())
+    let style = asked(|| net.style(place, token))??;
+    style.fill.map(|rgb| rgb.to_string())
 }
 
 /// A token as a `landed`, an `added` or a `mutated` tells it (PROTOCOL.md
@@ -58,7 +85,7 @@ pub(crate) struct AsPlaced {
 /// `None` for a token that is not there.
 pub(crate) fn as_placed(net: &Net, place: PlaceId, token: TokenId) -> Option<AsPlaced> {
     Some(AsPlaced {
-        label: net.debug(place, token).map(cut)?,
+        label: text(net, place, token).map(cut)?,
         fill: fill(net, place, token),
         keys: keys(net, place, token),
     })
@@ -86,9 +113,9 @@ pub(crate) struct Names {
     capacities: HashSet<PlaceId>,
     /// The transitions an arc of which touches a limit: one that takes from
     /// a place with a minimum, one into a place with a capacity, or one
-    /// whose reach declares a most for what its body puts, which an entry
-    /// that states a removal alone does not. Only these can be held back by
-    /// a limit (§5.2).
+    /// whose reach declares a most for what its transition function puts,
+    /// which an entry that states a removal alone does not. Only these can
+    /// be held back by a limit (§5.2).
     limited: HashSet<TransitionId>,
 }
 
@@ -421,6 +448,7 @@ impl Names {
                 times: each.times,
                 try_number: (each.try_number > 1).then_some(each.try_number),
                 next_try_at: None,
+                cancel_asked: each.cancel_asked,
             })
             .collect()
     }
@@ -448,6 +476,7 @@ impl Names {
                 times: each.times,
                 try_number: Some(each.try_number),
                 next_try_at: Some(crate::time::iso8601(each.next_try_at)),
+                cancel_asked: each.cancel_asked,
             })
             .collect()
     }
@@ -472,6 +501,7 @@ impl Names {
                 room_reserved: self.room_reserved(&each.room_reserved),
                 left_behind: self.left_behind(&each.left_behind),
                 times: each.times,
+                cancel_asked: each.cancel_asked,
             })
             .collect()
     }
@@ -787,8 +817,8 @@ pub(crate) fn place_id(name: &protocol::PlaceName, net: &Net) -> Result<PlaceId,
 /// when true, `stepping` for every place that holds nets, the default rule
 /// included (§12.3), and `keys` with their kinds when they declare some;
 /// arcs as their definitions declare them ([`input_arc`]), an output arc by
-/// its name and its ends alone, since a body's result is given per output
-/// arc by name; `detail: {params}`; and no `hints`.
+/// its name and its ends alone, since a transition function's result is
+/// given per output arc by name; `detail: {params}`; and no `hints`.
 ///
 /// `net` is the net `topology` was taken from. A subnet place of it
 /// (PROTOCOL.md §12.7) is written with its subnet's template as its
@@ -797,10 +827,12 @@ pub(crate) fn place_id(name: &protocol::PlaceName, net: &Net) -> Result<PlaceId,
 /// not listed on their own, and an arc on one names the subnet place and
 /// the port. Every net marks its own ports `port: true`, the loaded net
 /// and a net a token carries as well as a subnet (§5.1). An input arc
-/// carries the places it says its body changes in the nets its tokens
+/// carries the places it says its function changes in the nets its tokens
 /// carry as `reaches`, and every arc what it declares it carries. A place
 /// carries its `capacity` and its `minimum` where it declares them, a port
-/// listed under its subnet place too.
+/// listed under its subnet place too. A transition with a binding function
+/// carries it as `binding_function`, its members as declared, and each
+/// input arc it decides `chosen_by: "binding_function"` (§5.1, §13.5).
 ///
 /// The net's own groups are `groups`, in declared order, and each place,
 /// subnet place and transition in one carries its `group`, each written
@@ -853,6 +885,27 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
             )
         })
         .collect();
+    // Each transition's binding function, as the net declares it, and the
+    // names of the input arcs it decides (§5.1, §13.5).
+    let bindings: Vec<(Option<protocol::BindingFunction>, Vec<&str>)> = net
+        .transitions()
+        .map(|(_, info)| {
+            (
+                info.binding_function.map(protocol::BindingFunction::of),
+                info.input_names
+                    .iter()
+                    .zip(info.chosen_by_binding_function)
+                    .filter(|(_, chosen)| **chosen)
+                    .map(|(name, _)| name.as_str())
+                    .collect(),
+            )
+        })
+        .collect();
+    let chosen = |transition: TransitionId, arc: &str| {
+        bindings
+            .get(transition.index() as usize)
+            .is_some_and(|(_, decided)| decided.contains(&arc))
+    };
     protocol::Topology {
         places: topology
             .places
@@ -897,11 +950,19 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                     .map(|batch| protocol::BatchAtMost::of(batch.at_most)),
                 per_thread: t.per_thread,
                 priority: protocol::Priority::of(&t.priority),
-                inline: t.inline,
+                runs: t.runs,
                 waits_for_launch: t.waits_for_launch,
                 real_time_limit: t.real_time_limit.as_secs_f64(),
                 group: t.group.clone(),
+                binding_function: bindings
+                    .get(t.id.index() as usize)
+                    .and_then(|(function, _)| function.clone()),
                 guard: t.guard.as_ref().map(protocol::Guard::of),
+                placement_function: t.placement_function.as_ref().map(|name| {
+                    protocol::PlacementFunction {
+                        function: name.clone(),
+                    }
+                }),
                 reads_external_state: t
                     .reads_external_state
                     .as_ref()
@@ -940,7 +1001,12 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                     *place,
                     *transition,
                     *kind,
-                    (filter.as_ref(), reaches, *cancels_reserved),
+                    (
+                        filter.as_ref(),
+                        reaches,
+                        *cancels_reserved,
+                        chosen(*transition, name),
+                    ),
                     names,
                 ),
                 // What an output arc declares: its count or its range, and
@@ -970,6 +1036,7 @@ pub(crate) fn topology(net: &Net, topology: &Topology, names: &Names) -> protoco
                         filter: None,
                         reaches: Vec::new(),
                         cancels_reserved: None,
+                        chosen_by: None,
                     })
                 }
                 // A kind of arc this runner does not know yet: left out, as
@@ -1107,9 +1174,9 @@ fn value_of(value: Option<&Value>, what: &str) -> Result<petritype::control::Val
     })
 }
 
-/// The value a launch handed a body, as a `launched` carries it
-/// (PROTOCOL.md §7.1): `None`, and so no `launch_value`, for none, and for
-/// a number JSON cannot hold, which no launch hands.
+/// The value a launch handed a transition function, as a `launched` carries
+/// it (PROTOCOL.md §7.1): `None`, and so no `launch_value`, for none, and
+/// for a number JSON cannot hold, which no launch hands.
 pub(crate) fn launch_value_out(value: &petritype::control::Value) -> Option<protocol::LaunchValue> {
     use petritype::control::Value as V;
     match value {
@@ -1124,15 +1191,17 @@ pub(crate) fn launch_value_out(value: &petritype::control::Value) -> Option<prot
 /// name, what it does, its `list_of` where an arc that takes or reads
 /// declares one and none for an arc of one token, an inhibitor arc's
 /// `count`, `at_least` exactly for a `list_of` of `"all"`, its filter as
-/// declared (§13.5) with its places by name, and the entries of its reach.
-/// `None` for an arc that does what this runner does not know, which is
-/// left out, as a reader of the protocol would skip it.
+/// declared (§13.5) with its places by name, the entries of its reach,
+/// `cancels_reserved` where it declares it, and `chosen_by` where its
+/// transition's binding function decides it (`chosen`). `None` for an arc
+/// that does what this runner does not know, which is left out, as a
+/// reader of the protocol would skip it.
 fn input_arc(
     name: &str,
     place: PlaceId,
     transition: TransitionId,
     kind: petritype::ArcKind,
-    (filter, reaches, cancels_reserved): (Option<&Filter>, &[petritype::Reach], bool),
+    (filter, reaches, cancels_reserved, chosen): (Option<&Filter>, &[petritype::Reach], bool, bool),
     names: &Names,
 ) -> Option<protocol::TopologyArc> {
     use petritype::{Count, Does};
@@ -1164,6 +1233,7 @@ fn input_arc(
         filter: filter.map(filter_to_wire),
         reaches: reaches.iter().map(reach).collect(),
         cancels_reserved: cancels_reserved.then_some(true),
+        chosen_by: chosen.then(|| "binding_function".to_owned()),
     })
 }
 
@@ -1197,9 +1267,9 @@ fn produced(
 }
 
 /// A reach entry as the wire writes it (PROTOCOL.md §5.1): its place, what
-/// it declares the body puts there and passes on, and what it states the
-/// body removes there. An entry whose count or removal this runner does not
-/// know is written without it.
+/// it declares the transition function puts there and passes on, and what
+/// it states the function removes there. An entry whose count or removal
+/// this runner does not know is written without it.
 fn reach(entry: &petritype::Reach) -> protocol::Reach {
     let (count, at_least, at_most) = entry.count.as_ref().and_then(produced).unwrap_or_default();
     let (removes, removes_at_least, removes_at_most) = match entry.removes {
@@ -1237,6 +1307,10 @@ fn key_kind(kind: petritype::KeyKind) -> protocol::KeyKind {
 /// entry's `held_by` names them (PROTOCOL.md §5.3).
 pub(crate) type Holders<'a> = &'a dyn Fn(TokenId) -> Vec<protocol::Holder>;
 
+/// The `marking_stamp` each net inside the loaded one stands at, by its id
+/// (PROTOCOL.md §12.2).
+pub(crate) type Stamps<'a> = &'a dyn Fn(NetId) -> u64;
+
 /// Up to `limit` tokens of `place` from `offset`, oldest first, as wire
 /// tokens, each with its keys and the nets it holds. `path` is the path of
 /// `net` itself (empty for the loaded net), which the paths in `nets`
@@ -1247,31 +1321,32 @@ pub(crate) fn tokens(
     place: PlaceId,
     place_name: &str,
     (offset, limit): (usize, usize),
-    held: Holders<'_>,
+    (held, stamps): (Holders<'_>, Stamps<'_>),
 ) -> Vec<protocol::Token> {
     net.tokens(place)
         .skip(offset)
         .take(limit)
-        .map(|(token, _)| entry(net, path, place, place_name, token, held))
+        .map(|(token, _)| entry(net, path, place, place_name, token, (held, stamps)))
         .collect()
 }
 
 /// One token entry (PROTOCOL.md §5.3): its id, label, fill, keys, nets,
-/// and the firings that hold it, as `held` reads them.
+/// and the firings that hold it, as `held` reads them; each net with its
+/// stamp, as `stamps` reads it.
 pub(crate) fn entry(
     net: &Net,
     path: &[PathStep],
     place: PlaceId,
     place_name: &str,
     token: TokenId,
-    held: Holders<'_>,
+    (held, stamps): (Holders<'_>, Stamps<'_>),
 ) -> protocol::Token {
     protocol::Token {
         id: token.to_string(),
         label: label(net, place, token),
         fill: fill(net, place, token),
         keys: keys(net, place, token),
-        nets: nets(net, path, place, place_name, token),
+        nets: nets(net, path, place, place_name, token, stamps),
         held_by: held(token),
     }
 }
@@ -1287,13 +1362,14 @@ pub(crate) fn taken_entry(
     place: PlaceId,
     place_name: &str,
     token: TokenId,
+    stamps: Stamps<'_>,
 ) -> Option<protocol::Token> {
     let taken = net.taken_token(place, token)?;
     Some(protocol::Token {
         id: token.to_string(),
-        label: cut(taken.debug()),
-        fill: taken
-            .style()
+        label: cut(asked(|| taken.debug()).unwrap_or_else(|| type_text(net, place))),
+        fill: asked(|| taken.style())
+            .flatten()
             .and_then(|style| style.fill)
             .map(|rgb| rgb.to_string()),
         keys: taken.keys().map(|keys| {
@@ -1303,27 +1379,36 @@ pub(crate) fn taken_entry(
                     .collect(),
             )
         }),
-        nets: inner_nets(path, place_name, token, taken.nested().unwrap_or_default()),
+        nets: inner_nets(
+            path,
+            place_name,
+            token,
+            taken.nested().unwrap_or_default(),
+            stamps,
+        ),
         held_by: Vec::new(),
     })
 }
 
 /// The `nets` of a token entry (PROTOCOL.md §12.2): each net the token
 /// holds, in the token's order, with its nested id, its path as of now, its
-/// template and how many tokens it holds ([`own_count`]). Empty for a token
-/// of a place that is not nested.
+/// template, the stamp it stands at, as `stamps` reads it, and how many
+/// tokens it holds ([`own_count`]). Empty for a token of a place that is not
+/// nested.
 pub(crate) fn nets(
     net: &Net,
     path: &[PathStep],
     place: PlaceId,
     place_name: &str,
     token: TokenId,
+    stamps: Stamps<'_>,
 ) -> Vec<protocol::InnerNet> {
     inner_nets(
         path,
         place_name,
         token,
         net.nested(place, token).unwrap_or_default(),
+        stamps,
     )
 }
 
@@ -1333,6 +1418,7 @@ fn inner_nets(
     place_name: &str,
     token: TokenId,
     nets: Vec<(&str, &Net)>,
+    stamps: Stamps<'_>,
 ) -> Vec<protocol::InnerNet> {
     nets.into_iter()
         .map(|(name, inner)| protocol::InnerNet {
@@ -1344,6 +1430,7 @@ fn inner_nets(
                 .chain([step(place_name, token, name)])
                 .collect(),
             template: inner.template().map(str::to_owned),
+            marking_stamp: stamps(inner.id()),
             count: own_count(inner),
         })
         .collect()
@@ -1396,7 +1483,7 @@ mod tests {
     /// declares: what it does, no `list_of` for an arc of one token, a
     /// `list_of` of all with its least, 0 included, and its filter; an
     /// output that declares nothing with its name, its ends and a count of
-    /// 1, though its body returns a tuple.
+    /// 1, though its transition function returns a tuple.
     #[test]
     fn every_arc_goes_on_the_wire_as_it_is_declared() {
         use petritype::{Filter, NetBuilder, ReadArc, ResetArc, SurveyArc, TakeArc};
@@ -2007,10 +2094,10 @@ mod tests {
         assert!(!exact.ends_with("..."));
     }
 
-    /// A body wired by name goes on the wire as a tuple's does: one output
-    /// arc per field, named for it, in field order, with the place the field
-    /// is wired to and what the arc declares; and each field's token lands
-    /// there.
+    /// A transition function wired by name goes on the wire as a tuple's
+    /// does: one output arc per field, named for it, in field order, with
+    /// the place the field is wired to and what the arc declares; and each
+    /// field's token lands there.
     #[test]
     fn a_named_return_writes_its_arcs_by_field_name() {
         use serde_json::json;

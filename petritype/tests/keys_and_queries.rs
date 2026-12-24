@@ -361,7 +361,7 @@ fn the_index_after_every_kind_of_firing() {
     assert_eq!(net.count(shelf.id()), 0);
 
     // A failure that restores puts the token back, keys and all.
-    let error = fire(&mut net, "Drop").expect_err("the body fails");
+    let error = fire(&mut net, "Drop").expect_err("the function fails");
     assert!(matches!(error, NetError::FiringFailed(_)));
     check(&net);
 
@@ -633,6 +633,110 @@ fn each_key_function_is_asked_once_per_landed_token() {
     assert_eq!(times(), [2, 2], "one landing by a put");
 }
 
+/// A token's keys are worked out once, as it lands, and kept beside it while
+/// it rests in its place or a firing holds it (`rules/nets-and-tokens.md`
+/// 9): reading them, a query by the index or by a filter of a designer's,
+/// a match, a first match, the distinct values, a snapshot, a firing that
+/// takes the token by its arc's filter and fails, putting it back, one that
+/// takes it, a set of the place's tokens and a removal ask no key function.
+/// A replace works out the keys of the value it brings.
+#[test]
+fn every_read_and_every_move_of_a_token_reads_the_keys_kept_beside_it() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let asked = Arc::new(AtomicUsize::new(0));
+    let fails = Arc::new(AtomicBool::new(true));
+    let mut b = NetBuilder::new();
+    let shelf = b.place::<Parcel>("Shelf");
+    let van = b.place::<Parcel>("Van");
+    b.port(shelf);
+    let counting = Arc::clone(&asked);
+    b.key(shelf, "kind", move |p: &Parcel| {
+        counting.fetch_add(1, Ordering::SeqCst);
+        p.kind.clone()
+    });
+    let failing = Arc::clone(&fails);
+    let ship = b
+        .transition(
+            "Ship",
+            (TakeArc::new(shelf)
+                .filter(Filter::equal("kind", "lamp"))
+                .named("parcel"),),
+            (van.named("van").passing_on("parcel"),),
+            move |parcel: Lent<Parcel>| {
+                if failing.swap(false, Ordering::SeqCst) {
+                    Err(Broken)
+                } else {
+                    Ok((parcel.pass_on(),))
+                }
+            },
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    // The check of what the net keeps would ask the key function too.
+    net.check_kept_answers(false);
+    let asked_now = || asked.swap(0, Ordering::SeqCst);
+
+    let lamp = net.put(shelf, parcel("lamp", true, 3));
+    let vase = net.put(shelf, parcel("vase", true, 5));
+    assert_eq!(asked_now(), 2, "worked out as each lands");
+
+    let lamps = Query::from(Filter::equal("kind", "lamp"));
+    let heavy = Query::from(Filter::function("heavy", |p: &Parcel| p.weight > 4));
+    assert_eq!(
+        net.keys(shelf.id(), lamp).unwrap().get("kind"),
+        Some(&KeyValue::from("lamp"))
+    );
+    assert_eq!(net.query(&lamps).unwrap()[0].token, lamp);
+    assert_eq!(
+        net.query(&heavy).unwrap()[0].keys.get("kind"),
+        Some(&KeyValue::from("vase"))
+    );
+    assert_eq!(net.query_ids(&lamps).unwrap(), [(shelf.id(), lamp)]);
+    assert!(net.matches(&lamps, shelf.id(), lamp).unwrap());
+    assert_eq!(
+        net.first_match(shelf.id(), &Filter::equal("kind", "vase"))
+            .unwrap(),
+        Some(vase)
+    );
+    assert_eq!(net.distinct_values("kind", None).len(), 2);
+    let snapshot = net.snapshot().unwrap();
+    assert_eq!(snapshot.keys(shelf.id(), vase), net.keys(shelf.id(), vase));
+    assert_eq!(snapshot.query(&heavy).unwrap().len(), 1);
+    assert_eq!(snapshot.distinct_values("kind", None).len(), 2);
+    assert_eq!(asked_now(), 0, "every read reads the keys kept");
+
+    let failed = net.fire_and_wait(ship).unwrap_err();
+    assert!(failed.to_string().contains("dropped"), "{failed}");
+    assert_eq!(
+        net.query_ids(&lamps).unwrap(),
+        [(shelf.id(), lamp)],
+        "put back"
+    );
+    net.fire_and_wait(ship).unwrap();
+    assert_eq!(net.count(van.id()), 1);
+    assert_eq!(asked_now(), 0, "a firing takes and puts back the keys kept");
+
+    net.replace(shelf, vase, parcel("lamp", false, 4)).unwrap();
+    assert_eq!(asked_now(), 1, "a replace works out the new value's");
+    assert_eq!(net.query_ids(&lamps).unwrap(), [(shelf.id(), vase)]);
+    net.remove(shelf.id(), vase).unwrap();
+    net.put(shelf, parcel("rug", false, 9));
+    net.set_tokens(shelf, Vec::<Parcel>::new());
+    assert_eq!(
+        asked_now(),
+        1,
+        "the rug's, as it landed, and nothing as they left"
+    );
+    assert!(
+        net.query_ids(&Query::new())
+            .unwrap()
+            .iter()
+            .all(|(place, _)| *place == van.id())
+    );
+}
+
 #[test]
 fn key_names_are_in_the_read_api_and_the_topology() {
     let Depot { net, .. } = depot();
@@ -706,12 +810,27 @@ fn values_compare_by_kind_and_value() {
         .query(&Query::from(Filter::equal("value", KeyValue::Int(1))))
         .unwrap();
     assert_eq!(one.len(), 1);
-    for value in [KeyValue::from("1"), true.into(), 1.0.into()] {
+    // The refusal writes the value as it is, a string in quotes, so that
+    // `"1"` reads apart from `1`.
+    for (value, written) in [
+        (KeyValue::from("1"), "\"1\""),
+        ("say \"hi\"".into(), "\"say \\\"hi\\\"\""),
+        (true.into(), "true"),
+        (1.0.into(), "1.0"),
+        (1.5.into(), "1.5"),
+    ] {
         let error = net
             .query(&Query::from(Filter::equal("value", value.clone())))
             .expect_err("a value of another kind");
+        let refused = refusal(error);
         assert_eq!(
-            refusal(error),
+            refused.to_string(),
+            format!(
+                "key \"value\" of place \"Values\" is a whole number, and is compared with {written}"
+            )
+        );
+        assert_eq!(
+            refused,
             FilterRefusal::ValueOfAnotherKind {
                 place: "Values".to_owned(),
                 key: "value".to_owned(),
@@ -781,8 +900,7 @@ fn keys_read_by_name_and_in_order() {
 /// A filter compares a key with a parameter of a key type by its value
 /// now, read by its name. A filter that names a parameter of any other type
 /// is refused rather than answered with a quiet no, with or without the
-/// `serde` feature and whether or not it was given with
-/// `serializable_param`.
+/// `serde` feature.
 #[test]
 fn a_filter_on_a_parameter() {
     #[derive(Clone)]
@@ -794,9 +912,6 @@ fn a_filter_on_a_parameter() {
     declare_keys(&mut b, inbox);
     b.seed(inbox, [parcel("Book", false, 2), parcel("Vase", true, 3)]);
     b.param("wanted", "Vase".to_owned());
-    #[cfg(feature = "serde")]
-    b.serializable_param("label", Label("Vase".into()));
-    #[cfg(not(feature = "serde"))]
     b.param("label", Label("Vase".into()));
     let mut net = b.build().unwrap();
 

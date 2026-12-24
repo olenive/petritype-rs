@@ -6,13 +6,16 @@
 //! [`advance`](Net::advance). Every instant a net tells is on it, a whole
 //! millisecond. Real time is read from a [`RealTime`], the machine's unless
 //! the clock is given another, such as a [`ManualTime`] a test moves by
-//! hand: the clock's own reading, the real-time limits, the time a body has
-//! left and the pace of a run all read it, and nothing in the engine reads
-//! the machine's clock for a net otherwise.
+//! hand: the clock's own reading, the real-time limits, the time a
+//! transition function has left and the pace of a run all read it, and
+//! nothing in the engine reads the machine's clock for a net otherwise.
 //!
 //! The types the instants are: std's, or in a browser, which has none std
 //! can read, the page's through `web-time`.
 
+use std::num::NonZeroUsize;
+use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -27,8 +30,10 @@ pub(crate) use web_time::Instant;
 pub use web_time::SystemTime;
 
 use crate::error::{DueFirst, NetError, PathStep};
-use crate::ids::{NetId, TransitionId};
+use crate::ids::{NetId, PlaceId, TransitionId};
 use crate::net::Net;
+use crate::place::Arrival;
+use crate::thread_limit::{Call, InUse, Stands};
 
 // ----- the source of real time ----------------------------------------------
 
@@ -117,6 +122,12 @@ impl RealTime {
         heard: &Receiver<T>,
         left: Option<Duration>,
     ) -> Result<Option<T>, Gone> {
+        #[cfg(test)]
+        if let Source::Manual(manual) = &self.0
+            && let Some(waits) = &manual.lock().waits
+        {
+            let _ = waits.send(left);
+        }
         match (&self.0, left) {
             (_, None) => heard.recv().map(Some).map_err(|_| Gone),
             (Source::Machine { .. }, Some(left)) => match heard.recv_timeout(left) {
@@ -170,6 +181,10 @@ struct Manual {
     /// [`Listening`] removes it by.
     listeners: Vec<(u64, Moved)>,
     next: u64,
+    /// For the library's own tests: told, as a wait on it begins, how long
+    /// that waits at most.
+    #[cfg(test)]
+    waits: Option<std::sync::mpsc::Sender<Option<Duration>>>,
 }
 
 impl ManualTime {
@@ -180,7 +195,20 @@ impl ManualTime {
             elapsed: Duration::ZERO,
             listeners: Vec::new(),
             next: 0,
+            #[cfg(test)]
+            waits: None,
         })))
+    }
+
+    /// Has each wait on this source from now on tell, as it begins, how much
+    /// real time it waits at most, `None` for one that waits for no time: a
+    /// test that hears so knows that a wait has begun, and for what, and
+    /// needs no time of its own.
+    #[cfg(test)]
+    pub(crate) fn hear_waits(&self) -> Receiver<Option<Duration>> {
+        let (told, waits) = std::sync::mpsc::channel();
+        self.lock().waits = Some(told);
+        waits
     }
 
     fn lock(&self) -> MutexGuard<'_, Manual> {
@@ -386,7 +414,9 @@ fn valid_rate(rate: f64) -> bool {
 /// the tree shares, and whether this net is the tree's outermost. Behind a
 /// lock, so that a net that enters a tree, wherever it is, takes the
 /// tree's clock through a shared borrow.
-pub(crate) struct NetClock(Mutex<Link>);
+/// With it, where the net stands in the walk down that tree
+/// ([`Stands`]), set each time a call goes down into it.
+pub(crate) struct NetClock(Mutex<Link>, Mutex<Stands>);
 
 #[derive(Clone)]
 struct Link {
@@ -394,8 +424,275 @@ struct Link {
     outermost: bool,
 }
 
-/// The clock of a tree of nets, shared by every net in it.
-pub(crate) struct SharedClock(Mutex<Reading>);
+/// The clock of a tree of nets, shared by every net in it; the spawner
+/// its outermost net was given, which serves every net in the tree as its
+/// clock does ([`Net::set_spawner`](crate::Net::set_spawner)); the thread
+/// limit in force in the tree ([`Net::threads`](crate::Net::threads)), the
+/// calls on threads counted against it
+/// ([`Net::threads_in_use`](crate::Net::threads_in_use)), and whether the
+/// system refused a thread in the tree
+/// ([`Net::thread_refused`](crate::Net::thread_refused)). A net that leaves
+/// the tree, or one built, restored or duplicated, has a clock of its own,
+/// and so no spawner until given one, a thread limit of 16 until a call
+/// states another, only the calls it counts itself, and no thread refused.
+pub(crate) struct SharedClock {
+    reading: Mutex<Reading>,
+    spawner: Mutex<Option<crate::firing::Spawner>>,
+    /// The number of threads the last call in the tree that stated one
+    /// stated, 16 before any.
+    threads: AtomicUsize,
+    /// The calls on threads counted in the tree, its threads in use, by
+    /// their `per_thread`, none at 0: one for each
+    /// [`Counted`](crate::thread_limit::Counted) of a net of the tree.
+    in_use: Mutex<InUse>,
+    /// Whose each of those calls is, by the number it was counted in as.
+    calls: Mutex<std::collections::BTreeMap<u64, Call>>,
+    /// Whether the system refused a thread to a launch in the tree while a
+    /// call on a thread counted there, and no call's share has been given
+    /// back in the tree since.
+    thread_refused: AtomicBool,
+    /// How many firings of the tree whose cancel was asked have not ended,
+    /// one for each [`CancelAsked`]: while there is none, no call looks for
+    /// one a cancel left among the reservations of the nets inside. A net
+    /// where one waits is busy, and so leaves the tree by no call and enters
+    /// no other.
+    cancels_asked: AtomicUsize,
+    /// How many cancels have been asked in the tree: what is due, a next try
+    /// among it, is worked out again after each, since one is asked under a
+    /// function that still reads the net, which marks nothing there.
+    asks: AtomicU64,
+    /// The piece of work under way in the tree, or the last one: what an
+    /// answer read from outside a net holds for ([`Work`]).
+    work: AtomicU64,
+    /// The piece of work since which answers hold, while an earlier one is
+    /// gone on with ([`Work::resume`]); `u64::MAX`, none, otherwise.
+    since: AtomicU64,
+    /// The number of the first piece of work after the clock last moved:
+    /// no answer of one before it holds.
+    moved: AtomicU64,
+    /// How many calls into the tree are within the piece of work under
+    /// way; none between pieces.
+    open: AtomicUsize,
+    /// The instant a run of a net of the tree goes until, while it goes and
+    /// the clock moves.
+    run: Mutex<Option<RunInstant>>,
+}
+
+/// The instant a run goes until on a clock that moves, and where the run
+/// stands against it (`time.md` 21).
+#[derive(Clone, Copy, Debug)]
+struct RunInstant {
+    until: SystemTime,
+    /// The launch phase of the run's last round, which began once the clock
+    /// read the instant, is under way: it launches what was due by the
+    /// instant, though the clock reads later.
+    last: bool,
+    /// The instant passed while a firing held the run, which waited for its
+    /// function, or while one was in flight that has returned since: the run
+    /// launches nothing more.
+    over: bool,
+    /// A try due by the clock's reading was looked for and held back.
+    held_back: bool,
+}
+
+/// A run's instant, kept on its tree's clock until this is dropped.
+#[must_use = "a run's instant is kept while this is held"]
+pub(crate) struct RunUntil(Arc<SharedClock>);
+
+impl RunUntil {
+    /// Whether the instant passed while a firing held the run, and whether
+    /// a try due by the clock's reading was held back for it.
+    pub(crate) fn past(&self) -> (bool, bool) {
+        self.0
+            .run()
+            .as_ref()
+            .map_or((false, false), |run| (run.over, run.held_back))
+    }
+}
+
+impl Drop for RunUntil {
+    fn drop(&mut self) {
+        self.0.end_run_instant();
+    }
+}
+
+impl SharedClock {
+    fn run(&self) -> MutexGuard<'_, Option<RunInstant>> {
+        self.run.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps `until`, the instant a run of a net of this tree goes until:
+    /// on a clock that moves, what is due is judged by it from now, and
+    /// nothing the run launches launches once it has passed. On one that
+    /// stands still, which passes it only as the run moves it, nothing is
+    /// kept.
+    pub(crate) fn run_until(self: &Arc<Self>, until: SystemTime) -> RunUntil {
+        if self.rate() != Some(0.0) {
+            *self.run() = Some(RunInstant {
+                until,
+                last: false,
+                over: false,
+                held_back: false,
+            });
+        }
+        RunUntil(Arc::clone(self))
+    }
+
+    /// The run launches nothing more, and what is due is judged by the
+    /// clock's reading again, as its end reads it.
+    pub(crate) fn end_run_instant(&self) {
+        *self.run() = None;
+    }
+
+    /// The launch phase of the run's last round begins, or is over.
+    pub(crate) fn last_launches(&self, last: bool) {
+        if let Some(run) = self.run().as_mut() {
+            run.last = last;
+        }
+    }
+
+    /// A firing has held the run, which waited for its function: where the
+    /// instant has passed meanwhile the run is over, but in its last round,
+    /// which is so already.
+    pub(crate) fn held_the_run(&self) {
+        if self.run().is_none() {
+            return;
+        }
+        let now = self.now();
+        if let Some(run) = self.run().as_mut() {
+            run.over |= !run.last && now > run.until;
+        }
+    }
+
+    /// The firing `watch` watches is about to land, its function returned:
+    /// where the run's instant had passed by then, the firing was in flight
+    /// as it passed, and the run is over, what its landing lets launch
+    /// included. Not so an `inline` one that lands in the launch phase of the
+    /// run's last round, which began past the instant and launched it.
+    pub(crate) fn landing(&self, watch: &crate::firing::FunctionWatch, inline: bool) {
+        if let Some(run) = self.run().as_mut() {
+            run.over |= !(inline && run.last) && watch.returned_past(run.until);
+        }
+    }
+
+    /// Whether the run's instant passed while a firing held it, or before
+    /// one in flight as it passed returned and landed.
+    pub(crate) fn run_is_over(&self) -> bool {
+        self.run().as_ref().is_some_and(|run| run.over)
+    }
+
+    /// Whether a run given an instant may launch now, as asked before each
+    /// of its launches: until that has passed, and in the launch phase of
+    /// its last round. Always, where no run was given one.
+    pub(crate) fn run_launches(&self) -> bool {
+        let Some(run) = *self.run() else {
+            return true;
+        };
+        !run.over && (run.last || self.now() <= run.until)
+    }
+
+    /// The instant a run that goes was given, on a clock that moves.
+    pub(crate) fn run_goes_until(&self) -> Option<SystemTime> {
+        self.run().as_ref().map(|run| run.until)
+    }
+
+    /// The instant what is due is judged by, the clock reading `now`: that,
+    /// and no later than the instant of a run given one, so that what came
+    /// due after it does not launch, nor holds anything back.
+    pub(crate) fn due_by(&self, now: SystemTime) -> SystemTime {
+        self.run().as_ref().map_or(now, |run| now.min(run.until))
+    }
+
+    /// Notes that a try due by the clock's reading was held back for the
+    /// run's instant.
+    pub(crate) fn held_a_try_back(&self) {
+        if let Some(run) = self.run().as_mut() {
+            run.held_back = true;
+        }
+    }
+}
+
+/// One piece of work in a tree of nets, held while it lasts: a call that
+/// reads or changes a net begins one where none is under way, and joins the
+/// one under way where one is, so that one call, and every call it makes,
+/// is one piece of work. What a function that reads external state
+/// answered holds for the piece of work it was asked in alone. A move of
+/// the tree's clock is a change that reaches what reads external state: it
+/// is asked again after it, within the call that moved the clock too.
+/// Only the call that began a piece of work holds it: one that joins it
+/// ends within it, so holds nothing.
+#[must_use = "a piece of work lasts while it is held"]
+pub(crate) struct Work(Option<Arc<SharedClock>>);
+
+impl Work {
+    /// Begins a piece of work in the tree this net's clock is in, or joins
+    /// the one under way; with whether it began one.
+    pub(crate) fn begin(clock: &NetClock) -> (Work, bool) {
+        let link = clock.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let shared = &link.shared;
+        if shared.open.load(Ordering::SeqCst) > 0 {
+            return (Work(None), false);
+        }
+        shared.open.fetch_add(1, Ordering::SeqCst);
+        shared.work.fetch_add(1, Ordering::SeqCst);
+        (Work(Some(Arc::clone(shared))), true)
+    }
+
+    /// Goes on with the piece of work numbered `since` in the tree this
+    /// net's clock is in, or joins the one under way: what was answered in
+    /// it, and in any after it, holds, but for a move of the clock since,
+    /// after which what reads external state is asked again.
+    pub(crate) fn resume(clock: &NetClock, since: u64) -> Work {
+        let link = clock.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let shared = &link.shared;
+        if shared.open.load(Ordering::SeqCst) > 0 {
+            return Work(None);
+        }
+        shared.open.fetch_add(1, Ordering::SeqCst);
+        let since = since.max(shared.moved.load(Ordering::SeqCst));
+        shared.since.store(since, Ordering::SeqCst);
+        Work(Some(Arc::clone(shared)))
+    }
+}
+
+impl SharedClock {
+    /// What a move of the clock does beside: what reads external state
+    /// answered before it no longer holds ([`Work`]).
+    fn moved(&self) {
+        let work = self.work.fetch_add(1, Ordering::SeqCst) + 1;
+        self.moved.store(work, Ordering::SeqCst);
+        self.since.store(u64::MAX, Ordering::SeqCst);
+    }
+
+    /// The pieces of work whose answers hold now: the one under way, or the
+    /// last one, and, where an earlier one is gone on with, those since it.
+    fn works(&self) -> RangeInclusive<u64> {
+        let work = self.work.load(Ordering::SeqCst);
+        self.since.load(Ordering::SeqCst).min(work)..=work
+    }
+}
+
+impl std::fmt::Debug for Work {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Work")
+            .field(
+                &self
+                    .0
+                    .as_ref()
+                    .map(|shared| shared.work.load(Ordering::SeqCst)),
+            )
+            .finish()
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        if let Some(shared) = &self.0 {
+            shared.since.store(u64::MAX, Ordering::SeqCst);
+            shared.open.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
 
 /// A clock's state: its source, its kind, and the last reading it told,
 /// which the next never goes below.
@@ -420,16 +717,15 @@ enum Kind {
 impl NetClock {
     /// The clock of an outermost net, made from `setting`, a valid one.
     pub(crate) fn new(setting: &Clock) -> NetClock {
-        NetClock::of(Arc::new(SharedClock(Mutex::new(
-            setting.made(RealTime::machine()),
-        ))))
+        NetClock::of(Arc::new(SharedClock::of(setting.made(RealTime::machine()))))
     }
 
     fn of(shared: Arc<SharedClock>) -> NetClock {
-        NetClock(Mutex::new(Link {
+        let link = Link {
             shared,
             outermost: true,
-        }))
+        };
+        NetClock(Mutex::new(link), Mutex::default())
     }
 
     fn link(&self) -> Link {
@@ -442,6 +738,42 @@ impl NetClock {
     /// The clock of the tree this net is in.
     pub(crate) fn shared(&self) -> Arc<SharedClock> {
         self.link().shared
+    }
+
+    /// The piece of work under way in the tree this net is in, `None`
+    /// where none is ([`Work`]).
+    pub(crate) fn work_under_way(&self) -> Option<u64> {
+        self.works_under_way().map(|works| *works.end())
+    }
+
+    /// The pieces of work whose answers and failures hold in the one under
+    /// way in the tree this net is in: it alone, or, where it goes on with
+    /// an earlier one ([`Work::resume`]), those since that one. `None` where
+    /// none is under way.
+    pub(crate) fn works_under_way(&self) -> Option<RangeInclusive<u64>> {
+        let link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (link.shared.open.load(Ordering::SeqCst) > 0).then(|| link.shared.works())
+    }
+
+    /// Whether what was answered in the piece of work `work` holds now.
+    pub(crate) fn holds(&self, work: u64) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shared
+            .works()
+            .contains(&work)
+    }
+
+    /// The piece of work under way in the tree this net is in, or the
+    /// last one ([`Work`]).
+    pub(crate) fn work(&self) -> u64 {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shared
+            .work
+            .load(Ordering::SeqCst)
     }
 
     /// Whether this net is the outermost of its tree, whose clock it moves.
@@ -466,10 +798,28 @@ impl NetClock {
     /// reading, rate and source: the copy, for the nets inside it.
     fn leave(&self) -> Arc<SharedClock> {
         let mut link = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let copy = Arc::new(SharedClock(Mutex::new(link.shared.lock().clone())));
+        let copy = Arc::new(SharedClock::of(link.shared.lock().clone()));
         link.shared = Arc::clone(&copy);
         link.outermost = true;
         copy
+    }
+
+    /// Where this net stands in the walk down its tree.
+    pub(crate) fn stands(&self) -> Stands {
+        self.stand().clone()
+    }
+
+    fn stand(&self) -> MutexGuard<'_, Stands> {
+        self.1.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that this net stands at `step` in the net that stands at
+    /// `around`, as a call goes down into it.
+    pub(crate) fn stands_in(&self, around: &Stands, step: (PlaceId, Arrival, usize)) {
+        let mut stands = self.stand();
+        stands.clear();
+        stands.extend(around);
+        stands.push(step);
     }
 
     /// Goes by `copy`, the clock the net around it took as it left its
@@ -508,9 +858,168 @@ impl std::fmt::Debug for NetClock {
     }
 }
 
+/// A firing whose cancel was asked
+/// ([`Flight::ask_cancel`](crate::transition::Flight::ask_cancel)), counted on
+/// the clock of its tree until the net lets go of the firing, however it ends.
+pub(crate) struct CancelAsked(Arc<SharedClock>);
+
+impl CancelAsked {
+    pub(crate) fn of(clock: &Arc<SharedClock>) -> CancelAsked {
+        clock.cancels_asked.fetch_add(1, Ordering::Relaxed);
+        clock.asks.fetch_add(1, Ordering::SeqCst);
+        CancelAsked(Arc::clone(clock))
+    }
+}
+
+impl Drop for CancelAsked {
+    fn drop(&mut self) {
+        self.0.cancels_asked.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl SharedClock {
+    /// The clock of a tree on the machine's real time, for a unit test.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> SharedClock {
+        SharedClock::of(Clock::real().made(RealTime::machine()))
+    }
+
+    /// The clock of a tree that reads `reading`, with no spawner, no
+    /// thread limit stated and no call counted.
+    fn of(reading: Reading) -> SharedClock {
+        SharedClock {
+            reading: Mutex::new(reading),
+            spawner: Mutex::new(None),
+            threads: AtomicUsize::new(crate::thread_limit::ThreadLimit::DEFAULT.get()),
+            in_use: Mutex::new(InUse::new()),
+            calls: Mutex::default(),
+            work: AtomicU64::new(0),
+            since: AtomicU64::new(u64::MAX),
+            moved: AtomicU64::new(0),
+            open: AtomicUsize::new(0),
+            thread_refused: AtomicBool::new(false),
+            cancels_asked: AtomicUsize::new(0),
+            asks: AtomicU64::new(0),
+            run: Mutex::new(None),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Reading> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.reading.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The spawner of the tree, if its outermost net was given one.
+    pub(crate) fn spawner(&self) -> Option<crate::firing::Spawner> {
+        self.spawner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Gives the tree `spawner`, or takes its spawner off.
+    pub(crate) fn set_spawner(&self, spawner: Option<crate::firing::Spawner>) {
+        *self.spawner.lock().unwrap_or_else(PoisonError::into_inner) = spawner;
+    }
+
+    /// The thread limit in force in the tree.
+    pub(crate) fn threads(&self) -> NonZeroUsize {
+        NonZeroUsize::new(self.threads.load(Ordering::Relaxed))
+            .expect("only a whole number of 1 or more is kept")
+    }
+
+    /// Makes `threads` the thread limit in force in the tree.
+    pub(crate) fn set_threads(&self, threads: NonZeroUsize) {
+        self.threads.store(threads.get(), Ordering::Relaxed);
+    }
+
+    /// The calls on threads counted in the tree, by their `per_thread`.
+    pub(crate) fn in_use(&self) -> InUse {
+        self.in_use
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Counts `call` in: its number here, the next after those counted.
+    pub(crate) fn count_in(&self, call: Call) -> u64 {
+        *self
+            .in_use
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(call.per_thread)
+            .or_default() += 1;
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        let number = calls.last_key_value().map_or(0, |(last, _)| last + 1);
+        calls.insert(number, call);
+        number
+    }
+
+    /// Counts the call numbered `number` out, one counted in before.
+    pub(crate) fn count_out(&self, number: u64) -> Option<Call> {
+        let call = self
+            .calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&number);
+        debug_assert!(
+            call.is_some(),
+            "a call counted out, {number}, was counted in"
+        );
+        let call = call?;
+        let mut in_use = self.in_use.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = in_use.get_mut(&call.per_thread) {
+            *count -= 1;
+            if *count == 0 {
+                in_use.remove(&call.per_thread);
+            }
+        }
+        Some(call)
+    }
+
+    /// Notes that the cancel of the firing whose call is numbered `number` was
+    /// asked.
+    pub(crate) fn ask_cancel_of(&self, number: u64) {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(call) = calls.get_mut(&number) {
+            call.cancel_asked = true;
+        }
+    }
+
+    /// The first of the calls counted now, in the order the tree is walked,
+    /// a net before the nets inside it, each net's by firing id: `None`
+    /// where there is none, or where one is of a function the
+    /// engine abandoned, which no launch of the tree waits a thread for.
+    pub(crate) fn first_call(&self) -> Option<Call> {
+        let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if calls.values().any(|call| call.abandoned) {
+            return None;
+        }
+        calls
+            .values()
+            .min_by(|one, other| (&one.stands, one.firing.0).cmp(&(&other.stands, other.firing.0)))
+            .cloned()
+    }
+
+    /// Whether the system refused a thread in the tree, and no call's
+    /// share has been given back there since.
+    pub(crate) fn thread_refused(&self) -> bool {
+        self.thread_refused.load(Ordering::Relaxed)
+    }
+
+    /// Keeps that the system refused a thread in the tree, `refused`, or
+    /// that a call's share was given back there, which lifts a refusal.
+    pub(crate) fn set_thread_refused(&self, refused: bool) {
+        self.thread_refused.store(refused, Ordering::Relaxed);
+    }
+
+    /// Whether a firing of the tree whose cancel was asked has not ended.
+    pub(crate) fn cancel_asked(&self) -> bool {
+        self.cancels_asked.load(Ordering::Relaxed) > 0
+    }
+
+    /// How many cancels have been asked in the tree.
+    pub(crate) fn asks(&self) -> u64 {
+        self.asks.load(Ordering::SeqCst)
     }
 
     /// The reading the clock tells: a whole millisecond, the exact one
@@ -751,35 +1260,53 @@ pub(crate) struct Due {
     pub(crate) kind: DueKind,
 }
 
-/// What is due.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DueKind {
-    /// The recheck of a transition that reads external state.
+/// What is due at an instant on a net's clock, as a clock wait's
+/// [`what`](crate::ClockWaiting::what) names it: a timed transition's
+/// firing, a recheck, a firing's net-time deadline or its next try, the
+/// last two with the firing's id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DueKind {
+    /// A [timed](crate::timing) transition, enabled, is due to fire.
+    Fire,
+    /// A transition that reads external state is due to be asked again
+    /// ([`ExternalState::recheck_every`](crate::ExternalState::recheck_every)).
     Recheck,
-    /// A timed transition's firing.
-    Fires,
-    /// The net-time deadline of this firing in flight, which happens once
-    /// the firing has ended.
+    /// This firing reaches its
+    /// [net-time deadline](crate::TransitionBuilder::net_time_deadline),
+    /// which happens once the firing has ended.
     Deadline(crate::ids::FiringId),
-    /// The next try of this firing between tries, which happens once it is
-    /// launched or the firing has ended.
+    /// The next try of this firing between tries is due, which happens
+    /// once it is launched or the firing has ended.
     Try(crate::ids::FiringId),
+}
+
+impl DueKind {
+    /// The firing a deadline or a try is of; `None` for a timed
+    /// transition's firing and a recheck.
+    pub fn firing(self) -> Option<crate::ids::FiringId> {
+        match self {
+            DueKind::Deadline(firing) | DueKind::Try(firing) => Some(firing),
+            DueKind::Fire | DueKind::Recheck => None,
+        }
+    }
 }
 
 impl Due {
     /// The refusal of an advance on a clock that reads `now`, the way to
     /// what is due named from `net`, the net asked.
-    fn refusal(self, now: SystemTime, net: &Net) -> NetError {
-        NetError::DueFirst(DueFirst {
+    fn refusal(self, now: SystemTime, net: &Net) -> DueFirst {
+        DueFirst {
             net: self.net,
             transition: self.transition,
             due: self.at,
-            name: self.name,
+            also: Box::default(),
+            name: self.name.into(),
             names: net.way_names(&self.path),
             path: self.path,
             reached: self.at <= now,
             kind: self.kind,
-        })
+        }
     }
 }
 
@@ -803,13 +1330,25 @@ impl Net {
     }
 
     /// The source of real time the net's clock reads: what its real-time
-    /// limits, the time its bodies have left and its runs' pace read too.
-    /// A program that times the net's firings itself reads it here, as the
-    /// runner does: it times each firing from the line that tells its launch
-    /// to the line that tells its end, and wakes for a firing's real-time
-    /// limit, both on this source.
+    /// limits, the time its transition functions have left and its runs'
+    /// pace read too. A program that times the net's firings itself reads
+    /// it here, as the runner does, which wakes for a firing's real-time
+    /// limit on this source.
     pub fn real_time(&self) -> RealTime {
         self.clock.real_time()
+    }
+
+    /// The real time the transition function of firing `firing` of this net
+    /// took, on the net's [source](Net::real_time), from the launch of the
+    /// try that landed until the function returned, asked as its
+    /// [`Landed`](crate::Event::Landed) is told; `None` for any other
+    /// firing.
+    ///
+    /// Hidden: for the runner crate, which tells it with that line.
+    #[doc(hidden)]
+    pub fn function_took(&self, firing: crate::ids::FiringId) -> Option<Duration> {
+        let (landing, took) = self.landing_took?;
+        (landing == firing).then_some(took)
     }
 
     /// Moves a simulated clock forward to the next time anything in the
@@ -822,16 +1361,17 @@ impl Net {
     /// transition that reads external state
     /// ([`ExternalState::recheck_every`](crate::ExternalState::recheck_every)),
     /// once asked: due when its answer runs out, it has happened once the
-    /// transition is asked again, at its net's next choice or a reading of
-    /// its net, which asks what reads external state again too; and the
+    /// transition is asked again, in its net's next piece of work, also
+    /// where that asking fails, which sets no next one; and the
     /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) of
     /// a firing in flight, which has happened once the firing has ended,
-    /// landed or failed. Among instants alike, the net's own comes first,
-    /// then those inside in the order the tree is walked; within a net, the
-    /// due instants of timed transitions in the order the transitions are
-    /// declared, then the rechecks in that order, then the deadlines by
-    /// firing id. On a clock that moves and has passed it already, it
-    /// changes nothing.
+    /// landed or failed; and the next try of a firing between tries. Among
+    /// instants alike, the net's own comes first, then those inside in the
+    /// order the tree is walked; within a net, the due instants of timed
+    /// transitions in the order the transitions are declared, then the
+    /// rechecks in that order, then the deadlines by firing id, then the
+    /// tries by firing id. On a clock that moves and has
+    /// passed it already, it changes nothing.
     ///
     /// # Errors
     ///
@@ -842,10 +1382,8 @@ impl Net {
         let shared = self.clock.shared();
         let due = self.first_due();
         let now = shared.now();
-        if shared.rate() == Some(0.0)
-            && let Some(due) = due.as_ref().filter(|due| due.at <= now)
-        {
-            return Err(due.clone().refusal(now, self));
+        if shared.rate() == Some(0.0) && due.as_ref().is_some_and(|due| due.at <= now) {
+            return Err(self.due_refusal(now, None));
         }
         let Some(due) = due else {
             return Err(NetError::NothingDue);
@@ -854,6 +1392,7 @@ impl Net {
         let exact = reading.exact();
         let rate = reading.rate();
         reading.set(rate, exact.max(due.at));
+        shared.moved();
         let exact = reading.exact();
         Ok(reading.tell(exact))
     }
@@ -866,9 +1405,10 @@ impl Net {
     /// anything due has not happened, and past the next time anything is
     /// due, compared with `to` to the nanosecond (see
     /// [`advance`](Net::advance)): so a history depends on the net alone,
-    /// however the clock was moved. To that instant exactly is allowed. On
-    /// a clock that moves, it is never refused for what is due, and what it
-    /// passes is late.
+    /// however the clock was moved. The refusal tells everything due that
+    /// the move would pass, the earliest first. To the next time anything is
+    /// due exactly is allowed. On a clock that moves, it is never refused
+    /// for what is due, and what it passes is late.
     ///
     /// # Errors
     ///
@@ -922,6 +1462,8 @@ impl Net {
         let exact = reading.exact();
         reading.tell(exact);
         reading.set(rate + 0.0, exact);
+        drop(reading);
+        shared.moved();
         Ok(())
     }
 
@@ -975,6 +1517,20 @@ impl Net {
         Ok(())
     }
 
+    /// The refusal of an advance to `to`, or without one to the next time
+    /// anything is due, on a clock that stands still at `now`: everything
+    /// due by the reading, or before `to`, the first leading, the others its
+    /// [`also`](DueFirst::also).
+    fn due_refusal(&self, now: SystemTime, to: Option<SystemTime>) -> NetError {
+        let mut passed = self
+            .every_due(&|at| at <= now || to.is_some_and(|to| at < to))
+            .into_iter()
+            .map(|due| due.refusal(now, self));
+        let mut first = passed.next().expect("what the advance is refused for");
+        *first.also = passed.collect();
+        NetError::DueFirst(first)
+    }
+
     /// Moves the clock to where `to` takes its exact reading, `None` for
     /// past every instant there is: refused past the
     /// [last instant](last_instant) a clock keeps, and on a clock that
@@ -1008,22 +1564,42 @@ impl Net {
         if let Some(due) = due
             && (due.at <= now || target > due.at)
         {
-            return Err(due.refusal(now, self));
+            // What is due may be worked out by the clock's reading.
+            drop(reading);
+            return Err(self.due_refusal(now, Some(target)));
         }
         let rate = reading.rate();
         reading.set(rate, target);
+        shared.moved();
         let exact = reading.exact();
         Ok(reading.tell(exact))
     }
 
     /// Goes by `shared`, the clock of the tree this net enters, and so does
     /// every net inside it: what each waits for starts over, since an
-    /// instant of another clock means nothing on this one. Nothing changes
-    /// for a net that goes by it already, nor inside it.
+    /// instant of another clock means nothing on this one, and the calls on
+    /// threads each counts come into the tree's count. Nothing changes for
+    /// a net that goes by it already, nor inside it.
     pub(crate) fn enter_clock(&self, shared: &Arc<SharedClock>) {
         if self.clock.enter(shared) {
             self.forget_timed();
+            self.count_calls_in(shared);
             self.each_net_within(&mut |_, inner| inner.enter_clock(shared));
+        }
+    }
+
+    /// Counts the calls on threads this net counts itself, of its firings
+    /// in flight and its abandoned functions, in the tree whose clock is
+    /// `shared` from now, and out of the tree they were counted in.
+    fn count_calls_in(&self, shared: &Arc<SharedClock>) {
+        let flights = self.transitions.iter().flat_map(|slot| slot.flights.iter());
+        let counted = flights.filter_map(|flight| flight.counted.as_ref()).chain(
+            self.abandoned
+                .iter()
+                .filter_map(|each| each.counted.as_ref()),
+        );
+        for each in counted {
+            each.move_to(shared);
         }
     }
 
@@ -1050,9 +1626,16 @@ impl Net {
     /// with every net inside it: it is the outermost net of a tree of its
     /// own, going by a copy of the clock it went by, which the old tree's
     /// clock moves no more. The copy reads the same instants, so every
-    /// wait, and every answer kept until an instant, holds as it was.
+    /// wait, and every answer kept until an instant, holds as it was. The
+    /// copy counts its pieces of work afresh, so what a designer's function
+    /// failed with in one of the old tree's is forgotten
+    /// ([`forget_raised`](Net::forget_raised)). The calls on threads it and
+    /// the nets inside it count go with them, out of the old tree's count
+    /// and into the new one's.
     pub(crate) fn leave_tree(&self) {
         let copy = self.clock.leave();
+        self.forget_raised();
+        self.count_calls_in(&copy);
         self.each_net_within(&mut |_, inner| inner.follow_clock(&copy));
     }
 
@@ -1060,6 +1643,8 @@ impl Net {
     /// [`leave_tree`](Net::leave_tree).
     fn follow_clock(&self, copy: &Arc<SharedClock>) {
         self.clock.follow(copy);
+        self.forget_raised();
+        self.count_calls_in(copy);
         self.each_net_within(&mut |_, inner| inner.follow_clock(copy));
     }
 }

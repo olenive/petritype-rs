@@ -52,9 +52,10 @@ fn hero(name: &str) -> Hero {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Depth(u64);
 
-/// A toll, `"toll"`, a parameter that does not cross a wire: a save does not
-/// carry it, a duplicate does.
+/// A toll, `"toll"`, a parameter the level's factory does not read from the
+/// save.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Toll(u64);
 
 /// How many levels a world has: its parameter `"levels"`, which crosses a
@@ -76,7 +77,7 @@ fn level(params: &Params) -> Result<Net, BuildError> {
     b.key(lobby, "name", |h: &Hero| h.name.clone());
     b.port(lobby);
     b.port(hall);
-    b.serializable_param("depth", Depth(depth));
+    b.param("depth", Depth(depth));
     b.param("toll", Toll(0));
     b.transition(
         "Walk",
@@ -117,7 +118,7 @@ fn world_net(levels: &Templates, params: &Params, exposed: bool) -> Result<Net, 
     if exposed {
         b.exposed();
     }
-    b.serializable_param("levels", Levels(count));
+    b.param("levels", Levels(count));
     let mut from = door;
     for n in 1..=count {
         let mut given = Params::new();
@@ -270,7 +271,7 @@ fn a_subnet_place_is_saved_as_a_list_of_one_and_a_port_once() {
         json!([{
             "template": "Level",
             "marking": {"Arena": [], "Exit Hall": [], "Lobby": lobby},
-            "params": {"depth": depth},
+            "params": {"depth": depth, "toll": 0},
             "switched_on": {"Out": true, "Walk": true},
             "counts": {},
         }])
@@ -433,8 +434,7 @@ fn restoring_checks_each_saved_subnet_against_the_template_that_built_it() {
     let error = templates.restore(wrong.clone()).unwrap_err().to_string();
     assert!(
         error.contains("\"Level 2\"")
-            && error.contains("saved from template \"Cellar\"")
-            && error.contains("built by \"Level\""),
+            && error.contains("the saved net is a \"Cellar\", this net a \"Level\""),
         "{error}"
     );
 
@@ -446,7 +446,7 @@ fn restoring_checks_each_saved_subnet_against_the_template_that_built_it() {
     let counter = net.state_counter();
     let error = net.import_marking(&marking).unwrap_err();
     assert!(
-        matches!(&error, CommandError::CannotLoadSubnet { place, name, .. }
+        matches!(&error, CommandError::Net(NetError::CannotLoadSubnet { place, name, .. })
             if *place == net.place_named("Level 2").unwrap() && name == "Level 2"),
         "{error}"
     );
@@ -460,7 +460,10 @@ fn restoring_checks_each_saved_subnet_against_the_template_that_built_it() {
         edit(&mut marking);
         let marking: Marking = serde_json::from_value(marking).unwrap();
         let error = net.import_marking(&marking).unwrap_err();
-        let CommandError::CannotLoadSubnet { source, .. } = &error else {
+        if let CommandError::Net(NetError::MalformedSave { what, why, .. }) = &error {
+            return format!("{what}: {why}");
+        }
+        let CommandError::Net(NetError::CannotLoadSubnet { source, .. }) = &error else {
             panic!("not a subnet's refusal: {error}");
         };
         assert_eq!(net.export_marking().unwrap(), before, "untouched");
@@ -468,16 +471,19 @@ fn restoring_checks_each_saved_subnet_against_the_template_that_built_it() {
     };
     assert_eq!(
         source(&|m| m["Level 1"] = json!([])),
-        "a subnet place's entry is a list of one subnet in its saved form, and this one has 0"
+        "Level 1: the entry of subnet place \"Level 1\" is a list of one, its subnet in its saved \
+         form"
     );
-    assert!(source(&|m| m["Level 1"] = json!([{"marking": {}}])).contains("template"));
+    assert!(
+        source(&|m| m["Level 1"] = json!([{"marking": {}}])).contains("leaves out \"template\"")
+    );
     assert_eq!(
         source(&|m| m["Level 1"][0]["marking"]["Kitchen"] = json!([])),
         "no place named \"Kitchen\""
     );
     assert_eq!(
         source(&|m| m["Level 1"][0]["params"]["speed"] = json!(3)),
-        "no parameter named \"speed\""
+        "the net declares no parameter \"speed\""
     );
     assert_eq!(
         source(&|m| m["Level 1"][0]["switched_on"]["Fly"] = json!(true)),
@@ -489,7 +495,7 @@ fn restoring_checks_each_saved_subnet_against_the_template_that_built_it() {
     );
     assert!(
         source(&|m| m["Level 1"][0]["counts"]["Walk"] = json!({"landed": 1}))
-            .contains("missing field `failed`")
+            .contains("not {\"landed\":1} for \"Walk\"")
     );
     assert!(
         source(&|m| m["Level 1"][0]["marking"]["Lobby"] = json!(["Ada"]))
@@ -545,8 +551,8 @@ fn a_subnet_no_template_built_runs_and_its_net_cannot_be_saved_or_duplicated() {
     ));
     assert!(matches!(
         net.import_marking(&Marking::new()),
-        Err(CommandError::CannotLoadSubnet { place, source, .. })
-            if place == level_3 && matches!(source.downcast_ref::<NetError>(), Some(NetError::NoTemplate))
+        Err(CommandError::Net(NetError::SubnetNotSaved { place, name, also }))
+            if place == level_3 && name == "Level 3" && also.is_empty()
     ));
 }
 
@@ -963,7 +969,7 @@ fn a_net_without_subnet_places_saves_to_the_bytes_it_always_did() {
         b.serializable(seats);
         b.serializable(door);
         b.seed(seats, ["Ada".to_owned()]);
-        b.serializable_param("stopped", Stopped(true));
+        b.param("stopped", Stopped(true));
         b.transition(
             "Stand",
             (TakeArc::new(seats).named("seats"),),

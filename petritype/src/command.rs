@@ -7,6 +7,7 @@ use std::any::Any;
 use std::fmt;
 
 use crate::control::Value;
+#[cfg(feature = "serde")]
 use crate::encapsulated::{ADD, REPLACE, SET};
 use crate::error::{CommandError, NetError};
 use crate::firing::{Firing, Launch, Reservation};
@@ -14,6 +15,8 @@ use crate::firing::{Firing, Launch, Reservation};
 use crate::ids::FiringId;
 use crate::ids::{NetId, PlaceId, PlaceRef, TokenId, TransitionId};
 use crate::net::Net;
+#[cfg(feature = "serde")]
+use crate::outside::{Leaving, TokenWrite};
 use crate::place::{ErasedToken, box_all, store_all};
 
 /// The type name to blame in a [`NetError::TypeMismatch`](crate::NetError::TypeMismatch)
@@ -144,7 +147,7 @@ pub(crate) const ERASED: &str = "<erased>";
 /// {"command": "remove", "place": "Inbox", "token": 4}
 /// {"command": "replace", "place": "Inbox", "token": 4, "value": 9}
 /// {"command": "switch_off", "transition": "Double"}
-/// {"command": "set_param", "param": "api_token", "value": "s3cret"}
+/// {"command": "set_param", "param": "season", "value": "Winter"}
 /// {"command": "fire", "transition": "Double"}
 /// {"command": "launch", "transition": "Ship", "value": 2}
 /// {"command": "cancel", "firing": 7}
@@ -159,8 +162,7 @@ pub(crate) const ERASED: &str = "<erased>";
 /// resolves the names and decodes the tokens against a net without changing
 /// it, `Command::to_json` goes the other way, and `Net::apply_json` is the
 /// two steps in one call. Both directions need the place to be marked
-/// `NetBuilder::serializable` or, for a parameter,
-/// `NetBuilder::serializable_param`.
+/// `NetBuilder::serializable`.
 #[non_exhaustive]
 pub enum Command {
     /// Append tokens to a place, in order: [`Net::extend`] erased.
@@ -224,7 +226,9 @@ pub enum Command {
     /// of another type a
     /// [`NetError::ParamTypeMismatch`](crate::NetError::ParamTypeMismatch)
     /// naming `"<erased>"` for the value's type, since an erased value
-    /// cannot be asked for its type's name.
+    /// cannot be asked for its type's name. With the `serde` feature a value
+    /// a save does not keep is refused too
+    /// ([`NetBuilder::param`](crate::NetBuilder::param)).
     SetParam {
         /// The parameter's name.
         param: String,
@@ -241,7 +245,7 @@ pub enum Command {
     Launch {
         /// The oldest reservation of a transition, or a firing by its id.
         reserved: Reservation,
-        /// What the body is handed as its
+        /// What the transition function is handed as its
         /// [`launch_value`](crate::FiringInfo::launch_value).
         value: Value,
     },
@@ -333,21 +337,34 @@ impl Command {
     ///
     /// ```
     /// # use petritype::{Command, NetBuilder};
-    /// #[derive(Clone, PartialEq, Debug)]
-    /// struct Scale(u32);
-    ///
     /// # let mut b = NetBuilder::new();
-    /// b.param("scale", Scale(2));
+    /// b.param("scale", 2_u32);
     /// let mut net = b.build()?;
     ///
-    /// net.apply(Command::set_param("scale", Scale(10)))?;
-    /// assert_eq!(net.param::<Scale>("scale"), Some(&Scale(10)));
+    /// net.apply(Command::set_param("scale", 10_u32))?;
+    /// assert_eq!(net.param::<u32>("scale"), Some(&10));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
-    /// The `Clone` bound is the parameter bound, not something the command
-    /// needs: it is here so that a value that could never *be* a parameter is
-    /// refused where it is written rather than where it lands.
+    /// The bounds are a parameter's, not something the command needs: they
+    /// are here so that a value that could never *be* a parameter is refused
+    /// where it is written rather than where it lands.
+    #[cfg(feature = "serde")]
+    pub fn set_param<T>(name: impl Into<String>, value: T) -> Command
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Clone + Send + Sync + 'static,
+    {
+        Command::SetParam {
+            param: name.into(),
+            value: Box::new(value),
+        }
+    }
+
+    /// Replaces the value of the parameter named `name`:
+    /// [`Net::set_param`] sent down a channel. The `Clone` bound is the
+    /// parameter's, so that a value that could never *be* one is refused
+    /// where it is written.
+    #[cfg(not(feature = "serde"))]
     pub fn set_param<T: Clone + Send + Sync + 'static>(
         name: impl Into<String>,
         value: T,
@@ -424,8 +441,8 @@ impl fmt::Debug for Command {
                 .debug_struct("SwitchOff")
                 .field("transition", transition)
                 .finish(),
-            // The name alone: a parameter may be a secret, and an erased
-            // value cannot name its type anyway (DESIGN §10).
+            // The name alone: an erased value cannot name its type
+            // (DESIGN §10).
             Command::SetParam { param, .. } => f
                 .debug_struct("SetParam")
                 .field("param", param)
@@ -471,10 +488,10 @@ impl Net {
     /// [`cancel`](Net::cancel) hand it back, and `None` for any other.
     ///
     /// A token command, a switch and a `SetParam` notice nothing of the
-    /// net's firings: one whose body has returned, or whose time is up,
-    /// stays in flight until a call that launches, lands, waits or cancels.
-    /// A `Fire`, a `Launch` and a `Cancel` first land what has returned and
-    /// fail what is out of time, as their typed calls do.
+    /// net's firings: one whose transition function has returned, or whose
+    /// time is up, stays in flight until a call that launches, lands, waits
+    /// or cancels. A `Fire`, a `Launch` and a `Cancel` first land what has
+    /// returned and fail what is out of time, as their typed calls do.
     ///
     /// The program is outside the net: a token command is judged by the
     /// rule of [encapsulated nets](Net::is_encapsulated). A control's command
@@ -482,18 +499,17 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`CommandError::Net`], with the refusal of the typed method, in its
-    /// order: for a token command, [`NoSuchPlace`](crate::NetError::NoSuchPlace)
-    /// (a place of another net included), then
-    /// [`TypeMismatch`](crate::NetError::TypeMismatch), then
-    /// [`EncapsulatedNet`](crate::NetError::EncapsulatedNet), then what the
-    /// place refuses ([`NoSuchToken`](crate::NetError::NoSuchToken),
-    /// [`BeingRead`](crate::NetError::BeingRead),
-    /// [`PlaceFull`](crate::NetError::PlaceFull),
-    /// [`BelowMinimum`](crate::NetError::BelowMinimum)); for a switch,
+    /// [`CommandError::Net`], with the refusal of the typed method: for a
+    /// token command, [`NoSuchPlace`](crate::NetError::NoSuchPlace) alone (a
+    /// place of another net included), or else every reason that holds, the
+    /// first leading and the others its
+    /// [`also`](crate::NetError#the-reasons-of-a-refused-write), a
+    /// [`TypeMismatch`](crate::NetError::TypeMismatch) for each token of
+    /// another type before any other; for a switch,
     /// [`UnknownTransition`](crate::NetError::UnknownTransition); for a
-    /// `SetParam`, [`NoSuchParam`](crate::NetError::NoSuchParam) or
-    /// [`ParamTypeMismatch`](crate::NetError::ParamTypeMismatch); for a
+    /// `SetParam`, [`NoSuchParam`](crate::NetError::NoSuchParam),
+    /// [`ParamTypeMismatch`](crate::NetError::ParamTypeMismatch) or, with the
+    /// `serde` feature, `ParamNotSerializable`; for a
     /// `Fire`, a `Launch` or a `Cancel`, what [`fire`](Net::fire),
     /// [`launch`](Net::launch) or [`cancel`](Net::cancel) refuses.
     /// **The net is untouched and silent in every case**: a batch is checked
@@ -522,7 +538,7 @@ impl Net {
     }
 
     /// [`apply`](Net::apply), a [`Fire`](Command::Fire) or a
-    /// [`Launch`](Command::Launch) judged against the capacity in threads
+    /// [`Launch`](Command::Launch) judged against the thread limit
     /// `launch` states and, with `launch.wait`, waited for, as
     /// [`fire_with`](Net::fire_with) and [`launch_with`](Net::launch_with)
     /// do. Any other command minds no launch.
@@ -547,22 +563,13 @@ impl Net {
         launch: Launch,
     ) -> Result<Option<Firing>, NetError> {
         match command {
-            // The place, its net and the tokens' type first, then the rule
-            // of encapsulated nets, as the runner answers them
-            // (`unknown_place`, `invalid_token`, then `encapsulated_net`).
             Command::Extend { place, tokens, net } => {
                 self.own_place(place, net)?;
-                let tokens = store_all(tokens);
-                self.check_tokens(place, &tokens, ERASED)?;
-                self.admit(place, ADD)?;
-                self.extend_erased(place, tokens, ERASED)?;
+                self.extend_erased(place, store_all(tokens), ERASED)?;
             }
             Command::SetTokens { place, tokens, net } => {
                 self.own_place(place, net)?;
-                let tokens = store_all(tokens);
-                self.check_tokens(place, &tokens, ERASED)?;
-                self.admit(place, SET)?;
-                self.set_erased(place, tokens, ERASED)?;
+                self.set_erased(place, store_all(tokens), ERASED)?;
             }
             Command::Remove { place, token, net } => {
                 self.own_place(place, net)?;
@@ -575,10 +582,7 @@ impl Net {
                 net,
             } => {
                 self.own_place(place, net)?;
-                let value = ErasedToken::from(value);
-                self.check_tokens(place, std::slice::from_ref(&value), ERASED)?;
-                self.admit(place, REPLACE)?;
-                self.replace_erased(place, token, value, ERASED)?;
+                self.replace_erased(place, token, ErasedToken::from(value), ERASED)?;
             }
             Command::SwitchOn { transition } => self.set_switched_on(transition, true)?,
             Command::SwitchOff { transition } => self.set_switched_on(transition, false)?,
@@ -595,11 +599,12 @@ impl Net {
     }
 
     /// [`NetError::NoSuchPlace`] for a command whose handle came from
-    /// another net: what [`try_put`](Net::try_put) refuses a foreign
-    /// handle with.
+    /// another net, what [`try_put`](Net::try_put) refuses a foreign
+    /// handle with, or whose place this net does not have.
     fn own_place(&self, place: PlaceId, net: Option<NetId>) -> Result<(), NetError> {
         match net {
             Some(net) if net != self.id() => Err(NetError::NoSuchPlace { place }),
+            _ if place.0 as usize >= self.places.len() => Err(NetError::NoSuchPlace { place }),
             _ => Ok(()),
         }
     }
@@ -664,8 +669,7 @@ pub enum JsonCommand {
     },
     /// Replace a parameter value: [`Command::SetParam`].
     SetParam {
-        /// The parameter's name, given with
-        /// [`serializable_param`](crate::NetBuilder::serializable_param).
+        /// The parameter's name.
         param: String,
         /// The new value, parsed as the parameter's type.
         value: serde_json::Value,
@@ -726,18 +730,28 @@ impl Command {
     /// [`CommandError::NotOneReservation`] for a `launch` or a `cancel`
     /// that names a transition and a firing, or neither,
     /// [`CommandError::NotSerializable`] for a place with no decoder
-    /// recorded, and [`CommandError::InvalidToken`] or
+    /// recorded, and [`NetError::InvalidToken`] or
     /// [`CommandError::InvalidParam`] for a value that does not parse as the
-    /// type it is meant for: the first one that fails, with nothing
-    /// half-decoded kept.
+    /// type it is meant for, with nothing half-decoded kept: the first token
+    /// that fails, telling the others that do. What the net would refuse the
+    /// command for is not told, since it is judged as it is applied.
     pub fn from_json(net: &Net, command: JsonCommand) -> Result<Command, CommandError> {
+        Command::read(net, command).map_err(|unread| match unread {
+            Unread::Tokens(tokens) => first_unread(tokens.refused),
+            Unread::Alone(refused) => refused,
+        })
+    }
+
+    /// [`from_json`](Command::from_json), a write some token of which does
+    /// not parse kept for the net to judge.
+    fn read(net: &Net, command: JsonCommand) -> Result<Command, Unread> {
         let made_for = Some(net.id());
         match command {
             JsonCommand::Extend { place, tokens } => {
                 let place = place_id(net, &place)?;
                 Ok(Command::Extend {
                     place,
-                    tokens: decode_all(net, place, tokens)?,
+                    tokens: decode_all(net, (place, ADD), tokens, Leaving::None)?,
                     net: made_for,
                 })
             }
@@ -745,7 +759,7 @@ impl Command {
                 let place = place_id(net, &place)?;
                 Ok(Command::SetTokens {
                     place,
-                    tokens: decode_all(net, place, tokens)?,
+                    tokens: decode_all(net, (place, SET), tokens, Leaving::All)?,
                     net: made_for,
                 })
             }
@@ -760,7 +774,8 @@ impl Command {
                 value,
             } => {
                 let place = place_id(net, &place)?;
-                let mut decoded = decode_all(net, place, vec![value])?;
+                let mut decoded =
+                    decode_all(net, (place, REPLACE), vec![value], Leaving::One(token))?;
                 Ok(Command::Replace {
                     place,
                     token,
@@ -780,14 +795,12 @@ impl Command {
                         name: param.clone(),
                     }
                 })?;
-                let Some(from_json) = slot.from_json else {
-                    return Err(CommandError::ParamNotSerializable { name: param });
-                };
-                let value = from_json(value).map_err(|source| CommandError::InvalidParam {
-                    param: param.clone(),
-                    expected: slot.type_name,
-                    source,
-                })?;
+                let value =
+                    (slot.form.from_json)(value).map_err(|source| CommandError::InvalidParam {
+                        param: param.clone(),
+                        expected: slot.type_name,
+                        source,
+                    })?;
                 Ok(Command::SetParam { param, value })
             }
             JsonCommand::Fire { transition } => Ok(Command::Fire {
@@ -818,9 +831,7 @@ impl Command {
     /// # Errors
     ///
     /// [`CommandError::NotSerializable`] for a place with no encoder
-    /// recorded, [`CommandError::ParamNotSerializable`] for a
-    /// [`SetParam`](Command::SetParam) of a parameter not given with
-    /// `serializable_param`; [`CommandError::Net`] wrapping
+    /// recorded; [`CommandError::Net`] wrapping
     /// [`NoSuchParam`](crate::NetError::NoSuchParam) or
     /// [`ParamTypeMismatch`](crate::NetError::ParamTypeMismatch) for a
     /// parameter this net does not have by that name or that type, and
@@ -917,10 +928,74 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// Whatever [`Command::from_json`] or [`apply`](Net::apply) returns.
+    /// Whatever [`Command::from_json`] or [`apply`](Net::apply) returns. An
+    /// [`NetError::InvalidToken`] tells every other reason
+    /// too, as every refused write does: each other token that does not
+    /// parse, then what the net refuses the rest of the command for.
+    ///
+    /// ```
+    /// use petritype::{CommandError, JsonCommand, NetBuilder, NetError};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let shelf = b.place::<u32>("Shelf");
+    /// b.port(shelf);
+    /// b.capacity(shelf, 1);
+    /// b.serializable(shelf);
+    /// let mut net = b.build()?;
+    ///
+    /// let tokens = vec!["one".into(), 2.into()];
+    /// let refused = net.apply_json(JsonCommand::Extend { place: "Shelf".into(), tokens });
+    /// let Err(CommandError::Net(NetError::InvalidToken { also, .. })) = refused else { panic!("one") };
+    /// assert!(matches!(also[..], [NetError::PlaceFull { adding: 2, .. }]));
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
     pub fn apply_json(&mut self, command: JsonCommand) -> Result<Option<Firing>, CommandError> {
-        let command = Command::from_json(self, command)?;
-        self.apply(command)
+        match Command::read(self, command) {
+            Ok(command) => self.apply(command),
+            Err(Unread::Alone(refused)) => Err(refused),
+            Err(Unread::Tokens(tokens)) => {
+                let (_, others) = self.judge_outside(tokens.write, &tokens.given);
+                let mut reasons = tokens.refused;
+                reasons.extend(others);
+                Err(first_unread(reasons))
+            }
+        }
+    }
+}
+
+/// Why a JSON command could not be read for its net.
+#[cfg(feature = "serde")]
+enum Unread {
+    /// Some token of a write does not parse.
+    Tokens(Box<UnreadTokens>),
+    /// Told alone: what is named does not exist, or cannot be read here.
+    Alone(CommandError),
+}
+
+/// The first of `reasons`, a token that does not parse, telling the others.
+#[cfg(feature = "serde")]
+fn first_unread(reasons: Vec<NetError>) -> CommandError {
+    NetError::first_of(reasons)
+        .expect_err("a token that does not parse")
+        .into()
+}
+
+/// A write some token of which does not parse, for the net to judge what
+/// else it is refused for.
+#[cfg(feature = "serde")]
+struct UnreadTokens {
+    /// An [`NetError::InvalidToken`] for each token that
+    /// does not parse, in order, at least one.
+    refused: Vec<NetError>,
+    write: TokenWrite,
+    /// The tokens that do.
+    given: Vec<ErasedToken>,
+}
+
+#[cfg(feature = "serde")]
+impl From<CommandError> for Unread {
+    fn from(refused: CommandError) -> Unread {
+        Unread::Alone(refused)
     }
 }
 
@@ -975,9 +1050,7 @@ fn reservation_wire(
 /// [`CommandError::Net`] wrapping a
 /// [`NoSuchParam`](crate::NetError::NoSuchParam) for a name the net has no
 /// parameter by, or a [`ParamTypeMismatch`](crate::NetError::ParamTypeMismatch)
-/// for a value of another type, and [`CommandError::ParamNotSerializable`]
-/// for a parameter not given with
-/// [`serializable_param`](crate::NetBuilder::serializable_param).
+/// for a value of another type.
 #[cfg(feature = "serde")]
 fn param_wire(
     net: &Net,
@@ -998,12 +1071,7 @@ fn param_wire(
         }
         .into());
     }
-    match slot.to_json {
-        Some(to_json) => Ok((name.to_owned(), to_json)),
-        None => Err(CommandError::ParamNotSerializable {
-            name: name.to_owned(),
-        }),
-    }
+    Ok((name.to_owned(), slot.form.to_json))
 }
 
 /// The name of a place, [`NetError::NoSuchPlace`](crate::NetError::NoSuchPlace)
@@ -1039,8 +1107,10 @@ fn transition_name(net: &Net, transition: TransitionId) -> Result<String, Comman
     Ok(net.transitions[transition.0 as usize].name.clone())
 }
 
-/// Parses a batch of wire values as the place's type, with the place's
-/// recorded `from_json`.
+/// Parses the values a write `act` at `place` gives as the place's type,
+/// with the place's recorded `from_json`, the write taking `leaving` out:
+/// every token, or, where any does not parse, the write as [`Unread`] keeps
+/// it.
 ///
 /// `place` has already been resolved from a name, so it indexes this net.
 /// The net's [`Templates`](crate::Templates) are in scope while the values
@@ -1049,9 +1119,10 @@ fn transition_name(net: &Net, transition: TransitionId) -> Result<String, Comman
 #[cfg(feature = "serde")]
 fn decode_all(
     net: &Net,
-    place: PlaceId,
+    (place, act): (PlaceId, &'static str),
     values: Vec<serde_json::Value>,
-) -> Result<Vec<Box<dyn Any + Send + Sync>>, CommandError> {
+    leaving: Leaving,
+) -> Result<Vec<Box<dyn Any + Send + Sync>>, Unread> {
     let slot = &net.places[place.0 as usize];
     let from_json = slot
         .meta
@@ -1060,19 +1131,36 @@ fn decode_all(
             place,
             name: slot.meta.name.clone(),
         })?;
+    let (mut tokens, mut refused) = (Vec::with_capacity(values.len()), Vec::new());
     net.templates.scope(|| {
-        values
-            .into_iter()
-            .map(|value| {
-                from_json(value).map_err(|source| CommandError::InvalidToken {
+        for value in values {
+            match from_json(value) {
+                Ok(token) => tokens.push(token),
+                Err(source) => refused.push(NetError::InvalidToken {
                     place,
                     name: slot.meta.name.clone(),
                     expected: slot.meta.type_name,
                     source,
-                })
-            })
-            .collect()
-    })
+                    also: Box::default(),
+                }),
+            }
+        }
+    });
+    if refused.is_empty() {
+        return Ok(tokens);
+    }
+    let write = TokenWrite {
+        place,
+        act,
+        found: ERASED,
+        unread: refused.len(),
+        leaving,
+    };
+    Err(Unread::Tokens(Box::new(UnreadTokens {
+        refused,
+        write,
+        given: store_all(tokens),
+    })))
 }
 
 /// Renders a batch of erased tokens as the place's type would, with the
@@ -1113,6 +1201,7 @@ fn encode_all(
                     name: slot.meta.name.clone(),
                     expected: slot.meta.type_name,
                     found: ERASED,
+                    also: Box::default(),
                 }))
             }
         })

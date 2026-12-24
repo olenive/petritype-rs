@@ -7,19 +7,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use petritype::{
-    ArcKind, BuildError, Count, Does, Event, FailureKind, FiringId, Guard, InputToken, Lent, Net,
-    NetBuilder, NetError, NotEnabledReason, Offered, Outcome, PlaceId, PlaceRef, PlacedToken,
-    ReadArc, ResetArc, SelectionFault, Selector, TakeArc, TokenId, TransitionId, Waited,
+    Does, Event, FailureKind, FiringId, Guard, InputToken, Lent, Net, NetBuilder, NetError,
+    NotEnabledReason, Offered, Outcome, PlaceId, PlaceRef, PlacedToken, ReadArc, ResetArc,
+    SelectionFault, Selector, TakeArc, TokenId, TransitionId, Waited,
 };
 
 mod support;
 use support::{UNTIMED, Waiting, timeless};
-
-/// A read arc of one token, lent where it lies.
-const READ: ArcKind = ArcKind {
-    does: Does::Read,
-    count: Count::One,
-};
 
 #[derive(Debug, Clone, PartialEq)]
 struct Parcel {
@@ -32,7 +26,8 @@ struct Config {
     max_weight: f32,
 }
 
-/// A body's failure, erased into [`petritype::FiringFailed`] by the engine.
+/// A transition function's failure, erased into [`petritype::FiringFailed`]
+/// by the engine.
 #[derive(Debug)]
 struct Refused;
 
@@ -87,7 +82,11 @@ fn placed_in(net: &Net, arc: usize, place: PlaceId) -> Vec<PlacedToken> {
 /// Fires until nothing is enabled, and says how many firings that took.
 fn run(net: &mut Net) -> usize {
     let mut fired = 0;
-    while net.step_one().expect("no body in this net fails").is_some() {
+    while net
+        .step_one()
+        .expect("no function in this net fails")
+        .is_some()
+    {
         fired += 1;
     }
     fired
@@ -147,8 +146,11 @@ fn the_weigh_example_fires() {
         does: Does::Read,
     });
     assert_eq!(net.enabled(), [weigh]);
-    assert!(net.is_enabled(weigh));
-    assert_eq!(net.step_one().expect("this body cannot fail"), Some(weigh));
+    assert!(net.transition_status(weigh).unwrap().enabled);
+    assert_eq!(
+        net.step_one().expect("this function cannot fail"),
+        Some(weigh)
+    );
 
     assert_eq!(net.count(inbox.id()), 0, "a reset arc emptied it");
     assert_eq!(net.count(config.id()), 1, "a read arc consumed nothing");
@@ -253,7 +255,7 @@ fn a_reset_arc_with_a_least_of_one_empties_its_place() {
 
 #[test]
 fn a_read_arc_reads_without_consuming() {
-    // What the body saw, and where it lay.
+    // What the transition function saw, and where it lay.
     let seen = Arc::new(Mutex::new(Vec::<(Config, usize)>::new()));
     let log = Arc::clone(&seen);
 
@@ -296,7 +298,7 @@ fn a_read_arc_reads_without_consuming() {
     assert_eq!(
         *seen.lock().unwrap(),
         [(Config { max_weight: 10.0 }, lies)],
-        "the body saw the token where it lies"
+        "the function saw the token where it lies"
     );
     assert_eq!(values(&net, out.id()), [10]);
 }
@@ -420,7 +422,7 @@ fn a_guard_that_says_no_leaves_a_transition_not_enabled() {
         .id();
     let mut net = b.build().unwrap();
 
-    assert!(!net.is_enabled(never));
+    assert!(!net.transition_status(never).unwrap().enabled);
     assert!(
         net.is_switched_on(never),
         "the switch is on; the guard says no"
@@ -452,11 +454,14 @@ fn a_guard_sees_every_token_an_arc_of_all_would_take() {
         .id();
     let mut net = b.build().unwrap();
 
-    assert!(!net.is_enabled(pairs_up), "one token is not two");
+    assert!(
+        !net.transition_status(pairs_up).unwrap().enabled,
+        "one token is not two"
+    );
     assert_eq!(net.step_one().unwrap(), None);
 
     net.put(inbox, 2);
-    assert!(net.is_enabled(pairs_up));
+    assert!(net.transition_status(pairs_up).unwrap().enabled);
     assert_eq!(net.step_one().unwrap(), Some(pairs_up));
     assert_eq!(values(&net, total.id()), [3]);
 }
@@ -642,7 +647,7 @@ fn switching_off_a_transition_stops_it_firing() {
 
     net.switch_off(copy).expect("a transition of this net");
     assert!(!net.is_switched_on(copy));
-    assert!(!net.is_enabled(copy));
+    assert!(!net.transition_status(copy).unwrap().enabled);
     assert!(net.enabled().is_empty());
     assert_eq!(net.step_one().unwrap(), None);
     assert_eq!(net.state_counter(), 1);
@@ -824,7 +829,7 @@ fn an_unknown_transition_is_rejected() {
     let mut net = b.build().unwrap();
     net.record_events(true);
 
-    assert!(!net.is_enabled(stranger));
+    assert_eq!(net.transition_status(stranger), None);
     assert!(!net.is_switched_on(stranger));
     assert!(matches!(
         net.fire(stranger),
@@ -838,7 +843,7 @@ fn an_unknown_transition_is_rejected() {
 }
 
 #[test]
-fn a_body_that_returns_err_has_its_inputs_back_and_leaves_the_net_usable() {
+fn a_transition_function_that_returns_err_has_its_inputs_back_and_leaves_the_net_usable() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -893,7 +898,7 @@ fn a_body_that_returns_err_has_its_inputs_back_and_leaves_the_net_usable() {
             Event::Failed {
                 firing,
                 transition: fussy,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: "refused".to_owned(),
                 put_back: vec![placed(0, inbox.id(), refused)],
                 abandoned: false,
@@ -910,11 +915,11 @@ fn a_body_that_returns_err_has_its_inputs_back_and_leaves_the_net_usable() {
     assert_eq!(net.counts().landed, 1);
 }
 
-/// A body that fails is no error of `fire`, which launched it: the
-/// failure is the firing's outcome, which `wait` hands back, and
+/// A transition function that fails is no error of `fire`, which launched
+/// it: the failure is the firing's outcome, which `wait` hands back, and
 /// `into_result` gives it as an error.
 #[test]
-fn a_failing_body_is_its_firing_s_outcome() {
+fn a_failing_transition_function_is_its_firing_s_outcome() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -950,11 +955,14 @@ fn a_failing_body_is_its_firing_s_outcome() {
         other => panic!("expected the firing's failure, got {other:?}"),
     }
     assert_eq!(net.counts().landed, 0);
-    assert!(net.is_enabled(fussy), "its input is back");
+    assert!(
+        net.transition_status(fussy).unwrap().enabled,
+        "its input is back"
+    );
 }
 
-/// A body keeps no state between firings, so a count of them is a token the
-/// body takes and hands on.
+/// A transition function keeps no state between firings, so a count of them
+/// is a token the function takes and hands on.
 #[test]
 fn a_count_of_firings_is_a_token() {
     let mut b = NetBuilder::new();
@@ -1004,11 +1012,10 @@ fn a_quiescent_net_fires_nothing() {
     assert_eq!(net.drain_events().count(), 0);
 }
 
-/// Two takes on one place take a token each; a take beside an arc that
-/// lends the token where it lies is refused. `tests/arcs_sharing_a_place.rs`
-/// holds the rest.
+/// Two takes on one place take a token each, and so do a take and a read:
+/// the read token stays. `tests/arcs_sharing_a_place.rs` holds the rest.
 #[test]
-fn two_takes_share_a_place_and_a_take_and_a_read_do_not() {
+fn two_takes_share_a_place_and_so_do_a_take_and_a_read() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -1026,7 +1033,10 @@ fn two_takes_share_a_place_and_a_take_and_a_read_do_not() {
         .id();
     let mut net = b.build().expect("two takes share a place");
     net.put(inbox, 1);
-    assert!(!net.is_enabled(twice), "one token for two arcs");
+    assert!(
+        !net.transition_status(twice).unwrap().enabled,
+        "one token for two arcs"
+    );
     net.put(inbox, 2);
     net.fire_and_wait(twice).unwrap();
     assert_eq!(net.count(inbox.id()), 0);
@@ -1036,6 +1046,7 @@ fn two_takes_share_a_place_and_a_take_and_a_read_do_not() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
+    b.port(inbox);
     b.transition(
         "Take and read",
         (
@@ -1045,29 +1056,35 @@ fn two_takes_share_a_place_and_a_take_and_a_read_do_not() {
         (out.named("out"),),
         |a: Lent<u32>, seen: &u32| (*a + *seen,),
     );
-    match b.build() {
-        Err(BuildError::ArcCannotSharePlace {
-            transition,
-            place,
-            kind,
-        }) => {
-            assert_eq!(transition, "Take and read");
-            assert_eq!(place, "Inbox");
-            assert_eq!(kind, READ);
-        }
-        other => panic!("expected a refusal of the shared place, got {other:?}"),
-    }
+    let mut net = b.build().expect("a take and a read share a place");
+    net.put(inbox, 1);
+    assert!(
+        !net.transition_status(net.transition_named("Take and read").unwrap())
+            .unwrap()
+            .enabled
+    );
+    net.put(inbox, 2);
+    net.fire_and_wait(net.transition_named("Take and read").unwrap())
+        .unwrap();
+    let left: Vec<u32> = net
+        .tokens(inbox.id())
+        .map(|(_, value)| *value.downcast_ref::<u32>().unwrap())
+        .collect();
+    assert_eq!(left, [2], "the read token stays");
+    let (_, value) = net.tokens(out.id()).next().unwrap();
+    assert_eq!(value.downcast_ref::<u32>(), Some(&3));
 }
 
-/// DESIGN §6.6: a body keeps no state between firings, so a net that does
-/// a body's work is a token it takes and passes on. A carried net fires on
-/// its own turn, never in a body's: `Feed` puts work in at one port, the
-/// net does it on its turns, and `Collect`, enabled once there is
-/// something at the other port, takes it out.
+/// DESIGN §4.4, §6.6: a transition function keeps no state between
+/// firings, so a net that does a function's work is a token it takes and
+/// passes on. A carried net fires on its own turn, never in a function's:
+/// `Feed` puts work in at one port, the net does it on its turns, and
+/// `Collect`, enabled once there is something at the other port, takes it
+/// out.
 #[test]
-fn a_net_carried_by_a_token_does_a_bodys_work_on_its_own_turns() {
+fn a_net_carried_by_a_token_does_a_transition_function_s_work_on_its_own_turns() {
     // The inner net triples whatever is put into its input place. The
-    // bodies that feed and empty it are outside it, at its ports.
+    // functions that feed and empty it are outside it, at its ports.
     let mut inner_b = NetBuilder::new();
     let inner_in = inner_b.place::<u32>("Inner in");
     let inner_out = inner_b.place::<u32>("Inner out");

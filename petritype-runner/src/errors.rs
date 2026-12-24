@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use petritype::{CommandError, EncapsulatedRefusal, Net, NetError, NetId, PressError};
+use petritype::{BuildError, CommandError, Net, NetError, NetId, PressError};
 
 use crate::protocol::ErrorCode;
 use crate::registry::LoadError;
@@ -26,9 +26,7 @@ pub(crate) enum CoreError<'a> {
     Press(&'a PressError),
 }
 
-/// The protocol code for a core or factory error. The message sent with it is
-/// the error's `Display`, but for a refusal of the rule of encapsulated nets
-/// ([`encapsulated_message`]).
+/// The protocol code for a core or factory error.
 pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
     match error {
         CoreError::Command(error) => match error {
@@ -36,20 +34,10 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             CommandError::NoSuchPlaceName { .. } => ErrorCode::UnknownPlace,
             CommandError::NoSuchTransitionName { .. } => ErrorCode::UnknownTransition,
             CommandError::NotSerializable { .. } => ErrorCode::NotSerializable,
-            // Also a nested token whose saved net the core refuses
-            // (PROTOCOL.md §12.5): an unknown template, a parameter the
-            // template does not declare, an unknown inner place, an inner
-            // token that does not decode. The core reports each through the
-            // token's `Deserialize`, so each is the token that did not
-            // decode.
-            CommandError::InvalidToken { .. } => ErrorCode::InvalidToken,
             // A name no parameter of the net goes by: the runtime can set
             // parameters (§6.4), the request named one that is not there.
             // The shared transcript `05_nested_nets.json` pins it.
             CommandError::NoSuchParamName { .. } => ErrorCode::InvalidParams,
-            // A parameter not given with `serializable_param` cannot cross
-            // the wire at all: this runtime cannot do it.
-            CommandError::ParamNotSerializable { .. } => ErrorCode::Unsupported,
             // The value is a request parameter that did not decode, not a
             // token: `invalid_params`.
             CommandError::InvalidParam { .. } => ErrorCode::InvalidParams,
@@ -62,10 +50,15 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // Also a filter whose `places` names a place the net does not
             // have, from `Net::query` and `Net::query_ids` (PROTOCOL.md
             // §13.2).
-            NetError::NoSuchPlace { .. } => ErrorCode::UnknownPlace,
+            NetError::NoSuchPlace { .. } | NetError::NoSuchPlaceName { .. } => {
+                ErrorCode::UnknownPlace
+            }
             NetError::UnknownTransition { .. } => ErrorCode::UnknownTransition,
             NetError::NoSuchToken { .. } => ErrorCode::UnknownToken,
             NetError::NoSuchParam { .. } => ErrorCode::Unsupported,
+            // A parameter's value that a save does not keep: the request's
+            // `value` is wrong.
+            NetError::ParamNotSerializable { .. } => ErrorCode::InvalidParams,
             // A write the rule of encapsulated nets refuses (PROTOCOL.md §3): an
             // `inject` outside the ports of an encapsulated net, at the top
             // level or by path, or at any place of a net inside an
@@ -78,13 +71,25 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // A token whose key its place cannot take, a number that is not
             // finite or a key function that panics on it: the token brought
             // is refused, as one that does not decode is.
-            NetError::KeyRefused(_) => ErrorCode::InvalidToken,
-            // A launch while a function the engine abandoned still runs
-            // (§6.3).
+            NetError::KeyRefused { .. } => ErrorCode::InvalidToken,
+            // Also a nested token whose saved net the core refuses
+            // (PROTOCOL.md §12.5): an unknown template, a parameter the
+            // template does not declare, an unknown inner place, an inner
+            // token that does not decode. The core reports each through the
+            // token's `Deserialize`, so each is the token that did not
+            // decode.
+            NetError::InvalidToken { .. } => ErrorCode::InvalidToken,
+            // A launch while a function the engine abandoned has not
+            // returned (§6.3).
             NetError::FunctionStillRunning(_) => ErrorCode::FunctionStillRunning,
             // A launch no thread can be had for: its transition is not
             // inline.
             NetError::ThreadUnavailable(_) => ErrorCode::ThreadUnavailable,
+            // A launch of an async transition function no executor took,
+            // and a wait the owner's thread would block for one: the host's
+            // executor.
+            NetError::NoSpawner(_) => ErrorCode::NoSpawner,
+            NetError::WaitWouldBlock(_) => ErrorCode::WaitWouldBlock,
             // The refusals of a launch, in the library's order (§6.3): held
             // still, not enabled, not due, outranked, waiting for a
             // free token, waiting for a thread.
@@ -169,12 +174,7 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // which stays, `tokens_being_read`, and one whose net has a
             // firing reserved or in flight, which stays too, `carrier_busy`;
             // a write at a port of a subnet a firing holds, `held_by_firing`.
-            PressError::Write(error) => match error {
-                NetError::TypeMismatch { .. } => ErrorCode::InvalidToken,
-                NetError::BeingRead { .. } => ErrorCode::TokensBeingRead,
-                NetError::InFlight { .. } => ErrorCode::CarrierBusy,
-                error => code_of(CoreError::Net(error)),
-            },
+            PressError::Write(error) => write_code(error),
             // A parameter as `set_param` answers it: a name the net has no
             // parameter by, or a value not of its type, `invalid_params`.
             PressError::SetParam(error) => match error {
@@ -190,14 +190,103 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
     }
 }
 
+/// The protocol code for one reason a write of tokens is refused for, an
+/// `inject`'s or a control's (PROTOCOL.md §3): a token of another type is
+/// `invalid_token`, one a firing reads `tokens_being_read`, and one whose net
+/// has a firing under way, coming in or going out, `carrier_busy`.
+pub(crate) fn write_code(reason: &NetError) -> ErrorCode {
+    match reason {
+        NetError::TypeMismatch { .. } => ErrorCode::InvalidToken,
+        NetError::BeingRead { .. } => ErrorCode::TokensBeingRead,
+        NetError::InFlight { .. } => ErrorCode::CarrierBusy,
+        reason => code_of(CoreError::Net(reason)),
+    }
+}
+
+/// The words of `error` for a reader outside the process (PROTOCOL.md §3):
+/// each place and transition by its name alone, a token by its number, and
+/// each net in the library's name for it, which a caller that knows the net
+/// renames ([`renamed`]); a factory's net that did not build, whose nets
+/// are not loaded, as the wire names such a net ([`load_words`]); and a
+/// control's own refusal and a request's filter in their own words.
+pub(crate) fn outside_words(error: CoreError<'_>) -> String {
+    match error {
+        CoreError::Command(error) => error.message_naming(None, None),
+        CoreError::Net(error) => error.message_naming(None, None),
+        CoreError::Load(error) => load_words(error),
+        CoreError::Filter(error) => error.to_string(),
+        CoreError::Press(error) => match error {
+            PressError::Fire(refused)
+            | PressError::Launch(refused)
+            | PressError::Cancel(refused)
+            | PressError::Write(refused)
+            | PressError::Switch(refused)
+            | PressError::SetParam(refused) => refused.message_naming(None, None),
+            other => other.to_string(),
+        },
+    }
+}
+
+/// `text`, words of a factory's, which names nets of its own alone: each by
+/// the core's id as one that is not loaded, and no other id it spells as the
+/// core's messages do ([`petritype::for_a_reader`]).
+pub(crate) fn of_nets_not_loaded(text: &str) -> String {
+    petritype::for_a_reader(text, &mut |_| {
+        WireNet::NotLoaded { template: None }.to_string()
+    })
+}
+
+/// The words of a factory's error: a net given to a place with a firing
+/// reserved or in flight, the transition by its name alone and each net of
+/// the way to it as a net that is not loaded; a launch or a cancel
+/// control's transition the net does not have, without its id; any other in
+/// its own words ([`of_nets_not_loaded`]).
+pub(crate) fn load_words(error: &LoadError) -> String {
+    if let LoadError::Build(
+        BuildError::LaunchControlNode { transition, .. }
+        | BuildError::CancelControlNode { transition, .. },
+    ) = error
+        && transition.starts_with("TransitionId(")
+    {
+        return error.to_string().replacen(
+            transition.as_str(),
+            "a transition this net does not have",
+            1,
+        );
+    }
+    let LoadError::Build(BuildError::InFlight {
+        transition,
+        name,
+        names,
+        ..
+    }) = error
+    else {
+        return of_nets_not_loaded(&error.to_string());
+    };
+    let words = error.to_string().replacen(
+        &format!("transition {name:?} ({transition:?})"),
+        &format!("transition {name:?}"),
+        1,
+    );
+    let nets: Vec<(&str, Named)> = names
+        .iter()
+        .flat_map(|names| {
+            std::iter::once(("in ", names.net.as_str()))
+                .chain(names.carrier.as_deref().map(|carrier| ("inside ", carrier)))
+        })
+        .map(|(lead, core)| (lead, Named::not_loaded_named(core)))
+        .collect();
+    renamed(&words, &nets)
+}
+
 /// How the runner's text names a net: the loaded net by the name `load`
 /// gave it, `net "controls"`; an inner net by its template and nested id,
 /// `net "Cabin" (nested_id 17)`, or by its nested id alone when no template
 /// built it, `the net with nested_id 17`; and a net that is not loaded, one
-/// a body built itself, say, `net "Cabin" (not loaded)`, or
+/// a transition function built itself, say, `net "Cabin" (not loaded)`, or
 /// `a net that is not loaded`. The core names a net with no template by
 /// its id's `Debug` form, `NetId(17)`, which the wire spells nowhere else.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum WireNet {
     /// The loaded net, by its name in `describe`.
     Loaded(&'static str),
@@ -263,7 +352,7 @@ impl fmt::Display for WireNet {
 }
 
 /// One net, as a refusal of the core's names it and as the wire does.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Named {
     /// The core's name for it: its template, or its id's `Debug` form.
     core: String,
@@ -275,7 +364,7 @@ impl Named {
     pub(crate) fn new(net: &Net, loaded: Option<&'static str>) -> Named {
         let template = net.template();
         Named {
-            core: template.map_or_else(|| format!("{:?}", net.id()), str::to_owned),
+            core: core_name(net),
             wire: match loaded {
                 Some(name) => WireNet::Loaded(name),
                 None => WireNet::Inner {
@@ -285,65 +374,68 @@ impl Named {
             },
         }
     }
-}
 
-/// The nets a refusal of a request's write can name: the net written to,
-/// and the nearest encapsulated net around it, if there is one.
-#[derive(Debug)]
-pub(crate) struct Reached {
-    pub(crate) net: Named,
-    pub(crate) around: Option<Named>,
-}
-
-/// The message of a [`NetError::EncapsulatedNet`] that a request's write met,
-/// the core's ([`NetError::message_naming`]) with each net named as the
-/// wire names it ([`WireNet`]).
-///
-/// A net is renamed only when it is the one `reached` expects there, under
-/// the core's name for it: the net written to for the refused net, and the
-/// nearest encapsulated net around it for the net of [`EncapsulatedRefusal::Around`].
-/// So a template that looks like an id names its own net. `None`, the
-/// message staying the core's, for any other error, for a name that is not
-/// the expected net's, and for a refusal no request meets: an import, and a
-/// body's ([`EncapsulatedRefusal::Undeclared`], [`EncapsulatedRefusal::Deeper`]).
-pub(crate) fn encapsulated_message(error: CoreError<'_>, reached: &Reached) -> Option<String> {
-    let (CoreError::Net(error) | CoreError::Command(CommandError::Net(error))) = error else {
-        return None;
-    };
-    let NetError::EncapsulatedNet {
-        net,
-        place: Some(_),
-        why,
-        ..
-    } = error
-    else {
-        return None;
-    };
-    let wire = |core: &str, named: Option<&Named>| {
-        named
-            .filter(|named| named.core == core)
-            .map(|named| named.wire.phrases())
-    };
-    let net = wire(net, Some(&reached.net))?;
-    let around = match why {
-        EncapsulatedRefusal::NotAPort => None,
-        EncapsulatedRefusal::Around { net: around } => Some(wire(around, reached.around.as_ref())?),
-        _ => return None,
-    };
-    Some(named_message(error, Some(&net), around.as_ref()))
-}
-
-/// [`NetError::message_naming`], each net given as the pair of phrases
-/// [`WireNet::phrases`] gives.
-pub(crate) fn named_message(
-    error: &NetError,
-    net: Option<&(String, String)>,
-    around: Option<&(String, String)>,
-) -> String {
-    fn pair(phrases: &(String, String)) -> (&str, &str) {
-        (&phrases.0, &phrases.1)
+    /// `net`, of the tree of the loaded net `loaded`, given by its id and
+    /// the name `load` gave it: that net by its name, and any other as a
+    /// net inside.
+    pub(crate) fn in_tree(net: &Net, (id, name): (NetId, &'static str)) -> Named {
+        Named::new(net, (net.id() == id).then_some(name))
     }
-    error.message_naming(net.map(pair), around.map(pair))
+
+    /// A net that is not loaded, which the core names `core`, its template
+    /// or its id's `Debug` form, and which is gone.
+    pub(crate) fn not_loaded_named(core: &str) -> Named {
+        Named {
+            core: core.to_owned(),
+            wire: WireNet::not_loaded(core, None),
+        }
+    }
+
+    /// `net`, which is not loaded: one a factory handed back, or a net
+    /// inside it.
+    pub(crate) fn not_loaded(net: &Net) -> Named {
+        Named {
+            core: core_name(net),
+            wire: WireNet::NotLoaded {
+                template: net.template().map(str::to_owned),
+            },
+        }
+    }
+
+    /// How the wire names it.
+    pub(crate) fn wire(&self) -> &WireNet {
+        &self.wire
+    }
+}
+
+/// The core's name for `net` in its sentences: its template, or its id's
+/// `Debug` form.
+fn core_name(net: &Net) -> String {
+    net.template()
+        .map_or_else(|| format!("{:?}", net.id()), str::to_owned)
+}
+
+/// `words`, a sentence of the core's, with each net of `nets`, in the order
+/// the sentence names them, named as the wire names it: where the core
+/// writes `{lead}net {core:?}`, `lead` being the words just before, as in
+/// `in net "NetId(9)"`, the sentence says `{lead}` and the wire's name. A
+/// net not found after the one before it is left in the core's words, and
+/// so is every net after it.
+pub(crate) fn renamed(words: &str, nets: &[(&str, Named)]) -> String {
+    let mut said = String::with_capacity(words.len());
+    let mut rest = words;
+    for (lead, named) in nets {
+        let core = format!("{lead}net {:?}", named.core);
+        let Some(at) = rest.find(&core) else {
+            break;
+        };
+        said.push_str(&rest[..at]);
+        said.push_str(lead);
+        said.push_str(&named.wire.to_string());
+        rest = &rest[at + core.len()..];
+    }
+    said.push_str(rest);
+    said
 }
 
 #[cfg(test)]
@@ -768,6 +860,40 @@ mod tests {
         );
     }
 
+    /// A launch of an async function no executor takes is `no_spawner`, and
+    /// a fire that would wait for one whose executor runs on the calling
+    /// thread is `wait_would_block`.
+    #[test]
+    fn an_async_launch_with_no_executor_or_a_wait_that_blocks_it_has_its_code() {
+        use petritype::{Launch, Loan, Spawner, TakeArc};
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("Inbox");
+        let out = b.place::<u32>("Out");
+        b.seed(inbox, [1]);
+        let fetch = b
+            .transition_async(
+                "Fetch",
+                (TakeArc::new(inbox).named("inbox"),),
+                (out.named("out").passing_on("inbox"),),
+                |n: Loan<u32>| async move { (n.pass_on(),) },
+            )
+            .id();
+        let mut n = b.build().unwrap();
+        assert_eq!(net(n.fire(fetch).unwrap_err()), ErrorCode::NoSpawner);
+        let tasks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = std::sync::Arc::clone(&tasks);
+        n.set_spawner(Spawner::on_calling_thread(move |task| {
+            kept.lock().unwrap().push(task);
+            Ok(())
+        }))
+        .unwrap();
+        assert_eq!(
+            net(n.fire_with(fetch, Launch::WAIT).unwrap_err()),
+            ErrorCode::WaitWouldBlock
+        );
+        assert_eq!(n.count(inbox.id()), 1, "refused before its launch");
+    }
+
     /// Each refusal of a named launch, produced the honest way, maps to its
     /// own code (PROTOCOL.md §3, §6.3): not enabled, outranked, waiting for
     /// a free token a reader holds, waiting for a thread, and a choice that
@@ -870,7 +996,7 @@ mod tests {
     }
 
     /// A net with one serializable place, its port, one plain place and one
-    /// serializable parameter, for errors produced the honest way.
+    /// parameter of a key type beside one of none, for errors produced the honest way.
     fn sample() -> Net {
         let mut b = NetBuilder::new();
         let numbers = b.place::<u32>("Numbers");
@@ -880,8 +1006,8 @@ mod tests {
         b.key(numbers, "n", |n: &u32| *n);
         b.key(numbers, "half", |n: &u32| f64::from(*n) / 2.0);
         b.key(numbers, "odd", |n: &u32| n % 2 == 1);
-        b.serializable_param("limit", 1_u32);
-        b.param("secret", "s3cret".to_owned());
+        b.param("limit", 1_u32);
+        b.param("season", "Autumn".to_owned());
         b.build().unwrap()
     }
 
@@ -961,7 +1087,7 @@ mod tests {
             let mut b = NetBuilder::new();
             let items = b.place::<u32>("Items");
             b.serializable(items);
-            b.serializable_param("size", Size(1));
+            b.param("size", Size(1));
             b.build()
         });
         let mut b = NetBuilder::new();
@@ -983,49 +1109,56 @@ mod tests {
 
     #[test]
     fn a_nested_token_the_core_refuses_is_invalid_token() {
-        assert!(inject_net(json!({"template": "Box", "marking": {"Items": [1]}})).is_ok());
-        for (saved, why) in [
+        let whole = json!({
+            "template": "Box", "marking": {"Items": [1]}, "params": {"size": 1}, "switched_on": {},
+        });
+        assert!(inject_net(whole.clone()).is_ok());
+        for (key, value, why) in [
+            ("template", json!("Crate"), "an unknown template"),
             (
-                json!({"template": "Crate", "marking": {}}),
-                "an unknown template",
-            ),
-            (
-                json!({"template": "Box", "marking": {}, "params": {"weight": 3}}),
+                "params",
+                json!({"size": 1, "weight": 3}),
                 "a parameter the template does not declare",
             ),
             (
-                json!({"template": "Box", "marking": {}, "params": {"size": "big"}}),
+                "params",
+                json!({"size": "big"}),
                 "a parameter value that does not decode",
             ),
+            ("params", json!({}), "a parameter left out"),
+            ("marking", json!({"Shelf": []}), "an unknown inner place"),
             (
-                json!({"template": "Box", "marking": {"Shelf": []}}),
-                "an unknown inner place",
-            ),
-            (
-                json!({"template": "Box", "marking": {"Items": ["one"]}}),
+                "marking",
+                json!({"Items": ["one"]}),
                 "an inner token that does not decode",
             ),
             (
-                json!({"template": "Box", "marking": {}, "switched_on": {"Pack": true}}),
+                "switched_on",
+                json!({"Pack": true}),
                 "an unknown inner transition",
             ),
         ] {
+            let mut saved = whole.clone();
+            saved[key] = value;
             let e = inject_net(saved).expect_err(why);
-            assert!(matches!(e, CommandError::InvalidToken { .. }), "{why}: {e}");
+            assert!(
+                matches!(e, CommandError::Net(NetError::InvalidToken { .. })),
+                "{why}: {e}"
+            );
             assert_eq!(command(e), ErrorCode::InvalidToken, "{why}");
         }
     }
 
-    /// A parameter the net has, given without `serializable_param`, cannot
-    /// cross the wire: this runtime cannot set it from there.
+    /// A value of the parameter's type that no save keeps is the request's
+    /// fault.
     #[test]
-    fn param_not_serializable_is_unsupported() {
-        let e = apply(JsonCommand::SetParam {
-            param: "secret".into(),
-            value: json!("new"),
-        });
-        assert!(matches!(e, CommandError::ParamNotSerializable { ref name } if name == "secret"));
-        assert_eq!(command(e), ErrorCode::Unsupported);
+    fn a_parameter_that_is_no_data_is_invalid_params() {
+        let mut b = NetBuilder::new();
+        b.param("limit", Some(1.0_f64));
+        let refused = b.build().unwrap().set_param("limit", Some(f64::NAN));
+        let refused = refused.unwrap_err();
+        assert!(matches!(refused, NetError::ParamNotSerializable { .. }));
+        assert_eq!(code_of(CoreError::Net(&refused)), ErrorCode::InvalidParams);
     }
 
     #[test]
@@ -1164,116 +1297,6 @@ mod tests {
         // Every other net is named in full each time.
         let loaded = WireNet::Loaded("controls");
         assert_eq!(phrases(loaded).1, "net \"controls\"");
-    }
-
-    fn refusal(net: &str, place: Option<&str>, why: EncapsulatedRefusal) -> NetError {
-        NetError::EncapsulatedNet {
-            net: net.into(),
-            place: place.map(str::to_owned),
-            act: "add tokens to",
-            why,
-        }
-    }
-
-    /// The bare post as the loaded net `controls`, a `Cabin` inside it.
-    fn reached(controls: &Net, cabin: &Net) -> Reached {
-        Reached {
-            net: Named::new(cabin, None),
-            around: Some(Named::new(controls, Some("controls"))),
-        }
-    }
-
-    #[test]
-    fn a_refusal_names_its_nets_as_the_wire_does_in_both_wrappings() {
-        let (controls, cabin) = (post(None), post(Some("Cabin")));
-        let reached = reached(&controls, &cabin);
-        let around = EncapsulatedRefusal::Around {
-            net: format!("{:?}", controls.id()),
-        };
-        let cabin_id = cabin.id();
-        for (why, said) in [
-            (
-                EncapsulatedRefusal::NotAPort,
-                format!(
-                    "cannot add tokens to \"Ledger\" from outside net \"Cabin\" (nested_id \
-                     {cabin_id}), which is encapsulated: from outside it, tokens are written only at \
-                     its ports, and \"Ledger\" is not one. Mark the place as a port, start the \
-                     net with the token in its definition, or declare the net exposed"
-                ),
-            ),
-            (
-                around,
-                format!(
-                    "cannot add tokens to \"Ledger\" of net \"Cabin\" (nested_id {cabin_id}): the \
-                     net is inside net \"controls\", which is encapsulated, so from outside net \
-                     \"controls\" nothing inside it is written. Put the token at a port of net \
-                     \"controls\" and let one of its transitions carry it in, or declare net \
-                     \"controls\" exposed"
-                ),
-            ),
-        ] {
-            let error = refusal("Cabin", Some("Ledger"), why);
-            assert_eq!(
-                encapsulated_message(CoreError::Net(&error), &reached).as_deref(),
-                Some(&said[..])
-            );
-            let error = CommandError::Net(error);
-            assert_eq!(
-                encapsulated_message(CoreError::Command(&error), &reached).as_deref(),
-                Some(&said[..])
-            );
-        }
-    }
-
-    #[test]
-    fn a_refusal_keeps_the_core_s_message_unless_it_names_the_nets_expected() {
-        let (controls, cabin) = (post(None), post(Some("Cabin")));
-        let reached = reached(&controls, &cabin);
-        let around = |net: &str| EncapsulatedRefusal::Around { net: net.into() };
-        let controls_id = format!("{:?}", controls.id());
-        for (error, why) in [
-            (
-                refusal("Galley", Some("Ledger"), EncapsulatedRefusal::NotAPort),
-                "another net written to",
-            ),
-            (
-                refusal(&controls_id, Some("Ledger"), EncapsulatedRefusal::NotAPort),
-                "the net around as the net written to",
-            ),
-            (
-                refusal("Cabin", Some("Ledger"), around("Cabin")),
-                "the net written to as the net around",
-            ),
-            (
-                refusal("Cabin", None, around(&controls_id)),
-                "an import, which no request makes",
-            ),
-            (
-                refusal("Cabin", Some("Ledger"), EncapsulatedRefusal::Undeclared),
-                "a body's",
-            ),
-            (
-                refusal("Cabin", Some("Ledger"), EncapsulatedRefusal::Deeper),
-                "a body's",
-            ),
-            (NetError::NoSuchParam { name: "x".into() }, "not a refusal"),
-        ] {
-            assert_eq!(
-                encapsulated_message(CoreError::Net(&error), &reached),
-                None,
-                "{why}"
-            );
-        }
-        let alone = Reached {
-            net: Named::new(&cabin, None),
-            around: None,
-        };
-        let error = refusal("Cabin", Some("Ledger"), around(&controls_id));
-        assert_eq!(
-            encapsulated_message(CoreError::Net(&error), &alone),
-            None,
-            "no encapsulated net around"
-        );
     }
 
     #[test]
@@ -1508,7 +1531,7 @@ mod tests {
                 "a parameter the net does not have",
             ),
             (
-                json!({"function": "equal", "key": "n", "parameter": "secret"}),
+                json!({"function": "equal", "key": "n", "parameter": "season"}),
                 "a parameter of another kind",
             ),
         ] {

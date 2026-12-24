@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Capacity, Does, FailureKind, Keys, OutrankedBy, PathStep, Topology};
+use super::{Does, FailureKind, Keys, OutrankedBy, PathStep, ThreadLimit, Topology};
 
 /// The answer to `get_state` (PROTOCOL.md §5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
-    /// Always 3 here ([`PROTOCOL_VERSION`](super::PROTOCOL_VERSION)).
+    /// Always 4 here ([`PROTOCOL_VERSION`](super::PROTOCOL_VERSION)).
     pub protocol_version: u32,
     /// `"rust"`.
     pub runtime: String,
@@ -21,9 +21,11 @@ pub struct State {
     /// See PROTOCOL.md §4; always 1 for an inner net.
     pub generation: u64,
     /// See PROTOCOL.md §4.
-    pub marking_version: u64,
+    pub marking_stamp: u64,
     /// See PROTOCOL.md §4.
     pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
     /// The clock the net goes by, the loaded net's for a net inside it.
     pub clock: Clock,
     /// The shape, by names.
@@ -37,9 +39,9 @@ pub struct State {
     /// The net's own firings whose functions the engine abandoned and which
     /// have not yet been told returned (§5, §6.3).
     pub abandoned: Vec<AbandonedFiring>,
-    /// The loaded net's capacity in threads and what of it is in use, the
-    /// same in every net's state (§5).
-    pub capacity: Capacity,
+    /// The loaded net's thread limit, threads in use and refusal of a
+    /// thread, the same in every net's state (§5).
+    pub threads: ThreadLimit,
     /// The inner net's path, for the state of an inner net (§12.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<Vec<PathStep>>,
@@ -56,6 +58,167 @@ pub struct State {
     /// as it was when they took their tokens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_by: Vec<Holder>,
+    /// What the net waits for, a reading (PROTOCOL.md §4, §5); absent where
+    /// nothing waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Waiting>,
+}
+
+/// What a net waits for, as its library answers it (PROTOCOL.md §5
+/// `waiting`): its `kind`, `words` for people, and the fields that kind
+/// carries, each absent where it has none. Paths run from the loaded net
+/// down, whichever net's state or line carries them, each with the nested
+/// id of the net it leads to; both are absent for the loaded net.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    /// Which of the six it is.
+    pub kind: WaitingKind,
+    /// The runtime's sentence for people, which ends where it is.
+    pub words: String,
+    /// The firing reserved, between tries, or whose try or deadline is due.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firing: Option<u64>,
+    /// The transition, by its name in its net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<String>,
+    /// The way down to the net it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<PathStep>>,
+    /// That net's nested id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_id: Option<String>,
+    /// For the clock, the instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// For the clock, what is due then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<WaitingDue>,
+    /// For the clock, whether it is the deadline of a firing between tries
+    /// whose transition is switched off; always sent on a clock wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switched_off: Option<bool>,
+    /// For a launch, what the net waits for on the clock beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<Box<Waiting>>,
+    /// For a free token or a net held still, the token; absent of kind `held`
+    /// where the net whose state it is, at `path`, is itself held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<WaitingToken>,
+    /// For a free token, what the transition would do with it.
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    pub token_use: Option<WaitingUse>,
+    /// For a free token or a net held still, the firing that holds it; for a
+    /// thread, the firing that has one; for the clock, the firing that holds
+    /// the net what is due is in, absent where none does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<WaitingHolder>,
+}
+
+/// The kinds of [`Waiting`], in the order the first that holds is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingKind {
+    /// A firing reserved waits for its launch.
+    Launch,
+    /// In the state of a net inside only: all it would launch waits for a
+    /// thread that a firing outside it has.
+    Thread,
+    /// Something due later on the clock.
+    Clock,
+    /// A firing between tries waits for its switch.
+    Switch,
+    /// A transition waits for a token in use.
+    FreeToken,
+    /// A net a firing holds still has something enabled: one a token carries,
+    /// or, with no `token`, the net whose state it is, which may have a firing
+    /// reserved instead.
+    Held,
+}
+
+/// What is due on the clock a [`Waiting`] waits for, its
+/// [`what`](Waiting::what).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingDue {
+    /// A timed transition, enabled, is due to fire.
+    Fire,
+    /// A transition that reads external state is asked again.
+    Recheck,
+    /// A firing's next try.
+    Try,
+    /// A firing's net-time deadline.
+    Deadline,
+}
+
+/// What a transition that waits for a free token would do with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingUse {
+    /// Take it.
+    Take,
+    /// Read it.
+    Read,
+    /// Have its reset arc's filter over all handed it.
+    Handed,
+    /// None of those: another token at one of its places.
+    AtPlace,
+}
+
+/// A token a [`Waiting`] names: `{place, port?, id}`, a port's by its
+/// pair, its id a string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingToken {
+    /// The place, or the subnet place whose port it is.
+    pub place: String,
+    /// The port, for a token at one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// Its id there.
+    pub id: String,
+}
+
+/// The firing that holds a token a [`Waiting`] names, has the thread one
+/// waits for, or holds the net something one of kind `clock` names is due
+/// in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingHolder {
+    /// The firing, in its net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firing: Option<u64>,
+    /// Its transition, by its name in its net.
+    pub transition: String,
+    /// The way down to its net from the loaded net.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<PathStep>>,
+    /// That net's nested id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_id: Option<String>,
+    /// How it holds the token, the thread or the net.
+    pub state: WaitingHolderState,
+    /// Whether its cancel was asked and it has not ended: `true` on the wire
+    /// once it was, the key absent otherwise (§6.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
+}
+
+/// How a firing holds what a [`Waiting`] names it for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitingHolderState {
+    /// The firing reads it.
+    Reads,
+    /// The firing's function, abandoned, keeps it.
+    Keeps,
+    /// A firing in flight in a net the token carries, or with the thread;
+    /// or, of a net something is due or enabled in, one that has taken the
+    /// token that carries it or has an arc on a port of its subnet.
+    InFlight,
+    /// A firing reserved in a net the token carries; or, of a net something
+    /// is due or enabled in, holding it as one in flight does.
+    Reserved,
+    /// A firing between tries, in a net the token carries or holding a net as
+    /// one reserved does.
+    BetweenTries,
 }
 
 /// The clock a net goes by, as a state tells it: `{"kind": "real", "now"}`
@@ -107,7 +270,7 @@ impl Serialize for Rate {
 }
 
 /// A firing that holds a net or a token, as a `held_by` names it:
-/// reserved, in flight, or its function, abandoned, still running.
+/// reserved, in flight, or its function, abandoned, not yet returned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Holder {
     /// The firing's id, in the net it is a firing of.
@@ -125,6 +288,10 @@ pub struct Holder {
     /// is, the key absent otherwise.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub between_tries: bool,
+    /// Whether its cancel was asked and it has not ended: `true` on the wire
+    /// once it was, the key absent otherwise (§6.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
 }
 
 /// One transition's state (PROTOCOL.md §5.2).
@@ -133,7 +300,8 @@ pub struct TransitionState {
     /// The on/off switch.
     pub switched_on: bool,
     /// Whether it could fire now: switched on, its arcs and guard
-    /// satisfied, and fewer firings in flight than its auto-concurrency.
+    /// satisfied, and fewer firings reserved, in flight or between tries
+    /// than its auto-concurrency.
     pub enabled: bool,
     /// How many more of its firings could start now.
     pub enabling_degree: u32,
@@ -157,7 +325,8 @@ pub struct TransitionState {
     /// in its net firable or with a firing in flight.
     pub firable: bool,
     /// Whether it waits for a thread: firable, its tokens free, and its
-    /// body does not fit the capacity in threads.
+    /// transition function does not fit the thread limit, or needs a
+    /// thread while the system refuses one (`threads.refused`).
     pub waiting_for_thread: bool,
     /// The priority of its binding, the oldest; omitted for a
     /// transition with no binding, and for one whose priority function
@@ -168,6 +337,17 @@ pub struct TransitionState {
     /// What holds it back by priority, when it is enabled and not firable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outranked_by: Option<OutrankedBy>,
+    /// Whether its guard or a filter panicked as its enabling was worked
+    /// out: not enabled where no binding was found before it, and beside an
+    /// `enabling_degree` of 1 or more, `firable` as for that binding, where
+    /// it stopped the count of the degree; written only when it did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabling_failed: bool,
+    /// Whether its binding function failed as its enabling was worked out,
+    /// a panic or an answer it may not give, told as `enabling_failed` is;
+    /// written only when it did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binding_failed: bool,
     /// Whether its priority function failed; written only when it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub priority_failed: bool,
@@ -304,6 +484,10 @@ pub struct ReservedFiring {
     /// a firing alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub times: Option<u32>,
+    /// Whether its cancel was asked and it has not ended: `true` on the wire
+    /// once it was, the key absent otherwise (§6.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
 }
 
 /// One firing in flight, in its transition's state.
@@ -341,9 +525,14 @@ pub struct InFlightFiring {
     /// tries, the tries made so far, always written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub try_number: Option<u32>,
-    /// When its next try is due, written for a firing between tries alone.
+    /// When its next try is due, or would have been, where its cancel was
+    /// asked; written for a firing between tries alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_try_at: Option<String>,
+    /// Whether its cancel was asked and it has not ended: `true` on the wire
+    /// once it was, the key absent otherwise (§6.3).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
 }
 
 /// One token of a firing in flight: its arc, its place and what the arc
@@ -405,6 +594,9 @@ pub struct SubnetEntry {
     /// The template that built it, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// Its own `marking_stamp` (PROTOCOL.md §4), as its state says it: a
+    /// reader that holds the net knows whether to read it again.
+    pub marking_stamp: u64,
     /// How many tokens its own places hold, its ports included; those of a
     /// subnet of its own are counted in that subnet's entry. A hint.
     pub count: usize,
@@ -479,12 +671,15 @@ pub struct InnerNet {
     /// The template that built it, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// Its own `marking_stamp` (PROTOCOL.md §4), as its state says it: a
+    /// reader that holds the net knows whether to read it again.
+    pub marking_stamp: u64,
     /// How many tokens it holds, over all its places: a hint for a badge,
     /// read with the outer state.
     pub count: usize,
 }
 
-/// A firing whose function the engine abandoned, still running
+/// A firing whose function the engine abandoned, not yet returned
 /// (PROTOCOL.md §5, §6.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AbandonedFiring {
@@ -527,7 +722,7 @@ pub struct Progress {
 pub struct Counts {
     /// Reserved: their tokens taken.
     pub reserved: u64,
-    /// Launched: their bodies started.
+    /// Launched: their transition functions started.
     pub launched: u64,
     /// Landed: their outputs placed.
     pub landed: u64,
@@ -639,6 +834,7 @@ mod tests {
                 nested_id: "3".into(),
                 path: vec![cabin()],
                 template: None,
+                marking_stamp: 4,
                 count: 0,
             }],
             ..token
@@ -646,7 +842,8 @@ mod tests {
         assert_eq!(
             to_value(&held)["nets"],
             json!([{"name": "cabin", "nested_id": "3",
-                    "path": [{"place": "Depot", "token": "17", "net": "cabin"}], "count": 0}])
+                    "path": [{"place": "Depot", "token": "17", "net": "cabin"}],
+                    "marking_stamp": 4, "count": 0}])
         );
     }
 
@@ -694,6 +891,7 @@ mod tests {
                     place: "Level 3".into(),
                 }],
                 template: Some("Level".into()),
+                marking_stamp: 7,
                 count: 2,
             },
             ports: BTreeMap::from([(
@@ -711,7 +909,7 @@ mod tests {
         assert_eq!(
             value,
             json!({"subnet": {"nested_id": "5", "path": [{"place": "Level 3"}], "template": "Level",
-                              "count": 2},
+                              "marking_stamp": 7, "count": 2},
                    "ports": {"Lobby": {"count": 1, "tokens": []}}})
         );
         let back: PlaceEntry = serde_json::from_value(value).unwrap();
@@ -899,6 +1097,7 @@ mod tests {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                cancel_asked: false,
             }],
             in_flight: vec![InFlightFiring {
                 deadline_at: None,
@@ -911,6 +1110,7 @@ mod tests {
                 times: None,
                 try_number: None,
                 next_try_at: None,
+                cancel_asked: false,
             }],
             between_tries: Vec::new(),
             counts: Counts {
@@ -923,6 +1123,8 @@ mod tests {
             waiting_for_thread: false,
             priority: None,
             outranked_by: None,
+            enabling_failed: false,
+            binding_failed: false,
             priority_failed: false,
             held_back: None,
         };
@@ -935,6 +1137,45 @@ mod tests {
         );
         let back: TransitionState = serde_json::from_str(&text).unwrap();
         assert_eq!(back, state);
+        assert!(!text.contains("enabling_failed"), "{text}");
+        let failed = TransitionState {
+            enabling_failed: true,
+            ..state
+        };
+        let text = serde_json::to_string(&failed).unwrap();
+        assert!(
+            text.ends_with(r#""firable":false,"waiting_for_thread":false,"enabling_failed":true}"#),
+            "written only while it holds: {text}"
+        );
+        let back: TransitionState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, failed);
+    }
+
+    /// A transition's state carries `binding_failed` only while its
+    /// binding function fails, after `enabling_failed` and before
+    /// `priority_failed`, and is read back as written (PROTOCOL.md §5.2).
+    #[test]
+    fn a_transition_state_carries_binding_failed_only_while_it_holds() {
+        let written = concat!(
+            r#"{"switched_on":true,"enabled":false,"enabling_degree":0,"#,
+            r#""waiting_for_free_token":false,"reserved":[],"in_flight":[],"between_tries":[],"#,
+            r#""counts":{"reserved":0,"launched":0,"landed":0,"failed":0},"firable":false,"#,
+            r#""waiting_for_thread":false,"enabling_failed":true,"binding_failed":true,"#,
+            r#""priority_failed":true}"#
+        );
+        let read: TransitionState = serde_json::from_str(written).unwrap();
+        assert!(read.binding_failed);
+        assert_eq!(serde_json::to_string(&read).unwrap(), written);
+        let unfailed = TransitionState {
+            enabling_failed: false,
+            binding_failed: false,
+            priority_failed: false,
+            ..read
+        };
+        let text = serde_json::to_string(&unfailed).unwrap();
+        assert!(!text.contains("binding_failed"), "{text}");
+        let back: TransitionState = serde_json::from_str(&text).unwrap();
+        assert!(!back.binding_failed, "absent reads as false");
     }
 
     /// A net's progress always carries `last_landed` and

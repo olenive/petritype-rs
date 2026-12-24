@@ -1,12 +1,13 @@
 //! Readers and takers: a read holds a share of its token in the firing until it
-//! lands, so readers overlap and every body runs off the net; a taker passes
-//! over a token being read for the oldest free one; a transition that fits only
-//! tokens being read is enabled and cannot launch; and every act that needs a
-//! token alone passes over or refuses one a reader holds, naming the firing.
+//! lands, so readers overlap and every transition function runs off the
+//! net; a taker passes over a token being read for the oldest free one; a
+//! transition that fits only tokens being read is enabled and cannot
+//! launch; and every act that needs a token alone passes over or refuses
+//! one a reader holds, naming the firing.
 //!
 //! A firing stays in flight until a call that lands lands it, so one whose
-//! body has returned holds its tokens across calls that land nothing; a
-//! body whose firing must stay in flight across a `fire`, a `step` or a
+//! function has returned holds its tokens across calls that land nothing; a
+//! function whose firing must stay in flight across a `fire`, a `step` or a
 //! `wait` waits at a gate until the test lets it through, never in a sleep.
 
 use std::num::NonZeroUsize;
@@ -16,17 +17,17 @@ use std::sync::{Arc, Mutex};
 
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{
-    Command, CommandError, Does, Event, Filter, Firing, InhibitorArc, Inputs, Launch, Lent, Net,
-    NetBuilder, NetError, Outcome, PathStep, PlaceRef, ReadArc, ResetArc, Stepping, SurveyArc,
-    TakeArc, TokenId, TransitionId, Waited,
+    Command, CommandError, Does, Event, Filter, Firing, HolderState, InhibitorArc, Inputs, Launch,
+    Lent, Net, NetBuilder, NetError, Outcome, PathStep, PlaceRef, ReadArc, ResetArc, Stepping,
+    SurveyArc, TakeArc, TokenId, TokenUse, TransitionId, Waited,
 };
 
 mod support;
 use support::Waiting;
-use support::gate::{Gate, InTurn, PATIENCE};
+use support::gate::{Gate, InTurn, PATIENCE, Returns};
 
-/// Room for every body a test here holds in flight at once: no test here
-/// is about the capacity in threads.
+/// Room for every transition function a test here holds in flight at once:
+/// no test here is about the thread limit.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,
@@ -40,7 +41,7 @@ fn lands(net: &mut Net, firing: &Firing) {
     assert!(outcomes[0].landed(), "{outcomes:?}");
 }
 
-/// A body's failure.
+/// A transition function's failure.
 #[derive(Debug)]
 struct Refused;
 
@@ -92,10 +93,10 @@ fn cannot_launch(error: &NetError, transition: TransitionId, reader: TransitionI
 }
 
 /// `Stock` of numbers, `Look` and `Peek`, which each take a ticket and read
-/// the oldest number, each body waiting at its gate, and `Take`, which
-/// takes one into `Out`. `Look` has one ticket, and `Peek` none until the
-/// program puts one in `Peeks`. Exposed, so that the program may write
-/// anywhere.
+/// the oldest number, each transition function waiting at its gate, and
+/// `Take`, which takes one into `Out`. `Look` has one ticket, and `Peek`
+/// none until the program puts one in `Peeks`. Exposed, so that the program
+/// may write anywhere.
 struct Shelf {
     net: Net,
     stock: PlaceRef<u32>,
@@ -212,7 +213,10 @@ fn a_taker_passes_over_a_token_being_read_for_the_oldest_free_one() {
 
     // Only 1 is left, and Look reads it.
     assert_eq!(values(&net, stock), [1]);
-    assert!(net.is_enabled(take), "1 is still in its place");
+    assert!(
+        net.transition_status(take).unwrap().enabled,
+        "1 is still in its place"
+    );
     assert!(cannot_launch(
         &net.fire(take).map(drop).unwrap_err(),
         take,
@@ -238,10 +242,10 @@ fn a_taker_passes_over_a_token_being_read_for_the_oldest_free_one() {
     assert_eq!(ids(&net, out)[3], one, "passed on, its id kept");
 }
 
-/// In the concurrent driver a reader holds its token while its body runs on
-/// a worker, and a taker takes the next token meanwhile: `Look` waits until
-/// `Take` has taken a number, which it could not do were `Look` run inside
-/// its launch, or did `Take` wait for the front token.
+/// In the concurrent driver a reader holds its token while its transition
+/// function runs on a worker, and a taker takes the next token meanwhile:
+/// `Look` waits until `Take` has taken a number, which it could not do were
+/// `Look` run inside its launch, or did `Take` wait for the front token.
 #[test]
 fn the_concurrent_driver_takes_the_next_token_while_a_reader_holds_the_first() {
     let (took, heard) = mpsc::channel::<u32>();
@@ -312,8 +316,8 @@ fn a_reset_arc_waits_while_a_token_it_would_take_is_being_read() {
     let pairs = b.place::<u32>("Pairs");
     let small = || Filter::function("small", |n: &u32| *n < 10);
     b.seed(looks, [(), (), ()]);
-    // One reader is in flight at a time, each body waiting at the next gate
-    // in turn.
+    // One reader is in flight at a time, each transition function waiting
+    // at the next gate in turn.
     let gates = [Gate::new(), Gate::new(), Gate::new()];
     let turns = InTurn::new(&gates);
     let (big_gate, look_gate) = (turns.clone(), turns);
@@ -384,7 +388,10 @@ fn a_reset_arc_waits_while_a_token_it_would_take_is_being_read() {
     net.remove(bin.id(), ids(&net, bin)[0]).unwrap();
     let reading_four = net.fire(look).unwrap().expect("named");
     assert_eq!(values(&net, bin), [4, 5], "Look reads 4");
-    assert!(net.is_enabled(sweep), "enabled meanwhile");
+    assert!(
+        net.transition_status(sweep).unwrap().enabled,
+        "enabled meanwhile"
+    );
     assert!(cannot_launch(
         &net.fire(sweep).map(drop).unwrap_err(),
         sweep,
@@ -395,7 +402,10 @@ fn a_reset_arc_waits_while_a_token_it_would_take_is_being_read() {
     // A weighted take passes over 4 too, and finds one free token, short of
     // two.
     net.switch_on(pair).unwrap();
-    assert!(net.is_enabled(pair), "two tokens are there");
+    assert!(
+        net.transition_status(pair).unwrap().enabled,
+        "two tokens are there"
+    );
     assert!(cannot_launch(
         &net.fire(pair).map(drop).unwrap_err(),
         pair,
@@ -434,8 +444,8 @@ fn a_survey_holds_what_it_was_handed_and_an_inhibitor_arc_holds_nothing() {
     let out = b.place::<u32>("Out");
     b.seed(stock, [1, 2, 3]);
     b.seed(gos, [(), (), ()]);
-    // Each body waits at a gate of its own, so that the three are in flight
-    // at once and end in the order the test lets them.
+    // Each transition function waits at a gate of its own, so that the
+    // three are in flight at once and end in the order the test lets them.
     let (looking, fumbling, surveying) = (Gate::new(), Gate::new(), Gate::new());
     let (look_gate, fumble_gate, survey_gate) =
         (looking.clone(), fumbling.clone(), surveying.clone());
@@ -524,7 +534,8 @@ fn a_survey_holds_what_it_was_handed_and_an_inhibitor_arc_holds_nothing() {
     lands(&mut net, &reading);
 
     // An inhibitor arc in flight holds nothing: Quiet's firing is in flight
-    // until a call lands it, whether its body has returned or not.
+    // until a call lands it, whether its transition function has returned
+    // or not.
     let quieting = net.fire(quiet).unwrap().expect("named");
     net.remove(stock.id(), three)
         .expect("an inhibitor arc holds nothing");
@@ -611,8 +622,8 @@ fn the_program_may_not_remove_replace_or_set_a_token_being_read() {
 }
 
 /// A wiring struct's field of `&'a T` holds its token in the firing as a
-/// tuple's `&T` does, and its body runs on a thread other than the
-/// caller's.
+/// tuple's `&T` does, and its transition function runs on a thread other
+/// than the caller's.
 #[test]
 fn a_wiring_field_that_reads_holds_its_token_until_the_firing_lands() {
     #[derive(Inputs)]
@@ -677,12 +688,32 @@ fn worker(jobs: u32, started: Option<Arc<AtomicBool>>) -> Net {
     b.build().expect("a worker")
 }
 
+/// [`worker`], `Work`'s function passing `gate` first.
+fn held_worker(jobs: u32, gate: &Gate) -> Net {
+    let mut b = NetBuilder::new();
+    let todo = b.place::<u32>("Todo");
+    let done = b.place::<u32>("Done");
+    b.port(todo);
+    b.seed(todo, 0..jobs);
+    let gate = gate.clone();
+    b.transition(
+        "Work",
+        (TakeArc::new(todo).named("todo"),),
+        (done.named("done").passing_on("todo"),),
+        move |n: Lent<u32>| {
+            gate.pass();
+            (n.pass_on(),)
+        },
+    );
+    b.build().expect("a worker")
+}
+
 fn count(net: &Net, place: &str) -> usize {
     net.count(net.place_named(place).expect("the place"))
 }
 
 /// `Yard`, a take-turns place of one worker net with a job to do, and
-/// `Look`, which reads it, its body waiting at `gate`.
+/// `Look`, which reads it, its transition function waiting at `gate`.
 fn yard(gate: Gate) -> (Net, PlaceRef<Net>, TransitionId) {
     let mut b = NetBuilder::new();
     b.exposed();
@@ -762,7 +793,7 @@ fn a_carrier_a_reader_holds_is_not_reached_into_nor_stepped() {
 }
 
 /// Two readers of one carrier in flight at once, each lent the net: each
-/// body waits at the gate until both have launched.
+/// transition function waits at the gate until both have launched.
 #[test]
 fn two_readers_of_one_carrier_overlap() {
     let gate = Gate::new();
@@ -889,7 +920,8 @@ struct Harbour {
     unload: TransitionId,
 }
 
-fn harbour() -> Harbour {
+/// [`Harbour`], `Inspect`'s function passing `gate` first.
+fn harbour(gate: &Gate) -> Harbour {
     let mut inner = NetBuilder::new();
     let cargo = inner.place::<u32>("Cargo");
     let checks = inner.place::<()>("Checks");
@@ -904,7 +936,10 @@ fn harbour() -> Harbour {
                 ReadArc::new(cargo).named("cargo"),
             ),
             (),
-            |_: Lent<()>, _: &u32| {},
+            {
+                let gate = gate.clone();
+                move |_: Lent<()>, _: &u32| gate.pass()
+            },
         )
         .id();
     let ship = inner.build().expect("a ship");
@@ -945,12 +980,13 @@ fn harbour() -> Harbour {
 /// program launched through a scope, as it does in the concurrent driver:
 /// `Unload` stays enabled, at degree 0, waiting for a free token, cannot
 /// launch, and `fire` says why, naming the net and the firing; the net's
-/// choice goes no further, and says so. Calls of the net around land
-/// nothing inside, so the inner firing stays in flight until the ship's net
-/// lands it; then `Unload` takes the ship and its removal lands. A run
-/// takes the inner firing over instead, lands it and goes on to `Unload`.
+/// choice goes no further, and says so, while the inner firing's function
+/// is held. Once it has returned, a fire of `Unload` around lands it first
+/// (`firing.md` 2), then takes the ship, and its removal lands. A run takes
+/// the inner firing over instead, lands it and goes on to `Unload`.
 #[test]
 fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
+    let gate = Gate::new();
     let Harbour {
         mut net,
         yard,
@@ -958,7 +994,7 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
         cargo,
         inspect,
         unload,
-    } = harbour();
+    } = harbour(&gate);
     let carrier = ids(&net, yard)[0];
     let ship = net.nested(yard.id(), carrier).unwrap()[0].1.id();
     let inspecting = net
@@ -968,8 +1004,9 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
         .expect("named");
 
     assert_eq!(net.enabled(), [unload], "the ship is in its place");
-    assert_eq!(net.enabling_degree(unload), 0, "and its net is firing");
-    assert!(net.is_waiting_for_free_token(unload));
+    let status = net.transition_status(unload).unwrap();
+    assert_eq!(status.enabling_degree, 0, "and its net is firing");
+    assert!(status.waiting_for_free_token);
     let refused = net.fire(unload).unwrap_err();
     assert!(
         matches!(
@@ -986,22 +1023,46 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
         Err(NetError::CarrierBusy { .. })
     ));
     assert_eq!(net.step_one().unwrap(), None);
-    let why = net.waiting().expect("Unload waits");
-    assert!(
-        why.contains("\"Unload\"") && why.contains("\"Inspect\""),
-        "{why}"
+    let Some(petritype::Waiting::FreeToken(free)) = net.waiting() else {
+        panic!("Unload waits")
+    };
+    assert_eq!(
+        (
+            free.transition,
+            free.token_use,
+            free.token.place,
+            free.token.id
+        ),
+        (unload, TokenUse::Take, yard.id(), carrier)
+    );
+    let holder = free.holder.expect("Inspect holds the ship");
+    assert_eq!(
+        (holder.transition, holder.state, holder.path),
+        (
+            inspect,
+            HolderState::InFlight,
+            Some(vec![PathStep::Token {
+                place: yard.id(),
+                token: carrier,
+                net: String::new()
+            }])
+        )
     );
     assert_eq!(ids(&net, yard), [carrier], "nothing moved");
     assert!(inspecting.outcome().is_none(), "Inspect is in flight still");
 
-    net.nested_scope(yard.id(), carrier, |nets| {
-        lands(nets[0].1, &inspecting);
-    })
-    .expect("the ship");
-    assert_eq!(net.waiting(), None);
-    assert_eq!(net.enabling_degree(unload), 1);
-    assert!(!net.is_waiting_for_free_token(unload));
-    net.fire_and_wait(unload).expect("the ship is free now");
+    let returns = Returns::of(&mut net);
+    gate.open();
+    returns.next();
+    assert!(
+        net.transition_status(unload)
+            .unwrap()
+            .waiting_for_free_token,
+        "Inspect returned, not landed"
+    );
+    net.fire_and_wait(unload)
+        .expect("the fire lands Inspect, and the ship is free");
+    assert!(inspecting.outcome().is_some_and(Outcome::landed));
     let docked_ship = ids(&net, docked)[0];
     let nets = net.nested(docked.id(), docked_ship).unwrap();
     assert_eq!(nets[0].1.count(cargo.id()), 0, "the cargo removed");
@@ -1015,7 +1076,7 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
         cargo,
         inspect,
         ..
-    } = harbour();
+    } = harbour(&Gate::opened());
     let carrier = ids(&net, yard)[0];
     let inspecting = net
         .nested_scope(yard.id(), carrier, |nets| nets[0].1.fire(inspect))
@@ -1036,11 +1097,13 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
 }
 
 /// Two worker nets in a passive yard, the older with its one job launched
-/// by the program: a read arc passes it over for the other, a survey
-/// leaves it out of its list, a reset arc waits for it, and an inhibitor
-/// arc counts it, as `enabled` does.
+/// by the program and held: a read arc passes it over for the other, a
+/// survey leaves it out of its list, a reset arc waits for it, and an
+/// inhibitor arc counts it, as `enabled` does. Once the job has returned,
+/// a fire of the reset arc's transition lands it first and takes both.
 #[test]
 fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_flight() {
+    let gate = Gate::new();
     let looked = Arc::new(Mutex::new(Vec::new()));
     let (seen, listed) = (Arc::clone(&looked), Arc::clone(&looked));
     let mut b = NetBuilder::new();
@@ -1048,7 +1111,7 @@ fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_fl
     let yard = b.place_nested::<Net>("Yard");
     let tickets = b.place::<()>("Tickets");
     let swept = b.place_nested::<Net>("Swept");
-    b.seed(yard, [worker(1, None), worker(2, None)]);
+    b.seed(yard, [held_worker(1, &gate), worker(2, None)]);
     b.seed(tickets, [(), (), ()]);
     b.stepping(yard, Stepping::Passive);
     b.stepping(swept, Stepping::Passive);
@@ -1104,8 +1167,7 @@ fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_fl
         .1
         .transition_named("Work")
         .unwrap();
-    // Calls of the net around land nothing inside, so Work stays in flight
-    // until the worker's net lands it.
+    // Held, so that Work stays in flight across the calls around.
     let working = net
         .nested_scope(yard.id(), older, |nets| nets[0].1.fire_with(work, ROOM))
         .expect("the older worker")
@@ -1125,26 +1187,577 @@ fn every_arc_but_an_inhibitor_passes_over_a_carrier_whose_net_has_a_firing_in_fl
         [vec![2], vec![2]],
         "the older, its job out, passed over by both"
     );
-    assert!(net.is_enabled(sweep), "both workers are in their place");
-    assert!(!net.is_enabled(quiet), "the inhibitor arc counts both");
+    assert!(
+        net.transition_status(sweep).unwrap().enabled,
+        "both workers are in their place"
+    );
+    assert!(
+        !net.transition_status(quiet).unwrap().enabled,
+        "the inhibitor arc counts both"
+    );
     assert!(matches!(
         net.fire(sweep),
         Err(NetError::CarrierBusy { busy, ref path, .. })
             if busy == work && path[0] == PathStep::Token { place: yard.id(), token: older, net: String::new() }
     ));
 
-    net.nested_scope(yard.id(), older, |nets| lands(nets[0].1, &working))
-        .expect("the older worker");
-    net.fire_and_wait(sweep).expect("both at rest");
+    let returns = Returns::of(&mut net);
+    gate.open();
+    returns.next();
+    net.fire_and_wait(sweep)
+        .expect("the fire lands Work, and both are at rest");
+    assert!(working.outcome().is_some_and(Outcome::landed));
     assert_eq!(net.count(swept.id()), 2);
+}
+
+/// Workers with 1, 3 and 2 jobs in a passive yard, `Work` launched by the
+/// program, taking a job, in the first, and in the second where it is `busy`
+/// too. `Sweep`'s reset arc has a filter over all that returns the workers
+/// with two jobs to do: its filter is handed no token in use, so it cannot
+/// say it would not take the first, and `Sweep` waits for it, refused for the
+/// firing in its net, a token its filter would be handed. Where the second,
+/// then with two to do, is busy too, the refusal names it first, a token it
+/// would take. The firings are held meanwhile. Once they have returned,
+/// a fire of `Sweep` lands them first and takes those with two to do.
+#[test]
+fn a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take() {
+    for busy in [&[0][..], &[0, 1]] {
+        let gate = Gate::new();
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let yard = b.place_nested::<Net>("Yard");
+        let swept = b.place_nested::<Net>("Swept");
+        b.seed(
+            yard,
+            [
+                held_worker(1, &gate),
+                held_worker(3, &gate),
+                held_worker(2, &gate),
+            ],
+        );
+        b.stepping(yard, Stepping::Passive);
+        b.stepping(swept, Stepping::Passive);
+        let sweep = b
+            .transition(
+                "Sweep",
+                (ResetArc::new(yard)
+                    .filter_all("two_to_do", |nets: &[&Net]| {
+                        nets.iter()
+                            .copied()
+                            .filter(|net| count(net, "Todo") == 2)
+                            .collect()
+                    })
+                    .named("yard"),),
+                (swept.named("swept").passing_on("yard"),),
+                |all: Vec<Lent<Net>>| (all.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),),
+            )
+            .id();
+        let mut net = b.build().expect("a yard");
+        let workers = ids(&net, yard);
+        let mut working = Vec::new();
+        for &at in busy {
+            let inner = net.nested(yard.id(), workers[at]).unwrap()[0].1;
+            let work = inner.transition_named("Work").unwrap();
+            let firing = net
+                .nested_scope(yard.id(), workers[at], |nets| {
+                    nets[0].1.fire_with(work, ROOM)
+                })
+                .expect("the worker")
+                .expect("Work is enabled")
+                .expect("named");
+            working.push((workers[at], work, firing));
+        }
+
+        let status = net.transition_status(sweep).unwrap();
+        assert!(status.enabled, "{busy:?}");
+        assert!(status.waiting_for_free_token, "{busy:?}");
+        let refused = net.fire(sweep).unwrap_err();
+        let (named, would) = if busy.len() == 1 {
+            (workers[0], false)
+        } else {
+            (workers[1], true)
+        };
+        let work = working[usize::from(would)].1;
+        assert!(
+            matches!(
+                &refused,
+                NetError::CarrierBusy { busy, path, token_use, reserved: false, .. }
+                    if *busy == work
+                        && path[0] == PathStep::Token { place: yard.id(), token: named, net: String::new() }
+                        && *token_use == if would { TokenUse::Take } else { TokenUse::Handed }
+            ),
+            "{busy:?}: {refused:?}"
+        );
+        let inner = net.nested(yard.id(), named).unwrap()[0].1.id();
+        let (what, why) = if would {
+            (
+                "a token it would take",
+                "every arc passes over a token whose net, at any depth, has a firing in flight, \
+                 so that the firing lands in a net no firing of the net around it has",
+            )
+        } else {
+            (
+                "a token its filter would be handed",
+                "its filter is handed every token the other arcs leave, none in use, so it waits \
+                 while one is",
+            )
+        };
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "transition \"Sweep\" waits for a free token: a firing of transition \"Work\" is in \
+                 flight in net \"{inner:?}\", which {what} at place \"Yard\" carries, until it \
+                 lands, and {why}. Fire it again once that firing has landed"
+            ),
+            "{busy:?}: why it waits"
+        );
+
+        let returns = Returns::of(&mut net);
+        gate.open();
+        returns.take(working.len());
+        net.fire_and_wait(sweep)
+            .expect("the fire lands each Work, and every worker is at rest");
+        for (_, _, firing) in &working {
+            assert!(firing.outcome().is_some_and(Outcome::landed), "{busy:?}");
+        }
+        let left = if busy.len() == 1 {
+            &workers[..2]
+        } else {
+            &workers[..1]
+        };
+        assert_eq!(
+            ids(&net, yard),
+            left,
+            "{busy:?}: those with two to do are taken"
+        );
+    }
+}
+
+/// Workers with 1, 3 and 2 jobs in a passive yard, `Work` reserved in the
+/// first. `Sweep`'s reset arc, which passes on nothing, has a filter over
+/// all that returns those with two to do: it is handed no token in use, so
+/// it waits for the first, refused for the firing reserved there, saying
+/// why it waits and when to fire again. Once the reservation is cancelled,
+/// `Sweep` takes the third alone.
+#[test]
+fn a_reset_arc_whose_filter_is_over_all_waits_for_a_reserved_carrier_saying_why() {
+    let reserving = |jobs: u32| {
+        let mut b = NetBuilder::new();
+        let todo = b.place::<u32>("Todo");
+        let done = b.place::<u32>("Done");
+        b.port(todo);
+        b.seed(todo, 0..jobs);
+        b.transition(
+            "Work",
+            (TakeArc::new(todo).named("todo"),),
+            (done.named("done").passing_on("todo"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        )
+        .waits_for_launch();
+        b.build().expect("a worker")
+    };
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let yard = b.place_nested::<Net>("Yard");
+    let swept = b.place::<u32>("Swept");
+    b.seed(yard, [reserving(1), reserving(3), reserving(2)]);
+    b.stepping(yard, Stepping::Passive);
+    let sweep = b
+        .transition(
+            "Sweep",
+            (ResetArc::new(yard)
+                .filter_all("two_to_do", |nets: &[&Net]| {
+                    nets.iter()
+                        .copied()
+                        .filter(|net| count(net, "Todo") == 2)
+                        .collect()
+                })
+                .named("yard"),),
+            (swept.named("n"),),
+            |all: Vec<Lent<Net>>| (u32::try_from(all.len()).unwrap(),),
+        )
+        .id();
+    let mut net = b.build().expect("a yard");
+    let workers = ids(&net, yard);
+    let first = net.nested(yard.id(), workers[0]).unwrap()[0].1.id();
+    net.nested_scope(yard.id(), workers[0], |nets| {
+        let work = nets[0].1.transition_named("Work").unwrap();
+        assert!(nets[0].1.fire(work).unwrap().unwrap().is_reserved());
+    })
+    .expect("the first worker");
+
+    let refused = net.fire(sweep).unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            NetError::CarrierBusy { token_use: TokenUse::Handed, reserved: true, path, .. }
+                if path[0] == PathStep::Token { place: yard.id(), token: workers[0], net: String::new() }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "transition \"Sweep\" waits for a free token: a firing of transition \"Work\" is reserved \
+             in net \"{first:?}\", which a token its filter would be handed at place \"Yard\" \
+             carries, until it lands or is cancelled, and its filter is handed every token the \
+             other arcs leave, none in use, so it waits while one is. Fire it again once that \
+             firing has landed or has been cancelled"
+        )
+    );
+    net.nested_scope(yard.id(), workers[0], |nets| {
+        let work = nets[0].1.transition_named("Work").unwrap();
+        nets[0].1.cancel(work).expect("the reservation");
+    })
+    .expect("the first worker");
+    net.fire_and_wait(sweep).expect("at rest");
+    assert_eq!(ids(&net, yard), workers[..2], "the third taken");
+}
+
+// ----- the first token in use ------------------------------------------------------
+
+/// A post whose `File` takes a letter from its port `Inbox`, which holds
+/// one, into `Ledger`, its transition function waiting at `gate`.
+fn letter_post(gate: Gate) -> Net {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let inbox = b.place::<String>("Inbox");
+    let ledger = b.place::<String>("Ledger");
+    b.port(inbox);
+    b.seed(inbox, ["x".to_owned()]);
+    b.transition(
+        "File",
+        (TakeArc::new(inbox).named("letter"),),
+        (ledger.named("ledger").passing_on("letter"),),
+        move |letter: Lent<String>| {
+            gate.pass();
+            (letter.pass_on(),)
+        },
+    );
+    b.build().expect("a post")
+}
+
+/// The net around `count` posts in a passive place, and its handles.
+struct PostRoom {
+    net: Net,
+    posts: PlaceRef<Net>,
+    look: TransitionId,
+    more: Vec<TransitionId>,
+}
+
+/// `count` posts in the passive place `Posts`, each `File` waiting at
+/// `release`; `Look`, which reads a post and takes `G`'s token, one where
+/// `look`, its transition function waiting at `release`; and the
+/// transitions `more` declares, handed `Posts` and `Out`.
+fn post_room(
+    count: usize,
+    look: bool,
+    release: &Gate,
+    more: impl FnOnce(&mut NetBuilder, PlaceRef<Net>, PlaceRef<u32>) -> Vec<TransitionId>,
+) -> PostRoom {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let posts = b.place_nested::<Net>("Posts");
+    let g = b.place::<u32>("G");
+    let out = b.place::<u32>("Out");
+    b.stepping(posts, Stepping::Passive);
+    b.seed(posts, (0..count).map(|_| letter_post(release.clone())));
+    if look {
+        b.seed(g, [1]);
+    }
+    let held = release.clone();
+    let look = b
+        .transition(
+            "Look",
+            (
+                ReadArc::new(posts).named("post"),
+                TakeArc::new(g).named("g"),
+            ),
+            (out.named("out").passing_on("g"),),
+            move |_: &Net, g: Lent<u32>| {
+                held.pass();
+                (g.pass_on(),)
+            },
+        )
+        .id();
+    let more = more(&mut b, posts, out);
+    PostRoom {
+        net: b.build().expect("a post room"),
+        posts,
+        look,
+        more,
+    }
+}
+
+/// Launches the first post's `File`, in flight until its gate opens: the
+/// firing, the post's token, the post's net and `File` there.
+fn filed(room: &mut PostRoom) -> (Firing, TokenId, petritype::NetId, TransitionId) {
+    let place = room.posts.id();
+    let token = ids(&room.net, room.posts)[0];
+    room.net
+        .nested_scope(place, token, |nets| {
+            let post = &mut *nets[0].1;
+            let file = post.transition_named("File").unwrap();
+            let firing = post.fire_with(file, ROOM).unwrap().expect("named");
+            (firing, token, post.id(), file)
+        })
+        .expect("the first post")
+}
+
+/// Lands `firing` in the post the token `token` at `Posts` carries.
+fn lands_in_post(room: &mut PostRoom, token: TokenId, firing: &Firing) {
+    room.net
+        .nested_scope(room.posts.id(), token, |nets| lands(nets[0].1, firing))
+        .expect("the post");
+}
+
+const BUSY_WHY: &str = "every arc passes over a token whose net, at any depth, has a firing in \
+                        flight, so that the firing lands in a net no firing of the net around it \
+                        has. Fire it again once that firing has landed";
+
+/// `Pair` takes two posts: the first has `File` in flight, and `Look`,
+/// which passes over it, reads the second. A fire of `Pair` by name is
+/// refused for the first token in use as the search meets them, arcs in
+/// declaration order and each arc's tokens oldest first: the busy carrier,
+/// not the post being read.
+#[test]
+fn a_take_of_two_is_refused_for_the_first_of_its_tokens_in_use_a_busy_carrier_before_one_being_read()
+ {
+    let release = Gate::new();
+    let mut room = post_room(2, true, &release, |b, posts, out| {
+        vec![
+            b.transition(
+                "Pair",
+                (TakeArc::new(posts).list_of(2).named("posts"),),
+                (out.named("n"),),
+                |posts: Vec<Lent<Net>>| (u32::try_from(posts.len()).unwrap(),),
+            )
+            .id(),
+        ]
+    });
+    let pair = room.more[0];
+    let (filing, first, busy, file) = filed(&mut room);
+    let reading = room.net.fire_with(room.look, ROOM).unwrap().expect("named");
+    assert!(!reading.is_reserved());
+    let second = ids(&room.net, room.posts)[1];
+    assert!(
+        room.net.token_held_by(room.posts.id(), second).len() == 1,
+        "Look reads the second"
+    );
+
+    let refused = room.net.fire(pair).unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            NetError::CarrierBusy { busy: b, token_use: TokenUse::Take, path, .. }
+                if *b == file
+                    && path[0] == PathStep::Token { place: room.posts.id(), token: first, net: String::new() }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "transition \"Pair\" waits for a free token: a firing of transition \"File\" is in flight \
+             in net \"{busy:?}\", which a token it would take at place \"Posts\" carries, until it \
+             lands, and {BUSY_WHY}"
+        )
+    );
+    release.open();
+    lands_in_post(&mut room, first, &filing);
+    lands(&mut room.net, &reading);
+}
+
+/// `Stamp` reads the post, which has `File` in flight, and then takes the
+/// ticket `Check` reads. A fire of `Stamp` by name is refused for the post,
+/// its first arc's, though that arc reads and the other takes.
+#[test]
+fn a_refusal_names_the_first_token_in_use_by_its_arcs_in_declaration_order_a_read_arc_first() {
+    let release = Gate::new();
+    let checked = release.clone();
+    let mut room = post_room(1, false, &release, move |b, posts, out| {
+        let tickets = b.place::<u32>("Tickets");
+        let stamped = b.place::<u32>("Stamped");
+        b.seed(tickets, [5]);
+        let check = b
+            .transition(
+                "Check",
+                (ReadArc::new(tickets).named("ticket"),),
+                (out.named("n"),),
+                move |ticket: &u32| {
+                    checked.pass();
+                    (*ticket,)
+                },
+            )
+            .id();
+        let stamp = b
+            .transition(
+                "Stamp",
+                (
+                    ReadArc::new(posts).named("post"),
+                    TakeArc::new(tickets).named("ticket"),
+                ),
+                (stamped.named("n").passing_on("ticket"),),
+                |_: &Net, ticket: Lent<u32>| (ticket.pass_on(),),
+            )
+            .id();
+        vec![check, stamp]
+    });
+    let [check, stamp] = room.more[..] else {
+        panic!("Check and Stamp")
+    };
+    let (filing, first, busy, file) = filed(&mut room);
+    let checking = room.net.fire_with(check, ROOM).unwrap().expect("named");
+    assert!(!checking.is_reserved());
+
+    let refused = room.net.fire(stamp).unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            NetError::CarrierBusy { busy: b, token_use: TokenUse::Read, .. } if *b == file
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        refused.to_string().contains(&format!(
+            "a firing of transition \"File\" is in flight in net \"{busy:?}\", which a token it \
+             would read at place \"Posts\" carries, until it lands"
+        )),
+        "{refused}"
+    );
+    release.open();
+    lands_in_post(&mut room, first, &filing);
+    lands(&mut room.net, &checking);
+}
+
+/// `Count` surveys three posts, at least one, with a filter over all that,
+/// handed three, returns all but the oldest, and else none. With the first
+/// post busy, `Count` is enabled on the other two, which are free; but a
+/// launch is handed those two alone, and its filter returns none. A fire by
+/// name is refused for the busy post, a token at its place, though no token
+/// it would read is in use, and `waiting` names it too.
+#[test]
+fn a_survey_whose_filter_over_all_answers_otherwise_without_a_busy_carrier_is_refused_naming_it() {
+    let release = Gate::new();
+    let mut room = post_room(3, false, &release, |b, posts, out| {
+        vec![
+            b.transition(
+                "Count",
+                (SurveyArc::new(posts)
+                    .at_least(1)
+                    .filter_all("all_but_the_oldest_of_three", |posts: &[&Net]| {
+                        if posts.len() == 3 {
+                            posts[1..].to_vec()
+                        } else {
+                            Vec::new()
+                        }
+                    })
+                    .named("posts"),),
+                (out.named("n"),),
+                |posts: Vec<&Net>| (u32::try_from(posts.len()).unwrap(),),
+            )
+            .id(),
+        ]
+    });
+    let count = room.more[0];
+    let (filing, first, busy, file) = filed(&mut room);
+    let status = room.net.transition_status(count).unwrap();
+    assert!(status.enabled);
+    assert!(status.waiting_for_free_token);
+
+    let refused = room.net.fire(count).unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            NetError::CarrierBusy { busy: b, token_use: TokenUse::AtPlace, reserved: false, path, .. }
+                if *b == file
+                    && path[0] == PathStep::Token { place: room.posts.id(), token: first, net: String::new() }
+        ),
+        "{refused:?}"
+    );
+    let said = format!(
+        "transition \"Count\" waits for a free token: a firing of transition \"File\" is in flight in \
+         net \"{busy:?}\", which a token at place \"Posts\" carries, until it lands, and \
+         {BUSY_WHY}"
+    );
+    assert_eq!(refused.to_string(), said);
+    let Some(petritype::Waiting::FreeToken(free)) = room.net.waiting() else {
+        panic!("a run ending there says so")
+    };
+    assert_eq!(
+        (
+            free.token_use,
+            free.token.id,
+            free.holder.map(|holder| holder.transition)
+        ),
+        (TokenUse::AtPlace, first, Some(file))
+    );
+    assert_eq!(
+        free.words,
+        format!(
+            "transition \"Count\" waits for a free token: a firing of transition \"File\" is in \
+             flight in net \"{busy:?}\", which a token at place \"Posts\" carries, until it lands, \
+             and {BUSY_WHY}"
+        )
+    );
+    release.open();
+    lands_in_post(&mut room, first, &filing);
+}
+
+/// `Grab`'s guard reads external state: it refuses the post, and would
+/// accept it if asked again. Its one answer stands, and nothing at its
+/// place is in use, so a fire by name is refused as not enabled, no
+/// binding, without asking it again.
+#[test]
+fn a_fire_whose_guard_answers_otherwise_when_asked_again_with_nothing_in_use_is_not_enabled() {
+    let answers = Arc::new(Mutex::new(std::collections::VecDeque::from([false, true])));
+    let asked = Arc::clone(&answers);
+    let mut b = NetBuilder::new();
+    let posts = b.place_nested::<Net>("Posts");
+    let out = b.place::<u32>("Out");
+    b.stepping(posts, Stepping::Passive);
+    b.seed(posts, [letter_post(Gate::opened())]);
+    let grab = b
+        .transition(
+            "Grab",
+            (TakeArc::new(posts).named("post"),),
+            (out.named("n"),),
+            |_: Lent<Net>| (1u32,),
+        )
+        .guard(petritype::Guard::function(
+            "door",
+            ("post",),
+            move |_: &Net| asked.lock().unwrap().pop_front().unwrap_or(true),
+        ))
+        .reads_external_state(petritype::ExternalState::new())
+        .id();
+    let mut net = b.build().expect("a post room");
+    let refused = net.fire(grab).unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            NetError::NotEnabled { reason, .. } if **reason == petritype::NotEnabledReason::NoBinding
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "transition \"Grab\" is not enabled: no binding"
+    );
+    assert_eq!(
+        answers.lock().unwrap().len(),
+        1,
+        "the first answer stands: the guard is asked once"
+    );
+    assert_eq!(net.count(out.id()), 0);
 }
 
 /// `each_round` cannot start a reader of a carrier inside which the
 /// concurrent driver has a firing in flight, so the firing always has its
 /// way home: `Look`, launched by `each_round` while the worker works, is
 /// refused, the work lands, and the driver launches `Look` once the worker
-/// is at rest. The worker's body rings the bell as it starts, so that the
-/// run, waiting for it, has a round in which to try.
+/// is at rest. The worker's transition function rings the bell as it
+/// starts, so that the run, waiting for it, has a round in which to try.
 #[test]
 fn each_round_cannot_start_a_reader_of_a_carrier_the_driver_works_in() {
     let started = Arc::new(AtomicBool::new(false));
@@ -1246,10 +1859,20 @@ fn a_run_takes_over_a_reader_in_flight_and_goes_on() {
         } = shelf(&[1]);
         let reading = net.fire(look).unwrap().expect("named");
         assert_eq!(net.step_one().unwrap(), None, "{mode:?}");
-        let why = net.waiting().expect("Take waits");
-        assert!(
-            why.contains("\"Take\"") && why.contains("\"Look\"") && why.contains("being read"),
-            "{why}"
+        let Some(petritype::Waiting::FreeToken(free)) = net.waiting() else {
+            panic!("Take waits")
+        };
+        assert_eq!(
+            free.words,
+            "transition \"Take\" waits for a free token: firing 1 of transition \"Look\" reads a \
+             token it would take, until it lands, and a firing that takes a token needs it alone, \
+             and one being read is held, shared, until its firing lands. Fire it again once that \
+             firing has landed"
+        );
+        let holder = free.holder.expect("Look holds the token");
+        assert_eq!(
+            (holder.transition, holder.state),
+            (look, HolderState::Reads)
         );
 
         looking.open();
@@ -1266,7 +1889,7 @@ fn a_run_takes_over_a_reader_in_flight_and_goes_on() {
         let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
         assert!(summary.quiesced && summary.waiting.is_none(), "{summary:?}");
         assert_eq!(values(&net, out), [1]);
-        assert!(!net.is_enabled(take));
+        assert!(!net.transition_status(take).unwrap().enabled);
         assert_eq!(net.waiting(), None, "nothing is enabled");
     }
 }
@@ -1337,7 +1960,7 @@ fn a_port_token_being_read_is_refused_through_the_window_too() {
         matches!(
             &refused,
             NetError::BeingRead { reader: Some((reader, _)), path, .. }
-                if *reader == patrol && path == &[PathStep::Subnet { place: level_1.id() }]
+                if *reader == patrol && **path == [PathStep::Subnet { place: level_1.id() }]
         ),
         "{refused:?}"
     );

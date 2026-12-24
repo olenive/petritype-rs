@@ -396,7 +396,7 @@ fn the_plain_writes_panic_on_what_their_fallible_forms_refuse() {
     b.seed(shelf, [1]);
     let mut net = b.build().unwrap();
 
-    let key = |error: &NetError| matches!(error, NetError::KeyRefused(_));
+    let key = |error: &NetError| matches!(error, NetError::KeyRefused { .. });
     let in_flight = |error: &NetError| matches!(error, NetError::InFlight { .. });
     let full = |error: &NetError| matches!(error, NetError::PlaceFull { .. });
     let below = |error: &NetError| matches!(error, NetError::BelowMinimum { .. });
@@ -535,7 +535,9 @@ fn a_refused_set_of_a_place_s_tokens_changes_nothing() {
     b.capacity(ships, 3);
     b.minimum(ships, 1);
     b.key(ships, "weight", |ship: &Net| {
-        ship.param::<f64>("weight").copied().unwrap_or(0.0)
+        // One of less than nothing is not weighed: its key is no number.
+        let weight = ship.param::<f64>("weight").copied().unwrap_or(0.0);
+        if weight < 0.0 { f64::NAN } else { weight }
     });
     b.seed(ships, [ship(None, 1.0), ship(None, 2.0)]);
     b.transition(
@@ -584,8 +586,8 @@ fn a_refused_set_of_a_place_s_tokens_changes_nothing() {
             "a key the place refuses",
             Box::new(move |net| {
                 matches!(
-                    net.try_set_tokens(ships, [ship(None, f64::NAN)]),
-                    Err(NetError::KeyRefused(_))
+                    net.try_set_tokens(ships, [ship(None, -1.0)]),
+                    Err(NetError::KeyRefused { .. })
                 )
             }),
         ),
@@ -649,8 +651,8 @@ fn a_refused_set_of_a_place_s_tokens_changes_nothing() {
     assert!(net.wait(&[reading]).unwrap()[0].landed());
 }
 
-/// A batch is placed with the keys it was checked with, each token's read
-/// once: a key function that would answer otherwise when asked again
+/// A batch is placed with the keys it was checked with, each token's worked
+/// out once: a key function that would answer otherwise when asked again
 /// leaves no batch half placed.
 #[test]
 fn a_batch_is_placed_with_the_keys_it_was_checked_with() {
@@ -669,17 +671,20 @@ fn a_batch_is_placed_with_the_keys_it_was_checked_with() {
         *n
     });
     let mut net = b.build().unwrap();
+    // The check of what the net keeps would ask the key function too.
+    net.check_kept_answers(false);
 
     let placed = net.try_extend(crates, [1, 2, 3]).expect("placed whole");
     assert_eq!(placed, ids(&net, crates.id()));
-    assert_eq!(asked.load(Ordering::SeqCst), 3, "each read once");
+    assert_eq!(asked.load(Ordering::SeqCst), 3, "each worked out once");
 
-    // Setting reads the leaving tokens' keys once too, as they go.
+    // Setting works out the keys of the tokens it puts in alone: the
+    // leaving tokens go by the keys kept beside them.
     asked.store(0, Ordering::SeqCst);
-    allowed.store(5, Ordering::SeqCst);
+    allowed.store(2, Ordering::SeqCst);
     net.try_set_tokens(crates, [4, 5]).expect("set whole");
     assert_eq!(values(&net, crates.id()), [4, 5]);
-    assert_eq!(asked.load(Ordering::SeqCst), 5);
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
 }
 
 #[test]

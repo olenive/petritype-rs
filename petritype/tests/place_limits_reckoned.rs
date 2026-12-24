@@ -1,14 +1,19 @@
 //! The engine's answers on nets with place limits, against a plain reckoning
 //! of the rules: on many small random nets with capacities and minimums,
-//! arcs of a number and of every token, filters, output arcs of every kind
-//! of count, firings reserved, in flight, landing and failing, and writes
+//! arcs of a number and of every token, filters, a reset arc's over all
+//! among them, output arcs of every kind of count, firings reserved, in flight, landing and failing, and writes
 //! from outside, every transition's standing (enabled, its enabling degree),
 //! every place's holding, the tokens each firing takes, the room it reserves
 //! and what it leaves behind are what the rules say, and no place goes over
-//! its capacity or, once it has reached it, under its minimum. A net is
-//! refused at build exactly where the rules say: an arc that no firing could
-//! meet, its transition never enabled, and the net drawn again; or two arcs
-//! on one place, and the net skipped. Likewise for an arc that takes a bus,
+//! its capacity or, once it has reached it, under its minimum. Any input
+//! arcs may share a place, a reset taking what the take leaves and a read
+//! arc holding the token it reads, in use to every arc that takes, so that a
+//! transition may be enabled and wait for it. Output arcs may share a place,
+//! one passing on a token beside new ones, a firing needing room for the sum
+//! of their mosts there and a reset arc its share of it. A net is refused at
+//! build exactly where the rules say: an arc that no firing could meet, its
+//! transition never enabled, and the net drawn again.
+//! Likewise for an arc that takes a bus,
 //! a token carrying a net, and reaches a place there with a capacity or
 //! none: which bus it takes and how many riders beside it, the room it
 //! reserves in that bus and what it leaves behind, every bus's holding, and
@@ -24,11 +29,12 @@ use petritype::control::Value;
 use petritype::{
     AskFiring, BuildError, Filter, Firing, FiringId, FiringInfo, Launch, LeftBehind, Lent, Limit,
     Net, NetBuilder, NetError, NetId, NotEnabledReason, Outcome, PassOn, PathStep, PlaceId,
-    PlaceRef, Reach, ResetArc, RoomReserved, TakeArc, TokenId, TransitionId,
+    PlaceRef, Reach, ReadArc, ResetArc, RoomReserved, TakeArc, TokenId, TransitionId,
 };
 
-/// The firings whose bodies may return: each body waits until the test
-/// lets its firing go, so that no firing lands before the test lands it.
+/// The firings whose functions may return: each transition function waits
+/// until the test lets its firing go, so that no firing lands before the
+/// test lands it.
 #[derive(Clone, Default)]
 struct Release(Arc<(Mutex<HashSet<FiringId>>, Condvar)>);
 
@@ -68,6 +74,12 @@ impl Seeded {
     fn chance(&mut self, in_ten: u64) -> bool {
         self.below(10) < in_ten
     }
+
+    /// One chance in two that leaves the sequence where it is, so that what
+    /// is drawn after it stays the same.
+    fn aside(&self) -> bool {
+        self.0 >> 31 & 1 == 1
+    }
 }
 
 #[derive(Debug)]
@@ -85,7 +97,13 @@ fn odd(value: &u32) -> bool {
     value % 2 == 1
 }
 
-/// Whether a body fails, by the value of the token its arc `a` took.
+/// The odd tokens, as a filter over all is handed them.
+fn odd_all<'a>(tokens: &[&'a u32]) -> Vec<&'a u32> {
+    tokens.iter().copied().filter(|n| odd(n)).collect()
+}
+
+/// Whether a transition function fails, by the value of the token its arc
+/// `a` took.
 fn fails(a: u32) -> bool {
     a % 7 == 3
 }
@@ -101,7 +119,8 @@ const THREADS: Launch = Launch {
     wait: false,
 };
 
-/// What an output arc declares, and how many tokens the body gives it.
+/// What an output arc declares, and how many tokens the transition function
+/// gives it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Out {
     /// `count(n)`, and n given.
@@ -138,7 +157,7 @@ impl Out {
         }
     }
 
-    /// How many the body gives it.
+    /// How many the transition function gives it.
     fn given(self, b: u32) -> u32 {
         match self {
             Out::Exactly(n) => n,
@@ -151,6 +170,15 @@ impl Out {
     /// Whether its number follows arc `b`.
     fn follows_b(self) -> bool {
         matches!(self, Out::AsB | Out::UpToB)
+    }
+
+    /// The most it may carry where the build judges it: as many as an arc
+    /// of every token at that arc's least.
+    fn most_built(self, b: B) -> u32 {
+        match (self, b) {
+            (Out::AsB | Out::UpToB, B::All { at_least }) => at_least,
+            (out, _) => out.most(2),
+        }
     }
 }
 
@@ -168,9 +196,42 @@ struct Shape {
     b: usize,
     b_kind: B,
     b_odd: bool,
+    /// Whether arc `b`, a reset arc, asks for the odd tokens through a
+    /// filter over all, which is handed no token in use.
+    b_over_all: bool,
     outs: [(usize, Out); 2],
+    /// The place of `o2`, which passes on arc `a`'s token, at most one,
+    /// and whether the transition function passes it on.
+    q2: usize,
+    pass_a: bool,
+    /// The place of arc `c`, which reads one token, where there is one.
+    c: Option<usize>,
     reserve: bool,
     auto_concurrency: u32,
+}
+
+impl Shape {
+    /// The output arcs, `o0`, `o1` and `o2`, each with its place and its
+    /// most, `b` the tokens arc `b` took.
+    fn mosts(&self, b: u32) -> [(usize, u32); 3] {
+        [
+            (self.outs[0].0, self.outs[0].1.most(b)),
+            (self.outs[1].0, self.outs[1].1.most(b)),
+            (self.q2, 1),
+        ]
+    }
+
+    /// The places its output arcs go into, each once, in the order of
+    /// their first arcs.
+    fn output_places(&self) -> Vec<usize> {
+        let mut places = Vec::new();
+        for q in [self.outs[0].0, self.outs[1].0, self.q2] {
+            if !places.contains(&q) {
+                places.push(q);
+            }
+        }
+        places
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -187,8 +248,11 @@ struct Kept {
     taken: Vec<(usize, u32)>,
     /// The room it holds, by place.
     room: Vec<(usize, u32)>,
-    /// What it gives each output, or `None` where its body fails.
-    gives: Option<[u32; 2]>,
+    /// What it gives each output, or `None` where its transition function
+    /// fails.
+    gives: Option<[u32; 3]>,
+    /// The token it reads, by value.
+    read: Option<u32>,
     reserved: bool,
 }
 
@@ -202,6 +266,7 @@ type Left = (u32, usize, Limit);
 struct Bound {
     a: usize,
     b: Vec<usize>,
+    c: Option<usize>,
     room: Vec<(usize, u32)>,
     /// For an arc of every token a limit bounds: how many it left, where,
     /// and which limit.
@@ -224,62 +289,78 @@ struct Case {
 /// A net drawn: built, or refused at build as the rules say.
 enum Drawn {
     Built(Box<Case>),
-    /// Two arcs of one transition share a place, and one of them is not a
-    /// take arc.
-    Shared,
     /// A transition could never be enabled.
     NeverEnabled,
 }
 
-/// The first refusal the build owes the net, if any: by transition, two
-/// arcs on one place where arc `b` is a reset arc, then each arc a limit
-/// makes one no firing could meet, the input arcs and then the output
-/// arcs. `Ok` names a transition whose arcs share a place, `Err` the
-/// transition and the arc no firing could meet.
-fn owed_refusal(shapes: &[Shape], limits: &[Limits]) -> Option<Result<usize, (usize, String)>> {
+/// The first refusal the build owes the net, if any: by transition, each
+/// arc a limit makes one no firing could meet, the input arcs, then the
+/// output arcs one by one, and then the output arcs into one place
+/// together, named by the first declared: the transition and the arc.
+fn owed_refusal(shapes: &[Shape], limits: &[Limits]) -> Option<(usize, String)> {
     shapes.iter().enumerate().find_map(|(t, shape)| {
-        if shape.a == shape.b && matches!(shape.b_kind, B::All { .. }) {
-            return Some(Ok(t));
-        }
         // A take arc of `n`, or a reset arc of a least of `n`, leaves the
         // minimum, out of no more than the capacity.
         let takes_too_many = |place: usize, n: u32| {
             let Limits { capacity, minimum } = limits[place];
             capacity.is_some_and(|capacity| n + minimum > capacity)
         };
-        // What arc `b` needs to take: its two, with arc `a`'s one where
-        // they take from one place, or its least.
-        let b_takes = match shape.b_kind {
-            B::Two if shape.a == shape.b => 3,
+        let b_least = match shape.b_kind {
             B::Two => 2,
             B::All { at_least } => at_least,
         };
+        // What arc `b` needs to take: its two, or its least, with arc `a`'s
+        // one where they take from one place.
+        let b_takes = b_least + u32::from(shape.a == shape.b);
+        // Arc `c` reads one beside what the arcs before it take on its
+        // place, and the place keeps the larger of the minimum and that one.
+        let c_too_many = shape.c.is_some_and(|c| {
+            let takes = u32::from(shape.a == c) + if shape.b == c { b_least } else { 0 };
+            let Limits { capacity, minimum } = limits[c];
+            takes > 0 && capacity.is_some_and(|capacity| takes + minimum.max(1) > capacity)
+        });
         // A fixed count or most above the capacity has no room ever, as
         // many as an arc that takes a number being that number, and as many
         // as an arc of every token at least its least.
         let carries_too_many = |(place, out): (usize, Out)| {
-            let most = match (out, shape.b_kind) {
-                (Out::Exactly(n), _) => n,
-                (Out::UpToTwo, _) | (Out::AsB | Out::UpToB, B::Two) => 2,
-                (Out::AsA, _) => 1,
-                (Out::AsB | Out::UpToB, B::All { at_least }) => at_least,
-            };
             limits[place]
                 .capacity
-                .is_some_and(|capacity| most > capacity)
+                .is_some_and(|capacity| out.most_built(shape.b_kind) > capacity)
         };
+        // The output arcs into one place, together.
+        let built = [
+            (
+                shape.outs[0].0,
+                shape.outs[0].1.most_built(shape.b_kind),
+                "o0",
+            ),
+            (
+                shape.outs[1].0,
+                shape.outs[1].1.most_built(shape.b_kind),
+                "o1",
+            ),
+            (shape.q2, 1, "o2"),
+        ];
+        let together = shape.output_places().into_iter().find_map(|q| {
+            let into: Vec<_> = built.iter().filter(|(at, _, _)| *at == q).collect();
+            let sum: u32 = into.iter().map(|(_, most, _)| most).sum();
+            (into.len() > 1 && limits[q].capacity.is_some_and(|capacity| sum > capacity))
+                .then(|| into[0].2)
+        });
         let arc = if takes_too_many(shape.a, 1) {
             "a"
         } else if takes_too_many(shape.b, b_takes) {
             "b"
+        } else if c_too_many {
+            "c"
         } else if carries_too_many(shape.outs[0]) {
             "o0"
         } else if carries_too_many(shape.outs[1]) {
             "o1"
         } else {
-            return None;
+            together?
         };
-        Some(Err((t, arc.to_owned())))
+        Some((t, arc.to_owned()))
     })
 }
 
@@ -333,7 +414,13 @@ fn case(random: &mut Seeded) -> Drawn {
                 }
             },
             b_odd: random.chance(3),
+            b_over_all: random.aside(),
             outs: [(q0, Out::any(random)), (q1, Out::any(random))],
+            q2: random.below(PLACES as u64) as usize,
+            pass_a: random.chance(5),
+            c: random
+                .chance(4)
+                .then(|| random.below(PLACES as u64) as usize),
             reserve: random.chance(3),
             auto_concurrency: 1 + random.below(2) as u32,
         };
@@ -355,49 +442,88 @@ fn case(random: &mut Seeded) -> Drawn {
                 Out::AsA => arc.as_many_as("a"),
             }
         };
-        let outputs = (out(shape.outs[0], "o0"), out(shape.outs[1], "o1"));
+        let outputs = (
+            out(shape.outs[0], "o0"),
+            out(shape.outs[1], "o1"),
+            places[shape.q2].named("o2").passing_on("a").at_least(0),
+        );
         let gives = [shape.outs[0].1, shape.outs[1].1];
+        let pass_a = shape.pass_a;
         let counter = Arc::clone(&counter);
         let held = release.clone();
-        let body = move |a: Lent<u32>,
-                         b: Vec<Lent<u32>>,
-                         firing: FiringInfo|
-              -> Result<(Vec<u32>, Vec<u32>), Broken> {
+        type Given = Result<(Vec<u32>, Vec<u32>, Vec<PassOn<u32>>), Broken>;
+        let function = move |a: Lent<u32>, took: u32, firing: FiringInfo| -> Given {
             held.wait_for(firing.id());
             if fails(*a) {
                 return Err(Broken);
             }
-            let took = b.len() as u32;
             let make = |out: Out| -> Vec<u32> {
                 (0..out.given(took))
                     .map(|_| counter.fetch_add(1, Ordering::Relaxed))
                     .collect()
             };
-            Ok((make(gives[0]), make(gives[1])))
+            let passed = if pass_a {
+                vec![a.pass_on()]
+            } else {
+                Vec::new()
+            };
+            Ok((make(gives[0]), make(gives[1]), passed))
         };
         let name = format!("T{index}");
-        let mut t = match shape.b_kind {
-            B::Two => b.transition(
+        let b_arc = match shape.b_kind {
+            B::Two => None,
+            B::All { at_least } => {
+                let arc = ResetArc::new(places[shape.b]).at_least(at_least);
+                Some(match (shape.b_odd, shape.b_over_all) {
+                    (false, _) => arc,
+                    (true, false) => arc.filter(Filter::function("odd", odd)),
+                    (true, true) => arc.filter_all("odd_all", odd_all),
+                })
+            }
+        };
+        let two = || {
+            filtered(TakeArc::new(places[shape.b]), shape.b_odd)
+                .list_of(2)
+                .named("b")
+        };
+        let mut t = match (b_arc, shape.c) {
+            (None, None) => b.transition(
+                name,
+                (a, two(), AskFiring),
+                outputs,
+                move |a: Lent<u32>, b: Vec<Lent<u32>>, firing: FiringInfo| {
+                    function(a, b.len() as u32, firing)
+                },
+            ),
+            (None, Some(c)) => b.transition(
+                name,
+                (a, two(), ReadArc::new(places[c]).named("c"), AskFiring),
+                outputs,
+                move |a: Lent<u32>, b: Vec<Lent<u32>>, _: &u32, firing: FiringInfo| {
+                    function(a, b.len() as u32, firing)
+                },
+            ),
+            (Some(arc), None) => b.transition(
+                name,
+                (a, arc.named("b"), AskFiring),
+                outputs,
+                move |a: Lent<u32>, b: Vec<Lent<u32>>, firing: FiringInfo| {
+                    function(a, b.len() as u32, firing)
+                },
+            ),
+            (Some(arc), Some(c)) => b.transition(
                 name,
                 (
                     a,
-                    filtered(TakeArc::new(places[shape.b]), shape.b_odd)
-                        .list_of(2)
-                        .named("b"),
+                    arc.named("b"),
+                    ReadArc::new(places[c]).named("c"),
                     AskFiring,
                 ),
                 outputs,
-                body,
+                move |a: Lent<u32>, b: Vec<Lent<u32>>, _: &u32, firing: FiringInfo| {
+                    function(a, b.len() as u32, firing)
+                },
             ),
-            B::All { at_least } => {
-                let arc = ResetArc::new(places[shape.b]).at_least(at_least);
-                let arc = if shape.b_odd {
-                    arc.filter(Filter::function("odd", odd))
-                } else {
-                    arc
-                };
-                b.transition(name, (a, arc.named("b"), AskFiring), outputs, body)
-            }
         };
         t.auto_concurrency(shape.auto_concurrency);
         if shape.reserve {
@@ -409,11 +535,6 @@ fn case(random: &mut Seeded) -> Drawn {
     let built = b.build();
     let net = match (built, owed_refusal(&shapes, &limits)) {
         (Ok(net), None) => net,
-        (Err(BuildError::ArcCannotSharePlace { transition, .. }), Some(Ok(t)))
-            if transition == format!("T{t}") =>
-        {
-            return Drawn::Shared;
-        }
         (
             Err(
                 BuildError::InvalidCount {
@@ -426,7 +547,7 @@ fn case(random: &mut Seeded) -> Drawn {
                     transition, arc, ..
                 },
             ),
-            Some(Err((t, owed))),
+            Some((t, owed)),
         ) if transition == format!("T{t}") && arc == owed => return Drawn::NeverEnabled,
         (built, owed) => panic!(
             "the build gave {:?} where the rules owe {owed:?}: {shapes:?} {limits:?}",
@@ -503,13 +624,24 @@ impl Case {
             .count() as u32
     }
 
+    /// The tokens kept firings read, by value: in use to every arc that
+    /// takes.
+    fn in_use(&self) -> Vec<u32> {
+        self.kept.iter().filter_map(|kept| kept.read).collect()
+    }
+
     /// The binding of `transition` the rules choose, with the tokens at
-    /// `aside` gone and the room at `reserved` held.
+    /// `aside` gone, the room at `reserved` held and the tokens of value
+    /// `busy` in use to arcs that take: those an arc of a number passes
+    /// over, and those a reset arc waits for. The arcs of a number choose in
+    /// declaration order, going back where a later one, or the reset arc
+    /// after them, finds nothing, or where a place lacks the room.
     fn binding(
         &self,
         transition: usize,
         aside: &[(usize, usize)],
         reserved: &[(usize, u32)],
+        busy: &[u32],
     ) -> Option<Bound> {
         let shape = &self.shapes[transition];
         let marking: Vec<Vec<u32>> = (0..PLACES).map(|p| self.present(p)).collect();
@@ -517,6 +649,12 @@ impl Case {
             (0..marking[place].len())
                 .filter(|&at| !aside.contains(&(place, at)))
                 .filter(|&at| !odd_only || odd(&marking[place][at]))
+                .collect()
+        };
+        let free_to_take = |place: usize, odd_only: bool| -> Vec<usize> {
+            free(place, odd_only)
+                .into_iter()
+                .filter(|&at| !busy.contains(&marking[place][at]))
                 .collect()
         };
         let present = |place: usize| {
@@ -533,34 +671,75 @@ impl Case {
                 return None;
             }
         }
-        // Arc b's choice, given a's.
-        let choose_b = |a: usize| -> Option<(Vec<usize>, Option<Left>)> {
-            let mut candidates = free(shape.b, shape.b_odd);
-            if shape.b == shape.a {
-                candidates.retain(|&at| at != a);
-            }
+        // The most each other output arc into a place carries, beside those
+        // whose number follows arc `b`.
+        let beside = |q: usize| -> u32 {
+            let others = shape
+                .outs
+                .iter()
+                .filter(|&&(at, out)| at == q && !out.follows_b())
+                .map(|&(_, out)| out.most(0))
+                .sum::<u32>();
+            others + u32::from(shape.q2 == q)
+        };
+        // Arc b's choice, given a's and c's, which it does not take.
+        let choose_b = |chosen: &[(usize, usize)]| -> Option<(Vec<usize>, Option<Left>)> {
+            let mine = |at: &usize| !chosen.contains(&(shape.b, *at));
             match shape.b_kind {
-                B::Two => (candidates.len() >= 2).then(|| (candidates[..2].to_vec(), None)),
+                B::Two => {
+                    let candidates: Vec<usize> = free_to_take(shape.b, shape.b_odd)
+                        .into_iter()
+                        .filter(mine)
+                        .collect();
+                    (candidates.len() >= 2).then(|| (candidates[..2].to_vec(), None))
+                }
                 B::All { at_least } => {
+                    // A filter over all is handed no token in use, so it
+                    // waits while any token the other arcs leave is in use.
+                    if shape.b_odd
+                        && shape.b_over_all
+                        && free(shape.b, false)
+                            .into_iter()
+                            .filter(mine)
+                            .any(|at| busy.contains(&marking[shape.b][at]))
+                    {
+                        return None;
+                    }
+                    let mut candidates: Vec<usize> = free(shape.b, shape.b_odd)
+                        .into_iter()
+                        .filter(mine)
+                        .collect();
                     let mut limit: Option<(u32, usize, Limit)> = None;
+                    // The minimum is kept after arc `a` takes there too.
                     let minimum = self.limits[shape.b].minimum;
                     if minimum > 0 {
                         limit = Some((
-                            present(shape.b).saturating_sub(minimum),
+                            present(shape.b)
+                                .saturating_sub(minimum)
+                                .saturating_sub(u32::from(shape.a == shape.b)),
                             shape.b,
                             Limit::Minimum,
                         ));
                     }
-                    for &(q, out) in &shape.outs {
-                        if !out.follows_b() || q == shape.b {
+                    // The room in each place output arcs following it feed,
+                    // with what arc `a` takes there, less what the others
+                    // there carry, shared among those that follow it.
+                    for q in shape.output_places() {
+                        let along = shape
+                            .outs
+                            .iter()
+                            .filter(|&&(at, out)| at == q && out.follows_b())
+                            .count() as u32;
+                        if along == 0 || q == shape.b {
                             continue;
                         }
                         let Some(room) = self.room(q, reserved) else {
                             continue;
                         };
-                        let room = room + u32::from(shape.a == q);
-                        if limit.is_none_or(|(most, _, _)| room < most) {
-                            limit = Some((room, q, Limit::Room));
+                        let share =
+                            (room + u32::from(shape.a == q)).saturating_sub(beside(q)) / along;
+                        if limit.is_none_or(|(most, _, _)| share < most) {
+                            limit = Some((share, q, Limit::Room));
                         }
                     }
                     let accepted = candidates.len() as u32;
@@ -568,6 +747,13 @@ impl Case {
                         candidates.truncate(most as usize);
                     }
                     if (candidates.len() as u32) < at_least {
+                        return None;
+                    }
+                    // It waits for a token it would take that is in use.
+                    if candidates
+                        .iter()
+                        .any(|&at| busy.contains(&marking[shape.b][at]))
+                    {
                         return None;
                     }
                     let left = limit.and_then(|(_, place, why)| {
@@ -578,39 +764,98 @@ impl Case {
                 }
             }
         };
-        let (a, (b, left)) = free(shape.a, shape.a_odd)
-            .into_iter()
-            .find_map(|a| choose_b(a).map(|b| (a, b)))?;
-        // Room for each output arc's most, beyond what it takes there.
-        let took_b = b.len() as u32;
-        let mut room = Vec::new();
-        for &(q, out) in &shape.outs {
-            let Some(left_room) = self.room(q, reserved) else {
-                continue;
-            };
-            let taken = u32::from(shape.a == q) + if shape.b == q { took_b } else { 0 };
-            let needs = out.most(took_b).saturating_sub(taken);
-            if needs > left_room {
-                return None;
+        // Arc c reads a token no arc of the firing chose, in use or not.
+        let read_candidates = |chosen: &[(usize, usize)]| -> Vec<Option<usize>> {
+            match shape.c {
+                None => vec![None],
+                Some(c) => free(c, false)
+                    .into_iter()
+                    .filter(|at| !chosen.contains(&(c, *at)))
+                    .map(Some)
+                    .collect(),
             }
-            if needs > 0 {
-                room.push((q, needs));
+        };
+        // Room for the sum of the mosts into each place, beyond what the
+        // firing takes there, which arc `b` of every token takes by what the
+        // others left it.
+        let rooms = |took_b: u32| -> Option<Vec<(usize, u32)>> {
+            let mut room = Vec::new();
+            for q in shape.output_places() {
+                let Some(left_room) = self.room(q, reserved) else {
+                    continue;
+                };
+                let most: u32 = shape
+                    .mosts(took_b)
+                    .iter()
+                    .filter(|(at, _)| *at == q)
+                    .map(|(_, most)| most)
+                    .sum();
+                let taken = u32::from(shape.a == q) + if shape.b == q { took_b } else { 0 };
+                let needs = most.saturating_sub(taken);
+                if needs > left_room {
+                    return None;
+                }
+                if needs > 0 {
+                    room.push((q, needs));
+                }
             }
-        }
-        Some(Bound { a, b, room, left })
+            Some(room)
+        };
+        let (a, b, c, left, room) =
+            free_to_take(shape.a, shape.a_odd)
+                .into_iter()
+                .find_map(|a| {
+                    let chosen = [(shape.a, a)];
+                    match shape.b_kind {
+                        // Declared a, b, c: b chooses before c.
+                        B::Two => {
+                            let (b, left) = choose_b(&chosen)?;
+                            let mut chosen = chosen.to_vec();
+                            chosen.extend(b.iter().map(|&at| (shape.b, at)));
+                            let c = read_candidates(&chosen).into_iter().next()?;
+                            let room = rooms(b.len() as u32)?;
+                            Some((a, b, c, left, room))
+                        }
+                        // A reset arc chooses after the arcs of a number.
+                        B::All { .. } => read_candidates(&chosen).into_iter().find_map(|c| {
+                            let mut with_c = chosen.to_vec();
+                            with_c.extend(shape.c.zip(c));
+                            let (b, left) = choose_b(&with_c)?;
+                            let room = rooms(b.len() as u32)?;
+                            Some((a, b, c, left, room))
+                        }),
+                    }
+                })?;
+        Some(Bound {
+            a,
+            b,
+            c,
+            room,
+            left,
+        })
     }
 
     fn enabled(&self, transition: usize) -> bool {
         self.flights(transition) < self.shapes[transition].auto_concurrency
-            && self.binding(transition, &[], &[]).is_some()
+            && self.binding(transition, &[], &[], &[]).is_some()
     }
 
+    /// Whether it may launch now: enabled, and a binding that takes no
+    /// token in use.
+    fn launchable(&self, transition: usize) -> bool {
+        self.enabled(transition) && self.binding(transition, &[], &[], &self.in_use()).is_some()
+    }
+
+    /// The firings that may launch at once: each found with what the earlier
+    /// ones take set aside, their room reserved, and what they read in use.
     fn degree(&self, transition: usize) -> u32 {
-        let room = self.shapes[transition].auto_concurrency - self.flights(transition);
-        let (mut aside, mut reserved) = (Vec::new(), Vec::new());
+        let room = self.shapes[transition]
+            .auto_concurrency
+            .saturating_sub(self.flights(transition));
+        let (mut aside, mut reserved, mut busy) = (Vec::new(), Vec::new(), self.in_use());
         let mut degree = 0;
         while degree < room {
-            let Some(bound) = self.binding(transition, &aside, &reserved) else {
+            let Some(bound) = self.binding(transition, &aside, &reserved, &busy) else {
                 break;
             };
             degree += 1;
@@ -618,6 +863,9 @@ impl Case {
             aside.push((shape.a, bound.a));
             aside.extend(bound.b.iter().map(|&at| (shape.b, at)));
             reserved.extend(bound.room);
+            if let (Some(c), Some(at)) = (shape.c, bound.c) {
+                busy.push(self.present(c)[at]);
+            }
         }
         degree
     }
@@ -662,15 +910,16 @@ impl Case {
         }
         for transition in 0..TRANSITIONS {
             let id = self.transitions[transition];
+            let status = self.net.transition_status(id).unwrap();
             assert_eq!(
-                self.net.is_enabled(id),
+                status.enabled,
                 self.enabled(transition),
                 "{what}: T{transition} {:?} {:?}",
                 self.shapes[transition],
                 self.limits
             );
             assert_eq!(
-                self.net.enabling_degree(id),
+                status.enabling_degree,
                 self.degree(transition),
                 "{what}: T{transition} {:?} {:?}",
                 self.shapes[transition],
@@ -679,15 +928,18 @@ impl Case {
         }
     }
 
-    /// Fires `transition`, enabled, and checks what it took, reserved and
-    /// left behind: whether it reserved room, and whether it left tokens
-    /// behind.
+    /// Fires `transition`, launchable, and checks what it took, read,
+    /// reserved and left behind: whether it reserved room, and whether it
+    /// left tokens behind.
     fn fire(&mut self, transition: usize) -> (bool, bool) {
         let shape = self.shapes[transition].clone();
-        let bound = self.binding(transition, &[], &[]).expect("enabled");
+        let bound = self
+            .binding(transition, &[], &[], &self.in_use())
+            .expect("launchable");
         let marking: Vec<Vec<u32>> = (0..PLACES).map(|p| self.present(p)).collect();
         let a = marking[shape.a][bound.a];
         let b: Vec<u32> = bound.b.iter().map(|&at| marking[shape.b][at]).collect();
+        let c: Option<u32> = shape.c.zip(bound.c).map(|(c, at)| marking[c][at]);
         let firing = self
             .net
             .fire_with(self.transitions[transition], THREADS)
@@ -726,7 +978,16 @@ impl Case {
         };
         let took_a: Vec<u32> = tokens.iter().filter(|t| t.arc == 0).map(value).collect();
         let took_b: Vec<u32> = tokens.iter().filter(|t| t.arc == 1).map(value).collect();
-        assert_eq!((took_a, took_b), (vec![a], b.clone()), "T{transition} took");
+        let read_c: Vec<u32> = tokens
+            .iter()
+            .filter(|t| t.arc == 2)
+            .map(|token| *self.net.token::<u32>(token.place, token.id).unwrap())
+            .collect();
+        assert_eq!(
+            (took_a, took_b, read_c),
+            (vec![a], b.clone(), c.into_iter().collect::<Vec<_>>()),
+            "T{transition} took and read"
+        );
         let place_of = |id: PlaceId| self.places.iter().position(|p| p.id() == id).unwrap();
         let room_told: Vec<(usize, u32)> = room
             .iter()
@@ -753,7 +1014,14 @@ impl Case {
             transition,
             taken,
             room: bound.room,
-            gives: (!fails(a)).then(|| [shape.outs[0].1.given(took), shape.outs[1].1.given(took)]),
+            gives: (!fails(a)).then(|| {
+                [
+                    shape.outs[0].1.given(took),
+                    shape.outs[1].1.given(took),
+                    u32::from(shape.pass_a),
+                ]
+            }),
+            read: c,
             reserved: shape.reserve,
         });
         told
@@ -781,8 +1049,11 @@ impl Case {
         match (&kept.gives, waited[0].outcome()) {
             (Some(gives), Some(Outcome::Landed { .. })) => {
                 let shape = &self.shapes[kept.transition];
-                for (&(q, _), &n) in shape.outs.iter().zip(gives) {
-                    after[q] += n as usize;
+                for (q, &n) in [shape.outs[0].0, shape.outs[1].0, shape.q2]
+                    .iter()
+                    .zip(gives)
+                {
+                    after[*q] += n as usize;
                 }
             }
             (None, Some(Outcome::Failed(_))) => {
@@ -809,17 +1080,23 @@ impl Case {
     }
 
     /// A caller's removal of the oldest token of `place`, refused exactly
-    /// where it would leave fewer than the minimum.
+    /// where it would leave fewer than the minimum, or where a firing reads
+    /// it.
     fn remove(&mut self, place: usize) {
         let id = self.places[place].id();
         let Some((token, _)) = self.net.tokens(id).next() else {
             return;
         };
-        let present = self.present(place).len() as u32;
-        let keeps = present - 1 < self.limits[place].minimum;
+        let present = self.present(place);
+        let read = self.in_use().contains(&present[0]);
+        let keeps = present.len() as u32 - 1 < self.limits[place].minimum;
         match self.net.remove(id, token) {
-            Ok(()) => assert!(!keeps, "P{place} gave a token below its minimum"),
+            Ok(()) => assert!(
+                !keeps && !read,
+                "P{place} gave a token below its minimum or read"
+            ),
             Err(NetError::BelowMinimum { .. }) => assert!(keeps, "P{place} refused above it"),
+            Err(NetError::BeingRead { .. }) => assert!(read, "P{place} refused a token not read"),
             Err(other) => panic!("{other:?}"),
         }
     }
@@ -829,7 +1106,8 @@ impl Case {
 fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
     let mut random = Seeded(0x0000_11ac_e50f_be55);
     let (mut built, mut fired, mut landed, mut held_back, mut refused) = (0, 0, 0, 0, 0);
-    let (mut with_room, mut left_behind, mut never_enabled) = (0, 0, 0);
+    let (mut with_room, mut left_behind, mut never_enabled, mut beside) = (0, 0, 0, 0);
+    let (mut reads, mut waited, mut handed, mut shared_room) = (0, 0, 0, 0);
     for _ in 0..3000 {
         // A net the build refuses for a transition that could never be
         // enabled is drawn again.
@@ -854,11 +1132,39 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
                     } else {
                         random.below(TRANSITIONS as u64) as usize
                     };
-                    if case.enabled(transition) {
+                    if case.launchable(transition) {
+                        let shape = &case.shapes[transition];
+                        beside += usize::from(
+                            shape.a == shape.b && matches!(shape.b_kind, B::All { .. }),
+                        );
+                        reads += usize::from(shape.c.is_some());
+                        let shared = shape.output_places().len() < 3;
                         let (room, left) = case.fire(transition);
                         with_room += usize::from(room);
+                        shared_room += usize::from(room && shared);
                         left_behind += usize::from(left);
                         fired += 1;
+                    } else if case.enabled(transition) {
+                        waited += 1;
+                        // Named by the first arc that holds a token in use: a
+                        // token it would take, else, for a filter over all, one
+                        // it would hand its filter.
+                        let bound = case.binding(transition, &[], &[], &[]).expect("enabled");
+                        let shape = &case.shapes[transition];
+                        let busy = case.in_use();
+                        let read =
+                            |place: usize, at: usize| busy.contains(&case.present(place)[at]);
+                        let takes =
+                            read(shape.a, bound.a) || bound.b.iter().any(|&at| read(shape.b, at));
+                        handed += usize::from(!takes);
+                        let refusal = case.net.fire_with(case.transitions[transition], THREADS);
+                        assert!(
+                            matches!(
+                                refusal,
+                                Err(NetError::TokensBeingRead { takes: told, .. }) if told == takes
+                            ),
+                            "{what}: T{transition} {shape:?}, takes {takes}: {refusal:?}"
+                        );
                     } else {
                         held_back += 1;
                         let refusal = case.net.fire_with(case.transitions[transition], THREADS);
@@ -898,7 +1204,10 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
     }
     eprintln!(
         "{built} built, {never_enabled} never enabled, {fired} fired, {with_room} with room, \
-         {left_behind} left behind, {landed} landed, {held_back} held back, {refused} refused"
+         {left_behind} left behind, {landed} landed, {held_back} held back, {refused} refused, \
+         {beside} beside a take, {reads} reading, {waited} waiting for a token read, \
+         {handed} of them for one only a filter over all would be handed, \
+         {shared_room} with room in a place two output arcs share"
     );
     // Enough of each that the comparison means something.
     assert!(built > 1500, "{built} nets built");
@@ -912,6 +1221,17 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
         left_behind > 500,
         "{left_behind} arcs of every token held back"
     );
+    assert!(beside > 200, "{beside} reset arcs beside a take fired");
+    assert!(reads > 500, "{reads} firings that read");
+    assert!(waited > 50, "{waited} transitions waiting for a token read");
+    assert!(
+        handed > 5,
+        "{handed} waiting for a token read that only a filter over all would be handed"
+    );
+    assert!(
+        shared_room > 200,
+        "{shared_room} firings with room in a place two output arcs share"
+    );
     assert!(landed > 2500, "{landed} landings and launches");
     assert!(held_back > 5000, "{held_back} transitions held back");
     assert!(refused > 1000, "{refused} puts refused");
@@ -923,18 +1243,18 @@ fn the_engine_keeps_to_the_limits_as_a_plain_reckoning_does() {
 /// beside it that takes riders.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Entry {
-    /// `passing_on("rider")`, beside a take arc of one rider, whom the body
-    /// seats.
+    /// `passing_on("rider")`, beside a take arc of one rider, whom the
+    /// transition function seats.
     Rider,
-    /// `at_most(m)`, beside a take arc of one rider: the body seats up to m
-    /// new tokens, and the rider is gone. For 0 the entry states a removal
-    /// alone, `removes_at_most_any()`, and so puts none: it seats none and
-    /// reserves nothing, so a full bus is taken.
+    /// `at_most(m)`, beside a take arc of one rider: the transition
+    /// function seats up to m new tokens, and the rider is gone. For 0 the
+    /// entry states a removal alone, `removes_at_most_any()`, and so puts
+    /// none: it seats none and reserves nothing, so a full bus is taken.
     AtMost(u32),
     /// `passing_on("riders")`, beside a reset arc with the least `least`:
-    /// the body seats every rider taken. With `own_least`, the entry
-    /// declares a least of 0 of its own; with `riders_first`, the reset arc
-    /// is declared before the bus arc.
+    /// the transition function seats every rider taken. With `own_least`,
+    /// the entry declares a least of 0 of its own; with `riders_first`, the
+    /// reset arc is declared before the bus arc.
     Every {
         least: u32,
         own_least: bool,
@@ -1007,8 +1327,8 @@ fn seat_all(riders: Vec<Lent<String>>, bus: Lent<Net>) -> Result<(PassOn<Net>,),
     Ok((bus.pass_on(),))
 }
 
-/// How many new tokens the body of `firing` seats where the entry is
-/// `at_most(most)`.
+/// How many new tokens the transition function of `firing` seats where the
+/// entry is `at_most(most)`.
 fn puts(firing: FiringId, most: u32) -> u32 {
     (firing.get() % u64::from(most + 1)) as u32
 }
@@ -1344,6 +1664,8 @@ impl BusStop {
             from_name: "Stop".into(),
             token,
             net: oldest,
+            // A bus built by no template is named by its id.
+            net_name: format!("{oldest:?}"),
             place: seats(self.bus_at(token)),
             name: "Seats".into(),
             room: self
@@ -1413,9 +1735,10 @@ impl BusStop {
                 boarding.bus
             );
         }
+        let status = self.net.transition_status(self.board).unwrap();
         let standing = (
-            self.net.is_enabled(self.board),
-            self.net.enabling_degree(self.board),
+            status.enabled,
+            status.enabling_degree,
             self.net.why_held_back(self.board),
         );
         assert_eq!(
@@ -1576,9 +1899,9 @@ impl BusStop {
         boarding.reserved = false;
     }
 
-    /// Lets the body of the firing in flight at `at` go and lands it: the
-    /// bus back at the stop in the place it had there, with what the body
-    /// seated.
+    /// Lets the transition function of the firing in flight at `at` go and
+    /// lands it: the bus back at the stop in the place it had there, with
+    /// what the function seated.
     fn land(&mut self, at: usize) {
         let boarding = self.boardings.remove(at);
         assert!(!boarding.reserved);

@@ -106,7 +106,7 @@ mod params {
         b.serializable(out);
         b.port(field);
         b.key(field, "species", |a: &Animal| a.species.clone());
-        b.serializable_param("season", "Fox".to_owned());
+        b.param("season", "Fox".to_owned());
         b.seed(field, [animal("Owl")]);
         b.transition(
             "Take",
@@ -250,7 +250,7 @@ mod params {
         let pen = b.subnet_place("Pen", zoo_net().unwrap());
         let gate = b.port_of::<Animal>(pen, "Field");
         let shed = b.place::<Animal>("Shed");
-        b.serializable_param("season", "Owl".to_owned());
+        b.param("season", "Owl".to_owned());
         b.transition(
             "Fetch",
             (TakeArc::new(gate)

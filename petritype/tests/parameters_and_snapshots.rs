@@ -3,11 +3,12 @@
 //!
 //! Two features that both answer "what can a reader hold?". A **parameter** is
 //! a value the net carries for its transitions rather than a token that flows
-//! between them (DESIGN §10): declared as an input, handed to the body as a
-//! clone, replaceable between steps, and deliberately invisible to everything
-//! that is about places: arcs, whether a transition is enabled, the marking. A **snapshot** is
-//! the net's state, owned and independent (DESIGN §8.2), which is what a
-//! renderer on another thread or a test comparing two moments needs.
+//! between them (DESIGN §10): declared as an input, handed to the
+//! transition function as a clone, replaceable between steps, and
+//! deliberately invisible to everything that is about places: arcs, whether
+//! a transition is enabled, the marking. A **snapshot** is the net's state,
+//! owned and independent (DESIGN §8.2), which is what a renderer on another
+//! thread or a test comparing two moments needs.
 //!
 //! So most of what is tested here is what parameters are *not*: not arcs, not
 //! tokens, no part of whether a transition is enabled, never consumed, and never printed.
@@ -40,12 +41,15 @@ const TAKE: ArcKind = ArcKind {
 
 /// A parameter type with no `Debug`, as a secret would be.
 #[derive(Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct ApiToken(String);
 
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Scale(u32);
 
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Cfg(u32);
 
 /// Reads a place back as plain values, oldest first.
@@ -85,14 +89,14 @@ fn token_net() -> (Net, PlaceRef<String>, PlaceRef<String>, TransitionId) {
     (net, urls, pages, fetch)
 }
 
-// ----- the body gets the value --------------------------------------------
+// ----- the transition function gets the value -----------------------------
 
 #[test]
-fn a_parameter_value_reaches_the_body() {
+fn a_parameter_value_reaches_the_transition_function() {
     let (mut net, urls, pages, fetch) = token_net();
     net.put(urls, String::from("a"));
 
-    assert_eq!(net.step_one().expect("a working body"), Some(fetch));
+    assert_eq!(net.step_one().expect("a working function"), Some(fetch));
     assert_eq!(values::<String>(&net, pages.id()), ["a/first"]);
 }
 
@@ -104,8 +108,8 @@ fn arguments_follow_the_order_of_the_input_tuple() {
     b.seed(numbers, [7]);
     b.param("cfg", Cfg(1));
     b.param("scale", Scale(10));
-    // A parameter before the arc, another after it: the body's parameters
-    // are the tuple, in the order it was written.
+    // A parameter before the arc, another after it: the transition
+    // function's parameters are the tuple, in the order it was written.
     b.transition(
         "Mix",
         (
@@ -118,7 +122,7 @@ fn arguments_follow_the_order_of_the_input_tuple() {
     );
     let mut net = b.build().expect("a well-formed net");
 
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     assert_eq!(values::<String>(&net, out.id()), ["1:7:10"]);
 }
 
@@ -241,7 +245,7 @@ fn two_parameters_of_one_type_are_found_by_name() {
     );
     let mut net = b.build().expect("two names, one type");
 
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     assert_eq!(values::<u32>(&net, out.id()), [32]);
     assert_eq!(net.param::<u32>("low"), Some(&2));
     assert_eq!(net.param::<u32>("high"), Some(&30));
@@ -278,7 +282,7 @@ fn set_param_replaces_the_value_for_the_next_firing() {
     let (mut net, urls, pages, _) = token_net();
     net.record_events(true);
     net.put(urls, String::from("a"));
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     let before = net.state_counter();
     net.drain_events().count();
 
@@ -296,7 +300,7 @@ fn set_param_replaces_the_value_for_the_next_firing() {
     );
 
     net.put(urls, String::from("b"));
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     assert_eq!(values::<String>(&net, pages.id()), ["a/first", "b/second"]);
 }
 
@@ -361,8 +365,10 @@ fn param_reads_the_current_value_and_nothing_else() {
 #[test]
 fn two_newtypes_over_one_type_are_two_parameters() {
     #[derive(Clone, PartialEq, Debug)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct GithubToken(String);
     #[derive(Clone, PartialEq, Debug)]
+    #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
     struct OpenAiToken(String);
 
     let mut b = NetBuilder::new();
@@ -383,7 +389,7 @@ fn two_newtypes_over_one_type_are_two_parameters() {
     );
     let mut net = b.build().expect("two parameters");
 
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     assert_eq!(values::<String>(&net, out.id()), ["gh+oa"]);
     assert_eq!(
         net.param::<GithubToken>("github_token"),
@@ -457,21 +463,27 @@ fn parameters_do_not_affect_whether_a_transition_is_enabled() {
         .id();
     let mut net = b.build().expect("a well-formed net");
 
-    assert!(!net.is_enabled(scale), "the input place is empty");
+    assert!(
+        !net.transition_status(scale).unwrap().enabled,
+        "the input place is empty"
+    );
     net.put(inbox, 1);
     assert!(
-        net.is_enabled(scale),
+        net.transition_status(scale).unwrap().enabled,
         "a parameter never withholds a firing"
     );
 
     net.switch_off(scale).expect("a transition of this net");
-    assert!(!net.is_enabled(scale), "the switch still works");
+    assert!(
+        !net.transition_status(scale).unwrap().enabled,
+        "the switch still works"
+    );
     net.switch_on(scale).expect("a transition of this net");
-    assert!(net.is_enabled(scale));
+    assert!(net.transition_status(scale).unwrap().enabled);
 
     // And replacing one leaves which transitions are enabled as it was.
     net.set_param("scale", Scale(5)).expect("registered");
-    assert!(net.is_enabled(scale));
+    assert!(net.transition_status(scale).unwrap().enabled);
 }
 
 /// A read arc lends its token from the firing's share, filled in by argument
@@ -505,7 +517,7 @@ fn a_read_arc_after_a_parameter_still_reads_its_own_token() {
     assert_eq!(info.params.len(), 1);
 
     let taken = net.tokens(inbox.id()).next().expect("the input").0;
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     let live_token = net.tokens(live.id()).next().expect("the live token").0;
     assert_eq!(net.token::<u32>(live.id(), live_token), Some(&100));
     let token = net.tokens(out.id()).next().expect("the sum").0;
@@ -585,7 +597,7 @@ fn a_firing_neither_consumes_nor_reports_a_parameter() {
     net.drain_events().count();
     let url = net.tokens(urls.id()).next().expect("the url").0;
 
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     let page = net.tokens(pages.id()).next().expect("the page").0;
 
     let events: Vec<Event> = timeless(net.drain_events());
@@ -627,7 +639,7 @@ fn a_firing_neither_consumes_nor_reports_a_parameter() {
 // ----- in a concurrent run ------------------------------------------------
 
 #[test]
-fn a_concurrent_run_hands_every_body_the_value() {
+fn a_concurrent_run_hands_every_transition_function_the_value() {
     let seen = Arc::new(AtomicU32::new(0));
     let mut b = NetBuilder::new();
     let left = b.place::<u32>("Left");
@@ -661,7 +673,7 @@ fn a_concurrent_run_hands_every_body_the_value() {
     assert_eq!(
         seen.load(Ordering::Relaxed),
         20,
-        "both bodies saw Scale(10)"
+        "both functions saw Scale(10)"
     );
 
     let mut produced = values::<u32>(&net, out.id());
@@ -692,7 +704,7 @@ fn a_set_param_command_replaces_the_value() {
     );
 
     net.put(urls, String::from("a"));
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     assert_eq!(values::<String>(&net, pages.id()), ["a/second"]);
 }
 
@@ -768,7 +780,7 @@ fn a_snapshot_copies_the_marking_and_then_goes_its_own_way() {
 
     // The net moves on; the snapshot does not.
     net.put(urls, String::from("b"));
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     let page = net.tokens(pages.id()).next().expect("a page").0;
     net.remove(pages.id(), page).expect("a token of this place");
     assert_eq!(taken.count(urls.id()), 1);
@@ -830,7 +842,7 @@ fn a_snapshot_copies_the_switches_the_flight_and_the_counters() {
     let (mut net, urls, _, fetch) = token_net();
     net.put(urls, String::from("a"));
     net.put(urls, String::from("b"));
-    net.step_one().expect("a working body");
+    net.step_one().expect("a working function");
     net.switch_off(fetch).expect("a transition of this net");
     net.switch_on(fetch).expect("a transition of this net");
     net.set_param("api_token", ApiToken(String::from("second")))
@@ -980,8 +992,7 @@ mod json {
     use petritype::serde_json::{self, json};
     use serde::{Deserialize, Serialize};
 
-    /// The token of `wire_net`'s `api_token` parameter, which crosses a
-    /// wire; its `scale` parameter was never marked, and so cannot.
+    /// The value of `wire_net`'s `api_token` parameter.
     #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
     struct WireToken(String);
 
@@ -991,7 +1002,7 @@ mod json {
         let pages = b.place::<String>("Pages");
         b.serializable(pages);
         b.port(urls);
-        b.serializable_param("api_token", WireToken(String::from("first")));
+        b.param("api_token", WireToken(String::from("first")));
         b.param("scale", Scale(2));
         b.transition(
             "Fetch",
@@ -1014,14 +1025,14 @@ mod json {
             param: String::from("api_token"),
             value: json!("second"),
         })
-        .expect("a marked parameter");
+        .expect("a parameter");
 
         assert!(
             net.param::<WireToken>("api_token")
                 .is_some_and(|t| t.0 == "second")
         );
         net.put(urls, String::from("a"));
-        net.step_one().expect("a working body");
+        net.step_one().expect("a working function");
         assert_eq!(values::<String>(&net, pages.id()), ["a/second"]);
     }
 
@@ -1071,7 +1082,7 @@ mod json {
         let (net, _, _) = wire_net();
         let command = Command::set_param("api_token", WireToken(String::from("secret")));
 
-        let wire = command.to_json(&net).expect("a marked parameter");
+        let wire = command.to_json(&net).expect("a parameter");
         assert_eq!(
             wire,
             JsonCommand::SetParam {
@@ -1086,20 +1097,8 @@ mod json {
     }
 
     #[test]
-    fn an_unmarked_parameter_cannot_be_encoded() {
+    fn a_parameter_of_no_such_name_or_type_cannot_be_encoded() {
         let (net, _, _) = wire_net();
-
-        // A parameter of this net, but not one that crosses a wire.
-        let error = Command::set_param("scale", Scale(3))
-            .to_json(&net)
-            .expect_err("scale was never marked");
-        assert!(
-            matches!(
-                error,
-                CommandError::ParamNotSerializable { ref name } if name == "scale"
-            ),
-            "{error:?}",
-        );
 
         // Not a parameter of this net at all.
         let error = Command::set_param("cfg", Cfg(1))
@@ -1131,8 +1130,8 @@ mod json {
     #[test]
     fn two_parameters_with_one_wire_name_are_refused() {
         let mut b = NetBuilder::new();
-        b.serializable_param("api_token", WireToken(String::from("a")));
-        b.serializable_param("api_token", OtherToken(String::from("b")));
+        b.param("api_token", WireToken(String::from("a")));
+        b.param("api_token", OtherToken(String::from("b")));
 
         let error = b.build().expect_err("one name, two types");
         assert!(
@@ -1147,22 +1146,18 @@ mod json {
     #[derive(Debug, Clone, Serialize, Deserialize)]
     struct Speed(u32);
 
-    /// A parameter that never crosses a wire.
-    #[derive(Debug, Clone)]
-    struct Secret;
-
-    /// A `ParamChanged` names its parameter, whether it crosses a wire or
-    /// not; for one that does, a JSON command sets it by that name.
+    /// A `ParamChanged` names its parameter, and a JSON command sets it by
+    /// that name.
     #[test]
     fn a_param_changed_names_the_parameter_a_json_command_sets() {
         let mut b = NetBuilder::new();
-        b.serializable_param("speed", Speed(1));
-        b.param("secret", Secret);
+        b.param("speed", Speed(1));
+        b.param("label", "slow".to_owned());
         let mut net = b.build().unwrap();
         net.record_events(true);
 
         net.set_param("speed", Speed(2)).unwrap();
-        net.set_param("secret", Secret).unwrap();
+        net.set_param("label", "fast".to_owned()).unwrap();
         let changed: Vec<String> = net
             .drain_events()
             .map(|event| match event {
@@ -1170,31 +1165,21 @@ mod json {
                 other => panic!("only parameters changed: {other:?}"),
             })
             .collect();
-        assert_eq!(changed, ["speed", "secret"]);
+        assert_eq!(changed, ["speed", "label"]);
 
-        net.apply_json(JsonCommand::SetParam {
-            param: changed[0].clone(),
-            value: json!(3),
-        })
-        .expect("speed crosses a wire");
+        for (name, value) in changed.into_iter().zip([json!(3), json!("faster")]) {
+            net.apply_json(JsonCommand::SetParam { param: name, value })
+                .expect("every parameter crosses a wire");
+        }
         assert_eq!(net.param::<Speed>("speed").map(|speed| speed.0), Some(3));
-        let refused = net
-            .apply_json(JsonCommand::SetParam {
-                param: changed[1].clone(),
-                value: json!(null),
-            })
-            .expect_err("secret does not cross a wire");
-        assert!(
-            matches!(&refused, CommandError::ParamNotSerializable { name } if name == "secret"),
-            "{refused:?}"
-        );
+        assert_eq!(net.param::<String>("label").unwrap(), "faster");
     }
 
     #[test]
     fn a_snapshot_renders_tokens_as_json_like_its_net() {
         let (mut net, urls, pages) = wire_net();
         net.put(urls, String::from("a"));
-        net.step_one().expect("a working body");
+        net.step_one().expect("a working function");
         let token = net.tokens(pages.id()).next().expect("one page").0;
 
         let taken = net.snapshot().expect("every place can clone");

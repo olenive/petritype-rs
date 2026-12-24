@@ -1,16 +1,16 @@
 //! What [`build`](super::NetBuilder::build) checks of each output arc's
 //! declaration, and of each entry of an input arc's reach, which declares
-//! what its body puts in a carried net in the same words: how many tokens
-//! it carries, and whose, against its transition's input arcs and, for an
-//! output arc, the body's type; and the forms the net keeps of it. An entry
-//! of a reach states what its body removes there too, in an input arc's
-//! words, checked on its own.
+//! what its transition function puts in a carried net in the same words:
+//! how many tokens it carries, and whose, against its transition's input
+//! arcs and, for an output arc, the function's type; and the forms the net
+//! keeps of it. An entry of a reach states what its function removes there
+//! too, in an input arc's words, checked on its own.
 
 use crate::arc::{AtMost, Declared, Does, Exact, OutputCount};
-use crate::body::{Holds, Kind, Shape};
 use crate::error::BuildError;
 use crate::reach::{DeclaredRemoval, Reach};
 use crate::transition::{Amount, OutputRule, TransitionSlot};
+use crate::transition_fn::{Holds, Kind, Shape};
 
 /// One output arc as the net keeps it: what it declares, and what landing
 /// checks of it.
@@ -27,9 +27,9 @@ type Fixed = (Option<u32>, Option<u32>);
 
 /// Checks each output arc of `slot` in order, and gives the forms the net
 /// keeps of them: the first arc that declares what no firing can keep to,
-/// names an arc that does not take, or does not fit what the body's type
-/// gives, is refused. `shapes` is empty for a body whose type tells
-/// nothing per arc.
+/// names an arc that does not take, or does not fit what the transition
+/// function's type gives, is refused. `shapes` is empty for a function
+/// whose type tells nothing per arc.
 pub(super) fn resolve(
     slot: &TransitionSlot,
     declared: &[Declared],
@@ -85,9 +85,13 @@ pub(super) fn resolve_reaches(slot: &TransitionSlot) -> Result<Vec<Vec<OutputRul
                         name: &slot.input_names[at],
                         reach: Some(&reach.place),
                     };
-                    if reaches[..entry].iter().any(|other| other.place == reach.place) {
+                    if reaches[..entry]
+                        .iter()
+                        .any(|other| other.place == reach.place)
+                    {
                         return Err(arc.invalid(String::from(
-                            "names it twice: a reach names each place once, with what the body puts there",
+                            "names it twice: a reach names each place once, with what the \
+                             transition function puts there",
                         )));
                     }
                     arc.removal(reach.declared_removal())?;
@@ -200,9 +204,9 @@ impl Arc<'_> {
         )))
     }
 
-    /// What a reach states of what its body removes, checked on its own:
-    /// an exact number of 1 or more alone, or a range whose most, a number,
-    /// is 1 or more and not below its least.
+    /// What a reach states of what its transition function removes, checked
+    /// on its own: an exact number of 1 or more alone, or a range whose
+    /// most, a number, is 1 or more and not below its least.
     fn removal(&self, declared: &DeclaredRemoval) -> Result<(), BuildError> {
         if declared.exactly.is_some() && (declared.at_least.is_some() || declared.at_most.is_some())
         {
@@ -214,14 +218,14 @@ impl Arc<'_> {
         }
         if declared.exactly == Some(0) {
             return Err(self.invalid(String::from(
-                "states removes(0): a removal is 1 or more, and an entry whose body removes no \
-                 token there states no removal",
+                "states removes(0): a removal is 1 or more, and an entry where the transition \
+                 function removes no token states no removal",
             )));
         }
         if declared.at_most == Some(Some(0)) {
             return Err(self.invalid(String::from(
                 "states removes_at_most(0): a removal's most is 1 or more, or any, and an entry \
-                 whose body removes no token there states no removal",
+                 where the transition function removes no token states no removal",
             )));
         }
         if let (Some(least), Some(Some(most))) = (declared.at_least, declared.at_most)
@@ -242,7 +246,10 @@ impl Arc<'_> {
         if declared.count == Some(Exact::Number(0)) {
             let none = match self.reach {
                 None => "",
-                Some(_) => "puts no token states only what its body removes there, and one that ",
+                Some(_) => {
+                    "puts no token states only what the transition function removes there, and one \
+                     that "
+                }
             };
             return Err(self.invalid(format!(
                 "declares a count of 0: a count is 1 or more, and {what} that {none}may {does} \
@@ -251,7 +258,8 @@ impl Arc<'_> {
             )));
         }
         // An output arc that never carries a token is no arc; an entry whose
-        // body puts no token there states only what it removes.
+        // transition function puts no token there states only what it
+        // removes.
         if declared.at_most == Some(AtMost::Number(0)) {
             return Err(self.invalid(String::from(match self.reach {
                 None => {
@@ -259,9 +267,9 @@ impl Arc<'_> {
                      a token is no arc"
                 }
                 Some(_) => {
-                    "declares a most of 0 for what its body puts: an entry whose body puts no \
-                     token there states only what it removes, with removes, removes_at_least or \
-                     removes_at_most"
+                    "declares a most of 0 for what the transition function puts: an entry where \
+                     it puts no token states only what it removes, with removes, removes_at_least \
+                     or removes_at_most"
                 }
             })));
         }
@@ -317,8 +325,11 @@ impl Arc<'_> {
             )));
         }
         let (least, most) = self.fixed(&count);
+        // A most that follows the arc passed on is what that arc takes, so a
+        // least above it asks for more than there is to pass on.
         if let (Some(least), Some(most)) = (least, most)
             && least > most
+            && (passes_on.is_none() || count.names().is_none())
         {
             return Err(self.invalid(format!(
                 "declares {count}, a least above its most: no firing can keep to it"
@@ -326,12 +337,15 @@ impl Arc<'_> {
         }
         if let Some(passed) = passes_on
             && let Some(took) = self.takes_a_number(passed)
-            && let Some(most) = most
-            && most > took
+            && [least, most]
+                .into_iter()
+                .flatten()
+                .any(|number| number > took)
         {
             return Err(self.invalid(format!(
                 "passes on {}, which takes {took}, and declares {count}: it cannot pass on more \
-                 than that arc took",
+                 than that arc took. Declare {took} or fewer, or leave the number out to pass on \
+                 all it took",
                 self.slot.input_names[passed]
             )));
         }
@@ -421,8 +435,8 @@ impl Arc<'_> {
         }
     }
 
-    /// Whether the body's type for this arc fits what it declares, where
-    /// the type tells.
+    /// Whether the transition function's type for this arc fits what it
+    /// declares, where the type tells.
     fn fits(
         &self,
         declared: &Declared,
@@ -433,7 +447,7 @@ impl Arc<'_> {
             transition: self.slot.name.clone(),
             arc: self.name.to_owned(),
             why: format!(
-                "carries {}, and the body's type gives {gives}: {how}",
+                "carries {}, and the transition function's type gives {gives}: {how}",
                 resolved.count.carries(resolved.passes_on.as_deref())
             ),
         };
@@ -487,10 +501,10 @@ impl Arc<'_> {
                 transition: self.slot.name.clone(),
                 arc: self.name.to_owned(),
                 why: String::from(
-                    "is given tokens the body passes on (its type gives `PassOn<T>`, or an \
-                     `Option` or a `Vec` of one), and does not declare passing them on: declare \
-                     it with passing_on(\"<input arc>\"), naming the input arc that took them, \
-                     or have the body send new tokens",
+                    "is given tokens the transition function passes on (its type gives \
+                     `PassOn<T>`, or an `Option` or a `Vec` of one), and does not declare passing \
+                     them on: declare it with passing_on(\"<input arc>\"), naming the input arc \
+                     that took them, or have the function send new tokens",
                 ),
             }),
             _ => Ok(()),

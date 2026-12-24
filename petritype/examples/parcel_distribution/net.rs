@@ -23,9 +23,10 @@
 //!   to `Dispatched` along its arc `dispatched` and back to `Staging Area`
 //!   along `left`: every fourth parcel misses its first truck
 //!   ([`dispatch_truck`]).
-//! - `Dispatch Last Truck`, the same body and outputs with a least of 1,
-//!   takes what is left once nothing more is coming: [`InhibitorArc`]s on
-//!   `Receiving` and `Sorting` hold it back while either holds a parcel.
+//! - `Dispatch Last Truck`, the same transition function and outputs with a
+//!   least of 1, takes what is left once nothing more is coming:
+//!   [`InhibitorArc`]s on `Receiving` and `Sorting` hold it back while
+//!   either holds a parcel.
 //!
 //! Run to the end under the default tie-break, the first declared, it fires
 //! sixteen times: `Sort` seven times, `Stage` seven times, `Dispatch Truck`
@@ -65,11 +66,11 @@ pub struct ParcelDistribution {
     pub dispatch_last_truck: TransitionId,
 }
 
-/// Both trucks' body: what it returns first, for the arc `dispatched`,
-/// leaves on the truck, passed on as it is; what it returns second, for
-/// `left`, waits for the next one. Every fourth parcel misses its first truck,
-/// and is counted as deferred: a changed parcel, so a new token, built from
-/// a copy.
+/// Both trucks' transition function: what it returns first, for the arc
+/// `dispatched`, leaves on the truck, passed on as it is; what it returns
+/// second, for `left`, waits for the next one. Every fourth parcel misses
+/// its first truck, and is counted as deferred: a changed parcel, so a new
+/// token, built from a copy.
 pub fn dispatch_truck(parcels: Vec<Lent<'_, Parcel>>) -> (Vec<PassOn<Parcel>>, Vec<Parcel>) {
     let (mut gone, mut left) = (Vec::new(), Vec::new());
     for parcel in parcels {

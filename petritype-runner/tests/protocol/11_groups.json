@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -39,8 +39,9 @@
      "params": {
       "step": "build",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -48,8 +49,9 @@
      "params": {
       "generation": 1,
       "reason": "load",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -57,7 +59,9 @@
      "result": {
       "status": "loaded",
       "generation": 1,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -70,12 +74,13 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "groups",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -113,7 +118,7 @@
          "name": "Sort",
          "detail": "<any>",
          "group": "Sorting",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -126,7 +131,7 @@
          "name": "Pack",
          "detail": "<any>",
          "group": "Packing",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -240,6 +245,7 @@
            }
           ],
           "template": "Box",
+          "marking_stamp": "<stamp>",
           "count": 0
          },
          "ports": {
@@ -262,8 +268,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -285,12 +291,13 @@
     {
      "id": "4",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "Box",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -315,7 +322,7 @@
          "name": "Seal",
          "detail": "<any>",
          "group": "Sealing",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -391,8 +398,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "path": [
@@ -428,8 +435,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -443,8 +451,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -452,8 +460,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -470,8 +479,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -485,12 +495,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -511,8 +522,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -527,8 +539,9 @@
      "params": {
       "generation": 2,
       "reason": "reset",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -536,7 +549,9 @@
      "result": {
       "status": "reset",
       "generation": 2,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]

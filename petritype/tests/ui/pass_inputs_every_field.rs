@@ -1,6 +1,6 @@
-//! A struct of arcs with every field wired: the body takes the struct the
-//! wiring was derived from, and the net sees one arc per field, in field
-//! order. `fail_inputs_missing_field.rs` leaves one out.
+//! A struct of arcs with every field wired: the transition function takes
+//! the struct the wiring was derived from, and the net sees one arc per
+//! field, in field order. `fail_inputs_missing_field.rs` leaves one out.
 
 use petritype::{ArcKind, Inputs, Lent, NetBuilder, SurveyArc, TakeArc, Count, Does};
 

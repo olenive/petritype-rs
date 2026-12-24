@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -39,8 +39,9 @@
      "params": {
       "step": "build",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -48,8 +49,9 @@
      "params": {
       "generation": 1,
       "reason": "load",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -57,7 +59,9 @@
      "result": {
       "status": "loaded",
       "generation": 1,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -70,12 +74,13 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "kitchen",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -145,13 +150,77 @@
          "name": "Log",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Fridge",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "dairy",
+           "kind": "boolean"
+          },
+          {
+           "name": "fresh",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Brigade",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "station",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Hob",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Pass",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 3
+        },
+        {
+         "name": "Checks",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Soups",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Salads",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Counter",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
         {
          "name": "Open",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -163,7 +232,7 @@
         {
          "name": "Cook",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -175,7 +244,7 @@
         {
          "name": "Serve Routine",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -187,7 +256,7 @@
         {
          "name": "Serve Urgent",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -199,7 +268,7 @@
         {
          "name": "Clear Crates",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -211,7 +280,7 @@
         {
          "name": "Compost",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -223,7 +292,97 @@
         {
          "name": "Brief Staff",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sort Fridge",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Cover",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "cook",
+            "key": "station"
+           },
+           {
+            "arc": "partner",
+            "key": "station"
+           }
+          ]
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 3,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Plate Up",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Taste",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Clear Pass",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 1,
+         "batch_at_most": 3
+        },
+        {
+         "name": "Line Up",
+         "detail": "<any>",
+         "placement_function": {
+          "function": "soup_salad_soup"
+         },
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -389,6 +548,200 @@
          "transition": "Brief Staff",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "kept",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "equal",
+          "key": "dairy",
+          "value": true
+         }
+        },
+        {
+         "name": "spoiled",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "filter": {
+          "function": "equal",
+          "key": "fresh",
+          "value": false
+         }
+        },
+        {
+         "name": "snack",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "sorted",
+         "place": "Log",
+         "transition": "Sort Fridge",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "cook",
+         "place": "Brigade",
+         "transition": "Cover",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "partner",
+         "place": "Brigade",
+         "transition": "Cover",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "relief",
+         "place": "Log",
+         "transition": "Cover",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "dish",
+         "place": "Hob",
+         "transition": "Plate Up",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "plated",
+         "place": "Pass",
+         "transition": "Plate Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "dish"
+         },
+         "passes_on": "dish"
+        },
+        {
+         "name": "side",
+         "place": "Pass",
+         "transition": "Plate Up",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "check",
+         "place": "Checks",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "first",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "second",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "second_back",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "out",
+         "count": {
+          "as_many_as": "second"
+         },
+         "passes_on": "second"
+        },
+        {
+         "name": "first_back",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "out",
+         "count": {
+          "as_many_as": "first"
+         },
+         "passes_on": "first"
+        },
+        {
+         "name": "note",
+         "place": "Log",
+         "transition": "Taste",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "plates",
+         "place": "Pass",
+         "transition": "Clear Pass",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "left",
+         "place": "Pass",
+         "transition": "Clear Pass",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "served",
+         "place": "Log",
+         "transition": "Clear Pass",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "soups",
+         "place": "Soups",
+         "transition": "Line Up",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "salad",
+         "place": "Salads",
+         "transition": "Line Up",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "soups_out",
+         "place": "Counter",
+         "transition": "Line Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "soups"
+         },
+         "passes_on": "soups"
+        },
+        {
+         "name": "salad_out",
+         "place": "Counter",
+         "transition": "Line Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "salad"
+         },
+         "passes_on": "salad"
         }
        ],
        "tie_break": "first_declared",
@@ -515,6 +868,108 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Sort Fridge": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Cover": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Plate Up": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Taste": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Clear Pass": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Line Up": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -601,6 +1056,40 @@
         "Log": {
          "count": 0,
          "tokens": []
+        },
+        "Fridge": {
+         "count": 0,
+         "tokens": []
+        },
+        "Brigade": {
+         "count": 0,
+         "tokens": []
+        },
+        "Hob": {
+         "count": 0,
+         "tokens": []
+        },
+        "Pass": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Checks": {
+         "count": 0,
+         "tokens": []
+        },
+        "Soups": {
+         "count": 0,
+         "tokens": []
+        },
+        "Salads": {
+         "count": 0,
+         "tokens": []
+        },
+        "Counter": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -615,8 +1104,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -644,8 +1133,9 @@
       "keys": {
        "priority": "urgent"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -659,8 +1149,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -668,7 +1159,9 @@
      "result": {
       "status": "injected",
       "id": "<id:stew>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -688,8 +1181,9 @@
       "place": "Recipes",
       "id": "<id:french>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -697,7 +1191,9 @@
      "result": {
       "status": "injected",
       "id": "<id:french>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -717,8 +1213,9 @@
       "place": "Eggs",
       "id": "<id:egg_eggs_2>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -732,8 +1229,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -741,7 +1239,9 @@
      "result": {
       "status": "injected",
       "id": "<id:egg_eggs_2>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -761,8 +1261,9 @@
       "place": "Closed",
       "id": "<id:closed>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -782,8 +1283,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -791,7 +1293,9 @@
      "result": {
       "status": "injected",
       "id": "<id:closed>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -818,8 +1322,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -839,8 +1344,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -848,8 +1353,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -866,8 +1372,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -881,12 +1388,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -907,8 +1415,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -935,8 +1444,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -950,8 +1460,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -959,8 +1469,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -977,20 +1488,22 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1011,8 +1524,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1039,8 +1553,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1060,8 +1575,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1069,8 +1584,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1087,20 +1603,22 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1121,8 +1639,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1173,8 +1692,9 @@
         "does": "read"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1188,8 +1708,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1197,8 +1717,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1215,20 +1736,22 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1249,8 +1772,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1277,8 +1801,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1292,8 +1817,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1301,8 +1826,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1319,20 +1845,22 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1353,8 +1881,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1374,8 +1903,9 @@
       "place": "Crates",
       "id": "<id:crate_crates>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1389,8 +1919,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1398,7 +1929,9 @@
      "result": {
       "status": "injected",
       "id": "<id:crate_crates>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1431,8 +1964,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1446,8 +1980,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1455,8 +1989,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1473,20 +2008,22 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1507,8 +2044,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1534,8 +2072,9 @@
       "keys": {
        "kind": "food"
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1549,8 +2088,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1558,7 +2098,9 @@
      "result": {
       "status": "injected",
       "id": "<id:peel>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1585,8 +2127,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1600,8 +2143,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1609,8 +2152,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1627,20 +2171,22 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1661,8 +2207,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1682,8 +2229,9 @@
       "place": "Staff",
       "id": "<id:ann>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1697,8 +2245,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1706,7 +2255,9 @@
      "result": {
       "status": "injected",
       "id": "<id:ann>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1739,8 +2290,9 @@
         "does": "read"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1754,8 +2306,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1763,8 +2315,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1781,20 +2334,22 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1815,8 +2370,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1833,8 +2389,9 @@
      "id": "19",
      "result": {
       "firings": [],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1847,12 +2404,13 @@
     {
      "id": "20",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "kitchen",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -1922,13 +2480,77 @@
          "name": "Log",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Fridge",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "dairy",
+           "kind": "boolean"
+          },
+          {
+           "name": "fresh",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Brigade",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "station",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Hob",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Pass",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 3
+        },
+        {
+         "name": "Checks",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Soups",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Salads",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Counter",
+         "type_name": "<label>",
+         "serializable": true
         }
        ],
        "transitions": [
         {
          "name": "Open",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1940,7 +2562,7 @@
         {
          "name": "Cook",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1952,7 +2574,7 @@
         {
          "name": "Serve Routine",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1964,7 +2586,7 @@
         {
          "name": "Serve Urgent",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1976,7 +2598,7 @@
         {
          "name": "Clear Crates",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1988,7 +2610,7 @@
         {
          "name": "Compost",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2000,7 +2622,97 @@
         {
          "name": "Brief Staff",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sort Fridge",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Cover",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "cook",
+            "key": "station"
+           },
+           {
+            "arc": "partner",
+            "key": "station"
+           }
+          ]
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 3,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Plate Up",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Taste",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Clear Pass",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 1,
+         "batch_at_most": 3
+        },
+        {
+         "name": "Line Up",
+         "detail": "<any>",
+         "placement_function": {
+          "function": "soup_salad_soup"
+         },
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2166,6 +2878,200 @@
          "transition": "Brief Staff",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "kept",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "equal",
+          "key": "dairy",
+          "value": true
+         }
+        },
+        {
+         "name": "spoiled",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "filter": {
+          "function": "equal",
+          "key": "fresh",
+          "value": false
+         }
+        },
+        {
+         "name": "snack",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "sorted",
+         "place": "Log",
+         "transition": "Sort Fridge",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "cook",
+         "place": "Brigade",
+         "transition": "Cover",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "partner",
+         "place": "Brigade",
+         "transition": "Cover",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "relief",
+         "place": "Log",
+         "transition": "Cover",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "dish",
+         "place": "Hob",
+         "transition": "Plate Up",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "plated",
+         "place": "Pass",
+         "transition": "Plate Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "dish"
+         },
+         "passes_on": "dish"
+        },
+        {
+         "name": "side",
+         "place": "Pass",
+         "transition": "Plate Up",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "check",
+         "place": "Checks",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "first",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "second",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "second_back",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "out",
+         "count": {
+          "as_many_as": "second"
+         },
+         "passes_on": "second"
+        },
+        {
+         "name": "first_back",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "out",
+         "count": {
+          "as_many_as": "first"
+         },
+         "passes_on": "first"
+        },
+        {
+         "name": "note",
+         "place": "Log",
+         "transition": "Taste",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "plates",
+         "place": "Pass",
+         "transition": "Clear Pass",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "left",
+         "place": "Pass",
+         "transition": "Clear Pass",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "served",
+         "place": "Log",
+         "transition": "Clear Pass",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "soups",
+         "place": "Soups",
+         "transition": "Line Up",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "salad",
+         "place": "Salads",
+         "transition": "Line Up",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "soups_out",
+         "place": "Counter",
+         "transition": "Line Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "soups"
+         },
+         "passes_on": "soups"
+        },
+        {
+         "name": "salad_out",
+         "place": "Counter",
+         "transition": "Line Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "salad"
+         },
+         "passes_on": "salad"
         }
        ],
        "tie_break": "first_declared",
@@ -2290,6 +3196,108 @@
          "landed": 1,
          "failed": 0
         }
+       },
+       "Sort Fridge": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Cover": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Plate Up": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Taste": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Clear Pass": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Line Up": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -2384,6 +3392,40 @@
            "label": "<label>"
           }
          ]
+        },
+        "Fridge": {
+         "count": 0,
+         "tokens": []
+        },
+        "Brigade": {
+         "count": 0,
+         "tokens": []
+        },
+        "Hob": {
+         "count": 0,
+         "tokens": []
+        },
+        "Pass": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Checks": {
+         "count": 0,
+         "tokens": []
+        },
+        "Soups": {
+         "count": 0,
+         "tokens": []
+        },
+        "Salads": {
+         "count": 0,
+         "tokens": []
+        },
+        "Counter": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -2398,8 +3440,8 @@
        "last_progress_at": "<time>"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -2421,7 +3463,10 @@
       "place": "Log",
       "type_name": "<label>",
       "kind": "json",
-      "value": "stew served"
+      "value": "stew served",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2441,7 +3486,10 @@
       "place": "Log",
       "type_name": "<label>",
       "kind": "json",
-      "value": "2 crates stacked"
+      "value": "2 crates stacked",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2461,7 +3509,10 @@
       "place": "Log",
       "type_name": "<label>",
       "kind": "json",
-      "value": "composted peel"
+      "value": "composted peel",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2481,7 +3532,10 @@
       "place": "Log",
       "type_name": "<label>",
       "kind": "json",
-      "value": "fire drill read to Ann"
+      "value": "fire drill read to Ann",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]

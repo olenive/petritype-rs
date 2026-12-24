@@ -29,8 +29,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::deep::Level;
-use crate::error::{FiringFailed, PathStep};
-use crate::event::{Event, FailureKind};
+use crate::error::{FiringFailed, KeyRefused, PathStep};
+use crate::event::Event;
 use crate::ids::{NetId, PlaceId, TokenId};
 use crate::net::{Logged, Net};
 use crate::place::exclusive;
@@ -135,9 +135,9 @@ pub(crate) struct Above {
     /// for the net around to lift.
     keep: bool,
     /// Whether this net's events wait to be told to the nets around until
-    /// they are lifted: the writes a body made into a net its firing
-    /// carries, applied as the firing lands, before the token has the place
-    /// and the id the way down to the net names.
+    /// they are lifted: the writes a transition function made into a net
+    /// its firing carries, applied as the firing lands, before the token
+    /// has the place and the id the way down to the net names.
     defer: bool,
     /// The runs of the nets around that listen for its failures, each with
     /// the way down from its net to this one.
@@ -156,15 +156,30 @@ impl Above {
 /// What a run listens with while it goes ([`crate::drivers`]): how many
 /// firings failed in its net or in a net inside it, at any depth, a
 /// cancelled one included, and the first failure, a cancel and a failure
-/// that switched its transition off excepted, with the way down to its net. The run sets it on its net as it starts and
-/// takes it off as it returns, so a failure told before the run started is
-/// never heard. A net tells it a failure as it tells its observers, whether
-/// or not anything observes the net, and lends it to every net inside it
-/// that it reaches, as it lends its observers.
+/// that switched its transition off excepted, or key that failed as a net
+/// a token carries changed (`rules/nets-and-tokens.md` 12), with the way
+/// down to its net. The run sets it on its net as it starts and takes it
+/// off as it returns, so a failure told before the run started is never
+/// heard. A net tells it a failure as it tells its observers, whether or
+/// not anything observes the net, and lends it to every net inside it that
+/// it reaches, as it lends its observers.
 #[derive(Debug, Default)]
 pub(crate) struct FailureListener {
-    first: Mutex<Option<FiringFailed>>,
+    first: Mutex<Option<Heard>>,
     failed: AtomicU64,
+    /// The net the run runs, where the way of what it hears begins.
+    net: std::sync::OnceLock<NetId>,
+}
+
+/// What ends a run, as its listener hears it: a failed firing, or a key
+/// that failed, each other key that failed after it beside it.
+#[derive(Debug)]
+pub(crate) enum Heard {
+    /// A firing that failed.
+    Firing(FiringFailed),
+    /// A key that cannot be worked out again as a net its token carries
+    /// changed.
+    Key(KeyRefused),
 }
 
 impl FailureListener {
@@ -172,20 +187,30 @@ impl FailureListener {
     /// last [`take`](FailureListener::take) and no cancel.
     fn hear(&self, failed: FiringFailed) {
         self.failed.fetch_add(1, Ordering::Relaxed);
-        // A cancel ends no run, nor a failure that switched its transition
-        // off.
-        if failed.kind == FailureKind::Cancelled || failed.switched_off {
+        if !failed.ends_a_run() {
             return;
         }
         self.first
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert(failed);
+            .get_or_insert(Heard::Firing(failed));
+    }
+
+    /// Keeps `refused` if it is the first heard since the last take, and
+    /// else beside the first where that is a key's failure too, as
+    /// [`keep_key`](crate::deep::keep_key) does.
+    fn hear_key(&self, refused: KeyRefused) {
+        let mut first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
+        match &mut *first {
+            None => *first = Some(Heard::Key(refused)),
+            Some(Heard::Key(key)) => key.beside(refused),
+            Some(Heard::Firing(_)) => crate::deep::logged_beside(&refused),
+        }
     }
 
     /// The first failure heard since the last take, a cancel excepted,
     /// taken.
-    pub(crate) fn take(&self) -> Option<FiringFailed> {
+    pub(crate) fn take(&self) -> Option<Heard> {
         self.first
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -247,17 +272,35 @@ pub(crate) struct Observation {
 }
 
 /// What a net one step inside another has to tell it: how many changes it
-/// made since it last told, and the events it kept for the nets around.
+/// made since it last told, the events it kept for the nets around, and the
+/// keys the call under way is to work out there, or further in, as it ends.
 #[derive(Default)]
 pub(crate) struct Lifted {
     count: u64,
     events: Vec<(Logged, bool)>,
+    due: crate::one_call::Noted,
 }
 
 impl Lifted {
     /// Whether the net inside changed at all.
     pub(crate) fn changed(&self) -> bool {
         self.count > 0
+    }
+
+    /// The keys left to work out, taken.
+    pub(crate) fn take_due(&mut self) -> crate::one_call::Noted {
+        std::mem::take(&mut self.due)
+    }
+
+    /// Adds what a net one step further in had to tell, `inner`, `level`
+    /// leading to it, each event handed to `tell` as this net's terms word it.
+    pub(crate) fn wrap_in(&mut self, inner: Lifted, level: &Level, mut tell: impl FnMut(&Event)) {
+        self.count += inner.count;
+        for ((event, said), told) in inner.events {
+            let event = level.wrap(event);
+            tell(&event);
+            self.events.push(((event, said), told));
+        }
     }
 
     /// The events that wait to be told to the observers around.
@@ -320,7 +363,7 @@ fn failure_words(watcher: &Watcher, event: &Event, net: &Net, panic: &(dyn Any +
     let at = if net.id == watcher.net {
         String::new()
     } else {
-        format!(" in the net {} inside it", net.display_name())
+        format!(" in the net {:?} inside it", net.display_name())
     };
     format!(
         "observer {} of the net {:?} failed when told of {event:?}{at}: it panicked: {message}; \
@@ -425,9 +468,9 @@ impl Observation {
     }
 
     /// What a net lends a net its firing carries while it applies the writes
-    /// the firing's body made into it: nothing to call yet, the events kept
-    /// untold for the landing to tell once the token has its place. A write
-    /// fails no firing, so no listener is lent.
+    /// the firing's transition function made into it: nothing to call yet,
+    /// the events kept untold for the landing to tell once the token has
+    /// its place. A write fails no firing, so no listener is lent.
     pub(crate) fn lend_deferred(&self) -> Option<Box<Above>> {
         self.lends().then(|| {
             Box::new(Above {
@@ -509,16 +552,16 @@ fn locate<'n>(
             nested_id,
             event,
         } => {
-            let inner = net
-                .nested(*place, *token)?
-                .into_iter()
-                .find(|(_, inner)| inner.id() == *nested_id)?
-                .1;
-            way.push(PathStep::Token {
+            let step = PathStep::Token {
                 place: *place,
                 token: *token,
                 net: name.clone(),
-            });
+            };
+            // At rest, or taken by a reservation that `Net::end_left` ends.
+            let inner = net
+                .step_into(&step)
+                .filter(|inner| inner.id() == *nested_id)?;
+            way.push(step);
             locate(inner, event, way)
         }
         Event::Subnet {
@@ -581,21 +624,23 @@ impl Net {
     ///
     /// The net calls it once for each [`Event`] of the net, in the order
     /// the events happen, within the call that makes the change and on the
-    /// thread that makes it, a run's included; never on a body's thread,
-    /// and never later in a batch. Each call carries the event; the way
-    /// down from this net to the net it happened in, empty for this net's
-    /// own; and that net, as the event left it, to read. With
-    /// [`Inside::Yes`] it is called for the events of every net inside this
-    /// one as well, at any depth, the nets that arrive later included; with
-    /// [`Inside::No`] for this net's own alone. The writes a body made into
-    /// a net its firing carries are applied as the firing lands, and told
-    /// once the token that carries the net has its place, before the
-    /// firing's [`Landed`](Event::Landed): each with the net as all of them
-    /// left it.
+    /// thread that makes it, a run's included; never on a transition
+    /// function's thread, and never later in a batch. Each call carries the
+    /// event; the way down from this net to the net it happened in, empty
+    /// for this net's own; and that net, as the event left it, to read.
+    /// With [`Inside::Yes`] it is called for the events of every net inside
+    /// this one as well, at any depth, the nets that arrive later included;
+    /// with [`Inside::No`] for this net's own alone. The writes a
+    /// transition function made into a net its firing carries are applied
+    /// as the firing lands, and told once the token that carries the net
+    /// has its place, before the firing's [`Landed`](Event::Landed): each
+    /// with the net as all of them left it.
     ///
-    /// It only reads: it is handed `&Net`. It must be `Send`, since a net
-    /// moves between threads, and its own state is its to share, behind a
-    /// channel or a lock.
+    /// It only reads: it is handed `&Net`, through which it changes neither
+    /// that net nor any other of its tree. What it starts for later, a
+    /// [`Command`](crate::Command) sent to a run among it, is the program's
+    /// own. It must be `Send`, since a net moves between threads, and its
+    /// own state is its to share, behind a channel or a lock.
     ///
     /// An observer's failure, a panic, never disturbs the change it was told
     /// of: the change is made whole, the record holds the event, and every
@@ -771,10 +816,11 @@ impl Net {
     pub(crate) fn emit_said(&mut self, make: impl FnOnce() -> Logged) {
         self.state_counter += 1;
         self.observation.unlifted += 1;
+        self.keys_due.changed_here();
         // An event outside a change of several is a whole change: what holds
         // after it is noted of its timed transitions before anyone hears of
         // it. Within one, nothing is noted until it is whole.
-        self.note_waits();
+        self.note_changes();
         if self.observation.is_observed() {
             let logged = make();
             self.tell(logged);
@@ -822,6 +868,22 @@ impl Net {
         if let Some(panic) = panicked {
             self.observer_panicked(panic);
         }
+    }
+
+    /// An event of this net, told though the net does not change, since a
+    /// function keeps it: to the net's own observers now, a panic of one to
+    /// `first`, and into `lifted` for the net around. This net's own record
+    /// does not hold it.
+    pub(crate) fn tell_unchanged(
+        &self,
+        logged: Logged,
+        lifted: &mut Lifted,
+        first: &mut Option<Panic>,
+    ) {
+        let panicked = self.observation.tell_own(&logged.0, self);
+        *first = first.take().or(panicked);
+        lifted.count += 1;
+        lifted.events.push((logged, false));
     }
 
     /// An observer's panic: kept while
@@ -880,6 +942,7 @@ impl Net {
     /// for a run of this net, until
     /// [`stop_listening`](Net::stop_listening).
     pub(crate) fn listen_for_failures(&mut self, listener: Arc<FailureListener>) {
+        let _ = listener.net.set(self.id);
         self.observation.listeners.push(listener);
     }
 
@@ -921,28 +984,64 @@ impl Net {
         }
     }
 
+    /// Tells every run that listens for the failures in this net that a key
+    /// of a token of this net failed as a net it carries changed,
+    /// `refused`, whose way leads down from this net: a run of this net
+    /// `refused` as it is, and a run of a net around `refused` along the
+    /// way down to this net. False, telling nothing, where no run listens.
+    pub(crate) fn tell_listeners_key(&self, refused: &KeyRefused) -> bool {
+        if !self.observation.listened() {
+            return false;
+        }
+        for listener in &self.observation.listeners {
+            listener.hear_key(refused.clone());
+        }
+        if let Some(above) = self.observation.above.as_deref() {
+            for listening in &above.listeners {
+                let way: Vec<Level> = listening
+                    .steps
+                    .iter()
+                    .zip(&listening.ids)
+                    .map(|(step, &id)| Level {
+                        step: step.clone(),
+                        id,
+                    })
+                    .collect();
+                let from = listening.listener.net.get().copied().unwrap_or(self.id);
+                listening
+                    .listener
+                    .hear_key(refused.clone().along(&way, from));
+            }
+        }
+        true
+    }
+
     /// What this net has to tell the net around it, taken: its changes
-    /// since it last told, and the events it kept for the nets around.
+    /// since it last told, the events it kept for the nets around, and the
+    /// keys left to work out.
     pub(crate) fn take_lifted(&mut self) -> Lifted {
         Lifted {
             count: std::mem::take(&mut self.observation.unlifted),
             events: std::mem::take(&mut self.observation.pending),
+            due: self.keys_due.take(),
         }
     }
 
-    /// Lifts what a net one step inside this one had to tell: its changes
-    /// counted here, each one a change; each event it kept wrapped by `wrap`
-    /// into this net's terms, told to the observers that have not heard it
+    /// Lifts what the net one step inside this one that `level` leads to had
+    /// to tell: its changes counted here, each one a change; the keys left
+    /// to work out there kept for the call here ([`join_due`](Net::join_due));
+    /// each event it kept wrapped into this net's terms, told to the observers that have not heard it
     /// yet, found down the wrappers, and kept in this net's record and for
     /// the nets around, as each wants it. An observer's panic goes on once
     /// every event is kept, or is kept while
     /// [`keeping_panics`](Net::keeping_panics) runs.
-    pub(crate) fn lift_in(&mut self, lifted: Lifted, wrap: impl Fn(Event) -> Event) {
+    pub(crate) fn lift_in(&mut self, lifted: Lifted, level: &Level) {
+        self.join_due(level, lifted.due);
         self.state_counter += lifted.count;
         self.observation.unlifted += lifted.count;
         let mut first = None;
         for ((event, said), told) in lifted.events {
-            let event = wrap(event);
+            let event = level.wrap(event);
             if !told && let Some(panic) = self.tell_lifted(&event) {
                 first.get_or_insert(panic);
             }
@@ -973,7 +1072,7 @@ impl Net {
         {
             self.observation.told = self.state_counter;
         }
-        self.note_waits();
+        self.note_changes();
         if let Some(panic) = first {
             self.observer_panicked(panic);
         }
@@ -999,6 +1098,7 @@ impl Net {
     /// Forgets what this net has to tell and what it recorded: what its
     /// setup did is no change.
     pub(crate) fn forget_events(&mut self) {
+        self.keys_due.take();
         let observation = &mut self.observation;
         observation.events.clear();
         observation.said.clear();
@@ -1099,10 +1199,7 @@ impl Net {
                         None => Vec::new(),
                     };
                 for (name, nested_id, lifted) in lifted {
-                    self.lift_in(
-                        lifted,
-                        crate::nested::wrap_token(place, token, &name, nested_id),
-                    );
+                    self.lift_in(lifted, &Level::of_token(place, token, name, nested_id));
                 }
             }
         }

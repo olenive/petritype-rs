@@ -438,10 +438,11 @@ fn a_declining_selector_stops_the_run_with_an_error() {
 
 #[test]
 fn a_reading_transition_has_one_turn_a_sweep() {
-    // `Bump` reads `Live` and stays enabled while `Ticks` lasts; its body
-    // runs on a worker, as `Work`'s does, and it is in flight until it
-    // lands, so each sweep offers it once. `Work` runs until the selector
-    // has been asked a fourth time, so it is in flight throughout.
+    // `Bump` reads `Live` and stays enabled while `Ticks` lasts; its
+    // transition function runs on a worker, as `Work`'s does, and it is in
+    // flight until it lands, so each sweep offers it once. `Work` runs
+    // until the selector has been asked a fourth time, so it is in flight
+    // throughout.
     let work_ends = Gate::new();
     let mut b = NetBuilder::new();
     let ticks = b.place::<u32>("Ticks");
@@ -624,7 +625,8 @@ fn a_nan_priority_stops_a_concurrent_run_and_nothing_fires() {
 }
 
 /// `Slow` takes from `A` and `Other` from `B`, each into `Done`, `Slow`
-/// declared first and so launched first; `Slow`'s body waits at `held`.
+/// declared first and so launched first; `Slow`'s transition function waits
+/// at `held`.
 fn two_lanes(held: &Gate) -> (NetBuilder, [PlaceRef<u32>; 3], [TransitionId; 2]) {
     let mut b = NetBuilder::new();
     let a = b.place::<u32>("A");
@@ -637,7 +639,7 @@ fn two_lanes(held: &Gate) -> (NetBuilder, [PlaceRef<u32>; 3], [TransitionId; 2])
             "Slow",
             (TakeArc::new(a).named("a"),),
             (done.named("done"),),
-            slow_body(held),
+            slow_function(held),
         )
         .id();
     let other = b
@@ -651,8 +653,9 @@ fn two_lanes(held: &Gate) -> (NetBuilder, [PlaceRef<u32>; 3], [TransitionId; 2])
     (b, [a, bee, done], [slow, other])
 }
 
-/// `Slow`'s body: it waits at `held`, then makes ten times its token.
-fn slow_body(held: &Gate) -> impl Fn(Lent<u32>) -> (u32,) + Send + Sync + 'static {
+/// `Slow`'s transition function: it waits at `held`, then makes ten times
+/// its token.
+fn slow_function(held: &Gate) -> impl Fn(Lent<u32>) -> (u32,) + Send + Sync + 'static {
     let held = held.clone();
     move |n: Lent<u32>| {
         held.pass();
@@ -710,7 +713,7 @@ fn a_choice_that_cannot_be_made_mid_sweep_lands_the_firing_in_flight_first() {
                     "Slow",
                     (TakeArc::new(a).named("a"),),
                     (done.named("done"),),
-                    slow_body(&held),
+                    slow_function(&held),
                 );
                 b.transition(
                     "Other",

@@ -42,10 +42,10 @@ pub struct FiringInFlight {
     pub tokens: Vec<InputToken>,
     /// The room it holds in each place with a capacity it may produce
     /// into, beyond the tokens it took from there ([`Net::holding`]), in
-    /// the order of its output arcs; then, for its body's puts in the nets
-    /// of the tokens it took, in the order of its input arcs, of each
-    /// arc's tokens, of the entries of its reach and of the nets each token
-    /// carries. Given back as it lands or fails.
+    /// the order of its output arcs; then, for its transition function's
+    /// puts in the nets of the tokens it took, in the order of its input
+    /// arcs, of each arc's tokens, of the entries of its reach and of the
+    /// nets each token carries. Given back as it lands or fails.
     pub room_reserved: Vec<RoomReserved>,
     /// Each arc of every token that took fewer than its filter accepted,
     /// held to them by a place's limit, as its
@@ -61,10 +61,14 @@ pub struct FiringInFlight {
     /// that tries again ([`TransitionBuilder::tries`](crate::TransitionBuilder::tries)).
     /// `launched_at` is its first try's launch all the same.
     pub try_number: u32,
+    /// Whether its cancel was asked: seen while a
+    /// [`cancel_in_flight`](Net::cancel_in_flight) ends the firings before it,
+    /// by an observer it tells.
+    pub cancel_asked: bool,
 }
 
 /// A firing reserved, as [`Net::firings_reserved`] lists it: its tokens
-/// taken and held for it, its body waiting for its launch.
+/// taken and held for it, its transition function waiting for its launch.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct FiringReserved {
@@ -94,6 +98,11 @@ pub struct FiringReserved {
     /// it does the transition, as its [`Reserved`](crate::Event::Reserved)
     /// told it; `None` for any other.
     pub times: Option<u32>,
+    /// Whether its cancel was asked
+    /// ([`cancel_in_flight`](Net::cancel_in_flight)), its net held by a
+    /// firing or an abandoned function: it is never launched, and ends as
+    /// cancelled at the first call that lands once the net is let go.
+    pub cancel_asked: bool,
 }
 
 /// A token a firing in flight took, read where its place keeps it until the
@@ -130,21 +139,25 @@ impl<'a> TakenToken<'a> {
         Some(style(self.erased()))
     }
 
-    /// Its keys, as [`Net::keys`] gives a token in its place, as they were
-    /// read when it was taken, which asks no key function; `None` for a
-    /// place that declares none.
+    /// Its keys, as [`Net::keys`] gives a token in its place: those its
+    /// place kept beside it, taken with it, and none for a token that rested
+    /// without keys; `None` for a place that declares none. A key function
+    /// is asked only of a token whose net changed in the call that took it,
+    /// once, as its keys are first read: one that fails there gives no keys,
+    /// and is met by the call that ends the firing.
     pub fn keys(&self) -> Option<Keys> {
         let keys = self.meta.keys.as_ref()?;
-        Some(match &self.taken.keys {
-            Some(values) => keys.keys_of(values),
-            None => keys.keys(self.erased()),
-        })
+        Some(
+            self.taken
+                .read_keys(self.meta)
+                .map_or_else(Keys::default, |values| keys.keys_of(values)),
+        )
     }
 
     /// The nets it carries, as [`Net::nested`] gives them for a token in
-    /// its place: as they were at the launch, since what the firing's body
-    /// writes into them lands with the firing. `None` for a token of a
-    /// place that is not nested.
+    /// its place: as they were at the launch, since what the firing's
+    /// transition function writes into them lands with the firing. `None`
+    /// for a token of a place that is not nested.
     pub fn nested(&self) -> Option<Vec<(&'a str, &'a Net)>> {
         let nested = self.meta.nested?;
         let value: &'a (dyn Any + Send + Sync) = &*self.taken.value;
@@ -167,7 +180,8 @@ impl std::fmt::Debug for TakenToken<'_> {
 
 /// A firing that holds a token or a net, as [`Net::token_held_by`] and
 /// [`Net::net_held_by`] name it: its id, its transition, the net it is a
-/// firing of, and whether it is reserved. It is reserved or in flight, or
+/// firing of, whether it is reserved or between tries, and whether its cancel
+/// was asked. It is reserved, between tries or in flight, or
 /// its function, abandoned, still keeps what it held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -186,12 +200,15 @@ pub struct Holder {
     /// ([`TransitionBuilder::tries`](crate::TransitionBuilder::tries)): a
     /// try failed, and the next is to come.
     pub between_tries: bool,
+    /// Whether the firing's cancel was asked and it has not ended yet; false
+    /// for one that has ended and whose abandoned function holds.
+    pub cancel_asked: bool,
 }
 
-/// What holds back an enabled transition by priority, as
-/// [`Net::outranked_by`] names it: the transition the
-/// [`Outranked`](crate::Outranked) refusal names, and the priority it holds
-/// it back with.
+/// What holds back an enabled transition by priority, as its
+/// [`TransitionStatus::outranked_by`](crate::TransitionStatus::outranked_by)
+/// names it: the transition the [`Outranked`](crate::Outranked) refusal
+/// names, and the priority it holds it back with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Outranker {
@@ -215,7 +232,8 @@ impl Net {
     ///
     /// A firing is in flight from its launch until a call of the net lands
     /// it or fails it, as [`in_flight`](Net::in_flight) says: one whose
-    /// body has returned, or whose time is up, is listed until then.
+    /// transition function has returned, or whose time is up, is listed
+    /// until then.
     ///
     /// ```
     /// use petritype::{Does, Lent, NetBuilder, ReadArc, TakeArc};
@@ -276,6 +294,7 @@ impl Net {
                         left_behind: flight.left_behind.clone(),
                         times: flight.times,
                         try_number: flight.try_number,
+                        cancel_asked: flight.cancel_asked(),
                     })
                 })
             })
@@ -335,6 +354,7 @@ impl Net {
                         room_reserved: flight.room_reserved.clone(),
                         left_behind: flight.left_behind.clone(),
                         times: flight.times,
+                        cancel_asked: flight.cancel_asked(),
                     })
             })
             .collect();
@@ -426,6 +446,7 @@ impl Net {
                     net: self.id,
                     reserved: flight.is_reserved(),
                     between_tries: flight.is_between_tries(),
+                    cancel_asked: flight.cancel_asked(),
                 };
                 (flight.reserved_at, holder)
             });
@@ -444,6 +465,7 @@ impl Net {
                     net: self.id,
                     reserved: false,
                     between_tries: false,
+                    cancel_asked: false,
                 };
                 (each.launched_at, holder)
             });
@@ -461,9 +483,9 @@ impl Net {
     /// a function the engine abandoned holds every net a token it keeps
     /// carries ([`token_held_by`](Net::token_held_by)) until the net finds
     /// it returned: the firings of this net, and those of the nets inside
-    /// it. A net is held until then; what a body writes into it lands with
-    /// its firing, so it reads as it was at the launch meanwhile. A subnet
-    /// whose port a firing reaches is not held by it.
+    /// it. A net is held until then; what a transition function writes into
+    /// it lands with its firing, so it reads as it was at the launch
+    /// meanwhile. A subnet whose port a firing reaches is not held by it.
     pub fn net_held_by(&self, net: NetId) -> Vec<Holder> {
         let mut found = Vec::new();
         self.holders_of(net, &mut 0, &mut found);
@@ -485,11 +507,7 @@ impl Net {
         }
         let here = *walked;
         *walked += 1;
-        let carries = |tokens: &[(PlaceId, TokenId)]| {
-            tokens
-                .iter()
-                .any(|&(place, token)| self.token_carries(place, token, wanted))
-        };
+        let carries = |tokens: &[(PlaceId, TokenId)]| self.any_carries(tokens, wanted);
         for (index, slot) in self.transitions.iter().enumerate() {
             for flight in &slot.flights {
                 if carries(&flight.consumed) || carries(&flight.reading) {
@@ -499,6 +517,7 @@ impl Net {
                         net: self.id,
                         reserved: flight.is_reserved(),
                         between_tries: flight.is_between_tries(),
+                        cancel_asked: flight.cancel_asked(),
                     };
                     out.push((flight.reserved_at, here, holder));
                 }
@@ -512,6 +531,7 @@ impl Net {
                     net: self.id,
                     reserved: false,
                     between_tries: false,
+                    cancel_asked: false,
                 };
                 out.push((each.launched_at, here, holder));
             }
@@ -523,6 +543,101 @@ impl Net {
         });
     }
 
+    /// Whether the cancel of firing `firing` of this net's own was asked, the
+    /// firing not ended.
+    pub(crate) fn cancel_asked_of(&self, firing: FiringId) -> bool {
+        self.transitions
+            .iter()
+            .find_map(|slot| slot.flight(firing))
+            .is_some_and(crate::transition::Flight::cancel_asked)
+    }
+
+    /// Each firing of this net's own, and of each subnet directly inside it,
+    /// whose cancel was asked and that has not ended, with its net: the firings
+    /// that may hold a token of this net's, at a port too. A tree where no
+    /// cancel was asked is not looked into.
+    ///
+    /// Hidden: for the runner crate, which reads it as an event happens.
+    #[doc(hidden)]
+    pub fn cancels_asked(&self) -> Vec<(NetId, FiringId)> {
+        if !self.clock.shared().cancel_asked() {
+            return Vec::new();
+        }
+        let subnets = self.places.iter().filter_map(|slot| slot.subnet.as_deref());
+        std::iter::once(self)
+            .chain(subnets.map(|subnet| &subnet.net))
+            .flat_map(|net| {
+                net.transitions
+                    .iter()
+                    .flat_map(|slot| &slot.flights)
+                    .filter(|flight| flight.cancel_asked())
+                    .map(|flight| (net.id, flight.id))
+            })
+            .collect()
+    }
+
+    /// Why the function of `firing` of this net was abandoned, where it is
+    /// that function that keeps `held`, a place and a token there, and not
+    /// the firing, which has ended.
+    pub(crate) fn abandoned_holding(
+        &self,
+        held: (PlaceId, TokenId),
+        firing: FiringId,
+    ) -> Option<crate::FailureKind> {
+        self.abandoned
+            .iter()
+            .find(|each| each.net == self.id && each.firing == firing && each.held.contains(&held))
+            .filter(|_| !self.keeps(firing))
+            .map(|each| each.kind)
+    }
+
+    /// How the firing `firing` of this net holds the net `held`, a net
+    /// inside this one, in words, `of` naming this net: `firing 1 of
+    /// transition "Visit" of net "Street" reads the token that carries the
+    /// net, until it lands`; or what its abandoned function was handed. `None`
+    /// where it does not hold it.
+    ///
+    /// Hidden: for the runner crate, which tells the hold beside the other
+    /// reasons of a write into that net; no scope of the library's lends it.
+    #[doc(hidden)]
+    pub fn holds_net_words(&self, firing: FiringId, held: NetId, of: &str) -> Option<String> {
+        let carried = |tokens: &[(PlaceId, TokenId)]| {
+            let nets = |&(place, token): &(PlaceId, TokenId)| self.nets_of(place, token);
+            let itself = tokens.iter().flat_map(nets).any(|net| net.id == held);
+            match (itself, self.any_carries(tokens, held)) {
+                (true, _) => Some("the token that carries the net"),
+                (_, true) => Some("the token that carries a net it is inside"),
+                _ => None,
+            }
+        };
+        let who = |transition: TransitionId| {
+            crate::error::firing_of(firing, &self.transition_name(transition))
+        };
+        for (index, slot) in self.transitions.iter().enumerate() {
+            let Some(flight) = slot.flight(firing) else {
+                continue;
+            };
+            let (does, what) = match carried(&flight.consumed) {
+                Some(what) => ("has", what),
+                None => ("reads", carried(&flight.reading)?),
+            };
+            let who = who(TransitionId::of(self.id, index));
+            return Some(format!("{who} of {of} {does} {what}, until it lands"));
+        }
+        self.abandoned
+            .iter()
+            .filter(|each| each.net == self.id && each.firing == firing)
+            .find_map(|each| {
+                Some(format!(
+                    "the function of {} of {of}, abandoned when its firing {}, was handed {}, \
+                     until it returns",
+                    who(each.transition),
+                    crate::error::abandoned_how(each.kind),
+                    carried(&each.held)?
+                ))
+            })
+    }
+
     /// Whether this net keeps firing `firing`: reserved, in flight or
     /// between tries.
     fn keeps(&self, firing: FiringId) -> bool {
@@ -531,25 +646,42 @@ impl Net {
             .any(|slot| slot.flight(firing).is_some())
     }
 
+    /// Whether one of `tokens`, in its place or taken, carries the net
+    /// `wanted` at any depth.
+    pub(crate) fn any_carries(&self, tokens: &[(PlaceId, TokenId)], wanted: NetId) -> bool {
+        tokens
+            .iter()
+            .any(|&(place, token)| self.token_carries(place, token, wanted))
+    }
+
     /// Whether the token `token` of `place`, in its place or taken, carries
     /// the net `wanted` at any depth.
     fn token_carries(&self, place: PlaceId, token: TokenId, wanted: NetId) -> bool {
+        self.nets_of(place, token)
+            .into_iter()
+            .any(|inner| inner.is_or_holds(wanted))
+    }
+
+    /// The nets the token `token` of `place`, in its place or taken,
+    /// carries: none for one that carries none, and for one not there.
+    pub(crate) fn nets_of(&self, place: PlaceId, token: TokenId) -> Vec<&Net> {
         let Some(slot) = slot_of(&self.places, place) else {
-            return false;
+            return Vec::new();
         };
         let Some(nested) = slot.meta.nested else {
-            return false;
+            return Vec::new();
         };
         let value = match slot.position(token) {
             Some(at) => &slot.tokens[at].1,
             None => match slot.taken.binary_search_by_key(&token, |each| each.token) {
                 Ok(at) => &slot.taken[at].value,
-                Err(_) => return false,
+                Err(_) => return Vec::new(),
             },
         };
         (nested.nets)(&**value)
             .into_iter()
-            .any(|(_, inner)| inner.is_or_holds(wanted))
+            .map(|(_, inner)| inner)
+            .collect()
     }
 
     /// Whether this net is `wanted`, or carries it at any depth.
@@ -562,33 +694,6 @@ impl Net {
             found = found || inner.is_or_holds(wanted);
         });
         found
-    }
-
-    /// What holds `transition` back by priority, as the
-    /// [`Outranked`](crate::Outranked) refusal names it: `None` for a
-    /// transition that is not enabled, that is firable, or whose priority
-    /// function failed ([`priority_failed`](Net::priority_failed)), and for
-    /// an unknown id. A [timed](crate::timing) transition not yet due is
-    /// held back as it will be once due. Read from what the net keeps, as
-    /// [`standing`](Net::standing) reads it, which gives it for every
-    /// transition at once.
-    pub fn outranked_by(&self, transition: TransitionId) -> Option<Outranker> {
-        let index = transition.0 as usize;
-        if index >= self.transitions.len() {
-            return None;
-        }
-        self.standing()[index].outranked_by
-    }
-
-    /// Whether the priority function of `transition` failed when the net
-    /// asked it of the binding a launch would take: it answered what is not
-    /// a finite number, or panicked. Such a transition is not firable,
-    /// holds nothing back and is outranked by nothing. False for an unknown
-    /// id. Read from what the net keeps, as [`standing`](Net::standing)
-    /// reads it.
-    pub fn priority_failed(&self, transition: TransitionId) -> bool {
-        let index = transition.0 as usize;
-        index < self.transitions.len() && self.standing()[index].priority_failed
     }
 }
 
@@ -637,11 +742,12 @@ mod tests {
 
     fn holder(firing: u64, net: u64) -> Holder {
         Holder {
-            firing: FiringId(firing),
+            firing: FiringId::new(firing),
             transition: TransitionId::new(0),
             net: NetId(net),
             reserved: false,
             between_tries: false,
+            cancel_asked: false,
         }
     }
 
@@ -660,7 +766,7 @@ mod tests {
         ];
         let ordered: Vec<(u64, u64)> = in_holders_order(found)
             .into_iter()
-            .map(|each| (each.firing.0, each.net.0))
+            .map(|each| (each.firing.get(), each.net.0))
             .collect();
         assert_eq!(ordered, [(8, 7), (3, 2), (5, 2), (1, 9)]);
     }

@@ -10,13 +10,13 @@
 //! give the same one, and that state does not leak into it.
 //!
 //! An output arc reads back as its name, its ends and what it declares, in
-//! declared order, whatever form the body gives its results in (a tuple, a
-//! routed enum, a `Distribution`, a `Result`, a distribution function), and
-//! a transition in flight lists the same arcs as an idle one.
+//! declared order, whatever form the transition function gives its results
+//! in (a tuple, a routed enum, a `Result`, a placement function), and a
+//! transition in flight lists the same arcs as an idle one.
 
 use petritype::{
-    ArcInfo, ArcKind, AtMost, Command, Count, Distribution, Does, InhibitorArc, Lent, Net,
-    NetBuilder, OutputCount, OutputDistribution, Param, PlaceId, ReadArc, ResetArc, Routed,
+    ArcInfo, ArcKind, AtMost, Command, Count, Does, InhibitorArc, Lent, Net, NetBuilder,
+    OutputCount, Param, PassOn, PlaceId, Placement, PlacementFunction, ReadArc, ResetArc, Routed,
     TakeArc, Topology,
 };
 
@@ -40,6 +40,7 @@ const TAKE: ArcKind = ArcKind {
 };
 
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Scale(u32);
 
 /// `Inbox -Take-> Weigh -> Heavy`, with a `Scale` parameter, and
@@ -399,38 +400,49 @@ fn every_output_form_reads_back_as_its_arcs() {
             },
         )
         .id();
+    let arcs = (
+        a.named("a").passing_on("inbox").at_least(0),
+        z.named("z").passing_on("inbox").at_least(0),
+    );
+    let (to_a, to_z) = (arcs.0.arc_ref(), arcs.1.arc_ref());
     let named = b
         .transition(
             "Pick",
             (TakeArc::new(inbox).named("inbox"),),
-            (
-                a.named("a").passing_on("inbox").at_least(0),
-                z.named("z").passing_on("inbox").at_least(0),
+            arcs,
+            (|n: Lent<u32>| (n.is_multiple_of(2), n.pass_on())).placement_function(
+                "by_parity",
+                move |(even, n): (bool, PassOn<u32>)| {
+                    Placement::new().along(if even { &to_a } else { &to_z }, n)
+                },
             ),
-            move |n: Lent<u32>| {
-                Distribution::new().to(if n.is_multiple_of(2) { a } else { z }, n.pass_on())
-            },
         )
         .id();
+    let arcs = (
+        a.named("a").passing_on("z"),
+        inbox.named("inbox").at_most(1),
+    );
+    let to_a = arcs.0.arc_ref();
     let fallible = b
         .transition(
             "Maybe",
             (TakeArc::new(z).named("z"),),
-            (
-                a.named("a").passing_on("z"),
-                inbox.named("inbox").at_most(1),
-            ),
-            move |n: Lent<u32>| -> Result<Distribution, Never> {
-                Ok(Distribution::new().to(a, n.pass_on()))
-            },
+            arcs,
+            (|n: Lent<u32>| -> Result<PassOn<u32>, Never> { Ok(n.pass_on()) })
+                .placement_function("along_a", move |n: PassOn<u32>| {
+                    Placement::new().along(&to_a, n)
+                }),
         )
         .id();
+    let arcs = (z.named("z"), inbox.named("inbox").at_most(1));
+    let to_z = arcs.0.arc_ref();
     let wrapped = b
         .transition(
             "Wrapped",
             (TakeArc::new(a).named("a"),),
-            (z.named("z"), inbox.named("inbox").at_most(1)),
-            (|n: Lent<u32>| *n).output_distribution(move |n: u32| Distribution::new().to(z, n)),
+            arcs,
+            (|n: Lent<u32>| *n)
+                .placement_function("along_z", move |n: u32| Placement::new().along(&to_z, n)),
         )
         .id();
     let net = b.build().unwrap();
@@ -451,40 +463,44 @@ fn every_output_form_reads_back_as_its_arcs() {
     assert_eq!(
         outputs(named),
         (vec!["a", "z"], ids(&[a.id(), z.id()])),
-        "a distribution names its places"
+        "a placement function names its arcs"
     );
     assert_eq!(
         outputs(fallible),
         (vec!["a", "inbox"], ids(&[a.id(), inbox.id()])),
-        "a `Result`"
+        "a `Result` before a placement function"
     );
     assert_eq!(
         outputs(wrapped),
         (vec!["z", "inbox"], ids(&[z.id(), inbox.id()])),
-        "a body with a distribution function"
+        "a transition function with a placement function"
     );
 
     let topology = net.topology();
     assert_eq!(net.arcs().collect::<Vec<_>>(), topology.arcs);
 }
 
-/// A transition whose body is out on a firing, and a snapshot taken then,
-/// list its output arcs as the net does when idle.
+/// A transition whose function is out on a firing, and a snapshot taken
+/// then, list its output arcs as the net does when idle.
 #[test]
 fn an_in_flight_transition_and_a_snapshot_still_list_its_arcs() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
     b.seed(inbox, [1]);
+    let arcs = (
+        out.named("out").passing_on("inbox"),
+        inbox.named("inbox").at_most(1),
+    );
+    let to_out = arcs.0.arc_ref();
     let pick = b
         .transition(
             "Pick",
             (TakeArc::new(inbox).named("inbox"),),
-            (
-                out.named("out").passing_on("inbox"),
-                inbox.named("inbox").at_most(1),
-            ),
-            move |n: Lent<u32>| Distribution::new().to(out, n.pass_on()),
+            arcs,
+            (|n: Lent<u32>| n.pass_on()).placement_function("along_out", move |n: PassOn<u32>| {
+                Placement::new().along(&to_out, n)
+            }),
         )
         .id();
     let mut net = b.build().unwrap();
@@ -643,7 +659,7 @@ mod json {
                     "priority": 0.0,
                     "auto_concurrency": 1,
                     "per_thread": 1,
-                    "inline": false,
+                    "runs": "thread",
                     "waits_for_launch": false,
                     "real_time_limit": 300.0,
                 }],
@@ -660,9 +676,8 @@ mod json {
 
     /// How a net settles a conflict is part of its shape: its tie-break
     /// always, in snake case, and its selector's name where it has one;
-    /// and each transition says how many of its bodies are counted for each
-    /// thread of the capacity.
-    /// A snapshot says the same.
+    /// and each transition says how many calls of its function count as
+    /// one thread against the thread limit. A snapshot says the same.
     #[test]
     fn a_topology_carries_the_tie_break_the_selector_and_per_thread() {
         use petritype::{Offered, Selector, TieBreak};
@@ -773,13 +788,15 @@ mod json {
         assert_eq!(net.snapshot().unwrap().topology(), topology);
     }
 
-    /// A tuple and a `Distribution` give their results per output arc by
-    /// name, so the topology writes their transitions and output arcs
-    /// alike: an output arc is its name, its ends and what it declares.
-    /// Each transition passes a token on along `right`, so each declares
-    /// something beside the default.
+    /// A tuple and a placement function give their results per output arc,
+    /// so the topology writes their output arcs alike: an output arc is its
+    /// name, its ends and what it declares. Each transition passes a token
+    /// on along `right`, so each declares something beside the default. Of
+    /// how a transition gives its results it says one thing: the name of
+    /// its placement function, where it has one, in a designer's guard's
+    /// shape.
     #[test]
-    fn a_topology_says_nothing_of_how_a_body_gives_its_results() {
+    fn a_topology_says_of_how_a_function_gives_its_results_only_its_placement_function() {
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("Inbox");
         let left = b.place::<u32>("Left");
@@ -790,14 +807,18 @@ mod json {
             (left.named("left"), right.named("right").passing_on("inbox")),
             |n: Lent<u32>| (*n, n.pass_on()),
         );
+        let arcs = (
+            inbox.named("inbox").at_most(1),
+            right.named("right").passing_on("left"),
+        );
+        let to_right = arcs.1.arc_ref();
         b.transition(
             "Route",
             (TakeArc::new(left).named("left"),),
-            (
-                inbox.named("inbox").at_most(1),
-                right.named("right").passing_on("left"),
-            ),
-            move |n: Lent<u32>| Distribution::new().to(right, n.pass_on()),
+            arcs,
+            (|n: Lent<u32>| n.pass_on()).placement_function("route", move |n: PassOn<u32>| {
+                Placement::new().along(&to_right, n)
+            }),
         );
         let net: Net = b.build().unwrap();
         let topology = serde_json::to_value(net.topology()).unwrap();
@@ -806,9 +827,12 @@ mod json {
             keys.sort();
             keys
         };
+        let mut placed = keys(&topology["transitions"][1]);
+        placed.retain(|key| key != "placement_function");
+        assert_eq!(keys(&topology["transitions"][0]), placed);
         assert_eq!(
-            keys(&topology["transitions"][0]),
-            keys(&topology["transitions"][1])
+            topology["transitions"][1]["placement_function"],
+            json!({"function": "route"})
         );
         let outputs: Vec<&serde_json::Value> = topology["arcs"]
             .as_array()

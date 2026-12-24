@@ -641,11 +641,11 @@ fn fire_fires_or_says_why_not() {
     );
 }
 
-/// A press of a fire control whose body fails is not refused: the press
-/// fired, and the failure is the firing's outcome, in the log as for any
-/// firing.
+/// A press of a fire control whose transition function fails is not
+/// refused: the press fired, and the failure is the firing's outcome, in
+/// the log as for any firing.
 #[test]
-fn a_fire_whose_body_fails_has_the_failure_as_its_outcome() {
+fn a_fire_whose_transition_function_fails_has_the_failure_as_its_outcome() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -667,15 +667,15 @@ fn a_fire_whose_body_fails_has_the_failure_as_its_outcome() {
     };
     assert_eq!(firing.transition(), fail);
     let outcomes = net.wait(&[firing]).unwrap();
-    let failed = outcomes[0].failure().expect("the body failed");
-    assert_eq!(failed.kind, FailureKind::Body);
+    let failed = outcomes[0].failure().expect("the function failed");
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert_eq!(failed.error.to_string(), "no");
     assert_eq!(net.count(inbox.id()), 1, "its token back where it was");
     assert!(
         net.drain_events().any(|event| matches!(
             event,
             Event::Failed {
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 ..
             }
         )),
@@ -731,12 +731,13 @@ fn press_with_fires_as_its_launch_says_and_no_other_press_minds_it() {
     assert_eq!((net.count(inbox), net.count(out)), (0, 2));
 }
 
-/// A fire control's press is judged against the capacity in threads its
-/// launch states: with one thread, and a body holding it, the press is
-/// refused as waiting for a thread and takes nothing; once that body has
-/// landed, the press fires, and with `wait` hands back its firing ended.
+/// A fire control's press is judged against the thread limit its launch
+/// states: with one thread, and a transition function holding it,
+/// the press is refused as waiting for a thread and takes nothing; once
+/// that function has landed, the press fires, and with `wait` hands back
+/// its firing ended.
 #[test]
-fn press_with_one_thread_is_refused_while_a_body_holds_it() {
+fn press_with_one_thread_is_refused_while_a_transition_function_holds_it() {
     let gate = Gate::new();
     let held = gate.clone();
     let mut b = NetBuilder::new();
@@ -775,7 +776,7 @@ fn press_with_one_thread_is_refused_while_a_body_holds_it() {
     match net.press_with("fire", Value::None, one(false)) {
         Err(PressError::Fire(NetError::WaitingForThread(waiting))) => {
             assert_eq!(waiting.transition, pass);
-            assert_eq!(waiting.cap.get(), 1);
+            assert_eq!(waiting.limit.get(), 1);
         }
         other => panic!("the one thread is in use: {other:?}"),
     }
@@ -1249,4 +1250,57 @@ fn press_with_judges_a_function_s_fire_against_its_launch() {
     };
     assert_eq!((firing.id(), firing.transition()), (reserved.id(), ship));
     assert!(firing.outcome().is_some_and(Outcome::landed), "waited for");
+}
+
+/// A press is two moments, as the runner calls them apart: asking the
+/// control checks its value and asks its function, applying nothing, and
+/// applying its command does what `press_with` does with it; no command is
+/// nothing to do. A control's own panic is met in the first.
+#[test]
+fn a_press_is_the_control_asked_then_its_command_applied() {
+    let mut p = panel();
+    p.net
+        .press("inject", Value::None)
+        .expect("the inject control puts a token");
+    let version = p.net.state_counter();
+    let command = p
+        .net
+        .press_asked("fire", Value::None)
+        .expect("the fire control gives its fire");
+    assert!(matches!(command, Some(Command::Fire { .. })), "{command:?}");
+    assert_eq!(p.net.state_counter(), version, "asking applies nothing");
+    assert_eq!(p.net.count(p.inbox.id()), 1);
+    let pressed = p
+        .net
+        .press_applied("fire", command, Launch::WAIT)
+        .expect("the fire applies");
+    assert!(matches!(pressed, Pressed::Fired(_)), "{pressed:?}");
+    assert_eq!(p.net.count(p.out.id()), 1, "as press_with fires");
+
+    let nothing = p.net.press_asked("button", Value::None).expect("a button");
+    assert!(nothing.is_none());
+    assert!(matches!(
+        p.net.press_applied("button", nothing, Launch::default()),
+        Ok(Pressed::Nothing(reason)) if reason == "button has nothing to do"
+    ));
+    assert!(matches!(
+        p.net.press_asked("nowhere", Value::None),
+        Err(PressError::UnknownControl { .. })
+    ));
+    assert!(matches!(
+        p.net.press_asked("toggle", Value::None),
+        Err(PressError::WrongKind { .. })
+    ));
+
+    let mut b = NetBuilder::new();
+    b.control(Control::button(
+        "jam",
+        "Jam",
+        |_, _| -> Result<Option<Command>, String> { panic!("the button jammed") },
+    ));
+    let net = b.build().unwrap();
+    let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        net.press_asked("jam", Value::None).is_ok()
+    }));
+    assert!(asked.is_err(), "the control's panic is met as it is asked");
 }

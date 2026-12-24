@@ -11,11 +11,12 @@ use proptest::prelude::*;
 
 use petritype::{
     Does, Event, Filter, Guard, InhibitorArc, InputToken, Launch, Lent, Net, NetBuilder, NetError,
-    OutputArc, Parameter, PlaceId, PlaceRef, ReadArc, ResetArc, SurveyArc, TakeArc, TokenId,
-    TransitionBuilder, TransitionId,
+    Out, OutputArc, OutputArcRef, Parameter, PassOn, PlaceId, PlaceRef, Placement,
+    PlacementFunction, ReadArc, ResetArc, SurveyArc, TakeArc, TokenId, TransitionBuilder,
+    TransitionId,
 };
 
-use crate::common::config;
+use crate::common::seeded;
 
 // ----- shared token and parameter types --------------------------------------
 
@@ -832,6 +833,55 @@ enum OracleOutputMost {
 struct OracleOutputArc {
     place: usize,
     most: OracleOutputMost,
+    /// The input arc whose tokens it passes on, all of them; `None` for an
+    /// arc of new tokens.
+    passes_on: Option<usize>,
+    /// Whether the transition function gives it exactly its most, so that
+    /// where the tokens arrive is known.
+    exact: bool,
+}
+
+impl OracleOutputArc {
+    /// An arc of new tokens whose transition function may give fewer than
+    /// its most.
+    fn new(place: usize, most: OracleOutputMost) -> OracleOutputArc {
+        OracleOutputArc {
+            place,
+            most,
+            passes_on: None,
+            exact: false,
+        }
+    }
+}
+
+/// The sum of the mosts of the output arcs of `t` into `place`, `took`
+/// giving how many an input arc took and `times` multiplying a fixed number.
+fn oracle_mosts_into(
+    t: &OracleTransition,
+    place: usize,
+    took: impl Fn(usize) -> u32,
+    times: u32,
+) -> u32 {
+    t.outputs
+        .iter()
+        .filter(|out| out.place == place)
+        .map(|out| match out.most {
+            OracleOutputMost::Fixed(m) => m.saturating_mul(times),
+            OracleOutputMost::Took(src) => took(src),
+        })
+        .sum()
+}
+
+/// The places the output arcs of `t` go into, each once, in the order of
+/// their first arcs.
+fn oracle_output_places(t: &OracleTransition) -> Vec<usize> {
+    let mut places: Vec<usize> = Vec::new();
+    for out in &t.outputs {
+        if !places.contains(&out.place) {
+            places.push(out.place);
+        }
+    }
+    places
 }
 
 #[derive(Debug, Clone)]
@@ -851,10 +901,44 @@ struct OracleTransition {
     auto_concurrency: u32,
     batch: Option<(u32, Option<u32>)>,
     switched_on: bool,
+    /// Whether a placement function gives the outputs, listing the output
+    /// arcs' tokens in turn ([`in_turn`]); otherwise they land arc by arc,
+    /// in the order the arcs are declared.
+    placed: bool,
+}
+
+/// The tokens of two output arcs in turn, the first of each and then the
+/// second of each, and so on: what the placement function of a transition
+/// the oracle reckons as `placed` answers.
+fn in_turn<A, B>(
+    (first, firsts): (&OutputArcRef<Item>, Vec<A>),
+    (second, seconds): (&OutputArcRef<Item>, Vec<B>),
+) -> Placement
+where
+    A: Into<Out<Item>>,
+    B: Into<Out<Item>>,
+{
+    let mut placement = Placement::new();
+    let (mut firsts, mut seconds) = (firsts.into_iter(), seconds.into_iter());
+    loop {
+        let (a, b) = (firsts.next(), seconds.next());
+        if a.is_none() && b.is_none() {
+            return placement;
+        }
+        if let Some(a) = a {
+            placement.push(first, a);
+        }
+        if let Some(b) = b {
+            placement.push(second, b);
+        }
+    }
 }
 
 /// What each input arc chose: list of `(queue_pos, TokenId)` (empty for inhibitor).
 type OracleTuple = Vec<Vec<(usize, TokenId)>>;
+
+/// An arc of all's tokens given the whole choice so far, or `None`.
+type RestOf<'a> = dyn Fn(usize, &OracleTuple) -> Option<Vec<(usize, TokenId)>> + 'a;
 
 /// Generate all `k`-combinations of `items` in strict lexicographic order.
 fn combinations(items: &[(usize, TokenId)], k: usize) -> Vec<Vec<(usize, TokenId)>> {
@@ -880,14 +964,22 @@ fn combinations(items: &[(usize, TokenId)], k: usize) -> Vec<Vec<(usize, TokenId
 }
 
 /// Brute-force single-time search with `aside` (already-taken `(place, pos)` pairs),
-/// `reserved` (room reserved per place), and optional `held_first` (first time's
-/// binding for batch times 2+).
+/// `reserved` (room reserved per place), `in_use` (tokens an earlier firing reads,
+/// which an arc that takes passes over and a reset arc waits for), and optional
+/// `held_first` (first time's binding for batch times 2+).
+///
+/// The arcs of a number are enumerated in declaration order, each its tokens in
+/// lexicographic order of arrival; for each whole choice of theirs, each arc of
+/// all then has what is left on its place: a reset arc what no arc of a number
+/// chose, and a survey arc what the reset arc left too (`arcs.md` 10).
+#[allow(clippy::too_many_arguments)]
 fn oracle_single_search(
     places: &[OraclePlaceState],
     params: &ParamState,
     t: &OracleTransition,
     aside: &[(usize, usize)],
     reserved: &[(usize, u32)],
+    in_use: &[(usize, usize)],
     held_first: Option<&OracleTuple>,
 ) -> Option<OracleTuple> {
     if !t.switched_on {
@@ -896,15 +988,13 @@ fn oracle_single_search(
 
     let aside_count = |p: usize| -> usize { aside.iter().filter(|&&(pl, _)| pl == p).count() };
     let is_aside = |p: usize, pos: usize| -> bool { aside.contains(&(p, pos)) };
-    let room_of = |p: usize| -> Option<u32> {
-        let cap = places[p].capacity?;
-        let held = places[p].tokens.len() as u32;
-        let res: u32 = reserved
+    // A taken token is fixed by the arcs of a number on its place.
+    let fixed_taken = |p: usize| -> u32 {
+        t.inputs
             .iter()
-            .filter(|&&(pl, _)| pl == p)
-            .map(|&(_, r)| r)
-            .sum();
-        Some(cap.saturating_sub(held).saturating_sub(res))
+            .filter(|arc| arc.place == p)
+            .filter_map(|arc| arc.kind.fixed_take_weight())
+            .sum()
     };
 
     // 1. Check minimum for every place with fixed-number taking arcs.
@@ -912,12 +1002,7 @@ fn oracle_single_search(
         if place.minimum == 0 {
             continue;
         }
-        let taking: u32 = t
-            .inputs
-            .iter()
-            .filter(|arc| arc.place == p_idx)
-            .filter_map(|arc| arc.kind.fixed_take_weight())
-            .sum();
+        let taking = fixed_taken(p_idx);
         if taking > 0 {
             let present = places[p_idx]
                 .tokens
@@ -948,114 +1033,44 @@ fn oracle_single_search(
         }
     }
 
-    // 3. Build independent raw candidate lists for every arc, in declaration order,
+    // A survey arc of a batch beside an arc that takes reads what each time
+    // leaves; any other read-like arc of a later time is held to the first's.
+    let beside_take = |arc_idx: usize| {
+        t.inputs
+            .iter()
+            .any(|other| other.place == t.inputs[arc_idx].place && other.kind.consumes())
+    };
+
+    // 3. Raw candidate lists for every arc of a number, in declaration order,
     //    with NO same_key pruning, NO shared-place exclusion, and NO guard pruning.
+    //    An arc of all has one placeholder, filled in once the rest chose.
     let mut per_arc_candidates: Vec<Vec<Vec<(usize, TokenId)>>> =
         Vec::with_capacity(t.inputs.len());
     for (arc_idx, arc) in t.inputs.iter().enumerate() {
         let p = arc.place;
+        let matching = |filter: &FilterSpec, passes_in_use: bool| -> Vec<(usize, TokenId)> {
+            places[p]
+                .tokens
+                .iter()
+                .enumerate()
+                .filter(|&(pos, (_, item))| {
+                    !is_aside(p, pos)
+                        && !(passes_in_use && in_use.contains(&(p, pos)))
+                        && filter.accepts(item, params)
+                })
+                .map(|(pos, (id, _))| (pos, *id))
+                .collect()
+        };
         let candidates = match &arc.kind {
-            OracleArcKind::Inhibit { .. } => vec![Vec::new()],
-            OracleArcKind::Take { count, filter } => {
-                let matching: Vec<(usize, TokenId)> = places[p]
-                    .tokens
-                    .iter()
-                    .enumerate()
-                    .filter(|&(pos, (_, item))| !is_aside(p, pos) && filter.accepts(item, params))
-                    .map(|(pos, (id, _))| (pos, *id))
-                    .collect();
-                combinations(&matching, *count)
-            }
-            OracleArcKind::Read { count, filter } => {
-                if let Some(first) = held_first {
-                    // Later times of a batch firing are held to the first time's read tokens.
-                    vec![first[arc_idx].clone()]
-                } else {
-                    let matching: Vec<(usize, TokenId)> = places[p]
-                        .tokens
-                        .iter()
-                        .enumerate()
-                        .filter(|&(pos, (_, item))| {
-                            !is_aside(p, pos) && filter.accepts(item, params)
-                        })
-                        .map(|(pos, (id, _))| (pos, *id))
-                        .collect();
-                    combinations(&matching, *count)
-                }
-            }
-            OracleArcKind::Reset { at_least, filter } => {
-                // Compute place-limit cap on how many tokens the reset arc may take.
-                let mut limit: Option<usize> = None;
-                if places[p].minimum > 0 {
-                    let present = places[p].tokens.len().saturating_sub(aside_count(p)) as u32;
-                    let max_leave = present.saturating_sub(places[p].minimum) as usize;
-                    limit = Some(limit.map_or(max_leave, |l| l.min(max_leave)));
-                }
-                for out in &t.outputs {
-                    if matches!(out.most, OracleOutputMost::Took(src) if src == arc_idx)
-                        && out.place != p
-                        && let Some(room) = room_of(out.place)
-                    {
-                        let fixed: u32 = t
-                            .inputs
-                            .iter()
-                            .filter(|other| other.place == out.place)
-                            .filter_map(|other| other.kind.fixed_take_weight())
-                            .sum();
-                        let max_fit = room.saturating_add(fixed) as usize;
-                        limit = Some(limit.map_or(max_fit, |l| l.min(max_fit)));
-                    }
-                }
-                let free_positions: Vec<usize> = (0..places[p].tokens.len())
-                    .filter(|&pos| !is_aside(p, pos))
-                    .collect();
-                let free_items: Vec<&Item> = free_positions
-                    .iter()
-                    .map(|&pos| &places[p].tokens[pos].1)
-                    .collect();
-                let mut chosen: Vec<(usize, TokenId)> = filter
-                    .select_indices(&free_items, params)
-                    .into_iter()
-                    .map(|idx| {
-                        let pos = free_positions[idx];
-                        (pos, places[p].tokens[pos].0)
-                    })
-                    .collect();
-                if let Some(lim) = limit {
-                    chosen.truncate(lim);
-                }
-                if chosen.len() < *at_least {
-                    Vec::new()
-                } else {
-                    vec![chosen]
-                }
-            }
-            OracleArcKind::Survey { at_least, filter } => {
-                if let Some(first) = held_first {
-                    vec![first[arc_idx].clone()]
-                } else {
-                    let free_positions: Vec<usize> = (0..places[p].tokens.len())
-                        .filter(|&pos| !is_aside(p, pos))
-                        .collect();
-                    let free_items: Vec<&Item> = free_positions
-                        .iter()
-                        .map(|&pos| &places[p].tokens[pos].1)
-                        .collect();
-                    let chosen: Vec<(usize, TokenId)> = filter
-                        .select_indices(&free_items, params)
-                        .into_iter()
-                        .map(|idx| {
-                            let pos = free_positions[idx];
-                            (pos, places[p].tokens[pos].0)
-                        })
-                        .collect();
-                    if chosen.len() < *at_least {
-                        Vec::new()
-                    } else {
-                        vec![chosen]
-                    }
-                }
-            }
+            OracleArcKind::Inhibit { .. }
+            | OracleArcKind::Reset { .. }
+            | OracleArcKind::Survey { .. } => vec![Vec::new()],
+            OracleArcKind::Take { count, filter } => combinations(&matching(filter, true), *count),
+            OracleArcKind::Read { count, filter } => match held_first {
+                // Later times of a batch firing are held to the first time's read tokens.
+                Some(first) => vec![first[arc_idx].clone()],
+                None => combinations(&matching(filter, false), *count),
+            },
         };
         if candidates.is_empty() {
             return None;
@@ -1063,10 +1078,125 @@ fn oracle_single_search(
         per_arc_candidates.push(candidates);
     }
 
-    // 4. Enumerate the full Cartesian product in strict declaration order and
-    //    pick the FIRST complete tuple satisfying distinctness, same_key, guards,
-    //    and output capacity limits.
+    // An arc of all's tokens, given what the other arcs on its place chose:
+    // `None` where it waits or has fewer than its least.
+    let rest_of = |arc_idx: usize, current: &OracleTuple| -> Option<Vec<(usize, TokenId)>> {
+        let arc = &t.inputs[arc_idx];
+        let p = arc.place;
+        let chosen_here = |pos: usize| {
+            t.inputs.iter().enumerate().any(|(i, other)| {
+                i != arc_idx && other.place == p && current[i].iter().any(|&(at, _)| at == pos)
+            })
+        };
+        let rest: Vec<usize> = (0..places[p].tokens.len())
+            .filter(|&pos| !is_aside(p, pos) && !chosen_here(pos))
+            .collect();
+        let items: Vec<&Item> = rest.iter().map(|&pos| &places[p].tokens[pos].1).collect();
+        let (at_least, filter, takes) = match &arc.kind {
+            OracleArcKind::Reset { at_least, filter } => (*at_least, filter, true),
+            OracleArcKind::Survey { at_least, filter } => (*at_least, filter, false),
+            _ => unreachable!("an arc of all"),
+        };
+        let pick = |indices: Vec<usize>| -> Vec<(usize, TokenId)> {
+            indices
+                .into_iter()
+                .map(|idx| (rest[idx], places[p].tokens[rest[idx]].0))
+                .collect()
+        };
+        if !takes {
+            if let (Some(first), false) = (held_first, beside_take(arc_idx)) {
+                return Some(first[arc_idx].clone());
+            }
+            let chosen = pick(filter.select_indices(&items, params));
+            return (chosen.len() >= at_least).then_some(chosen);
+        }
+        // The most a place's limit lets it take: its place's minimum after
+        // the arcs of a number take there, and the room in a place an output
+        // arc that follows it feeds.
+        let mut limit: Option<usize> = None;
+        if places[p].minimum > 0 {
+            let present = places[p].tokens.len().saturating_sub(aside_count(p)) as u32;
+            let max_leave = present
+                .saturating_sub(places[p].minimum)
+                .saturating_sub(fixed_taken(p)) as usize;
+            limit = Some(max_leave);
+        }
+        // Where other output arcs go into that place too, the room they
+        // leave, their mosts counted, an arc of all at its least, shared
+        // among the arcs that follow this one there.
+        for q in oracle_output_places(t) {
+            let follows = |out: &&OracleOutputArc| matches!(out.most, OracleOutputMost::Took(src) if src == arc_idx);
+            let along = t
+                .outputs
+                .iter()
+                .filter(|out| out.place == q)
+                .filter(follows)
+                .count() as u32;
+            if along == 0 || q == p {
+                continue;
+            }
+            let Some(cap) = places[q].capacity else {
+                continue;
+            };
+            let beside: u32 = t
+                .outputs
+                .iter()
+                .filter(|out| out.place == q && !follows(out))
+                .map(|out| match out.most {
+                    OracleOutputMost::Fixed(m) => m,
+                    OracleOutputMost::Took(src) => match &t.inputs[src].kind {
+                        OracleArcKind::Take { count, .. } => *count as u32,
+                        OracleArcKind::Reset { at_least, .. } => *at_least as u32,
+                        _ => unreachable!("an output arc follows an arc that takes"),
+                    },
+                })
+                .sum();
+            let held = places[q].tokens.len() as u32;
+            let res: u32 = reserved
+                .iter()
+                .filter(|&&(pl, _)| pl == q)
+                .map(|&(_, r)| r)
+                .sum();
+            let room = cap.saturating_sub(held).saturating_sub(res);
+            let max_fit =
+                (room.saturating_add(fixed_taken(q)).saturating_sub(beside) / along) as usize;
+            limit = Some(limit.map_or(max_fit, |l| l.min(max_fit)));
+        }
+        let used = |pos: &usize| in_use.contains(&(p, *pos));
+        let mut chosen = pick(filter.select_indices(&items, params));
+        if let Some(lim) = limit {
+            // A filter over all is handed no token in use, so it waits while
+            // any token the other arcs leave is in use.
+            if !matches!(filter, AllFilterSpec::PerToken(_)) && rest.iter().any(used) {
+                return None;
+            }
+            // The oldest it may take, in use or not: it waits for one in use.
+            chosen.truncate(lim);
+            if chosen.iter().any(|(pos, _)| used(pos)) {
+                return None;
+            }
+        } else {
+            // It waits for any token in use that it would take; a filter over
+            // all cannot be asked of one, so any in use.
+            let waits = match filter {
+                AllFilterSpec::PerToken(spec) => rest
+                    .iter()
+                    .any(|pos| used(pos) && spec.accepts(&places[p].tokens[*pos].1, params)),
+                _ => rest.iter().any(used),
+            };
+            if waits {
+                return None;
+            }
+        }
+        (chosen.len() >= at_least).then_some(chosen)
+    };
+
+    // 4. Enumerate the full Cartesian product of the arcs of a number in strict
+    //    declaration order; for each, the arcs of all (a reset arc before a
+    //    survey arc), then pick the FIRST complete tuple satisfying
+    //    distinctness, same_key, guards, and output capacity limits.
     let mut current: OracleTuple = vec![Vec::new(); t.inputs.len()];
+    #[allow(clippy::too_many_arguments)]
     fn brute_force(
         arc_idx: usize,
         per_arc: &[Vec<Vec<(usize, TokenId)>>],
@@ -1074,9 +1204,35 @@ fn oracle_single_search(
         params: &ParamState,
         t: &OracleTransition,
         reserved: &[(usize, u32)],
+        rest_of: &RestOf<'_>,
         current: &mut OracleTuple,
     ) -> bool {
         if arc_idx == per_arc.len() {
+            for (i, arc) in t.inputs.iter().enumerate() {
+                if matches!(
+                    arc.kind,
+                    OracleArcKind::Reset { .. } | OracleArcKind::Survey { .. }
+                ) {
+                    current[i].clear();
+                }
+            }
+            for all in [true, false] {
+                for (i, arc) in t.inputs.iter().enumerate() {
+                    let fits = match arc.kind {
+                        OracleArcKind::Reset { .. } => all,
+                        OracleArcKind::Survey { .. } => !all,
+                        _ => continue,
+                    };
+                    if !fits {
+                        continue;
+                    }
+                    let Some(rest) = rest_of(i, current) else {
+                        return false;
+                    };
+                    current[i] = rest;
+                }
+            }
+
             // (a) Shared-place distinctness: no token position chosen by two arcs on the same place.
             for i in 0..t.inputs.len() {
                 if t.inputs[i].kind.inhibits() {
@@ -1130,27 +1286,25 @@ fn oracle_single_search(
                 return false;
             }
 
-            // (d) Output place capacity checks.
-            for out in &t.outputs {
-                let Some(cap) = places[out.place].capacity else {
+            // (d) Output place capacity checks: room for the sum of the
+            // mosts into each place.
+            for q in oracle_output_places(t) {
+                let Some(cap) = places[q].capacity else {
                     continue;
                 };
-                let held = places[out.place].tokens.len() as u32;
+                let held = places[q].tokens.len() as u32;
                 let res: u32 = reserved
                     .iter()
-                    .filter(|&&(pl, _)| pl == out.place)
+                    .filter(|&&(pl, _)| pl == q)
                     .map(|&(_, r)| r)
                     .sum();
                 let room = cap.saturating_sub(held).saturating_sub(res);
-                let most = match out.most {
-                    OracleOutputMost::Fixed(m) => m,
-                    OracleOutputMost::Took(src) => current[src].len() as u32,
-                };
+                let most = oracle_mosts_into(t, q, |src| current[src].len() as u32, 1);
                 let taken: u32 = t
                     .inputs
                     .iter()
                     .enumerate()
-                    .filter(|(_, arc)| arc.place == out.place && arc.kind.consumes())
+                    .filter(|(_, arc)| arc.place == q && arc.kind.consumes())
                     .map(|(i, _)| current[i].len() as u32)
                     .sum();
                 let needs = most.saturating_sub(taken);
@@ -1164,7 +1318,16 @@ fn oracle_single_search(
 
         for cand in &per_arc[arc_idx] {
             current[arc_idx] = cand.clone();
-            if brute_force(arc_idx + 1, per_arc, places, params, t, reserved, current) {
+            if brute_force(
+                arc_idx + 1,
+                per_arc,
+                places,
+                params,
+                t,
+                reserved,
+                rest_of,
+                current,
+            ) {
                 return true;
             }
         }
@@ -1178,6 +1341,7 @@ fn oracle_single_search(
         params,
         t,
         reserved,
+        &rest_of,
         &mut current,
     ) {
         Some(current)
@@ -1194,24 +1358,21 @@ fn oracle_room_reserved(
     times: u32,
 ) -> Vec<(usize, u32)> {
     let mut out_res = Vec::new();
-    for out in &t.outputs {
-        if places[out.place].capacity.is_none() {
+    for q in oracle_output_places(t) {
+        if places[q].capacity.is_none() {
             continue;
         }
-        let most = match out.most {
-            OracleOutputMost::Fixed(m) => m.saturating_mul(times),
-            OracleOutputMost::Took(src) => tuple[src].len() as u32,
-        };
+        let most = oracle_mosts_into(t, q, |src| tuple[src].len() as u32, times);
         let taken: u32 = t
             .inputs
             .iter()
             .enumerate()
-            .filter(|(_, arc)| arc.place == out.place && arc.kind.consumes())
+            .filter(|(_, arc)| arc.place == q && arc.kind.consumes())
             .map(|(i, _)| tuple[i].len() as u32)
             .sum();
         let needs = most.saturating_sub(taken);
         if needs > 0 {
-            out_res.push((out.place, needs));
+            out_res.push((q, needs));
         }
     }
     out_res
@@ -1225,12 +1386,24 @@ fn oracle_binding(
     aside: &[(usize, usize)],
     reserved: &[(usize, u32)],
 ) -> Option<(OracleTuple, Option<u32>)> {
+    oracle_binding_in_use(places, params, t, aside, reserved, &[])
+}
+
+/// [`oracle_binding`] with the tokens at `in_use` read by earlier firings.
+fn oracle_binding_in_use(
+    places: &[OraclePlaceState],
+    params: &ParamState,
+    t: &OracleTransition,
+    aside: &[(usize, usize)],
+    reserved: &[(usize, u32)],
+    in_use: &[(usize, usize)],
+) -> Option<(OracleTuple, Option<u32>)> {
     let Some((at_least, at_most)) = t.batch else {
-        return oracle_single_search(places, params, t, aside, reserved, None)
+        return oracle_single_search(places, params, t, aside, reserved, in_use, None)
             .map(|tuple| (tuple, None));
     };
 
-    let first = oracle_single_search(places, params, t, aside, reserved, None)?;
+    let first = oracle_single_search(places, params, t, aside, reserved, in_use, None)?;
     let mut acc_aside = aside.to_vec();
     let mut acc_reserved = reserved.to_vec();
     let mut merged = first.clone();
@@ -1245,9 +1418,15 @@ fn oracle_binding(
             }
         }
         acc_reserved.extend(oracle_room_reserved(places, t, &last, 1));
-        let Some(next) =
-            oracle_single_search(places, params, t, &acc_aside, &acc_reserved, Some(&first))
-        else {
+        let Some(next) = oracle_single_search(
+            places,
+            params,
+            t,
+            &acc_aside,
+            &acc_reserved,
+            in_use,
+            Some(&first),
+        ) else {
             break;
         };
         for (i, arc) in t.inputs.iter().enumerate() {
@@ -1258,6 +1437,16 @@ fn oracle_binding(
         last = next;
         times += 1;
     }
+    // A survey arc beside an arc that takes reads what the last time left.
+    for (i, arc) in t.inputs.iter().enumerate() {
+        if matches!(arc.kind, OracleArcKind::Survey { .. })
+            && t.inputs
+                .iter()
+                .any(|other| other.place == arc.place && other.kind.consumes())
+        {
+            merged[i] = last[i].clone();
+        }
+    }
 
     if times >= at_least {
         Some((merged, Some(times)))
@@ -1266,16 +1455,20 @@ fn oracle_binding(
     }
 }
 
-/// Brute-force enabling degree matching `rules/enabling.md` 7.
+/// Brute-force enabling degree matching `rules/enabling.md` 7: each binding
+/// found sets aside what it takes and the room it reserves, and puts what it
+/// reads in use to an arc that takes.
 fn oracle_degree(places: &[OraclePlaceState], params: &ParamState, t: &OracleTransition) -> u32 {
     if !t.switched_on {
         return 0;
     }
     let mut aside: Vec<(usize, usize)> = Vec::new();
     let mut reserved: Vec<(usize, u32)> = Vec::new();
+    let mut in_use: Vec<(usize, usize)> = Vec::new();
     let mut degree: u32 = 0;
     while degree < t.auto_concurrency {
-        let Some((tuple, batch_times)) = oracle_binding(places, params, t, &aside, &reserved)
+        let Some((tuple, batch_times)) =
+            oracle_binding_in_use(places, params, t, &aside, &reserved, &in_use)
         else {
             break;
         };
@@ -1285,8 +1478,11 @@ fn oracle_degree(places: &[OraclePlaceState], params: &ParamState, t: &OracleTra
         }
         let before = (aside.len(), reserved.len());
         for (i, arc) in t.inputs.iter().enumerate() {
+            let positions = tuple[i].iter().map(|&(pos, _)| (arc.place, pos));
             if arc.kind.consumes() {
-                aside.extend(tuple[i].iter().map(|&(pos, _)| (arc.place, pos)));
+                aside.extend(positions);
+            } else {
+                in_use.extend(positions);
             }
         }
         reserved.extend(oracle_room_reserved(
@@ -1355,9 +1551,10 @@ fn snapshot_places(
         .collect()
 }
 
-/// Checks `is_enabled`, `why_held_back`, and `enabling_degree` against the
-/// brute-force oracle, and when `fire_and_verify` is true, fires the transition
-/// and verifies the exact `Event::Launched` binding, `times`, and remaining tokens.
+/// Checks a status's `enabled` and `enabling_degree`, and `why_held_back`,
+/// against the brute-force oracle, and when `fire_and_verify` is true, fires
+/// the transition and verifies the exact `Event::Launched` binding, `times`,
+/// and remaining tokens.
 fn check_against_oracle(
     net: &mut Net,
     t_id: TransitionId,
@@ -1372,10 +1569,11 @@ fn check_against_oracle(
     let expected_enabled = expected_binding.is_some();
     let expected_degree = oracle_degree(&places_before, params, oracle_t);
 
+    let status = net.transition_status(t_id).unwrap();
     prop_assert_eq!(
-        net.is_enabled(t_id),
+        status.enabled,
         expected_enabled,
-        "is_enabled mismatch; places={:?}, params={:?}",
+        "enabled mismatch; places={:?}, params={:?}",
         places_before,
         params
     );
@@ -1385,7 +1583,7 @@ fn check_against_oracle(
         "why_held_back should be None iff enabled"
     );
     prop_assert_eq!(
-        net.enabling_degree(t_id),
+        status.enabling_degree,
         expected_degree,
         "enabling_degree mismatch; places={:?}, params={:?}",
         places_before,
@@ -1414,13 +1612,61 @@ fn check_against_oracle(
         .iter()
         .map(|p| p.tokens.iter().map(|&(id, _)| id).collect())
         .collect();
+    // A token passed back to the place it was taken from stays where it
+    // stood.
+    let passed_back = |arc_idx: usize| {
+        oracle_t.outputs.iter().any(|out| {
+            out.passes_on == Some(arc_idx) && out.place == oracle_t.inputs[arc_idx].place
+        })
+    };
     for (arc_idx, arc) in oracle_t.inputs.iter().enumerate() {
-        if arc.kind.consumes() {
+        if arc.kind.consumes() && !passed_back(arc_idx) {
             for &(_, taken_id) in &expected_tuple[arc_idx] {
                 expected_remaining[arc.place].retain(|&id| id != taken_id);
             }
         }
     }
+    // What arrives in each place along its output arcs: the tokens passed
+    // on from another place, and `None` for each new one. Arc by arc, in the
+    // order they are declared, or, where a placement function lists them in
+    // turn, the first of each arc, then the second of each, and so on; a
+    // token passed back to its own place arrives nowhere, in either. Known
+    // only where every arc into the place gives exactly its most.
+    let arrivals = |p_idx: usize| -> Option<Vec<Option<TokenId>>> {
+        let mut by_arc: Vec<Vec<Option<TokenId>>> = Vec::new();
+        for out in oracle_t.outputs.iter().filter(|out| out.place == p_idx) {
+            if !out.exact {
+                return None;
+            }
+            by_arc.push(match out.passes_on {
+                Some(src) if oracle_t.inputs[src].place == p_idx => Vec::new(),
+                Some(src) => expected_tuple[src]
+                    .iter()
+                    .map(|&(_, id)| Some(id))
+                    .collect(),
+                None => {
+                    let n = match out.most {
+                        OracleOutputMost::Fixed(m) => m.saturating_mul(expected_times.unwrap_or(1)),
+                        OracleOutputMost::Took(src) => expected_tuple[src].len() as u32,
+                    };
+                    (0..n).map(|_| None).collect()
+                }
+            });
+        }
+        if !oracle_t.placed {
+            return Some(by_arc.concat());
+        }
+        let rounds = by_arc.iter().map(Vec::len).max().unwrap_or(0);
+        Some(
+            (0..rounds)
+                .flat_map(|round| by_arc.iter().filter_map(move |arc| arc.get(round).copied()))
+                .collect(),
+        )
+    };
+    let before_ids: Vec<TokenId> = places_before
+        .iter()
+        .flat_map(|p| p.tokens.iter().map(|&(id, _)| id))
+        .collect();
 
     net.drain_events().for_each(drop);
     let firing = net
@@ -1468,6 +1714,33 @@ fn check_against_oracle(
                 "post-fire tokens mismatch on place {}",
                 p_idx
             );
+        } else if let Some(arriving) = arrivals(p_idx) {
+            let (kept, landed) =
+                actual_ids.split_at(actual_ids.len().min(expected_remaining[p_idx].len()));
+            prop_assert_eq!(
+                kept,
+                &expected_remaining[p_idx][..],
+                "the tokens kept on output place {}",
+                p_idx
+            );
+            prop_assert_eq!(
+                landed.len(),
+                arriving.len(),
+                "the tokens landed on output place {}",
+                p_idx
+            );
+            for (&id, expected) in landed.iter().zip(&arriving) {
+                match expected {
+                    Some(passed) => {
+                        prop_assert_eq!(id, *passed, "a token passed on into place {}", p_idx)
+                    }
+                    None => prop_assert!(
+                        !before_ids.contains(&id),
+                        "a new token into place {}",
+                        p_idx
+                    ),
+                }
+            }
         } else {
             // Even when outputs land in this place, every previously present token that was NOT
             // consumed must still be at the front in its original order.
@@ -1486,8 +1759,9 @@ fn check_against_oracle(
     let expected_after_enabled =
         oracle_binding(&places_after, params, oracle_t, &[], &[]).is_some();
     let expected_after_degree = oracle_degree(&places_after, params, oracle_t);
-    prop_assert_eq!(net.is_enabled(t_id), expected_after_enabled);
-    prop_assert_eq!(net.enabling_degree(t_id), expected_after_degree);
+    let status = net.transition_status(t_id).unwrap();
+    prop_assert_eq!(status.enabled, expected_after_enabled);
+    prop_assert_eq!(status.enabling_degree, expected_after_degree);
 
     Ok(())
 }
@@ -1780,7 +2054,7 @@ fn build_3_single_arc_transition(
 }
 
 proptest! {
-    #![proptest_config(config(96))]
+    #![proptest_config(seeded(96))]
 
     /// Multi-arc binding search with take/read, shared places, `same_key`
     /// (single, star, double-key, optional keys), filters (standard, param,
@@ -1793,7 +2067,7 @@ proptest! {
         p1_tokens in prop::collection::vec(arb_item(), 0..=5),
         p2_tokens in prop::collection::vec(arb_item(), 0..=5),
         params in arb_params(),
-        mut is_read in [any::<bool>(), any::<bool>(), any::<bool>()],
+        is_read in [any::<bool>(), any::<bool>(), any::<bool>()],
         share_mode in 0u8..4,
         sk_pattern in arb_same_key_pattern(),
         filters in [arb_filter(), arb_filter(), arb_filter()],
@@ -1804,10 +2078,7 @@ proptest! {
         new_target_zone in arb_zone_opt(),
         new_threshold in 2i64..15,
     ) {
-        // Resolve `same_key` pairs and shared-place assignments so build rules
-        // hold without discarding cases:
-        // - Neither arc of a `same_key` may share a place with another arc.
-        // - Only Take arcs may share a place.
+        // Any arcs may share a place, the arcs of a `same_key` among them.
         let same_keys: Vec<SameKeySpec> = match sk_pattern {
             SameKeyPattern::None => vec![],
             SameKeyPattern::Pair01(k, s) => vec![SameKeySpec {
@@ -1865,26 +2136,10 @@ proptest! {
             ],
         };
 
-        let in_sk = |arc: usize| {
-            same_keys
-                .iter()
-                .any(|sk| sk.first_arc == arc || sk.second_arc == arc)
-        };
         let arc_places = match share_mode {
-            1 if !in_sk(0) && !in_sk(1) => {
-                is_read[0] = false;
-                is_read[1] = false;
-                [0, 0, 2]
-            }
-            2 if !in_sk(1) && !in_sk(2) => {
-                is_read[1] = false;
-                is_read[2] = false;
-                [0, 1, 1]
-            }
-            3 if !in_sk(0) && !in_sk(1) && !in_sk(2) => {
-                is_read = [false, false, false];
-                [0, 0, 0]
-            }
+            1 => [0, 0, 2],
+            2 => [0, 1, 1],
+            3 => [0, 0, 0],
             _ => [0, 1, 2],
         };
 
@@ -1940,6 +2195,7 @@ proptest! {
             auto_concurrency,
             batch: None,
             switched_on: true,
+            placed: false,
         };
 
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
@@ -1963,11 +2219,12 @@ proptest! {
 // ----- Property 2: weighted arcs and shared places ---------------------------
 
 proptest! {
-    #![proptest_config(config(96))]
+    #![proptest_config(seeded(96))]
 
     /// Weighted `TakeArc` and `ReadArc` (`list_of(n)`) combined with shared places
-    /// (two or three take arcs drawing distinct tokens from one place), filters,
-    /// and backtracking guards across weighted combinations.
+    /// (two or three arcs, takes and reads in any mix, drawing distinct tokens
+    /// from one place), filters, and backtracking guards across weighted
+    /// combinations.
     #[test]
     fn weighted_and_shared_place_binding_search(
         p0_tokens in prop::collection::vec(arb_item(), 0..=6),
@@ -1976,7 +2233,9 @@ proptest! {
         w0 in 1usize..=3,
         w1 in 1usize..=2,
         w2 in 1usize..=2,
-        arc2_mode in 0u8..3, // 0: Take on P0 (3-way shared!), 1: Take on P1, 2: Read on P1
+        a1_is_read in any::<bool>(),
+        // 0: Take on P0 (3-way shared!), 1: Take on P1, 2: Read on P1, 3: Read on P0
+        arc2_mode in 0u8..4,
         filters in [arb_filter(), arb_filter(), arb_filter()],
         guard_combo in arb_guard_combo3(),
         auto_concurrency in 1u32..=4,
@@ -1991,115 +2250,88 @@ proptest! {
         b.seed(p0, p0_tokens);
         b.seed(p1, p1_tokens);
 
-        let a0 = {
-            let arc = TakeArc::new(p0).list_of(w0 as u32);
-            match filters[0].to_filter("f0") {
-                Some(f) => arc.filter(f).named("a0"),
-                None => arc.named("a0"),
+        let take = |place: PlaceRef<Item>, w: usize, i: usize| {
+            let arc = TakeArc::new(place).list_of(w as u32);
+            match filters[i].to_filter(&format!("f{i}")) {
+                Some(f) => arc.filter(f).named(format!("a{i}")),
+                None => arc.named(format!("a{i}")),
             }
         };
-        let a1 = {
-            let arc = TakeArc::new(p0).list_of(w1 as u32);
-            match filters[1].to_filter("f1") {
-                Some(f) => arc.filter(f).named("a1"),
-                None => arc.named("a1"),
+        let read = |place: PlaceRef<Item>, w: usize, i: usize| {
+            let arc = ReadArc::new(place).list_of(w as u32);
+            match filters[i].to_filter(&format!("f{i}")) {
+                Some(f) => arc.filter(f).named(format!("a{i}")),
+                None => arc.named(format!("a{i}")),
             }
         };
 
         let guards = expand_guard_combo3(&guard_combo);
         let names = ["a0", "a1", "a2"];
         let shapes = [GuardArgShape::Slice; 3];
-
-        let (arc2_place, arc2_is_read, t_id) = match arc2_mode {
-            0 => {
-                let a2 = {
-                    let arc = TakeArc::new(p0).list_of(w2 as u32);
-                    match filters[2].to_filter("f2") {
-                        Some(f) => arc.filter(f).named("a2"),
-                        None => arc.named("a2"),
-                    }
-                };
-                let mut tb = b.transition(
-                    "Weighted",
-                    (a0, a1, a2),
-                    (),
-                    |_: Vec<Lent<Item>>, _: Vec<Lent<Item>>, _: Vec<Lent<Item>>| (),
-                );
+        let (arc2_place, arc2_is_read) = match arc2_mode {
+            0 => (0usize, false),
+            1 => (1, false),
+            2 => (1, true),
+            _ => (0, true),
+        };
+        let a0 = take(p0, w0, 0);
+        macro_rules! weighted {
+            ($a1:expr, $a2:expr, $function:expr) => {{
+                let mut tb = b.transition("Weighted", (a0, $a1, $a2), (), $function);
                 tb.inline().auto_concurrency(auto_concurrency);
                 attach_guards(&mut tb, &[], &guards, &names, &shapes, "w");
-                (0usize, false, tb.id())
-            }
-            1 => {
-                let a2 = {
-                    let arc = TakeArc::new(p1).list_of(w2 as u32);
-                    match filters[2].to_filter("f2") {
-                        Some(f) => arc.filter(f).named("a2"),
-                        None => arc.named("a2"),
-                    }
-                };
-                let mut tb = b.transition(
-                    "Weighted",
-                    (a0, a1, a2),
-                    (),
-                    |_: Vec<Lent<Item>>, _: Vec<Lent<Item>>, _: Vec<Lent<Item>>| (),
-                );
-                tb.inline().auto_concurrency(auto_concurrency);
-                attach_guards(&mut tb, &[], &guards, &names, &shapes, "w");
-                (1usize, false, tb.id())
-            }
-            _ => {
-                let a2 = {
-                    let arc = ReadArc::new(p1).list_of(w2 as u32);
-                    match filters[2].to_filter("f2") {
-                        Some(f) => arc.filter(f).named("a2"),
-                        None => arc.named("a2"),
-                    }
-                };
-                let mut tb = b.transition(
-                    "Weighted",
-                    (a0, a1, a2),
-                    (),
-                    |_: Vec<Lent<Item>>, _: Vec<Lent<Item>>, _: Vec<&Item>| (),
-                );
-                tb.inline().auto_concurrency(auto_concurrency);
-                attach_guards(&mut tb, &[], &guards, &names, &shapes, "w");
-                (1usize, true, tb.id())
-            }
+                tb.id()
+            }};
+        }
+        let p2 = place_refs[arc2_place];
+        let t_id = match (a1_is_read, arc2_is_read) {
+            (false, false) => weighted!(
+                take(p0, w1, 1),
+                take(p2, w2, 2),
+                |_: Vec<Lent<Item>>, _: Vec<Lent<Item>>, _: Vec<Lent<Item>>| ()
+            ),
+            (false, true) => weighted!(
+                take(p0, w1, 1),
+                read(p2, w2, 2),
+                |_: Vec<Lent<Item>>, _: Vec<Lent<Item>>, _: Vec<&Item>| ()
+            ),
+            (true, false) => weighted!(
+                read(p0, w1, 1),
+                take(p2, w2, 2),
+                |_: Vec<Lent<Item>>, _: Vec<&Item>, _: Vec<Lent<Item>>| ()
+            ),
+            (true, true) => weighted!(
+                read(p0, w1, 1),
+                read(p2, w2, 2),
+                |_: Vec<Lent<Item>>, _: Vec<&Item>, _: Vec<&Item>| ()
+            ),
         };
 
         let mut net = b.build().expect("valid weighted net");
         net.check_kept_answers(true);
         net.record_events(true);
 
+        let kind = |is_read: bool, count: usize, i: usize| {
+            let filter = filters[i].clone();
+            if is_read {
+                OracleArcKind::Read { count, filter }
+            } else {
+                OracleArcKind::Take { count, filter }
+            }
+        };
         let oracle_t = OracleTransition {
             inputs: vec![
                 OracleInputArc {
                     place: 0,
-                    kind: OracleArcKind::Take {
-                        count: w0,
-                        filter: filters[0].clone(),
-                    },
+                    kind: kind(false, w0, 0),
                 },
                 OracleInputArc {
                     place: 0,
-                    kind: OracleArcKind::Take {
-                        count: w1,
-                        filter: filters[1].clone(),
-                    },
+                    kind: kind(a1_is_read, w1, 1),
                 },
                 OracleInputArc {
                     place: arc2_place,
-                    kind: if arc2_is_read {
-                        OracleArcKind::Read {
-                            count: w2,
-                            filter: filters[2].clone(),
-                        }
-                    } else {
-                        OracleArcKind::Take {
-                            count: w2,
-                            filter: filters[2].clone(),
-                        }
-                    },
+                    kind: kind(arc2_is_read, w2, 2),
                 },
             ],
             outputs: vec![],
@@ -2108,6 +2340,7 @@ proptest! {
             auto_concurrency,
             batch: None,
             switched_on: true,
+            placed: false,
         };
 
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
@@ -2117,11 +2350,13 @@ proptest! {
 // ----- Property 3: reset, survey, and inhibitor arcs -------------------------
 
 proptest! {
-    #![proptest_config(config(96))]
+    #![proptest_config(seeded(96))]
 
     /// Reset, survey, and inhibitor arcs combined with take/read arcs, per-token
     /// filters, `filter_all` closures, `at_least` minimums, inhibitors sharing
-    /// places with reset/survey/take/read arcs, and guards over all three arcs.
+    /// places with reset/survey/take/read arcs, a survey and a take or read
+    /// sharing the reset arc's place or the survey's, and guards over all
+    /// three arcs.
     #[test]
     fn reset_survey_inhibitor_with_take_read_and_filters(
         p0_tokens in prop::collection::vec(arb_item(), 0..=5),
@@ -2134,6 +2369,9 @@ proptest! {
         reset_filter in arb_all_filter(),
         survey_filter in arb_all_filter(),
         third_is_read in any::<bool>(),
+        survey_on_p0 in any::<bool>(),
+        // 0: P2 alone, 1: beside the reset on P0, 2: on P1, beside the survey where it is there
+        third_at in 0usize..3,
         third_weight in 1u32..=2,
         third_filter in arb_filter(),
         inh1_place in 0usize..4,
@@ -2163,8 +2401,13 @@ proptest! {
         let reset_arc = reset_filter
             .apply_reset(ResetArc::new(p0).at_least(reset_at_least), "f_reset")
             .named("a0");
+        let survey_place = if survey_on_p0 { 0 } else { 1 };
+        let third_place = [2, 0, 1][third_at];
         let survey_arc = survey_filter
-            .apply_survey(SurveyArc::new(p1).at_least(survey_at_least), "f_survey")
+            .apply_survey(
+                SurveyArc::new(place_refs[survey_place]).at_least(survey_at_least),
+                "f_survey",
+            )
             .named("a1");
 
         let guards = expand_guard_combo3(&guard_combo);
@@ -2182,7 +2425,7 @@ proptest! {
 
         let t_id = if third_is_read {
             let third_arc = {
-                let arc = ReadArc::new(p2).list_of(third_weight);
+                let arc = ReadArc::new(place_refs[third_place]).list_of(third_weight);
                 match third_filter.to_filter("f_third") {
                     Some(f) => arc.filter(f).named("a2"),
                     None => arc.named("a2"),
@@ -2204,7 +2447,7 @@ proptest! {
             tb.id()
         } else {
             let third_arc = {
-                let arc = TakeArc::new(p2).list_of(third_weight);
+                let arc = TakeArc::new(place_refs[third_place]).list_of(third_weight);
                 match third_filter.to_filter("f_third") {
                     Some(f) => arc.filter(f).named("a2"),
                     None => arc.named("a2"),
@@ -2239,14 +2482,14 @@ proptest! {
                 },
             },
             OracleInputArc {
-                place: 1,
+                place: survey_place,
                 kind: OracleArcKind::Survey {
                     at_least: survey_at_least as usize,
                     filter: survey_filter,
                 },
             },
             OracleInputArc {
-                place: 2,
+                place: third_place,
                 kind: if third_is_read {
                     OracleArcKind::Read {
                         count: third_weight as usize,
@@ -2285,6 +2528,7 @@ proptest! {
             auto_concurrency,
             batch: None,
             switched_on: true,
+            placed: false,
         };
 
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
@@ -2304,7 +2548,7 @@ fn dummy_item(weight: i64) -> Item {
 }
 
 proptest! {
-    #![proptest_config(config(96))]
+    #![proptest_config(seeded(96))]
 
     /// Place `minimum` on input places (including shared places and places
     /// starting below minimum) and `capacity` on output places (including a
@@ -2317,6 +2561,7 @@ proptest! {
         mut out_tokens in prop::collection::vec(arb_item(), 0..=6),
         params in arb_params(),
         share_p0 in any::<bool>(),
+        a1_is_read in any::<bool>(),
         w0 in 1u32..=2,
         w1 in 1u32..=2,
         p0_min in 0u32..=3,
@@ -2332,13 +2577,17 @@ proptest! {
         has_guard in any::<bool>(),
         auto_concurrency in 1u32..=5,
     ) {
-        let taken_from_p0 = if share_p0 { w0 + w1 } else { w0 };
+        // What the arcs take from P0, and what must stay there: its minimum,
+        // and what `a1` reads where it reads P0.
+        let taken_from_p0 = if share_p0 && !a1_is_read { w0 + w1 } else { w0 };
+        let left_in_p0 = if share_p0 && a1_is_read { p0_min.max(w1) } else { p0_min };
         let out_most = out_most.min(out_cap);
 
         // Compute valid capacity for P0 if enabled:
-        // must be >= max(p0_min + taken_from_p0, self_loop_most if has_self_loop).
+        // must be >= max(left_in_p0 + taken_from_p0, self_loop_most if has_self_loop).
         let p0_cap: Option<u32> = p0_extra_cap.map(|extra| {
-            let floor = (p0_min + taken_from_p0).max(if has_self_loop { self_loop_most } else { 1 });
+            let floor =
+                (left_in_p0 + taken_from_p0).max(if has_self_loop { self_loop_most } else { 1 });
             floor + extra
         });
         if let Some(cap) = p0_cap {
@@ -2378,11 +2627,25 @@ proptest! {
             }
         };
         let p1_target = if share_p0 { p0 } else { p1 };
-        let a1 = {
+        let take_a1 = || {
             let arc = TakeArc::new(p1_target).list_of(w1);
             match f1.to_filter("f1") {
                 Some(f) => arc.filter(f).named("a1"),
                 None => arc.named("a1"),
+            }
+        };
+        let read_a1 = || {
+            let arc = ReadArc::new(p1_target).list_of(w1);
+            match f1.to_filter("f1") {
+                Some(f) => arc.filter(f).named("a1"),
+                None => arc.named("a1"),
+            }
+        };
+        let produced_out = move || {
+            if out_is_range {
+                vec![dummy_item(1); (out_most as usize).min(1)]
+            } else {
+                vec![dummy_item(1); out_most as usize]
             }
         };
 
@@ -2400,50 +2663,43 @@ proptest! {
         let names = ["a0", "a1"];
         let shapes = [GuardArgShape::Slice; 2];
 
-        let mut oracle_outputs = vec![OracleOutputArc {
-            place: 2,
-            most: OracleOutputMost::Fixed(out_most),
-        }];
+        let mut oracle_outputs = vec![OracleOutputArc::new(2, OracleOutputMost::Fixed(out_most))];
 
-        let t_id = if has_self_loop {
-            oracle_outputs.push(OracleOutputArc {
-                place: 0,
-                most: OracleOutputMost::Fixed(self_loop_most),
-            });
-            let loop_arc = p0.named("back").at_least(0).at_most(self_loop_most);
-            let mut tb = b.transition(
-                "Limited",
-                (a0, a1),
-                (out_arc, loop_arc),
+        if has_self_loop {
+            oracle_outputs.push(OracleOutputArc::new(0, OracleOutputMost::Fixed(self_loop_most)));
+        }
+        let loop_arc = || p0.named("back").at_least(0).at_most(self_loop_most);
+        macro_rules! limited {
+            ($a1:expr, $outputs:expr, $function:expr) => {{
+                let mut tb = b.transition("Limited", (a0, $a1), $outputs, $function);
+                tb.inline().auto_concurrency(auto_concurrency);
+                attach_guards(&mut tb, &[], &guards, &names, &shapes, "lim");
+                tb.id()
+            }};
+        }
+        let t_id = match (has_self_loop, a1_is_read) {
+            (true, false) => limited!(
+                take_a1(),
+                (out_arc, loop_arc()),
                 move |_: Vec<Lent<Item>>, _: Vec<Lent<Item>>| {
-                    let produced_out = if out_is_range {
-                        vec![dummy_item(1); (out_most as usize).min(1)]
-                    } else {
-                        vec![dummy_item(1); out_most as usize]
-                    };
-                    (produced_out, vec![dummy_item(2); 1])
-                },
-            );
-            tb.inline().auto_concurrency(auto_concurrency);
-            attach_guards(&mut tb, &[], &guards, &names, &shapes, "lim");
-            tb.id()
-        } else {
-            let mut tb = b.transition(
-                "Limited",
-                (a0, a1),
+                    (produced_out(), vec![dummy_item(2); 1])
+                }
+            ),
+            (true, true) => limited!(
+                read_a1(),
+                (out_arc, loop_arc()),
+                move |_: Vec<Lent<Item>>, _: Vec<&Item>| (produced_out(), vec![dummy_item(2); 1])
+            ),
+            (false, false) => limited!(
+                take_a1(),
                 (out_arc,),
-                move |_: Vec<Lent<Item>>, _: Vec<Lent<Item>>| {
-                    let produced_out = if out_is_range {
-                        vec![dummy_item(1); (out_most as usize).min(1)]
-                    } else {
-                        vec![dummy_item(1); out_most as usize]
-                    };
-                    (produced_out,)
-                },
-            );
-            tb.inline().auto_concurrency(auto_concurrency);
-            attach_guards(&mut tb, &[], &guards, &names, &shapes, "lim");
-            tb.id()
+                move |_: Vec<Lent<Item>>, _: Vec<Lent<Item>>| (produced_out(),)
+            ),
+            (false, true) => limited!(
+                read_a1(),
+                (out_arc,),
+                move |_: Vec<Lent<Item>>, _: Vec<&Item>| (produced_out(),)
+            ),
         };
 
         let mut net = b.build().expect("valid place-limits net");
@@ -2461,9 +2717,16 @@ proptest! {
                 },
                 OracleInputArc {
                     place: if share_p0 { 0 } else { 1 },
-                    kind: OracleArcKind::Take {
-                        count: w1 as usize,
-                        filter: f1,
+                    kind: if a1_is_read {
+                        OracleArcKind::Read {
+                            count: w1 as usize,
+                            filter: f1,
+                        }
+                    } else {
+                        OracleArcKind::Take {
+                            count: w1 as usize,
+                            filter: f1,
+                        }
                     },
                 },
             ],
@@ -2473,6 +2736,7 @@ proptest! {
             auto_concurrency,
             batch: None,
             switched_on: true,
+            placed: false,
         };
 
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
@@ -2482,12 +2746,18 @@ proptest! {
 // ----- Property 4b: reset arc truncated by minimum and output capacity -------
 
 proptest! {
-    #![proptest_config(config(96))]
+    #![proptest_config(seeded(96))]
 
     /// A `ResetArc` whose taken count is bounded by its own place's `minimum`
     /// and/or by an output arc `as_many_as("reset")` into a capacity-limited place
     /// (distinct place, another input place where a fixed `TakeArc` frees room, or
-    /// its own place where a self-loop sets no bound).
+    /// its own place where a self-loop sets no bound), and by what a take or a
+    /// survey beside it on its own place chose. With `extra_out`, a second
+    /// output arc goes into that place too: the reset arc's tokens passed on
+    /// beside new ones, the take's passed on beside the copies, or the reset
+    /// arc's passed on beside its copies, so that it shares the room with
+    /// another arc that follows it. With `interleave` as well, a placement
+    /// function lists the two arcs' tokens in turn, and they arrive so.
     #[test]
     fn place_limits_reset_arc_truncation(
         p0_tokens in prop::collection::vec(arb_item(), 0..=6),
@@ -2499,15 +2769,29 @@ proptest! {
         reset_filter in arb_all_filter(),
         take_w in 1u32..=2,
         second_is_survey in any::<bool>(),
+        second_on_p0 in any::<bool>(),
         p1_min in 0u32..=2,
         p1_extra_cap in 0u32..=3,
         out_cap in 2u32..=6,
         target_mode in 0u8..3, // 0: Out (capacity), 1: P1 (shares with Take/Survey), 2: P0 (self-loop!)
         auto_concurrency in 1u32..=4,
+        extra_out in 0u8..4, // 0: none, 1: new beside reset passed on, 2: take passed on, 3: reset passed on
+        extra_new in 1u32..=2,
+        interleave in any::<bool>(),
     ) {
-        let p1_cap = (p1_min + take_w).max(reset_at_least).max(1) + p1_extra_cap;
+        // Mode 2 passes on the take, so it needs one.
+        let extra_out = if extra_out == 2 && second_is_survey { 0 } else { extra_out };
+        // What the second output arc carries at most, beside the reset
+        // arc's least.
+        let extra_most = match extra_out {
+            1 => extra_new,
+            2 => take_w,
+            3 => reset_at_least,
+            _ => 0,
+        };
+        let p1_cap = (p1_min + take_w).max(reset_at_least + extra_most).max(1) + p1_extra_cap;
         p1_tokens.truncate(p1_cap as usize);
-        let out_cap = out_cap.max(reset_at_least).max(1);
+        let out_cap = out_cap.max(reset_at_least + extra_most).max(1);
         out_tokens.truncate(out_cap as usize);
 
         let mut b = NetBuilder::new();
@@ -2541,23 +2825,73 @@ proptest! {
             1 => (1usize, p1),
             _ => (0usize, p0),
         };
-        let out_arc = dest_place.named("moved").as_many_as("reset");
-
+        let copies = |reset: &[Lent<Item>]| -> Vec<Item> {
+            reset.iter().map(|it| (**it).clone()).collect()
+        };
+        let passed = |reset: Vec<Lent<Item>>| -> Vec<PassOn<Item>> {
+            reset.into_iter().map(Lent::pass_on).collect()
+        };
+        let fresh = Item {
+            zone: None,
+            weight: 0,
+            tag: None,
+            urgent: false,
+            score_half: 0,
+        };
+        let moved = dest_place.named("moved");
+        let interleave = interleave && extra_out != 0;
+        macro_rules! drain {
+            ($second:expr, $outputs:expr, $function:expr) => {
+                b.transition("Drain", (reset_arc, $second), $outputs, $function)
+                    .inline()
+                    .auto_concurrency(auto_concurrency)
+                    .id()
+            };
+        }
+        // Two output arcs, their tokens given by `$function` as a pair of
+        // lists, landing arc by arc, or, with `interleave`, by a placement
+        // function that lists them in turn.
+        macro_rules! drain_two {
+            ($second:expr, ($first_out:expr, $second_out:expr), $function:expr, $given:ty) => {{
+                let (first_out, second_out) = ($first_out, $second_out);
+                if interleave {
+                    let (to_first, to_second) = (first_out.arc_ref(), second_out.arc_ref());
+                    drain!(
+                        $second,
+                        (first_out, second_out),
+                        ($function).placement_function("in_turn", move |(firsts, seconds): $given| {
+                            in_turn((&to_first, firsts), (&to_second, seconds))
+                        })
+                    )
+                } else {
+                    drain!($second, (first_out, second_out), $function)
+                }
+            }};
+        }
+        let second_on = if second_on_p0 { p0 } else { p1 };
         let (second_kind, t_id) = if second_is_survey {
-            let survey_arc = SurveyArc::new(p1).at_least(0).named("seen");
-            let id = b
-                .transition(
-                    "Drain",
-                    (reset_arc, survey_arc),
-                    (out_arc,),
-                    |reset: Vec<Lent<Item>>, _: Vec<&Item>| {
-                        let copies: Vec<Item> = reset.iter().map(|it| (**it).clone()).collect();
-                        (copies,)
+            let survey_arc = SurveyArc::new(second_on).at_least(0).named("seen");
+            let id = match extra_out {
+                1 => drain_two!(
+                    survey_arc,
+                    (moved.passing_on("reset"), dest_place.named("extra").count(extra_new)),
+                    move |reset: Vec<Lent<Item>>, _: Vec<&Item>| {
+                        (passed(reset), vec![fresh.clone(); extra_new as usize])
                     },
-                )
-                .inline()
-                .auto_concurrency(auto_concurrency)
-                .id();
+                    (Vec<PassOn<Item>>, Vec<Item>)
+                ),
+                3 => drain_two!(
+                    survey_arc,
+                    (moved.as_many_as("reset"), dest_place.named("again").passing_on("reset")),
+                    move |reset: Vec<Lent<Item>>, _: Vec<&Item>| (copies(&reset), passed(reset)),
+                    (Vec<Item>, Vec<PassOn<Item>>)
+                ),
+                _ => drain!(
+                    survey_arc,
+                    (moved.as_many_as("reset"),),
+                    move |reset: Vec<Lent<Item>>, _: Vec<&Item>| (copies(&reset),)
+                ),
+            };
             (
                 OracleArcKind::Survey {
                     at_least: 0,
@@ -2566,20 +2900,38 @@ proptest! {
                 id,
             )
         } else {
-            let take_arc = TakeArc::new(p1).list_of(take_w).named("take");
-            let id = b
-                .transition(
-                    "Drain",
-                    (reset_arc, take_arc),
-                    (out_arc,),
-                    |reset: Vec<Lent<Item>>, _: Vec<Lent<Item>>| {
-                        let copies: Vec<Item> = reset.iter().map(|it| (**it).clone()).collect();
-                        (copies,)
+            let take_arc = TakeArc::new(second_on).list_of(take_w).named("take");
+            let id = match extra_out {
+                1 => drain_two!(
+                    take_arc,
+                    (moved.passing_on("reset"), dest_place.named("extra").count(extra_new)),
+                    move |reset: Vec<Lent<Item>>, _: Vec<Lent<Item>>| {
+                        (passed(reset), vec![fresh.clone(); extra_new as usize])
                     },
-                )
-                .inline()
-                .auto_concurrency(auto_concurrency)
-                .id();
+                    (Vec<PassOn<Item>>, Vec<Item>)
+                ),
+                2 => drain_two!(
+                    take_arc,
+                    (moved.as_many_as("reset"), dest_place.named("back").passing_on("take")),
+                    move |reset: Vec<Lent<Item>>, take: Vec<Lent<Item>>| {
+                        (copies(&reset), passed(take))
+                    },
+                    (Vec<Item>, Vec<PassOn<Item>>)
+                ),
+                3 => drain_two!(
+                    take_arc,
+                    (moved.as_many_as("reset"), dest_place.named("again").passing_on("reset")),
+                    move |reset: Vec<Lent<Item>>, _: Vec<Lent<Item>>| {
+                        (copies(&reset), passed(reset))
+                    },
+                    (Vec<Item>, Vec<PassOn<Item>>)
+                ),
+                _ => drain!(
+                    take_arc,
+                    (moved.as_many_as("reset"),),
+                    move |reset: Vec<Lent<Item>>, _: Vec<Lent<Item>>| (copies(&reset),)
+                ),
+            };
             (
                 OracleArcKind::Take {
                     count: take_w as usize,
@@ -2603,19 +2955,34 @@ proptest! {
                     },
                 },
                 OracleInputArc {
-                    place: 1,
+                    place: usize::from(!second_on_p0),
                     kind: second_kind,
                 },
             ],
-            outputs: vec![OracleOutputArc {
-                place: dest_idx,
-                most: OracleOutputMost::Took(0),
-            }],
+            outputs: {
+                let exact = |passes_on: Option<usize>, most: OracleOutputMost| OracleOutputArc {
+                    place: dest_idx,
+                    most,
+                    passes_on,
+                    exact: true,
+                };
+                let moved = exact(
+                    (extra_out == 1).then_some(0),
+                    OracleOutputMost::Took(0),
+                );
+                match extra_out {
+                    1 => vec![moved, exact(None, OracleOutputMost::Fixed(extra_new))],
+                    2 => vec![moved, exact(Some(1), OracleOutputMost::Took(1))],
+                    3 => vec![moved, exact(Some(0), OracleOutputMost::Took(0))],
+                    _ => vec![moved],
+                }
+            },
             same_keys: vec![],
             guards: vec![],
             auto_concurrency,
             batch: None,
             switched_on: true,
+            placed: interleave,
         };
 
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
@@ -2643,10 +3010,14 @@ enum BatchShape {
     /// `TakeArc.list_of(w0)` + weighted `ReadArc.list_of(2)` + `SurveyArc` (with
     /// `at_least` and `filter_all`), verifying read-list and survey holding across
     /// batch times.
+    /// With `read_on_p0` or `survey_on_p0`, that arc shares the take's place,
+    /// the survey then reading what every time leaves.
     TakeWeightedReadSurvey {
         w0: u32,
         survey_at_least: u32,
         survey_filter: AllFilterSpec,
+        read_on_p0: bool,
+        survey_on_p0: bool,
     },
 }
 
@@ -2671,18 +3042,22 @@ fn arb_batch_shape() -> impl Strategy<Value = BatchShape> {
         2 => (1u32..=2, prop::option::of((arb_key_field(), any::<bool>()))).prop_map(
             |(w2, same_key)| BatchShape::ReadTakeTake { w2, same_key },
         ),
-        2 => (1u32..=2, 0u32..=2, arb_all_filter()).prop_map(
-            |(w0, survey_at_least, survey_filter)| BatchShape::TakeWeightedReadSurvey {
-                w0,
-                survey_at_least,
-                survey_filter,
+        2 => (1u32..=2, 0u32..=2, arb_all_filter(), any::<bool>(), any::<bool>()).prop_map(
+            |(w0, survey_at_least, survey_filter, read_on_p0, survey_on_p0)| {
+                BatchShape::TakeWeightedReadSurvey {
+                    w0,
+                    survey_at_least,
+                    survey_filter,
+                    read_on_p0,
+                    survey_on_p0,
+                }
             },
         ),
     ]
 }
 
 proptest! {
-    #![proptest_config(config(96))]
+    #![proptest_config(seeded(96))]
 
     /// `batch(min..=max)` transitions with weighted `TakeArc`s, shared places,
     /// `ReadArc` (declared before or after `TakeArc`s), `same_key` (take-take and
@@ -2739,9 +3114,19 @@ proptest! {
                 };
                 (1, cap)
             }
-            BatchShape::TakeWeightedReadSurvey { w0, .. } => {
+            BatchShape::TakeWeightedReadSurvey {
+                w0,
+                survey_at_least,
+                read_on_p0,
+                survey_on_p0,
+                ..
+            } => {
                 let cap = if self_loop {
-                    let floor = (p0_min + w0 * batch_min).max(out_per_time * batch_min);
+                    // What the arcs beside the take read on P0 stays there.
+                    let read = 2 * u32::from(*read_on_p0)
+                        + if *survey_on_p0 { *survey_at_least } else { 0 };
+                    let floor =
+                        (p0_min.max(read) + w0 * batch_min).max(out_per_time * batch_min);
                     Some(floor + out_extra_cap.min(4))
                 } else {
                     None
@@ -2983,7 +3368,11 @@ proptest! {
                 w0,
                 survey_at_least,
                 survey_filter,
+                read_on_p0,
+                survey_on_p0,
             } => {
+                let read_place = if read_on_p0 { 0 } else { 1 };
+                let survey_place = if survey_on_p0 { 0 } else { 2 };
                 let a0 = {
                     let arc = TakeArc::new(p0).list_of(w0);
                     match filters[0].to_filter("f0") {
@@ -2992,14 +3381,17 @@ proptest! {
                     }
                 };
                 let a1 = {
-                    let arc = ReadArc::new(p1).list_of(2);
+                    let arc = ReadArc::new(place_refs[read_place]).list_of(2);
                     match filters[1].to_filter("f1") {
                         Some(f) => arc.filter(f).named("a1"),
                         None => arc.named("a1"),
                     }
                 };
                 let a2 = survey_filter
-                    .apply_survey(SurveyArc::new(p2).at_least(survey_at_least), "f2")
+                    .apply_survey(
+                        SurveyArc::new(place_refs[survey_place]).at_least(survey_at_least),
+                        "f2",
+                    )
                     .named("a2");
 
                 let shapes = [
@@ -3037,14 +3429,14 @@ proptest! {
                         },
                     },
                     OracleInputArc {
-                        place: 1,
+                        place: read_place,
                         kind: OracleArcKind::Read {
                             count: 2,
                             filter: filters[1].clone(),
                         },
                     },
                     OracleInputArc {
-                        place: 2,
+                        place: survey_place,
                         kind: OracleArcKind::Survey {
                             at_least: survey_at_least as usize,
                             filter: survey_filter,
@@ -3070,17 +3462,147 @@ proptest! {
 
         let oracle_t = OracleTransition {
             inputs: oracle_inputs,
-            outputs: vec![OracleOutputArc {
-                place: dest_place_idx,
-                most: OracleOutputMost::Fixed(out_per_time),
-            }],
+            outputs: vec![OracleOutputArc::new(dest_place_idx, OracleOutputMost::Fixed(out_per_time))],
             same_keys,
             guards,
             auto_concurrency,
             batch: Some((batch_min, batch_max)),
             switched_on: true,
+            placed: false,
         };
 
+        check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
+    }
+}
+
+// ----- Property 5b: a batch whose take shares its place with a read or a survey ---
+
+proptest! {
+    #![proptest_config(seeded(96))]
+
+    /// A batch transition whose `TakeArc.list_of(w)` shares its place with a
+    /// `ReadArc` and a `SurveyArc`, either or both, declared before or after
+    /// it, with filters, a minimum and `at_least`: the read arc's tokens are
+    /// the first time's and no time takes them, and the survey reads what every
+    /// time leaves, its least limiting the times.
+    #[test]
+    fn batch_take_beside_a_read_and_a_survey_on_its_place(
+        p0_tokens in prop::collection::vec(arb_item(), 0..=8),
+        params in arb_params(),
+        w in 1u32..=2,
+        take_filter in arb_filter(),
+        read in prop::option::of((1u32..=2, arb_filter())),
+        survey in prop::option::of((0u32..=3, arb_all_filter())),
+        take_last in any::<bool>(),
+        p0_min in 0u32..=2,
+        batch_min in 1u32..=2,
+        batch_max_opt in prop::option::of(0u32..=3),
+        auto_concurrency in 1u32..=3,
+    ) {
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let p0 = declare_item_place(&mut b, "P0");
+        let place_refs = [p0];
+        let limits = [(p0_min, None)];
+        if p0_min > 0 {
+            b.minimum(p0, p0_min);
+        }
+        declare_params(&mut b, &params);
+        b.seed(p0, p0_tokens);
+
+        let take = {
+            let arc = TakeArc::new(p0).list_of(w);
+            match take_filter.to_filter("f_take") {
+                Some(f) => arc.filter(f).named("take"),
+                None => arc.named("take"),
+            }
+        };
+        let read_arc = read.as_ref().map(|(n, filter)| {
+            let arc = ReadArc::new(p0).list_of(*n);
+            match filter.to_filter("f_read") {
+                Some(f) => arc.filter(f).named("read"),
+                None => arc.named("read"),
+            }
+        });
+        let survey_arc = survey.as_ref().map(|(at_least, filter)| {
+            filter
+                .apply_survey(SurveyArc::new(p0).at_least(*at_least), "f_survey")
+                .named("survey")
+        });
+        macro_rules! batch {
+            ($arcs:expr, $function:expr) => {{
+                let mut tb = b.transition("Batch", $arcs, (), $function);
+                tb.inline()
+                    .auto_concurrency(auto_concurrency)
+                    .batch_at_least(batch_min);
+                if let Some(delta) = batch_max_opt {
+                    tb.batch_at_most(batch_min + delta);
+                }
+                tb.id()
+            }};
+        }
+        let t_id = match (read_arc, survey_arc, take_last) {
+            (Some(r), Some(s), false) => batch!(
+                (take, r, s),
+                |_: Vec<Lent<Item>>, _: Vec<&Item>, _: Vec<&Item>| ()
+            ),
+            (Some(r), Some(s), true) => batch!(
+                (s, r, take),
+                |_: Vec<&Item>, _: Vec<&Item>, _: Vec<Lent<Item>>| ()
+            ),
+            (Some(r), None, false) => batch!((take, r), |_: Vec<Lent<Item>>, _: Vec<&Item>| ()),
+            (Some(r), None, true) => batch!((r, take), |_: Vec<&Item>, _: Vec<Lent<Item>>| ()),
+            (None, Some(s), false) => batch!((take, s), |_: Vec<Lent<Item>>, _: Vec<&Item>| ()),
+            (None, Some(s), true) => batch!((s, take), |_: Vec<&Item>, _: Vec<Lent<Item>>| ()),
+            (None, None, _) => batch!((take,), |_: Vec<Lent<Item>>| ()),
+        };
+        let mut net = b.build().expect("valid batch net");
+        net.check_kept_answers(true);
+        net.record_events(true);
+
+        let take_kind = OracleInputArc {
+            place: 0,
+            kind: OracleArcKind::Take {
+                count: w as usize,
+                filter: take_filter,
+            },
+        };
+        let mut others = Vec::new();
+        if let Some((count, filter)) = read {
+            others.push(OracleInputArc {
+                place: 0,
+                kind: OracleArcKind::Read {
+                    count: count as usize,
+                    filter,
+                },
+            });
+        }
+        if let Some((at_least, filter)) = survey {
+            others.push(OracleInputArc {
+                place: 0,
+                kind: OracleArcKind::Survey {
+                    at_least: at_least as usize,
+                    filter,
+                },
+            });
+        }
+        let inputs = if take_last {
+            others.reverse();
+            others.push(take_kind);
+            others
+        } else {
+            std::iter::once(take_kind).chain(others).collect()
+        };
+        let oracle_t = OracleTransition {
+            inputs,
+            outputs: vec![],
+            same_keys: vec![],
+            guards: vec![],
+            auto_concurrency,
+            batch: Some((batch_min, batch_max_opt.map(|delta| batch_min + delta))),
+            switched_on: true,
+            placed: false,
+        };
         check_against_oracle(&mut net, t_id, &place_refs, &limits, &params, &oracle_t, true)?;
     }
 }
@@ -3113,7 +3635,7 @@ fn arb_mutation_op() -> impl Strategy<Value = MutationOp> {
 }
 
 proptest! {
-    #![proptest_config(config(64))]
+    #![proptest_config(seeded(64))]
 
     /// Interleaved `set_param`, `try_put`, `remove`, `switch_on`/`switch_off`,
     /// and `fire_with` operations on a net with two transitions (one single-firing
@@ -3272,15 +3794,13 @@ proptest! {
                         },
                     },
                 ],
-                outputs: vec![OracleOutputArc {
-                    place: 3,
-                    most: OracleOutputMost::Fixed(1),
-                }],
+                outputs: vec![OracleOutputArc::new(3, OracleOutputMost::Fixed(1))],
                 same_keys: t0_sks,
                 guards: t0_guards,
                 auto_concurrency: 3,
                 batch: None,
                 switched_on: true,
+                placed: false,
             },
             OracleTransition {
                 inputs: vec![
@@ -3299,15 +3819,13 @@ proptest! {
                         },
                     },
                 ],
-                outputs: vec![OracleOutputArc {
-                    place: 3,
-                    most: OracleOutputMost::Fixed(1),
-                }],
+                outputs: vec![OracleOutputArc::new(3, OracleOutputMost::Fixed(1))],
                 same_keys: t1_sks,
                 guards: t1_guards,
                 auto_concurrency: 2,
                 batch: Some((2, Some(3))),
                 switched_on: true,
+                placed: false,
             },
         ];
         let t_ids = [t0_id, t1_id];

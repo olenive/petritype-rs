@@ -1,13 +1,16 @@
 //! The `depot` conformance net (PROTOCOL.md §11), tested on its own, as
-//! the shared transcript over it does not need to be for these to hold:
+//! the shared transcripts over it do not need to be for these to hold:
 //! one test per transition, the queries over its keys, the wire's shapes,
-//! and what is refused, at build, in a query and on the wire.
+//! what is refused, at build, in a query and on the wire, and its binding
+//! functions and the functions that fail.
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use petritype::control::Value as LaunchValue;
 use petritype::{
-    BuildError, Filter, FilterRefusal, InhibitorArc, KeyValue, Launch, Lent, Net, NetBuilder,
-    NetError, Outcome, Param, Parameter, PlaceRef, Query, ResetArc, TakeArc,
+    BuildError, Candidates, Filter, FilterRefusal, InhibitorArc, KeyValue, Launch, Lent, Net,
+    NetBuilder, NetError, Outcome, Param, Parameter, PlaceRef, Query, ResetArc, TakeArc,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, Outgoing, Owner};
@@ -23,7 +26,7 @@ use gate::{Wakes, settle};
 #[allow(dead_code)]
 mod nets;
 
-use nets::depot::Parcel;
+use nets::depot::{Pallet, Parcel};
 
 fn parcel(id: &str, weight: f64, zone: i64, courier: Option<&str>) -> Parcel {
     Parcel {
@@ -64,7 +67,9 @@ fn fire(net: &mut Net, name: &str) {
 }
 
 fn enabled(net: &Net, name: &str) -> bool {
-    net.is_enabled(net.transition_named(name).expect("a transition"))
+    net.transition_status(net.transition_named(name).expect("a transition"))
+        .unwrap()
+        .enabled
 }
 
 /// `Dock` holding these parcels, put in from outside at its port.
@@ -390,7 +395,7 @@ fn with_filter(filter: Filter) -> Result<Net, BuildError> {
     b.key(dock, "rush", |p: &Parcel| p.zone == 7);
     b.param("limit", 20.0);
     b.param("label", "depot".to_owned());
-    #[derive(Clone)]
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
     struct Opaque;
     b.param("opaque", Opaque);
     b.transition(
@@ -648,9 +653,292 @@ fn named_parameters_are_checked_at_build() {
     assert!(matches!(twice, BuildError::DuplicateParamName { ref name } if name == "limit"));
 }
 
+// ----- binding functions, and functions that fail ------------------------------
+
+/// Parcels with no courier, each by its id, weight and zone.
+fn parcels(given: &[(&str, f64, i64)]) -> Vec<Parcel> {
+    given
+        .iter()
+        .map(|&(id, weight, zone)| parcel(id, weight, zone, None))
+        .collect()
+}
+
+fn pallet(id: &str, zone: i64, carries: f64) -> Pallet {
+    Pallet {
+        id: id.to_owned(),
+        zone,
+        carries,
+    }
+}
+
+/// `net` with these parcels put in at `name`, a port, oldest first.
+fn put(net: &mut Net, name: &str, parcels: Vec<Parcel>) {
+    let place = place(net, name);
+    for parcel in parcels {
+        net.put(place, parcel);
+    }
+}
+
+fn put_pallets(net: &mut Net, pallets: Vec<Pallet>) {
+    let place = net
+        .place_ref::<Pallet>("Pallets")
+        .expect("a place of pallets");
+    for pallet in pallets {
+        net.put(place, pallet);
+    }
+}
+
+/// The ids of the pallets in `Pallets`, oldest first.
+fn pallet_ids(net: &Net) -> Vec<String> {
+    let place = net
+        .place_ref::<Pallet>("Pallets")
+        .expect("a place of pallets");
+    net.tokens(place.id())
+        .map(|(token, _)| net.token::<Pallet>(place.id(), token).unwrap().id.clone())
+        .collect()
+}
+
+/// One call of `pick`'s binding function or guard: its name, the ids of
+/// the parcels it was handed, in the order handed, and of the pallet.
+type Call = (&'static str, Vec<String>, String);
+
+/// Every call recorded, in the order made.
+#[derive(Clone, Default)]
+struct Asked(Arc<Mutex<Vec<Call>>>);
+
+impl Asked {
+    fn record(&self, name: &'static str, parcels: &[&Parcel], pallet: &Pallet) {
+        let ids = parcels.iter().map(|parcel| parcel.id.clone()).collect();
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((name, ids, pallet.id.clone()));
+    }
+
+    /// The calls recorded since the last take, which forgets them.
+    fn take(&self) -> Vec<Call> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+fn call(name: &'static str, parcels: &[&str], pallet: &str) -> Call {
+    (
+        name,
+        parcels.iter().map(|&id| id.to_owned()).collect(),
+        pallet.to_owned(),
+    )
+}
+
+/// A closure shaped as `pick`'s binding function, its answer borrowing what
+/// it was handed.
+fn choosing<F>(f: F) -> F
+where
+    F: for<'a> Fn(Candidates<'a, Parcel>, &'a Pallet) -> Option<(Vec<&'a Parcel>,)>,
+{
+    f
+}
+
+/// The depot, its `pick` asking the twin's `heaviest_pair` and
+/// `light_enough` and recording each call in `asked`.
+fn asking(asked: &Asked) -> Net {
+    let (chose, weighed) = (asked.clone(), asked.clone());
+    let choose = choosing(move |parcels: Candidates<'_, Parcel>, pallet: &Pallet| {
+        chose.record("heaviest_pair", &parcels, pallet);
+        nets::depot::heaviest_pair(parcels, pallet)
+    });
+    let weigh = move |parcels: &[&Parcel], pallet: &Pallet| {
+        weighed.record("light_enough", parcels, pallet);
+        nets::depot::light_enough(parcels, pallet)
+    };
+    let mut net = nets::depot::depot_with(choose, weigh).expect("depot builds");
+    // Recorded, so not checked: the check asks every function again.
+    net.check_kept_answers(false);
+    net
+}
+
+/// `pick` hands `heaviest_pair` every free parcel of `Shelf` and the
+/// pallet the engine picked, and `light_enough` the pair it answered,
+/// oldest first, each once a pallet: the heaviest two of the pallet's
+/// zone, not the oldest two. A parcel `scan` reads is no candidate, and
+/// `pick` does not wait for it. Where `light_enough` turns a pair down,
+/// the search goes on to the next pallet, for which `heaviest_pair` is
+/// asked again.
+#[test]
+fn pick_asks_for_each_pallet_the_search_tries_and_hands_over_free_parcels() {
+    let asked = Asked::default();
+    let mut net = asking(&asked);
+    put(
+        &mut net,
+        "Shelf",
+        parcels(&[
+            ("p1", 3.0, 1),
+            ("p2", 9.0, 1),
+            ("p3", 4.0, 1),
+            ("p4", 8.0, 1),
+        ]),
+    );
+    put_pallets(&mut net, vec![pallet("A", 1, 30.0)]);
+    fire(&mut net, "pick");
+    assert_eq!(
+        asked.take(),
+        [
+            call("heaviest_pair", &["p1", "p2", "p3", "p4"], "A"),
+            call("light_enough", &["p2", "p4"], "A"),
+        ]
+    );
+    assert_eq!(
+        ids(&net, "Picked"),
+        ["p2", "p4"],
+        "the heaviest two, not the oldest two"
+    );
+
+    put(&mut net, "Shelf", parcels(&[("p5", 2.0, 1)]));
+    put_pallets(&mut net, vec![pallet("B", 1, 30.0)]);
+    let scan = net.transition_named("scan").expect("scan");
+    let scanning = net
+        .fire(scan)
+        .expect("it is reserved")
+        .expect("named, so reserved");
+    assert!(scanning.is_reserved(), "it reads p1 until it is launched");
+    asked.take();
+    fire(&mut net, "pick");
+    assert_eq!(
+        asked.take(),
+        [
+            call("heaviest_pair", &["p3", "p5"], "B"),
+            call("light_enough", &["p3", "p5"], "B"),
+        ],
+        "p1, being read, is no candidate, and pick does not wait for it"
+    );
+    let scanned = net
+        .launch_with(scan, LaunchValue::None, Launch::WAIT)
+        .expect("it launches");
+    assert!(scanned.outcome().is_some_and(Outcome::landed));
+
+    put(
+        &mut net,
+        "Shelf",
+        parcels(&[
+            ("p6", 12.0, 2),
+            ("p7", 15.0, 3),
+            ("p8", 10.0, 2),
+            ("p9", 20.0, 3),
+        ]),
+    );
+    put_pallets(&mut net, vec![pallet("C", 2, 20.0), pallet("D", 3, 40.0)]);
+    asked.take();
+    fire(&mut net, "pick");
+    let shelf = ["p1", "p6", "p7", "p8", "p9"];
+    assert_eq!(
+        asked.take(),
+        [
+            call("heaviest_pair", &shelf, "C"),
+            call("light_enough", &["p6", "p8"], "C"),
+            call("heaviest_pair", &shelf, "D"),
+            call("light_enough", &["p7", "p9"], "D"),
+        ],
+        "the guard turns C down, and the function is asked again for D"
+    );
+    assert_eq!(ids(&net, "Picked"), ["p2", "p4", "p3", "p5", "p7", "p9"]);
+    assert_eq!(pallet_ids(&net), ["C"]);
+}
+
+/// `consolidate` shares the trailer's four places evenly between the two
+/// bays, two from each, where declaration order would take three and one.
+#[test]
+fn consolidate_shares_the_trailer_evenly_between_the_bays() {
+    let mut net = depot();
+    put(
+        &mut net,
+        "North Bay",
+        parcels(&[("n1", 5.0, 4), ("n2", 6.0, 4), ("n3", 7.0, 4)]),
+    );
+    put(
+        &mut net,
+        "South Bay",
+        parcels(&[("s1", 5.0, 5), ("s2", 6.0, 5)]),
+    );
+    let bookings = net
+        .place_ref::<String>("Bookings")
+        .expect("a place of bookings");
+    net.put(bookings, "evening".to_owned());
+    fire(&mut net, "consolidate");
+    assert_eq!(ids(&net, "Trailer"), ["n1", "n2", "s1", "s2"]);
+    assert_eq!(ids(&net, "North Bay"), ["n3"]);
+    assert_eq!(net.count(bookings.id()), 0);
+}
+
+/// The message of the panic a named fire of `name` goes on with, which
+/// takes nothing.
+fn fire_panics(net: &mut Net, name: &str) -> String {
+    let transition = net.transition_named(name).expect("a transition");
+    let fired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        net.fire_with(transition, Launch::WAIT)
+    }));
+    let payload = fired.expect_err("the function's failure is a panic");
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// A parcel of zone 0 on the shelf, a label never read, fails
+/// `heaviest_pair`: `pick` is told `binding_failed`, and a fire of it
+/// panics with the function's message and takes nothing.
+#[test]
+fn a_label_never_read_fails_heaviest_pair() {
+    let mut net = depot();
+    put(
+        &mut net,
+        "Shelf",
+        parcels(&[("p1", 3.0, 1), ("p10", 6.0, 0)]),
+    );
+    put_pallets(&mut net, vec![pallet("C", 2, 20.0)]);
+    let pick = net
+        .transition_status(net.transition_named("pick").unwrap())
+        .unwrap();
+    assert_eq!(
+        (pick.enabled, pick.binding_failed, pick.enabling_failed),
+        (false, true, false)
+    );
+    assert_eq!(
+        fire_panics(&mut net, "pick"),
+        "the label of parcel p10 was never read"
+    );
+    assert_eq!(ids(&net, "Shelf"), ["p1", "p10"], "nothing taken");
+    assert_eq!(pallet_ids(&net), ["C"]);
+    assert!(net.in_flight().is_empty());
+}
+
+/// A returned parcel of zone 0 fails the guard `labelled`: `send_back` is
+/// told `enabling_failed`, and a fire of it panics with the guard's
+/// message and takes nothing.
+#[test]
+fn a_label_never_read_fails_labelled() {
+    let mut net = depot();
+    put(&mut net, "Returns", parcels(&[("r1", 7.0, 0)]));
+    let send_back = net
+        .transition_status(net.transition_named("send_back").unwrap())
+        .unwrap();
+    assert_eq!(
+        (
+            send_back.enabled,
+            send_back.enabling_failed,
+            send_back.binding_failed
+        ),
+        (false, true, false)
+    );
+    assert_eq!(
+        fire_panics(&mut net, "send_back"),
+        "the label of parcel r1 was never read"
+    );
+    assert_eq!(ids(&net, "Returns"), ["r1"], "nothing taken");
+    assert!(net.in_flight().is_empty());
+}
+
 // ----- the wire ----------------------------------------------------------------
 
-/// The depot behind an `Owner`, loaded, and the returns of its bodies.
+/// The depot behind an `Owner`, loaded, and the returns of its functions.
 struct Wire {
     owner: Owner,
     wakes: Wakes,
@@ -674,8 +962,8 @@ impl Wire {
         wire
     }
 
-    /// The lines of a request, and those of each body's return while a
-    /// firing is in flight.
+    /// The lines of a request, and those of each transition function's
+    /// return while a firing is in flight.
     fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
         self.next += 1;
         let request = Input::Request(Request {
@@ -819,6 +1107,29 @@ fn a_parcel_with_no_courier_has_the_key_left_off_on_the_wire() {
     assert_eq!(over["count"], 0, "20.0 is not over 20");
 }
 
+/// A filter refused for a value of another kind than its key writes the
+/// value as it is, a string in quotes and a number as a number.
+#[test]
+fn a_filter_refused_for_its_value_writes_the_value_as_it_is() {
+    let mut wire = Wire::loaded();
+    for (key, value, written) in [
+        ("zone", json!("north"), "\"north\""),
+        ("zone", json!(true), "true"),
+        ("courier", json!(3), "3"),
+        ("courier", json!(2.5), "2.5"),
+    ] {
+        let filter = json!({"function": "equal", "key": key, "value": value});
+        let lines = wire.send("query", json!({ "filter": filter }));
+        let message = lines.last().expect("an answer")["error"]["message"]
+            .as_str()
+            .expect("words");
+        assert!(
+            message.ends_with(&format!(", and is compared with {written}")),
+            "{message}"
+        );
+    }
+}
+
 /// A request's filter is the standard ones alone, in their shape: a
 /// function the runner does not have, a filter over all, equality on the
 /// fraction key, and a value beside a parameter are each `invalid_params`.
@@ -848,7 +1159,7 @@ fn a_request_s_filter_that_is_refused_is_invalid_params() {
         "set_filter",
         json!({"filter": {"function": "present", "key": "courier"}, "places": ["Dock"]}),
     );
-    assert!(set.get("marking_version").is_some());
+    assert!(set.get("marking_stamp").is_some());
 }
 
 #[test]
@@ -930,7 +1241,7 @@ fn two_functions_under_one_filter_name_are_refused() {
     ] {
         assert!(matches!(
             net(other),
-            Err(BuildError::DuplicateFunctionName { ref name }) if name == "even_zone"
+            Err(BuildError::DuplicateFunctionName { ref name, .. }) if name == "even_zone"
         ));
     }
 }

@@ -1,8 +1,8 @@
 //! A firing reserved, then launched on request: a transition that waits for
 //! its launch has its firing reserved when it is chosen, its tokens held and
-//! its body not started, until a `launch`, a launch control or a cancelling,
-//! of every firing or of that one. While its transition is switched off, it
-//! is not launched.
+//! its transition function not started, until a `launch`, a launch control
+//! or a cancelling, of every firing or of that one. While its transition is
+//! switched off, it is not launched.
 
 mod support;
 
@@ -15,15 +15,15 @@ use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     AskFiring, BuildError, Counts, Event, FailureKind, Firing, FiringId, FiringInfo, Launch, Lent,
     Net, NetBuilder, NetError, NotEnabledReason, Outcome, Param, PlaceRef, PressError, ReadArc,
-    Reservation, Stepping, TakeArc, TransitionId, WAITS_FOR_LAUNCH, Waited,
+    Reservation, Stepping, TakeArc, TransitionId, Waited, Waiting,
 };
 #[cfg(feature = "serde")]
 use petritype::{CommandError, Marking, Params, Templates};
 use support::gate::Gate;
 use support::{UNTIMED, timeless};
 
-/// What the bodies of [`approval`] saw: each launch value, in the order
-/// the bodies started.
+/// What the functions of [`approval`] saw: each launch value, in the order
+/// the functions started.
 type Seen = Arc<Mutex<Vec<Value>>>;
 
 /// A net whose `Approve` waits for its launch, with `concurrency` of its
@@ -193,8 +193,9 @@ fn a_transition_that_does_not_wait_is_reserved_and_launched_in_one_moment() {
 
 /// A named fire of a transition that waits for its launch reserves it: the
 /// firing has the next id, its tokens are taken, its `Reserved` is logged
-/// with them and it is counted as reserved, but its body does not start
-/// and it is not in flight. The firing handed back says it is reserved.
+/// with them and it is counted as reserved, but its transition function
+/// does not start and it is not in flight. The firing handed back says it
+/// is reserved.
 #[test]
 fn a_fire_reserves_takes_the_tokens_and_starts_nothing() {
     let (mut net, places, approve, seen) = approval(&[5], 1);
@@ -206,7 +207,10 @@ fn a_fire_reserves_takes_the_tokens_and_starts_nothing() {
     assert!(reserved.reserved_at().is_some() && reserved.launched_at().is_none());
     assert!(reserved.outcome().is_none());
     assert_eq!(net.count(places.inbox.id()), 0, "its token is taken");
-    assert!(seen.lock().unwrap().is_empty(), "its body has not started");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "its function has not started"
+    );
     assert!(net.in_flight().is_empty() && net.firings_in_flight().is_empty());
     assert!(!net.is_in_flight(approve));
     assert_eq!(net.counts(), counts(1, 0, 0, 0));
@@ -247,7 +251,11 @@ fn a_step_and_a_run_reserve_and_a_finite_run_says_it_waits_for_a_launch() {
             .iter()
             .all(|firing| firing.is_reserved() && firing.transition() == approve)
     );
-    assert_eq!(net.waiting().as_deref(), Some(WAITS_FOR_LAUNCH));
+    assert!(matches!(
+        net.waiting(),
+        Some(Waiting::Launch(launch)) if launch.transition == approve
+            && launch.firing == reserved[0].id() && launch.path.is_empty()
+    ));
     assert!(
         net.is_quiescent_deep(),
         "a net with only reservations is at rest"
@@ -257,10 +265,10 @@ fn a_step_and_a_run_reserve_and_a_finite_run_says_it_waits_for_a_launch() {
         let (mut net, places, _, seen) = approval(&[1, 2], 2);
         let summary = drivers::run(&mut net, mode, Limits::default()).unwrap();
         assert!(!summary.quiesced, "{mode:?}");
-        assert_eq!(
-            summary.waiting.as_deref(),
-            Some("waits for a launch"),
-            "{mode:?}"
+        assert!(
+            matches!(&summary.waiting, Some(Waiting::Launch(launch))
+                if launch.words == "firing 1 of transition \"Approve\" waits for a launch"),
+            "{mode:?}: {summary:?}"
         );
         assert_eq!(summary.counts, counts(2, 0, 0, 0), "{mode:?}");
         assert_eq!(net.firings_reserved().len(), 2, "{mode:?}");
@@ -312,10 +320,9 @@ fn the_limit_and_the_fuse_of_a_run_count_launches_alone() {
         let (mut net, _) = mixed(&[1, 2], &[]);
         let summary = drivers::run(&mut net, mode, limit(1)).unwrap();
         assert_eq!(summary.counts, counts(2, 0, 0, 0), "{mode:?}");
-        assert_eq!(
-            summary.waiting.as_deref(),
-            Some(WAITS_FOR_LAUNCH),
-            "{mode:?}"
+        assert!(
+            matches!(&summary.waiting, Some(Waiting::Launch(_))),
+            "{mode:?}: {summary:?}"
         );
         let (mut net, _) = mixed(&[1, 2], &[]);
         let summary = drivers::run(&mut net, mode, fuse(0)).unwrap();
@@ -417,7 +424,11 @@ fn an_unnamed_fire_reserves_a_firing_inside_and_hands_it_back() {
         summary.longest.is_none(),
         "the longest is among the launched"
     );
-    assert_eq!(net.waiting().as_deref(), Some(WAITS_FOR_LAUNCH));
+    assert!(matches!(
+        net.waiting(),
+        Some(Waiting::Launch(launch)) if launch.transition == approve
+            && launch.firing == firing.id() && launch.path == firing.path()
+    ));
     assert!(
         matches!(&net.wait(std::slice::from_ref(&firing)).unwrap()[..],
             [Waited::Reserved(handed)] if *handed == firing && handed.is_reserved()),
@@ -559,11 +570,11 @@ fn a_reserved_firing_reads_the_parameters_at_its_launch() {
     assert_eq!(values(&net, out), [15], "the scale at the launch");
 }
 
-/// At its launch the body is handed the value, its `Launched` tells the
-/// value and no tokens, which its `Reserved` told, and it is counted as
-/// launched; every other firing's value is none.
+/// At its launch the transition function is handed the value, its
+/// `Launched` tells the value and no tokens, which its `Reserved` told, and
+/// it is counted as launched; every other firing's value is none.
 #[test]
-fn the_launch_hands_the_body_its_value_and_tells_no_tokens_again() {
+fn the_launch_hands_the_transition_function_its_value_and_tells_no_tokens_again() {
     let (mut net, places, approve, seen) = approval(&[1, 2], 2);
     net.record_events(true);
     let first = net.fire(approve).unwrap().expect("named");
@@ -866,7 +877,7 @@ fn a_run_counts_all_its_each_round_reserves_launches_lands_and_fails() {
 fn a_reservation_counts_against_auto_concurrency() {
     let (mut net, _, approve, _) = approval(&[1, 2], 1);
     net.fire(approve).unwrap();
-    assert!(!net.is_enabled(approve));
+    assert!(!net.transition_status(approve).unwrap().enabled);
     assert!(matches!(
         net.fire(approve),
         Err(NetError::NotEnabled { .. })
@@ -909,7 +920,7 @@ fn a_reservation_holds_lower_priorities_back_only_from_its_launch() {
     let mut net = b.build().unwrap();
     let reserved = net.fire(high).unwrap().expect("named");
     assert_eq!(
-        net.outranked_by(low),
+        net.transition_status(low).unwrap().outranked_by,
         None,
         "a reservation outranks nothing"
     );
@@ -922,7 +933,10 @@ fn a_reservation_holds_lower_priorities_back_only_from_its_launch() {
         "{refused:?}"
     );
     assert_eq!(
-        net.outranked_by(low).and_then(|by| by.firing),
+        net.transition_status(low)
+            .unwrap()
+            .outranked_by
+            .and_then(|by| by.firing),
         Some(reserved.id()),
         "launched, it outranks"
     );
@@ -983,7 +997,7 @@ fn a_reservation_is_never_timed_out() {
         .id();
     let mut net = b.build().unwrap();
     let reserved = net.fire(approve).unwrap().expect("named");
-    assert_eq!(net.catch_up(), []);
+    assert_eq!(net.catch_up().unwrap(), []);
     assert_eq!(net.cancel_in_flight().len(), 1);
     assert!(
         matches!(reserved.outcome(), Some(Outcome::Failed(failed)) if failed.kind == FailureKind::Cancelled),
@@ -1034,8 +1048,8 @@ fn a_reserved_firing_holds_its_tokens_and_their_nets() {
         [(reserved.id(), hold, true)]
     );
 
-    // Launched, its body at the gate: it holds them still, no longer
-    // reserved.
+    // Launched, its transition function at the gate: it holds them still,
+    // no longer reserved.
     let launched = net.launch(reserved.id(), Value::None).unwrap();
     gate.arrivals(1);
     assert_eq!(
@@ -1121,12 +1135,13 @@ fn a_duplicate_copies_a_reservation_as_never_made() {
     );
 }
 
-/// A duplicate treats a reservation, and a firing in flight whose body it
-/// cannot carry, as never made: their tokens in their places, nothing
-/// reserved or in flight, and counts that leave both out, so that the room
-/// of their transition is whole. A duplicate's counts are the landed and
-/// the failed of the original, and its reserved and launched their sum, as
-/// a save gives them: a reservation a cancel ended reads as launched there.
+/// A duplicate treats a reservation, and a firing in flight whose
+/// transition function it cannot carry, as never made: their tokens in
+/// their places, nothing reserved or in flight, and counts that leave both
+/// out, so that the room of their transition is whole. A duplicate's counts
+/// are the landed and the failed of the original, and its reserved and
+/// launched their sum, as a save gives them: a reservation a cancel ended
+/// reads as launched there.
 #[cfg(feature = "serde")]
 #[test]
 fn a_duplicate_counts_neither_a_reservation_nor_a_firing_in_flight() {
@@ -1171,7 +1186,11 @@ fn a_duplicate_counts_neither_a_reservation_nor_a_firing_in_flight() {
         (net.firings_in_flight().len(), net.firings_reserved().len()),
         (1, 1)
     );
-    assert_eq!(net.enabling_degree(approve), 0, "its room is full");
+    assert_eq!(
+        net.transition_status(approve).unwrap().enabling_degree,
+        0,
+        "its room is full"
+    );
 
     let copy = net.duplicate().unwrap();
     assert_eq!(copy.count(inbox), 3, "their tokens in their places");
@@ -1183,7 +1202,11 @@ fn a_duplicate_counts_neither_a_reservation_nor_a_firing_in_flight() {
     );
     assert_eq!(copy.transition_counts(approve).unended(), 0);
     assert_eq!(copy.counts(), counts(2, 2, 1, 1));
-    assert_eq!(copy.enabling_degree(approve), 2, "its room is whole");
+    assert_eq!(
+        copy.transition_status(approve).unwrap().enabling_degree,
+        2,
+        "its room is whole"
+    );
 
     gate.open();
     net.wait(&[held_open]).unwrap();
@@ -1277,16 +1300,25 @@ fn an_import_and_a_subnet_scope_are_refused_while_a_reservation_stands() {
         .unwrap()
         .expect("the subnet reserves first");
     assert_eq!((inside.transition(), inside.path().len()), (wait, 1));
-    let refused = refusal(&mut world).expect("a subnet's reservation");
+    let Err(CommandError::Net(refused)) = world.import_marking(&Marking::new()) else {
+        panic!("a subnet's reservation");
+    };
+    let reasons: Vec<&NetError> = refused.reasons().collect();
     assert!(
-        matches!(&refused, NetError::InFlight { transition, path, reserved: true, .. } if *transition == wait && path.len() == 1)
+        matches!(reasons[..], [
+            NetError::SubnetNotSaved { .. },
+            NetError::InFlight { transition, path, reserved: true, .. },
+        ] if *transition == wait && path.len() == 1),
+        "no template built the level either"
     );
     let level = world.subnet(level_3.id()).unwrap().id();
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Wait\" ({wait:?}) is reserved in net \"{level:?}\", the subnet of place \
-             \"Level 3\""
+            "subnet place \"Level 3\" ({:?}) holds a net built without a template, so it has no \
+             saved form to load; also, firing 1 of transition \"Wait\" is reserved in net \
+             \"{level:?}\", the subnet of place \"Level 3\"",
+            level_3.id()
         )
     );
     world.fire(leave).unwrap().expect("reserved");
@@ -1297,8 +1329,8 @@ fn an_import_and_a_subnet_scope_are_refused_while_a_reservation_stands() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "the subnet of place \"Level 3\" is held still while transition \"Leave\" ({leave:?}), \
-             which has an arc on one of its ports, has a firing reserved"
+            "the subnet of place \"Level 3\" is held still while firing 1 of transition \"Leave\" \
+             ({leave:?}), which has an arc on one of its ports, is reserved"
         )
     );
 }
@@ -1959,10 +1991,10 @@ fn a_cancel_is_refused_as_a_launch_is_for_naming_what_it_cancels() {
     assert_eq!(values(&net, out), [1]);
 }
 
-/// What refuses a launch for starting a body refuses no cancel: no thread,
-/// a function still running, and a net held still.
+/// What refuses a launch for starting a transition function refuses no
+/// cancel: no thread, a function still running, and a net held still.
 #[test]
-fn a_cancel_is_not_refused_for_what_starting_a_body_needs() {
+fn a_cancel_is_not_refused_for_what_starting_a_transition_function_needs() {
     let (mut net, _, approve, _) = approval(&[1, 2], 2);
     net.step().unwrap();
     net.set_thread_starter(no_thread);
@@ -2144,7 +2176,7 @@ fn a_hold_ends_once_its_transition_waits_only_for_a_firing_reserved() {
         .unwrap()
         .unwrap();
     assert!(
-        net.is_waiting_for_free_token(ship),
+        net.transition_status(ship).unwrap().waiting_for_free_token,
         "Ship waits for Approve"
     );
     net.step().unwrap();

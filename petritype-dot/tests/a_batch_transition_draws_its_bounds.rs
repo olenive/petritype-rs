@@ -64,7 +64,7 @@ fn a_batch_transition_draws_a_row_for_its_bounds() {
         assert!(
             node.ends_with(&format!(
                 "label=\"Throw {at}\\n×2{row}\", tooltip=\"Throw {at}: the transition's name\\n\
-                 ×2: auto-concurrency, up to 2 firings in flight at once{tooltip}\"];"
+                 ×2: auto-concurrency, up to 2 firings reserved, in flight or between tries at once{tooltip}\"];"
             )),
             "{node}"
         );

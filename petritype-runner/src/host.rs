@@ -15,7 +15,7 @@
 //!   every one of them is told what the program does to the net.
 //!
 //! A host that nobody is listening to makes no lines: it keeps the log, the
-//! progress and the marking version, and leaves out the work of telling.
+//! progress and the marking stamp, and leaves out the work of telling.
 //! [`Host::set_listening`] says when that is; a [`HostServer`] works it out
 //! from its viewers.
 
@@ -60,12 +60,12 @@ const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(30);
 ///
 /// The net is generation 1 from the start, and a viewer's first request is
 /// `get_state`: there is nothing to `load`. `running` is `true` on every
-/// line, the program firing the net, until
+/// line, at `running_stamp` 1, the program firing the net, until
 /// [`set_running`](Host::set_running) says otherwise.
 ///
 /// A program with no viewer attached can say so with
 /// [`set_listening`](Host::set_listening): `change` then makes no lines and
-/// costs less, while the log, the progress and the marking version go on as
+/// costs less, while the log, the progress and the marking stamp go on as
 /// before.
 ///
 /// ```
@@ -128,8 +128,10 @@ impl Host {
     /// whether anyone is listening or not.
     ///
     /// A call that changes nothing returns no lines and costs the closure
-    /// alone, so it is cheap to call on every tick. The log entries and the
-    /// progress carry instants of the net's clock.
+    /// alone, so it is cheap to call on every tick; one whose only change
+    /// is that the system began or ended refusing a thread returns the
+    /// `enabled` that tells it. The log entries and the progress carry
+    /// instants of the net's clock.
     ///
     /// The lines are made from the net's event log, so `change` should leave
     /// the log to the host: events it drains itself are told to nobody. A
@@ -166,7 +168,7 @@ impl Host {
     /// While it is off, `change` returns no lines and does none of the work
     /// of making them: it builds no notification and compares no enabled
     /// set, which is most of what a change costs beyond the change itself.
-    /// It still keeps the marking version, the log, the progress and the
+    /// It still keeps the marking stamp, the log, the progress and the
     /// records of inner nets, so that what a viewer reads later is what it
     /// would have read with listening on throughout.
     ///
@@ -181,7 +183,9 @@ impl Host {
     }
 
     /// Says whether the program is firing the net: the `running` of every
-    /// later line. A paused game says `false`.
+    /// later line. A paused game says `false`. The `running_stamp` beside it
+    /// rises by one where this changes it, and stays where it says the same
+    /// again.
     pub fn set_running(&mut self, running: bool) {
         self.owner.set_running(running);
     }
@@ -191,7 +195,7 @@ impl Host {
     pub fn heartbeat(&self) -> String {
         self.owner
             .in_flight_now()
-            .heartbeat(self.owner.marking_version(), self.owner.running())
+            .heartbeat(self.owner.marking_stamp(), self.owner.running())
             .to_line()
             .expect(HEARTBEAT_WRITES)
     }
@@ -429,7 +433,7 @@ struct Viewer {
 ///
 /// While no viewer has made its first request, which is how a game spends
 /// most of its time, `change` makes no lines: it keeps the log, the
-/// progress and the marking version and leaves out the rest of the work
+/// progress and the marking stamp and leaves out the rest of the work
 /// ([`Host::set_listening`]). The first valid request of the first viewer
 /// to listen turns the telling on before it is answered, and the last
 /// listening viewer leaving turns it off again.
@@ -1045,9 +1049,10 @@ mod tests {
     }
 
     /// `In -Move-> Out`, holding 1, whose priority counts in `reads` how
-    /// often it is read: once for each `get_state` answered. It is declared
-    /// to read outside state, so that the net asks it at every reading
-    /// rather than keep its answer.
+    /// often it is read: once for each `get_state` answered, which is one
+    /// piece of work, the transitions' states and what the net waits for
+    /// alike. It is declared to read outside state, so that the net asks it
+    /// in every piece of work rather than keep its answer.
     fn counted(reads: &Arc<AtomicUsize>) -> Net {
         let mut b = NetBuilder::new();
         let input = b.place::<u32>("In");

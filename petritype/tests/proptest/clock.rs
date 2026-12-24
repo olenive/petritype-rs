@@ -10,7 +10,10 @@
 //!    clamped to start, `None`, past `last_instant`), and untimed transitions.
 //!    Verified against an exact nanosecond shadow clock model covering zero-length
 //!    advances, sub-ms precision, `DueFirst`, `BeforeNow`, `PastLastInstant`,
-//!    `NothingDue`, `next_due` agreement, and readiness `until` expiration.
+//!    `NothingDue`, `next_due` agreement, and readiness `until` expiration, with
+//!    `Picky`, above the rest, whose guard may fail as its enabling degree is
+//!    worked out, and the status of each transition its entry in the listing
+//!    throughout.
 //! 2. **External-state recheck & kept-answer expiry (`until: Some(t)`)**:
 //!    `ExternalState::recheck_every` (whole-ms and sub-ms intervals) beside a
 //!    parameterized timed transition on a still clock, verifying `until` expiry,
@@ -21,14 +24,16 @@
 //!    `1.0`, fast, and invalid rates, `advance*` under moving vs still rules,
 //!    late firings, and an exact shadow `Reading` model.
 //! 4. **Deadlines, real-time limits, and parameterized between-tries waits**:
-//!    Mixed threaded gated bodies (`GateHub` + RAII `GateGuard`) and inline bodies
-//!    with `net_time_deadline`, `real_time_limit`, `tries > 1`, parameterized
-//!    `wait_between_tries` (shrinking, lengthening, overflowing, and failing
-//!    `wait_function`), `waits_for_launch` + `launch_with` + `cancel`, and
-//!    `catch_up` / `cancel_in_flight` sweep completeness and exact-once returns.
+//!    Mixed threaded gated functions (`GateHub` + RAII `GateGuard`) and
+//!    inline functions with `net_time_deadline`, `real_time_limit`,
+//!    `tries > 1`, parameterized `wait_between_tries` (shrinking,
+//!    lengthening, overflowing, and failing `wait_function`),
+//!    `waits_for_launch` + `launch_with` + `cancel`, and `catch_up` /
+//!    `cancel_in_flight` sweep completeness and exact-once returns.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroUsize;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -37,10 +42,9 @@ use proptest::prelude::*;
 
 use petritype::control::Value;
 use petritype::{
-    AskFiring, Clock, Counts, Does, Event, ExternalState, FailureKind, Firing, FiringId,
+    AskFiring, Clock, Counts, Does, DueKind, Event, ExternalState, FailureKind, Firing, FiringId,
     FiringInfo, Guard, Launch, Lent, ManualTime, Net, NetBuilder, NetError, Outcome, Parameter,
-    PassOn, PlaceId, PlaceRef, TakeArc, Timing, TokenId, TransitionId, WAITS_FOR_CLOCK,
-    WAITS_FOR_LAUNCH,
+    PassOn, PlaceId, PlaceRef, TakeArc, Timing, TokenId, TransitionId, Waiting,
 };
 
 use crate::common::{config, start_time};
@@ -159,6 +163,8 @@ enum StillOp {
     TryPut { place: usize, val: u32 },
     Remove { place: usize, slot: usize },
     SwitchToggle { trans: usize, on: bool },
+    PickyPut(u32),
+    PickyFails(bool),
 }
 
 fn arb_still_advance_by() -> impl Strategy<Value = StillAdvanceBy> {
@@ -208,13 +214,15 @@ fn arb_still_op() -> impl Strategy<Value = StillOp> {
         7 => arb_still_advance_to().prop_map(StillOp::AdvanceTo),
         5 => arb_wait_param().prop_map(StillOp::SetWaitParam),
         4 => (0i32..=5).prop_map(StillOp::SetFnMode),
-        6 => (0usize..6).prop_map(StillOp::FireNamed),
+        6 => (0usize..7).prop_map(StillOp::FireNamed),
         5 => Just(StillOp::FireUnnamed),
         4 => Just(StillOp::Step),
         2 => Just(StillOp::CatchUp),
         3 => (0usize..2, 1u32..50).prop_map(|(place, val)| StillOp::TryPut { place, val }),
         2 => (0usize..2, 0usize..6).prop_map(|(place, slot)| StillOp::Remove { place, slot }),
-        4 => (0usize..6, any::<bool>()).prop_map(|(trans, on)| StillOp::SwitchToggle { trans, on }),
+        4 => (0usize..7, any::<bool>()).prop_map(|(trans, on)| StillOp::SwitchToggle { trans, on }),
+        3 => (0u32..3).prop_map(StillOp::PickyPut),
+        3 => any::<bool>().prop_map(StillOp::PickyFails),
     ]
 }
 
@@ -223,13 +231,64 @@ struct StillFixture {
     places: [PlaceRef<u32>; 3],
     timed: [TransitionId; 5],
     untimed: TransitionId,
-    all_transitions: [TransitionId; 6],
+    /// `Picky`, of priority 7, which may fire twice at once.
+    picky: TransitionId,
+    picky_in: PlaceRef<u32>,
+    /// Whether `Picky`'s guard is to fail for any token but 0: the machine
+    /// sets the parameter `picky_fails` so only while the oldest token of
+    /// `PickyIn` is 0 ([`StillFixture::pick`]), so that it fails only as
+    /// `Picky`'s enabling degree is worked out, which no choice and no
+    /// reading but a status asks.
+    picky_fails: bool,
+    all_transitions: [TransitionId; 7],
+}
+
+/// What `Picky`'s guard panics with.
+const PICKY_FAILS: &str = "Picky's guard fails";
+
+impl StillFixture {
+    /// Sets `picky_fails` on the net where [`picky_fails`](StillFixture::picky_fails)
+    /// asks for it and the oldest token of `PickyIn` is 0, and off otherwise.
+    fn pick(&mut self) {
+        let oldest_is_zero = self
+            .net
+            .tokens(self.picky_in.id())
+            .next()
+            .is_some_and(|(_, value)| value.downcast_ref::<u32>() == Some(&0));
+        let fails = self.picky_fails && oldest_is_zero;
+        if self.net.param::<bool>("picky_fails") != Some(&fails) {
+            self.net.set_param("picky_fails", fails).unwrap();
+            let _ = self.net.drain_events().count();
+        }
+    }
+}
+
+/// Runs `act`, which may meet `Picky`'s guard failing: its panic is caught
+/// and handed back as `None`, and any other panic goes on.
+fn unless_picky_fails<T>(act: impl FnOnce() -> T) -> Option<T> {
+    match catch_unwind(AssertUnwindSafe(act)) {
+        Ok(done) => Some(done),
+        Err(payload) => {
+            let words = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or_default();
+            if words.contains(PICKY_FAILS) {
+                None
+            } else {
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
 }
 
 fn build_still_fixture(
     work_seed: &[u32],
     cadence_seed: &[u32],
     initial_subms_us: u64,
+    picky_seed: &[u32],
+    picky_fails: bool,
 ) -> (StillFixture, SystemTime) {
     let exact_start = start_time() + Duration::from_micros(initial_subms_us);
     let hand = ManualTime::new(start_time());
@@ -247,6 +306,10 @@ fn build_still_fixture(
 
     b.param("wait", Duration::from_millis(750));
     b.param("fn_mode", 0i32);
+    b.param("picky_fails", false);
+    let picky_in = b.place::<u32>("PickyIn");
+    b.capacity(picky_in, 4);
+    b.seed(picky_in, picky_seed.iter().copied());
 
     // T0: Fixed Timing::after
     let t_fixed = b
@@ -331,22 +394,46 @@ fn build_still_fixture(
         .inline()
         .id();
 
+    // T6: Picky, above the rest, may fire twice at once; its guard panics
+    // for any token but 0 while `picky_fails` holds.
+    let t_picky = b
+        .transition(
+            "Picky",
+            (TakeArc::new(picky_in).named("x"),),
+            (done.named("d").passing_on("x"),),
+            |x: Lent<u32>| (x.pass_on(),),
+        )
+        .inline()
+        .priority(7.0)
+        .auto_concurrency(2)
+        .guard(Guard::function(
+            "picky_guard",
+            ("x", "picky_fails"),
+            |x: &u32, fails: &bool| {
+                assert!(!*fails || *x == 0, "{PICKY_FAILS} for {x}");
+                true
+            },
+        ))
+        .id();
+
     let mut net = b.build().expect("still clock net builds");
     net.check_kept_answers(true);
     net.record_events(true);
     net.switch_off(t_untimed).expect("switch_off untimed");
     let _ = net.drain_events().count();
 
-    (
-        StillFixture {
-            net,
-            places: [work, cadence, done],
-            timed: [t_fixed, t_param, t_every, t_fn, t_daily],
-            untimed: t_untimed,
-            all_transitions: [t_fixed, t_param, t_every, t_fn, t_daily, t_untimed],
-        },
-        exact_start,
-    )
+    let mut fix = StillFixture {
+        net,
+        places: [work, cadence, done],
+        timed: [t_fixed, t_param, t_every, t_fn, t_daily],
+        untimed: t_untimed,
+        picky: t_picky,
+        picky_in,
+        picky_fails,
+        all_transitions: [t_fixed, t_param, t_every, t_fn, t_daily, t_untimed, t_picky],
+    };
+    fix.pick();
+    (fix, exact_start)
 }
 
 /// Checks all still-clock invariants, including zero-length and backward-advance
@@ -418,15 +505,25 @@ fn assert_still_invariants(
         label
     );
 
+    let status = fix.net.transition_status(fix.untimed).unwrap();
     // Check untimed transition reports no timing state.
-    prop_assert_eq!(fix.net.enabled_since(fix.untimed), None);
-    prop_assert_eq!(fix.net.due(fix.untimed), None);
-    prop_assert!(!fix.net.timing_failed(fix.untimed));
+    prop_assert_eq!(status.enabled_since, None);
+    prop_assert_eq!(status.due, None);
+    prop_assert!(!status.timing_failed);
 
     // Trigger full kept-answer + readiness verification.
     let firable_res = fix.net.firable();
     let enabled: BTreeSet<TransitionId> = fix.net.enabled().into_iter().collect();
-    let _ = fix.net.standing();
+    let statuses = fix.net.transition_statuses();
+    for &t in &fix.all_transitions {
+        let alone = fix.net.transition_status(t);
+        prop_assert_eq!(
+            alone.as_ref(),
+            statuses.get(t.index() as usize),
+            "{}: the status of one transition is its entry in the listing",
+            label
+        );
+    }
     let next_due = fix.net.next_due();
 
     // Check timed transitions: enabled_since, due, timing_failed, firable, and next_due agreement.
@@ -435,9 +532,10 @@ fn assert_still_invariants(
     let mut any_timing_failed = false;
     let mut due_timed: BTreeSet<TransitionId> = BTreeSet::new();
     for &t in &fix.timed {
-        let since = fix.net.enabled_since(t);
-        let due = fix.net.due(t);
-        let failed = fix.net.timing_failed(t);
+        let status = fix.net.transition_status(t).unwrap();
+        let since = status.enabled_since;
+        let due = status.due;
+        let failed = status.timing_failed;
         if enabled.contains(&t) {
             let s = since.expect("enabled timed transition must have enabled_since");
             prop_assert!(is_whole_ms(s), "{}: enabled_since not whole ms", label);
@@ -492,8 +590,11 @@ fn assert_still_invariants(
             .expect("firable succeeds when no timing failed")
             .into_iter()
             .collect();
+        // Picky, firable as the choice sees it, holds every timed transition
+        // back, its priority above theirs.
+        let picky_first = firable.contains(&fix.picky);
         for &t in &fix.timed {
-            if due_timed.contains(&t) {
+            if due_timed.contains(&t) && !picky_first {
                 prop_assert!(
                     firable.contains(&t),
                     "{}: due timed transition {:?} not in firable (stale readiness.until?)",
@@ -513,11 +614,13 @@ fn assert_still_invariants(
         // Waiting reason must agree with firable & timed-not-yet-due.
         let waiting = fix.net.waiting();
         if firable.is_empty() && any_waiting_later {
-            prop_assert_eq!(
-                waiting.as_deref(),
-                Some(WAITS_FOR_CLOCK),
-                "{}: expected WAITS_FOR_CLOCK when only future timed transitions enabled",
-                label
+            prop_assert!(
+                matches!(&waiting, Some(Waiting::Clock(clock))
+                    if clock.what == DueKind::Fire && fix.timed.contains(&clock.transition)),
+                "{}: expected the clock and the timed transition first due when only \
+                 future timed transitions enabled, got {:?}",
+                label,
+                waiting
             );
         } else if !firable.is_empty() {
             prop_assert_eq!(
@@ -558,9 +661,17 @@ proptest! {
         work_seed in proptest::collection::vec(1u32..20, 1..=3),
         cadence_seed in proptest::collection::vec(1u32..20, 1..=2),
         initial_subms_us in prop_oneof![Just(0u64), Just(500), Just(999)],
+        picky_seed in proptest::collection::vec(0u32..3, 0..=3),
+        picky_fails in any::<bool>(),
         ops in proptest::collection::vec(arb_still_op(), 20..=50),
     ) {
-        let (mut fix, mut exact) = build_still_fixture(&work_seed, &cadence_seed, initial_subms_us);
+        let (mut fix, mut exact) = build_still_fixture(
+            &work_seed,
+            &cadence_seed,
+            initial_subms_us,
+            &picky_seed,
+            picky_fails,
+        );
         let mut prev_now = fix.net.now();
         assert_still_invariants(&mut fix, exact, prev_now, "still init")?;
 
@@ -793,14 +904,14 @@ proptest! {
                         WaitParam::Zero => Duration::ZERO,
                         WaitParam::Ms(ms) => Duration::from_millis(ms),
                         WaitParam::SubMsUs(us) => Duration::from_micros(us),
-                        WaitParam::OverflowMax => Duration::MAX,
+                        WaitParam::OverflowMax => Duration::from_secs(1 << 63),
                     };
                     let t_param = fix.timed[1];
-                    let since_before = fix.net.enabled_since(t_param);
+                    let since_before = fix.net.transition_status(t_param).unwrap().enabled_since;
                     fix.net.set_param("wait", dur).unwrap();
                     // Rule 12: changing a parameter reworks due from the SAME start.
                     prop_assert_eq!(
-                        fix.net.enabled_since(t_param),
+                        fix.net.transition_status(t_param).unwrap().enabled_since,
                         since_before,
                         "{}: set_param must keep enabled_since",
                         label
@@ -808,12 +919,14 @@ proptest! {
                     if let Some(start) = since_before {
                         match start.checked_add(dur).map(ceil_ms).filter(|d| *d <= last_instant()) {
                             Some(expected_due) => {
-                                prop_assert_eq!(fix.net.due(t_param), Some(expected_due));
-                                prop_assert!(!fix.net.timing_failed(t_param));
+                                let status = fix.net.transition_status(t_param).unwrap();
+                                prop_assert_eq!(status.due, Some(expected_due));
+                                prop_assert!(!status.timing_failed);
                             }
                             None => {
-                                prop_assert_eq!(fix.net.due(t_param), None);
-                                prop_assert!(fix.net.timing_failed(t_param));
+                                let status = fix.net.transition_status(t_param).unwrap();
+                                prop_assert_eq!(status.due, None);
+                                prop_assert!(status.timing_failed);
                             }
                         }
                     }
@@ -821,25 +934,27 @@ proptest! {
                 }
                 StillOp::SetFnMode(mode) => {
                     let t_fn = fix.timed[3];
-                    let since_before = fix.net.enabled_since(t_fn);
+                    let since_before = fix.net.transition_status(t_fn).unwrap().enabled_since;
                     fix.net.set_param("fn_mode", mode).unwrap();
-                    prop_assert_eq!(fix.net.enabled_since(t_fn), since_before);
+                    prop_assert_eq!(fix.net.transition_status(t_fn).unwrap().enabled_since, since_before);
                     if let Some(start) = since_before {
                         match mode {
                             2 => {
+                                let status = fix.net.transition_status(t_fn).unwrap();
                                 // Negative answer clamps up to start.
-                                prop_assert_eq!(fix.net.due(t_fn), Some(start));
-                                prop_assert!(!fix.net.timing_failed(t_fn));
+                                prop_assert_eq!(status.due, Some(start));
+                                prop_assert!(!status.timing_failed);
                             }
                             3 | 4 => {
+                                let status = fix.net.transition_status(t_fn).unwrap();
                                 // None or past last_instant fails timing.
-                                prop_assert_eq!(fix.net.due(t_fn), None);
-                                prop_assert!(fix.net.timing_failed(t_fn));
+                                prop_assert_eq!(status.due, None);
+                                prop_assert!(status.timing_failed);
                             }
                             5 => {
                                 // +750us rounds UP to +1ms.
                                 prop_assert_eq!(
-                                    fix.net.due(t_fn),
+                                    fix.net.transition_status(t_fn).unwrap().due,
                                     Some(start + Duration::from_millis(1))
                                 );
                             }
@@ -850,31 +965,30 @@ proptest! {
                 }
                 StillOp::FireNamed(idx) => {
                     let t = fix.all_transitions[idx % fix.all_transitions.len()];
-                    let due_t = fix.net.due(t);
-                    let any_timing_failed = fix.timed.iter().any(|&ti| fix.net.timing_failed(ti));
-                    let res = fix.net.fire(t);
+                    let due_t = fix.net.transition_status(t).unwrap().due;
+                    let Some(res) = unless_picky_fails(|| fix.net.fire(t)) else {
+                        prop_assert_eq!(fix.net.counts(), counts_before, "{}: Picky's failure fired nothing", label);
+                        let _ = fix.net.drain_events().count();
+                        fix.pick();
+                        assert_still_invariants(&mut fix, exact, prev_now, &label)?;
+                        prev_now = fix.net.now();
+                        continue;
+                    };
+                    // A fire by name asks its own transition first, and
+                    // another only where it could outrank it, so another's
+                    // timing that failed is not met before it is not due.
                     if let Some(d) = due_t
                         && d > now_before
                     {
-                        if any_timing_failed {
-                            prop_assert!(
-                                matches!(res, Err(NetError::SelectionFailed(_))),
-                                "{}: firing {:?} while another timing failed must return SelectionFailed, got {:?}",
-                                label,
-                                t,
-                                res
-                            );
-                        } else {
-                            prop_assert!(
-                                matches!(res, Err(NetError::NotDue(ref nd)) if nd.due == d && nd.transition == t),
-                                "{}: firing {:?} before due {:?} (now {:?}) must return NotDue, got {:?}",
-                                label,
-                                t,
-                                d,
-                                now_before,
-                                res
-                            );
-                        }
+                        prop_assert!(
+                            matches!(res, Err(NetError::NotDue(ref nd)) if nd.due == d && nd.transition == t),
+                            "{}: firing {:?} before due {:?} (now {:?}) must return NotDue, got {:?}",
+                            label,
+                            t,
+                            d,
+                            now_before,
+                            res
+                        );
                     }
                     for ev in fix.net.drain_events() {
                         if let Event::Launched {
@@ -901,7 +1015,9 @@ proptest! {
                     }
                 }
                 StillOp::FireUnnamed => {
-                    let _ = fix.net.fire(None);
+                    if unless_picky_fails(|| fix.net.fire(None)).is_none() {
+                        prop_assert_eq!(fix.net.counts(), counts_before, "{}: Picky's failure fired nothing", label);
+                    }
                     for ev in fix.net.drain_events() {
                         if let Event::Launched {
                             transition,
@@ -921,7 +1037,11 @@ proptest! {
                     }
                 }
                 StillOp::Step => {
-                    let _ = fix.net.step();
+                    // What a step that meets Picky's failure launched before
+                    // it lands as the net catches up.
+                    if unless_picky_fails(|| fix.net.step()).is_none() {
+                        let _ = fix.net.catch_up().unwrap();
+                    }
                     for ev in fix.net.drain_events() {
                         if let Event::Launched {
                             transition,
@@ -939,7 +1059,7 @@ proptest! {
                     }
                 }
                 StillOp::CatchUp => {
-                    let ended = fix.net.catch_up();
+                    let ended = fix.net.catch_up().unwrap();
                     prop_assert!(ended.is_empty(), "{}: all transitions are inline", label);
                     let _ = fix.net.drain_events().count();
                 }
@@ -965,8 +1085,14 @@ proptest! {
                     }
                     let _ = fix.net.drain_events().count();
                 }
+                StillOp::PickyPut(val) => {
+                    let _ = fix.net.try_put(fix.picky_in, val);
+                    let _ = fix.net.drain_events().count();
+                }
+                StillOp::PickyFails(fails) => fix.picky_fails = fails,
             }
 
+            fix.pick();
             assert_still_invariants(&mut fix, exact, prev_now, &label)?;
             prev_now = fix.net.now();
         }
@@ -1324,14 +1450,14 @@ proptest! {
                         );
                     }
                     // Also check: a recheck alone NEVER makes a net wait for the clock (rule 19/20).
-                    let timed_later = net.due(t_timed).is_some_and(|d| d > net.now());
+                    let timed_later = net.transition_status(t_timed).unwrap().due.is_some_and(|d| d > net.now());
                     if firable.is_empty() && !timed_later {
                         let waiting = net.waiting();
-                        prop_assert_ne!(
-                            waiting.as_deref(),
-                            Some(WAITS_FOR_CLOCK),
-                            "{}: recheck alone must not report WAITS_FOR_CLOCK",
-                            label
+                        prop_assert!(
+                            !matches!(waiting, Some(Waiting::Clock(_))),
+                            "{}: recheck alone must not report the clock, got {:?}",
+                            label,
+                            waiting
                         );
                     }
                 }
@@ -1882,7 +2008,7 @@ proptest! {
                 }
                 MovingOp::FireNamed(idx) => {
                     let t = all_t[idx % all_t.len()];
-                    let due_t = net.due(t);
+                    let due_t = net.transition_status(t).unwrap().due;
                     let res = net.fire(t);
                     if let Some(d) = due_t
                         && d > now_before
@@ -1915,7 +2041,7 @@ proptest! {
                     let untimed_ready = net.firable().unwrap().contains(&t_untimed);
                     let earliest_due_ready = timed
                         .iter()
-                        .filter_map(|&t| net.due(t).filter(|&d| d <= now_before).map(|d| (d, t)))
+                        .filter_map(|&t| net.transition_status(t).unwrap().due.filter(|&d| d <= now_before).map(|d| (d, t)))
                         .min_by_key(|&(d, _)| d)
                         .map(|(d, _)| d);
                     let fired = net.fire(None).unwrap();
@@ -1942,7 +2068,7 @@ proptest! {
                     let _ = net.drain_events().count();
                 }
                 MovingOp::CatchUp => {
-                    prop_assert!(net.catch_up().is_empty());
+                    prop_assert!(net.catch_up().unwrap().is_empty());
                     let _ = net.drain_events().count();
                 }
                 MovingOp::SetDelayMs(ms) => {
@@ -1992,13 +2118,13 @@ proptest! {
             // Trigger kept-answer & readiness checks.
             let firable = net.firable().unwrap();
             let _ = net.enabled();
-            let _ = net.standing();
+            let _ = net.transition_statuses();
             let next_due = net.next_due();
 
             let mut min_due: Option<SystemTime> = None;
             let mut min_future_due: Option<SystemTime> = None;
             for &t in &timed {
-                if let Some(d) = net.due(t) {
+                if let Some(d) = net.transition_status(t).unwrap().due {
                     min_due = Some(min_due.map_or(d, |m| m.min(d)));
                     if d > now {
                         min_future_due = Some(min_future_due.map_or(d, |m| m.min(d)));
@@ -2149,7 +2275,7 @@ impl GateHub {
         drop(s);
         assert!(
             !waited.timed_out(),
-            "expected {expected} threaded bodies to arrive at GateHub, got {got}"
+            "expected {expected} threaded functions to arrive at GateHub, got {got}"
         );
     }
 
@@ -2281,7 +2407,7 @@ struct ClockLifecycleAudit {
     max_firing_id: u64,
     firings: BTreeMap<u64, FiringRecord>,
     ever_ended: BTreeSet<u64>,
-    abandoned_bodies: BTreeMap<u64, usize>,
+    abandoned_functions: BTreeMap<u64, usize>,
     live_tokens: BTreeMap<TokenId, TokenLoc>,
     handles: BTreeMap<u64, Firing>,
     expected_arrivals: usize,
@@ -2319,7 +2445,7 @@ impl ClockLifecycleAudit {
         for (tid, info) in net.transitions() {
             all_transitions.push(tid);
             real_time_limits.insert(tid, info.real_time_limit);
-            if info.inline {
+            if info.runs == petritype::Runs::Inline {
                 inline_transitions.insert(tid);
             }
         }
@@ -2332,7 +2458,7 @@ impl ClockLifecycleAudit {
             max_firing_id: 0,
             firings: BTreeMap::new(),
             ever_ended: BTreeSet::new(),
-            abandoned_bodies: BTreeMap::new(),
+            abandoned_functions: BTreeMap::new(),
             live_tokens,
             handles: BTreeMap::new(),
             expected_arrivals: 0,
@@ -2531,7 +2657,7 @@ impl ClockLifecycleAudit {
                         wait_failed: false,
                     };
                     if *abandoned {
-                        *self.abandoned_bodies.entry(fid).or_insert(0) += 1;
+                        *self.abandoned_functions.entry(fid).or_insert(0) += 1;
                     }
                 }
                 Event::TryLaunched {
@@ -2664,7 +2790,7 @@ impl ClockLifecycleAudit {
                     );
                     failed_this_step.insert(fid);
                     if *abandoned {
-                        *self.abandoned_bodies.entry(fid).or_insert(0) += 1;
+                        *self.abandoned_functions.entry(fid).or_insert(0) += 1;
                     }
                     self.release_reads(fid);
 
@@ -2693,14 +2819,14 @@ impl ClockLifecycleAudit {
                 }
                 Event::FunctionReturned { firing, .. } => {
                     let fid = firing.get();
-                    let count = self.abandoned_bodies.get_mut(&fid).ok_or_else(|| {
+                    let count = self.abandoned_functions.get_mut(&fid).ok_or_else(|| {
                         TestCaseError::fail(format!(
                             "{step_label}: FunctionReturned for non-abandoned firing {firing:?}"
                         ))
                     })?;
                     *count -= 1;
                     if *count == 0 {
-                        self.abandoned_bodies.remove(&fid);
+                        self.abandoned_functions.remove(&fid);
                     }
                 }
                 Event::Switched { .. }
@@ -2715,8 +2841,9 @@ impl ClockLifecycleAudit {
             }
         }
 
-        // Wait for any newly launched threaded bodies (that did not fail at launch
-        // before spawning, e.g. deadline == launch or DeadlineFailed) to arrive at GateHub.
+        // Wait for any newly launched threaded functions (that did not fail
+        // at launch before spawning, e.g. deadline == launch or
+        // DeadlineFailed) to arrive at GateHub.
         let newly_spawned = threaded_launched_this_step
             .iter()
             .filter(|fid| !failed_this_step.contains(fid))
@@ -2809,7 +2936,7 @@ impl ClockLifecycleAudit {
         // Trigger kept-answer & readiness checks.
         let _ = net.enabled();
         let _ = net.firable();
-        let _ = net.standing();
+        let _ = net.transition_statuses();
         let _ = net.next_due();
 
         // Active firing lists & Summary consistency.
@@ -2873,7 +3000,7 @@ impl ClockLifecycleAudit {
         prop_assert_eq!(summary.reserved, reserved.len());
         prop_assert_eq!(summary.between_tries, between.len());
         prop_assert_eq!(summary.abandoned, abandoned.len());
-        let expected_abandoned_total: usize = self.abandoned_bodies.values().sum();
+        let expected_abandoned_total: usize = self.abandoned_functions.values().sum();
         prop_assert_eq!(abandoned.len(), expected_abandoned_total);
 
         // Verify deadline_at consistency across active firing views.
@@ -3015,7 +3142,12 @@ impl ClockLifecycleAudit {
             && net.firable().unwrap().is_empty()
         {
             let waiting = net.waiting();
-            prop_assert_eq!(waiting.as_deref(), Some(WAITS_FOR_LAUNCH));
+            prop_assert!(
+                matches!(&waiting, Some(Waiting::Launch(launch))
+                    if reserved.iter().any(|each| each.firing == launch.firing)),
+                "{:?}",
+                waiting
+            );
         }
 
         Ok(())
@@ -3473,7 +3605,7 @@ proptest! {
                     let dur = match choice {
                         RetryWaitParam::Zero => Duration::ZERO,
                         RetryWaitParam::Ms(ms) => Duration::from_millis(ms),
-                        RetryWaitParam::OverflowMax => Duration::MAX,
+                        RetryWaitParam::OverflowMax => Duration::from_secs(1 << 63),
                     };
                     net.set_param("retry_wait", dur).unwrap();
                     audit.mark_wait_failed(reserved_t, matches!(choice, RetryWaitParam::OverflowMax));
@@ -3482,7 +3614,7 @@ proptest! {
                     let dur = match choice {
                         DeadlineLenParam::Zero => Duration::ZERO,
                         DeadlineLenParam::Ms(ms) => Duration::from_millis(ms),
-                        DeadlineLenParam::OverflowMax => Duration::MAX,
+                        DeadlineLenParam::OverflowMax => Duration::from_secs(1 << 63),
                     };
                     net.set_param("deadline_len", dur).unwrap();
                 }
@@ -3564,7 +3696,8 @@ proptest! {
                     let active_ids: BTreeSet<u64> =
                         in_flight.iter().map(|f| f.firing.get()).collect();
                     if !active_ids.is_empty() {
-                        // Optionally adjust time right before releasing the gated body.
+                        // Optionally adjust time right before releasing the
+                        // gated transition function.
                         match timing {
                             ReleaseTiming::Immediately => {}
                             ReleaseTiming::MoveRealTimeBeforeLimit => {
@@ -3592,7 +3725,7 @@ proptest! {
                             returns.next();
                             if catch_up_after {
                                 let sweep = (net.now(), hand.elapsed());
-                                ended_returns = Some(net.catch_up());
+                                ended_returns = Some(net.catch_up().unwrap());
                                 swept_at = Some(sweep);
                             }
                         }
@@ -3608,14 +3741,14 @@ proptest! {
                         returns.take(released);
                         if catch_up_after {
                             let sweep = (net.now(), hand.elapsed());
-                            ended_returns = Some(net.catch_up());
+                            ended_returns = Some(net.catch_up().unwrap());
                             swept_at = Some(sweep);
                         }
                     }
                 }
                 DeadlineOp::CatchUp => {
                     let sweep = (net.now(), hand.elapsed());
-                    ended_returns = Some(net.catch_up());
+                    ended_returns = Some(net.catch_up().unwrap());
                     swept_at = Some(sweep);
                 }
                 DeadlineOp::CancelInFlight => {
@@ -3673,7 +3806,7 @@ proptest! {
             "deadline teardown cancel",
         )?;
         let sweep = (net.now(), hand.elapsed());
-        let final_catch = net.catch_up();
+        let final_catch = net.catch_up().unwrap();
         audit.check(
             &mut net,
             &hand,

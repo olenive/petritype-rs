@@ -51,7 +51,8 @@ struct Receipt {
 
 /// The price list, in pence: a parameter of the net, not a place.
 #[derive(Clone)]
-struct Prices(Vec<(&'static str, u32)>);
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct Prices(Vec<(String, u32)>);
 
 impl Prices {
     fn of(&self, item: &str) -> u32 {
@@ -98,11 +99,11 @@ type Served = (
     String,
 );
 
-/// The body of `Serve`, one parameter per input position in declaration
-/// order. The shelves are surveyed, so it works out which of them the order
-/// *would* empty by striking items off its own lists of the tokens it was
-/// lent; the shelves themselves are left as they were. An item no shelf
-/// holds fails the firing.
+/// The transition function of `Serve`, one parameter per input position in
+/// declaration order. The shelves are surveyed, so it works out which of
+/// them the order *would* empty by striking items off its own lists of the
+/// tokens it was lent; the shelves themselves are left as they were. An
+/// item no shelf holds fails the firing.
 #[allow(clippy::too_many_arguments)]
 fn serve(
     order: Lent<Order>,
@@ -185,10 +186,10 @@ fn till() -> (Net, Till) {
     b.param(
         "prices",
         Prices(vec![
-            ("milk", 120),
-            ("bread", 250),
-            ("eggs", 300),
-            ("rice", 180),
+            (s("milk"), 120),
+            (s("bread"), 250),
+            (s("eggs"), 300),
+            (s("rice"), 180),
         ]),
     );
     b.seed(till_open, [s("open")]);
@@ -362,10 +363,16 @@ fn a_shelf_the_order_empties_is_restocked_and_no_other() {
 #[test]
 fn serve_waits_for_an_order_however_full_the_shelves() {
     let (mut net, till) = till();
-    assert!(!net.is_enabled(till.serve), "empty shelves, no order");
+    assert!(
+        !net.transition_status(till.serve).unwrap().enabled,
+        "empty shelves, no order"
+    );
     for count in [1, 5, 50] {
         stock(&mut net, &till, count);
-        assert!(!net.is_enabled(till.serve), "{count} on every shelf");
+        assert!(
+            !net.transition_status(till.serve).unwrap().enabled,
+            "{count} on every shelf"
+        );
         assert!(net.enabled().is_empty());
     }
     assert_eq!(net.step_one().unwrap(), None);
@@ -376,13 +383,16 @@ fn serve_waits_for_an_order_however_full_the_shelves() {
     assert_eq!(net.enabled(), [till.serve], "empty shelves are fine");
 
     net.set_tokens(till.till_open, Vec::<String>::new());
-    assert!(!net.is_enabled(till.serve), "the till is closed");
+    assert!(
+        !net.transition_status(till.serve).unwrap().enabled,
+        "the till is closed"
+    );
 }
 
-/// An order for something no shelf holds fails the body. `Serve` restores
-/// what it took, which is the order and nothing else: the marker was read
-/// and the shelves surveyed, so neither lost a token, and no output place
-/// gained one.
+/// An order for something no shelf holds fails the transition function.
+/// `Serve` restores what it took, which is the order and nothing else: the
+/// marker was read and the shelves surveyed, so neither lost a token, and
+/// no output place gained one.
 #[test]
 fn a_failing_serve_restores_the_order_and_nothing_else() {
     let (mut net, till) = till();
@@ -427,7 +437,7 @@ fn a_failing_serve_restores_the_order_and_nothing_else() {
             Event::Failed {
                 firing,
                 transition: till.serve,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: "no shelf holds caviar".into(),
                 put_back: vec![PlacedToken {
                     arc: 0,
@@ -458,7 +468,7 @@ fn a_failing_serve_restores_the_order_and_nothing_else() {
 /// the read and the eleven surveys), and one is the price list, which
 /// is an input of the transition but not an arc of the net (DESIGN §10),
 /// so it is listed under `params` instead. Its thirteen outputs are thirteen
-/// output arcs, in the order of the tuple the body returns.
+/// output arcs, in the order of the tuple the transition function returns.
 #[test]
 fn the_topology_lists_every_input_and_output_in_order() {
     let (net, till) = till();
@@ -529,9 +539,9 @@ fn the_topology_lists_every_input_and_output_in_order() {
 
 // ----- the cap ------------------------------------------------------------------
 
-/// Sixteen take arcs in, sixteen places out, and a body that returns a
-/// sixteen-tuple by position, reversed, so that every position past twelve
-/// has to land where it was declared.
+/// Sixteen take arcs in, sixteen places out, and a transition function that
+/// returns a sixteen-tuple by position, reversed, so that every position
+/// past twelve has to land where it was declared.
 #[test]
 fn sixteen_in_and_sixteen_out_fire_once() {
     let mut b = NetBuilder::new();

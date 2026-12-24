@@ -1,8 +1,9 @@
 //! The engine half of the public traits.
 //!
-//! Each public trait in [`crate::arc`], [`crate::body`] and [`crate::guard`]
+//! Each public trait in [`crate::arc`], [`crate::transition_fn`] and [`crate::guard`]
 //! (`InputArc`, `InputArcs`, `OutputPlaces`, `PositionalOutputs`,
-//! `IntoOutcome`, `TransitionBody`, `GuardFn`) has a supertrait here, named
+//! `IntoOutcome`, `TransitionFn`, `AsyncTransitionFn`, `GuardFn`) has a
+//! supertrait here, named
 //! after it with a `Sealed` suffix, which is also what a reader of the
 //! public documentation sees in the trait's header. The split does two jobs at once:
 //!
@@ -24,16 +25,17 @@
 use std::any::{Any, TypeId};
 use std::sync::Arc;
 
-use crate::arc::{InputSpec, OutputSpec};
-use crate::body::Shape;
+use crate::arc::{InputSpec, OutputArcRef, OutputSpec};
 use crate::erased::{
-    ErasedBody, ErasedCursor, ErasedOutcome, Produced, RouteTable, RoutingProblem,
+    ErasedAsyncFn, ErasedCursor, ErasedFn, ErasedOutcome, OwnedCursor, Produced, RouteTable,
+    RoutingProblem,
 };
 use crate::ids::{NetId, PlaceId};
+use crate::transition_fn::Shape;
 
-/// The engine half of [`InputArc`](crate::InputArc): what the body
-/// parameter for this input position is, how to take it out of the erased
-/// inputs, and which arcs the position says it is.
+/// The engine half of [`InputArc`](crate::InputArc): what the transition
+/// function parameter for this input position is, how to take it out of the
+/// erased inputs, and which arcs the position says it is.
 ///
 /// One position may wire several arcs: it describes as many as it has and
 /// takes the same number of erased inputs back, in the same order. The arcs
@@ -45,14 +47,14 @@ use crate::ids::{NetId, PlaceId};
 /// No `Copy` bound: an arc holds its name, and may hold a
 /// [`Filter`](crate::Filter), and describes itself by reference.
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` is no input of the body",
-    label = "not an input the body is handed",
-    note = "an `InhibitorArc` hands the body nothing, so it is no input: add it on the \
-            transition, `.inhibitor(InhibitorArc::new(p).named(\"none_waiting\"))`"
+    message = "`{Self}` is no input of the transition function",
+    label = "not an input the transition function is handed",
+    note = "an `InhibitorArc` hands the transition function nothing, so it is no input: add it on \
+            the transition, `.inhibitor(InhibitorArc::new(p).named(\"none_waiting\"))`"
 )]
 pub trait ArcSealed {
-    /// The body parameter this input produces, for a body called with tokens
-    /// that live for `'a`.
+    /// The transition function parameter this input produces, for a
+    /// function called with tokens that live for `'a`.
     ///
     /// A generic associated type, because the arcs that lend tokens lend
     /// them for the duration of one call: the read arcs produce `&'a T` or
@@ -108,18 +110,18 @@ pub trait NameWrittenLast {}
 #[diagnostic::on_unimplemented(
     message = "only a take or a read arc declares `list_of`",
     label = "this arc takes or reads every token",
-    note = "`list_of(n)` has a `TakeArc` or a `ReadArc` hand the body a list of `n` tokens; a \
-            `ResetArc` or a `SurveyArc` hands every token as a list, and says how many must be \
-            there with `.at_least(n)`"
+    note = "`list_of(n)` has a `TakeArc` or a `ReadArc` hand the transition function a list of `n` \
+            tokens; a `ResetArc` or a `SurveyArc` hands every token as a list, and says how many \
+            must be there with `.at_least(n)`"
 )]
 pub trait ListOfOnTakeOrRead {}
 
 #[diagnostic::on_unimplemented(
     message = "only an inhibitor arc or an output arc has a count",
     label = "this arc has no count",
-    note = "a `TakeArc` or a `ReadArc` says how many tokens it hands the body, as a list, with \
-            `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` \
-            or a `SurveyArc` hands every token, and says how many must be there with \
+    note = "a `TakeArc` or a `ReadArc` says how many tokens it hands the transition function, as a \
+            list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a \
+            `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with \
             `.at_least(n)`"
 )]
 pub trait CountOnInhibitorOrOutput {}
@@ -127,9 +129,10 @@ pub trait CountOnInhibitorOrOutput {}
 #[diagnostic::on_unimplemented(
     message = "only an arc that takes has a reach",
     label = "this arc does not take",
-    note = "a reach names the ports a body writes at in the nets of the tokens it took: \
-            `TakeArc::new(p).reaching([..])` or `ResetArc::new(p).reaching([..])`; a body that \
-            reads a token only reads the net it carries, and an inhibitor arc hands it nothing",
+    note = "a reach names the ports a transition function writes at in the nets of the tokens it \
+            took: `TakeArc::new(p).reaching([..])` or `ResetArc::new(p).reaching([..])`; a \
+            function that reads a token only reads the net it carries, and an inhibitor arc hands \
+            it nothing",
     note = "to work on a carried net where its token stands, take the token with the reach and \
             pass it on to its own place, `(token.pass_on(),)`: it keeps its id and its position"
 )]
@@ -159,7 +162,7 @@ pub trait FilterAllOnAll {}
 pub trait ArcTupleSealed {
     /// Appends one [`InputSpec`] per arc of every input position, in tuple
     /// order, so the builder can check the stamps, record the wiring, and
-    /// keep the order the body's arguments are taken in.
+    /// keep the order the transition function's arguments are taken in.
     fn describe(&self, out: &mut Vec<InputSpec>);
 }
 
@@ -194,9 +197,15 @@ pub trait TupleOfPlaces {}
 /// The engine half of [`Accepts`](crate::Accepts): where one output field
 /// goes, and how its value becomes tokens there.
 pub trait AcceptsSealed<V> {
+    /// The token type of its place.
+    type Token;
+
     /// The spec of this output as the arc named `name`: its place, the
     /// place's net, and what it declares.
     fn spec(&self, name: String) -> OutputSpec;
+
+    /// The handle of this output as the arc named `name`.
+    fn arc_ref(&self, name: &str) -> OutputArcRef<Self::Token>;
 
     /// `(type id, type name)` of the tokens that place holds.
     fn token_type() -> (TypeId, &'static str);
@@ -223,7 +232,7 @@ pub trait PositionalSealed<Out> {
 }
 
 /// The engine half of [`IntoOutcome`](crate::IntoOutcome): turning whatever
-/// the body returned into the one shape the engine lands.
+/// the transition function returned into the one shape the engine lands.
 pub trait OutcomeSealed<Out, M> {
     /// Resolves this output form against those output places, once, when the
     /// transition is declared.
@@ -241,29 +250,70 @@ pub trait OutcomeSealed<Out, M> {
     /// built; empty for a form whose type tells nothing per arc.
     fn shapes() -> Vec<Shape>;
 
-    /// Consumes the body's return value, sending each token to the output
-    /// place the form says it belongs to.
+    /// Consumes the transition function's return value, sending each token
+    /// along the output arc the form says it belongs to.
     fn into_outcome(self, routes: &RouteTable) -> ErasedOutcome;
 }
 
-/// The engine half of [`TransitionBody`](crate::TransitionBody): wrapping a
-/// typed body into an erased one.
-pub trait BodySealed<E, O, M> {
-    /// Wraps this body, once, at declaration time. The wrapper extracts one
-    /// argument per input position, each from as many erased inputs as the
-    /// position described arcs, calls the body, and converts what it
-    /// returns.
+/// The engine half of [`TransitionFn`](crate::TransitionFn): wrapping a
+/// typed transition function into an erased one.
+pub trait TransitionFnSealed<E, O, M> {
+    /// Wraps this transition function, once, at declaration time. The
+    /// wrapper extracts one argument per input position, each from as many
+    /// erased inputs as the position described arcs, calls the function,
+    /// and converts what it returns.
     ///
     /// The routing table is resolved here too, where the return type and the
     /// output places are both in scope, and captured by the wrapper, which
     /// is why no table is stored beside the transition. A table that cannot
     /// be resolved comes back as the second half of the pair, for
     /// [`build`](crate::NetBuilder::build) to refuse the net with.
-    fn into_erased(self) -> (ErasedBody, Option<RoutingProblem>);
+    fn into_erased(self) -> (ErasedFn, Option<RoutingProblem>);
 
     /// What the type of the outcome tells of each output arc's tokens:
     /// [`OutcomeSealed::shapes`] of the form the outputs are read from.
     fn shapes() -> Vec<Shape>;
+
+    /// The name of the [placement function](crate::PlacementFunction)
+    /// composed after this transition function, with that function's type,
+    /// which tells two functions of one name apart; `None` for a transition
+    /// function without one.
+    fn placement_function(&self) -> Option<(String, TypeId)> {
+        None
+    }
+}
+
+/// What an input position hands an async function: the owned argument in
+/// place of [`ArcSealed::Arg`], which borrows for one call. Written for
+/// the arcs, a parameter and [`AskFiring`](crate::AskFiring), and not for
+/// a struct of arcs.
+pub trait AsyncArcSealed {
+    /// The owned argument: a [`Loan`](crate::Loan) for a take,
+    /// [`ReadLoan`](crate::ReadLoan) for a read, a list of either where a
+    /// function on a thread is handed a list, a parameter's clone, or the
+    /// firing.
+    type Owned;
+
+    /// Takes this position's argument out of the owned inputs.
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Self::Owned;
+}
+
+/// The engine half of [`AsyncTransitionFn`](crate::AsyncTransitionFn):
+/// wrapping a typed async function into an erased one, as
+/// [`TransitionFnSealed`] wraps a function on a thread.
+pub trait AsyncTransitionFnSealed<E, O, M> {
+    /// Wraps this function, once, at declaration time, its routing
+    /// resolved as [`TransitionFnSealed::into_erased`] resolves it.
+    fn into_erased_async(self) -> (ErasedAsyncFn, Option<RoutingProblem>);
+
+    /// What the type of the outcome tells of each output arc's tokens.
+    fn shapes() -> Vec<Shape>;
+
+    /// The name and the type of the placement function composed after this
+    /// function: [`TransitionFnSealed::placement_function`].
+    fn placement_function(&self) -> Option<(String, TypeId)> {
+        None
+    }
 }
 
 /// The engine half of [`PlaceHandle`](crate::PlaceHandle): which place of
@@ -445,10 +495,10 @@ pub enum GuardInput<'a> {
 #[diagnostic::on_unimplemented(
     message = "a guard, a priority or a selector is handed `&T` or `&[&T]`, not `{Self}`",
     label = "a guard, a priority or a selector cannot take `{Self}`",
-    note = "a guard or a priority is handed by reference what the body is handed for an arc: \
-            `&T` for an arc that declares no list and for a parameter, `&[&T]` for an arc that \
-            declares `list_of` or takes or reads all, oldest first; a selector names parameters \
-            alone"
+    note = "a guard or a priority is handed by reference what the transition function is handed \
+            for an arc: `&T` for an arc that declares no list and for a parameter, `&[&T]` for an \
+            arc that declares `list_of` or takes or reads all, oldest first; a selector names \
+            parameters alone"
 )]
 pub trait GuardArg {
     /// The argument as the guard is handed it, borrowed for `'v`.
@@ -468,4 +518,162 @@ pub trait GuardArg {
 
     /// The argument, borrowing what was gathered.
     fn view<'v>(gathered: &'v Self::Gathered<'_>) -> Self::Of<'v>;
+}
+
+// ----- the binding function ---------------------------------------------------
+
+/// The engine half of [`BindingFn`](crate::BindingFn): the function erased.
+pub trait BindingFnSealed<Names, Gives, Args, Answer> {
+    /// Wraps the function, once, when the binding function is made: the
+    /// wrapper takes each argument from the inputs, in the order of the
+    /// names it asks for, calls it, and reads off its answer where each
+    /// token it gives stands.
+    fn erase(self, names: Names, gives: Gives) -> ErasedBinding;
+}
+
+/// The erased form of a binding function, asked of what it names, in the
+/// order of its names: `None` where it says nothing can move, else for
+/// each arc it gives, in the order of its gives, the address of each token
+/// it answered, in the order answered. The engine finds each among the
+/// candidates it handed for that arc.
+pub(crate) type ErasedBindingFn =
+    dyn Fn(&[BindingInput<'_>]) -> Option<Vec<Vec<*const ()>>> + Send + Sync;
+
+/// A binding function erased: the names it asks for and gives, what each
+/// argument is and each arc it gives holds, and the wrapper.
+pub struct ErasedBinding {
+    pub(crate) asks: Vec<String>,
+    pub(crate) gives: Vec<String>,
+    pub(crate) handed: Vec<BindingHanded>,
+    pub(crate) given: Vec<Handed>,
+    pub(crate) call: Arc<ErasedBindingFn>,
+}
+
+impl std::fmt::Debug for ErasedBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErasedBinding")
+            .field("asks", &self.asks)
+            .field("gives", &self.gives)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What one argument of a binding function is: as a guard's, one value or
+/// a list of one type ([`Handed`]), or the candidates of an arc it decides.
+#[derive(Clone, Copy, Debug)]
+pub struct BindingHanded {
+    /// The candidates of an arc it decides, `Candidates<'_, T>`.
+    pub(crate) candidates: bool,
+    /// Else one value, `&T`, or a list, `&[&T]`, and the type `T`.
+    pub(crate) handed: Handed,
+}
+
+/// One input a binding function asks for, erased: one token, a parameter's
+/// value or a place's level; a list of tokens, oldest first; or the
+/// candidates of an arc it decides, oldest first, with its place's level.
+#[derive(Debug)]
+pub enum BindingInput<'a> {
+    /// One token, a parameter's value, or the [`Level`](crate::Level) of an
+    /// output arc's place.
+    One(&'a dyn Any),
+    /// A list of tokens, oldest first.
+    Many(Vec<&'a dyn Any>),
+    /// The candidates of an arc it decides, oldest first, and the level of
+    /// its place.
+    Candidates(Vec<&'a dyn Any>, crate::Level<i64>),
+}
+
+/// What one argument of a binding function may be: `&T` or `&[&T]`, as a
+/// guard's, or [`Candidates<'_, T>`](crate::Candidates). Implemented beside
+/// [`BindingFn`](crate::BindingFn), in `binding_function.rs`.
+#[diagnostic::on_unimplemented(
+    message = "a binding function is handed `&T`, `&[&T]` or `Candidates<'_, T>`, not `{Self}`",
+    label = "a binding function cannot take `{Self}`",
+    note = "a binding function is handed `Candidates<'_, T>` for each input arc it decides, \
+            `&T` or `&[&T]` for an arc the engine picks, as a guard is, `&Level<i64>` for an \
+            output arc and `&T` for a net parameter"
+)]
+pub trait BindingArg {
+    /// The argument as the function is handed it, borrowed for `'v`.
+    type Of<'v>;
+
+    /// What is gathered for this argument before the function is called,
+    /// that it borrows.
+    type Gathered<'a>;
+
+    /// What it is, for the build to check against what its input hands.
+    fn handed() -> BindingHanded;
+
+    /// Takes the argument out of its input. The `expect`s cannot fire: the
+    /// build checked the input against [`handed`](BindingArg::handed).
+    fn gather<'a>(input: &BindingInput<'a>) -> Self::Gathered<'a>;
+
+    /// The argument, borrowing what was gathered.
+    fn view<'v>(gathered: &'v Self::Gathered<'_>) -> Self::Of<'v>;
+}
+
+/// The arguments of a binding function together: a tuple of
+/// [`BindingArg`]s, gathered and viewed as one.
+pub trait BindingArgs {
+    /// The arguments as the function is handed them, borrowed for `'v`.
+    type Of<'v>;
+
+    /// What is gathered for them before the function is called.
+    type Gathered<'a>;
+
+    /// What each is, in order.
+    fn handed() -> Vec<BindingHanded>;
+
+    /// Takes each argument out of its input, in order.
+    fn gather<'a>(inputs: &[BindingInput<'a>]) -> Self::Gathered<'a>;
+
+    /// The arguments, borrowing what was gathered.
+    fn view<'v>(gathered: &'v Self::Gathered<'_>) -> Self::Of<'v>;
+}
+
+/// A function that can be called with the arguments `Args` borrowed for
+/// `'v`, answering tokens borrowed for `'v`: what a binding function is for
+/// every `'v`, so that the tokens it answers are those it was handed.
+pub trait BindingCall<'v, Args: BindingArgs, Answer: BindingAnswer> {
+    /// Calls it.
+    fn call_with(&self, args: Args::Of<'v>) -> Option<Answer::Of<'v>>;
+}
+
+/// What a binding function answers for one arc it gives: `Vec<&T>`, some
+/// of the candidates it was handed for that arc.
+#[diagnostic::on_unimplemented(
+    message = "a binding function answers `Vec<&T>` for an arc it decides, not `{Self}`",
+    label = "not the tokens of an arc it decides",
+    note = "a binding function answers `Option` of a tuple, in the order of the arcs it gives, \
+            each a `Vec<&T>` of the candidates it was handed for that arc"
+)]
+pub trait BindingGive {
+    /// The tokens as answered, borrowed for `'v`.
+    type Of<'v>;
+
+    /// The type of the tokens, as an argument of one value is written.
+    fn given() -> Handed;
+
+    /// Where each token answered stands, in the order answered.
+    fn addresses(of: Self::Of<'_>) -> Vec<*const ()>;
+}
+
+/// What a binding function answers where something can move: a tuple of
+/// one [`BindingGive`] for each arc it gives, in order.
+pub trait BindingAnswer {
+    /// The answer, borrowed for `'v`.
+    type Of<'v>;
+
+    /// What each arc it gives holds, in order.
+    fn given() -> Vec<Handed>;
+
+    /// Where each token answered stands, arc by arc.
+    fn addresses(of: Self::Of<'_>) -> Vec<Vec<*const ()>>;
+}
+
+/// The names of the arcs a binding function gives, a tuple of one name for
+/// each element of its answer `Answer`.
+pub trait GivesNames<Answer> {
+    /// The names, in order.
+    fn names(self) -> Vec<String>;
 }

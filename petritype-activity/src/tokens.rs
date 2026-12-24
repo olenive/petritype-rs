@@ -871,7 +871,7 @@ mod tests {
         Entry::Failed {
             firing: FiringId::new(firing),
             transition,
-            kind: FailureKind::Body,
+            kind: FailureKind::TransitionFunction,
             error: String::new(),
             put_back,
         }

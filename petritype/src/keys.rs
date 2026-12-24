@@ -6,20 +6,25 @@
 //! species declares `species`, `class` and `diet`, and then "every bird" is
 //! a question about keys the tokens carry, which the net can answer:
 //!
-//! - [`Net::keys`] reads one token's keys, as its place derives them now;
+//! - [`Net::keys`] reads one token's keys, as its place keeps them;
 //! - [`Net::query`] finds every token a [`Query`] keeps, each as a
 //!   [`Match`] with its place, id, keys, label and (for a serializable
 //!   place) JSON, in place order and then token order;
 //! - [`Net::distinct_values`] lists the values one key takes, in order of
 //!   first appearance: what a viewer builds its tabs from.
 //!
-//! Keys are derived, never stored on the token: a
-//! [`replace`](Net::replace) that changes the value changes its keys. The
-//! net keeps an **index** from each key's values to the tokens holding them,
-//! updated wherever a token enters a place, leaves one or changes in it, so
-//! that a query costs about as much as what it finds rather than a scan of
-//! the marking. A [`Snapshot`](crate::Snapshot) answers the same three
-//! questions by scanning, having no index of its own.
+//! A token's keys are worked out once, as it lands in its place, and kept
+//! beside it while it rests there or a firing holds it: every read of them
+//! asks no key function. They are worked out again when the token is
+//! [replaced](Net::replace), and when a net it carries changes, at any
+//! depth (`rules/nets-and-tokens.md` 9); where they cannot be then, the
+//! token rests without keys until a later change gives it lawful ones
+//! (rule 12). The net keeps an **index** from
+//! each key's values to the tokens holding them, updated wherever a token
+//! enters a place, leaves one or changes in it, so that a query costs about
+//! as much as what it finds rather than a scan of the marking. A
+//! [`Snapshot`](crate::Snapshot) answers the same three questions by
+//! scanning, having no index of its own; it copies the keys kept.
 
 use std::any::{Any, TypeId};
 use std::borrow::Borrow;
@@ -276,10 +281,10 @@ impl fmt::Display for KeyValue {
 /// One token's keys: each key its place declares, by name, with the value
 /// the key function gave, in the order the keys were declared.
 ///
-/// Returned by value from [`Net::keys`] and carried by every [`Match`]: keys
-/// are derived from the token whenever they are asked for, never stored on
-/// it, so there is nothing to borrow. A token of a place that declares no
-/// keys has none, and its `Keys` is empty.
+/// Returned by value from [`Net::keys`] and carried by every [`Match`], a
+/// copy of the values the place keeps beside the token, so there is nothing
+/// to borrow. A token of a place that declares no keys has none, and its
+/// `Keys` is empty.
 ///
 /// ```
 /// use petritype::{KeyValue, Keys};
@@ -551,12 +556,7 @@ impl KeysVtable {
         self.names
             .iter()
             .zip(values)
-            .find_map(|(name, value)| match value {
-                Some(KeyValue::Float(fraction)) if !fraction.is_finite() => {
-                    Some((*name, KeyValue::Float(*fraction)))
-                }
-                _ => None,
-            })
+            .find_map(|(name, value)| Some((*name, not_finite(value.as_ref())?)))
     }
 
     /// One token's values, in declaration order, `None` for a key it lacks.
@@ -570,8 +570,9 @@ impl KeysVtable {
         (self.extract[position])(value)
     }
 
-    /// One token's keys: the names zipped with its values, a key it lacks
-    /// left off.
+    /// One token's keys worked out now: the names zipped with its values, a
+    /// key it lacks left off. What the kept keys are checked against.
+    #[cfg(test)]
     pub(crate) fn keys(&self, value: &dyn Any) -> Keys {
         Keys {
             entries: self
@@ -628,7 +629,7 @@ pub struct Match {
     pub place: PlaceId,
     /// The token.
     pub token: TokenId,
-    /// Its keys, as its place derives them now; empty for a place that
+    /// Its keys, as its place keeps them beside it; empty for a place that
     /// declares none.
     pub keys: Keys,
     /// Its [`label`](Net::label), cut at the net's label limit.
@@ -643,13 +644,13 @@ pub struct Match {
 // ----- the read API -------------------------------------------------------------
 
 impl Net {
-    /// One token's keys, as its place derives them from the token now.
+    /// One token's keys, as its place keeps them beside it: worked out as
+    /// it landed, and again when it was [replaced](Net::replace) or a net it
+    /// carries changed. No key function is asked.
     ///
     /// `None` if the place declares no keys
     /// ([`NetBuilder::key`](crate::NetBuilder::key)), or does not exist,
-    /// or holds no such token. By value: keys are computed from the token
-    /// each time, never stored on it, which is what lets a
-    /// [`replace`](Net::replace) change them.
+    /// or holds no such token.
     ///
     /// ```
     /// use petritype::{KeyValue, NetBuilder};
@@ -852,24 +853,64 @@ impl Net {
 // A snapshot has no index, and asks these questions by scanning. They are
 // also what the index is checked against.
 
-/// One token's keys, read through its place's vtable.
+/// One token's keys, as its place keeps them; `None` for a place that
+/// declares none, or no such place or token.
 pub(crate) fn keys_in(
     places: &[impl Borrow<PlaceSlot>],
     place: PlaceId,
     token: TokenId,
 ) -> Option<Keys> {
     let slot = crate::net::slot_of(places, place)?;
-    let keys = slot.meta.keys.as_ref()?;
+    slot.meta.keys.as_ref()?;
     let index = slot.position(token)?;
-    Some(keys.keys(&*slot.tokens[index].1))
+    Some(keys_at(slot, index))
 }
 
-/// A token's keys, or none for a place that declares none.
-pub(crate) fn keys_or_none(slot: &PlaceSlot, value: &dyn Any) -> Keys {
-    slot.meta
-        .keys
-        .as_ref()
-        .map_or_else(Keys::default, |keys| keys.keys(value))
+/// The keys of the token at `at` of `slot`, as its place keeps them beside
+/// it; empty for a place that declares none, and for a token that rests
+/// without keys, its keys not worked out again after a net it carries
+/// changed (`rules/nets-and-tokens.md` 12). A key function is asked only of
+/// a token whose net the call under way changed, once
+/// ([`PlaceSlot::keys_at`]).
+///
+/// # Panics
+///
+/// If `at` is past the end, as indexing is.
+pub(crate) fn keys_at(slot: &PlaceSlot, at: usize) -> Keys {
+    match (&slot.meta.keys, slot.keys_at(at)) {
+        (Some(keys), Some(values)) => keys.keys_of(values),
+        _ => Keys::default(),
+    }
+}
+
+/// The value of the key `name` of the token at `at` of `slot`, read as
+/// [`keys_at`] reads them; `None` where the token lacks it or its place
+/// declares no such key.
+///
+/// # Panics
+///
+/// If `at` is past the end, as indexing is.
+pub(crate) fn key_at(slot: &PlaceSlot, at: usize, name: &str) -> Option<KeyValue> {
+    let keys = slot.meta.keys.as_ref()?;
+    let position = keys.names.iter().position(|each| *each == name)?;
+    value_at(slot, at, position)
+}
+
+/// `value`, where its place refuses it: a number with a fraction that is
+/// not finite.
+pub(crate) fn not_finite(value: Option<&KeyValue>) -> Option<KeyValue> {
+    match value {
+        Some(KeyValue::Float(fraction)) if !fraction.is_finite() => {
+            Some(KeyValue::Float(*fraction))
+        }
+        _ => None,
+    }
+}
+
+/// The value of the key at `position` among its place's keys of the token
+/// at `at` of `slot`, read as [`keys_at`] reads them.
+fn value_at(slot: &PlaceSlot, at: usize, position: usize) -> Option<KeyValue> {
+    slot.keys_at(at)?[position].clone()
 }
 
 /// What a query is refused for, before it reads a token:
@@ -980,8 +1021,8 @@ fn scan(
         let Some(slot) = crate::net::slot_of(places, place) else {
             continue;
         };
-        for (token, value) in &slot.tokens {
-            let keys = keys_or_none(slot, &**value);
+        for (at, (token, value)) in slot.tokens.iter().enumerate() {
+            let keys = keys_at(slot, at);
             if resolved.accepts(&keys, &**value) {
                 found(slot, place, *token, &**value, keys);
             }
@@ -1012,9 +1053,9 @@ pub(crate) fn distinct_scan(
         let Some(position) = keys.names.iter().position(|name| *name == key) else {
             continue;
         };
-        for (_, value) in &slot.tokens {
+        for at in 0..slot.tokens.len() {
             // A token that lacks the key has no value to list.
-            let Some(value) = keys.value(position, &**value) else {
+            let Some(value) = value_at(slot, at, position) else {
                 continue;
             };
             if !seen.contains(&value) {
@@ -1043,10 +1084,14 @@ pub(crate) fn matches_in(
     };
     // A token a firing in flight took is judged as it was taken: its value
     // as the place keeps it, and the keys it was taken with.
-    let (value, taken_keys) = match slot.position(token) {
-        Some(index) => (&*slot.tokens[index].1, None),
+    let (value, at, taken_keys) = match slot.position(token) {
+        Some(index) => (&*slot.tokens[index].1, Some(index), None),
         None => match slot.taken.binary_search_by_key(&token, |each| each.token) {
-            Ok(at) => (&*slot.taken[at].value, slot.taken[at].keys.as_ref()),
+            Ok(at) => (
+                &*slot.taken[at].value,
+                None,
+                slot.taken[at].read_keys(&slot.meta),
+            ),
             Err(_) => return false,
         },
     };
@@ -1059,9 +1104,11 @@ pub(crate) fn matches_in(
     if !filter.takes_part(meta) {
         return false;
     }
-    let keys = match (&slot.meta.keys, taken_keys) {
-        (Some(keys), Some(values)) => keys.keys_of(values),
-        _ => keys_or_none(slot, value),
+    let keys = match (&slot.meta.keys, at, taken_keys) {
+        (_, Some(at), _) => keys_at(slot, at),
+        (Some(keys), None, Some(values)) => keys.keys_of(values),
+        // A place without keys, or a token that rests without them.
+        (_, None, _) => Keys::default(),
     };
     filter.resolve_in(params).accepts(&keys, value)
 }

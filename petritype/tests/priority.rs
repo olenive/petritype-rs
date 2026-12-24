@@ -8,9 +8,9 @@ use std::time::Duration;
 use petritype::control::{Control, Value};
 use petritype::drivers::{Limits, Mode, run};
 use petritype::{
-    BuildError, Event, FunctionRefusal, Guard, InhibitorArc, Launch, Lent, Net, NetBuilder,
-    NetError, Offered, Outranked, PressError, Priority, PriorityInfo, ReadArc, SelectionFault,
-    Selector, Standing, Stepping, TakeArc, TransitionId,
+    BuildError, Event, FunctionRefusal, FunctionUse, Guard, InhibitorArc, Launch, Lent, Net,
+    NetBuilder, NetError, Offered, Outranked, PressError, Priority, PriorityInfo, ReadArc,
+    SelectionFault, Selector, Stepping, TakeArc, TransitionId, TransitionStatus,
 };
 
 mod support;
@@ -18,8 +18,8 @@ use support::Waiting;
 use support::gate::{Gate, PATIENCE, Returns};
 
 /// `Low` and `High`, each taking from a place of its own holding one
-/// token, `High` at priority 1, its body waiting at the gate that comes
-/// with the net.
+/// token, `High` at priority 1, its transition function waiting at the gate
+/// that comes with the net.
 fn low_and_high() -> (Net, TransitionId, TransitionId, Gate) {
     let gate = Gate::new();
     let high_gate = gate.clone();
@@ -54,7 +54,7 @@ fn a_higher_priority_that_is_firable_holds_a_lower_one_back() {
     gate.open();
     assert_eq!(net.enabled(), [low, high], "both are enabled");
     assert_eq!(net.firable().unwrap(), [high], "only the higher is firable");
-    assert!(!net.is_firable(low).unwrap());
+    assert!(!net.transition_status(low).unwrap().firable);
     assert_eq!(net.priority_of(low).unwrap(), Some(0.0));
     assert_eq!(net.priority_of(high).unwrap(), Some(1.0));
 
@@ -72,7 +72,7 @@ fn a_higher_priority_that_is_firable_holds_a_lower_one_back() {
     assert_eq!((*transition, *by, *in_flight), (low, high, false));
     assert_eq!(
         refused.to_string(),
-        "transition \"Low\" is outranked: transition \"High\", of priority 1, is firable; a \
+        "transition \"Low\" is outranked, since transition \"High\", of priority 1, is firable; a \
          priority holds the transitions of lower priority in its net back"
     );
     assert!(matches!(
@@ -95,9 +95,9 @@ fn a_firing_keeps_the_priority_of_its_launch_and_holds_lower_ones_back_in_flight
         None,
         "its one firing fills its auto-concurrency: no binding, no priority"
     );
-    assert!(net.is_enabled(low));
+    assert!(net.transition_status(low).unwrap().enabled);
     assert!(
-        !net.is_firable(low).unwrap(),
+        !net.transition_status(low).unwrap().firable,
         "held back by the firing in flight"
     );
     assert_eq!(net.fire(None).unwrap(), None, "nothing firable can launch");
@@ -111,7 +111,7 @@ fn a_firing_keeps_the_priority_of_its_launch_and_holds_lower_ones_back_in_flight
     );
     assert_eq!(
         outranked.to_string(),
-        "transition \"Low\" is outranked: a firing of transition \"High\", of priority 1, is \
+        "transition \"Low\" is outranked, since a firing of transition \"High\", of priority 1, is \
          in flight; a priority holds the transitions of lower priority in its net back"
     );
 
@@ -122,8 +122,8 @@ fn a_firing_keeps_the_priority_of_its_launch_and_holds_lower_ones_back_in_flight
 }
 
 /// `First` and `Second` at priority 2.5, then `Low`, each taking from a
-/// place of its own holding one token, each body waiting at the one gate
-/// that comes with the net.
+/// place of its own holding one token, each transition function waiting at
+/// the one gate that comes with the net.
 fn two_above_low() -> (Net, [TransitionId; 3], Gate) {
     let gate = Gate::new();
     let mut b = NetBuilder::new();
@@ -168,13 +168,13 @@ fn an_outranked_transition_is_told_the_first_firable_and_else_the_earliest_firin
     );
     assert_eq!(
         outranked.to_string(),
-        "transition \"Low\" is outranked: transition \"Second\", of priority 2.5, is firable; a \
+        "transition \"Low\" is outranked, since transition \"Second\", of priority 2.5, is firable; a \
          priority holds the transitions of lower priority in its net back"
     );
     gate.open();
 
     let (mut net, [first, second, low], gate) = two_above_low();
-    // Two threads, for two bodies in flight at once.
+    // Two threads, for two functions in flight at once.
     let two = Launch {
         threads: std::num::NonZeroUsize::new(2),
         wait: false,
@@ -197,7 +197,7 @@ fn an_outranked_transition_is_told_the_first_firable_and_else_the_earliest_firin
     );
     assert_eq!(
         outranked.to_string(),
-        "transition \"Low\" is outranked: a firing of transition \"Second\", of priority 2.5, is \
+        "transition \"Low\" is outranked, since a firing of transition \"Second\", of priority 2.5, is \
          in flight; a priority holds the transitions of lower priority in its net back"
     );
     gate.open();
@@ -304,9 +304,9 @@ struct Squad {
     size: u32,
 }
 
-/// Roll-call: `Call the Roll` reads a squad, its body waiting at the gate
-/// that comes with the net, `Dismiss` takes one at the squad's size as
-/// its priority, and `Inspect`, at 0, takes a note.
+/// Roll-call: `Call the Roll` reads a squad, its transition function
+/// waiting at the gate that comes with the net, `Dismiss` takes one at the
+/// squad's size as its priority, and `Inspect`, at 0, takes a note.
 fn roll_call() -> (Net, TransitionId, TransitionId, TransitionId, Gate) {
     let gate = Gate::new();
     let roll_gate = gate.clone();
@@ -354,7 +354,11 @@ fn a_transition_that_waits_for_a_free_token_is_firable_holds_lower_ones_back_and
     let reading = net.fire(roll).unwrap().expect("the roll is called");
     net.switch_on(dismiss).unwrap();
 
-    assert!(net.is_waiting_for_free_token(dismiss));
+    assert!(
+        net.transition_status(dismiss)
+            .unwrap()
+            .waiting_for_free_token
+    );
     assert_eq!(
         net.priority_of(dismiss).unwrap(),
         Some(4.0),
@@ -414,11 +418,11 @@ fn a_priority_that_is_not_a_finite_number_is_an_error_before_launch_and_left_out
 
     // A reader is told on: the wild one has no priority, is not firable
     // and holds nothing back.
-    let standing: Vec<Standing> = net.standing();
-    assert_eq!(standing[wild.index() as usize].priority, None);
-    assert!(!standing[wild.index() as usize].firable);
-    assert_eq!(standing[calm.index() as usize].priority, Some(0.0));
-    assert!(standing[calm.index() as usize].firable);
+    let statuses: Vec<TransitionStatus> = net.transition_statuses();
+    assert_eq!(statuses[wild.index() as usize].priority, None);
+    assert!(!statuses[wild.index() as usize].firable);
+    assert_eq!(statuses[calm.index() as usize].priority, Some(0.0));
+    assert!(statuses[calm.index() as usize].firable);
 }
 
 #[test]
@@ -436,9 +440,9 @@ fn a_priority_function_that_panics_is_left_out_of_a_reading_and_goes_on_from_a_s
         panic!("no priority today")
     }));
     let mut net = b.build().unwrap();
-    let standing = net.standing();
-    assert_eq!(standing[0].priority, None);
-    assert!(!standing[0].firable);
+    let statuses = net.transition_statuses();
+    assert_eq!(statuses[0].priority, None);
+    assert!(!statuses[0].firable);
     let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.step_one()));
     assert!(stepped.is_err(), "the panic goes on, as a guard's does");
     assert_eq!(net.count(a.id()), 1, "nothing moved");
@@ -539,7 +543,14 @@ fn a_priority_and_a_selector_are_under_the_one_name_rule() {
     assert_eq!(
         b.build().unwrap_err(),
         BuildError::DuplicateFunctionName {
-            name: "rank".into()
+            name: "rank".into(),
+            given: Box::new(FunctionUse::GuardOf {
+                transition: "Take".into()
+            }),
+            first: Box::new(FunctionUse::PriorityOf {
+                transition: "Take".into()
+            }),
+            why: "is another function".into(),
         }
     );
 
@@ -553,7 +564,12 @@ fn a_priority_and_a_selector_are_under_the_one_name_rule() {
     assert_eq!(
         b.build().unwrap_err(),
         BuildError::DuplicateFunctionName {
-            name: "rank".into()
+            name: "rank".into(),
+            given: Box::new(FunctionUse::PriorityOf {
+                transition: "Take".into()
+            }),
+            first: Box::new(FunctionUse::NetSelector),
+            why: "is another function".into(),
         }
     );
 
@@ -772,8 +788,11 @@ fn an_outranked_transition_is_refused_so_before_it_waits_for_a_free_token() {
     b.control(Control::fire("take", "Take", take));
     let mut net = b.build().unwrap();
     let reading = net.fire(read).unwrap().expect("Read is firable");
-    assert!(net.is_waiting_for_free_token(take));
-    assert!(!net.is_firable(take).unwrap(), "held back by Read's firing");
+    assert!(net.transition_status(take).unwrap().waiting_for_free_token);
+    assert!(
+        !net.transition_status(take).unwrap().firable,
+        "held back by Read's firing"
+    );
 
     for refused in [net.fire(take).map(|_| ()), net.fire_and_wait(take)] {
         assert!(
@@ -828,9 +847,9 @@ fn firable_is_worked_out_as_usual_while_the_net_refuses_every_launch() {
     assert!(!net.abandoned().is_empty(), "its function runs on");
     // Late's token is back, in use until the function returns: Late waits
     // for it, firable, and holds After back.
-    assert!(net.is_waiting_for_free_token(late));
+    assert!(net.transition_status(late).unwrap().waiting_for_free_token);
     assert_eq!(net.firable().unwrap(), [late]);
-    assert!(!net.is_firable(after).unwrap());
+    assert!(!net.transition_status(after).unwrap().firable);
     assert!(matches!(
         net.fire(after),
         Err(NetError::FunctionStillRunning(_))
@@ -838,7 +857,7 @@ fn firable_is_worked_out_as_usual_while_the_net_refuses_every_launch() {
 
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty(), "its function has returned");
 }
 
@@ -868,10 +887,10 @@ fn threads(n: usize) -> Mode {
     }
 }
 
-/// `High`'s body may return at once: a launch phase passes over the net
-/// again after each pass that launched, and a firing lands only in the land
-/// phase after it, so the pass after High's launch sees it in flight
-/// however soon its body returns.
+/// `High`'s transition function may return at once: a launch phase passes
+/// over the net again after each pass that launched, and a firing lands
+/// only in the land phase after it, so the pass after High's launch sees it
+/// in flight however soon its function returns.
 #[test]
 fn a_concurrent_run_launches_nothing_lower_while_a_higher_firing_is_in_flight() {
     let mut b = NetBuilder::new();
@@ -951,8 +970,8 @@ fn a_launch_lets_nothing_into_the_step_it_was_made_in_and_the_next_starts_at_onc
     );
 }
 
-/// What keeps a ship's bodies restless: how many of them are running, how
-/// many have started in all, and whether they have been let go.
+/// What keeps a ship's functions restless: how many of them are running,
+/// how many have started in all, and whether they have been let go.
 #[derive(Default)]
 struct Deck {
     state: Mutex<DeckState>,
@@ -971,9 +990,9 @@ impl Deck {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A ship body: it returns only while another ship body is running, so
-    /// that from the first one on a ship firing is always in flight, until
-    /// the deck is let go.
+    /// A ship transition function: it returns only while another ship
+    /// function is running, so that from the first one on a ship firing is
+    /// always in flight, until the deck is let go.
     fn sail(&self) {
         let mut state = self.state();
         state.running += 1;
@@ -988,7 +1007,8 @@ impl Deck {
         self.changed.notify_all();
     }
 
-    /// Waits until a ship body has started: the ship is under way.
+    /// Waits until a ship transition function has started: the ship is
+    /// under way.
     fn under_way(&self) {
         let state = self.state();
         let (state, waited) = self
@@ -999,7 +1019,8 @@ impl Deck {
         assert!(!waited.timed_out(), "the ship never set sail");
     }
 
-    /// Lets every ship body return as it pleases, now and from now on.
+    /// Lets every ship transition function return as it pleases, now and
+    /// from now on.
     fn let_go(&self) {
         self.state().let_go = true;
         self.changed.notify_all();
@@ -1007,9 +1028,9 @@ impl Deck {
 }
 
 /// A ship that never rests: `Fore` and `Aft` each take their place's one
-/// token and put it back, each body returning only while the other side's
-/// is running ([`Deck::sail`]), so that whenever one lands the other is in
-/// flight, until the deck is let go.
+/// token and put it back, each transition function returning only while the
+/// other side's is running ([`Deck::sail`]), so that whenever one lands the
+/// other is in flight, until the deck is let go.
 fn restless_ship(deck: &Arc<Deck>) -> Net {
     let mut b = NetBuilder::new();
     for name in ["Fore", "Aft"] {

@@ -12,7 +12,7 @@
 //! Three of the variants are not reachable from out here and are tested
 //! beside the code that raises them: [`NetError::NoClonePlace`] in
 //! `parameters_and_snapshots.rs`, and `NetError::NotInFlight` and
-//! `DistributionError::WrongType` in the crate's own `firing` tests, both of
+//! `PlacementError::WrongType` in the crate's own `firing` tests, both of
 //! which need a handle or a `Completed` only the crate can mint.
 //!
 //! A not-found error ([`NetError::NoSuchPlace`],
@@ -23,8 +23,9 @@ use std::any::Any;
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{
-    BodyPanicked, BuildError, Command, CommandError, Distribution, DistributionError, FiringFailed,
-    Lent, Net, NetBuilder, NetError, NotEnabledReason, TakeArc, TransitionId,
+    BuildError, Command, CommandError, FiringFailed, Lent, Net, NetBuilder, NetError,
+    NotEnabledReason, Panicked, PassOn, Placement, PlacementError, PlacementFunction, TakeArc,
+    TransitionId,
 };
 
 mod support;
@@ -39,8 +40,8 @@ fn failed_firing(waited: Result<Option<TransitionId>, NetError>) -> FiringFailed
     }
 }
 
-/// The error a failing body returns, so that the failure has something to
-/// say for itself.
+/// The error a failing transition function returns, so that the failure has
+/// something to say for itself.
 #[derive(Debug)]
 struct Broken;
 
@@ -264,57 +265,60 @@ fn a_spent_fuse_names_the_transition_it_refused() {
     assert_eq!(
         error.to_string(),
         format!(
-            "the fuse of 0 firings is spent, and transition \"Double\" ({double:?}) \
-             attempted another"
+            "error_after_n_firings=0 spent after 0 firings, and transition \"Double\" \
+             ({double:?}) was about to launch"
         ),
     );
 }
 
 #[test]
-fn a_distribution_outside_the_declaration_names_both_ends() {
+fn a_placement_outside_the_declaration_names_the_transition_the_arc_and_the_place() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let uploads = b.place::<u32>("Uploads");
     let elsewhere = b.place::<u32>("Elsewhere");
+    let to_elsewhere = elsewhere.named("elsewhere").arc_ref();
     b.seed(inbox, [1]);
     let weigh = b
         .transition(
             "Weigh",
             (TakeArc::new(inbox).named("inbox"),),
             (uploads.named("uploads"),),
-            move |n: Lent<u32>| Distribution::new().to(elsewhere, n.pass_on()),
+            (|n: Lent<u32>| n.pass_on()).placement_function("astray", move |n: PassOn<u32>| {
+                Placement::new().along(&to_elsewhere, n)
+            }),
         )
         .id();
-    let mut net = b.build().expect("a distribution needs no routing table");
+    let mut net = b.build().expect("a placement needs no routing table");
 
     let failure = failed_firing(net.step_one());
     let refused = failure
         .error
-        .downcast_ref::<DistributionError>()
-        .expect("the firing failed on its distribution");
+        .downcast_ref::<PlacementError>()
+        .expect("the firing failed on its placement");
     assert!(
         matches!(
             refused,
-            DistributionError::NotAnOutput { transition, place, .. }
-                if *transition == weigh && *place == elsewhere.id()
+            PlacementError::NotAnOutputArc { transition, arc, place, .. }
+                if *transition == weigh && arc == "elsewhere" && *place == elsewhere.id()
         ),
         "{refused:?}",
     );
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Weigh\" ({weigh:?}) distributed a token to place \"Elsewhere\" \
-             ({:?}), which is not one of its outputs",
+            "transition \"Weigh\" ({weigh:?}) placed a token along arc \"elsewhere\" into \
+             place \"Elsewhere\" ({:?}), which is not one of its output arcs",
             elsewhere.id(),
         ),
     );
 }
 
-/// `BuildError`, `DistributionError` and `BodyPanicked` are `Clone`,
+/// `BuildError`, `PlacementError` and `Panicked` are `Clone`,
 /// `PartialEq` and `Eq`: a copy compares equal to the error
 /// it was taken from, and a test compares one with `assert_eq!`.
 #[test]
-fn the_build_distribution_and_panic_errors_compare_and_copy() {
+fn the_build_placement_and_panic_errors_compare_and_copy() {
     fn clone_eq<E: Clone + PartialEq + Eq + std::fmt::Debug>(error: &E) {
         assert_eq!(&error.clone(), error);
     }
@@ -334,32 +338,35 @@ fn the_build_distribution_and_panic_errors_compare_and_copy() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let uploads = b.place::<u32>("Uploads");
-    let elsewhere = b.place::<u32>("Elsewhere");
+    let elsewhere = b.place::<u32>("Elsewhere").named("elsewhere").arc_ref();
     b.seed(inbox, [1, 2]);
     b.port(inbox);
     b.transition(
         "Weigh",
         (TakeArc::new(inbox).named("inbox"),),
         (uploads.named("uploads"),),
-        move |n: Lent<u32>| {
+        (|n: Lent<u32>| {
             assert_ne!(*n, 2, "the scales broke");
-            Distribution::new().to(elsewhere, n.pass_on())
-        },
+            n.pass_on()
+        })
+        .placement_function("astray", move |n: PassOn<u32>| {
+            Placement::new().along(&elsewhere, n)
+        }),
     );
     let mut net = b.build().expect("a net");
     let failed = failed_firing(net.step_one());
     clone_eq(
         failed
             .error
-            .downcast_ref::<DistributionError>()
-            .expect("a distribution error"),
+            .downcast_ref::<PlacementError>()
+            .expect("a placement error"),
     );
     // The failed firing's token is back; the next is the one that breaks.
     net.set_tokens(inbox, [2]);
     let failed = failed_firing(net.step_one());
     let panicked = failed
         .error
-        .downcast_ref::<BodyPanicked>()
+        .downcast_ref::<Panicked>()
         .expect("a caught panic");
     clone_eq(panicked);
     assert!(panicked.message.contains("the scales broke"), "{panicked}");
@@ -409,7 +416,7 @@ mod json {
             })
             .expect_err("\"seven\" is not a u32");
         assert!(
-            matches!(error, CommandError::InvalidToken { place, .. } if place == counts.id()),
+            matches!(error, CommandError::Net(petritype::NetError::InvalidToken { place, .. }) if place == counts.id()),
             "{error:?}",
         );
         let message = error.to_string();

@@ -1,6 +1,6 @@
-//! A body passes a token it was lent on once: `pass_on` takes the loan by
-//! value, so passing it on to two outputs does not compile. Two outputs of
-//! one value send a copy along one of them.
+//! A transition function passes a token it was lent on once: `pass_on`
+//! takes the loan by value, so passing it on to two outputs does not
+//! compile. Two outputs of one value send a copy along one of them.
 
 use petritype::{Lent, NetBuilder, TakeArc};
 

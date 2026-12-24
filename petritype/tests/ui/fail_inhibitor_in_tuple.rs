@@ -1,5 +1,5 @@
-//! An inhibitor arc hands the body nothing, so it is no input of a tuple:
-//! it is added on the transition.
+//! An inhibitor arc hands the transition function nothing, so it is no
+//! input of a tuple: it is added on the transition.
 
 use petritype::{InhibitorArc, Lent, NetBuilder, TakeArc};
 

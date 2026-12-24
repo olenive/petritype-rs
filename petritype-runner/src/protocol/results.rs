@@ -9,7 +9,7 @@ use super::{FailureKind, InnerNet, PathStep, Produced, Token};
 /// The answer to `describe` (PROTOCOL.md §6.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Describe {
-    /// Always 3 here ([`PROTOCOL_VERSION`](super::PROTOCOL_VERSION)).
+    /// Always 4 here ([`PROTOCOL_VERSION`](super::PROTOCOL_VERSION)).
     pub protocol_version: u32,
     /// `"rust"`.
     pub runtime: String,
@@ -61,8 +61,12 @@ pub struct PlaceTokens {
     /// The port asked for, beside its subnet place (§12.7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<String>,
-    /// The version the page reflects.
-    pub marking_version: u64,
+    /// The stamp the page reflects.
+    pub marking_stamp: u64,
+    /// Whether the loaded net runs (PROTOCOL.md §4).
+    pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
     /// The true count.
     pub count: usize,
     /// How many tokens the connection's filter lets through, while one is
@@ -97,6 +101,13 @@ pub struct TokenValue {
     /// The value, as JSON or as text.
     #[serde(flatten)]
     pub value: TokenBody,
+    /// The stamp of the net the token is in: an inner net's when the
+    /// request names one.
+    pub marking_stamp: u64,
+    /// Whether the loaded net runs (PROTOCOL.md §4).
+    pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
     /// The inner net's path, for a token of an inner net.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<Vec<PathStep>>,
@@ -132,8 +143,12 @@ pub enum TokenBody {
 /// The answer to `query` (PROTOCOL.md §13.3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueryResult {
-    /// The version the answer reflects.
-    pub marking_version: u64,
+    /// The stamp the answer reflects.
+    pub marking_stamp: u64,
+    /// Whether the loaded net runs (PROTOCOL.md §4).
+    pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
     /// How many tokens matched.
     pub count: usize,
     /// The first `token_limit` of them, in place order then token order.
@@ -158,8 +173,12 @@ pub struct QueryMatch {
 /// The answer to `distinct` (PROTOCOL.md §13.3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DistinctResult {
-    /// The version the answer reflects.
-    pub marking_version: u64,
+    /// The stamp the answer reflects.
+    pub marking_stamp: u64,
+    /// Whether the loaded net runs (PROTOCOL.md §4).
+    pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
     /// The key asked about.
     pub key: String,
     /// Its values, in order of first appearance.
@@ -171,7 +190,7 @@ pub struct DistinctResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LogOutcome {
-    /// It landed: its body's result is in the net.
+    /// It landed: its transition function's result is in the net.
     Landed,
     /// It failed: what it took is put back, and the entry carries `error`.
     Failed,
@@ -207,7 +226,7 @@ pub struct LogEntry {
     pub firing: u64,
     /// The transition.
     pub transition: String,
-    /// When the body started.
+    /// When the transition function started.
     pub started_at: String,
     /// For a timed transition's firing, the due instant it was chosen for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,7 +248,8 @@ pub struct LogEntry {
     pub consumed: Vec<LogToken>,
     /// The tokens it placed, by output arc; none for a firing that failed.
     pub produced: Vec<LogToken>,
-    /// The note its body set, for a firing that landed with one.
+    /// The note its transition function set, for a firing that landed with
+    /// one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// The failure's text, for `"failed"`.
@@ -386,7 +406,7 @@ mod tests {
 /// The answer to `fire`, `step` and `launch` (PROTOCOL.md §6.3):
 /// the firings the request launched, in launch order, possibly none, and
 /// those it reserved. A `launch` in a net inside is answered about that
-/// net, as an `inject` there is (§12.3): its version, `path` and
+/// net, as an `inject` there is (§12.3): its stamp, `path` and
 /// `nested_id`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Firings {
@@ -397,11 +417,13 @@ pub struct Firings {
     /// was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved: Option<Vec<Fired>>,
-    /// The version of the net the answer is about as it is written: the
+    /// The stamp of the net the answer is about as it is written: the
     /// loaded net's, or for a launch in a net inside, that net's.
-    pub marking_version: u64,
-    /// Whether the net runs.
+    pub marking_stamp: u64,
+    /// Whether the loaded net runs (PROTOCOL.md §4).
     pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
     /// The path to the net inside a `launch` launched in; absent for the
     /// loaded net.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -427,8 +449,12 @@ pub struct Pressed {
     /// its launch, `firings` then empty; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserved: Option<Vec<Fired>>,
-    /// The loaded net's version after the press's events.
-    pub marking_version: u64,
+    /// The loaded net's stamp after the press's events.
+    pub marking_stamp: u64,
+    /// Whether the loaded net runs (PROTOCOL.md §4).
+    pub running: bool,
+    /// How often `running` has changed (PROTOCOL.md §4).
+    pub running_stamp: u64,
 }
 
 /// One firing a request launched, as its answer names it (PROTOCOL.md
@@ -463,6 +489,11 @@ pub struct Fired {
     /// The text of its failure, as its `failed` gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Whether its cancel was asked and it has not ended: `true` on the wire
+    /// once it was, the key absent otherwise (§6.3). This
+    /// runner writes no answer while a cancel goes on, and so never `true`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
 }
 
 /// How a [`Fired`] ended.

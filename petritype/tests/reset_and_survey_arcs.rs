@@ -1,4 +1,4 @@
-//! Input arcs that accept an empty place (DESIGN §4.4, §6.1).
+//! Input arcs that accept an empty place (DESIGN §4.4).
 //!
 //! A `ResetArc` takes, and a `SurveyArc` lends, every token in its place,
 //! zero or more, and neither holds its transition back. What is
@@ -31,8 +31,8 @@ mod support;
 use support::Waiting;
 use support::gate::{Gate, Returns};
 
-/// Room for every body a test here holds in flight at once: no test here
-/// is about the capacity in threads.
+/// Room for every transition function a test here holds in flight at once:
+/// no test here is about the thread limit.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,
@@ -157,7 +157,8 @@ struct Junction {
 }
 
 /// How [`declare_light`] declares `Go`: with the example's guard or none,
-/// and with a body that works or one that fails, its tokens back.
+/// and with a transition function that works or one that fails, its tokens
+/// back.
 #[derive(Clone, Copy)]
 struct Go {
     guarded: bool,
@@ -204,8 +205,8 @@ fn declare_light(b: &mut NetBuilder, go: Go) -> Junction {
     declare_light_at(b, go, None)
 }
 
-/// [`declare_light`], `Go`'s body waiting at `gate`, if given, before it
-/// does anything else.
+/// [`declare_light`], `Go`'s transition function waiting at `gate`, if
+/// given, before it does anything else.
 fn declare_light_at(b: &mut NetBuilder, go: Go, gate: Option<Gate>) -> Junction {
     let light = b.place::<Colour>("Light");
     let waiting = b.place::<String>("Waiting");
@@ -262,7 +263,8 @@ fn junction_with(go: Go) -> (Net, Junction) {
     (b.build().expect("the light builds"), junction)
 }
 
-/// The traffic light, built, `Go` as given, its body waiting at `gate`.
+/// The traffic light, built, `Go` as given, its transition function waiting
+/// at `gate`.
 fn gated_junction(go: Go, gate: &Gate) -> (Net, Junction) {
     let mut b = NetBuilder::new();
     let junction = declare_light_at(&mut b, go, Some(gate.clone()));
@@ -417,11 +419,11 @@ fn the_traffic_light_runs_the_script() {
 #[test]
 fn price_order_waits_for_an_order_whatever_the_promotions() {
     let (mut net, shop) = shop();
-    assert!(!net.is_enabled(shop.price_order));
+    assert!(!net.transition_status(shop.price_order).unwrap().enabled);
     for promotion in ["10% off", "Free shipping", "Two for one"] {
         net.put(shop.promotions, s(promotion));
         assert!(!net.enabled().contains(&shop.price_order));
-        assert!(!net.is_enabled(shop.price_order));
+        assert!(!net.transition_status(shop.price_order).unwrap().enabled);
     }
     assert!(net.enabled().is_empty(), "no order");
 
@@ -459,7 +461,10 @@ fn an_empty_place_holds_nothing_back_and_a_guard_still_does() {
     net.set_param("open", false).unwrap();
     assert!(net.enabled().is_empty(), "the guard says no");
     net.extend(inbox, [1, 2]);
-    assert!(!net.is_enabled(sum), "and tokens do not change its mind");
+    assert!(
+        !net.transition_status(sum).unwrap().enabled,
+        "and tokens do not change its mind"
+    );
 
     net.set_param("open", true).unwrap();
     net.fire_and_wait(sum).unwrap();
@@ -621,7 +626,8 @@ fn launched_reads_a_surveyed_token_and_takes_none() {
 /// A fire that returns at launch says the same in its `Launched`: every
 /// token the reset arc took, taken from the place at launch, and then the
 /// light, as read. The firing holds a share of the light until it lands,
-/// and its body runs while it is in flight, as every body does.
+/// and its transition function runs while it is in flight, as every
+/// function does.
 #[test]
 fn launched_names_the_tokens_a_reset_arc_took() {
     let (mut net, junction) = junction();
@@ -685,8 +691,13 @@ fn change_waits_for_go_to_land_and_then_launches() {
         );
         assert_eq!(
             error.to_string(),
-            "transition \"Change\" cannot launch now: a token it would take is being read by \
-             the firing of transition \"Go\", until its firing lands"
+            format!(
+                "transition \"Change\" waits for a free token: firing {} of transition \"Go\" \
+                 reads a token it would take, until it lands, and a firing that takes a token \
+                 needs it alone, and one being read is held, shared, until its firing lands. Fire \
+                 it again once that firing has landed",
+                go.id()
+            )
         );
     }
     assert!(net.step().unwrap().is_empty(), "nothing that can launch");
@@ -706,11 +717,11 @@ fn change_waits_for_go_to_land_and_then_launches() {
     assert_eq!(colours(&net, junction.light), [Colour::Amber]);
 }
 
-/// A body that reads and fails leaves the tokens where they are, and its
-/// share goes back as it lands: the light can be taken at once. `Go` waits
-/// at a gate, so that it is in flight across the fire refused. A reader
-/// cancelled in flight gives its share back too, once its function, which
-/// runs on abandoned, has returned.
+/// A transition function that reads and fails leaves the tokens where they
+/// are, and its share goes back as it lands: the light can be taken at
+/// once. `Go` waits at a gate, so that it is in flight across the fire
+/// refused. A reader cancelled in flight gives its share back too, once its
+/// function, which runs on abandoned, has returned.
 #[test]
 fn a_failed_or_dropped_reader_gives_its_share_back() {
     let going = Gate::new();
@@ -761,7 +772,7 @@ fn a_failed_or_dropped_reader_gives_its_share_back() {
     );
     going.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty(), "its function returned");
     assert!(net.token_held_by(light.light.id(), lamp[0]).is_empty());
     net.fire_and_wait(light.change)
@@ -770,8 +781,9 @@ fn a_failed_or_dropped_reader_gives_its_share_back() {
 }
 
 /// Readers overlap: two firings read the light at once, and the light
-/// cannot be taken until both have landed. Each body waits at a gate of its
-/// own, so that both are in flight across the fires refused.
+/// cannot be taken until both have landed. Each transition function waits
+/// at a gate of its own, so that both are in flight across the fires
+/// refused.
 #[test]
 fn two_readers_of_one_token_overlap() {
     let (going, looking) = (Gate::new(), Gate::new());
@@ -823,9 +835,9 @@ fn two_readers_of_one_token_overlap() {
 // ----- what a reader holds -------------------------------------------------------
 
 /// A survey holds the promotions it was handed, shared, until its firing
-/// lands, and not its place: its body runs in flight on the promotions as
-/// they were at launch, a promotion read cannot be removed meanwhile,
-/// and one that starts meanwhile is free and not in its list.
+/// lands, and not its place: its transition function runs in flight on the
+/// promotions as they were at launch, a promotion read cannot be removed
+/// meanwhile, and one that starts meanwhile is free and not in its list.
 #[test]
 fn a_survey_holds_the_promotions_it_was_handed_and_not_its_place() {
     let (mut net, shop) = shop();
@@ -855,10 +867,10 @@ fn a_survey_holds_the_promotions_it_was_handed_and_not_its_place() {
         .expect("free once the survey landed");
 }
 
-/// A reset arc moves the tokens it takes: its body runs on a thread other
-/// than the caller's, on the tokens taken at launch.
+/// A reset arc moves the tokens it takes: its transition function runs on a
+/// thread other than the caller's, on the tokens taken at launch.
 #[test]
-fn a_reset_arc_runs_its_body_on_another_thread() {
+fn a_reset_arc_runs_its_transition_function_on_another_thread() {
     let mut b = NetBuilder::new();
     let waiting = b.place::<String>("Waiting");
     let passed = b.place::<String>("Passed");
@@ -887,8 +899,8 @@ fn a_reset_arc_runs_its_body_on_another_thread() {
     assert_eq!(strings(&net, waiting), ["Car 3"]);
 }
 
-/// A transition with a survey runs under the concurrent driver, its body on
-/// a worker like any other.
+/// A transition with a survey runs under the concurrent driver, its
+/// transition function on a worker like any other.
 #[test]
 fn the_concurrent_driver_runs_the_shop() {
     let (mut net, shop) = shop();
@@ -946,7 +958,7 @@ fn a_failing_go_restores_the_cars_oldest_first_with_their_ids() {
         Some(&Event::Failed {
             firing: FiringId::new(2),
             transition: junction.go,
-            kind: FailureKind::Body,
+            kind: FailureKind::TransitionFunction,
             error: "the signal jammed".into(),
             put_back: vec![
                 placed(0, junction.waiting.id(), cars[0]),
@@ -982,7 +994,7 @@ fn a_failing_go_restores_the_cars_oldest_first_with_their_ids() {
         net.drain_events().collect::<Vec<_>>()[..],
         [
             Event::Launched { tokens: Some(ref tokens), .. },
-            Event::Failed { kind: FailureKind::Body, ref put_back, .. },
+            Event::Failed { kind: FailureKind::TransitionFunction, ref put_back, .. },
         ] if tokens == &[read(1, junction.light.id(), lamp[0])] && put_back.is_empty()
     ));
     assert_eq!(ids(&net, junction.light), lamp);
@@ -1070,46 +1082,55 @@ fn a_survey_or_a_reset_arc_works_on_a_place_that_cannot_clone() {
         .expect("a reset arc moves its tokens and clones none");
 }
 
-/// A reset or a survey arc shares its place with no other arc of its
-/// transition.
+/// A reset or a survey arc shares its place with other arcs of its
+/// transition: the reset takes what the survey does not see, and a survey
+/// beside a take reads what the take leaves.
 #[test]
 fn a_reset_or_a_survey_arc_reads_its_place_like_any_other_arc() {
     let mut b = NetBuilder::new();
     let waiting = b.place::<String>("Waiting");
     let out = b.place::<String>("Out");
-    b.transition(
-        "Twice",
-        (
-            ResetArc::new(waiting).named("waiting"),
-            SurveyArc::new(waiting).named("waiting_2"),
-        ),
-        (out.named("out").passing_on("waiting"),),
-        |taken: Vec<Lent<String>>, _: Vec<&String>| {
-            (taken.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),)
-        },
-    );
-    assert!(matches!(
-        b.build(),
-        Err(BuildError::ArcCannotSharePlace { ref transition, ref place, kind: RESET })
-            if transition == "Twice" && place == "Waiting"
-    ));
+    b.seed(waiting, ["Ann", "Bo"].map(String::from));
+    let twice = b
+        .transition(
+            "Twice",
+            (
+                ResetArc::new(waiting).named("waiting"),
+                SurveyArc::new(waiting).named("waiting_2"),
+            ),
+            (out.named("out").passing_on("waiting"),),
+            |taken: Vec<Lent<String>>, seen: Vec<&String>| {
+                assert!(seen.is_empty(), "the reset took every token");
+                (taken.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),)
+            },
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(twice).unwrap();
+    assert_eq!(net.count(out.id()), 2);
+    assert_eq!(net.count(waiting.id()), 0);
 
     let mut b = NetBuilder::new();
     let waiting = b.place::<String>("Waiting");
     let out = b.place::<String>("Out");
-    b.transition(
-        "Twice",
-        (
-            TakeArc::new(waiting).named("waiting"),
-            SurveyArc::new(waiting).named("waiting_2"),
-        ),
-        (out.named("out").passing_on("waiting"),),
-        |one: Lent<String>, _: Vec<&String>| (one.pass_on(),),
-    );
-    assert!(matches!(
-        b.build(),
-        Err(BuildError::ArcCannotSharePlace { kind: SURVEY, .. })
-    ));
+    b.seed(waiting, ["Ann", "Bo"].map(String::from));
+    let twice = b
+        .transition(
+            "Twice",
+            (
+                TakeArc::new(waiting).named("waiting"),
+                SurveyArc::new(waiting).named("waiting_2"),
+            ),
+            (out.named("out").passing_on("waiting"),),
+            |one: Lent<String>, seen: Vec<&String>| {
+                assert_eq!((one.as_str(), seen), ("Ann", vec![&String::from("Bo")]));
+                (one.pass_on(),)
+            },
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(twice).unwrap();
+    assert_eq!(net.count(waiting.id()), 1);
 }
 
 /// A transition whose only input is a reset arc is a source: a reset arc may take
@@ -1394,7 +1415,7 @@ fn a_read_waits_where_a_survey_does_not() {
         .id();
     let net = b.build().unwrap();
     assert_eq!(net.enabled(), [survey]);
-    assert!(!net.is_enabled(read));
+    assert!(!net.transition_status(read).unwrap().enabled);
 }
 
 #[cfg(feature = "serde")]

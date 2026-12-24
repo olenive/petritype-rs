@@ -4,8 +4,8 @@
 //! subnet + carried-net wire operations.
 //!
 //! No TCP sockets, no subprocesses, and no wall-clock sleeps: simulated time
-//! runs on `ManualTime`, threaded bodies pause at deterministic gates, and
-//! every net enables `check_kept_answers(true)`.
+//! runs on `ManualTime`, threaded functions pause at deterministic gates,
+//! and every net enables `check_kept_answers(true)`.
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
@@ -90,8 +90,9 @@ impl std::fmt::Display for TryRefused {
 
 impl std::error::Error for TryRefused {}
 
-/// Ensures every gate ever handed to a threaded body is opened on drop so a
-/// test failure or shrink never hangs waiting for a worker thread.
+/// Ensures every gate ever handed to a threaded transition function is
+/// opened on drop so a test failure or shrink never hangs waiting for a
+/// worker thread.
 #[derive(Default)]
 struct GateGuard {
     gates: Vec<Gate>,
@@ -368,6 +369,7 @@ fn assert_state_agrees_with_core(
         let entry = transitions_obj.get(info.name).ok_or_else(|| {
             TestCaseError::fail(format!("{context}: missing transition {}", info.name))
         })?;
+        let status = net.transition_status(tid).unwrap();
         prop_assert_eq!(
             entry["switched_on"].as_bool(),
             Some(net.is_switched_on(tid)),
@@ -377,22 +379,21 @@ fn assert_state_agrees_with_core(
         );
         prop_assert_eq!(
             entry["enabled"].as_bool(),
-            Some(net.is_enabled(tid)),
+            Some(status.enabled),
             "{}: {}.enabled mismatch",
             context,
             info.name
         );
-        let core_firable = net.is_firable(tid).unwrap_or(false);
         prop_assert_eq!(
             entry["firable"].as_bool(),
-            Some(core_firable),
+            Some(status.firable),
             "{}: {}.firable mismatch",
             context,
             info.name
         );
         prop_assert_eq!(
             entry["enabling_degree"].as_u64(),
-            Some(u64::from(net.enabling_degree(tid))),
+            Some(u64::from(status.enabling_degree)),
             "{}: {}.enabling_degree mismatch",
             context,
             info.name
@@ -424,7 +425,7 @@ fn assert_state_agrees_with_core(
             info.name
         );
 
-        let expected_due = net.due(tid).map(iso_at);
+        let expected_due = status.due.map(iso_at);
         let wire_due = entry.get("due").and_then(Value::as_str).map(str::to_owned);
         prop_assert_eq!(
             wire_due,
@@ -485,9 +486,9 @@ fn build_workbench_net(hand: &ManualTime, slow_gate: Gate) -> Result<Net, LoadEr
     b.clock(Clock::real().source(hand.clone()));
     b.exposed();
 
-    b.serializable_param("delay", Duration::from_secs(10));
-    b.serializable_param("retry_wait", Duration::from_secs(5));
-    b.serializable_param("bonus", 1_u32);
+    b.param("delay", Duration::from_secs(10));
+    b.param("retry_wait", Duration::from_secs(5));
+    b.param("bonus", 1_u32);
 
     let inbox = b.place::<u32>("Inbox");
     let mid = b.place::<u32>("Mid");
@@ -700,9 +701,12 @@ struct WorkbenchHarness {
     /// Current generation's gates, pushed per `load`/`reset`.
     current_owner_gate: Arc<Mutex<Gate>>,
     current_shadow_gate: Gate,
-    /// FIFO of `(owner_gate, shadow_gate)` for every launched `SlowWork` body
-    /// that has not yet been released.
+    /// FIFO of `(owner_gate, shadow_gate)` for every launched `SlowWork`
+    /// transition function that has not yet been released.
     held_slow: Vec<(Gate, Gate)>,
+    /// `SlowWork` functions launched on the current gates, each of which
+    /// has come to its gate on both sides.
+    slow_launched: usize,
     gate_guard: GateGuard,
     next_id: u64,
 }
@@ -750,6 +754,7 @@ impl WorkbenchHarness {
             current_owner_gate,
             current_shadow_gate: shadow_gate,
             held_slow: Vec::new(),
+            slow_launched: 0,
             gate_guard,
             next_id: 0,
         };
@@ -785,6 +790,12 @@ impl WorkbenchHarness {
         Ok(resp["result"].clone())
     }
 
+    /// Holds each `SlowWork` transition function launched since `before`
+    /// was counted, and waits until it has come to its gate on both sides.
+    /// A firing that ends before its thread has called its function
+    /// abandons it uncalled, and whether it was called is decided on its
+    /// own thread: without the wait, a reset or a passed deadline could
+    /// leave it called on one side and not the other.
     fn record_slow_launches(&mut self, before: usize) {
         let after = self
             .shadow
@@ -799,6 +810,9 @@ impl WorkbenchHarness {
         for _ in before..after {
             let og = self.current_owner_gate.lock().unwrap().clone();
             let sg = self.current_shadow_gate.clone();
+            self.slow_launched += 1;
+            og.arrivals(self.slow_launched);
+            sg.arrivals(self.slow_launched);
             self.held_slow.push((og, sg));
         }
     }
@@ -942,7 +956,7 @@ impl WorkbenchHarness {
             }
             WorkbenchOp::TickCatchUp => {
                 let _ = self.owner.handle(Input::Tick);
-                let _ = self.shadow.catch_up();
+                let _ = self.shadow.catch_up().unwrap();
             }
             WorkbenchOp::ReleaseSlowOne => {
                 if !self.held_slow.is_empty() {
@@ -954,8 +968,8 @@ impl WorkbenchHarness {
                     sg.let_one();
                     self.shadow_wakes
                         .recv_timeout(PATIENCE)
-                        .expect("shadow body returns");
-                    let _ = self.shadow.catch_up();
+                        .expect("shadow function returns");
+                    let _ = self.shadow.catch_up().unwrap();
                 }
             }
             WorkbenchOp::Reset => {
@@ -967,6 +981,7 @@ impl WorkbenchHarness {
                 self.gate_guard.track(new_shadow_gate.clone());
                 *self.current_owner_gate.lock().unwrap() = new_owner_gate;
                 self.current_shadow_gate = new_shadow_gate.clone();
+                self.slow_launched = 0;
 
                 let resp = self.send("reset", json!({}))?;
                 prop_assert_eq!(
@@ -979,7 +994,7 @@ impl WorkbenchHarness {
 
                 // Mirror `Owner::reset` on shadow: catch_up, cancel_in_flight,
                 // rebuild fresh net at START_ISO, continue firing ids & abandoned.
-                let _ = self.shadow.catch_up();
+                let _ = self.shadow.catch_up().unwrap();
                 let _ = self.shadow.cancel_in_flight();
                 let mut rebuilt =
                     build_workbench_net(&self.hand, new_shadow_gate).expect("shadow rebuilds");
@@ -1165,7 +1180,7 @@ impl WorkbenchHarness {
             WorkbenchOp::MoveRealTimeMs(ms) => {
                 self.hand.move_on(Duration::from_millis(ms));
                 let _ = self.owner.handle(Input::Tick);
-                let _ = self.shadow.catch_up();
+                let _ = self.shadow.catch_up().unwrap();
             }
             WorkbenchOp::SetParamDelay(secs) => {
                 let resp = self.send("set_param", json!({"param": "delay", "value": secs}))?;
@@ -1384,7 +1399,7 @@ fn build_nested_net(hand: &ManualTime) -> Result<Net, LoadError> {
     b.clock(Clock::real().source(hand.clone()));
     b.exposed();
     b.templates(&templates);
-    b.serializable_param("outer_delay", Duration::from_secs(8));
+    b.param("outer_delay", Duration::from_secs(8));
 
     let outer_in = b.place::<u32>("OuterIn");
     let outer_out = b.place::<u32>("OuterOut");
@@ -1862,13 +1877,19 @@ impl NestedHarness {
                     );
                 } else if let Some(nid) = self.last_bay_nested_id.clone() {
                     // Bay is currently reserved by `InspectBay`: injecting by
-                    // `nested_id` must be refused with `held_by_firing`.
+                    // `nested_id` must be refused with `held_by_firing`, after
+                    // `place_full` where `Cargo` has no room.
                     let resp = self.send(
                         "inject",
                         json!({"nested_id": nid, "place": "Cargo", "token": val}),
                     )?;
+                    let lead = resp["error"]["code"].as_str();
+                    let held = match lead {
+                        Some("place_full") => resp["error"]["data"]["also"][0]["code"].as_str(),
+                        lead => lead,
+                    };
                     prop_assert_eq!(
-                        resp["error"]["code"].as_str(),
+                        held,
                         Some("held_by_firing"),
                         "{}: inject into held bay must return held_by_firing: {:?}",
                         ctx,
@@ -1926,12 +1947,12 @@ impl NestedHarness {
             }
             NestedOp::TickCatchUp => {
                 let _ = self.owner.handle(Input::Tick);
-                let _ = self.shadow.catch_up();
+                let _ = self.shadow.catch_up().unwrap();
             }
             NestedOp::Reset => {
                 let resp = self.send("reset", json!({}))?;
                 prop_assert_eq!(resp["result"]["status"].as_str(), Some("reset"));
-                let _ = self.shadow.catch_up();
+                let _ = self.shadow.catch_up().unwrap();
                 let _ = self.shadow.cancel_in_flight();
                 let mut rebuilt = build_nested_net(&self.hand).expect("rebuilt nested net");
                 rebuilt
@@ -2006,8 +2027,8 @@ proptest! {
 
     /// Property A: randomized wire command sequences over a workbench net with
     /// timing, parameters, reservations, retries, place limits, and threaded
-    /// bodies agree with core `Net` truth after every command, obey still-clock
-    /// wire laws, and never panic on malformed requests.
+    /// functions agree with core `Net` truth after every command, obey
+    /// still-clock wire laws, and never panic on malformed requests.
     #[test]
     fn runner_command_sequence_agrees_with_core(
         ops in proptest::collection::vec(arb_workbench_op(), 15..=40),

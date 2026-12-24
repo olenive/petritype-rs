@@ -11,7 +11,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -40,8 +40,9 @@
      "params": {
       "step": "build",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -49,8 +50,9 @@
      "params": {
       "generation": 1,
       "reason": "load",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -58,7 +60,9 @@
      "result": {
       "status": "loaded",
       "generation": 1,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -72,12 +76,13 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "trays",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -114,7 +119,7 @@
         {
          "name": "Hand Over",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -129,7 +134,7 @@
          "guard": {
           "function": "a_shot_is_waiting"
          },
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -141,7 +146,7 @@
         {
          "name": "Change Order",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -333,6 +338,7 @@
               }
              ],
              "template": "Unit",
+             "marking_stamp": "<stamp>",
              "count": 0
             }
            ]
@@ -360,8 +366,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -385,12 +391,13 @@
     {
      "id": "4",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -415,7 +422,7 @@
         {
          "name": "Fire",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -487,8 +494,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "path": [
@@ -519,8 +526,9 @@
       "place": "Orders",
       "id": "<id:hold_the_bridge>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -534,8 +542,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -543,7 +552,9 @@
      "result": {
       "status": "injected",
       "id": "<id:hold_the_bridge>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -583,8 +594,9 @@
         "room": 1
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -613,12 +625,14 @@
           "coming": 1
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -632,8 +646,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -641,8 +655,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -663,12 +678,14 @@
         "id": "<id:unit_hold_the_bridge>",
         "label": "<label>",
         "firing": 1,
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -685,8 +702,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -710,24 +728,27 @@
           "coming": 0
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -752,12 +773,14 @@
           "waiting_for_thread": false
          }
         },
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -778,8 +801,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -817,20 +841,22 @@
           "does": "take"
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -838,8 +864,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -864,12 +891,14 @@
           "waiting_for_thread": false
          }
         },
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -897,12 +926,14 @@
          }
         ],
         "duration_ms": "<ms>",
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -916,12 +947,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -950,8 +982,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -978,8 +1011,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1002,12 +1036,14 @@
           "transition": "Collect"
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1021,8 +1057,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1030,8 +1066,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1051,12 +1088,14 @@
         "place": "Shots Out",
         "id": "<id:unit_shot_hold_the_bridge>",
         "firing": 2,
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1079,8 +1118,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1098,24 +1138,27 @@
        "method": "held",
        "params": {
         "held_by": [],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1142,8 +1185,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1165,12 +1209,13 @@
     {
      "id": "9",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -1195,7 +1240,7 @@
         {
          "name": "Fire",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1267,8 +1312,8 @@
        "last_progress_at": "<time>"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "path": [
@@ -1297,7 +1342,9 @@
     {
      "id": "10",
      "result": {
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
       "count": 1,
       "matches": [
        {
@@ -1328,8 +1375,9 @@
       "place": "Orders",
       "id": "<id:hold_the_line>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1343,8 +1391,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1352,7 +1401,9 @@
      "result": {
       "status": "injected",
       "id": "<id:hold_the_line>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1393,8 +1444,9 @@
         "room": 1
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1423,12 +1475,14 @@
           "coming": 1
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1442,8 +1496,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1451,8 +1505,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1473,12 +1528,14 @@
         "id": "<id:unit_hold_the_line>",
         "label": "<label>",
         "firing": 3,
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1495,8 +1552,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1520,24 +1578,27 @@
           "coming": 0
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1562,12 +1623,14 @@
           "waiting_for_thread": false
          }
         },
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1588,8 +1651,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1609,8 +1673,9 @@
       "place": "Orders",
       "id": "<id:hold_the_gate>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1630,8 +1695,9 @@
         }
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1639,7 +1705,9 @@
      "result": {
       "status": "injected",
       "id": "<id:hold_the_gate>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1653,12 +1721,13 @@
     {
      "id": "14",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "trays",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -1695,7 +1764,7 @@
         {
          "name": "Hand Over",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1710,7 +1779,7 @@
          "guard": {
           "function": "a_shot_is_waiting"
          },
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1722,7 +1791,7 @@
         {
          "name": "Change Order",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1925,6 +1994,7 @@
               }
              ],
              "template": "Unit",
+             "marking_stamp": "<stamp>",
              "count": 1
             }
            ]
@@ -1957,8 +2027,8 @@
        "last_progress_at": "<time>"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -1982,12 +2052,13 @@
     {
      "id": "15",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -2012,7 +2083,7 @@
         {
          "name": "Fire",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2090,8 +2161,8 @@
        "last_progress_at": "<time>"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "path": [
@@ -2175,20 +2246,22 @@
           "does": "take"
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -2196,8 +2269,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2222,12 +2296,14 @@
           "waiting_for_thread": false
          }
         },
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2255,12 +2331,14 @@
          }
         ],
         "duration_ms": "<ms>",
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2280,12 +2358,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2314,8 +2393,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2356,8 +2436,9 @@
         "room": 1
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2386,12 +2467,14 @@
           "coming": 1
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2411,8 +2494,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -2420,8 +2503,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2442,12 +2526,14 @@
         "id": "<id:unit_hold_the_gate>",
         "label": "<label>",
         "firing": 4,
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2464,8 +2550,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2489,12 +2576,14 @@
           "coming": 0
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2508,12 +2597,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2538,12 +2628,14 @@
           "waiting_for_thread": false
          }
         },
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2564,8 +2656,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2585,8 +2678,9 @@
       "place": "Changes",
       "id": "<id:hold_the_ford>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2600,8 +2694,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2609,7 +2704,9 @@
      "result": {
       "status": "injected",
       "id": "<id:hold_the_ford>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2643,8 +2740,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2667,12 +2765,14 @@
           "transition": "Change Order"
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2692,8 +2792,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -2701,8 +2801,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2722,12 +2823,14 @@
         "place": "Orders In",
         "id": "<id:unit_hold_the_gate>",
         "firing": 5,
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2748,12 +2851,14 @@
         "id": "<id:unit_hold_the_ford>",
         "label": "<label>",
         "firing": 5,
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2770,8 +2875,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2789,12 +2895,14 @@
        "method": "held",
        "params": {
         "held_by": [],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2808,12 +2916,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2834,8 +2943,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2855,8 +2965,9 @@
       "place": "Changes",
       "id": "<id:hold_the_shore>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2870,8 +2981,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2879,7 +2991,9 @@
      "result": {
       "status": "injected",
       "id": "<id:hold_the_shore>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2917,12 +3031,14 @@
           "does": "take"
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2942,8 +3058,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -2951,8 +3067,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2977,12 +3094,14 @@
           "waiting_for_thread": false
          }
         },
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3010,12 +3129,14 @@
          }
         ],
         "duration_ms": "<ms>",
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3029,12 +3150,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3063,8 +3185,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]

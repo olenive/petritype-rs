@@ -27,7 +27,7 @@ mod nets;
 
 // ----- the harness -----------------------------------------------------------------
 
-/// The kiln behind an `Owner`, loaded, and the returns of its bodies.
+/// The kiln behind an `Owner`, loaded, and the returns of its functions.
 struct H {
     owner: Owner,
     wakes: Wakes,
@@ -54,8 +54,8 @@ impl H {
         h
     }
 
-    /// The lines of a request, and those of each body's return while a
-    /// firing is in flight.
+    /// The lines of a request, and those of each transition function's
+    /// return while a firing is in flight.
     fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
         self.next += 1;
         let request = Input::Request(Request {
@@ -244,6 +244,7 @@ fn the_topology_tells_a_capacity_a_minimum_a_carried_net_s_capacity_and_the_reac
             json!(["Sold", null, null, null, null, null]),
             json!(["Clay", null, null, true, null, null]),
             json!(["Wheel", null, null, null, null, null]),
+            json!(["Inspectors", null, null, true, null, null]),
         ]
     );
     let transitions: Vec<Value> = topology["transitions"]
@@ -260,6 +261,7 @@ fn the_topology_tells_a_capacity_a_minimum_a_carried_net_s_capacity_and_the_reac
             json!(["Pack", false, 1]),
             json!(["Sell", false, 1]),
             json!(["Throw", false, 1]),
+            json!(["Inspect", true, 4]),
         ]
     );
     // `Throw` fires in batches of 2 to 3; no other transition carries the
@@ -768,7 +770,7 @@ fn break_one_at_the_minimum_is_refused_below_minimum() {
         refused["message"]
             .as_str()
             .unwrap()
-            .ends_with("keeps 2: 2 are present and the write would leave 1"),
+            .ends_with("keeps 2, and it would be left with 1 of the 2 present"),
         "the net's words: {refused}"
     );
     assert_eq!(pots(&h.state(), "Shelf"), ["g1", "g2"]);
@@ -784,7 +786,7 @@ fn break_one_on_an_empty_shelf_does_nothing() {
     assert_eq!(
         lines[0]["result"],
         json!({"status": "nothing", "reason": "break_one has nothing to do",
-               "marking_version": 0})
+               "marking_stamp": 0, "running": false, "running_stamp": 0})
     );
 }
 
@@ -826,7 +828,7 @@ fn glaze_one_glazes_the_oldest_pot_not_glazed_in_place() {
     assert_eq!(
         h.result("press", json!({"control": "glaze_one"})),
         json!({"status": "nothing", "reason": "glaze_one has nothing to do",
-               "marking_version": state["marking_version"]})
+               "marking_stamp": state["marking_stamp"], "running": false, "running_stamp": 0})
     );
 
     let mut h = H::loaded();

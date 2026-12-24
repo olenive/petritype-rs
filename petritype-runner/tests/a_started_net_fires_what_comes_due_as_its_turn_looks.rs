@@ -1,0 +1,346 @@
+//! A started net that holds no nets takes a turn more where something
+//! came due as its turn looked (`rules/firing.md` 4, `rules/time.md` 21),
+//! as the library's run goes on and as the Python runner does: a timed
+//! transition, or a try, that comes due while the turn's choice asks its
+//! questions, after the choice read the clock, fires in the turn after,
+//! and the run then stops `no_enabled_transitions`, as it did before. It
+//! reads so only on a clock that moves, where one of its transitions
+//! declares a timing or more than one try, and never twice in a row.
+//!
+//! Each net is loaded on a simulated clock that moves at rate 1 on real
+//! time the test moves by hand. `Peek`, beside, reads external state, so
+//! its guard is asked in every turn's piece of work; it says no, and, once
+//! the test arms it, moves real time on by the wait at its first call, or
+//! its first few: after the choice read the clock, and before the turn
+//! ends.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use petritype::{Clock, ExternalState, Guard, Lent, ManualTime, Net, NetBuilder, TakeArc, Timing};
+use petritype_runner::protocol::Request;
+use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
+use serde_json::{Value, json};
+
+#[path = "common/gate.rs"]
+#[allow(dead_code)]
+mod gate;
+
+use gate::{Wakes, settle};
+
+/// The start of the simulated clock.
+const START: &str = "2030-01-01T00:00:00.000Z";
+
+/// How long `Bake` waits once enabled, and `Charge` between its tries.
+const WAIT: Duration = Duration::from_secs(10);
+
+fn start() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_893_456_000)
+}
+
+/// The charge was refused.
+#[derive(Debug)]
+struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("refused")
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// `Crumbs [1] -Peek->`, inline, reading external state: its guard says
+/// no, and moves real time on by `WAIT` at each of its next `armed` calls.
+fn peek(b: &mut NetBuilder, hand: &ManualTime, armed: &Arc<AtomicUsize>) {
+    let crumbs = b.place::<u32>("Crumbs");
+    b.seed(crumbs, [1]);
+    let (hand, armed) = (hand.clone(), Arc::clone(armed));
+    b.transition(
+        "Peek",
+        (TakeArc::new(crumbs).named("crumb"),),
+        (),
+        |_: Lent<u32>| (),
+    )
+    .inline()
+    .reads_external_state(ExternalState::new().what("the oven"))
+    .guard(Guard::function("looked", ("crumb",), move |_: &u32| {
+        let left = armed.load(Ordering::SeqCst);
+        if left > 0 {
+            armed.store(left - 1, Ordering::SeqCst);
+            hand.move_on(WAIT);
+        }
+        false
+    }));
+}
+
+/// `Dough [1] -Bake-> Bread`, `Bake` inline and timed `after WAIT`, beside
+/// `Peek`.
+fn baking(hand: &ManualTime, armed: &Arc<AtomicUsize>) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let dough = b.place::<u32>("Dough");
+    let bread = b.place::<u32>("Bread");
+    b.seed(dough, [1]);
+    b.transition(
+        "Bake",
+        (TakeArc::new(dough).named("dough"),),
+        (bread.named("bread").passing_on("dough"),),
+        |dough: Lent<u32>| (dough.pass_on(),),
+    )
+    .inline()
+    .timing(Timing::after(WAIT));
+    peek(&mut b, hand, armed);
+    Ok(b.build()?)
+}
+
+/// `Bills [7] -Charge-> Paid`, `Charge` inline, its first try refused and
+/// its second, `WAIT` later, paid, beside `Peek`.
+fn charging(hand: &ManualTime, armed: &Arc<AtomicUsize>) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    let bills = b.place::<u32>("Bills");
+    let paid = b.place::<u32>("Paid");
+    b.seed(bills, [7]);
+    let tried = Arc::new(Mutex::new(false));
+    b.transition(
+        "Charge",
+        (TakeArc::new(bills).named("bill"),),
+        (paid.named("paid").passing_on("bill"),),
+        move |bill: Lent<u32>| -> Result<_, Refused> {
+            let first = !std::mem::replace(
+                &mut *tried.lock().unwrap_or_else(PoisonError::into_inner),
+                true,
+            );
+            if first {
+                return Err(Refused);
+            }
+            Ok((bill.pass_on(),))
+        },
+    )
+    .inline()
+    .tries(2)
+    .wait_between_tries(Timing::after(WAIT));
+    peek(&mut b, hand, armed);
+    Ok(b.build()?)
+}
+
+/// `Fades` and `Goes`, inline, enabled from the first and due once `WAIT`
+/// and twice `WAIT` have passed, beside `Peek`. Each reads external state,
+/// its guard saying yes only until it is due: the turn in which it comes
+/// due, having asked it before, reads that a turn more would fire it, and
+/// that turn's choice, asking again, does not bear it out.
+fn fading(hand: &ManualTime, armed: &Arc<AtomicUsize>) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    b.clock(Clock::real().source(hand.clone()));
+    for (name, waits) in [("Fades", WAIT), ("Goes", 2 * WAIT)] {
+        let light = b.place::<u32>(format!("{name} from"));
+        b.seed(light, [1]);
+        let source = hand.clone();
+        b.transition(
+            name,
+            (TakeArc::new(light).named("light"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .inline()
+        .timing(Timing::after(waits))
+        .reads_external_state(ExternalState::new().what("the light"))
+        .guard(Guard::function("lit", ("light",), move |_: &u32| {
+            source.elapsed() < waits
+        }));
+    }
+    peek(&mut b, hand, armed);
+    Ok(b.build()?)
+}
+
+struct H {
+    owner: Owner,
+    wakes: Wakes,
+    armed: Arc<AtomicUsize>,
+    next: u64,
+}
+
+impl H {
+    /// The net `make` builds on `hand`, `armed` arming `Peek`, loaded on a
+    /// simulated clock that moves at rate 1 on `hand`, or stands still.
+    fn load(make: fn(&ManualTime, &Arc<AtomicUsize>) -> Result<Net, LoadError>, moving: bool) -> H {
+        let hand = ManualTime::new(start());
+        let armed = Arc::new(AtomicUsize::new(0));
+        let arming = Arc::clone(&armed);
+        let entry = NetEntry::new("net", move |_: &Params| make(&hand, &arming));
+        let mut owner = Owner::new(vec![entry], Default::default(), Duration::from_secs(30));
+        let wakes = Wakes::of(&mut owner);
+        let mut h = H {
+            owner,
+            wakes,
+            armed,
+            next: 0,
+        };
+        let mut clock = json!({"kind": "simulated", "start": START});
+        if moving {
+            clock["rate"] = json!(1);
+        }
+        let lines = h.send("load", json!({"net": "net", "threads": 2, "clock": clock}));
+        assert_eq!(lines.last().unwrap()["result"]["status"], "loaded");
+        h
+    }
+
+    fn send(&mut self, method: &str, params: Value) -> Vec<Value> {
+        self.next += 1;
+        let input = Input::Request(Request {
+            id: self.next.to_string(),
+            method: method.into(),
+            params,
+        });
+        lines(settle(&mut self.owner, &self.wakes, input, false))
+    }
+
+    fn result(&mut self, method: &str, params: Value) -> Value {
+        let lines = self.send(method, params);
+        let last = lines.last().expect("an answer");
+        assert!(last.get("result").is_some(), "{method}: {lines:#?}");
+        last["result"].clone()
+    }
+
+    /// The labels of the tokens of `place`.
+    fn values(&mut self, place: &str) -> Vec<Value> {
+        let state = self.result("get_state", json!({}));
+        state["marking"]["places"][place]["tokens"]
+            .as_array()
+            .expect("a place")
+            .iter()
+            .map(|token| token["label"].clone())
+            .collect()
+    }
+
+    /// `start`, then each tick the run asks for, each a turn, until it
+    /// asks for none: what was told, and how many ticks it asked for. Fails
+    /// past five, where the run spins.
+    fn start_counting(&mut self, case: &str) -> (Vec<Value>, usize) {
+        self.next += 1;
+        let start = Input::Request(Request {
+            id: self.next.to_string(),
+            method: "start".into(),
+            params: json!({}),
+        });
+        let mut told = lines(self.owner.handle(start));
+        let mut ticks = 0;
+        while self.owner.wants_tick() {
+            ticks += 1;
+            assert!(ticks <= 5, "{case}: the run spins: {told:#?}");
+            told.extend(lines(self.owner.handle(Input::Tick)));
+        }
+        (told, ticks)
+    }
+}
+
+fn lines(outgoing: Vec<Outgoing>) -> Vec<Value> {
+    outgoing
+        .into_iter()
+        .filter_map(|outgoing| match outgoing {
+            Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+            Outgoing::Exit => None,
+        })
+        .collect()
+}
+
+/// The params of the one `execution_stopped` of `lines`.
+fn stopped(lines: &[Value]) -> Value {
+    let found: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["method"] == "execution_stopped")
+        .map(|line| &line["params"])
+        .collect();
+    assert_eq!(found.len(), 1, "{lines:#?}");
+    found[0].clone()
+}
+
+/// `Bake` comes due as the run's first turn asks `Peek`'s guard, after
+/// the choice read the clock: the turn fires nothing, and the run takes a
+/// turn more, which fires `Bake`, then stops as it did, nothing waited
+/// for.
+#[test]
+fn a_timed_transition_that_comes_due_as_the_turn_looks_fires_in_a_turn_more() {
+    let mut h = H::load(baking, true);
+    h.armed.store(1, Ordering::SeqCst);
+    let (told, _) = h.start_counting("baking");
+    assert_eq!(
+        h.values("Bread"),
+        [json!("1")],
+        "Bake fired in a turn more: {told:#?}"
+    );
+    assert!(h.values("Dough").is_empty());
+    let found = stopped(&told);
+    assert_eq!(
+        (&found["reason"], found.get("waiting")),
+        (&json!("no_enabled_transitions"), None),
+        "{found}"
+    );
+    assert_eq!(h.armed.load(Ordering::SeqCst), 0, "Peek moved the clock");
+}
+
+/// `Charge`'s next try comes due as the run's first turn asks `Peek`'s
+/// guard, after the turn launched the tries due and its choice read the
+/// clock: the turn launches nothing, and the run takes a turn more, which
+/// launches the try, paid.
+#[test]
+fn a_try_that_comes_due_as_the_turn_looks_launches_in_a_turn_more() {
+    let mut h = H::load(charging, true);
+    let tried = h.result("fire", json!({"transition": "Charge"}));
+    assert_eq!(
+        tried["firings"][0]["transition"], "Charge",
+        "the first try: {tried}"
+    );
+    let state = h.result("get_state", json!({}));
+    assert_eq!(
+        state["transitions"]["Charge"]["between_tries"]
+            .as_array()
+            .map(Vec::len),
+        Some(1),
+        "{state}"
+    );
+    h.armed.store(1, Ordering::SeqCst);
+    let (told, _) = h.start_counting("charging");
+    assert_eq!(
+        h.values("Paid"),
+        [json!("7")],
+        "the try launched in a turn more: {told:#?}"
+    );
+    let found = stopped(&told);
+    assert_eq!(
+        (&found["reason"], found.get("waiting")),
+        (&json!("no_enabled_transitions"), None),
+        "{found}"
+    );
+}
+
+/// `Fades` comes due as the run's first turn looks, and `Goes` as its
+/// second does. The first turn fires nothing and reads that a turn more
+/// would fire `Fades`, so it takes one; that turn fires nothing either,
+/// and reads the same of `Goes`, but the run stops rather than going on
+/// again: one turn more, never two in a row. On a clock that stands still
+/// nothing comes due as a turn looks, so the run reads nothing and stops at
+/// once, waiting for the clock.
+#[test]
+fn a_turn_more_reads_where_the_clock_moves_and_never_twice_in_a_row() {
+    for (moving, more, reason) in [(true, 1, "no_enabled_transitions"), (false, 0, "waiting")] {
+        let case = format!("the clock moving: {moving}");
+        let mut h = H::load(fading, moving);
+        h.armed.store(2, Ordering::SeqCst);
+        let (told, ticks) = h.start_counting(&case);
+        assert_eq!(ticks, more, "{case}: turns more: {told:#?}");
+        assert!(
+            !told.iter().any(|line| line["method"] == "launched"),
+            "{case}: {told:#?}"
+        );
+        let found = stopped(&told);
+        assert_eq!(found["reason"], reason, "{case}: {found}");
+        assert_eq!(
+            h.armed.load(Ordering::SeqCst),
+            1 - more,
+            "{case}: each turn asked Peek once"
+        );
+    }
+}

@@ -1,25 +1,25 @@
 //! Integration tests for wiring by name (DESIGN §4.4, §4.5).
 //!
 //! A struct with one field per input derives `Inputs`, and the struct of
-//! arcs it generates is one input position: the body takes the struct, and
-//! the net sees the fields' arcs, in field order, as if they had been
-//! written in the tuple one by one. A struct a body returns derives
-//! `Outputs`, and the struct of outputs it generates is the whole of the
-//! transition's outputs: each field's tokens go to the place wired to its
-//! name. What is tested here is that promise (the order, the kinds, the
-//! loans, a failure's tokens put back, a token passed on, the build
-//! checks, the read API, the return forms)
-//! and the by-name part of it: the fields are matched by name, whatever
-//! order a literal writes them in. The acceptance test is a till, written
-//! by name: fourteen inputs and thirteen outputs, past the tuples' cap.
+//! arcs it generates is one input position: the transition function takes
+//! the struct, and the net sees the fields' arcs, in field order, as if
+//! they had been written in the tuple one by one. A struct a function
+//! returns derives `Outputs`, and the struct of outputs it generates is the
+//! whole of the transition's outputs: each field's tokens go to the place
+//! wired to its name. What is tested here is that promise (the order, the
+//! kinds, the loans, a failure's tokens put back, a token passed on, the
+//! build checks, the read API, the return forms) and the by-name part of
+//! it: the fields are matched by name, whatever order a literal writes them
+//! in. The acceptance test is a till, written by name: fourteen inputs and
+//! thirteen outputs, past the tuples' cap.
 
 use std::collections::BTreeMap;
 
 use petritype::{
     ArcInfo, ArcKind, BuildError, Count, Does, Event, FailureKind, Filter, FiringId, InputToken,
-    Inputs, Lent, Net, NetBuilder, NetError, OutputArc, OutputDistribution, Outputs, Param,
-    PlaceId, PlaceRef, PlacedToken, ReadArc, ResetArc, Routed, SurveyArc, TakeArc, TokenId,
-    TransitionBody, TransitionId,
+    Inputs, Lent, Net, NetBuilder, NetError, OutputArc, Outputs, Param, PlaceId, PlaceRef,
+    PlacedToken, ReadArc, ResetArc, Routed, SurveyArc, TakeArc, TokenId, TransitionFn,
+    TransitionId,
 };
 
 mod support;
@@ -59,7 +59,7 @@ struct Transfer<'a> {
 #[derive(Inputs)]
 #[expect(
     dead_code,
-    reason = "its bodies here check how its arcs are declared, and read nothing"
+    reason = "its functions here check how its arcs are declared, and read nothing"
 )]
 struct Quote<'a> {
     from: Lent<'a, u32>,
@@ -102,6 +102,7 @@ struct Basket<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Rate(u32);
 
 /// A vote passed on, and a total and a leader that go back changed.
@@ -205,8 +206,9 @@ fn fields_are_wired_by_name_and_listed_in_declaration_order() {
 }
 
 /// Each field takes any kind that hands over its shape, a parameter
-/// included, and the body is handed what each kind hands over: a loan from
-/// an arc that takes, a reference from a read, a value from a parameter.
+/// included, and the transition function is handed what each kind hands
+/// over: a loan from an arc that takes, a reference from a read, a value
+/// from a parameter.
 #[test]
 fn every_kind_fills_a_field_of_its_shape() {
     let mut b = NetBuilder::new();
@@ -425,11 +427,11 @@ fn a_wiring_is_a_value_that_can_be_reused() {
 
 // ----- what the engine does with the arcs ---------------------------------
 
-/// A failing body has back what the struct's arcs took, a reset arc's whole
-/// place included, each where it was with its id; what they only read was never
-/// taken.
+/// A failing transition function has back what the struct's arcs took, a
+/// reset arc's whole place included, each where it was with its id; what
+/// they only read was never taken.
 #[test]
-fn a_failing_body_has_back_what_the_fields_took() {
+fn a_failing_transition_function_has_back_what_the_fields_took() {
     let mut b = NetBuilder::new();
     let ones = b.place::<u32>("Ones");
     let many = b.place::<u32>("Many");
@@ -463,7 +465,7 @@ fn a_failing_body_has_back_what_the_fields_took() {
         .collect();
     let pairs_before = ids(&net, pairs);
 
-    let failure = net.fire_and_wait(jam).expect_err("the body fails");
+    let failure = net.fire_and_wait(jam).expect_err("the function fails");
     assert!(matches!(failure, NetError::FiringFailed(_)));
     let after: Vec<_> = [ones, many]
         .iter()
@@ -482,51 +484,61 @@ fn a_failing_body_has_back_what_the_fields_took() {
     assert_eq!(net.count(notes.id()), 1);
 }
 
-/// The shared-place check counts the arcs inside a struct as any others,
-/// within it and against the rest of the tuple.
+/// Arcs inside a struct share a place as any others do, within it and with
+/// the rest of the tuple: each has a token of its own.
 #[test]
-fn a_read_beside_another_arc_on_its_place_through_a_struct_is_refused() {
+fn a_read_beside_another_arc_on_its_place_through_a_struct_has_a_token_of_its_own() {
     let mut b = NetBuilder::new();
     let accounts = b.place::<u32>("Accounts");
     let notes = b.place::<String>("Notes");
-    b.transition(
-        "Self Transfer",
-        (QuoteArcs {
-            from: TakeArc::new(accounts),
-            to: ReadArc::new(accounts),
-            note: TakeArc::new(notes),
-        },),
-        (),
-        |_: Quote<'_>| (),
-    );
-    assert!(matches!(
-        b.build(),
-        Err(BuildError::ArcCannotSharePlace { ref transition, ref place, kind: READ })
-            if transition == "Self Transfer" && place == "Accounts"
-    ));
+    let seen = b.place::<(u32, u32)>("Seen");
+    b.seed(accounts, [1, 2]);
+    b.seed(notes, [String::from("n")]);
+    let quote = b
+        .transition(
+            "Self Transfer",
+            (QuoteArcs {
+                from: TakeArc::new(accounts),
+                to: ReadArc::new(accounts),
+                note: TakeArc::new(notes),
+            },),
+            (seen.named("seen"),),
+            |q: Quote<'_>| ((*q.from, *q.to),),
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(quote).unwrap();
+    let (_, made) = net.tokens(seen.id()).next().unwrap();
+    assert_eq!(made.downcast_ref::<(u32, u32)>(), Some(&(1, 2)));
+    assert_eq!(net.count(accounts.id()), 1, "the read token stays");
 
     let mut b = NetBuilder::new();
     let checking = b.place::<u32>("Checking");
     let savings = b.place::<u32>("Savings");
     let notes = b.place::<String>("Notes");
-    b.transition(
-        "Twice",
-        (
-            TransferArcs {
-                from: TakeArc::new(checking),
-                to: TakeArc::new(savings),
-                note: TakeArc::new(notes),
+    b.seed(checking, [1]);
+    b.seed(savings, [2]);
+    b.seed(notes, [String::from("taken"), String::from("read")]);
+    let twice = b
+        .transition(
+            "Twice",
+            (
+                TransferArcs {
+                    from: TakeArc::new(checking),
+                    to: TakeArc::new(savings),
+                    note: TakeArc::new(notes),
+                },
+                ReadArc::new(notes).named("notes"),
+            ),
+            (),
+            |t: Transfer<'_>, read: &String| {
+                assert_eq!((t.note.as_str(), read.as_str()), ("taken", "read"));
             },
-            ReadArc::new(notes).named("notes"),
-        ),
-        (),
-        |_: Transfer<'_>, _: &String| (),
-    );
-    assert!(matches!(
-        b.build(),
-        Err(BuildError::ArcCannotSharePlace { ref place, kind: READ, .. })
-            if place == "Notes"
-    ));
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(twice).unwrap();
+    assert_eq!(net.count(notes.id()), 1);
 }
 
 /// `assert_no_source_transitions` counts the arcs inside a struct that
@@ -736,7 +748,7 @@ fn each_field_goes_to_the_place_wired_to_its_name() {
 }
 
 /// `Result<Sale, E>` wraps the named form as it wraps the others: `Ok` is
-/// distributed by name, `Err` fails the firing and writes nothing.
+/// given by name, `Err` fails the firing and writes nothing.
 #[test]
 fn a_result_of_a_named_return_is_failure_or_outputs() {
     let mut b = NetBuilder::new();
@@ -797,12 +809,13 @@ struct Seller {
     sell: TransitionId,
 }
 
-/// One net around any body that takes a `Basket` and returns a `Sale`, or a
-/// `Result` of one: a builder generic over the body through the public
-/// `TransitionBody` bound, the marker inferred at each call.
-fn sell_with<B, M>(body: B) -> Seller
+/// One net around any transition function that takes a `Basket` and returns
+/// a `Sale`, or a `Result` of one: a builder generic over the function
+/// through the public `TransitionFn` bound, the marker inferred at each
+/// call.
+fn sell_with<B, M>(function: B) -> Seller
 where
-    B: TransitionBody<(BasketWiring,), SaleOutputs, M>,
+    B: TransitionFn<(BasketWiring,), SaleOutputs, M>,
 {
     let mut b = NetBuilder::new();
     let ones = b.place::<u32>("Ones");
@@ -830,7 +843,7 @@ where
         discount: OutputArc::new(discounts).at_most(1),
         lines: OutputArc::new(lines).at_most_any(),
     };
-    let sell = b.transition("Sell", (inputs,), outputs, body).id();
+    let sell = b.transition("Sell", (inputs,), outputs, function).id();
     Seller {
         net: b.build().unwrap(),
         ones,
@@ -848,13 +861,13 @@ fn ids<T>(net: &Net, place: PlaceRef<T>) -> Vec<TokenId> {
     net.tokens(place.id()).map(|(id, _)| id).collect()
 }
 
-/// A builder generic over the body takes a plain function and a failing
-/// one through the same named wiring. The plain one fires and writes by
-/// name. The failing one has back what the takes took, the token the
-/// filter chose included, each where it was with its id; the survey and the
-/// read took nothing, and nothing was written.
+/// A builder generic over the transition function takes a plain function
+/// and a failing one through the same named wiring. The plain one fires and
+/// writes by name. The failing one has back what the takes took, the token
+/// the filter chose included, each where it was with its id; the survey and
+/// the read took nothing, and nothing was written.
 #[test]
-fn a_builder_generic_over_the_body_takes_a_plain_body_and_a_failing_one() {
+fn a_builder_generic_over_the_transition_function_takes_a_plain_function_and_a_failing_one() {
     fn sell(x: Basket<'_>) -> Sale {
         Sale {
             total: *x.one * x.rate.0 + x.every.into_iter().sum::<u32>(),
@@ -893,7 +906,7 @@ fn a_builder_generic_over_the_body_takes_a_plain_body_and_a_failing_one() {
     let failure = jammed
         .net
         .fire_and_wait(jammed.sell)
-        .expect_err("the body fails");
+        .expect_err("the function fails");
     assert!(matches!(failure, NetError::FiringFailed(_)));
     let events: Vec<Event> = timeless(jammed.net.drain_events());
     assert_eq!(
@@ -920,7 +933,7 @@ fn a_builder_generic_over_the_body_takes_a_plain_body_and_a_failing_one() {
             Event::Failed {
                 firing: FiringId::new(1),
                 transition: jammed.sell,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: std::fmt::Error.to_string(),
                 put_back: vec![
                     placed(0, jammed.ones.id(), one[0]),
@@ -941,40 +954,10 @@ fn a_builder_generic_over_the_body_takes_a_plain_body_and_a_failing_one() {
     assert_eq!(jammed.net.count(jammed.totals.id()), 0, "nothing written");
 }
 
-/// An output distribution function may return a named struct: the body
-/// keeps its own return type, and the function decides the form.
-#[test]
-fn an_output_distribution_function_may_return_by_name() {
-    let mut b = NetBuilder::new();
-    let baskets = b.place::<Vec<String>>("Baskets");
-    let totals = b.place::<u32>("Totals");
-    let discounts = b.place::<String>("Discounts");
-    let lines = b.place::<String>("Lines");
-    b.seed(baskets, [vec![s("tea"), s("cake")]]);
-    let count = |basket: Lent<Vec<String>>| basket.len() as u32;
-    b.transition(
-        "Count",
-        (TakeArc::new(baskets).named("baskets"),),
-        SaleArcs {
-            total: totals,
-            discount: OutputArc::new(discounts).at_most(1),
-            lines: OutputArc::new(lines).at_most_any(),
-        },
-        count.output_distribution(|n: u32| Sale {
-            total: n,
-            discount: None,
-            lines: vec![],
-        }),
-    );
-    let mut net = b.build().unwrap();
-    net.step_one().unwrap();
-    assert_eq!(values(&net, totals), [2]);
-}
-
 /// A struct that derives both `Routed` and `Outputs` is never ambiguous:
-/// returned to a tuple of outputs it is routed whole, as a leaf, to the
-/// place of its own type; returned to its own struct of outputs, its fields
-/// are wired by name.
+/// returned to a tuple of outputs it is routed whole, as a leaf, by its own
+/// type; returned to its own struct of outputs, its fields are wired by
+/// name.
 #[test]
 fn a_struct_that_is_both_routed_and_named_is_read_by_its_outputs() {
     let mut b = NetBuilder::new();
@@ -1038,6 +1021,7 @@ fn a_struct_that_is_both_routed_and_named_is_read_by_its_outputs() {
 
 /// The till's price list: cents per item.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Prices(BTreeMap<String, u32>);
 
 /// `Serve`'s inputs, fourteen of them: the order, the till's marker, the
@@ -1087,8 +1071,8 @@ const PRODUCTS: [&str; 11] = [
 
 /// `Serve`: prices `"Ada: milk, bread"` from the shelves, and asks for a
 /// restock of every shelf the order takes the last item of. The shelves are
-/// surveyed, so the order is priced from what they hold, which the body
-/// does not change.
+/// surveyed, so the order is priced from what they hold, which the
+/// transition function does not change.
 fn serve(t: Till<'_>) -> Served {
     let shelves = [
         t.shelf_1, t.shelf_2, t.shelf_3, t.shelf_4, t.shelf_5, t.shelf_6, t.shelf_7, t.shelf_8,
@@ -1265,7 +1249,7 @@ fn the_till_serves_by_name_with_fourteen_inputs_and_thirteen_outputs() {
 
     // With `Orders` empty, `Serve` is not enabled however full the shelves.
     stock(&mut till);
-    assert!(!till.net.is_enabled(till.serve));
+    assert!(!till.net.transition_status(till.serve).unwrap().enabled);
     assert_eq!(till.net.step_one().unwrap(), None);
 
     // Ada takes milk and bread from shelves of two: one receipt, one
@@ -1296,7 +1280,10 @@ fn the_till_serves_by_name_with_fourteen_inputs_and_thirteen_outputs() {
         1
     );
     assert_eq!(values(&till.net, till.served), ["Ada", "Bo"]);
-    assert!(!till.net.is_enabled(till.serve), "no order left");
+    assert!(
+        !till.net.transition_status(till.serve).unwrap().enabled,
+        "no order left"
+    );
 }
 
 /// A failing `Serve` has back the order, which it took, and nothing else:
@@ -1344,7 +1331,7 @@ fn a_failing_till_has_back_the_order_and_nothing_else() {
             Event::Failed {
                 firing: FiringId::new(1),
                 transition: till.serve,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: std::fmt::Error.to_string(),
                 put_back: vec![placed(0, till.orders.id(), order)],
                 abandoned: false,

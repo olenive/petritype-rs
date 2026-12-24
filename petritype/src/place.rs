@@ -1,12 +1,13 @@
 //! Erased token storage and the per-place vtable of monomorphised functions.
 
 use std::any::{Any, TypeId, type_name};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
-use crate::ids::{PlaceId, TokenId, TransitionId};
+use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::index::KeyValues;
 use crate::keys::KeysVtable;
 use crate::nested::{NestedVtable, Stepping};
@@ -16,23 +17,23 @@ use crate::style::{PlaceStyle, StyleFn};
 /// A token as the net stores it: type-erased, behind a pointer that can be
 /// shared between threads, and safe to move to another thread with the net.
 ///
-/// Shared so that a body on another thread can hold a share of a token
-/// while the engine keeps it: a firing holds a share of each token it took,
-/// beside the one its place keeps ([`Taken`]), and of each token it reads,
-/// which stays in its place's queue, until it lands. So a token in a queue
-/// that anything else holds a share of is being read ([`is_read`]). Every
-/// path that changes a token where it lies takes exclusive access through
-/// [`exclusive`], which a token being read is refused, and each such path
-/// passes the token over or refuses the act.
+/// Shared so that a transition function on another thread can hold a share
+/// of a token while the engine keeps it: a firing holds a share of each
+/// token it took, beside the one its place keeps ([`Taken`]), and of each
+/// token it reads, which stays in its place's queue, until it lands. So a
+/// token in a queue that anything else holds a share of is being read
+/// ([`is_read`]). Every path that changes a token where it lies takes
+/// exclusive access through [`exclusive`], which a token being read is
+/// refused, and each such path passes the token over or refuses the act.
 pub(crate) type ErasedToken = Arc<dyn Any + Send + Sync>;
 
 /// Whether a token in a place's queue is being read: a firing in flight
 /// holds a share of it. Only the engine's thread makes a share, at a
 /// launch, so a token found free stays free until the engine reads it
-/// again. Beside every share a body's thread holds, the net keeps one of
-/// its own until it lands the firing, or finds that thread done with a
-/// firing that failed, so a token comes free on the engine's thread alone,
-/// at a call on the net, and never as another thread lets go.
+/// again. Beside every share a transition function's thread holds, the net
+/// keeps one of its own until it lands the firing, or finds that thread
+/// done with a firing that failed, so a token comes free on the engine's
+/// thread alone, at a call on the net, and never as another thread lets go.
 pub(crate) fn is_read(token: &ErasedToken) -> bool {
     Arc::strong_count(token) > 1
 }
@@ -52,7 +53,8 @@ pub(crate) fn exclusive(token: &mut ErasedToken) -> Option<&mut (dyn Any + Send 
 ///
 /// If the token is not a `T`, which the typed handle that chose it rules
 /// out, or if anything else holds a share of it, which nothing does: a
-/// parameter's clone is made for one firing and handed to its body alone.
+/// parameter's clone is made for one firing and handed to its transition
+/// function alone.
 pub(crate) fn into_value<T: Send + Sync + 'static>(token: ErasedToken) -> T {
     let token = token
         .downcast::<T>()
@@ -294,9 +296,136 @@ pub(crate) struct Taken {
     pub(crate) arrival: Arrival,
     /// The place's share of it.
     pub(crate) value: ErasedToken,
-    /// Its key values when it was taken, which it is indexed by again if
-    /// it comes back; `None` for a place without keys.
-    pub(crate) keys: Option<KeyValues>,
+    /// Its key values, kept beside it in its place and taken with it, which
+    /// it is indexed by again if it comes back.
+    pub(crate) keys: KeptKeys,
+}
+
+/// What a place keeps of a token's keys beside it.
+pub(crate) enum KeptKeys {
+    /// Its key values, as they were last worked out: `None` for a place that
+    /// declares no keys, and for a token whose keys could not be worked out
+    /// again after a net it carries changed, which rests without keys until
+    /// a later change gives it lawful ones (`rules/nets-and-tokens.md` 12).
+    Known(Option<KeyValues>),
+    /// A net the token carries changed in the call under way, and its keys
+    /// are to be worked out again (rule 9): by the first read of them, or
+    /// else as the call ends ([`Net::one_call`]).
+    Stale(Box<StaleKeys>),
+}
+
+/// Keys to be worked out again, asked for once, whoever reads them first:
+/// a reading takes a net by a shared borrow.
+pub(crate) struct StaleKeys {
+    /// The net that holds the place, and the place there, which a key that
+    /// fails names.
+    net: NetId,
+    place: PlaceId,
+    worked: OnceLock<Result<Option<KeyValues>, Box<crate::KeyRefused>>>,
+    /// Whether the failure of one that failed was handed on, to be told.
+    told: AtomicBool,
+}
+
+impl KeptKeys {
+    /// Keys to be worked out again, of a token of `place`, a place of `net`.
+    pub(crate) fn stale(net: NetId, place: PlaceId) -> KeptKeys {
+        KeptKeys::Stale(Box::new(StaleKeys {
+            net,
+            place,
+            worked: OnceLock::new(),
+            told: AtomicBool::new(false),
+        }))
+    }
+
+    pub(crate) fn is_stale(&self) -> bool {
+        matches!(self, KeptKeys::Stale(_))
+    }
+
+    /// Whether they are to be worked out again and nothing has read them
+    /// since.
+    pub(crate) fn is_unread(&self) -> bool {
+        matches!(self, KeptKeys::Stale(stale) if stale.worked.get().is_none())
+    }
+
+    /// The key values the index holds the token by: `None` too for keys to
+    /// be worked out again, which are in no posting.
+    pub(crate) fn indexed(&self) -> Option<&KeyValues> {
+        match self {
+            KeptKeys::Known(values) => values.as_ref(),
+            KeptKeys::Stale(_) => None,
+        }
+    }
+
+    /// The key values of the token `token`, `value`, of the place `meta`
+    /// describes, worked out now where they are to be: `None` for a place
+    /// that declares none, and for a token without lawful ones.
+    pub(crate) fn read(
+        &self,
+        meta: &PlaceMeta,
+        token: TokenId,
+        value: &ErasedToken,
+    ) -> Option<&KeyValues> {
+        match self {
+            KeptKeys::Known(values) => values.as_ref(),
+            KeptKeys::Stale(stale) => stale
+                .worked
+                .get_or_init(|| {
+                    crate::net::checked_keys(stale.net, stale.place, meta, &**value).map_err(
+                        |mut refused| {
+                            refused.token = Some(token);
+                            refused
+                        },
+                    )
+                })
+                .as_ref()
+                .ok()?
+                .as_ref(),
+        }
+    }
+
+    /// The key values, where they are known or a read worked them out;
+    /// nothing is asked.
+    pub(crate) fn worked_out(&self) -> Option<&KeyValues> {
+        match self {
+            KeptKeys::Known(values) => values.as_ref(),
+            KeptKeys::Stale(stale) => stale.worked.get()?.as_ref().ok()?.as_ref(),
+        }
+    }
+
+    /// What keys to be worked out again came to, once they were: their
+    /// values, `None` for a token whose keys failed, which rests without
+    /// keys. `None` while nothing has worked them out, and for keys known.
+    pub(crate) fn settled(&self) -> Option<Option<KeyValues>> {
+        let KeptKeys::Stale(stale) = self else {
+            return None;
+        };
+        Some(stale.worked.get()?.as_ref().ok().cloned().flatten())
+    }
+
+    /// What a key failed with as a read worked the keys out, handed on once.
+    pub(crate) fn untold_failure(&self) -> Option<crate::KeyRefused> {
+        let KeptKeys::Stale(stale) = self else {
+            return None;
+        };
+        let refused = stale.worked.get()?.as_ref().err()?;
+        (!stale.told.swap(true, Ordering::Relaxed)).then(|| (**refused).clone())
+    }
+
+    /// Whether [`untold_failure`](KeptKeys::untold_failure) would hand one
+    /// on: a look, after which it is still to be told.
+    pub(crate) fn has_untold_failure(&self) -> bool {
+        matches!(self, KeptKeys::Stale(stale)
+            if stale.worked.get().is_some_and(Result::is_err)
+                && !stale.told.load(Ordering::Relaxed))
+    }
+}
+
+impl Taken {
+    /// Its key values, for the place `meta` describes, as
+    /// [`KeptKeys::read`] reads them.
+    pub(crate) fn read_keys(&self, meta: &PlaceMeta) -> Option<&KeyValues> {
+        self.keys.read(meta, self.token, &self.value)
+    }
 }
 
 impl PlaceSlot {
@@ -334,6 +463,15 @@ impl PlaceSlot {
         self.holding().room
     }
 
+    /// The key values of the token at `at`, as they are kept beside it, worked
+    /// out now only where a net it carries changed in the call under way and
+    /// nothing read them since: `None` for a place that declares no keys, for
+    /// a token that rests without them, and for no such position.
+    pub(crate) fn keys_at(&self, at: usize) -> Option<&KeyValues> {
+        let (token, value) = self.tokens.get(at)?;
+        self.tokens.kept_at(at)?.read(&self.meta, *token, value)
+    }
+
     /// The index of `token` in this place, or `None` if it holds no such
     /// token.
     pub(crate) fn position(&self, token: TokenId) -> Option<usize> {
@@ -360,10 +498,11 @@ impl PlaceSlot {
         self.taken.remove(at)
     }
 
-    /// Puts a token a failed firing took back where it stood among the
-    /// tokens here.
-    pub(crate) fn put_back(&mut self, token: TokenId, value: ErasedToken, arrival: Arrival) {
-        self.tokens.put_back(token, value, arrival);
+    /// Puts a token a firing took back where it stood among the tokens
+    /// here, with its key values: a failed firing's, or one passed on back.
+    pub(crate) fn put_back(&mut self, taken: Taken) {
+        self.tokens
+            .put_back(taken.token, taken.value, taken.arrival, taken.keys);
     }
 
     /// A deep copy of this place (the same tokens under the same ids), or
@@ -385,7 +524,7 @@ impl PlaceSlot {
             // `meta.clone()` would be the metadata's own `Clone`, which is
             // what is wanted here but reads like a typo.
             meta: Clone::clone(&self.meta),
-            tokens: self.tokens.copied(clone),
+            tokens: self.tokens.copied(&self.meta, clone),
             // A copy reads the marking as it stands, without the tokens
             // firings in flight took or the room they hold.
             taken: Vec::new(),
@@ -408,16 +547,25 @@ pub(crate) fn count_u32(count: usize) -> u32 {
 pub(crate) struct Arrival(pub(crate) u64);
 
 /// A place's free tokens as `(id, token)`, in order of arrival, oldest
-/// first, each with when it arrived.
+/// first, each with when it arrived and its key values.
 ///
 /// It reads as the queue it keeps (`Deref`), and is changed only through
-/// its own methods, which keep each token's arrival beside it: a token joins
-/// at the back as the newest, and one a failed firing took goes back where
-/// its arrival puts it. A token is found by id through its arrival, by
-/// binary search.
+/// its own methods, which keep each token's arrival and key values beside
+/// it: a token joins at the back as the newest, and one a failed firing
+/// took goes back where its arrival puts it. A token is found by id through
+/// its arrival, by binary search.
 #[derive(Default)]
 pub(crate) struct Queue {
     tokens: VecDeque<(TokenId, ErasedToken)>,
+    /// Beside each token in `tokens`, at the same position, the values of
+    /// its place's keys: worked out as it landed, and again when a net it
+    /// carries changed (`rules/nets-and-tokens.md` 9), so that every reader
+    /// reads them here.
+    keys: VecDeque<KeptKeys>,
+    /// The arrivals of the tokens whose keys are to be worked out again
+    /// ([`KeptKeys::Stale`]), which are in no posting of the index: a search
+    /// of the index reads them beside it.
+    stale: BTreeSet<Arrival>,
     /// When each token in `tokens` arrived, by id.
     arrivals: HashMap<TokenId, Arrival>,
     /// The arrival the next token to join is given. Never wound back, so a
@@ -429,31 +577,70 @@ pub(crate) struct Queue {
 /// Why a token in a queue always has an arrival.
 const ARRIVED: &str = "every token in a queue has its arrival";
 
+/// A token taken out of its queue.
+pub(crate) struct Removed {
+    /// Its id.
+    pub(crate) token: TokenId,
+    /// Its value.
+    pub(crate) value: ErasedToken,
+    /// When it arrived in the place.
+    pub(crate) arrival: Arrival,
+    /// The keys kept beside it ([`Queue::kept_at`]).
+    pub(crate) keys: KeptKeys,
+}
+
 impl Queue {
-    /// Adds a token at the back, as the newest, and gives when it arrived.
-    pub(crate) fn push_back(&mut self, token: TokenId, value: ErasedToken) -> Arrival {
+    /// Adds a token at the back, as the newest, with its key values, and
+    /// gives when it arrived.
+    pub(crate) fn push_back(
+        &mut self,
+        token: TokenId,
+        value: ErasedToken,
+        keys: Option<KeyValues>,
+    ) -> Arrival {
         let arrival = Arrival(self.next);
         self.next += 1;
         self.arrivals.insert(token, arrival);
         self.tokens.push_back((token, value));
+        self.keys.push_back(KeptKeys::Known(keys));
         arrival
     }
 
-    /// Puts a token back where `arrival` puts it, before every token that
-    /// arrived after it.
-    pub(crate) fn put_back(&mut self, token: TokenId, value: ErasedToken, arrival: Arrival) {
+    /// Puts a token back, with its key values, where `arrival` puts it,
+    /// before every token that arrived after it.
+    pub(crate) fn put_back(
+        &mut self,
+        token: TokenId,
+        value: ErasedToken,
+        arrival: Arrival,
+        keys: KeptKeys,
+    ) {
+        if keys.is_stale() {
+            self.stale.insert(arrival);
+        }
         let at = self
             .tokens
             .partition_point(|(id, _)| self.arrivals[id] < arrival);
         self.arrivals.insert(token, arrival);
         self.tokens.insert(at, (token, value));
+        self.keys.insert(at, keys);
     }
 
-    /// Takes the token at `at` out, with when it arrived.
-    pub(crate) fn remove(&mut self, at: usize) -> Option<(TokenId, ErasedToken, Arrival)> {
+    /// Takes the token at `at` out, with when it arrived and its key values.
+    pub(crate) fn remove(&mut self, at: usize) -> Option<Removed> {
         let (token, value) = self.tokens.remove(at)?;
+        let keys = self
+            .keys
+            .remove(at)
+            .expect("a token has its keys beside it");
         let arrival = self.arrivals.remove(&token).expect(ARRIVED);
-        Some((token, value, arrival))
+        self.stale.remove(&arrival);
+        Some(Removed {
+            token,
+            value,
+            arrival,
+            keys,
+        })
     }
 
     /// Empties the queue: the start of an import. Arrivals go on from where
@@ -461,7 +648,36 @@ impl Queue {
     #[cfg(feature = "serde")]
     pub(crate) fn clear(&mut self) {
         self.tokens.clear();
+        self.keys.clear();
+        self.stale.clear();
         self.arrivals.clear();
+    }
+
+    /// What is kept beside the token at `at` of its keys; `None` for no such
+    /// position.
+    pub(crate) fn kept_at(&self, at: usize) -> Option<&KeptKeys> {
+        self.keys.get(at)
+    }
+
+    /// Keeps `keys` beside the token at `at`, and hands back what it had.
+    ///
+    /// # Panics
+    ///
+    /// If `at` is past the end, as indexing is.
+    pub(crate) fn set_keys(&mut self, at: usize, keys: KeptKeys) -> KeptKeys {
+        let arrival = self.arrival_at(at);
+        if keys.is_stale() {
+            self.stale.insert(arrival);
+        } else {
+            self.stale.remove(&arrival);
+        }
+        std::mem::replace(&mut self.keys[at], keys)
+    }
+
+    /// The arrivals of the tokens whose keys are to be worked out again, in
+    /// order.
+    pub(crate) fn stale(&self) -> &BTreeSet<Arrival> {
+        &self.stale
     }
 
     /// The token at `at`, its value open to change where it lies.
@@ -503,24 +719,34 @@ impl Queue {
     }
 
     /// A copy: the same tokens, each copied with `clone`, under the same ids
-    /// and arrivals.
-    pub(crate) fn copied(&self, clone: CloneFn) -> Queue {
+    /// and arrivals, with the same key values, the keys of the place `meta`
+    /// describes.
+    pub(crate) fn copied(&self, meta: &PlaceMeta, clone: CloneFn) -> Queue {
         Queue {
             tokens: self
                 .tokens
                 .iter()
                 .map(|(id, value)| (*id, clone(&**value)))
                 .collect(),
+            keys: self
+                .tokens
+                .iter()
+                .zip(&self.keys)
+                .map(|((id, value), keys)| KeptKeys::Known(keys.read(meta, *id, value).cloned()))
+                .collect(),
+            stale: BTreeSet::new(),
             arrivals: self.arrivals.clone(),
             next: self.next,
         }
     }
 
-    /// Whether every token's arrival is kept and the tokens are in order of
-    /// arrival: what the key index's check asks of each place.
+    /// Whether every token's arrival and key values are kept and the
+    /// tokens are in order of arrival: what the key index's check asks of
+    /// each place.
     #[cfg(test)]
     pub(crate) fn in_order(&self) -> bool {
         self.arrivals.len() == self.tokens.len()
+            && self.keys.len() == self.tokens.len()
             && self
                 .tokens
                 .iter()
@@ -549,13 +775,15 @@ impl<'a> IntoIterator for &'a Queue {
     }
 }
 
-/// A queue of these tokens, oldest first, as they arrive: what a load and a
-/// restored save build a place from.
-impl FromIterator<(TokenId, ErasedToken)> for Queue {
-    fn from_iter<I: IntoIterator<Item = (TokenId, ErasedToken)>>(tokens: I) -> Queue {
+/// A queue of these tokens, oldest first, as they arrive, each with its
+/// key values: what a snapshot copies a place into.
+impl FromIterator<(TokenId, ErasedToken, Option<KeyValues>)> for Queue {
+    fn from_iter<I: IntoIterator<Item = (TokenId, ErasedToken, Option<KeyValues>)>>(
+        tokens: I,
+    ) -> Queue {
         let mut queue = Queue::default();
-        for (token, value) in tokens {
-            queue.push_back(token, value);
+        for (token, value, keys) in tokens {
+            queue.push_back(token, value, keys);
         }
         queue
     }

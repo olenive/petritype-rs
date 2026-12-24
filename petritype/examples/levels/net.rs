@@ -100,9 +100,7 @@ pub fn has_fought(hero: &Hero) -> bool {
 
 /// The factory of the template `Level`: `Lobby` and `Exit Hall` its ports,
 /// `Arena` its own, all empty. Its one parameter, `reward`, a whole number,
-/// is the level's net parameter of that name; 1 when not given, which is
-/// what rebuilding a saved level starts from before its saved parameters are
-/// set.
+/// is the level's net parameter of that name; 1 when not given.
 ///
 /// # Errors
 ///
@@ -121,7 +119,7 @@ pub fn level(params: &Params) -> Result<Net, BoxedError> {
     }
     b.port(lobby);
     b.port(exit_hall);
-    b.serializable_param("reward", reward);
+    b.param("reward", reward);
     b.transition(
         "Walk In",
         (TakeArc::new(lobby).named("hero"),),
@@ -174,8 +172,8 @@ pub fn levels_builder() -> Result<NetBuilder, BoxedError> {
         Ok(templates.build(LEVEL, &params)?)
     };
     let mut b = NetBuilder::new();
-    // Its bodies touch nothing outside the net, so building it again is a
-    // true reset.
+    // Its transition functions touch nothing outside the net, so building
+    // it again is a true reset.
     b.resettable();
     let door = b.place::<Hero>("Door");
     let level_1 = b.subnet_place("Level 1", level(1)?);

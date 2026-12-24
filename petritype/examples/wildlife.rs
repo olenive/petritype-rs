@@ -258,7 +258,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let enabled = |net: &Net| {
         let names: Vec<&str> = migrations
             .into_iter()
-            .filter(|&migration| net.is_enabled(migration))
+            .filter(|&migration| net.transition_status(migration).unwrap().enabled)
             .map(|migration| transition_name(net, migration))
             .collect();
         if names.is_empty() {
@@ -718,7 +718,11 @@ mod tests {
             "Wetland's copies, then Savanna's egret"
         );
         assert!(
-            !wildlife.net.is_enabled(wildlife.spread),
+            !wildlife
+                .net
+                .transition_status(wildlife.spread)
+                .unwrap()
+                .enabled,
             "187 is not above 200"
         );
         wildlife
@@ -726,7 +730,11 @@ mod tests {
             .set_param("spread_threshold", 100_u32)
             .expect("a parameter of the net");
         assert!(
-            wildlife.net.is_enabled(wildlife.spread),
+            wildlife
+                .net
+                .transition_status(wildlife.spread)
+                .unwrap()
+                .enabled,
             "but it is above 100"
         );
     }
@@ -756,7 +764,11 @@ mod tests {
             Some(0.0),
             "1500 is not above 2000"
         );
-        assert!(net.is_firable(wildlife.migrate_forest).unwrap());
+        assert!(
+            net.transition_status(wildlife.migrate_forest)
+                .unwrap()
+                .firable
+        );
 
         net.set_param("spread_threshold", 100_u32)
             .expect("a parameter of the net");
@@ -805,7 +817,12 @@ mod tests {
         };
 
         let mut thinned = Vec::new();
-        while wildlife.net.is_enabled(wildlife.decline_forest) {
+        while wildlife
+            .net
+            .transition_status(wildlife.decline_forest)
+            .unwrap()
+            .enabled
+        {
             fire_and_land(&mut wildlife.net, wildlife.decline_forest).unwrap();
             let (name, population) = newest(&wildlife.net, forest);
             assert_eq!(name, "Deer");
@@ -815,7 +832,12 @@ mod tests {
         assert_eq!(species(&wildlife.net, forest, robin).population, 120);
 
         let mut crashed = Vec::new();
-        while wildlife.net.is_enabled(wildlife.decline_tundra) {
+        while wildlife
+            .net
+            .transition_status(wildlife.decline_tundra)
+            .unwrap()
+            .enabled
+        {
             fire_and_land(&mut wildlife.net, wildlife.decline_tundra).unwrap();
             let (name, population) = newest(&wildlife.net, tundra);
             assert_eq!(name, "Lemming");
@@ -1009,7 +1031,11 @@ mod tests {
         fire_and_land(&mut wildlife.net, wildlife.migrate_forest).unwrap();
         assert_eq!(ids(&wildlife.net, forest.id()), [fox, deer]);
         assert!(
-            !wildlife.net.is_enabled(wildlife.migrate_forest),
+            !wildlife
+                .net
+                .transition_status(wildlife.migrate_forest)
+                .unwrap()
+                .enabled,
             "no bird left in Forest"
         );
 

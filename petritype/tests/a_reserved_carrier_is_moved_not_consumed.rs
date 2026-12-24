@@ -5,10 +5,10 @@
 //! name is refused with [`NetError::CarrierBusy`], until the reservation has
 //! landed, failed or been cancelled. An arc whose tokens are all passed on,
 //! by an output arc or a reach that declares no number, moves the token, and
-//! the reservation is launched where it arrives. A read goes ahead. A body's
-//! removal of such a token from a net it holds fails its firing, in the
-//! program's words. A reservation in a net a firing holds is not reached by
-//! the program to launch or cancel it.
+//! the reservation is launched where it arrives. A read goes ahead. A
+//! transition function's removal of such a token from a net it holds fails
+//! its firing, in the program's words. A reservation in a net a firing
+//! holds is not reached by the program to launch or cancel it.
 
 mod support;
 
@@ -16,13 +16,13 @@ use petritype::control::Value;
 use petritype::{
     FailureKind, Firing, FiringInfo, Launch, Lent, Net, NetBuilder, NetError, NetId, Outcome,
     PassOn, PathStep, PlaceId, PlaceRef, Reach, ReadArc, ResetArc, Stepping, TakeArc, TokenId,
-    TransitionId,
+    TokenUse, TransitionId,
 };
 use support::gate::Gate;
 
 /// A worker: `In`, holding 1 and 2, and `Out`, both ports, and `Work`, which
 /// waits for its launch and moves a number from `In` to `Out`, two at once,
-/// its body inline; a launch with `false` fails it.
+/// its transition function inline; a launch with `false` fails it.
 fn worker() -> Net {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("In");
@@ -196,7 +196,7 @@ fn reserved_words(transition: &str, worker: NetId, carried: NetId) -> String {
         format!(", a net inside net \"{carried:?}\"")
     };
     format!(
-        "transition \"{transition}\" cannot launch now: a firing of transition \"Work\" is \
+        "transition \"{transition}\" waits for a free token: a firing of transition \"Work\" is \
          reserved in net \"{worker:?}\"{within}, which a token it would take at place \"Dock\" \
          carries, until it lands or is cancelled, and an arc that takes passes over a token whose \
          net, at any depth, has a firing reserved, unless every token the arc takes is passed on, \
@@ -225,13 +225,14 @@ fn waits(net: &mut Net, dock: PlaceId, depth: usize, t: TransitionId, name: &str
         [t],
         "depth {depth}: the carrier is in its place"
     );
-    assert_eq!(net.enabling_degree(t), 0, "depth {depth}");
-    assert!(net.is_waiting_for_free_token(t), "depth {depth}");
+    let status = net.transition_status(t).unwrap();
+    assert_eq!(status.enabling_degree, 0, "depth {depth}");
+    assert!(status.waiting_for_free_token, "depth {depth}");
     let refused = net.fire(t).unwrap_err();
     assert!(
         matches!(
             &refused,
-            NetError::CarrierBusy { transition, net: n, busy, path, reserved: true, takes: true, names, .. }
+            NetError::CarrierBusy { transition, net: n, busy, path, reserved: true, token_use: TokenUse::Take, names, .. }
                 if *transition == t && *n == worker && *busy == work
                     && names.place == "Dock"
                     && names.net == format!("{worker:?}")
@@ -257,10 +258,8 @@ fn waits(net: &mut Net, dock: PlaceId, depth: usize, t: TransitionId, name: &str
         1,
         "the reservation stands"
     );
-    let why = net.waiting().expect("something waits");
-    assert_eq!(
-        why,
-        petritype::WAITS_FOR_LAUNCH,
+    assert!(
+        matches!(net.waiting(), Some(petritype::Waiting::Launch(_))),
         "a reservation is waited for first"
     );
 }
@@ -289,8 +288,9 @@ fn a_take_waits_for_a_carrier_whose_net_has_a_firing_reserved_at_any_depth() {
             waits(&mut net, dock.id(), depth, t, "Eat");
             settle(&mut net, dock.id(), depth, how);
             assert_eq!(net.in_flight_summary().reserved, 0);
-            assert_eq!(net.enabling_degree(t), 1, "depth {depth}, {how:?}: free");
-            assert!(!net.is_waiting_for_free_token(t));
+            let status = net.transition_status(t).unwrap();
+            assert_eq!(status.enabling_degree, 1, "depth {depth}, {how:?}: free");
+            assert!(!status.waiting_for_free_token);
             let eaten = net.fire_with(t, Launch::WAIT).unwrap().expect("named");
             assert!(eaten.outcome().is_some_and(Outcome::landed), "{how:?}");
             assert_eq!(net.count(dock.id()), 0, "the carrier is consumed");
@@ -341,13 +341,17 @@ fn a_take_chooses_a_free_carrier_over_a_reserved_one() {
     });
     let older = front(&net, dock.id());
     reserve(&mut net, dock.id(), 0);
-    assert_eq!(net.enabling_degree(t), 1, "one carrier is free");
+    assert_eq!(
+        net.transition_status(t).unwrap().enabling_degree,
+        1,
+        "one carrier is free"
+    );
     let eaten = net.fire_with(t, Launch::WAIT).unwrap().expect("named");
     assert!(eaten.outcome().is_some_and(Outcome::landed));
     assert_eq!(front(&net, dock.id()), older, "the reserved one stays");
     assert_eq!(net.count(dock.id()), 1);
     assert_eq!(net.in_flight_summary().reserved, 1);
-    assert_eq!(net.enabling_degree(t), 0);
+    assert_eq!(net.transition_status(t).unwrap().enabling_degree, 0);
 }
 
 // ----- Rule 3: moving is free -------------------------------------------------------
@@ -388,7 +392,11 @@ fn a_take_that_passes_on_moves_the_carrier_and_the_reservation_is_launched_where
             });
             let ids_before = ids(&net, dock.id(), depth);
             reserve(&mut net, dock.id(), depth);
-            assert_eq!(net.enabling_degree(t), 1, "depth {depth}, reset {reset}");
+            assert_eq!(
+                net.transition_status(t).unwrap().enabling_degree,
+                1,
+                "depth {depth}, reset {reset}"
+            );
             let hauled = net.fire_with(t, Launch::WAIT).unwrap().expect("named");
             assert!(hauled.outcome().is_some_and(Outcome::landed));
             assert_eq!((net.count(dock.id()), net.count(yard.id())), (0, 1));
@@ -417,9 +425,10 @@ fn ferry() -> Net {
 }
 
 /// `Board` takes a carrier from `Dock` and a ferry from `Ferries`, and its
-/// body moves the carrier onto the ferry's `Deck`, by a reach that passes it
-/// on as `reach` declares it; the ferry is passed on to `Ferries` with
-/// `whole`, else consumed. Gives the net, `Dock`, `Ferries` and `Board`.
+/// transition function moves the carrier onto the ferry's `Deck`, by a
+/// reach that passes it on as `reach` declares it; the ferry is passed on
+/// to `Ferries` with `whole`, else consumed. Gives the net, `Dock`,
+/// `Ferries` and `Board`.
 fn boarding(reach: Reach, whole: bool) -> (Net, PlaceRef<Net>, PlaceRef<Net>, TransitionId) {
     let mut b = NetBuilder::new();
     let dock = b.place_nested::<Net>("Dock");
@@ -554,7 +563,11 @@ fn an_arc_that_may_pass_on_only_some_of_its_tokens_waits() {
             mut net, dock, t, ..
         } = around(vec![worker()], |b, dock, yard, _| declare(b, dock, yard));
         reserve(&mut net, dock.id(), 0);
-        assert_eq!(net.enabling_degree(t), 0, "{what}");
+        assert_eq!(
+            net.transition_status(t).unwrap().enabling_degree,
+            0,
+            "{what}"
+        );
         assert!(
             matches!(
                 net.fire(t),
@@ -563,7 +576,11 @@ fn an_arc_that_may_pass_on_only_some_of_its_tokens_waits() {
             "{what}"
         );
         settle(&mut net, dock.id(), 0, Settle::Cancel);
-        assert_eq!(net.enabling_degree(t), 1, "{what}: free once cancelled");
+        assert_eq!(
+            net.transition_status(t).unwrap().enabling_degree,
+            1,
+            "{what}: free once cancelled"
+        );
     }
 
     for (what, reach, whole) in [
@@ -585,7 +602,11 @@ fn an_arc_that_may_pass_on_only_some_of_its_tokens_waits() {
     ] {
         let (mut net, dock, _, board) = boarding(reach, whole);
         reserve(&mut net, dock.id(), 0);
-        assert_eq!(net.enabling_degree(board), 0, "{what}");
+        assert_eq!(
+            net.transition_status(board).unwrap().enabling_degree,
+            0,
+            "{what}"
+        );
         assert!(
             matches!(
                 net.fire(board),
@@ -594,7 +615,11 @@ fn an_arc_that_may_pass_on_only_some_of_its_tokens_waits() {
             "{what}"
         );
         settle(&mut net, dock.id(), 0, Settle::Cancel);
-        assert_eq!(net.enabling_degree(board), 1, "{what}: free once cancelled");
+        assert_eq!(
+            net.transition_status(board).unwrap().enabling_degree,
+            1,
+            "{what}: free once cancelled"
+        );
     }
 }
 
@@ -617,7 +642,11 @@ fn a_read_goes_ahead_and_leaves_the_reservation_standing() {
             .id()
         });
         reserve(&mut net, dock.id(), depth);
-        assert_eq!(net.enabling_degree(t), 1, "depth {depth}");
+        assert_eq!(
+            net.transition_status(t).unwrap().enabling_degree,
+            1,
+            "depth {depth}"
+        );
         let peeked = net.fire_with(t, Launch::WAIT).unwrap().expect("named");
         assert!(peeked.outcome().is_some_and(Outcome::landed));
         assert_eq!(
@@ -630,14 +659,15 @@ fn a_read_goes_ahead_and_leaves_the_reservation_standing() {
     }
 }
 
-// ----- Rule 4: a body does not remove a busy carrier --------------------------------
+// ----- Rule 4: a transition function does not remove a busy carrier -----------------
 
-/// A body's removal, from a net it holds, of a token whose net has a firing
-/// reserved, at depth 0 and one level deeper, fails its firing in the words
-/// the program's removal is refused with, whether or not the body heeds the
-/// `Err`: nothing it wrote lands, and the reservation stands where it was.
+/// A transition function's removal, from a net it holds, of a token whose
+/// net has a firing reserved, at depth 0 and one level deeper, fails its
+/// firing in the words the program's removal is refused with, whether or
+/// not the function heeds the `Err`: nothing it wrote lands, and the
+/// reservation stands where it was.
 #[test]
-fn a_body_s_removal_of_a_carrier_with_a_reservation_fails_its_firing() {
+fn a_transition_function_s_removal_of_a_carrier_with_a_reservation_fails_its_firing() {
     for depth in [0, 1] {
         for heeds in [true, false] {
             let Around {
@@ -678,7 +708,7 @@ fn a_body_s_removal_of_a_carrier_with_a_reservation_fails_its_firing() {
             let Some(Outcome::Failed(failed)) = unseated.outcome() else {
                 panic!("depth {depth}, heeds {heeds}: {:?}", unseated.outcome());
             };
-            assert_eq!(failed.kind, FailureKind::Body);
+            assert_eq!(failed.kind, FailureKind::TransitionFunction);
             let error = failed
                 .error
                 .downcast_ref::<NetError>()
@@ -854,7 +884,7 @@ fn a_carrier_busy_refusal_names_the_nets_and_the_place_for_a_firing_in_flight_to
             &refused,
             NetError::CarrierBusy {
                 reserved: false,
-                takes: false,
+                token_use: TokenUse::Read,
                 names,
                 ..
             } if names.carrier == Some(format!("{carried:?}"))
@@ -864,7 +894,7 @@ fn a_carrier_busy_refusal_names_the_nets_and_the_place_for_a_firing_in_flight_to
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Peek\" cannot launch now: a firing of transition \"Work\" is in flight \
+            "transition \"Peek\" waits for a free token: a firing of transition \"Work\" is in flight \
              in net \"{worker:?}\", a net inside net \"{carried:?}\", which a token it would read \
              at place \"Dock\" carries, until it lands, and every arc passes over a token whose \
              net, at any depth, has a firing in flight, so that the firing lands in a net no \

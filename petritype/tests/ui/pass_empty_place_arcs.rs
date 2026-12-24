@@ -1,6 +1,6 @@
-//! The two arcs that accept an empty place hand the body every token there
-//! is, possibly none: a `ResetArc` the tokens it took, as `Vec<Lent<T>>`, a
-//! `SurveyArc` the tokens where they lie, as `Vec<&T>`.
+//! The two arcs that accept an empty place hand the transition function
+//! every token there is, possibly none: a `ResetArc` the tokens it took, as
+//! `Vec<Lent<T>>`, a `SurveyArc` the tokens where they lie, as `Vec<&T>`.
 
 use petritype::{Lent, ResetArc, NetBuilder, SurveyArc, TakeArc};
 

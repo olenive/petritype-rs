@@ -67,8 +67,8 @@ pub fn too_tired(energy: &Energy) -> bool {
 /// The hiker at the start of the day, with three energy. The places in the
 /// order `Energy`, `Trail`, `Walked`, `Pack`, `Eaten`, `Benches`,
 /// `Rested At`; the groups in the order `Walk`, `Eat`, `Rest`. It is
-/// declared resettable: its bodies touch nothing outside the net, so
-/// building it again is a true reset.
+/// declared resettable: its transition functions touch nothing outside the
+/// net, so building it again is a true reset.
 pub fn build_hike() -> Result<Net, BuildError> {
     let mut b = NetBuilder::new();
     b.resettable();

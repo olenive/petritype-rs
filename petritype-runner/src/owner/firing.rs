@@ -1,31 +1,29 @@
 //! The firing cycle (PROTOCOL.md §6.3): `fire`, `step` and a press that
 //! fires launch through the library's own calls and are answered at
-//! launch, or, with `wait`, once what they launched has ended; a body's
-//! return lands its firing; a running net fires one transition at a time.
+//! launch, or, with `wait`, once what they launched has ended; a transition
+//! function's return lands its firing; a running net fires one transition
+//! at a time.
 
-use std::collections::BTreeMap;
-use std::num::{NonZeroU32, NonZeroUsize};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
-use petritype::{
-    BodyPanicked, Firing, FiringId, Launch, Net, NetError, NetId, Outcome, Reservation,
-};
+use petritype::{FailedKey, Firing, FiringId, Launch, Net, NetError, NetId, Outcome, Reservation};
 
 use crate::errors::{CoreError, code_of};
-use crate::protocol::{ErrorCode, Fired, FiringStatus, Firings, Notification};
+use crate::protocol::{self, ErrorCode, Fired, FiringStatus, Firings, Notification};
 use crate::registry::Hosting;
 use crate::time::iso8601;
 use crate::translate;
 
-use super::address::{Found, Target, descend, descend_mut, inner_address};
+use super::address::{Found, Level, Target, descend, descend_mut, inner_address};
 use super::args::{Args, flag, optional, optional_string, u64_arg};
 use super::clock::next_due_of;
 use super::dispatch::Method;
-use super::events::AfterLaunch;
-use super::room::{Room, fits_beside, share};
+use super::events::{AfterLaunch, Flushed};
+use super::room::Room;
 use super::{
-    Loaded, Outgoing, Owner, RpcError, Waiting, lock, panic_message, path_text, push, respond,
+    ErrorData, Loaded, Outgoing, Owner, RpcError, Waiting, lock, panic_message, path_text, push,
+    respond, respond_error,
 };
 
 /// A launching call that launched nothing: the answer that says why, and,
@@ -35,21 +33,114 @@ pub(super) struct Refusal {
     error_type: &'static str,
 }
 
+impl Refusal {
+    /// The refusal of a request whose change failed a key: answered
+    /// `key_failed`, and a run that meets it stops `key_failed`.
+    fn key_failed(loaded: &Loaded, refused: &petritype::KeyRefused) -> Refusal {
+        Refusal {
+            answer: loaded.key_failed(refused),
+            error_type: super::KEY_FAILED,
+        }
+    }
+}
+
 /// A firing inside a net within the loaded one that an unnamed `fire`
 /// launched, and the real time the loaded net's source had passed then:
-/// how long it took is counted from here.
+/// how long it took, should it fail, is counted from here.
 pub(super) type InnerStart = Option<((NetId, FiringId), Duration)>;
 
-impl Owner {
-    /// How every launch on the loaded net is made: judged against the
-    /// capacity in threads `load` stated, and never waited for here.
-    pub(super) fn launch(&self) -> Launch {
-        Launch {
-            threads: NonZeroUsize::new(self.loaded_ref().room.threads() as usize),
-            wait: false,
+/// What a call that launches or cancels had done by the time it ended, for
+/// the answer to an error it met (PROTOCOL.md §6.3, §6.7).
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Done {
+    /// The launches it told, in the loaded net and the nets inside it, a
+    /// later try's and one it found due among them.
+    launches: usize,
+    /// The firings it reserved itself.
+    reservations: usize,
+    /// Whether it cancelled the firing it was asked to.
+    cancelled: bool,
+    /// Whether it launched, reserved or cancelled a firing itself, beside
+    /// what it found to land or to try.
+    own: bool,
+}
+
+impl Done {
+    /// What a call that told `launches` had done, `own` the firings of its
+    /// own part ([`Net::take_own_change`]), the one it was to cancel where it
+    /// `cancels`.
+    pub(super) fn of(launches: usize, own: &[Firing], cancels: bool) -> Done {
+        let cancelled = cancels && own.iter().any(|firing| firing.outcome().is_some());
+        let reservations = own.iter().filter(|firing| firing.is_reserved()).count();
+        Done {
+            launches,
+            reservations: if cancels { 0 } else { reservations },
+            cancelled,
+            own: cancelled || !(cancels || own.is_empty()),
         }
     }
 
+    /// `launches` alone, none of them its own.
+    fn found(launches: usize) -> Done {
+        Done {
+            launches,
+            ..Done::default()
+        }
+    }
+
+    /// Whether the request is applied though it met an error of the code
+    /// `code` ([`RpcError::applied`]): after its own change whatever the
+    /// code, and with `net_function_failed` after any launch.
+    fn applies(self, code: &ErrorCode) -> bool {
+        self.own || self.launches > 0 && *code == ErrorCode::NetFunctionFailed
+    }
+
+    /// When the error was met, as its answer says it.
+    fn when(self) -> String {
+        let counted = |count: usize, word: &str, ending: &str| match count {
+            0 => None,
+            1 => Some(format!("1 {word}")),
+            many => Some(format!("{many} {word}{ending}")),
+        };
+        let done: Vec<String> = [
+            counted(self.launches, "launch", "es"),
+            counted(self.reservations, "reservation", "s"),
+            self.cancelled.then(|| "the cancel".to_owned()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if done.is_empty() {
+            "before any launch".to_owned()
+        } else {
+            format!("after {}", done.join(" and "))
+        }
+    }
+}
+
+/// What a call that may launch came to: what it gave, its refusal, or the
+/// panic of the net's own code, a key's failure among them.
+type Called<R, E = NetError> = std::thread::Result<Result<R, E>>;
+
+/// Whether a call that came to `called` failed of its own, rather than of a
+/// key alone.
+fn failed_of_its_own<R>(called: &Called<R>) -> bool {
+    match called {
+        Ok(Ok(_)) => false,
+        Ok(Err(_)) => true,
+        Err(panic) => !panic.is::<petritype::KeyRefused>(),
+    }
+}
+
+/// How every launch on the loaded net is made: no thread limit stated, so
+/// that it is judged against the one in force in the net's tree, which
+/// `load` stated as it installed the net, and never waited for here.
+pub(super) const LAUNCH: Launch = Launch {
+    threads: None,
+    wait: false,
+};
+
+impl Owner {
     /// `fire {transition?, wait?}` (PROTOCOL.md §6.3): the transition named,
     /// or the net's choice, one deep step, answered at launch, or with
     /// `wait` once it has ended.
@@ -73,8 +164,7 @@ impl Owner {
                             format!("{act} is refused: the net has no transition {name:?}"),
                         )
                     })?;
-                let launch = self.launch();
-                let called = self.call(out, |net| net.fire_with(transition, launch));
+                let called = self.call(out, |net| net.fire_with(transition, LAUNCH));
                 self.launched(&act, called)?
             }
             None => self
@@ -95,8 +185,7 @@ impl Owner {
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
         let wait = flag(args, "wait")?;
-        let launch = self.launch();
-        let called = self.call(out, |net| net.step_with(launch));
+        let called = self.call(out, |net| net.step_with(LAUNCH));
         let firings = self.launched("a step", called)?;
         self.answer(id, firings, wait, out);
         Ok(())
@@ -124,14 +213,18 @@ impl Owner {
         let value = translate::launch_value(optional(args, "value"))
             .map_err(|message| RpcError::new(ErrorCode::InvalidParams, message))?;
         let (reservation, found, act) = self.reservation_named(args, Method::Launch)?;
-        let launch = self.launch();
         let Some(found) = found else {
-            let called = self.call(out, |net| net.launch_with(reservation, value, launch));
+            let called = self.call(out, |net| net.launch_with(reservation, value, LAUNCH));
             let fired = self.launched(&act, called)?;
             self.answer(id, vec![fired], wait, out);
             return Ok(());
         };
-        self.launch_inside(id, &found, (reservation, value, launch), &act, out)
+        let mut ended = Vec::new();
+        let (answered, keys) = self.as_one_call(|owner| {
+            owner.catch_up_first(&act, &mut ended, out)?;
+            owner.launch_inside(&found, (reservation, value), &act, &mut ended, out)
+        });
+        self.answer_inside(id, (answered, &keys), (&found, &ended), out)
     }
 
     /// `cancel {transition | firing, path?, nested_id?}` (PROTOCOL.md
@@ -152,12 +245,29 @@ impl Owner {
     ) -> Result<(), RpcError> {
         let (reservation, found, act) = self.reservation_named(args, Method::Cancel)?;
         let Some(found) = found else {
-            let called = self.call(out, |net| net.cancel(reservation));
+            let called = self.call_with(out, true, |net| net.cancel(reservation));
             let cancelled = self.launched(&act, called)?;
             self.answer(id, vec![cancelled], false, out);
             return Ok(());
         };
-        self.cancel_inside(id, &found, reservation, &act, out)
+        let mut ended = Vec::new();
+        let (answered, keys) = self.as_one_call(|owner| {
+            owner.catch_up_first(&act, &mut ended, out)?;
+            owner.cancel_inside(&found, reservation, &act, &mut ended, out)
+        });
+        self.answer_inside(id, (answered, &keys), (&found, &ended), out)
+    }
+
+    /// `work`, several calls of the library that one request makes, as one
+    /// ([`Net::begin_one_call`]): each key is asked once, as it ends, and
+    /// those that failed are given beside what `work` came to.
+    pub(super) fn as_one_call<R>(
+        &mut self,
+        work: impl FnOnce(&mut Owner) -> R,
+    ) -> (R, Vec<FailedKey>) {
+        self.loaded_mut().net.begin_one_call();
+        let done = work(self);
+        (done, self.loaded_mut().net.end_one_call())
     }
 
     /// The reservation a `launch` or a `cancel` names, `method` being
@@ -227,34 +337,32 @@ impl Owner {
     /// launching there is the runner's (PROTOCOL.md §12.3). The firing is
     /// told as an unnamed `fire` tells a firing inside: its `launched`, the
     /// `enabled`s the launch left, and its end, for it runs and lands
-    /// within the request, since no call of the loaded net lands a firing
-    /// of a net inside it. The answer is about that net, as an `inject`'s
-    /// is: its version, `path` and `nested_id`, the firing listed with its
-    /// end. The capacity in threads is the loaded tree's: the library
-    /// judges a launch made in a net inside against the bodies of that net
-    /// and of the nets inside it, so the runner first counts the bodies on
-    /// threads anywhere in the tree ([`waits_in_tree`]), and refuses as a
-    /// named `fire` is refused for want of a thread, the reservation
-    /// standing.
+    /// within the request, which is answered once it has ended. The answer
+    /// is about that net, as an `inject`'s is: its stamp, `path` and
+    /// `nested_id`, the firing listed with its end. The thread limit and
+    /// its count are the loaded tree's, as for every call the library
+    /// takes on a net a scope lends: the launch, the tries due there it
+    /// launches first, and those its wait launches as its firing lands,
+    /// are judged against the calls on threads anywhere in the tree, and a
+    /// launch that does not fit is refused as a named `fire` is, the
+    /// reservation standing. What has returned lands, and the tries due
+    /// launch, in every net of the loaded tree first
+    /// ([`catch_up_first`](Owner::catch_up_first)): a net a scope lends
+    /// reaches no net around it.
     fn launch_inside(
         &mut self,
-        id: &str,
         found: &Found,
-        (reservation, value, launch): (Reservation, petritype::control::Value, Launch),
+        (reservation, value): (Reservation, petritype::control::Value),
         act: &str,
+        ended: &mut Vec<(NetId, FiringId)>,
         out: &mut Vec<Outgoing>,
-    ) -> Result<(), RpcError> {
+    ) -> Result<Firings, RpcError> {
         self.mirror_running();
-        let loaded = self.loaded_ref();
-        let began = loaded.net.real_time().elapsed();
-        let (threads, in_use) = (loaded.room.threads(), loaded.net.threads_in_use());
+        let began = self.loaded_ref().net.real_time().elapsed();
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
             descend_mut(net, &found.levels, |inner| {
-                match waits_in_tree(inner, reservation, threads, &in_use) {
-                    Some(name) => Err(name),
-                    None => Ok(inner.launch_with(reservation, value, launch)),
-                }
+                inner.launch_with(reservation, value, LAUNCH)
             })
         }));
         let no_net = || {
@@ -263,41 +371,35 @@ impl Owner {
                 format!("no live inner net at {}", path_text(&found.path)),
             )
         };
+        self.loaded_mut().let_go |= matches!(called, Ok(Some(Ok(_))));
         let firing = match called {
-            Ok(Some(Ok(Ok(firing)))) => firing,
-            Ok(Some(Err(name))) => {
-                self.tell_now(None, None, out);
-                return Err(no_thread_in_tree(act, &name, threads, &in_use));
-            }
-            Ok(Some(Ok(Err(error)))) => {
-                self.tell_now(None, None, out);
-                return Err(self.refusal(act, &error).answer);
+            Ok(Some(Ok(firing))) => firing,
+            Ok(Some(Err(error))) => {
+                let done = self.done_inside(found, false, ended, out);
+                return Err(self.refusal(act, &found.levels, (&error, done)).answer);
             }
             Ok(None) => {
-                self.tell_now(None, None, out);
+                self.tell_part(None, None, ended, out);
                 return Err(no_net());
             }
             Err(panic) => {
-                self.tell_now(None, None, out);
-                return Err(panicked(act, panic.as_ref()).answer);
+                let done = self.done_inside(found, false, ended, out);
+                return Err(panicked(self.loaded_ref(), act, (panic.as_ref(), done)).answer);
             }
         };
         let key = (firing.net(), firing.id());
         // The entries as the launch left them, for the `enabled`s told
-        // after its `launched`, and what the heartbeat reads while the body
-        // runs; an inline body has landed already.
+        // after its `launched`, and what the heartbeat reads while the
+        // transition function runs; an inline function has landed already.
         let after = firing.outcome().is_none().then(|| {
             let Loaded {
                 net,
                 names,
                 inner,
                 seats,
-                room,
                 ..
             } = self.loaded.as_ref().expect("a launch needs a net");
-            let per_thread = super::address::find(net, |each| each.id() == firing.net())
-                .and_then(|(_, inner)| share(inner, firing.transition()));
-            let room = at_launch(room, net, key, per_thread);
+            let room = Room::of(net);
             *lock(&self.status) = in_flight_now(net, names, inner);
             AfterLaunch::take(
                 net,
@@ -316,111 +418,282 @@ impl Owner {
                 })
             }));
             if let Err(panic) = landed {
-                self.tell_now(after.as_ref(), Some((key, began)), out);
-                return Err(panicked(act, panic.as_ref()).answer);
+                let launches = self.tell_part(after.as_ref(), Some((key, began)), ended, out);
+                let done = Done::of(launches, std::slice::from_ref(&firing), false);
+                let met = (panic.as_ref(), done);
+                return Err(panicked(self.loaded_ref(), act, met).answer);
             }
         }
-        self.tell_now(after.as_ref(), Some((key, began)), out);
+        self.tell_part(after.as_ref(), Some((key, began)), ended, out);
         let loaded = self.loaded_ref();
         let name = loaded.inner.get(&firing.net()).map_or_else(
             || firing.transition().to_string(),
             |record| record.names.transition(firing.transition()),
         );
-        let answer = Firings {
+        Ok(Firings {
             firings: vec![loaded.fired(key, &name)],
             reserved: None,
-            marking_version: loaded
+            marking_stamp: loaded
                 .inner
                 .get(&found.nested_id)
-                .map_or(0, |inner| inner.marking_version),
-            running: loaded.running,
+                .map_or(0, |inner| inner.marking_stamp),
+            running: loaded.running.is,
+            running_stamp: loaded.running.stamp,
             path: Some(found.path.clone()),
             nested_id: Some(found.nested_id.to_string()),
-        };
-        respond(out, id, answer);
-        Ok(())
+        })
     }
 
     /// A `cancel` in the net inside `found` names, reached through the
     /// library's scopes as a `launch` there is (PROTOCOL.md §12.3): the
     /// firing's `failed` told inside `nested` lines, and the answer about
     /// that net, as a `launch`'s there is, the firing listed with its end.
+    /// What has returned lands, and the tries due launch, in every net of
+    /// the loaded tree first, as for a `launch` there.
     fn cancel_inside(
         &mut self,
-        id: &str,
         found: &Found,
         reservation: Reservation,
         act: &str,
+        ended: &mut Vec<(NetId, FiringId)>,
         out: &mut Vec<Outgoing>,
-    ) -> Result<(), RpcError> {
+    ) -> Result<Firings, RpcError> {
         let net = &mut self.loaded_mut().net;
         let called = catch_unwind(AssertUnwindSafe(|| {
             descend_mut(net, &found.levels, |inner| inner.cancel(reservation))
         }));
-        self.tell_now(None, None, out);
+        self.loaded_mut().let_go |= matches!(called, Ok(Some(Ok(_))));
+        let done = self.done_inside(found, true, ended, out);
         let firing = match called {
             Ok(Some(Ok(firing))) => firing,
-            Ok(Some(Err(error))) => return Err(self.refusal(act, &error).answer),
+            Ok(Some(Err(error))) => {
+                return Err(self.refusal(act, &found.levels, (&error, done)).answer);
+            }
             Ok(None) => {
                 return Err(RpcError::new(
                     ErrorCode::UnknownNet,
                     format!("no live inner net at {}", path_text(&found.path)),
                 ));
             }
-            Err(panic) => return Err(panicked(act, panic.as_ref()).answer),
+            Err(panic) => {
+                return Err(panicked(self.loaded_ref(), act, (panic.as_ref(), done)).answer);
+            }
         };
         let loaded = self.loaded_ref();
         let name = loaded.inner.get(&firing.net()).map_or_else(
             || firing.transition().to_string(),
             |record| record.names.transition(firing.transition()),
         );
-        let answer = Firings {
+        Ok(Firings {
             firings: vec![loaded.fired((firing.net(), firing.id()), &name)],
             reserved: None,
-            marking_version: loaded
+            marking_stamp: loaded
                 .inner
                 .get(&found.nested_id)
-                .map_or(0, |inner| inner.marking_version),
-            running: loaded.running,
+                .map_or(0, |inner| inner.marking_stamp),
+            running: loaded.running.is,
+            running_stamp: loaded.running.stamp,
             path: Some(found.path.clone()),
             nested_id: Some(found.nested_id.to_string()),
-        };
-        respond(out, id, answer);
-        Ok(())
+        })
+    }
+
+    /// Tells what a call on the net inside that `found` names did, and gives
+    /// what it had done, `cancels` as [`Done::of`] has it.
+    fn done_inside(
+        &mut self,
+        found: &Found,
+        cancels: bool,
+        ended: &mut Vec<(NetId, FiringId)>,
+        out: &mut Vec<Outgoing>,
+    ) -> Done {
+        let net = &mut self.loaded_mut().net;
+        let own = descend_mut(net, &found.levels, Net::take_own_change).unwrap_or_default();
+        Done::of(self.tell_part(None, None, ended, out), &own, cancels)
+    }
+
+    /// Tells what one of the calls a request made as one did, the firings it
+    /// ended added to `ended`: the answers wait until the keys that failed in
+    /// them all are known ([`answer_inside`](Owner::answer_inside)). Gives
+    /// how many launches it told.
+    fn tell_part(
+        &mut self,
+        after: Option<&AfterLaunch>,
+        started: InnerStart,
+        ended: &mut Vec<(NetId, FiringId)>,
+        out: &mut Vec<Outgoing>,
+    ) -> usize {
+        let flushed = self.tell_change(after, started, out);
+        ended.extend(flushed.ended(self.loaded_ref().net.id()));
+        flushed.launches()
+    }
+
+    /// Answers request `id`, a `launch` or a `cancel` in the net inside that
+    /// `found` names, which came to `answered` having `ended` firings, its
+    /// own among them, and failed `keys`. A key that failed in a net further
+    /// inside as a firing another answer waits for ended, while the request
+    /// waited for its own, is that answer's alone.
+    fn answer_inside(
+        &mut self,
+        id: &str,
+        (answered, keys): (Result<Firings, RpcError>, &[FailedKey]),
+        (found, ended): (&Found, &[(NetId, FiringId)]),
+        out: &mut Vec<Outgoing>,
+    ) -> Result<(), RpcError> {
+        let made = answered.is_ok();
+        let own = self.tell_keys_of(
+            keys,
+            ended,
+            |loaded, key, waited_for| {
+                made && key.own
+                    && (!waited_for || super::carries(&loaded.net, &key.refused, found.nested_id))
+            },
+            out,
+        );
+        self.answer_waits(out);
+        let answer = answered?;
+        match own {
+            Some(own) => Err(self.loaded_ref().key_failed(&own)),
+            None => {
+                respond(out, id, answer);
+                Ok(())
+            }
+        }
+    }
+
+    /// Lands what has returned, and launches the tries due, in every net of
+    /// the loaded tree ([`Net::catch_up_deep`]), as a call on the loaded
+    /// net does first, for a request that then reaches a net inside: a panic
+    /// of the net's own code is its answer, after what it told, and so is a
+    /// try due that the system refuses a thread. A key that fails there is
+    /// told as the request ends ([`answer_inside`](Owner::answer_inside)).
+    fn catch_up_first(
+        &mut self,
+        act: &str,
+        ended: &mut Vec<(NetId, FiringId)>,
+        out: &mut Vec<Outgoing>,
+    ) -> Result<(), RpcError> {
+        let net = &mut self.loaded_mut().net;
+        let caught = catch_unwind(AssertUnwindSafe(|| net.catch_up_deep().map(drop)));
+        if matches!(caught, Ok(Ok(()))) {
+            return Ok(());
+        }
+        let launches = self.tell_part(None, None, ended, out);
+        self.launched(act, (caught, Done::found(launches)))
     }
 
     /// Calls the loaded net with `call`, a call that may launch, and tells
     /// what it did, what it landed first included, whatever it came to. A
-    /// panic of the net's own code is caught and handed back.
-    pub(super) fn call<R>(
+    /// panic of the net's own code is caught and handed back, and beside
+    /// what the call came to, what it had done.
+    fn call<R>(
         &mut self,
         out: &mut Vec<Outgoing>,
-        call: impl FnOnce(&mut Net) -> R,
-    ) -> std::thread::Result<R> {
-        let net = &mut self.loaded_mut().net;
-        let called = catch_unwind(AssertUnwindSafe(|| call(net)));
-        self.tell_now(None, None, out);
-        called
+        call: impl FnOnce(&mut Net) -> Result<R, NetError>,
+    ) -> (Called<R>, Done) {
+        self.call_with(out, false, call)
     }
 
-    /// What a launching call came to, as a request is answered: what it
-    /// launched, or the refusal, `act` naming what was refused.
-    fn launched<R>(
+    /// [`call`](Owner::call), of a cancel where it `cancels`.
+    fn call_with<R>(
+        &mut self,
+        out: &mut Vec<Outgoing>,
+        cancels: bool,
+        call: impl FnOnce(&mut Net) -> Result<R, NetError>,
+    ) -> (Called<R>, Done) {
+        let (called, keys) = self.as_one_call(|owner| {
+            let net = &mut owner.loaded_mut().net;
+            catch_unwind(AssertUnwindSafe(|| call(net)))
+        });
+        let loaded = self.loaded_mut();
+        loaded.let_go |= matches!(called, Ok(Ok(_)));
+        let own = loaded.net.take_own_change();
+        let (called, flushed) = self.tell_requested((called, &keys), (None, None), out);
+        (called, Done::of(flushed.launches(), &own, cancels))
+    }
+
+    /// Tells what a request's call on the loaded net did, `after` and
+    /// `started` as in [`tell_now`](Owner::tell_now), the keys that failed in
+    /// it, `keys`, and the answers it completes. What it came to: `called`, or,
+    /// where the call did not fail and its own change failed a key, that key's
+    /// failure in its place.
+    pub(super) fn tell_requested<R, E>(
+        &mut self,
+        (called, keys): (Called<R, E>, &[FailedKey]),
+        (after, started): (Option<&AfterLaunch>, InnerStart),
+        out: &mut Vec<Outgoing>,
+    ) -> (Called<R, E>, Flushed) {
+        let flushed = self.tell_change(after, started, out);
+        let ended = flushed.ended(self.loaded_ref().net.id());
+        let made = matches!(called, Ok(Ok(_)));
+        let own = self.tell_keys_of(keys, &ended, |_, key, _| made && key.own, out);
+        self.answer_waits(out);
+        let called = match own {
+            Some(own) => Err(Box::new(own) as Box<dyn std::any::Any + Send>),
+            None => called,
+        };
+        (called, flushed)
+    }
+
+    /// Who tells each of `keys`, which failed in a request's calls that
+    /// `ended` firings (PROTOCOL.md §13.1): the answer that waits for one of
+    /// those whose end changed a net the key's token carries, whatever call
+    /// landed it; the request's own answer where `own` says so, handed whether
+    /// another answer tells it, which gives those together; and else a
+    /// notification, told here, after the change's own lines. A running net
+    /// stops, once the answers are written, on those that what the request
+    /// found to land failed, which then no notification tells, unless a
+    /// firing that failed stops it ([`drive`](Owner::drive)).
+    fn tell_keys_of(
+        &mut self,
+        keys: &[FailedKey],
+        ended: &[(NetId, FiringId)],
+        own: impl Fn(&Loaded, &FailedKey, bool) -> bool,
+        out: &mut Vec<Outgoing>,
+    ) -> Option<petritype::KeyRefused> {
+        let loaded = self.loaded_mut();
+        let stops = loaded.running.is && loaded.failed_while_running.is_none();
+        let (mut mine, mut landed, mut untold) = (Vec::new(), Vec::new(), Vec::new());
+        for key in keys {
+            let waited_for = loaded.key_to_an_answer(&key.refused, ended);
+            let is_own = own(loaded, key, waited_for);
+            if is_own {
+                mine.push(key.refused.clone());
+            }
+            if stops && key.landed {
+                landed.push(key.refused.clone());
+            } else if !(waited_for || is_own) {
+                untold.push(key.refused.clone());
+            }
+        }
+        loaded.key_landed = super::keys_together(landed);
+        if let Some(untold) = super::keys_together(untold) {
+            self.tell_key_failed(&untold, out);
+        }
+        super::keys_together(mine)
+    }
+
+    /// What a launching call came to, with what it had done, as a request is
+    /// answered: what it launched, or the refusal, `act` naming what was
+    /// refused.
+    fn launched<R>(&self, act: &str, called: (Called<R>, Done)) -> Result<R, RpcError> {
+        self.came_to(act, called).map_err(|refusal| refusal.answer)
+    }
+
+    /// The answer to a launch `act` that the net `levels` lead to refused
+    /// with `error` (PROTOCOL.md §6.3): its code, and the library's words
+    /// after what was refused, each net inside named as the wire names it
+    /// ([`said`](Loaded::said)); a failure of the net's own code is
+    /// `net_function_failed`, saying what the request or the turn had `done`
+    /// by then. The request may be applied all the same
+    /// ([`Done::applies`]). A try due that did not launch goes with it, for the requests that wait for its firing
+    /// ([`refused`](Owner::refused)).
+    pub(super) fn refusal(
         &self,
         act: &str,
-        called: std::thread::Result<Result<R, NetError>>,
-    ) -> Result<R, RpcError> {
-        match called {
-            Ok(Ok(made)) => Ok(made),
-            Ok(Err(error)) => Err(self.refusal(act, &error).answer),
-            Err(panic) => Err(panicked(act, panic.as_ref()).answer),
-        }
-    }
-
-    /// The answer to a launch `act` that the net refused with `error`
-    /// (PROTOCOL.md §6.3): its code, and the library's words after what was
-    /// refused; a failure before any launch is `net_function_failed`.
-    pub(super) fn refusal(&self, act: &str, error: &NetError) -> Refusal {
+        levels: &[Level],
+        (error, done): (&NetError, Done),
+    ) -> Refusal {
         let code = code_of(CoreError::Net(error));
         let (text, error_type) = match error {
             NetError::SelectionFailed(failed) => {
@@ -432,66 +705,177 @@ impl Owner {
             NetError::NotDue(refused) if refused.net == self.loaded_ref().net.id() => {
                 (self.loaded_ref().not_due_text(refused), "error")
             }
-            other => (other.to_string(), "error"),
+            other => (self.loaded_ref().said(levels, other), "error"),
         };
         let message = if code == ErrorCode::NetFunctionFailed {
-            format!("{act} met an error before any launch: {text}")
+            met_an_error(act, done, &text)
         } else {
             format!("{act} is refused: {text}")
         };
+        let unlaunched = self.loaded_ref().unlaunched(levels, error).map(Box::new);
         Refusal {
-            answer: RpcError::new(code, message),
+            answer: RpcError {
+                applied: done.applies(&code),
+                unlaunched,
+                ..RpcError::new(code, message)
+            },
             error_type,
         }
     }
 
     /// An unnamed `fire` of the loaded net, one deep step (PROTOCOL.md
     /// §12.3), `act` naming it in a refusal: the firing launched, or `None`
-    /// when nothing could launch. Where the turn falls to a net inside, the
-    /// sets the launch left are taken just before that body runs, to be told
-    /// after its `launched`, and the heartbeat reads the tree as that launch
-    /// left it while the body runs within the call.
+    /// when nothing could launch, once what it did is told.
     pub(super) fn fire_choice(
         &mut self,
         act: &str,
         out: &mut Vec<Outgoing>,
     ) -> Result<Option<Firing>, Refusal> {
+        let ((called, after, started), keys) = self.as_one_call(|owner| owner.choose(None));
+        let own = self.loaded_mut().net.take_own_change();
+        let (called, flushed) =
+            self.tell_requested((called, &keys), (after.as_ref(), started), out);
+        self.came_to(act, (called, Done::of(flushed.launches(), &own, false)))
+    }
+
+    /// The choice of a run's turn, an unnamed `fire` as
+    /// [`fire_choice`](Owner::fire_choice) makes, whose change no request
+    /// made: a key that fails in it is told as
+    /// [`tell_unasked`](Owner::tell_unasked) says, and is the turn's
+    /// refusal, `key_failed`, where the call met nothing else. Nothing
+    /// launches after a failure it lands that stops the run
+    /// ([`Net::fire_turn_with`]), nor past the run's `until`, unless the turn
+    /// is its `last`. `before` is
+    /// how many launches the turn made before it.
+    fn turn_choice(
+        &mut self,
+        act: &str,
+        (before, last): (usize, bool),
+        out: &mut Vec<Outgoing>,
+    ) -> Result<Option<Firing>, Refusal> {
+        let (called, after, started) = self.choose(Some(last));
+        let own = self.loaded_mut().net.take_own_change();
+        let keys = self.keys_of(&called);
+        let stopped = failed_of_its_own(&called);
+        // A try due that did not launch stops the run, once each answer
+        // that waits for its firing has said so.
+        if let Ok(Err(error)) = &called
+            && let Some(unlaunched) = self.loaded_ref().unlaunched(&[], error)
+        {
+            self.loaded_mut().tell_waits(&unlaunched);
+        }
+        let met = (keys.as_ref(), stopped);
+        let (key, launches) = self.tell_unasked((after.as_ref(), started), met, None, out);
+        if !stopped {
+            self.may_have_held_back(key);
+        }
+        self.came_to(act, (called, Done::of(before + launches, &own, false)))
+    }
+
+    /// The call of an unnamed `fire`, with what is told of it. Where the
+    /// turn falls to a net inside, the sets the launch left are taken just
+    /// before that transition function runs, to be told after its
+    /// `launched`, unless it is inline, and the heartbeat reads the tree as
+    /// that launch left it while the function runs within the call. A run's
+    /// turn says whether it is its last, `turn`.
+    fn choose(
+        &mut self,
+        turn: Option<bool>,
+    ) -> (Called<Option<Firing>>, Option<AfterLaunch>, InnerStart) {
         self.mirror_running();
-        let launch = self.launch();
         let status = &self.status;
         let Loaded {
             net,
             names,
             inner,
             seats,
-            room,
+            until,
             ..
         } = self.loaded.as_mut().expect("a firing needs a net");
         let mut after = None;
         let mut started: InnerStart = None;
-        let called = catch_unwind(AssertUnwindSafe(|| {
-            net.fire_choice_with(launch, |firing, outer| {
+        let mut past = (false, false);
+        let called = {
+            let hook = |firing: &Firing, outer: &Net| {
                 let key = (firing.net(), firing.id());
-                let per_thread = super::address::find(outer, |net| net.id() == firing.net())
-                    .and_then(|(_, inner)| share(inner, firing.transition()));
-                let room = at_launch(room, outer, key, per_thread);
-                after = Some(AfterLaunch::take(
-                    outer,
-                    names,
-                    seats,
-                    inner,
-                    Some((firing.net(), firing.id())),
-                    &room,
-                ));
+                // The library's count as the launch left it, before the
+                // function runs within the call. An inline one lands before
+                // anything is told, as in the Python runner's call.
+                let known = inner.get(&firing.net()).map(|each| &each.last_path[..]);
+                if !runs_inline(outer, firing, known) {
+                    let room = Room::of(outer);
+                    after = Some(AfterLaunch::take(
+                        outer,
+                        names,
+                        seats,
+                        inner,
+                        Some((firing.net(), firing.id())),
+                        &room,
+                    ));
+                }
                 *lock(status) = in_flight_now(outer, names, inner);
                 started = Some((key, outer.real_time().elapsed()));
-            })
-        }));
-        self.tell_now(after.as_ref(), started, out);
+            };
+            match (turn, *until) {
+                (Some(last), Some(until)) => {
+                    let (called, was) =
+                        net.in_a_run_until(until, last, |net| net.fire_turn_with(LAUNCH, hook));
+                    past = was;
+                    called
+                }
+                (Some(_), None) => {
+                    catch_unwind(AssertUnwindSafe(|| net.fire_turn_with(LAUNCH, hook)))
+                }
+                (None, _) => catch_unwind(AssertUnwindSafe(|| net.fire_choice_with(LAUNCH, hook))),
+            }
+        };
+        let loaded = self.loaded_mut();
+        loaded.keep_past(past);
+        loaded.let_go |= matches!(called, Ok(Ok(Some(_))));
+        (called, after, started)
+    }
+
+    /// What a call that had `done` that came to, its refusal naming `act`.
+    fn came_to<R>(&self, act: &str, (called, done): (Called<R>, Done)) -> Result<R, Refusal> {
         match called {
-            Ok(Ok(fired)) => Ok(fired),
-            Ok(Err(error)) => Err(self.refusal(act, &error)),
-            Err(panic) => Err(panicked(act, panic.as_ref())),
+            Ok(Ok(made)) => Ok(made),
+            Ok(Err(error)) => Err(self.refusal(act, &[], (&error, done))),
+            Err(panic) => Err(panicked(self.loaded_ref(), act, (panic.as_ref(), done))),
+        }
+    }
+
+    /// The keys that failed in a call of the loaded net's that came to
+    /// `called`: what the call went on with, or, where it failed of its own,
+    /// what the library kept beside that failure.
+    fn keys_of<R>(&mut self, called: &Called<R>) -> Option<petritype::KeyRefused> {
+        match called {
+            Err(panic) if panic.is::<petritype::KeyRefused>() => panic.downcast_ref().cloned(),
+            _ => self.loaded_mut().net.take_keys_failed_beside(),
+        }
+    }
+
+    /// Tells, before the answer of a request answered with an error of its
+    /// own, the keys that failed in its change beside that error: a
+    /// `key_failed` notification (PROTOCOL.md §13.1).
+    pub(super) fn tell_keys_beside(&mut self, out: &mut Vec<Outgoing>) {
+        if let Some(refused) = self.loaded_mut().net.take_keys_failed_beside() {
+            self.tell_key_failed(&refused, out);
+        }
+    }
+
+    /// Answers request `id` with an error of its own: the keys that failed
+    /// in its change first ([`tell_keys_beside`](Owner::tell_keys_beside)),
+    /// the error, and, where that is a try due it could not launch, each
+    /// request that waits for that try's firing, answered with it too
+    /// (PROTOCOL.md §6.3). A running net runs on: the call that would launch
+    /// the try is the request's.
+    pub(super) fn refused(&mut self, id: &str, mut error: RpcError, out: &mut Vec<Outgoing>) {
+        self.tell_keys_beside(out);
+        let unlaunched = error.unlaunched.take();
+        respond_error(out, id, error);
+        if let Some(unlaunched) = unlaunched {
+            self.loaded_mut().tell_waits(&unlaunched);
+            self.answer_waits(out);
         }
     }
 
@@ -546,44 +930,59 @@ impl Owner {
             firings: launched,
             reserved,
             wait,
+            keys_failed: Vec::new(),
+            unlaunched: None,
         });
         self.answer_waits(out);
     }
 
     /// Writes the answer of each request that waits and whose firings have
-    /// all ended, in arrival order, and that of each that does not wait.
+    /// all ended, in arrival order, that of each that does not wait, and the
+    /// error of each that waits for a firing whose try due did not launch.
     pub(super) fn answer_waits(&mut self, out: &mut Vec<Outgoing>) {
-        let marking_version = self.marking_version;
+        let marking_stamp = self.marking_stamp;
         let Some(loaded) = &mut self.loaded else {
             return;
         };
         // A firing between tries is waited for through its tries on a clock
-        // that moves, and answered as it stands on one that stands still, as
-        // the Python runner does (PROTOCOL.md §6.3).
+        // that moves, and answered as it stands on one that stands still,
+        // unless its try is due and waits for a thread a firing in flight
+        // may give back (`firing.md` 27, PROTOCOL.md §6.3).
         let net = &loaded.net;
         let still = net.clock_rate() == Some(0.0);
         let between = |key: &(NetId, petritype::FiringId)| {
-            let firings = if key.0 == net.id() {
-                net.firings_between_tries()
+            let inner = if key.0 == net.id() {
+                Some(net)
             } else {
-                super::address::find(net, |each| each.id() == key.0)
-                    .map(|(_, inner)| inner.firings_between_tries())
-                    .unwrap_or_default()
+                super::address::find(net, |each| each.id() == key.0).map(|(_, inner)| inner)
             };
-            firings.iter().any(|each| each.firing == key.1)
+            inner.and_then(|inner| {
+                let firing = inner
+                    .firings_between_tries()
+                    .into_iter()
+                    .find(|each| each.firing == key.1)?;
+                Some((inner, firing))
+            })
         };
         let ended = |key: &(NetId, petritype::FiringId)| {
-            loaded.ends.contains_key(key) || (still && between(key))
+            loaded.ends.contains_key(key)
+                || (still
+                    && between(key).is_some_and(|(inner, firing)| {
+                        !try_waits_for_a_thread(net, inner, &firing)
+                    }))
         };
         let mut ready = Vec::new();
         for each in std::mem::take(&mut loaded.waits) {
-            if !each.wait || each.firings.iter().all(|(key, _)| ended(key)) {
+            if !each.wait
+                || each.unlaunched.is_some()
+                || each.firings.iter().all(|(key, _)| ended(key))
+            {
                 ready.push(each);
             } else {
                 loaded.waits.push(each);
             }
         }
-        self.respond_ready(ready, marking_version, out);
+        self.respond_ready(ready, marking_stamp, out);
     }
 
     /// Answers each of `ready`, as [`answer_waits`](Owner::answer_waits)
@@ -591,13 +990,24 @@ impl Owner {
     fn respond_ready(
         &mut self,
         ready: Vec<super::Waiting>,
-        marking_version: u64,
+        marking_stamp: u64,
         out: &mut Vec<Outgoing>,
     ) {
-        let Some(loaded) = &mut self.loaded else {
-            return;
-        };
         for each in ready {
+            if let Some((code, message)) = each.unlaunched {
+                // A key that failed as another of its firings ended.
+                if let Some(refused) = super::keys_together(each.keys_failed) {
+                    self.tell_key_failed(&refused, out);
+                }
+                respond_error(out, &each.id, RpcError::new(code, message));
+                continue;
+            }
+            let loaded = self.loaded_ref();
+            // A key failed as one of its firings ended (PROTOCOL.md §13.1).
+            if let Some(refused) = super::keys_together(each.keys_failed) {
+                respond_error(out, &each.id, loaded.key_failed(&refused));
+                continue;
+            }
             let firings = each
                 .firings
                 .iter()
@@ -614,8 +1024,9 @@ impl Owner {
                 Firings {
                     firings,
                     reserved: (!reserved.is_empty()).then_some(reserved),
-                    marking_version,
-                    running: loaded.running,
+                    marking_stamp,
+                    running: loaded.running.is,
+                    running_stamp: loaded.running.stamp,
                     path: None,
                     nested_id: None,
                 },
@@ -623,34 +1034,108 @@ impl Owner {
         }
     }
 
-    /// Lands every firing whose body has returned, fails every one whose
-    /// time is up and launches the tries due, in the loaded net and in every
-    /// net inside it with a firing in flight or between tries, and tells
-    /// what that changed ([`Net::catch_up_deep`]): a function the engine
-    /// abandoned that returned among it.
-    pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) {
+    /// Lands every firing whose transition function has returned and fails
+    /// every one whose time is up, in the loaded net and in every net inside
+    /// it with a firing in flight or between tries, then launches the tries
+    /// due there, on whatever those gave back, and tells what that changed
+    /// ([`Net::catch_up_deep`]): a function the engine abandoned that
+    /// returned among it. A try due that the system refuses a thread, or no
+    /// executor takes, its firing between tries still, is the answer of each
+    /// request that waits for that firing, and stops a running net, as it
+    /// ends the library's run; where neither tells it, a notification does
+    /// ([`tell_unasked`](Owner::tell_unasked)). A running net past its
+    /// `until` launches none, and holds back those due (`rules/time.md` 21):
+    /// its last turn's own fire launches those due by it. Nor does a running
+    /// net launch one after a failure that ends its run
+    /// ([`Net::catch_up_of_a_run`]): that waits for the next call that lands once
+    /// the net has stopped ([`may_have_held_back`](Owner::may_have_held_back)).
+    /// Gives how many tries it launched.
+    pub(super) fn catch_up(&mut self, out: &mut Vec<Outgoing>) -> usize {
         if self.hosted || self.loaded.is_none() {
-            return;
+            return 0;
         }
-        let net = &mut self.loaded_mut().net;
-        let caught = catch_unwind(AssertUnwindSafe(|| net.catch_up_deep()));
-        self.tell_now(None, None, out);
+        let runs = self.loaded_ref().running.is;
+        let act = |net: &mut Net| match runs {
+            true => net.catch_up_of_a_run(),
+            false => net.catch_up_deep(),
+        };
+        let loaded = self.loaded_mut();
+        loaded.tried_at = loaded.net.now();
+        loaded.let_go = false;
+        let net = &mut loaded.net;
+        let caught = match loaded.until.filter(|_| loaded.running.is) {
+            Some(until) => {
+                let (caught, past) = net.in_a_run_until(until, false, act);
+                loaded.keep_past(past);
+                caught
+            }
+            None => catch_unwind(AssertUnwindSafe(|| act(net))),
+        };
+        // Keys that failed as what landed changed a net a token carries: they
+        // stop a running net, or are told (PROTOCOL.md §13.1). A panic of the
+        // net's own code stops one before them, and a try refused a thread
+        // after them.
+        let keys = self.keys_of(&caught);
+        let own_panic = matches!(&caught, Err(panic) if !panic.is::<petritype::KeyRefused>());
+        let refused = match &caught {
+            Ok(Err(refused)) => Some(refused),
+            _ => None,
+        };
+        // A call that met an error is the turn's last.
+        self.loaded_mut().turn_goes_on &= matches!(caught, Ok(Ok(_)));
+        let unlaunched = refused.and_then(|refused| self.loaded_ref().unlaunched(&[], refused));
+        let met = (keys.as_ref(), own_panic);
+        let (stops, launches) = self.tell_unasked((None, None), met, unlaunched.as_ref(), out);
+        self.may_have_held_back(stops);
+        if let Some(refused) = refused {
+            let loaded = self.loaded_ref();
+            if loaded.running.is && !stops && loaded.failed_while_running.is_none() {
+                let done = Done::found(launches);
+                let refusal = self.refusal("the run's next firing", &[], (refused, done));
+                self.stop_refused(refusal, out);
+            }
+        }
         if let Err(panic) = caught {
             eprintln!(
                 "petritype-runner: the net's own code panicked landing a firing: {}",
                 panic_message(panic.as_ref())
             );
-            if self.loaded_ref().running {
+            if own_panic && self.loaded_ref().running.is {
                 self.stop_on(
                     "panic",
-                    format!(
+                    self.loaded_ref().read_out(&format!(
                         "the net's own code panicked landing a firing: {}",
                         panic_message(panic.as_ref())
-                    ),
+                    )),
                     out,
                 );
             }
         }
+        if stops && let Some(refused) = keys {
+            self.stop_on_key(&refused, out);
+        }
+        launches
+    }
+
+    /// Stops a running net on a key that failed as a landing changed a net a
+    /// token carries (PROTOCOL.md §13.1), naming the innermost
+    /// ([`innermost_first`](super::innermost_first)).
+    pub(super) fn stop_on_key(&mut self, refused: &petritype::KeyRefused, out: &mut Vec<Outgoing>) {
+        let refused = super::innermost_first(refused);
+        let data = self.loaded_ref().key_failure(&refused);
+        let words = self.loaded_ref().read_out(&refused.to_string());
+        self.stop_failing("key_failed", (super::KEY_FAILED, words), Some(data), out);
+    }
+
+    /// Notes, once a call of a running net's own is told, whether it met a
+    /// failure that ends the run, a firing's or, where `key`, a key's: the
+    /// tries due that it then left are free to launch once the net has
+    /// stopped, as in any net not running, which on a clock that moves the
+    /// owner wakes for at once ([`wake_in`](Owner::wake_in), PROTOCOL.md
+    /// §6.3).
+    fn may_have_held_back(&mut self, key: bool) {
+        let loaded = self.loaded_mut();
+        loaded.let_go |= loaded.running.is && (key || loaded.failed_while_running.is_some());
     }
 
     /// Keeps a running net going (PROTOCOL.md §6.3): once the run's own
@@ -658,18 +1143,31 @@ impl Owner {
     /// stops on the failure of any firing in its tree told while it runs, a
     /// cancel excepted, whoever launched it, the first told
     /// ([`stop_on_told`](Owner::stop_on_told)); on a refusal or a failing
-    /// choice it meets itself; on a clock that moves once the clock reads
-    /// its `until`; and, with nothing it could launch and nothing in
-    /// flight, as [`at_rest`](Owner::at_rest) says. With nothing to launch
-    /// and something in flight, it waits for a landing. A turn that ended
-    /// within its call, inline or inside, or an advance of the clock, asks
-    /// for a tick before the next ([`wants_tick`](Owner::wants_tick)).
+    /// choice it meets itself; on a clock that moves, once the turn that
+    /// begins as the clock reads its `until` has ended, or at once where
+    /// that turn fires nothing or waits for an abandoned function's return
+    /// ([`ends_at_until`](Owner::ends_at_until)); and, with nothing it could launch and
+    /// nothing in flight in its tree, as [`at_rest`](Owner::at_rest) says,
+    /// unless a turn more would launch what a hold its choice ended kept
+    /// back, when it takes that turn, once ([`a_turn_more`](Owner::a_turn_more)).
+    /// With nothing to launch and something in flight anywhere in the
+    /// tree, a passive place's net included, it waits for a landing. What the
+    /// tries due that a turn launches first change is told with what its own
+    /// firing changes, one `enabled` for each net after the turn's last
+    /// change (PROTOCOL.md §7.2). A turn that ended within its call, inline
+    /// or inside, or an advance of the clock, asks for a tick before the next
+    /// ([`wants_tick`](Owner::wants_tick)).
     pub(super) fn drive(&mut self, out: &mut Vec<Outgoing>) {
         let Some(loaded) = &mut self.loaded else {
             return;
         };
         // A hosted net is the host program's to fire, running or not.
-        if self.hosted || !loaded.running {
+        if self.hosted || !loaded.running.is {
+            return;
+        }
+        loaded.recheck_at = None;
+        if let Some(refused) = loaded.key_landed.take() {
+            self.stop_on_key(&refused, out);
             return;
         }
         if self.stop_on_told(None, out) {
@@ -704,28 +1202,55 @@ impl Owner {
         if self.poke {
             return;
         }
+        // On a clock that moves, the turn that begins once the clock reads
+        // `until` is the run's last, as the library's round at `until` is:
+        // the run stops once it has ended, or at once where it fires
+        // nothing or waits for an abandoned function's return. A run a
+        // firing held past `until` takes none.
+        if self.until_reached()
+            && let Some(turn) = self.loaded_ref().until_turn
+        {
+            self.ends_at_until(turn, out);
+            return;
+        }
+        if self.loaded_ref().over {
+            self.ends_past_until(out);
+            return;
+        }
         // A turn launches the tries due in every net of the tree first, as
         // a wake does, whatever place holds the net and whether a step
         // enters it.
-        if loaded.net.in_flight_summary().between_tries > 0 {
-            self.catch_up(out);
-            if self.stop_on_told(None, out) {
+        let mut launches = 0;
+        if self.loaded_ref().net.in_flight_summary().between_tries > 0 {
+            self.loaded_mut().turn_goes_on = true;
+            launches = self.catch_up(out);
+            self.loaded_mut().turn_goes_on = false;
+            // A key that failed in it stopped the run, or a firing does.
+            if !self.loaded_ref().running.is || self.stop_on_told(None, out) {
                 return;
             }
+            // An inline try ran as `until` passed.
+            if self.loaded_ref().over {
+                self.turn_told(out);
+                self.ends_past_until(out);
+                return;
+            }
+        }
+        let at_until = self.until_reached();
+        if self.loaded_ref().net.function_still_running().is_some() {
+            // It launches nothing (below).
+            self.turn_told(out);
         }
         let Some(loaded) = &mut self.loaded else {
             return;
         };
-        // On a clock that moves, the run ends once the clock reads `until`.
         let net = &loaded.net;
-        if loaded
-            .until
-            .is_some_and(|until| net.clock_rate() != Some(0.0) && net.now() >= until)
-        {
-            self.stop_for("until_reached", None, out);
-            return;
-        }
         let continuous = self.nets[loaded.entry].hosting == Hosting::Continuous;
+        // One piece of work for the turn: its choice and, where it fires
+        // nothing, what the run says it waits for ask each designer's
+        // function once.
+        let _work = loaded.net.piece_of_work();
+        let work = loaded.net.last_piece_of_work();
         // A function the engine abandoned keeps the tree from launching: the
         // run stops on one whose transition is not switched off when its
         // firing fails, naming it, and waits for the return of each that
@@ -733,17 +1258,44 @@ impl Owner {
         if let Some(refused) = net.function_ending_runs() {
             let refusal = self.refusal(
                 "the run's next firing",
-                &petritype::NetError::FunctionStillRunning(refused),
+                &[],
+                (
+                    &NetError::FunctionStillRunning(refused),
+                    Done::found(launches),
+                ),
             );
-            self.stop_on(refusal.error_type, refusal.answer.message, out);
+            self.stop_refused(refusal, out);
             return;
         }
         if net.function_still_running().is_some() {
+            if at_until {
+                self.ends_at_until(work, out);
+            }
             return;
         }
-        match self.fire_choice("the run's next firing", out) {
+        let chosen = self.turn_choice("the run's next firing", (launches, at_until), out);
+        // A failure that its fire landed stops the run, nothing launched
+        // after it.
+        if matches!(chosen, Ok(None)) && self.stop_on_told(None, out) {
+            return;
+        }
+        // Whether the last turn went on to this one with nothing fired: if
+        // so, this one does not go on so again ([`a_turn_more`]).
+        //
+        // [`a_turn_more`]: Owner::a_turn_more
+        let went_on = std::mem::take(&mut self.loaded_mut().went_on);
+        if matches!(chosen, Ok(None)) {
+            // One due by the turn's reading was not asked by it, and would
+            // not be by the next.
+            let loaded = self.loaded_mut();
+            let looked_at = loaded.looked_at;
+            loaded.recheck_at = loaded.net.recheck_kept().filter(|at| *at > looked_at);
+        }
+        match chosen {
             Ok(Some(firing)) => {
-                self.loaded_mut().idle = false;
+                let loaded = self.loaded_mut();
+                loaded.idle = false;
+                loaded.until_turn = at_until.then_some(work);
                 match firing.outcome() {
                     // A reservation is not waited for (PROTOCOL.md §6.3),
                     // nor a firing between tries: the next turn comes as
@@ -762,22 +1314,49 @@ impl Owner {
                 }
                 // A failure the turn's call met, landing what had returned
                 // before it launched, stops the run now.
-                if self.loaded_ref().running {
+                if self.loaded_ref().running.is {
                     self.stop_on_told(Some(&firing), out);
                 }
             }
+            Ok(None) if at_until => self.ends_at_until(work, out),
+            Ok(None) if self.loaded_ref().over => self.ends_past_until(out),
             Ok(None) => {
-                // A firing between tries is in flight no longer.
-                if self
-                    .loaded_ref()
-                    .flights
-                    .iter()
-                    .all(|flight| flight.between)
-                {
-                    self.at_rest(continuous, out);
+                // A firing in flight anywhere in the tree, a passive place's
+                // net included, lands before the net is at rest, as the
+                // library's run waits for every firing in flight in its
+                // tree; its return wakes the runner. A firing between tries
+                // is in flight no longer.
+                if self.loaded_ref().net.in_flight_summary().in_flight > 0 {
+                    return;
+                }
+                match self.a_turn_more(went_on) {
+                    Ok(true) => {
+                        self.loaded_mut().went_on = true;
+                        self.poke = true;
+                    }
+                    Ok(false) => self.at_rest(continuous, out),
+                    Err(refusal) => self.stop_refused(refusal, out),
                 }
             }
-            Err(refusal) => self.stop_on(refusal.error_type, refusal.answer.message, out),
+            // A firing that failed in the call that failed a key stops the
+            // run, the key told first ([`tell_unasked`]).
+            //
+            // [`tell_unasked`]: Owner::tell_unasked
+            Err(refusal) => {
+                let key = refusal.answer.code == ErrorCode::KeyFailed;
+                if !(key && self.stop_on_told(None, out)) {
+                    self.stop_refused(refusal, out);
+                }
+            }
+        }
+    }
+
+    /// Stops a running net whose landing told a failure that ends its run
+    /// ([`stop_on_told`](Owner::stop_on_told)), before what comes next is
+    /// served.
+    pub(super) fn stop_if_failed(&mut self, out: &mut Vec<Outgoing>) {
+        if !self.hosted && self.loaded.as_ref().is_some_and(|each| each.running.is) {
+            self.stop_on_told(None, out);
         }
     }
 
@@ -785,9 +1364,9 @@ impl Owner {
     /// ran, a cancel excepted, whoever launched the firing (PROTOCOL.md
     /// §6.3), if there was one: true when it stopped. The run's own firing,
     /// `own` or its turn, stops it as [`stop_on_failure`] says; any other
-    /// with `error_type` `"error"` and the words its `failed` was told
-    /// with. A turn that has ended is let go of, so that a later `start`
-    /// does not stop on it.
+    /// with the words its `failed` was told with. Either way `error_type`
+    /// is `"error"`. A turn that has ended is let go of, so that a later
+    /// `start` does not stop on it.
     ///
     /// [`stop_on_failure`]: Owner::stop_on_failure
     fn stop_on_told(&mut self, own: Option<&petritype::Firing>, out: &mut Vec<Outgoing>) -> bool {
@@ -816,78 +1395,357 @@ impl Owner {
     }
 
     /// Stops a run whose own firing failed, saying how, in the words its
-    /// `failed` was told with.
+    /// `failed` was told with, with `error_type` `"error"` whatever it
+    /// failed with, a panic among them, as PROTOCOL.md §6.3 says of a
+    /// firing that fails and as for one another call found failed
+    /// ([`stop_on_told`](Owner::stop_on_told)).
     fn stop_on_failure(&mut self, failed: &petritype::FiringFailed, out: &mut Vec<Outgoing>) {
-        let panicked = failed.error.downcast_ref::<BodyPanicked>().is_some();
         let key = (failed_net(failed, self.loaded_ref()), failed.firing);
         let message = match self.loaded_ref().ends.get(&key).map(|end| &end.how) {
             Some(Err((_, error))) => error.clone(),
-            _ => failed.error.to_string(),
+            _ => failed.error_text(),
         };
-        self.stop_on(if panicked { "panic" } else { "error" }, message, out);
+        self.stop_on("error", message, out);
     }
 
     /// Stops a run that could not go on, with `execution_stopped`, reason
     /// `transition_failed`, and `error_type` and `message` saying why.
     pub(super) fn stop_on(&mut self, error_type: &str, message: String, out: &mut Vec<Outgoing>) {
+        self.stop_failing("transition_failed", (error_type, message), None, out);
+    }
+
+    /// Stops a run on what its turn was refused with: `key_failed`, with
+    /// the key as its `data`, for a key that failed as the turn changed a
+    /// net a token carries (PROTOCOL.md §13.1), and else as
+    /// [`stop_on`](Owner::stop_on) says.
+    pub(super) fn stop_refused(&mut self, refusal: Refusal, out: &mut Vec<Outgoing>) {
+        let (
+            error_type,
+            RpcError {
+                code,
+                message,
+                data,
+                ..
+            },
+        ) = (refusal.error_type, refusal.answer);
+        let data = data.and_then(|data| match *data {
+            ErrorData::Key(key) => Some(key),
+            ErrorData::Overtaken { .. } | ErrorData::Refused(_) => None,
+        });
+        if code != ErrorCode::KeyFailed {
+            self.stop_failing("transition_failed", (error_type, message), data, out);
+            return;
+        }
+        // The error's words, its type said apart.
+        let words = message
+            .strip_prefix(&format!("{error_type}: "))
+            .map_or_else(|| message.clone(), str::to_owned);
+        self.stop_failing("key_failed", (error_type, words), data, out);
+    }
+
+    /// Tells a key that failed as a net a token carries changed where no
+    /// request is answered with it (PROTOCOL.md §13.1): `key_failed`, after
+    /// the change's own notifications, naming the innermost
+    /// ([`innermost_first`](super::innermost_first)).
+    pub(super) fn tell_key_failed(
+        &mut self,
+        refused: &petritype::KeyRefused,
+        out: &mut Vec<Outgoing>,
+    ) {
+        let refused = super::innermost_first(refused);
+        let data = self.loaded_ref().key_failure(&refused);
+        let message = self.loaded_ref().read_out(&refused.to_string());
+        push(
+            out,
+            Notification::KeyFailed {
+                data,
+                error_type: super::KEY_FAILED.to_owned(),
+                message,
+                marking_stamp: self.marking_stamp,
+                running: self.loaded_ref().running.is,
+                running_stamp: self.loaded_ref().running.stamp,
+            },
+        );
+    }
+
+    /// Tells a try due that a call of the runner's own could not launch,
+    /// where neither an answer nor a stop tells it, after the change's own
+    /// notifications: `thread_unavailable`, or `no_spawner` for one that no
+    /// executor takes.
+    pub(super) fn tell_unlaunched(
+        &mut self,
+        unlaunched: &super::Unlaunched,
+        out: &mut Vec<Outgoing>,
+    ) {
+        let (path, nested_id) = unlaunched.address.clone();
+        let message = unlaunched.message.clone();
+        let firing = unlaunched.firing.1.get();
+        let transition = unlaunched.transition.clone();
+        let marking_stamp = self.marking_stamp;
+        let running = self.loaded_ref().running;
+        let told = if unlaunched.code == ErrorCode::NoSpawner {
+            Notification::NoSpawner {
+                error_type: super::NO_SPAWNER.to_owned(),
+                message,
+                firing,
+                transition,
+                path,
+                nested_id,
+                marking_stamp,
+                running: running.is,
+                running_stamp: running.stamp,
+            }
+        } else {
+            Notification::ThreadUnavailable {
+                error_type: super::THREAD_UNAVAILABLE.to_owned(),
+                message,
+                firing,
+                transition,
+                path,
+                nested_id,
+                marking_stamp,
+                running: running.is,
+                running_stamp: running.stamp,
+            }
+        };
+        push(out, told);
+    }
+
+    /// Stops a run that could not go on, with `execution_stopped`,
+    /// `reason`, and the error's type and words, and its `data`.
+    fn stop_failing(
+        &mut self,
+        reason: &str,
+        (error_type, message): (&str, String),
+        data: Option<protocol::KeyFailure>,
+        out: &mut Vec<Outgoing>,
+    ) {
         self.halt();
+        let running = self.running();
         push(
             out,
             Notification::ExecutionStopped {
-                reason: "transition_failed".into(),
+                reason: reason.into(),
                 error_type: Some(error_type.into()),
                 message: Some(message),
+                data,
                 next_due: None,
-                marking_version: self.marking_version,
-                running: false,
+                waiting: None,
+                marking_stamp: self.marking_stamp,
+                running: running.is,
+                running_stamp: running.stamp,
             },
         );
     }
 
     /// Stops a run that came to rest, or to its `until`, with
-    /// `execution_stopped` and `reason`, carrying `next_due` when given.
-    fn stop_for(&mut self, reason: &str, next_due: Option<String>, out: &mut Vec<Outgoing>) {
+    /// `execution_stopped` and `reason`, carrying `next_due` and what the
+    /// net waits for when given.
+    fn stop_for(
+        &mut self,
+        reason: &str,
+        next_due: Option<String>,
+        waiting: Option<protocol::Waiting>,
+        out: &mut Vec<Outgoing>,
+    ) {
         self.halt();
+        let running = self.running();
         push(
             out,
             Notification::ExecutionStopped {
                 reason: reason.into(),
                 error_type: None,
                 message: None,
+                data: None,
                 next_due,
-                marking_version: self.marking_version,
-                running: false,
+                waiting,
+                marking_stamp: self.marking_stamp,
+                running: running.is,
+                running_stamp: running.stamp,
             },
         );
     }
 
-    /// The loaded net no longer runs, and its run's `until` and a failure
-    /// it had yet to stop on go with it.
-    fn halt(&mut self) {
-        let loaded = self.loaded_mut();
-        loaded.running = false;
-        loaded.until = None;
-        loaded.failed_while_running = None;
+    /// Stops a run at rest as what the loaded net waits for, `waiting`,
+    /// says (PROTOCOL.md §6.3): `waiting`, with the object, and `next_due`
+    /// where that is the clock; `no_enabled_transitions` where nothing
+    /// waits.
+    fn stop_waiting(&mut self, waiting: Option<petritype::Waiting>, out: &mut Vec<Outgoing>) {
+        match waiting {
+            Some(waiting) => self.stop_naming("waiting", &waiting, out),
+            None => self.stop_for("no_enabled_transitions", None, None, out),
+        }
     }
 
-    /// A running net found nothing to launch and nothing in flight.
+    /// Stops a run with `reason`, naming `waiting`, what the loaded net
+    /// waits for, and `next_due` where that is the clock.
+    fn stop_naming(&mut self, reason: &str, waiting: &petritype::Waiting, out: &mut Vec<Outgoing>) {
+        let net = &self.loaded_ref().net;
+        let next_due = match waiting {
+            petritype::Waiting::Clock(_) => next_due_of(net),
+            _ => None,
+        };
+        let loaded = (net.id(), self.loaded_ref().name);
+        let said = super::waiting::wire(net, &[], None, loaded, waiting);
+        self.stop_for(reason, next_due, Some(said), out);
+    }
+
+    /// Whether a running net given `until`, on a clock that moves, has come
+    /// to it: the clock reads it or later.
+    fn until_reached(&self) -> bool {
+        self.run_clock().is_some_and(|(until, now)| now >= until)
+    }
+
+    /// A running net's `until` and its clock's reading, on a clock that
+    /// moves.
+    fn run_clock(&self) -> Option<(petritype::SystemTime, petritype::SystemTime)> {
+        let loaded = self.loaded.as_ref().filter(|loaded| loaded.running.is)?;
+        let until = loaded.until?;
+        (loaded.net.clock_rate() != Some(0.0)).then(|| (until, loaded.net.now()))
+    }
+
+    /// As an input begins, before anything lands: a run whose clock has
+    /// passed its `until` with its own firing in flight launches nothing
+    /// more, as the library's run does that a firing held past its instant
+    /// (`rules/time.md` 21). Any other in flight then says so as it lands
+    /// ([`Net::in_a_run_until`]).
+    pub(super) fn look_at_until(&mut self) {
+        let passed = self.run_clock().is_some_and(|(until, now)| now > until);
+        let loaded = self.loaded.as_mut().filter(|_| passed);
+        if let Some(loaded) = loaded
+            && let Some(turn) = &loaded.turn
+        {
+            loaded.over |= turn.outcome().is_none() && !turn.is_between_tries();
+        }
+    }
+
+    /// [`ends_at_until`](Owner::ends_at_until) for a run a firing held past
+    /// its `until`, which took no turn there: read in a piece of work of its
+    /// own.
+    fn ends_past_until(&mut self, out: &mut Vec<Outgoing>) {
+        let _work = self.loaded_ref().net.piece_of_work();
+        let work = self.loaded_ref().net.last_piece_of_work();
+        self.ends_at_until(work, out);
+    }
+
+    /// A run on a clock that moves stops as its turn at `until` has ended,
+    /// or once its own firing, in flight as `until` passed, has (PROTOCOL.md
+    /// §6.3), naming, as the library's run does there, the first thing due
+    /// by then that did not launch ([`Net::waiting_left_due`]), with what it
+    /// waits for and `next_due`, as on a clock that stands still
+    /// ([`stop_waiting`](Owner::stop_waiting)): `waiting` where a turn more
+    /// would launch nothing, a function the engine abandoned holding it up
+    /// among the reasons; and `until_reached` where one would, or a firing
+    /// in flight that the run did not launch, for which it does not wait,
+    /// may let it as it lands. With nothing left due, `until_reached` alone.
+    /// Read on the answers of the turn's piece of work,
+    /// `turn`, and what was asked since, asking none of it again; a choice
+    /// that cannot be made there, or a guard, a filter or a priority that
+    /// panics, stops it as one of a turn's does.
+    fn ends_at_until(&mut self, turn: u64, out: &mut Vec<Outgoing>) {
+        let loaded = self.loaded_ref();
+        let net = &loaded.net;
+        let until = loaded.until.unwrap_or_else(|| net.now());
+        let act = "the run's next firing";
+        let refusal = match catch_unwind(AssertUnwindSafe(|| net.waiting_left_due(until, turn))) {
+            Ok(Ok(None)) => {
+                self.stop_for("until_reached", None, None, out);
+                return;
+            }
+            Ok(Ok(Some((left, more)))) => {
+                let reason = if more { "until_reached" } else { "waiting" };
+                self.stop_naming(reason, &left, out);
+                return;
+            }
+            // A reading, which launches nothing.
+            Ok(Err(failed)) => self.refusal(
+                act,
+                &[],
+                (&NetError::SelectionFailed(failed), Done::default()),
+            ),
+            Err(panic) => panicked(self.loaded_ref(), act, (panic.as_ref(), Done::default())),
+        };
+        self.stop_refused(refusal, out);
+    }
+
+    /// Whether a running net whose turn fired nothing, with nothing in
+    /// flight in its tree, takes a turn more before it is at rest, as the
+    /// library's run takes a round more: where a turn more would launch, or
+    /// reserve, something ([`Net::would_launch`]), as where the turn's
+    /// choice ended a hold (`rules/nets-inside-nets.md` 21) that kept a net
+    /// from launching, or where a timed transition or a try came due after
+    /// the choice read the clock, as its questions were asked, so that the
+    /// run stops only once nothing it can launch remains (`rules/firing.md`
+    /// 4). Read in the turn's piece of work, asking nothing again: where
+    /// the loaded net holds nets, since only a net that holds nets holds
+    /// one still; and in a net that holds none where its clock moves and
+    /// one of its transitions declares a timing or more than one try
+    /// (`comes_due`), since only then can something come due as a turn
+    /// looks. Never where the turn before went on so (`went_on`): a reading
+    /// the next choice did not bear out ends the run rather than spins.
+    ///
+    /// # Errors
+    ///
+    /// What the next turn's choice would meet, and stop the run with: a
+    /// choice that cannot be made, or a guard, a filter or a priority that
+    /// panics.
+    fn a_turn_more(&self, went_on: bool) -> Result<bool, Refusal> {
+        let loaded = self.loaded_ref();
+        let net = &loaded.net;
+        let reads =
+            !loaded.holding.is_empty() || (loaded.comes_due && net.clock_rate() != Some(0.0));
+        if went_on || !reads {
+            return Ok(false);
+        }
+        let act = "the run's next firing";
+        match catch_unwind(AssertUnwindSafe(|| net.would_launch())) {
+            Ok(Ok(launches)) => Ok(launches),
+            // A reading, which launches nothing.
+            Ok(Err(failed)) => Err(self.refusal(
+                act,
+                &[],
+                (&NetError::SelectionFailed(failed), Done::default()),
+            )),
+            Err(panic) => Err(panicked(
+                self.loaded_ref(),
+                act,
+                (panic.as_ref(), Done::default()),
+            )),
+        }
+    }
+
+    /// The loaded net no longer runs, and its run's `until` and a failure
+    /// it had yet to stop on go with it.
+    pub(super) fn halt(&mut self) {
+        let loaded = self.loaded_mut();
+        loaded.running.set(false);
+        loaded.until = None;
+        loaded.until_turn = None;
+        loaded.over = false;
+        loaded.failed_while_running = None;
+        loaded.key_landed = None;
+    }
+
+    /// A running net found nothing to launch and nothing in flight: at
+    /// rest, it says what it waits for as the library's run that ends there
+    /// does ([`Net::waiting_at_rest`](petritype::Net::waiting_at_rest)).
     ///
     /// Given `until`, on a clock that stands still, the run advances the
     /// clock, as the library's run does: to the next thing due, where that
     /// is at or before `until`, and goes on with a tick, or else to `until`,
     /// and stops, `until_reached`; an advance refused, for something due
-    /// that has not happened, stops it, `waiting_for_clock`. Each advance is
-    /// told by its `clock` and `enabled` first. On a clock that moves, short
-    /// of `until`, the run goes on, its timer set for the next thing due or
+    /// that it cannot bring about, stops it `waiting` for the clock for
+    /// that, beside a reservation where there is one. Each advance is told
+    /// by its `clock` and `enabled` first. On a clock that moves, short of
+    /// `until`, the run goes on, its timer set for the next thing due or
     /// `until` ([`wake_in`](Owner::wake_in)), a `"24/7"` net idling meanwhile
     /// unless it waits for the clock.
     ///
-    /// Without `until`, a net that waits for the clock, on a clock that
-    /// moves, goes on and does not idle; on one that stands still, a
-    /// `"24/7"` net idles and any other stops, `waiting_for_clock`. Otherwise
-    /// a `"24/7"` net idles and any other stops, `waiting_for_launch` while
-    /// a firing in its tree is reserved and `no_enabled_transitions` else.
-    /// An `idle` and a stop for the clock carry `next_due`.
+    /// Without `until`, a net that waits for the clock, beside a
+    /// reservation or not, on a clock that moves, goes on and does not
+    /// idle, as the library's run sleeps and does what is due there.
+    /// Otherwise a `"24/7"` net idles, `idle` carrying `next_due` and what it
+    /// waits for, and any other stops ([`stop_waiting`](Owner::stop_waiting)).
     fn at_rest(&mut self, continuous: bool, out: &mut Vec<Outgoing>) {
         let loaded = self.loaded_ref();
         let net = &loaded.net;
@@ -895,17 +1753,25 @@ impl Owner {
         let next_due = catch_unwind(AssertUnwindSafe(|| net.next_due()))
             .ok()
             .flatten();
-        let reserved = net.in_flight_summary().reserved > 0;
-        let waits_for_clock = !reserved
-            && catch_unwind(AssertUnwindSafe(|| net.waiting()))
+        // What the net waits for, worked out once, where it is needed, in
+        // the turn's piece of work.
+        let waiting = || {
+            catch_unwind(AssertUnwindSafe(|| net.waiting()))
                 .ok()
                 .flatten()
-                .as_deref()
-                == Some(petritype::WAITS_FOR_CLOCK);
+        };
+        // Something due later, whatever the net says it waits for: what is
+        // due already in a net a firing holds goes before it there.
+        let sleeps = !still
+            && catch_unwind(AssertUnwindSafe(|| net.due_later())).is_ok_and(|due| due.is_some());
+        if sleeps {
+            return;
+        }
         if let Some(until) = loaded.until {
             if !still {
-                if continuous && !waits_for_clock {
-                    self.idle(next_due, out);
+                if continuous {
+                    let waiting = waiting();
+                    self.idle(next_due, waiting, out);
                 }
                 return;
             }
@@ -924,51 +1790,53 @@ impl Owner {
                     if goes_on {
                         self.poke = true;
                     } else {
-                        self.stop_for("until_reached", None, out);
+                        self.stop_for("until_reached", None, None, out);
                     }
                 }
                 Err(_) => {
-                    let next_due = next_due_of(&self.loaded_ref().net);
-                    self.stop_for("waiting_for_clock", next_due, out);
+                    let net = &self.loaded_ref().net;
+                    let stuck = catch_unwind(AssertUnwindSafe(|| net.waiting_at_rest(Some(until))))
+                        .ok()
+                        .flatten();
+                    self.stop_waiting(stuck, out);
                 }
             }
             return;
         }
-        if waits_for_clock && !still {
-            return;
-        }
+        let waiting = waiting();
         if continuous {
-            self.idle(next_due, out);
+            self.idle(next_due, waiting, out);
             return;
         }
-        let reason = if reserved {
-            "waiting_for_launch"
-        } else if waits_for_clock {
-            "waiting_for_clock"
-        } else {
-            "no_enabled_transitions"
-        };
-        let next_due = (reason == "waiting_for_clock")
-            .then(|| next_due.map(iso8601))
-            .flatten();
-        self.stop_for(reason, next_due, out);
+        self.stop_waiting(waiting, out);
     }
 
-    /// `idle`, once per idle spell, with the next time anything is due.
-    fn idle(&mut self, next_due: Option<petritype::SystemTime>, out: &mut Vec<Outgoing>) {
+    /// `idle`, once per idle spell, with the next time anything is due and
+    /// what the net waits for, `waiting`.
+    fn idle(
+        &mut self,
+        next_due: Option<petritype::SystemTime>,
+        waiting: Option<petritype::Waiting>,
+        out: &mut Vec<Outgoing>,
+    ) {
         if self.loaded_ref().idle {
             return;
         }
         let loaded = self.loaded_mut();
         loaded.idle = true;
         let now = loaded.net.now();
+        let (named, running) = ((loaded.net.id(), loaded.name), loaded.running);
+        let waiting =
+            waiting.map(|waiting| super::waiting::wire(&loaded.net, &[], None, named, &waiting));
         push(
             out,
             Notification::Idle {
                 idle_since: iso8601(now),
                 next_due: next_due.map(iso8601),
-                marking_version: self.marking_version,
-                running: true,
+                waiting,
+                marking_stamp: self.marking_stamp,
+                running: running.is,
+                running_stamp: running.stamp,
             },
         );
     }
@@ -994,6 +1862,39 @@ impl Owner {
                 in_flight_now(&loaded.net, &loaded.names, &loaded.inner)
             })
     }
+}
+
+/// Whether the try of `firing`, between tries in `inner`, a net of the tree
+/// of the loaded net `outer`, is due and waits for a thread alone, which a
+/// firing in flight in the tree may give back: its transition is switched
+/// on and runs on a thread, `inner` is held still by nothing around it, and
+/// the call does not fit what is left of the limit in force in the tree, or
+/// a thread was refused.
+fn try_waits_for_a_thread(
+    outer: &Net,
+    inner: &Net,
+    firing: &petritype::FiringBetweenTries,
+) -> bool {
+    if firing.next_try_at > inner.now() || !inner.is_switched_on(firing.transition) {
+        return false;
+    }
+    let Some((_, info)) = inner.transitions().find(|(id, _)| *id == firing.transition) else {
+        return false;
+    };
+    let held = inner.id() != outer.id() && !outer.net_held_by(inner.id()).is_empty();
+    info.runs == petritype::Runs::Thread
+        && !held
+        && Room::of(outer).waits(false, info.per_thread, true, 1)
+        && outer.in_flight_summary().in_flight > 0
+}
+
+/// Whether the transition function of `firing`, just launched in a net
+/// inside `outer`, last found at `known`, runs inline.
+fn runs_inline(outer: &Net, firing: &Firing, known: Option<&[crate::protocol::PathStep]>) -> bool {
+    super::address::locate(outer, firing.net(), known).is_some_and(|(_, net)| {
+        net.transitions()
+            .any(|(id, info)| id == firing.transition() && info.runs == petritype::Runs::Inline)
+    })
 }
 
 /// What is in flight in the tree of the loaded net `outer`, as the library
@@ -1028,6 +1929,7 @@ pub(super) fn in_flight_now(
             transition,
             launched_at: longest.launched_at,
             address: inner_address(names, inner, &longest.path, &longest.nested_ids),
+            cancel_asked: longest.cancel_asked,
         }
     });
     super::InFlightNow {
@@ -1088,6 +1990,10 @@ impl Loaded {
                 note: None,
                 kind: None,
                 error: None,
+                // Every cancel of all under way here is a `reset`'s or a
+                // `load`'s, which ends each firing it asks before any answer
+                // is written.
+                cancel_asked: false,
             };
         };
         let (status, produced, note, kind, error) = match &end.how {
@@ -1116,6 +2022,7 @@ impl Loaded {
             note,
             kind,
             error,
+            cancel_asked: false,
         }
     }
 }
@@ -1130,141 +2037,196 @@ fn failed_net(failed: &petritype::FiringFailed, loaded: &Loaded) -> NetId {
         .unwrap_or_else(|| loaded.net.id())
 }
 
+/// The words of an error of the net's own code, `text`, that `act` met
+/// (PROTOCOL.md §6.3), saying what it had `done` by then ([`Done::when`]).
+fn met_an_error(act: &str, done: Done, text: &str) -> String {
+    format!("{act} met an error {}: {text}", done.when())
+}
+
 /// The refusal of a launch `act` whose net's own code panicked: a guard, a
-/// filter, a priority, a selector, a token's copy, before any launch.
-fn panicked(act: &str, payload: &(dyn std::any::Any + Send)) -> Refusal {
+/// filter, a priority, a selector, a token's copy or an observer, after
+/// what it had `done`, the request applied where that stands
+/// ([`Done::applies`]); or, for a key that failed as the change was made,
+/// [`Refusal::key_failed`].
+pub(super) fn panicked(
+    loaded: &Loaded,
+    act: &str,
+    (payload, done): (&(dyn std::any::Any + Send), Done),
+) -> Refusal {
+    if let Some(refused) = payload.downcast_ref::<petritype::KeyRefused>() {
+        return Refusal::key_failed(loaded, refused);
+    }
     Refusal {
-        answer: RpcError::new(
-            ErrorCode::NetFunctionFailed,
-            format!(
-                "{act} met an error before any launch: the net's own code panicked: {}",
-                panic_message(payload)
-            ),
-        ),
+        answer: RpcError {
+            applied: done.applies(&ErrorCode::NetFunctionFailed),
+            ..RpcError::new(
+                ErrorCode::NetFunctionFailed,
+                met_an_error(
+                    act,
+                    done,
+                    &loaded.read_out(&format!(
+                        "the net's own code panicked: {}",
+                        panic_message(payload)
+                    )),
+                ),
+            )
+        },
         error_type: "panic",
     }
 }
 
-/// The room as an inner launch left it, read at that launch: the bodies of
-/// the loaded net `outer` still in flight, as the lines have told them,
-/// and the inner firing `key`, on a thread unless its transition is inline
-/// (`per_thread` is `None` then).
-fn at_launch(
-    room: &Room,
-    outer: &Net,
-    key: (NetId, FiringId),
-    per_thread: Option<NonZeroU32>,
-) -> Room {
-    let in_flight: Vec<FiringId> = outer
-        .firings_in_flight()
-        .into_iter()
-        .map(|each| each.firing)
-        .collect();
-    room.keeping(outer.id(), &in_flight)
-        .with(key.0, key.1, per_thread)
-}
-
-/// The name of the transition whose firing `reservation` names in `inner`,
-/// a net inside the loaded one, when its launch would come as far as a
-/// thread and its body does not fit a cap of `threads` beside `in_use`, the
-/// bodies on threads anywhere in the loaded tree. `None` when it fits, when
-/// its body runs inline, or when the library refuses the launch for an
-/// earlier reason, in the library's order: a function abandoned that still
-/// runs, nothing so reserved, then its transition switched off.
-fn waits_in_tree(
-    inner: &Net,
-    reservation: Reservation,
-    threads: u64,
-    in_use: &BTreeMap<NonZeroU32, u64>,
-) -> Option<String> {
-    if inner.function_still_running().is_some() {
-        return None;
-    }
-    let transition = inner
-        .firings_reserved()
-        .into_iter()
-        .find(|each| match reservation {
-            Reservation::Oldest(transition) => each.transition == transition,
-            Reservation::Firing(firing) => each.firing == firing,
-        })?
-        .transition;
-    if !inner.is_switched_on(transition) {
-        return None;
-    }
-    let per_thread = share(inner, transition)?;
-    if fits_beside(threads, in_use, per_thread) {
-        return None;
-    }
-    let (_, info) = inner.transitions().nth(transition.index() as usize)?;
-    Some(info.name.to_owned())
-}
-
-/// The refusal of `act`, a launch in a net inside, when the loaded tree has
-/// no thread free for the body of the transition `name`: `waiting_for_thread`,
-/// in the words the library gives a named `fire` refused so, with the cap
-/// and the bodies on threads anywhere in the tree.
-fn no_thread_in_tree(
-    act: &str,
-    name: &str,
-    threads: u64,
-    in_use: &BTreeMap<NonZeroU32, u64>,
-) -> RpcError {
-    let used: Vec<String> = in_use
-        .iter()
-        .map(|(per_thread, count)| match per_thread.get() {
-            1 => format!("{count} on a thread of its own"),
-            share => format!("{count} at {share} to a thread"),
-        })
-        .collect();
-    RpcError::new(
-        ErrorCode::WaitingForThread,
-        format!(
-            "{act} is refused: transition {name:?} waits for a thread: its body does not \
-             fit, with a capacity of {threads} threads and bodies in flight: {}",
-            used.join(", ")
-        ),
-    )
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::Input;
     use super::*;
-    use petritype::{Lent, NetBuilder, TakeArc};
+    use crate::protocol::Request;
+    use crate::registry::{NetEntry, Params};
+    use petritype::{NetBuilder, Stepping};
+    use serde_json::{Value, json};
 
-    /// A reservation of a transition switched off is left to the library,
-    /// which refuses it `not_enabled` before any thread is asked for: the
-    /// tree is not counted for it, though no thread is free. Switched on,
-    /// the same reservation waits for a thread of the tree. Switching a
-    /// transition off inside a token's net after it reserved is a write
-    /// only the program can make, so it is made here.
-    #[test]
-    fn a_switched_off_reservation_is_not_counted_against_the_tree() {
-        let mut b = NetBuilder::new();
-        let sofa = b.place::<u32>("Sofa");
-        let rested = b.place::<u32>("Rested");
-        b.seed(sofa, [1]);
-        let rest = b
-            .transition(
-                "Rest",
-                (TakeArc::new(sofa).named("guest"),),
-                (rested.named("rested").passing_on("guest"),),
-                |guest: Lent<u32>| (guest.pass_on(),),
-            )
-            .waits_for_launch()
-            .id();
-        let mut lounge = b.build().unwrap();
-        let reserved = lounge.fire(rest).unwrap().expect("named");
-        let one_busy = BTreeMap::from([(NonZeroU32::MIN, 1)]);
-        let named = Reservation::Firing(reserved.id());
-        assert_eq!(
-            waits_in_tree(&lounge, named, 1, &one_busy),
-            Some("Rest".to_owned())
+    /// An owner with a place of tanks loaded, each a net with a `Level`,
+    /// keyed by its sum, a key function that panics below empty.
+    fn loaded() -> Owner {
+        let tanks = |_: &Params| {
+            let mut inner = NetBuilder::new();
+            let level = inner.place::<i64>("Level");
+            inner.port(level);
+            inner.seed(level, [1]);
+            let tank = inner.build().expect("a tank");
+            let mut b = NetBuilder::new();
+            b.exposed();
+            let tanks = b.place_nested::<Net>("Tanks");
+            b.stepping(tanks, Stepping::Passive);
+            b.key(tanks, "level", move |tank: &Net| {
+                let total: i64 = tank
+                    .tokens(level.id())
+                    .map(|(id, _)| *tank.token::<i64>(level.id(), id).expect("an amount"))
+                    .sum();
+                assert!(total >= 0, "a tank below empty");
+                total
+            });
+            b.seed(tanks, [tank]);
+            let mut net = b.build().expect("tanks");
+            net.check_kept_answers(false);
+            Ok(net)
+        };
+        let mut owner = Owner::new(
+            vec![NetEntry::new("tanks", tanks)],
+            Default::default(),
+            Duration::from_secs(30),
         );
-        lounge.switch_off(rest).unwrap();
-        assert_eq!(waits_in_tree(&lounge, named, 1, &one_busy), None);
-        assert!(matches!(
-            lounge.launch(named, petritype::control::Value::None),
-            Err(petritype::NetError::NotEnabled { .. })
-        ));
+        owner.handle(Input::Request(Request {
+            id: "1".into(),
+            method: "load".into(),
+            params: json!({"net": "tanks"}),
+        }));
+        owner
+    }
+
+    /// The key a change of the tank's net fails, made on the loaded net.
+    fn failed_key(owner: &mut Owner) -> petritype::KeyRefused {
+        let net = &mut owner.loaded_mut().net;
+        let tanks = net.place_named("Tanks").expect("Tanks");
+        let (tank, _) = net.tokens(tanks).next().expect("a tank");
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            net.nested_scope(tanks, tank, |nets| {
+                let level = nets[0].1.place_ref::<i64>("Level").expect("Level");
+                nets[0].1.put(level, -10);
+            })
+        }));
+        *caught
+            .expect_err("the key fails")
+            .downcast::<petritype::KeyRefused>()
+            .expect("a key's failure")
+    }
+
+    fn lines(out: Vec<Outgoing>) -> Vec<Value> {
+        out.into_iter()
+            .filter_map(|outgoing| match outgoing {
+                Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+                Outgoing::Exit => None,
+            })
+            .collect()
+    }
+
+    /// An answer that waits for two firings, one whose end failed a key and
+    /// one whose next try could not launch, is that refusal, and the key is
+    /// told before it by a `key_failed` notification.
+    #[test]
+    fn a_key_held_for_an_answer_that_a_refused_try_gives_is_told_beside_it() {
+        let mut owner = loaded();
+        let refused = failed_key(&mut owner);
+        owner.loaded_mut().waits.push(Waiting {
+            id: "7".into(),
+            firings: Vec::new(),
+            reserved: Vec::new(),
+            wait: true,
+            keys_failed: vec![refused],
+            unlaunched: Some((ErrorCode::ThreadUnavailable, "no thread".into())),
+        });
+        let mut out = Vec::new();
+        owner.answer_waits(&mut out);
+        let lines = lines(out);
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert_eq!(lines[0]["method"], "key_failed");
+        assert_eq!(
+            lines[1],
+            json!({"id": "7", "error": {"message": "no thread", "code": "thread_unavailable"}})
+        );
+    }
+
+    thread_local! {
+        /// How many threads the net of the test on this thread still gets.
+        static THREADS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A try due that a call on a net inside could not launch is that
+    /// net's firing, named as its answer names it: by the levels to the net
+    /// asked, then the refusal's own way.
+    #[test]
+    fn a_try_refused_a_thread_in_a_call_on_a_net_inside_is_that_net_s() {
+        fn starter(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+            if THREADS.replace(THREADS.get().saturating_sub(1)) == 0 {
+                return Err(std::io::Error::other("no threads here"));
+            }
+            std::thread::spawn(work);
+            Ok(())
+        }
+        THREADS.set(1);
+        let mut till = NetBuilder::new();
+        let orders = till.place::<u32>("Orders");
+        till.seed(orders, [7]);
+        let charge = till
+            .transition(
+                "Charge",
+                (petritype::TakeArc::new(orders).named("order"),),
+                (),
+                |_: petritype::Lent<u32>| Err::<(), _>(std::io::Error::other("declined")),
+            )
+            .tries(2)
+            .wait_between_tries(petritype::Timing::after(Duration::ZERO))
+            .id();
+        let mut b = NetBuilder::new();
+        let place = b.subnet_place("Till", till.build().unwrap());
+        let mut net = b.build().unwrap();
+        let error = net
+            .subnet_scope(place.id(), |till| {
+                till.set_thread_starter(starter);
+                till.fire_with(charge, Launch::WAIT)
+            })
+            .expect("the subnet")
+            .expect_err("its second try gets no thread");
+        let id = net.subnet(place.id()).unwrap().id();
+
+        let mut owner = loaded();
+        owner.install(0, Params::default(), None, net);
+        let levels = [Level::Subnet { place: place.id() }];
+        let unlaunched = owner.loaded_ref().unlaunched(&levels, &error).unwrap();
+        assert_eq!(unlaunched.firing, (id, FiringId::new(1)));
+        assert_eq!(unlaunched.transition, "Charge");
+        let path = serde_json::to_value(unlaunched.address.0).unwrap();
+        assert_eq!(path, json!([{"place": "Till"}]));
+        assert_eq!(unlaunched.address.1, Some(id.to_string()));
+        assert_eq!(unlaunched.code, ErrorCode::ThreadUnavailable);
     }
 }

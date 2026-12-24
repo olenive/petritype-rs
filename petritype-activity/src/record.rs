@@ -48,13 +48,13 @@ fn union(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> Option<(u64, u64)> {
 /// [`take_delta`](Activity::take_delta) goes into the open bin with the
 /// time that passed, and a bin closes when its width of time is up.
 ///
-/// The closed bins are kept in a ring of `capacity` bins, or all of them;
+/// The closed bins are kept in a ring of `bin_limit` bins, or all of them;
 /// [`record`](Recorder::record) takes a [`Record`] of what is kept. When the
 /// ring drops its oldest bin, the counts and in-flight states that bin ends
 /// in pass to the next one wherever it names no state of its own, so that a
 /// replay of what is kept starts from the counts that stood.
 ///
-/// A recorder's width and capacity are fixed, so a record is always
+/// A recorder's width and bin limit are fixed, so a record is always
 /// uniform: a host that changes either starts a fresh recorder. A recorder
 /// started on a model already running takes the model's
 /// [`standing`](Activity::standing) state first, so that its record starts
@@ -100,7 +100,7 @@ fn union(a: Option<(u64, u64)>, b: Option<(u64, u64)>) -> Option<(u64, u64)> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recorder {
     bin_width: Duration,
-    capacity: Option<usize>,
+    bin_limit: Option<usize>,
     /// When the oldest bin ever recorded opened, in milliseconds since the
     /// Unix epoch.
     start_unix_ms: Option<u64>,
@@ -121,15 +121,15 @@ impl Recorder {
     pub const MAX_EMPTY_BINS: u64 = 1 << 20;
 
     /// A recorder of bins `bin_width` wide, rounded to whole milliseconds
-    /// and at least one, keeping the last `capacity` bins (at least one), or
+    /// and at least one, keeping the last `bin_limit` bins (at least one), or
     /// every bin for `None`. `start` is when the first bin opens, for the
     /// record's [`start_unix_ms`](Record::start_unix_ms) and its file name;
     /// `None` leaves the record undated.
-    pub fn new(bin_width: Duration, capacity: Option<usize>, start: Option<SystemTime>) -> Self {
+    pub fn new(bin_width: Duration, bin_limit: Option<usize>, start: Option<SystemTime>) -> Self {
         let ms = bin_width.as_millis().clamp(1, u128::from(u64::MAX)) as u64;
         Self {
             bin_width: Duration::from_millis(ms),
-            capacity: capacity.map(|n| n.max(1)),
+            bin_limit: bin_limit.map(|n| n.max(1)),
             start_unix_ms: start.map(unix_ms),
             bins: VecDeque::new(),
             open: Bin::default(),
@@ -168,11 +168,11 @@ impl Recorder {
         let open = std::mem::take(&mut self.open);
         self.close(open);
         let mut empty = u64::try_from(crossed - 1).unwrap_or(u64::MAX);
-        match self.capacity {
+        match self.bin_limit {
             // More empty bins than the ring keeps: what it holds now is
-            // gone, and so are the empty ones beyond its capacity, all at
+            // gone, and so are the empty ones beyond its bin limit, all at
             // once.
-            Some(capacity) if empty > capacity as u64 => {
+            Some(limit) if empty > limit as u64 => {
                 let mut standing = Delta::default();
                 for bin in &self.bins {
                     standing = standing_of(&standing, &bin.delta);
@@ -180,13 +180,13 @@ impl Recorder {
                 self.dropped = self
                     .dropped
                     .saturating_add(self.bins.len() as u64)
-                    .saturating_add(empty - capacity as u64);
+                    .saturating_add(empty - limit as u64);
                 self.bins.clear();
                 self.bins.push_back(Bin {
                     delta: standing,
                     log: None,
                 });
-                empty = capacity as u64 - 1;
+                empty = limit as u64 - 1;
             }
             None => empty = empty.min(Self::MAX_EMPTY_BINS),
             Some(_) => {}
@@ -223,8 +223,8 @@ impl Recorder {
         }
     }
 
-    /// Drops every bin and the open one, keeping the width and the
-    /// capacity: the recorder begins again from here, its start moved on by
+    /// Drops every bin and the open one, keeping the width and the bin
+    /// limit: the recorder begins again from here, its start moved on by
     /// the time recorded, and nothing dropped. A [`Player`] following it
     /// starts afresh at its next [`follow`](Player::follow).
     pub fn clear(&mut self) {
@@ -258,9 +258,9 @@ impl Recorder {
         self.bin_width
     }
 
-    /// How many closed bins the ring keeps, or `None` for every one.
-    pub fn capacity(&self) -> Option<usize> {
-        self.capacity
+    /// The most closed bins the ring keeps, or `None` for every one.
+    pub fn bin_limit(&self) -> Option<usize> {
+        self.bin_limit
     }
 
     /// A kept bin by its absolute index, as [`dropped`](Recorder::dropped)
@@ -281,11 +281,11 @@ impl Recorder {
             .map(|start| start.saturating_add(absolute.saturating_mul(self.bin_width_ms())))
     }
 
-    /// A bin closed into the ring, the oldest dropped past the capacity
+    /// A bin closed into the ring, the oldest dropped past the bin limit
     /// with its standing state passed on.
     fn close(&mut self, bin: Bin) {
         self.bins.push_back(bin);
-        while self.capacity.is_some_and(|c| self.bins.len() > c) {
+        while self.bin_limit.is_some_and(|limit| self.bins.len() > limit) {
             let Some(oldest) = self.bins.pop_front() else {
                 break;
             };
@@ -972,7 +972,7 @@ mod tests {
     ///
     /// # Panics
     ///
-    /// When the net refuses, or the body fails.
+    /// When the net refuses, or the transition function fails.
     fn fire_and_wait(net: &mut Net) -> Option<TransitionId> {
         let firing = net
             .fire_with(None, Launch::WAIT)
@@ -1118,7 +1118,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_drops_the_oldest_bin_past_its_capacity_and_carries_its_state() {
+    fn the_ring_drops_the_oldest_bin_past_its_bin_limit_and_carries_its_state() {
         let mut recorder = Recorder::new(ms(100), Some(3), None);
         let mut first = counted(0, 5, 1);
         first.transitions.insert(
@@ -1186,11 +1186,11 @@ mod tests {
         assert_eq!(counts, [(0, 5), (1, 9), (2, 1)]);
         assert!(standing.transitions[&TransitionId::new(0)].in_flight);
 
-        // With no capacity, every bin is kept.
+        // With no bin limit, every bin is kept.
         let mut all = Recorder::new(ms(100), None, None);
         all.observe(counted(0, 1, 1), ms(450));
         assert_eq!((all.len(), all.dropped()), (4, 0));
-        assert_eq!(all.capacity(), None);
+        assert_eq!(all.bin_limit(), None);
         assert_eq!(all.bin_width(), ms(100));
     }
 

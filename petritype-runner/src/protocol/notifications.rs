@@ -12,24 +12,25 @@ use super::{Does, HeldBack, Holder, LeftBehind, PathStep, RoomReserved, to_line}
 
 /// A notification line: `{"method": ..., "params": {...}}`.
 ///
-/// Every notification carries `marking_version` (after the change, if it made
-/// one) and `running` (PROTOCOL.md §7). The state notifications are the ones
-/// that raise `marking_version` by one each; see
-/// [`is_state`](Notification::is_state).
+/// Every notification carries `marking_stamp` (after the change, if it made
+/// one), `running` and `running_stamp`, how often `running` has changed
+/// (PROTOCOL.md §4, §7). The state notifications are the ones that raise
+/// `marking_stamp` by one each; see [`is_state`](Notification::is_state).
 ///
 /// A port place is in the markings of two nets, its subnet and the net
 /// around it, so a state notification that changes one raises both nets'
-/// versions and carries the other net's new value besides its own
-/// (PROTOCOL.md §12.7): `subnet_marking_versions` when the net around the
-/// subnet tells it, `outer_marking_version` when the subnet does.
+/// stamps and carries the other net's new value besides its own
+/// (PROTOCOL.md §12.7): `subnet_marking_stamps` when the net around the
+/// subnet tells it, `outer_marking_stamp` when the subnet does.
 /// [`across`](Notification::across) sets them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Notification {
     /// A firing of a transition that waits for its launch was reserved:
-    /// its tokens are taken or read, and its body waits for a `launch`
-    /// (PROTOCOL.md §7.1). Shaped as a [`Launched`](Notification::Launched)
-    /// with `reserved_at` in place of `launched_at`.
+    /// its tokens are taken or read, and its transition function waits for
+    /// a `launch` (PROTOCOL.md §7.1). Shaped as a
+    /// [`Launched`](Notification::Launched) with `reserved_at` in place of
+    /// `launched_at`.
     Reserved {
         /// The firing's id in its net, from the one sequence of firing ids
         /// that a launched firing's comes from.
@@ -63,17 +64,19 @@ pub enum Notification {
         times: Option<u32>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        subnet_marking_versions: Option<BTreeMap<String, u64>>,
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outer_marking_version: Option<u64>,
+        outer_marking_stamp: Option<u64>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
-    /// A firing was launched: its tokens are taken and its body runs
-    /// (PROTOCOL.md §7.1).
+    /// A firing was launched: its tokens are taken and its transition
+    /// function runs (PROTOCOL.md §7.1).
     Launched {
         /// The firing's id in its net: 1 for the net's first firing, never
         /// used twice in that net, a reset included.
@@ -97,8 +100,9 @@ pub enum Notification {
         /// `reserved` told them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tokens: Option<Vec<FiringToken>>,
-        /// The value its launch handed the body, for a firing that was
-        /// reserved and launched with one; absent otherwise.
+        /// The value its launch handed the transition function, for a
+        /// firing that was reserved and launched with one; absent
+        /// otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch_value: Option<LaunchValue>,
         /// The room it reserved, as a `reserved` tells it; absent for a
@@ -119,16 +123,19 @@ pub enum Notification {
         times: Option<u32>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        subnet_marking_versions: Option<BTreeMap<String, u64>>,
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outer_marking_version: Option<u64>,
+        outer_marking_stamp: Option<u64>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
-    /// A firing landed: its body returned and its outputs are placed.
+    /// A firing landed: its transition function returned and its outputs
+    /// are placed.
     Landed {
         /// The firing's id, as its `launched` gave it.
         firing: u64,
@@ -137,22 +144,24 @@ pub enum Notification {
         /// Each token produced, with its arc, label, fill and keys
         /// ([`Produced`]).
         produced: Vec<Produced>,
-        /// The note its body set, what the firing meant; absent when it set
-        /// none.
+        /// The note its transition function set, what the firing meant;
+        /// absent when it set none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
-        /// How long the body ran.
+        /// How long the transition function ran.
         duration_ms: f64,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        subnet_marking_versions: Option<BTreeMap<String, u64>>,
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outer_marking_version: Option<u64>,
+        outer_marking_stamp: Option<u64>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A firing failed, and the tokens it took went back.
     Failed {
@@ -160,29 +169,31 @@ pub enum Notification {
         firing: u64,
         /// The transition whose firing failed.
         transition: String,
-        /// `body` for a body that returned an error or panicked, `result`
-        /// for a result that could not be placed.
+        /// How it failed: by which function, or `result` for a result that
+        /// could not be placed ([`FailureKind`]).
         kind: FailureKind,
         /// The error's text.
         error: String,
         /// Each token the firing took, back where it was ([`PutBack`]). A
         /// token it read never left its place, and is not listed.
         put_back: Vec<PutBack>,
-        /// Whether its function still runs, abandoned: it holds the tokens
-        /// the firing read and those put back until its
+        /// Whether its function, abandoned, has not returned: it holds the
+        /// tokens the firing read and those put back until its
         /// `function_returned`. Written only when true.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         abandoned: bool,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        subnet_marking_versions: Option<BTreeMap<String, u64>>,
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outer_marking_version: Option<u64>,
+        outer_marking_stamp: Option<u64>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A try of a firing failed and another follows: the firing is between
     /// tries, its tokens with it (PROTOCOL.md §7.1). The last try's failure
@@ -194,20 +205,23 @@ pub enum Notification {
         transition: String,
         /// The number of the try that failed: 1 for the first.
         try_number: u32,
-        /// `body` or `timed_out`, the kinds tried again.
+        /// `transition_function`, `placement_function` or `timed_out`, the
+        /// kinds tried again.
         kind: FailureKind,
         /// The error's text.
         error: String,
         /// When the next try is due, an instant on the net's clock.
         next_try_at: String,
-        /// Whether the try's function still runs, abandoned: the next try
-        /// waits for its return. Written only when true.
+        /// Whether the try's function, abandoned, has not returned: the
+        /// next try waits for its return. Written only when true.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         abandoned: bool,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A try of a firing after its first was launched (PROTOCOL.md §7.1).
     TryLaunched {
@@ -220,9 +234,11 @@ pub enum Notification {
         /// When it was launched: its real-time limit counts from here.
         launched_at: String,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// The function of a failed firing, which the engine abandoned, returned
     /// (PROTOCOL.md §6.3, §7.1): the net's `abandoned` no
@@ -237,19 +253,25 @@ pub enum Notification {
         /// `load` (§6.3); absent for the generation now.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         generation: Option<u64>,
+        /// What went wrong as it ended, once abandoned, worded as a
+        /// `failed`'s `error`; absent for a return that went well.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
         /// The firing read, or took and put back, a token at a port of a
         /// subnet place, which its function held until now: each such
-        /// subnet's new version, by its subnet place (§12.7).
+        /// subnet's new stamp, by its subnet place (§12.7).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        subnet_marking_versions: Option<BTreeMap<String, u64>>,
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
         /// It did so at a port of this net, a subnet: the net around's new
-        /// version.
+        /// stamp.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outer_marking_version: Option<u64>,
+        outer_marking_stamp: Option<u64>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A net a token carries directly was taken hold of or let go by a
     /// firing of the net around it, or the room that firing holds in it
@@ -267,9 +289,11 @@ pub enum Notification {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         places: Option<Vec<HeldPlace>>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A token arrived from outside; or, under the connection's filter, a
     /// token came into its view (PROTOCOL.md §13.4).
@@ -281,9 +305,9 @@ pub enum Notification {
         port: Option<String>,
         /// Its id.
         id: String,
-        /// For a write the body of a firing made into a net its token
-        /// carries: that firing's id, in the net that holds the token, whose
-        /// `landed` follows. Absent for a program's write.
+        /// For a write the transition function of a firing made into a net
+        /// its token carries: that firing's id, in the net that holds the
+        /// token, whose `landed` follows. Absent for a program's write.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         firing: Option<u64>,
         /// Its label.
@@ -297,14 +321,16 @@ pub enum Notification {
         keys: Option<Keys>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        subnet_marking_versions: Option<BTreeMap<String, u64>>,
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outer_marking_version: Option<u64>,
+        outer_marking_stamp: Option<u64>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A token was removed from outside; or, under the connection's
     /// filter, a token went out of its view (PROTOCOL.md §13.4).
@@ -321,14 +347,16 @@ pub enum Notification {
         firing: Option<u64>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        subnet_marking_versions: Option<BTreeMap<String, u64>>,
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outer_marking_version: Option<u64>,
+        outer_marking_stamp: Option<u64>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A token changed in place.
     Mutated {
@@ -350,18 +378,20 @@ pub enum Notification {
         keys: Option<Keys>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        subnet_marking_versions: Option<BTreeMap<String, u64>>,
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outer_marking_version: Option<u64>,
+        outer_marking_stamp: Option<u64>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// Stands in for an `added`, `removed` or `mutated` about a token the
     /// connection's filter hides (PROTOCOL.md §13.4): a state notification,
-    /// so the version moves as the hidden one would have, and nothing of the
+    /// so the stamp moves as the hidden one would have, and nothing of the
     /// token is told but where it is.
     Hidden {
         /// What happened to the hidden token.
@@ -373,14 +403,16 @@ pub enum Notification {
         port: Option<String>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        subnet_marking_versions: Option<BTreeMap<String, u64>>,
+        subnet_marking_stamps: Option<BTreeMap<String, u64>>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        outer_marking_version: Option<u64>,
+        outer_marking_stamp: Option<u64>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A transition's switch changed.
     Switched {
@@ -389,18 +421,22 @@ pub enum Notification {
         /// Its switch now.
         switched_on: bool,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// `set_param` took effect.
     ParamChanged {
         /// The parameter's wire name.
         param: String,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// The marking was replaced wholesale: refetch state.
     Reloaded {
@@ -409,27 +445,34 @@ pub enum Notification {
         /// `"load"`, `"reset"` or `"resync"`.
         reason: String,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// Each transition whose entry changed since the last `enabled` told
     /// it, after a batch of changes, a launch included (PROTOCOL.md §7.2),
-    /// and, in the loaded net's, the capacity in threads when what is in
-    /// use changed; sent only when one did, so `transitions` may be empty.
+    /// and, in the loaded net's, `threads` when the threads in use, or
+    /// whether the system refuses a thread, changed, also after a call
+    /// that changed nothing else; sent only when one did, so `transitions`
+    /// may be empty.
     /// One that stops being enabled is told with degree 0 and `false`
     /// throughout.
     Enabled {
         /// Those transitions, by name, in declaration order.
         transitions: EnabledTransitions,
-        /// The loaded net's capacity in threads, when what is in use
-        /// differs from the last one sent; never in a `nested` one.
+        /// The loaded net's `threads`, when the threads in use, or the
+        /// refusal of a thread, differ from the last sent; never in a
+        /// `nested` one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        capacity: Option<Capacity>,
+        threads: Option<ThreadLimit>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// The loaded net's clock was moved or given a new rate, by an
     /// `advance` or a `set_clock_rate` that was done, or by a run's own
@@ -446,49 +489,154 @@ pub enum Notification {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_due: Option<String>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// A `"24/7"` net found nothing to launch, nothing in flight; once per
     /// idle spell.
     Idle {
         /// When the spell began.
         idle_since: String,
-        /// The earliest instant anything is due in the loaded net's tree, a
-        /// net that waits for the clock's; absent when nothing is.
+        /// The earliest instant anything is due in the loaded net's tree;
+        /// absent when nothing is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_due: Option<String>,
+        /// What the net waits for, where it waits (PROTOCOL.md §5).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<super::Waiting>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// The net stopped running on its own.
     ExecutionStopped {
-        /// `"transition_failed"`, `"no_enabled_transitions"`,
-        /// `"waiting_for_launch"`, `"waiting_for_clock"` or
-        /// `"until_reached"`.
+        /// `"transition_failed"`, `"key_failed"`, `"waiting"`,
+        /// `"no_enabled_transitions"`, nothing waiting, or
+        /// `"until_reached"`, a run at its `until` that left nothing due, or
+        /// left due what a turn more, or a firing in flight as it lands,
+        /// could let launch, which `waiting` then names (PROTOCOL.md §6.3).
         reason: String,
-        /// `"panic"` or `"error"`, for a failure.
+        /// For a failure, the runtime's word for it (PROTOCOL.md §6.3). This
+        /// runner's: `"error"` for a firing that failed, whatever it failed
+        /// with, a panic among them, and for a launch the net refused the
+        /// run; `"panic"` where the net's own code panicked outside any
+        /// firing and the runner caught it; `"selection"` where a choice
+        /// could not be made. The Python runner's is the exception's class.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error_type: Option<String>,
         /// The failure's text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
-        /// For `"waiting_for_clock"`, the earliest instant anything is due
-        /// in the loaded net's tree.
+        /// For `"key_failed"`, the key that failed, as the `key_failed`
+        /// error's `data` names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data: Option<KeyFailure>,
+        /// Where `waiting` is for the clock, the earliest instant anything is
+        /// due in the loaded net's tree.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next_due: Option<String>,
+        /// For `"waiting"`, what the net waits for (PROTOCOL.md §5); for
+        /// `"until_reached"`, what was due by then and had not launched,
+        /// where anything was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<super::Waiting>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
+    },
+    /// A key of a token whose net a change made could not be worked out
+    /// again, and neither an answer nor a stop tells it: the change stands,
+    /// and the token rests without keys (PROTOCOL.md §13.1). Written after
+    /// the change's own notifications: at a landing in a net that does not
+    /// run, before the answer of a request answered with an error of its
+    /// own, or, `running`, before the `execution_stopped` of a run another
+    /// failure stops.
+    KeyFailed {
+        /// The key, its place and its token, as the `key_failed` error's
+        /// `data` names them.
+        data: KeyFailure,
+        /// The runtime's word for the error: this runner's is `KeyRefused`.
+        error_type: String,
+        /// The error's text, each other key that failed in the change after
+        /// it.
+        message: String,
+        /// See the type's documentation.
+        marking_stamp: u64,
+        /// See the type's documentation.
+        running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
+    },
+    /// The system gave no thread for the next try of a firing, due, that
+    /// the runner launched of its own, at a wake or a run's turn, and
+    /// neither an answer nor a stop tells it: the firing stays between
+    /// tries, its try due, until a later call launches it
+    /// (`rules/firing.md` 27). Written after what that catch-up changed, the
+    /// net not running: a run another failure stops launches nothing after
+    /// it, and its due tries are the next call's.
+    ThreadUnavailable {
+        /// The runtime's word for the error: this runner's is
+        /// `ThreadUnavailable`.
+        error_type: String,
+        /// The error's text.
+        message: String,
+        /// The firing's id, in its net.
+        firing: u64,
+        /// Its transition's name, in its net.
+        transition: String,
+        /// The path of its net, for a net inside the loaded one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<Vec<PathStep>>,
+        /// That net's nested id, present and absent with `path`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nested_id: Option<String>,
+        /// See the type's documentation.
+        marking_stamp: u64,
+        /// See the type's documentation.
+        running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
+    },
+    /// No executor took the task of the next try of a firing, due, that the
+    /// runner launched of its own, and neither an answer nor a stop tells
+    /// it: as [`ThreadUnavailable`](Notification::ThreadUnavailable), for a
+    /// try of an async function, and written where that is. This runner's
+    /// alone: the Python runner's functions run on its own event loop.
+    NoSpawner {
+        /// The runtime's word for the error: this runner's is `NoSpawner`.
+        error_type: String,
+        /// The error's text.
+        message: String,
+        /// The firing's id, in its net.
+        firing: u64,
+        /// Its transition's name, in its net.
+        transition: String,
+        /// The path of its net, for a net inside the loaded one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<Vec<PathStep>>,
+        /// That net's nested id, present and absent with `path`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nested_id: Option<String>,
+        /// See the type's documentation.
+        marking_stamp: u64,
+        /// See the type's documentation.
+        running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// Periodic while loaded: how many firings are reserved, how many are
-    /// in flight and how many abandoned functions still run in the loaded
-    /// net's whole tree, and the firing in flight launched earliest, absent
-    /// when none is (PROTOCOL.md §7.2). The three counts are always
+    /// in flight and how many abandoned functions have not returned in the
+    /// loaded net's whole tree, and the firing in flight launched earliest,
+    /// absent when none is (PROTOCOL.md §7.2). The three counts are always
     /// written, and a heartbeat that leaves one out is refused, naming it.
     Heartbeat {
         /// The firings reserved in the tree, waiting for their launch.
@@ -499,7 +647,7 @@ pub enum Notification {
         /// The firings between tries in the tree: a try failed, and the
         /// next is to come. Neither reserved nor in flight.
         between_tries: u64,
-        /// The abandoned functions still running that keep the tree from
+        /// The abandoned functions not yet returned that keep the tree from
         /// launching, those carried over a `reset` or `load` included.
         abandoned: u64,
         /// The firing in flight launched earliest ([`Longest`]); a
@@ -507,9 +655,11 @@ pub enum Notification {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         longest: Option<Longest>,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// Progress of a `load`.
     LoadProgress {
@@ -518,17 +668,19 @@ pub enum Notification {
         /// Free text.
         message: String,
         /// See the type's documentation.
-        marking_version: u64,
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
     /// An event inside an inner net (PROTOCOL.md §12.4): the notification
     /// that net would send on its own, wrapped once whatever the depth.
     ///
-    /// `event` carries the inner net's own `marking_version`; the wrapper
+    /// `event` carries the inner net's own `marking_stamp`; the wrapper
     /// carries the loaded net's, which an inner event moves only when it
     /// changes a port place of one of the loaded net's subnet places
-    /// (§12.7), and then the event says so with `outer_marking_version`.
+    /// (§12.7), and then the event says so with `outer_marking_stamp`.
     /// The wrapper is not a state notification of its own.
     Nested {
         /// The inner net's full path from the loaded net, as the marking
@@ -538,10 +690,12 @@ pub enum Notification {
         nested_id: String,
         /// The inner notification, `{method, params}`.
         event: Box<Notification>,
-        /// The loaded net's version, after the event.
-        marking_version: u64,
+        /// The loaded net's stamp, after the event.
+        marking_stamp: u64,
         /// See the type's documentation.
         running: bool,
+        /// See the type's documentation.
+        running_stamp: u64,
     },
 }
 
@@ -574,11 +728,16 @@ pub struct Longest {
     /// That net's nested id, present and absent with `path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested_id: Option<String>,
+    /// Whether its cancel was asked and it has not ended: `true` on the wire
+    /// once it was, the key absent otherwise (§6.3). This
+    /// runner writes no heartbeat while a cancel goes on, and so never `true`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancel_asked: bool,
 }
 
-/// The value a `launch` handed a reserved firing's body, as a `launched`
-/// carries it: a boolean, a finite number or a text, the bare JSON value
-/// (PROTOCOL.md §6.3, §7.1). A whole number is written without a
+/// The value a `launch` handed a reserved firing's transition function, as
+/// a `launched` carries it: a boolean, a finite number or a text, the bare
+/// JSON value (PROTOCOL.md §6.3, §7.1). A whole number is written without a
 /// fraction, `3` and not `3.0`, as the Python runner writes the whole
 /// number a launch was handed; any other number as JSON writes it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -709,20 +868,35 @@ pub struct PutBack {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureKind {
-    /// The body failed or did what it may not: it returned an error,
-    /// panicked, or wrote where a net it was lent refused it.
-    Body,
-    /// What the body returned could not be placed: `"result"` on the wire.
+    /// The transition's function failed or did what it may not: it returned
+    /// an error, panicked, or wrote where a net it was lent refused it.
+    TransitionFunction,
+    /// The transition's placement function failed.
+    PlacementFunction,
+    /// A function the net is given failed: the transition's net-time
+    /// deadline at the launch, or its wait between tries.
+    NetFunction,
+    /// A copy of a token the firing took failed as a later try launched: a
+    /// Python net's failure, its tries handed copies, where a Rust net's
+    /// are handed the tokens themselves.
+    TokenCopy,
+    /// A copy of a net parameter the transition's function reads failed as
+    /// a later try launched: a Rust net's failure, which a Python net never
+    /// tells.
+    ParameterCopy,
+    /// What the transition function returned could not be placed:
+    /// `"result"` on the wire.
     #[serde(rename = "result")]
     Unplaced,
     /// The firing was cancelled, or let go of, before it landed.
     Cancelled,
-    /// The firing ran past its transition's real-time limit.
+    /// The firing ran out of its transition's real-time limit.
     TimedOut,
     /// The firing had not landed when its net's clock read its net-time
     /// deadline.
     DeadlinePassed,
-    /// A word this version does not know, written back unchanged.
+    /// A word this version does not know, written back unchanged: an older
+    /// runner's `"body"` among them.
     #[serde(untagged)]
     Other(String),
 }
@@ -763,11 +937,23 @@ pub struct Enabling {
     /// priority function fails is told not firable.
     pub firable: bool,
     /// Whether it waits for a thread: firable, its tokens free, and its
-    /// body does not fit the capacity in threads.
+    /// transition function does not fit the thread limit, or needs a
+    /// thread while the system refuses one (`threads.refused`).
     pub waiting_for_thread: bool,
     /// What holds it back by priority, when it is enabled and not firable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outranked_by: Option<OutrankedBy>,
+    /// Whether its guard or a filter panicked as its enabling was worked
+    /// out: not enabled where no binding was found before it, and beside an
+    /// `enabling_degree` of 1 or more, `firable` as for that binding, where
+    /// it stopped the count of the degree; written only when it did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabling_failed: bool,
+    /// Whether its binding function failed as its enabling was worked out,
+    /// a panic or an answer it may not give, told as `enabling_failed` is;
+    /// written only when it did.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binding_failed: bool,
     /// Whether its priority function failed; written only when it did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub priority_failed: bool,
@@ -789,19 +975,44 @@ pub struct Enabling {
     pub held_back: Option<HeldBack>,
 }
 
-/// The loaded net's capacity in threads, as the state and an `enabled`
-/// tell it (PROTOCOL.md §5, §7.2): the cap `load` set, and what the bodies
-/// of the firings in flight on threads use, in the loaded net and every
-/// net inside it, each counted from its `launched` to its `landed` or
-/// `failed`.
+/// The loaded net's thread limit and threads in use, as the state and an
+/// `enabled` tell them as `threads` (PROTOCOL.md §5, §7.2): the limit
+/// `load` set; the threads in use by the calls of transition functions on
+/// threads, in the loaded net and every net inside it, each counted from
+/// its `launched` to its `landed`, `failed` or `try_failed`, and an
+/// abandoned function's to its `function_returned`; and whether the system
+/// refuses a thread in the tree.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Capacity {
-    /// The cap, a whole number of threads.
-    pub threads: u64,
-    /// `[per_thread, bodies]` pairs in ascending `per_thread`, each with
-    /// `bodies` above 0: so many bodies of transitions that run that many
-    /// bodies to a thread. Empty when no body is on a thread.
+pub struct ThreadLimit {
+    /// The thread limit, a whole number of threads.
+    pub limit: u64,
+    /// `[per_thread, count]` pairs in ascending `per_thread`, each with
+    /// `count` above 0: so many calls on threads of transitions that count
+    /// that many calls to a thread. Empty when no call counts.
     pub in_use: Vec<(u32, u64)>,
+    /// Whether the system refuses a thread in the tree: from a launch it
+    /// refused a thread while a call counted until the refusal ends. While
+    /// it holds, every firable transition whose function needs a thread
+    /// waits for one, whatever `in_use`. Written only while it holds, and
+    /// read only as `true`.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "only_true"
+    )]
+    pub refused: bool,
+}
+
+/// A field the protocol writes only as `true`, and leaves out otherwise:
+/// `false` is refused.
+fn only_true<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    if bool::deserialize(deserializer)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom(
+            "`false`, which the protocol never writes here: the field is `true` or left out",
+        ))
+    }
 }
 
 /// The transitions an `enabled` tells of, `{name: {enabling_degree,
@@ -845,6 +1056,27 @@ impl<'de> Deserialize<'de> for EnabledTransitions {
 
         deserializer.deserialize_map(Object)
     }
+}
+
+/// A key of a token whose net changed that could not be worked out again
+/// (PROTOCOL.md §13.1), as the `key_failed` error's `data`, a running
+/// net's `execution_stopped` and the `key_failed` notification carry it:
+/// the key, its place, the token's id, and, for a place of a net inside the
+/// loaded one, that net's address (§12.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyFailure {
+    /// The key's name.
+    pub key: String,
+    /// Its place's name, in the net the place is in.
+    pub place: String,
+    /// The token's id, as a path step names a token.
+    pub token: String,
+    /// The path to the net the place is in, for a net inside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<PathStep>>,
+    /// That net's nested id, for a net inside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_id: Option<String>,
 }
 
 /// A token's keys on the wire (PROTOCOL.md §13.1): `{name: value}`, written
@@ -896,7 +1128,7 @@ impl<'de> Deserialize<'de> for Keys {
 
 impl Notification {
     /// Whether this is a state notification (PROTOCOL.md §7.1), the kind that
-    /// raises `marking_version` by exactly one.
+    /// raises `marking_stamp` by exactly one.
     pub fn is_state(&self) -> bool {
         matches!(
             self,
@@ -951,68 +1183,71 @@ impl Notification {
             Notification::Clock { .. } => "clock",
             Notification::Idle { .. } => "idle",
             Notification::ExecutionStopped { .. } => "execution_stopped",
+            Notification::KeyFailed { .. } => "key_failed",
+            Notification::ThreadUnavailable { .. } => "thread_unavailable",
+            Notification::NoSpawner { .. } => "no_spawner",
             Notification::Heartbeat { .. } => "heartbeat",
             Notification::LoadProgress { .. } => "load_progress",
             Notification::Nested { .. } => "nested",
         }
     }
 
-    /// Sets the versions of the nets on the far side of the port places
+    /// Sets the stamps of the nets on the far side of the port places
     /// this notification changed (PROTOCOL.md §12.7): `subnets`, each
-    /// subnet place's subnet's new version, when the net around them tells
-    /// it, and `outer`, the new version of the net around this one, when
+    /// subnet place's subnet's new stamp, when the net around them tells
+    /// it, and `outer`, the new stamp of the net around this one, when
     /// this net is a subnet and tells it. A notification that is not a
     /// state notification about tokens carries neither, and is left as it
     /// is.
     pub fn across(&mut self, subnets: Option<BTreeMap<String, u64>>, outer: Option<u64>) {
         match self {
             Notification::Reserved {
-                subnet_marking_versions,
-                outer_marking_version,
+                subnet_marking_stamps,
+                outer_marking_stamp,
                 ..
             }
             | Notification::Launched {
-                subnet_marking_versions,
-                outer_marking_version,
+                subnet_marking_stamps,
+                outer_marking_stamp,
                 ..
             }
             | Notification::Landed {
-                subnet_marking_versions,
-                outer_marking_version,
+                subnet_marking_stamps,
+                outer_marking_stamp,
                 ..
             }
             | Notification::Failed {
-                subnet_marking_versions,
-                outer_marking_version,
+                subnet_marking_stamps,
+                outer_marking_stamp,
                 ..
             }
             | Notification::FunctionReturned {
-                subnet_marking_versions,
-                outer_marking_version,
+                subnet_marking_stamps,
+                outer_marking_stamp,
                 ..
             }
             | Notification::Added {
-                subnet_marking_versions,
-                outer_marking_version,
+                subnet_marking_stamps,
+                outer_marking_stamp,
                 ..
             }
             | Notification::Removed {
-                subnet_marking_versions,
-                outer_marking_version,
+                subnet_marking_stamps,
+                outer_marking_stamp,
                 ..
             }
             | Notification::Mutated {
-                subnet_marking_versions,
-                outer_marking_version,
+                subnet_marking_stamps,
+                outer_marking_stamp,
                 ..
             }
             | Notification::Hidden {
-                subnet_marking_versions,
-                outer_marking_version,
+                subnet_marking_stamps,
+                outer_marking_stamp,
                 ..
             } => {
-                *subnet_marking_versions = subnets;
-                *outer_marking_version = outer;
+                *subnet_marking_stamps = subnets;
+                *outer_marking_stamp = outer;
             }
             _ => {}
         }
@@ -1027,6 +1262,24 @@ mod tests {
     use crate::protocol::address::cabin;
     use crate::protocol::{Token, to_value};
 
+    /// A net's count of its changes is its `marking_stamp` (PROTOCOL.md §4):
+    /// a line ends with it and `running`, and one that gives it the name
+    /// version 3 did is refused, naming the field it lacks.
+    #[test]
+    fn a_line_carries_its_net_s_marking_stamp_and_one_that_says_marking_version_is_refused() {
+        let line = r#"{"method":"switched","params":{"transition":"T","switched_on":false,"marking_stamp":4,"running":true,"running_stamp":1}}"#;
+        let read: Notification = serde_json::from_str(line).unwrap();
+        assert_eq!(read.to_line().unwrap(), line);
+        let of_version_3 = line.replace("marking_stamp", "marking_version");
+        let refused = serde_json::from_str::<Notification>(&of_version_3).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("missing field `marking_stamp`"),
+            "{refused}"
+        );
+    }
+
     /// A `held` line is a state notification of the net held: its holders
     /// as its state names them, and `places` only when room changed. It
     /// reads back as written, and a line that leaves out `held_by`, which
@@ -1040,41 +1293,44 @@ mod tests {
                 nested_id: None,
                 reserved: true,
                 between_tries: false,
+                cancel_asked: false,
             }],
             places: Some(vec![HeldPlace {
                 place: "Orders In".into(),
                 coming: 1,
             }]),
-            marking_version: 3,
+            marking_stamp: 3,
             running: false,
+            running_stamp: 0,
         };
-        assert!(held.is_state(), "it moves the version of the net held");
+        assert!(held.is_state(), "it moves the stamp of the net held");
         assert_eq!(held.method(), "held");
         assert_eq!(
             to_value(&held),
             json!({"method": "held", "params": {
                 "held_by": [{"firing": 1, "transition": "Hand Over", "reserved": true}],
                 "places": [{"place": "Orders In", "coming": 1}],
-                "marking_version": 3, "running": false}})
+                "marking_stamp": 3, "running": false, "running_stamp": 0}})
         );
         let back: Notification = serde_json::from_value(to_value(&held)).unwrap();
         assert_eq!(back, held);
         let let_go = Notification::Held {
             held_by: Vec::new(),
             places: None,
-            marking_version: 4,
+            marking_stamp: 4,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             to_value(&let_go),
-            json!({"method": "held", "params": {"held_by": [], "marking_version": 4,
-                                                "running": false}}),
+            json!({"method": "held", "params": {"held_by": [], "marking_stamp": 4,
+                                                "running": false, "running_stamp": 0}}),
             "`[]` once none holds it; no `places` where no room changed"
         );
         let back: Notification = serde_json::from_value(to_value(&let_go)).unwrap();
         assert_eq!(back, let_go);
         let refused = serde_json::from_value::<Notification>(json!({"method": "held",
-            "params": {"marking_version": 4, "running": false}}));
+            "params": {"marking_stamp": 4, "running": false, "running_stamp": 0}}));
         assert!(
             refused.unwrap_err().to_string().contains("held_by"),
             "a reader names the field left out"
@@ -1082,31 +1338,111 @@ mod tests {
     }
 
     /// The return of a function that held a token at a port carries the
-    /// version of the net across, as a firing's other lines do.
+    /// stamp of the net across, as a firing's other lines do.
     #[test]
-    fn a_function_returned_carries_the_version_across_a_port() {
+    fn a_function_returned_carries_the_stamp_across_a_port() {
         let mut returned = Notification::FunctionReturned {
             firing: 2,
             transition: "Look".into(),
             generation: None,
-            subnet_marking_versions: None,
-            outer_marking_version: None,
-            marking_version: 7,
+            error: None,
+            subnet_marking_stamps: None,
+            outer_marking_stamp: None,
+            marking_stamp: 7,
             running: false,
+            running_stamp: 0,
         };
         returned.across(Some(BTreeMap::from([("Harbour".to_owned(), 5)])), None);
         assert_eq!(
             to_value(&returned),
             json!({"method": "function_returned", "params": {
-                "firing": 2, "transition": "Look", "subnet_marking_versions": {"Harbour": 5},
-                "marking_version": 7, "running": false}})
+                "firing": 2, "transition": "Look", "subnet_marking_stamps": {"Harbour": 5},
+                "marking_stamp": 7, "running": false, "running_stamp": 0}})
         );
         let back: Notification = serde_json::from_value(to_value(&returned)).unwrap();
         assert_eq!(back, returned);
     }
 
+    /// The return of a function that went wrong once abandoned carries its
+    /// `error`, written after `generation` and before the stamps, as the
+    /// Python runner writes it, and reads back; a line without one reads as
+    /// a return that went well.
     #[test]
-    fn a_nested_notification_wraps_the_inner_one_and_moves_no_outer_version() {
+    fn a_function_returned_carries_what_went_wrong_after_its_generation() {
+        let returned = Notification::FunctionReturned {
+            firing: 4,
+            transition: "Dry".into(),
+            generation: Some(2),
+            error: Some("panicked: Cracked dish broke as it cooled".into()),
+            subnet_marking_stamps: Some(BTreeMap::from([("Kiln".to_owned(), 5)])),
+            outer_marking_stamp: None,
+            marking_stamp: 9,
+            running: false,
+            running_stamp: 0,
+        };
+        let line = returned.to_line().unwrap();
+        assert_eq!(
+            line,
+            "{\"method\":\"function_returned\",\"params\":{\"firing\":4,\"transition\":\"Dry\",\
+             \"generation\":2,\"error\":\"panicked: Cracked dish broke as it cooled\",\
+             \"subnet_marking_stamps\":{\"Kiln\":5},\"marking_stamp\":9,\"running\":false,\"running_stamp\":0}}"
+        );
+        let back: Notification = serde_json::from_str(&line).unwrap();
+        assert_eq!(back, returned);
+        let went_well: Notification = serde_json::from_value(json!({"method": "function_returned",
+            "params": {"firing": 4, "transition": "Dry", "marking_stamp": 9, "running": false, "running_stamp": 0}}))
+        .unwrap();
+        assert!(
+            matches!(
+                went_well,
+                Notification::FunctionReturned { error: None, .. }
+            ),
+            "{went_well:?}"
+        );
+    }
+
+    /// A Python net's failure of kind `token_copy`, a copy of a token that
+    /// failed as a later try launched, and a Rust net's of kind
+    /// `parameter_copy`, a copy of a net parameter that failed so, each read
+    /// as that kind, not as a word this version does not know, on a
+    /// `failed` and on a firing's entry in an answer, and are written back
+    /// as read.
+    #[test]
+    fn a_copy_failure_reads_as_its_own_kind() {
+        for (word, kind, error) in [
+            (
+                "token_copy",
+                FailureKind::TokenCopy,
+                "RuntimeError: the coat would not copy",
+            ),
+            (
+                "parameter_copy",
+                FailureKind::ParameterCopy,
+                "panicked: the glaze recipe would not copy",
+            ),
+        ] {
+            let line = format!(
+                "{{\"method\":\"failed\",\"params\":{{\"firing\":3,\"transition\":\"Polish\",\
+                 \"kind\":\"{word}\",\"error\":\"{error}\",\
+                 \"put_back\":[{{\"arc\":\"pot\",\"place\":\"Rough\",\"id\":\"2\"}}],\
+                 \"marking_stamp\":11,\"running\":false,\"running_stamp\":0}}}}"
+            );
+            let failed: Notification = serde_json::from_str(&line).unwrap();
+            assert!(
+                matches!(&failed, Notification::Failed { kind: read, .. } if *read == kind),
+                "{failed:?}"
+            );
+            assert_eq!(failed.to_line().unwrap(), line, "{word}: written as read");
+            let entry = json!({"firing": 3, "transition": "Polish", "status": "failed",
+                               "kind": word, "error": error});
+            let fired: crate::protocol::Fired = serde_json::from_value(entry.clone()).unwrap();
+            assert_eq!(fired.kind, Some(kind), "{word}");
+            assert_eq!(to_value(&fired), entry, "{word}: written as read");
+        }
+    }
+
+    #[test]
+    fn a_nested_notification_wraps_the_inner_one_and_moves_no_outer_stamp() {
         let n = Notification::Nested {
             path: vec![cabin()],
             nested_id: "3".into(),
@@ -1118,23 +1454,25 @@ mod tests {
                 label: "\"Ada\"".into(),
                 fill: None,
                 keys: None,
-                subnet_marking_versions: None,
-                outer_marking_version: None,
-                marking_version: 4,
+                subnet_marking_stamps: None,
+                outer_marking_stamp: None,
+                marking_stamp: 4,
                 running: false,
+                running_stamp: 0,
             }),
-            marking_version: 42,
+            marking_stamp: 42,
             running: false,
+            running_stamp: 0,
         };
-        assert!(!n.is_state(), "the outer version does not move");
+        assert!(!n.is_state(), "the outer stamp does not move");
         assert_eq!(
             to_value(&n),
             json!({"method": "nested", "params": {
                 "path": [{"place": "Depot", "token": "17", "net": "cabin"}], "nested_id": "3",
                 "event": {"method": "added", "params": {
                     "place": "Door", "id": "1", "label": "\"Ada\"",
-                    "marking_version": 4, "running": false}},
-                "marking_version": 42, "running": false}})
+                    "marking_stamp": 4, "running": false, "running_stamp": 0}},
+                "marking_stamp": 42, "running": false, "running_stamp": 0}})
         );
         let back: Notification = serde_json::from_value(to_value(&n)).unwrap();
         assert_eq!(back, n);
@@ -1178,7 +1516,7 @@ mod tests {
     }
 
     /// A reservation is told as `reserved`, shaped as a `launched` with
-    /// `reserved_at` in place of `launched_at`, and raises the version;
+    /// `reserved_at` in place of `launched_at`, and raises the stamp;
     /// the `launched` of a firing that was reserved tells no `tokens`, and
     /// carries `launch_value` only when its launch handed one: `false`, `0`
     /// and `""` among them, and a whole number without a fraction.
@@ -1199,14 +1537,15 @@ mod tests {
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
-            subnet_marking_versions: None,
-            outer_marking_version: None,
-            marking_version: 5,
+            subnet_marking_stamps: None,
+            outer_marking_stamp: None,
+            marking_stamp: 5,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             reserved.to_line().unwrap(),
-            r#"{"method":"reserved","params":{"firing":3,"transition":"Go","reserved_at":"2026-12-10T10:00:00.000Z","tokens":[{"arc":"car","place":"Queue","id":"1","does":"take"}],"marking_version":5,"running":false}}"#
+            r#"{"method":"reserved","params":{"firing":3,"transition":"Go","reserved_at":"2026-12-10T10:00:00.000Z","tokens":[{"arc":"car","place":"Queue","id":"1","does":"take"}],"marking_stamp":5,"running":false,"running_stamp":0}}"#
         );
         assert_eq!(reserved.method(), "reserved");
         let launched = |launch_value| Notification::Launched {
@@ -1220,13 +1559,14 @@ mod tests {
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
-            subnet_marking_versions: None,
-            outer_marking_version: None,
-            marking_version: 6,
+            subnet_marking_stamps: None,
+            outer_marking_stamp: None,
+            marking_stamp: 6,
             running: false,
+            running_stamp: 0,
         };
         let head = r#"{"method":"launched","params":{"firing":3,"transition":"Go","launched_at":"2026-12-10T10:01:00.000Z","#;
-        let tail = r#""marking_version":6,"running":false}}"#;
+        let tail = r#""marking_stamp":6,"running":false,"running_stamp":0}}"#;
         for (value, written) in [
             (None, ""),
             (Some(LaunchValue::Bool(true)), r#""launch_value":true,"#),
@@ -1260,7 +1600,7 @@ mod tests {
             assert_eq!(back, n);
         }
         for n in [reserved, launched(None)] {
-            assert!(n.is_state(), "{} raises the version", n.method());
+            assert!(n.is_state(), "{} raises the stamp", n.method());
             let back: Notification = serde_json::from_str(&n.to_line().unwrap()).unwrap();
             assert_eq!(back, n);
         }
@@ -1294,10 +1634,11 @@ mod tests {
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
-            subnet_marking_versions: None,
-            outer_marking_version: None,
-            marking_version: 12,
+            subnet_marking_stamps: None,
+            outer_marking_stamp: None,
+            marking_stamp: 12,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             to_value(&launched),
@@ -1305,7 +1646,7 @@ mod tests {
                 "launched_at": "2026-12-08T10:00:00.000Z", "tokens": [
                     {"arc": "parcel", "place": "Receiving", "id": "1", "does": "take"},
                     {"arc": "rates", "place": "Level 3", "port": "Rates", "id": "3", "does": "read"}],
-                "marking_version": 12, "running": false}})
+                "marking_stamp": 12, "running": false, "running_stamp": 0}})
         );
         let landed = Notification::Landed {
             firing: 7,
@@ -1321,10 +1662,11 @@ mod tests {
             }],
             note: Some("a robin at hub 2".into()),
             duration_ms: 12.5,
-            subnet_marking_versions: None,
-            outer_marking_version: None,
-            marking_version: 13,
+            subnet_marking_stamps: None,
+            outer_marking_stamp: None,
+            marking_stamp: 13,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             to_value(&landed),
@@ -1332,12 +1674,12 @@ mod tests {
                 "produced": [{"arc": "sorted", "place": "Sorting", "id": "1", "label": "1",
                     "fill": "#d94f4f", "keys": {"species": "Robin", "legs": 2, "flies": true}}],
                 "note": "a robin at hub 2",
-                "duration_ms": 12.5, "marking_version": 13, "running": false}})
+                "duration_ms": 12.5, "marking_stamp": 13, "running": false, "running_stamp": 0}})
         );
         let failed = Notification::Failed {
             firing: 8,
             transition: "Glaze".into(),
-            kind: FailureKind::Body,
+            kind: FailureKind::TransitionFunction,
             error: "cracked".into(),
             put_back: vec![PutBack {
                 arc: "cup".into(),
@@ -1346,17 +1688,18 @@ mod tests {
                 id: "2".into(),
             }],
             abandoned: false,
-            subnet_marking_versions: None,
-            outer_marking_version: None,
-            marking_version: 14,
+            subnet_marking_stamps: None,
+            outer_marking_stamp: None,
+            marking_stamp: 14,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             to_value(&failed),
             json!({"method": "failed", "params": {"firing": 8, "transition": "Glaze",
-                "kind": "body", "error": "cracked",
+                "kind": "transition_function", "error": "cracked",
                 "put_back": [{"arc": "cup", "place": "Bench", "id": "2"}],
-                "marking_version": 14, "running": false}})
+                "marking_stamp": 14, "running": false, "running_stamp": 0}})
         );
         for n in [launched, landed, failed] {
             assert!(n.is_state());
@@ -1370,8 +1713,18 @@ mod tests {
             FailureKind::Other("struck_by_lightning".into()),
             "a later kind reads"
         );
+        let kind: FailureKind = serde_json::from_value(json!("body")).unwrap();
+        assert_eq!(
+            kind,
+            FailureKind::Other("body".into()),
+            "an older runner's word is no kind of this version's"
+        );
         for (kind, word) in [
-            (FailureKind::Body, "body"),
+            (FailureKind::TransitionFunction, "transition_function"),
+            (FailureKind::PlacementFunction, "placement_function"),
+            (FailureKind::NetFunction, "net_function"),
+            (FailureKind::TokenCopy, "token_copy"),
+            (FailureKind::ParameterCopy, "parameter_copy"),
             (FailureKind::Unplaced, "result"),
             (FailureKind::Cancelled, "cancelled"),
             (FailureKind::TimedOut, "timed_out"),
@@ -1405,15 +1758,16 @@ mod tests {
             label: "Red".into(),
             fill: Some("#ff6347".into()),
             keys: None,
-            subnet_marking_versions: None,
-            outer_marking_version: None,
-            marking_version: 2,
+            subnet_marking_stamps: None,
+            outer_marking_stamp: None,
+            marking_stamp: 2,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             to_value(&added),
             json!({"method": "added", "params": {"place": "Light", "id": "1", "label": "Red",
-                   "fill": "#ff6347", "marking_version": 2, "running": false}})
+                   "fill": "#ff6347", "marking_stamp": 2, "running": false, "running_stamp": 0}})
         );
         let back: Notification = serde_json::from_value(to_value(&added)).unwrap();
         assert_eq!(back, added);
@@ -1425,45 +1779,48 @@ mod tests {
             kind: HiddenKind::Mutated,
             place: "Savanna".into(),
             port: None,
-            subnet_marking_versions: None,
-            outer_marking_version: None,
-            marking_version: 9,
+            subnet_marking_stamps: None,
+            outer_marking_stamp: None,
+            marking_stamp: 9,
             running: false,
+            running_stamp: 0,
         };
-        assert!(n.is_state(), "it moves the version as the hidden one would");
+        assert!(n.is_state(), "it moves the stamp as the hidden one would");
         assert_eq!(
             to_value(&n),
             json!({"method": "hidden", "params": {"kind": "mutated", "place": "Savanna",
-                   "marking_version": 9, "running": false}})
+                   "marking_stamp": 9, "running": false, "running_stamp": 0}})
         );
     }
 
     #[test]
-    fn a_change_of_a_port_carries_the_version_across_it() {
+    fn a_change_of_a_port_carries_the_stamp_across_it() {
         let mut n = Notification::Removed {
             place: "Level 3".into(),
             port: Some("Lobby".into()),
             id: "4".into(),
             firing: None,
-            subnet_marking_versions: None,
-            outer_marking_version: None,
-            marking_version: 43,
+            subnet_marking_stamps: None,
+            outer_marking_stamp: None,
+            marking_stamp: 43,
             running: false,
+            running_stamp: 0,
         };
         n.across(Some(BTreeMap::from([("Level 3".to_owned(), 8)])), None);
         assert_eq!(
             to_value(&n),
             json!({"method": "removed", "params": {"place": "Level 3", "port": "Lobby", "id": "4",
-                   "subnet_marking_versions": {"Level 3": 8},
-                   "marking_version": 43, "running": false}})
+                   "subnet_marking_stamps": {"Level 3": 8},
+                   "marking_stamp": 43, "running": false, "running_stamp": 0}})
         );
         let back: Notification = serde_json::from_value(to_value(&n)).unwrap();
         assert_eq!(back, n);
         let mut enabled = Notification::Enabled {
             transitions: EnabledTransitions::default(),
-            capacity: None,
-            marking_version: 1,
+            threads: None,
+            marking_stamp: 1,
             running: false,
+            running_stamp: 0,
         };
         let before = enabled.clone();
         enabled.across(None, Some(9));
@@ -1479,7 +1836,7 @@ mod tests {
             "reserved_at": "2026-12-12T10:00:00.000Z", "tokens": [],
             "room_reserved": [{"place": "Shelf", "room": 1}],
             "left_behind": [{"arc": "all", "left": 2, "place": "Shelf", "limit": "room"}],
-            "marking_version": 3, "running": false}});
+            "marking_stamp": 3, "running": false, "running_stamp": 0}});
         let read: Notification = serde_json::from_value(reserved.clone()).unwrap();
         let Notification::Reserved {
             room_reserved,
@@ -1494,14 +1851,14 @@ mod tests {
         let launched = json!({"method": "launched", "params": {"firing": 2, "transition": "Pass",
             "launched_at": "2026-12-12T10:00:00.000Z", "tokens": [],
             "room_reserved": [{"place": "Orders In", "nested_id": "4", "room": 1}],
-            "marking_version": 4, "running": false}});
+            "marking_stamp": 4, "running": false, "running_stamp": 0}});
         let read: Notification = serde_json::from_value(launched.clone()).unwrap();
         assert_eq!(to_value(&read), launched);
         let enabled = json!({"method": "enabled", "params": {"transitions": {"Stock": {
             "enabling_degree": 0, "waiting_for_free_token": false, "firable": false,
             "waiting_for_thread": false,
             "held_back": {"limit": "minimum", "arc": "n", "place": "Inbox"}}},
-            "marking_version": 4, "running": false}});
+            "marking_stamp": 4, "running": false, "running_stamp": 0}});
         let read: Notification = serde_json::from_value(enabled.clone()).unwrap();
         let Notification::Enabled { transitions, .. } = &read else {
             panic!("an enabled")
@@ -1529,6 +1886,8 @@ mod tests {
                 firable,
                 waiting_for_thread,
                 outranked_by: None,
+                enabling_failed: false,
+                binding_failed: false,
                 priority_failed: false,
                 held_back: None,
             };
@@ -1538,9 +1897,10 @@ mod tests {
                 ("Change".to_owned(), enabling(0, true, true, false)),
                 ("Ack".to_owned(), enabling(1, false, true, true)),
             ]),
-            capacity: None,
-            marking_version: 4,
+            threads: None,
+            marking_stamp: 4,
             running: false,
+            running_stamp: 0,
         };
         assert_eq!(
             n.to_line().unwrap(),
@@ -1549,33 +1909,146 @@ mod tests {
                 r#""Sort":{"enabling_degree":2,"waiting_for_free_token":false,"firable":false,"waiting_for_thread":false},"#,
                 r#""Change":{"enabling_degree":0,"waiting_for_free_token":true,"firable":true,"waiting_for_thread":false},"#,
                 r#""Ack":{"enabling_degree":1,"waiting_for_free_token":false,"firable":true,"waiting_for_thread":true}},"#,
-                r#""marking_version":4,"running":false}}"#
+                r#""marking_stamp":4,"running":false,"running_stamp":0}}"#
             ),
-            "in the order given, not by name, and no capacity where in use is unchanged"
+            "in the order given, not by name, and no threads where the threads in use are unchanged"
         );
         let back: Notification = serde_json::from_str(&n.to_line().unwrap()).unwrap();
         assert_eq!(back, n, "and read back in that order");
     }
 
     #[test]
-    fn enabled_carries_the_capacity_as_pairs_in_ascending_per_thread() {
+    fn enabled_carries_the_threads_in_use_as_pairs_in_ascending_per_thread() {
         let n = Notification::Enabled {
             transitions: EnabledTransitions::default(),
-            capacity: Some(Capacity {
-                threads: 4,
+            threads: Some(ThreadLimit {
+                limit: 4,
                 in_use: vec![(1, 2), (10, 3)],
+                refused: false,
             }),
-            marking_version: 5,
+            marking_stamp: 5,
             running: true,
+            running_stamp: 1,
         };
         assert_eq!(
             to_value(&n),
             json!({"method": "enabled", "params": {"transitions": {},
-                   "capacity": {"threads": 4, "in_use": [[1, 2], [10, 3]]},
-                   "marking_version": 5, "running": true}})
+                   "threads": {"limit": 4, "in_use": [[1, 2], [10, 3]]},
+                   "marking_stamp": 5, "running": true, "running_stamp": 1}})
         );
         let back: Notification = serde_json::from_value(to_value(&n)).unwrap();
         assert_eq!(back, n);
+    }
+
+    /// `refused` is written only while it holds, and read as `true` or
+    /// absent: a reader refuses `false`.
+    #[test]
+    fn threads_carry_refused_only_while_the_system_refuses_a_thread() {
+        let held = ThreadLimit {
+            limit: 4,
+            in_use: vec![(1, 1)],
+            refused: true,
+        };
+        let written = serde_json::to_value(&held).unwrap();
+        assert_eq!(
+            written,
+            json!({"limit": 4, "in_use": [[1, 1]], "refused": true})
+        );
+        assert_eq!(
+            serde_json::from_value::<ThreadLimit>(written).unwrap(),
+            held
+        );
+        let free = ThreadLimit {
+            refused: false,
+            ..held
+        };
+        let written = serde_json::to_value(&free).unwrap();
+        assert_eq!(written, json!({"limit": 4, "in_use": [[1, 1]]}));
+        assert_eq!(
+            serde_json::from_value::<ThreadLimit>(written).unwrap(),
+            free
+        );
+        let refused = serde_json::from_value::<ThreadLimit>(
+            json!({"limit": 4, "in_use": [], "refused": false}),
+        )
+        .unwrap_err();
+        assert!(refused.to_string().contains("`false`"), "{refused}");
+    }
+
+    /// An entry carries `enabling_failed` only while its guard or a filter
+    /// fails, after `outranked_by` and before `priority_failed`, as the
+    /// Python runner writes it, and is read back as written.
+    #[test]
+    fn an_entry_carries_enabling_failed_only_while_it_holds() {
+        let failed = Enabling {
+            enabling_failed: true,
+            ..Enabling::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&failed).unwrap(),
+            concat!(
+                r#"{"enabling_degree":0,"waiting_for_free_token":false,"firable":false,"#,
+                r#""waiting_for_thread":false,"enabling_failed":true}"#
+            )
+        );
+        let read: Enabling = serde_json::from_value(to_value(&failed)).unwrap();
+        assert_eq!(read, failed);
+        let both = Enabling {
+            outranked_by: Some(OutrankedBy {
+                transition: "High".into(),
+                priority: 5.0,
+                firing: None,
+            }),
+            priority_failed: true,
+            ..failed
+        };
+        let written = serde_json::to_string(&both).unwrap();
+        assert!(
+            written.ends_with(concat!(
+                r#""outranked_by":{"transition":"High","priority":5.0},"#,
+                r#""enabling_failed":true,"priority_failed":true}"#
+            )),
+            "{written}"
+        );
+        let unfailed = to_value(Enabling::default());
+        assert!(unfailed.get("enabling_failed").is_none(), "{unfailed}");
+        let read: Enabling = serde_json::from_value(unfailed).unwrap();
+        assert!(!read.enabling_failed, "absent reads as false");
+    }
+
+    /// An entry carries `binding_failed` only while its binding function
+    /// fails, after `enabling_failed` and before `priority_failed`, as the
+    /// Python runner writes it, and is read back as written (PROTOCOL.md
+    /// §5.2, §7.2).
+    #[test]
+    fn an_entry_carries_binding_failed_only_while_it_holds() {
+        let failed = Enabling {
+            binding_failed: true,
+            ..Enabling::default()
+        };
+        assert_eq!(
+            serde_json::to_string(&failed).unwrap(),
+            concat!(
+                r#"{"enabling_degree":0,"waiting_for_free_token":false,"firable":false,"#,
+                r#""waiting_for_thread":false,"binding_failed":true}"#
+            )
+        );
+        let read: Enabling = serde_json::from_value(to_value(&failed)).unwrap();
+        assert_eq!(read, failed);
+        let all = Enabling {
+            enabling_failed: true,
+            priority_failed: true,
+            ..failed
+        };
+        assert!(
+            serde_json::to_string(&all).unwrap().ends_with(
+                r#""enabling_failed":true,"binding_failed":true,"priority_failed":true}"#
+            )
+        );
+        let unfailed = to_value(Enabling::default());
+        assert!(unfailed.get("binding_failed").is_none(), "{unfailed}");
+        let read: Enabling = serde_json::from_value(unfailed).unwrap();
+        assert!(!read.binding_failed, "absent reads as false");
     }
 
     /// Reading `line` without the field at `path`, a list of keys from the
@@ -1606,7 +2079,7 @@ mod tests {
         let line = json!({"method": "enabled", "params": {"transitions": {"Sort":
             {"enabling_degree": 1, "waiting_for_free_token": false, "firable": true,
              "waiting_for_thread": false}},
-            "marking_version": 4, "running": false}});
+            "marking_stamp": 4, "running": false, "running_stamp": 0}});
         serde_json::from_value::<Notification>(line.clone()).expect("whole");
         for field in [
             "enabling_degree",
@@ -1632,16 +2105,18 @@ mod tests {
             error: "too slow".into(),
             next_try_at: "2027-01-15T08:00:01.000Z".into(),
             abandoned: true,
-            marking_version: 5,
+            marking_stamp: 5,
             running: true,
+            running_stamp: 1,
         };
         let launched = Notification::TryLaunched {
             firing: 3,
             transition: "Charge".into(),
             try_number: 2,
             launched_at: "2027-01-15T08:00:01.000Z".into(),
-            marking_version: 6,
+            marking_stamp: 6,
             running: true,
+            running_stamp: 1,
         };
         assert!(failed.is_state() && launched.is_state());
         assert_eq!(
@@ -1653,22 +2128,23 @@ mod tests {
             json!({"method": "try_failed", "params": {"firing": 3, "transition": "Charge",
                 "try_number": 1, "kind": "timed_out", "error": "too slow",
                 "next_try_at": "2027-01-15T08:00:01.000Z", "abandoned": true,
-                "marking_version": 5, "running": true}})
+                "marking_stamp": 5, "running": true, "running_stamp": 1}})
         );
         assert_eq!(
             to_value(&launched),
             json!({"method": "try_launched", "params": {"firing": 3, "transition": "Charge",
                 "try_number": 2, "launched_at": "2027-01-15T08:00:01.000Z",
-                "marking_version": 6, "running": true}})
+                "marking_stamp": 6, "running": true, "running_stamp": 1}})
         );
         for line in [failed, launched] {
             let back: Notification = serde_json::from_value(to_value(&line)).unwrap();
             assert_eq!(back, line);
         }
         let quiet: Notification = serde_json::from_value(json!({"method": "try_failed",
-            "params": {"firing": 3, "transition": "Charge", "try_number": 1, "kind": "body",
-            "error": "declined", "next_try_at": "2027-01-15T08:00:01.000Z",
-            "marking_version": 5, "running": false}}))
+            "params": {"firing": 3, "transition": "Charge", "try_number": 1,
+            "kind": "placement_function", "error": "declined",
+            "next_try_at": "2027-01-15T08:00:01.000Z",
+            "marking_stamp": 5, "running": false, "running_stamp": 0}}))
         .unwrap();
         assert!(matches!(
             quiet,
@@ -1686,7 +2162,7 @@ mod tests {
     #[test]
     fn a_heartbeat_tells_four_counts_and_the_longest_firing() {
         let idle = json!({"method": "heartbeat", "params": {"reserved": 2, "in_flight": 0,
-            "between_tries": 1, "abandoned": 1, "marking_version": 4, "running": true}});
+            "between_tries": 1, "abandoned": 1, "marking_stamp": 4, "running": true, "running_stamp": 1}});
         let read: Notification = serde_json::from_value(idle.clone()).unwrap();
         let Notification::Heartbeat {
             reserved,
@@ -1705,7 +2181,7 @@ mod tests {
         assert_eq!(to_value(&read), idle);
         assert_eq!(
             read.to_line().unwrap(),
-            r#"{"method":"heartbeat","params":{"reserved":2,"in_flight":0,"between_tries":1,"abandoned":1,"marking_version":4,"running":true}}"#
+            r#"{"method":"heartbeat","params":{"reserved":2,"in_flight":0,"between_tries":1,"abandoned":1,"marking_stamp":4,"running":true,"running_stamp":1}}"#
         );
         for field in ["reserved", "in_flight", "between_tries", "abandoned"] {
             refused_without(&idle, &["params", field]);
@@ -1721,9 +2197,11 @@ mod tests {
                 launched_at: "2026-12-08T10:00:00.000Z".into(),
                 path: Some(vec![cabin()]),
                 nested_id: Some("3".into()),
+                cancel_asked: false,
             }),
-            marking_version: 42,
+            marking_stamp: 42,
             running: true,
+            running_stamp: 1,
         };
         assert_eq!(
             to_value(&busy),
@@ -1733,7 +2211,7 @@ mod tests {
                             "launched_at": "2026-12-08T10:00:00.000Z",
                             "path": [{"place": "Depot", "token": "17", "net": "cabin"}],
                             "nested_id": "3"},
-                "marking_version": 42, "running": true}})
+                "marking_stamp": 42, "running": true, "running_stamp": 1}})
         );
     }
 }

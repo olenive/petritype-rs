@@ -1,22 +1,22 @@
-//! A token that carries a net, taken by a body (`dev-docs/API_MODEL.md`,
-//! "Firing"; DESIGN §6.9): the body reads the net and writes at the ports
-//! its arc reaches through a `CarriedNet`, and its writes land
-//! with its firing, checked with its outputs, all or nothing; a token the
-//! firing took, a net included, is moved into a port whose reach passes on
-//! its arc; a carrier's own data changes by a new token that carries its nets
-//! on, built round stand-ins; and the net fires on its own turn, never while
-//! its token is lent.
+//! A token that carries a net, taken by a transition function
+//! (`dev-docs/API_MODEL.md`, "Firing"; DESIGN §6.9): the function reads the
+//! net and writes at the ports its arc reaches through a `CarriedNet`, and
+//! its writes land with its firing, checked with its outputs, all or
+//! nothing; a token the firing took, a net included, is moved into a port
+//! whose reach passes on its arc; a carrier's own data changes by a new
+//! token that carries its nets on, built round stand-ins; and the net fires
+//! on its own turn, never while its token is lent.
 
 use petritype::{
-    Event, FiringFailed, KeyRefused, Lent, Nested, Net, NetBuilder, NetError, NetId, Out, PassOn,
-    PassOnFault, PassOnRefused, PlaceRef, Reach, TakeArc, TokenId, TransitionId,
+    Event, FailureKind, FiringFailed, KeyRefused, Lent, Nested, Net, NetBuilder, NetError, NetId,
+    Out, PassOn, PassOnFault, PassOnRefused, PlaceRef, Reach, TakeArc, TokenId, TransitionId,
 };
 
 mod support;
 use support::Waiting;
 use support::gate::Gate;
 
-/// The error a failing body returns.
+/// The error a failing transition function returns.
 #[derive(Debug)]
 struct Broken;
 
@@ -118,7 +118,7 @@ enum Write {
     MoveNet,
 }
 
-/// How a [`Work::Fails`] body fails.
+/// How a [`Work::Fails`] transition function fails.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Failure {
     Err,
@@ -225,7 +225,7 @@ fn town(work: Work) -> (Net, Town) {
                             Failure::Err => {
                                 return Err(NetError::NoSuchPlace { place: bay.id() });
                             }
-                            Failure::Panic => panic!("the body broke"),
+                            Failure::Panic => panic!("the function broke"),
                         }
                     }
                     Work::BadOutput => {
@@ -298,11 +298,12 @@ fn as_built(net: &Net, town: Town) -> AsBuilt {
     }
 }
 
-/// The body's writes land with its firing, in the order it made them, and
-/// it does not see them: the bay still counts one, with the old car in it,
-/// after it put one in and took one out. The removal lends it the old car.
+/// The transition function's writes land with its firing, in the order it
+/// made them, and it does not see them: the bay still counts one, with the
+/// old car in it, after it put one in and took one out. The removal lends
+/// it the old car.
 #[test]
-fn writes_land_with_the_firing_and_the_body_does_not_see_its_own() {
+fn writes_land_with_the_firing_and_the_transition_function_does_not_see_its_own() {
     let (mut net, town) = town(Work::Swap);
     net.record_events(true);
     let garage_id = ids(&net, town.garages);
@@ -343,7 +344,8 @@ fn writes_land_with_the_firing_and_the_body_does_not_see_its_own() {
 
 /// A token the firing took is moved into a port whose reach passes on its
 /// arc, and takes an id of that net; a net keeps its own id, and lands with what
-/// the body wrote into it, both in flight with the one firing.
+/// the transition function wrote into it, both in flight with the one
+/// firing.
 #[test]
 fn a_loan_and_a_net_moved_into_ports_take_ids_there_and_the_net_keeps_its_own() {
     let (mut net, town) = town(Work::Park);
@@ -374,11 +376,70 @@ fn a_loan_and_a_net_moved_into_ports_take_ids_there_and_the_net_keeps_its_own() 
     assert_eq!(garage.count(lot), 1);
 }
 
-/// A body that fails, by an `Err` or a panic, after a put, a removal, a
-/// loan moved in or a net moved in, leaves every net as it was and every
-/// token where it was, with its id.
+/// A token a firing took and moved into a net another token carries has
+/// its keys there worked out once, as it lands: its own nets did not
+/// change, so nothing asks them again (`rules/nets-and-tokens.md` 9).
 #[test]
-fn a_failed_or_panicking_body_leaves_the_carried_net_untouched() {
+fn a_token_moved_into_a_carried_net_has_its_keys_worked_out_once() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut inside = NetBuilder::new();
+    let seats = inside.place::<String>("Seats");
+    inside.port(seats);
+    let counting = Arc::clone(&asked);
+    inside.key(seats, "name", move |name: &String| {
+        counting.fetch_add(1, Ordering::SeqCst);
+        name.clone()
+    });
+    let mut bus = inside.build().expect("a bus");
+    // The check of what a net keeps asks the key function too.
+    bus.check_kept_answers(false);
+    let mut b = NetBuilder::new();
+    let queue = b.place::<String>("Queue");
+    let stop = b.place_nested::<Net>("Stop");
+    let gone = b.place_nested::<Net>("Gone");
+    b.seed(queue, ["Ada".to_owned()]);
+    b.seed(stop, [bus]);
+    let board = b
+        .transition(
+            "Board",
+            (
+                TakeArc::new(queue).named("rider"),
+                TakeArc::new(stop)
+                    .reaching([Reach::new("Seats").passing_on("rider")])
+                    .named("bus"),
+            ),
+            (gone.named("bus").passing_on("bus"),),
+            |rider: Lent<String>, bus: Lent<Net>| -> Result<(PassOn<Net>,), NetError> {
+                let seats = bus.place_ref::<String>("Seats").expect("seats");
+                bus.net().put_lent(seats, rider)?;
+                Ok((bus.pass_on(),))
+            },
+        )
+        .id();
+    let mut net = b.build().expect("a stop");
+    net.check_kept_answers(false);
+
+    net.fire_and_wait(board).unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "worked out once");
+    let (token, _) = net.tokens(gone.id()).next().expect("the bus left");
+    let bus = &net.nested(gone.id(), token).expect("its net")[0].1;
+    let (ada, _) = bus.tokens(seats.id()).next().expect("Ada seated");
+    let name = bus.keys(seats.id(), ada).expect("Seats has keys");
+    assert_eq!(
+        name.get("name").map(ToString::to_string).as_deref(),
+        Some("Ada")
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "and kept");
+}
+
+/// A transition function that fails, by an `Err` or a panic, after a put, a
+/// removal, a loan moved in or a net moved in, leaves every net as it was
+/// and every token where it was, with its id.
+#[test]
+fn a_failed_or_panicking_transition_function_leaves_the_carried_net_untouched() {
     for write in [Write::Put, Write::Remove, Write::MoveLoan, Write::MoveNet] {
         for failure in [Failure::Err, Failure::Panic] {
             let (mut net, town) = town(Work::Fails(write, failure));
@@ -400,28 +461,27 @@ fn a_bad_output_cancels_the_writes_and_a_bad_write_the_outputs() {
         let failed = failure(net.fire_and_wait(town.work).unwrap_err());
         assert_eq!(as_built(&net, town), before, "{work:?}");
         assert_eq!(net.count(town.done.id()), 0, "{work:?}");
-        if work == Work::Refused {
-            assert!(
-                matches!(
-                    failed.error.downcast_ref::<NetError>(),
-                    Some(NetError::EncapsulatedNet { .. })
-                ),
+        // A write is refused as it is made, and an output as it lands.
+        let refused = failed.error.downcast_ref::<NetError>();
+        match work {
+            Work::Refused => assert!(
+                matches!(refused, Some(NetError::EncapsulatedNet { .. })),
                 "{failed}"
-            );
-        } else {
-            let refused = failed.error.downcast_ref::<KeyRefused>().expect("a key");
-            let name = if work == Work::BadWrite {
-                "Bay"
-            } else {
-                "Done"
-            };
-            assert_eq!(refused.name, name);
+            ),
+            Work::BadWrite => assert!(
+                matches!(refused, Some(NetError::KeyRefused { refused: key, .. }) if key.name == "Bay"),
+                "{failed}"
+            ),
+            _ => {
+                let key = failed.error.downcast_ref::<KeyRefused>().expect("a key");
+                assert_eq!(key.name, "Done");
+            }
         }
     }
 }
 
 /// A token removed twice, and a stand-in put into a port, fail the firing,
-/// though the body dropped what told it.
+/// though the transition function dropped what told it.
 #[test]
 fn a_removal_twice_and_a_stand_in_put_into_a_port_fail_the_firing() {
     let (mut net, twice) = town(Work::RemoveTwice);
@@ -468,7 +528,7 @@ impl Nested for Twins {
     }
 }
 
-/// What a body carrying twins on puts in the new token.
+/// What a transition function carrying twins on puts in the new token.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Round {
     /// A stand-in for each net.
@@ -557,6 +617,86 @@ fn a_real_net_where_a_stand_in_belongs_or_a_stand_in_elsewhere_fails_the_firing(
     }
 }
 
+/// A function whose write into a net it carries on was refused fails with
+/// the refusal; where the token it carries on has a key its place refuses,
+/// that is told after the refusal, read with the nets swapped in as for a
+/// landing. Either way the twins keep their own nets, swapped back, and
+/// nothing was written into them.
+#[test]
+fn twins_carried_on_after_a_refused_write_keep_their_nets() {
+    for refuses_key in [false, true] {
+        let (left, right) = (bus(), bus());
+        let nets = (left.id(), right.id());
+        let mut b = NetBuilder::new();
+        let pairs = b.place_nested::<Twins>("Pairs");
+        let renamed = b.place_nested::<Twins>("Renamed");
+        b.key(renamed, "name", move |twins: &Twins| {
+            assert!(
+                twins.left.place_named("Seat").is_some(),
+                "keys read the nets carried on, not stand-ins"
+            );
+            assert!(!refuses_key, "no key for {}", twins.name);
+            twins.name.clone()
+        });
+        b.seed(
+            pairs,
+            [Twins {
+                name: "Castor and Pollux".to_owned(),
+                left,
+                right,
+            }],
+        );
+        b.transition(
+            "Rename",
+            (TakeArc::new(pairs).named("twins"),),
+            (renamed.named("renamed").count(1),),
+            |twins: Lent<Twins>| -> (Vec<Out<Twins>>,) {
+                let nets = twins.nets();
+                let left = &nets[0].1;
+                // The arc reaches no place: refused, and ignored.
+                let seat = left.place_ref::<String>("Seat").expect("a seat");
+                let _ = left.put(seat, "a stowaway".to_owned());
+                drop(nets);
+                let new = Twins {
+                    name: "Castor and Pollux anew".to_owned(),
+                    left: Net::stand_in(),
+                    right: Net::stand_in(),
+                };
+                (vec![twins.carry_on(new).into()],)
+            },
+        );
+        let mut net = b.build().unwrap();
+        let old = ids(&net, pairs);
+        let failed = failure(net.step_one().unwrap_err());
+        assert_eq!(failed.kind, FailureKind::TransitionFunction, "{failed}");
+        assert!(
+            failed.error.downcast_ref::<NetError>().is_some(),
+            "the refusal: {failed}"
+        );
+        match &failed.later {
+            Some(later) if refuses_key => {
+                assert_eq!(later.kind, FailureKind::Unplaced);
+                assert!(
+                    later.error.downcast_ref::<KeyRefused>().is_some(),
+                    "{later}"
+                );
+            }
+            None if !refuses_key => {}
+            other => panic!("refuses_key {refuses_key}: {other:?}"),
+        }
+        assert_eq!(ids(&net, pairs), old, "refuses_key {refuses_key}");
+        assert_eq!(net.count(renamed.id()), 0);
+        let twins = net.token::<Twins>(pairs.id(), old[0]).unwrap();
+        assert_eq!(
+            (twins.left.id(), twins.right.id()),
+            nets,
+            "its own nets, not stand-ins"
+        );
+        let seat = twins.left.place_named("Seat").expect("a seat");
+        assert_eq!(twins.left.count(seat), 0, "nothing written");
+    }
+}
+
 /// A fleet that carries as many nets as it has buses, up to four, each
 /// named by its number.
 #[derive(Debug)]
@@ -599,9 +739,10 @@ fn a_token_carried_on_into_one_with_fewer_nets_fails_the_firing() {
 
 // ----- a carried net fires on its own turn -------------------------------------------
 
-/// While a body holds a loan of the token, its net takes no turn: the run
-/// passes over it, and it fires once the firing has landed. The body waits
-/// at a gate, so the firing is in flight for as long as the test needs.
+/// While a transition function holds a loan of the token, its net takes no
+/// turn: the run passes over it, and it fires once the firing has landed.
+/// The function waits at a gate, so the firing is in flight for as long as
+/// the test needs.
 #[test]
 fn a_carried_net_takes_no_turn_while_its_token_is_lent() {
     let mut inner = NetBuilder::new();
@@ -653,10 +794,11 @@ fn a_carried_net_takes_no_turn_while_its_token_is_lent() {
     assert_eq!(unit.count(unit.place_named("Done").unwrap()), 1);
 }
 
-/// A body that took a token with a reach writes into its net, but a
-/// failure of the body's own keeps a `Broken` and nothing lands.
+/// A transition function that took a token with a reach writes into its
+/// net, but a failure of the function's own keeps a `Broken` and nothing
+/// lands.
 #[test]
-fn a_body_error_of_its_own_type_after_a_write_lands_nothing() {
+fn a_transition_function_s_error_of_its_own_type_after_a_write_lands_nothing() {
     let mut b = NetBuilder::new();
     let units = b.place_nested::<Net>("Units");
     b.seed(units, [bus()]);

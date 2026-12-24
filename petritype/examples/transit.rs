@@ -16,15 +16,15 @@
 //! go back to the door when it has arrived somewhere. Nothing inside a
 //! vehicle touches the city. The city reaches in only through the vehicle
 //! token it holds, and only at the cabin's ports, `Door`, `Announcements`,
-//! `Doors Open` and `Doors Closed`, each named by the arc of a body that
-//! reaches it: `Board <station>` and `Alight <station>` take the vehicle,
-//! put a passenger into the cabin's `Door` or take one out, and pass the
-//! vehicle on back to its station, where it keeps its id and its position;
-//! `Depart <station>` and `Arrive` move the vehicle, and `Arrive` puts an
-//! announcement inside and opens the doors. No body sets a cabin's
-//! parameters, as no body may set the knobs of a net it holds. The city's
-//! guards ask for the vehicle of the arc that takes it, and read
-//! its cabin.
+//! `Doors Open` and `Doors Closed`, each named by the arc of a transition
+//! function that reaches it: `Board <station>` and `Alight <station>` take
+//! the vehicle, put a passenger into the cabin's `Door` or take one out,
+//! and pass the vehicle on back to its station, where it keeps its id and
+//! its position; `Depart <station>` and `Arrive` move the vehicle, and
+//! `Arrive` puts an announcement inside and opens the doors. No transition
+//! function sets a cabin's parameters, as none may set the knobs of a net
+//! it holds. The city's guards ask for the vehicle of
+//! the arc that takes it, and read its cabin.
 //!
 //! **Step and watch.** A vehicle's state is where its doors are: each door is
 //! a token, its name, in the cabin's `Doors Open` or `Doors Closed`, which
@@ -184,8 +184,8 @@ fn what(city: &City, fired: &Firing) -> Option<String> {
 /// Fires the city's own choice, one unnamed [`Net::fire`] at a time and
 /// each waited for, until everyone has arrived, handing each firing to
 /// `each`, with its number, once it has landed; returns how many it took.
-/// An error if a body fails, if the city stops with someone still to
-/// arrive, or if [`BUDGET`] firings are not enough.
+/// An error if a transition function fails, if the city stops with someone
+/// still to arrive, or if [`BUDGET`] firings are not enough.
 fn journey(
     city: &mut City,
     mut each: impl FnMut(&City, usize, &Firing) -> Result<(), BoxedError>,
@@ -572,7 +572,7 @@ mod tests {
                     .collect(),
             )
         };
-        // Every template's ports: where the city's bodies reach.
+        // Every template's ports: where the city's functions reach.
         let ports = |net: &Net| -> Vec<String> {
             net.places()
                 .filter(|(_, info)| info.port)
@@ -725,7 +725,7 @@ mod tests {
 
     /// One firing in the order the net's choice took, here or inside, before
     /// places had stepping rules: the net's own choice, which a
-    /// [`Net::step`] within a capacity of one thread launches alone, waited
+    /// [`Net::step`] within a thread limit of one launches alone, waited
     /// for, and, when it fired nothing, its nested places in declaration
     /// order, their tokens oldest first, each token's nets in order, each of
     /// them in this same order one level down. Written on the public API
@@ -1155,7 +1155,11 @@ mod tests {
         assert_eq!(story[..6], ["Board Depot"; 6]);
         assert_eq!(story[6..], ["Board Harbour", "Board Harbour", "Bus 1: Sit"]);
         assert!(
-            !city.net.is_enabled(city.board[Location::Depot as usize]),
+            !city
+                .net
+                .transition_status(city.board[Location::Depot as usize])
+                .unwrap()
+                .enabled,
             "the bus is full"
         );
         assert_eq!(names(&city.net, "Platform@Depot"), ["Gus"]);
@@ -1174,8 +1178,8 @@ mod tests {
                 "{template}: built open"
             );
             let run = |net: &mut Net| {
-                let summary =
-                    drivers::run(net, Mode::Sequential, Limits::default()).expect("no body fails");
+                let summary = drivers::run(net, Mode::Sequential, Limits::default())
+                    .expect("no function fails");
                 assert!(summary.quiesced, "{template}");
             };
             let door = net.place_ref::<String>("Door").expect("a door");

@@ -1,6 +1,6 @@
 //! What a net keeps of itself and the nets inside it, for the net around:
 //! whether anything there can launch or is enabled, its firings in flight,
-//! its bodies on threads, the functions abandoned there and the earliest
+//! its functions on threads, the functions abandoned there and the earliest
 //! time a kept answer there holds until.
 //!
 //! Each net keeps its own summary, worked out when first asked from its kept
@@ -9,8 +9,8 @@
 //! A change inside reaches the net around as that net lifts it, which marks
 //! the token's place there, so it is forgotten level by level up the tree,
 //! and a net whose summary still holds is not walked into. What happens on
-//! other threads, a body returning or an abandoned function, is kept as the
-//! watch that says so and read when asked.
+//! other threads, a transition function returning or an abandoned function,
+//! is kept as the watch that says so and read when asked.
 
 use std::any::Any;
 use std::num::NonZeroU32;
@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use crate::clock::{Due, DueKind, SystemTime};
 use crate::error::{FunctionStillRunning, NetError, PathStep};
-use crate::firing::BodyWatch;
+use crate::firing::FunctionWatch;
 use crate::ids::{FiringId, NetId, PlaceId, TransitionId};
 use crate::nested::Stepping;
 use crate::net::Net;
@@ -41,9 +41,12 @@ pub(crate) struct Summary {
     /// Whether a firing is in flight in a net inside, at rest or taken by a
     /// firing, at any depth.
     pub(crate) in_flight_within: bool,
-    /// The body of each firing in flight on a thread here or inside, at
-    /// rest or taken, with its transition's share of a thread.
-    pub(crate) on_threads: Vec<(NonZeroU32, Arc<BodyWatch>)>,
+    /// Each call of a transition function on a thread that counts against
+    /// the thread limit, here or inside, at rest or taken, with its
+    /// transition's share of a thread: the try of a firing launched, until
+    /// the net records how it ended, and a function abandoned, until the
+    /// net tells it returned.
+    pub(crate) on_threads: Vec<(NonZeroU32, Arc<FunctionWatch>)>,
     /// How many firings are in flight here and inside, at rest or taken, at
     /// any depth: launched, a reserved firing not among them.
     pub(crate) flights: usize,
@@ -53,7 +56,9 @@ pub(crate) struct Summary {
     /// How many firings are between tries here and inside, at rest or
     /// taken, at any depth: neither reserved nor in flight.
     pub(crate) between_tries: usize,
-    /// Of those, the one launched earliest, with the way to its net.
+    /// Of those, the one launched earliest, with the way to its net; whether
+    /// its cancel was asked is read as it is told
+    /// ([`in_flight_summary`](Net::in_flight_summary)).
     pub(crate) longest: Option<LongestFiring>,
     /// Each function abandoned here or inside, at rest or taken, in walk
     /// order, with the way to its net.
@@ -62,34 +67,58 @@ pub(crate) struct Summary {
     /// step enters, holds until, on the tree's clock.
     pub(crate) until: Option<SystemTime>,
     /// Whether a transition here or in a net at rest inside reads external
-    /// state: then what can launch is asked again at every need.
+    /// state: then what can launch is asked again in every piece of work.
     pub(crate) external: bool,
-    /// Whether a timed transition here, or in a net a step enters and no
-    /// firing here holds still, is enabled and not yet due.
-    pub(crate) waits_for_clock: bool,
+    /// The piece of work of the tree it was worked out in
+    /// ([`Work`](crate::clock::Work)).
+    pub(crate) work: u64,
+    /// The instant of the run that went as it was worked out, `None` where
+    /// none was given one: what is due is judged by no later an instant
+    /// ([`due_by`](crate::clock::SharedClock::due_by)), so what can launch
+    /// is asked again once one is set or cleared.
+    pub(crate) run_until: Option<SystemTime>,
+    /// How many cancels had been asked in the tree as it was worked out
+    /// ([`asks`](crate::clock::SharedClock::asks)): a firing whose cancel is
+    /// asked has no next try due, so it is worked out again after another.
+    pub(crate) asks: u64,
     /// The due instant of each timed transition here, or in a net a step
     /// enters and no firing here holds still, that is enabled, due or not
-    /// yet: what a run that waits wakes for, from the instant it last
-    /// looked ([`waking`](Net::waking)). Empty where nothing is timed.
+    /// yet, and each instant of [`between`](Summary::between): what a run
+    /// that waits wakes for, from the instant it last looked
+    /// ([`waking`](Net::waking)), and what the net waits for while one is
+    /// later than the clock's reading ([`due_later`](Net::due_later)).
+    /// Empty where nothing is timed. Each instant stays as it is while the
+    /// clock moves, so a kept readiness holds it.
     pub(crate) dues: Vec<SystemTime>,
+    /// For each firing between tries, here or in a net at rest inside that
+    /// no firing here holds still, at any depth, whether a step enters it
+    /// or not: the instant its next try is due, where its transition is
+    /// switched on, and its net-time deadline, whatever its switch says. A
+    /// run launches the tries due and fails the firings past their deadline
+    /// in a passive place's nets too, and so wakes for them.
+    pub(crate) between: Vec<SystemTime>,
 }
 
 /// What a run that last looked at the clock's reading `since`, and found
-/// nothing to do, works out as it is about to end or sleep, from one
-/// asking of what reads external state ([`Net::waking`]).
+/// nothing to do, works out as it is about to end or sleep, in the piece
+/// of work of its round ([`Net::waking`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Waking {
     /// When it wakes to look again: the earliest of the instants
     /// [`recheck_at`](Net::recheck_at) gives and the due instants of timed
-    /// transitions after `since`. One that came due since then is due now,
-    /// and the run looks at once; one due at or before `since` was there at
-    /// the look, held up by what the run waits for anyway.
+    /// transitions, of next tries and of the deadlines of firings between
+    /// tries after `since` ([`Summary::dues`]). One that came due since
+    /// then is due now, and the run looks at once; one due at or before
+    /// `since` was there at the look, held up by what the run waits for
+    /// anyway.
     pub(crate) at: Option<SystemTime>,
-    /// Whether a timed transition here, or in a net a step enters, came due
-    /// after `since` or is due later.
+    /// Whether a timed transition here, or in a net a step enters, or a
+    /// next try or the deadline of a firing between tries in a net of the
+    /// tree no firing holds still, came due after `since` or is due later.
     pub(crate) due_later: bool,
-    /// Whether something can launch now, by the answers just asked: what
-    /// read external state may answer otherwise than it did at the look.
+    /// Whether something can launch now, by the answers of the round's
+    /// piece of work: otherwise than at the look only where the net changed
+    /// since.
     pub(crate) can_launch: bool,
 }
 
@@ -99,8 +128,8 @@ pub(crate) struct Waking {
 #[non_exhaustive]
 pub struct InFlightSummary {
     /// The firings in flight: launched, and not yet landed or failed, a
-    /// body that has returned and not landed among them, here and in every
-    /// net inside, at rest or taken.
+    /// transition function that has returned and not landed among them,
+    /// here and in every net inside, at rest or taken.
     pub in_flight: usize,
     /// The firings reserved, waiting for their launch
     /// ([`TransitionBuilder::waits_for_launch`](crate::TransitionBuilder::waits_for_launch)),
@@ -140,6 +169,10 @@ pub struct LongestFiring {
     /// The ids of the nets on that way, outer to inner, as
     /// [`Firing::nested_ids`](crate::Firing::nested_ids) gives them.
     pub nested_ids: Vec<NetId>,
+    /// Whether its cancel was asked: seen while a
+    /// [`cancel_in_flight`](Net::cancel_in_flight) ends the firings before it,
+    /// by an observer it tells.
+    pub cancel_asked: bool,
 }
 
 /// A function abandoned in a net, as a summary keeps it.
@@ -149,10 +182,12 @@ pub(crate) struct StillRunning {
     pub(crate) firing: FiringId,
     pub(crate) transition: TransitionId,
     pub(crate) name: String,
-    pub(crate) watch: Arc<BodyWatch>,
+    pub(crate) watch: Arc<FunctionWatch>,
     /// Whether its transition resolves to `switched_off_when_failed`: a
     /// run waits for its return rather than end.
     pub(crate) waited_for: bool,
+    /// Why it was abandoned.
+    pub(crate) kind: crate::FailureKind,
 }
 
 impl Summary {
@@ -160,6 +195,11 @@ impl Summary {
     /// or between tries.
     pub(crate) fn waiting(&self) -> usize {
         self.reserved + self.between_tries
+    }
+
+    /// Whether a firing in it is in flight, reserved or between tries.
+    pub(crate) fn is_under_way(&self) -> bool {
+        self.flights + self.waiting() > 0
     }
 
     /// The first function in it that has not returned, as a refusal.
@@ -178,7 +218,13 @@ impl Summary {
                 around: false,
                 names: None,
                 also: Vec::new(),
+                kind: each.kind,
             })
+    }
+
+    /// The earliest of the [`dues`](Summary::dues) after `after`.
+    fn first_due_after(&self, after: SystemTime) -> Option<SystemTime> {
+        self.dues.iter().copied().filter(|due| *due > after).min()
     }
 
     /// Whether a deep step, or a run's pass, entering the net would find
@@ -191,7 +237,7 @@ impl Summary {
     /// The same summary as `other` in everything that is kept rather than
     /// read when asked: what the check compares.
     fn agrees_with(&self, other: &Summary) -> Result<(), String> {
-        let watches = |summary: &Summary| -> Vec<*const BodyWatch> {
+        let watches = |summary: &Summary| -> Vec<*const FunctionWatch> {
             summary
                 .on_threads
                 .iter()
@@ -232,7 +278,7 @@ impl Summary {
         if longest(self) != longest(other) {
             return Err("the firing in flight longest differs".into());
         }
-        let pairs: [(&str, bool, bool); 6] = [
+        let pairs: [(&str, bool, bool); 5] = [
             ("can_launch", self.can_launch, other.can_launch),
             ("busy", self.busy, other.busy),
             ("in_flight", self.in_flight, other.in_flight),
@@ -242,11 +288,6 @@ impl Summary {
                 other.in_flight_within,
             ),
             ("external", self.external, other.external),
-            (
-                "waits_for_clock",
-                self.waits_for_clock,
-                other.waits_for_clock,
-            ),
         ];
         for (what, kept, fresh) in pairs {
             if kept != fresh {
@@ -254,18 +295,21 @@ impl Summary {
             }
         }
         if watches(self) != watches(other) {
-            return Err("the bodies on threads differ".into());
+            return Err("the functions on threads differ".into());
         }
         if abandoned(self) != abandoned(other) {
             return Err("the abandoned functions differ".into());
         }
-        let sorted = |summary: &Summary| {
-            let mut dues = summary.dues.clone();
-            dues.sort_unstable();
-            dues
+        let sorted = |instants: &[SystemTime]| {
+            let mut instants = instants.to_vec();
+            instants.sort_unstable();
+            instants
         };
-        if sorted(self) != sorted(other) {
+        if sorted(&self.dues) != sorted(&other.dues) {
             return Err("the due instants differ".into());
+        }
+        if sorted(&self.between) != sorted(&other.between) {
+            return Err("the instants firings between tries wait for differ".into());
         }
         if self.until != other.until {
             return Err(format!(
@@ -278,16 +322,17 @@ impl Summary {
 }
 
 /// A net directly inside another, as the summary walks them.
-struct Inside<'n> {
-    step: PathStep,
-    net: &'n Net,
+pub(crate) struct Inside<'n> {
+    /// The step to it, its token's net named.
+    pub(crate) step: PathStep,
+    pub(crate) net: &'n Net,
     /// In its place, rather than taken by a firing in flight.
-    at_rest: bool,
+    pub(crate) at_rest: bool,
     /// At rest in a place a deep step steps.
-    stepped: bool,
+    pub(crate) stepped: bool,
     /// Held still by a firing here: one that reads its token, or one on a
     /// window of its subnet.
-    held: bool,
+    pub(crate) held: bool,
 }
 
 impl Net {
@@ -305,23 +350,29 @@ impl Net {
     /// function taken on from a net this one replaced, or abandoned in a
     /// net around it, which no list here holds, is counted while it runs.
     pub fn in_flight_summary(&self) -> InFlightSummary {
-        self.begin_need();
+        let _work = self.begin_need();
         let summary = self.summary();
-        let running = |watch: &BodyWatch| !watch.released();
-        let around = self.around.as_ref().and_then(std::sync::Weak::upgrade);
-        let elsewhere = self
-            .elsewhere
-            .iter()
-            .chain(around.iter().flat_map(|around| around.iter()))
-            .filter(|other| running(&other.watch))
-            .count();
+        let elsewhere = self.abandoned_elsewhere(&summary).len();
         InFlightSummary {
             in_flight: summary.flights,
             reserved: summary.reserved,
             between_tries: summary.between_tries,
             abandoned: summary.abandoned.len() + elsewhere,
-            longest: summary.longest.clone(),
+            longest: summary.longest.clone().map(|longest| LongestFiring {
+                cancel_asked: self.cancel_asked_down(&longest.path, longest.firing),
+                ..longest
+            }),
         }
+    }
+
+    /// Whether the cancel of firing `firing` of the net `path` leads down to
+    /// was asked, the firing not ended.
+    fn cancel_asked_down(&self, path: &[PathStep], firing: FiringId) -> bool {
+        self.clock.shared().cancel_asked()
+            && path
+                .iter()
+                .try_fold(self, |net, step| net.step_into(step))
+                .is_some_and(|net| net.cancel_asked_of(firing))
     }
 
     /// This net's summary: the kept one, else worked out now and kept. It
@@ -338,18 +389,29 @@ impl Net {
 
     /// This net's summary with its readiness: whether something can launch
     /// or is enabled, from its kept answers, and the earliest time one holds
-    /// until. A net that reads external state, here or inside, asks again.
+    /// until. A net that reads external state, here or inside, asks again
+    /// in each piece of work, and any net once a run's instant is set or
+    /// cleared.
     pub(crate) fn readiness(&self) -> Arc<Summary> {
         self.forget_held();
         if let Some(kept) = self.kept.readiness()
-            && !kept.external
-            && kept.until.is_none_or(|until| self.now() < until)
+            && (!kept.external || kept.work == self.clock.work())
+            && self.holds_at(&kept, self.now())
         {
             return kept;
         }
         let readiness = Arc::new(self.readiness_now(false));
         self.kept.keep_readiness(Arc::clone(&readiness));
         readiness
+    }
+
+    /// Whether the kept `readiness` still holds with the clock at `now`: no
+    /// instant it holds until has come, no run's instant was set or cleared
+    /// and no cancel was asked since it was worked out.
+    fn holds_at(&self, readiness: &Summary, now: SystemTime) -> bool {
+        readiness.until.is_none_or(|until| now < until)
+            && readiness.run_until == self.clock.shared().run_goes_until()
+            && readiness.asks == self.clock.shared().asks()
     }
 
     /// The summary worked out now from this net's own firings and abandoned
@@ -382,10 +444,11 @@ impl Net {
                         launched_at,
                         path: Vec::new(),
                         nested_ids: Vec::new(),
+                        cancel_asked: false,
                     });
                 }
             }
-            if !slot.inline {
+            if slot.needs_thread() {
                 for flight in slot.flights.iter().filter(|flight| !flight.is_waiting()) {
                     summary
                         .on_threads
@@ -393,6 +456,11 @@ impl Net {
                 }
             }
         }
+        summary
+            .on_threads
+            .extend(self.abandoned.iter().filter_map(|each| {
+                Some((each.counted.as_ref()?.per_thread(), Arc::clone(&each.watch)))
+            }));
         summary
             .abandoned
             .extend(self.abandoned.iter().map(|each| StillRunning {
@@ -402,6 +470,7 @@ impl Net {
                 name: each.name.clone(),
                 watch: Arc::clone(&each.watch),
                 waited_for: each.waited_for,
+                kind: each.kind,
             }));
         self.each_inside(&mut |inside| {
             let inner = if fresh {
@@ -451,31 +520,37 @@ impl Net {
     /// readiness of the nets a deep step enters, theirs worked out afresh as
     /// well where `fresh`.
     fn readiness_now(&self, fresh: bool) -> Summary {
-        // What reads outside the net is asked again whenever this is worked
-        // out.
-        self.forget_external();
+        // What reads outside the net is asked again in each piece of work,
+        // and a timed transition so asked is noted again.
+        self.pend_external();
         let mut readiness = Summary {
             external: self.kept.reads_external(),
+            work: self.clock.work(),
+            run_until: self.clock.shared().run_goes_until(),
+            asks: self.clock.shared().asks(),
             ..Summary::default()
         };
         for (index, slot) in self.transitions.iter().enumerate() {
             readiness.busy |= slot.in_flight() || self.kept_enabled(index);
         }
+        // One reading says both what is due and until when the answer holds:
+        // the clock may move meanwhile, and an instant it passed between two
+        // would be neither launched for nor asked again at.
+        let now = self.timed_now();
         readiness.can_launch = match self.uniform_priority() {
             Some(_) => !self.launchable().is_empty(),
             None => self
-                .ranking()
+                .ranking_at(now)
                 .map_or(true, |ranking| !ranking.offer().is_empty()),
         };
         // Once every answer it reads has been worked out.
         readiness.until = self.earliest_recheck().map(|(until, _)| until);
         // A timed transition not yet due waits for the clock, and the
         // readiness holds until it is due.
-        if let Some(now) = self.timed_now() {
+        if let Some(now) = now {
             for index in 0..self.transitions.len() {
                 match self.gate(index, now) {
                     crate::waits::Gate::Later(due) => {
-                        readiness.waits_for_clock = true;
                         readiness.until = Some(readiness.until.map_or(due, |until| until.min(due)));
                         readiness.dues.push(due);
                     }
@@ -491,12 +566,18 @@ impl Net {
         for (at, _, _) in self.next_tries() {
             readiness.busy = true;
             if at > self.now() {
-                readiness.waits_for_clock = true;
                 readiness.until = Some(readiness.until.map_or(at, |until| until.min(at)));
             } else {
                 readiness.can_launch = true;
             }
             readiness.dues.push(at);
+            readiness.between.push(at);
+        }
+        // A firing between tries fails at its deadline whether or not its
+        // transition is switched on: a run wakes for that as well.
+        for at in self.deadlines_between_tries() {
+            readiness.dues.push(at);
+            readiness.between.push(at);
         }
         self.each_inside(&mut |inside| {
             if !inside.at_rest {
@@ -512,16 +593,24 @@ impl Net {
                 readiness.busy |= inner.busy;
                 readiness.can_launch |= !inside.held && inner.can_launch;
             }
+            // A net held still launches nothing, a try included, so its
+            // times wake no one until that changes.
+            if inside.held {
+                return;
+            }
+            readiness.between.extend(inner.between.iter().copied());
             // Only a net a step enters asks its answers again, so only its
-            // times wake anyone: a net held still, or in a place that takes
-            // no turn, is passed over until that changes.
-            if inside.stepped && !inside.held {
+            // times wake anyone; but a run launches the tries due, and fails
+            // the firings between tries past their deadline, in a net in a
+            // place that takes no turn as well, and wakes for them.
+            if inside.stepped {
                 readiness.until = match (readiness.until, inner.until) {
                     (Some(one), Some(other)) => Some(one.min(other)),
                     (one, other) => one.or(other),
                 };
-                readiness.waits_for_clock |= inner.waits_for_clock;
                 readiness.dues.extend(inner.dues.iter().copied());
+            } else {
+                readiness.dues.extend(inner.between.iter().copied());
             }
         });
         readiness
@@ -534,18 +623,36 @@ impl Net {
         self.readiness().until
     }
 
+    /// The earliest time an answer that this net, or a net inside it that
+    /// its step enters, last gave of what reads external state holds until,
+    /// as it is kept, asking nothing: when a program that has just looked
+    /// for something to launch looks again, though the time has passed
+    /// before it works out its wait, for which
+    /// [`run_wake_since`](Net::run_wake_since) asks afresh.
+    ///
+    /// Hidden: for the runner crate.
+    #[doc(hidden)]
+    pub fn recheck_kept(&self) -> Option<SystemTime> {
+        let mut earliest = self.earliest_recheck().map(|(at, _)| at);
+        self.each_inside(&mut |inside| {
+            if inside.at_rest
+                && inside.stepped
+                && !inside.held
+                && let Some(at) = inside.net.recheck_kept()
+            {
+                earliest = Some(earliest.map_or(at, |earliest| earliest.min(at)));
+            }
+        });
+        earliest
+    }
+
     /// What a run that last looked at the clock's reading `since`, and
-    /// found nothing to do, works out as it is about to end or sleep,
-    /// asking what reads external state once more ([`Waking`]).
+    /// found nothing to do, works out as it is about to end or sleep, in
+    /// the piece of work of its round ([`Waking`]).
     pub(crate) fn waking(&self, since: SystemTime) -> Waking {
-        self.begin_need();
+        let _work = self.begin_need();
         let readiness = self.readiness();
-        let due = readiness
-            .dues
-            .iter()
-            .copied()
-            .filter(|due| *due > since)
-            .min();
+        let due = readiness.first_due_after(since);
         Waking {
             at: match (readiness.until, due) {
                 (Some(one), Some(other)) => Some(one.min(other)),
@@ -556,10 +663,65 @@ impl Net {
         }
     }
 
+    /// When a run that last looked at the clock's reading `since` looks
+    /// again ([`waking`](Net::waking)): what [`recheck_in`](Net::recheck_in)
+    /// answers, as an instant, and one that came due after `since`, which
+    /// may be past, so that what comes due once the run has looked is not
+    /// lost.
+    ///
+    /// Hidden: for the runner crate, whose started net wakes for it.
+    #[doc(hidden)]
+    pub fn run_wake_since(&self, since: SystemTime) -> Option<SystemTime> {
+        self.waking(since).at
+    }
+
+    /// The earliest instant after the clock's reading that a run at rest
+    /// wakes for ([`Summary::dues`]): a timed transition here or in a net a
+    /// step enters, enabled and not yet due, or the next try or the deadline
+    /// of a firing between tries in any net of the tree no firing holds
+    /// still. While there is one and nothing is in flight, the net waits for
+    /// the clock. `None` when there is none.
+    ///
+    /// Hidden: for the runner crate, whose started net sleeps while there is
+    /// one.
+    #[doc(hidden)]
+    pub fn due_later(&self) -> Option<SystemTime> {
+        self.readiness().first_due_after(self.now())
+    }
+
+    /// The first value `find` gives of this net, else of a net at rest
+    /// inside it that no firing here holds still, at any depth, whatever its
+    /// place's stepping, in walk order, a net before those inside it, with
+    /// the way down to the net that gave it; only where a firing is between
+    /// tries. The nets whose tries and deadlines
+    /// [`due_later`](Net::due_later) counts.
+    pub(crate) fn between_within<T>(
+        &self,
+        find: &dyn Fn(&Net) -> Option<T>,
+    ) -> Option<(Vec<PathStep>, T)> {
+        if self.summary().between_tries == 0 {
+            return None;
+        }
+        if let Some(found) = find(self) {
+            return Some((Vec::new(), found));
+        }
+        let mut found = None;
+        self.each_inside(&mut |inside| {
+            if found.is_some() || !inside.at_rest || inside.held {
+                return;
+            }
+            if let Some((mut path, value)) = inside.net.between_within(find) {
+                path.insert(0, inside.step.clone());
+                found = Some((path, value));
+            }
+        });
+        found
+    }
+
     /// Whether something firable here, or in a net a deep step enters, can
     /// launch now, asked afresh.
     pub(crate) fn can_launch_now(&self) -> bool {
-        self.begin_need();
+        let _work = self.begin_need();
         self.can_launch_deep()
     }
 
@@ -579,9 +741,10 @@ impl Net {
     /// ([`drivers::run_indefinitely`](crate::drivers::run_indefinitely))
     /// wakes then, and a run that ends does not wait for it.
     ///
-    /// Asking works out afresh what reads external state, here and inside.
+    /// Asking is one piece of work: what reads external state, here and
+    /// inside, is asked again, once.
     pub fn recheck_in(&self) -> Option<std::time::Duration> {
-        self.begin_need();
+        let _work = self.begin_need();
         let at = self.recheck_at()?;
         self.clock.shared().real_time_until(at)
     }
@@ -590,13 +753,17 @@ impl Net {
     /// it, at any depth, whether a firing holds it or takes it, and whether
     /// a step enters it or not: the due instant of a
     /// [timed](crate::timing) transition that is enabled and has not been
-    /// chosen to fire for it, and the instant a transition that reads
+    /// chosen to fire for it, the instant a transition that reads
     /// external state with a
     /// [`recheck_every`](crate::ExternalState::recheck_every) is asked
-    /// again, and the
+    /// again, the
     /// [net-time deadline](crate::TransitionBuilder::net_time_deadline) of
-    /// a firing in flight. `None` when nothing is due. It may be before the
-    /// clock's reading: what is due then is late, or held up.
+    /// a firing in flight or between tries, and the next try of a firing
+    /// between tries whose transition is switched on, neither for a firing
+    /// whose cancel was asked. `None` when nothing is due. It may be before the clock's reading: what is due then is
+    /// late, or held up. A run at rest wakes for less: not for a timed
+    /// transition or a recheck in a net no step enters, nor for anything in
+    /// a net a firing has taken or holds still ([`Net::waiting`]).
     ///
     /// It never blocks and asks no designer's function but the guards of
     /// timed transitions a change reached: what a frame loop asks each
@@ -609,47 +776,26 @@ impl Net {
     /// The earliest thing due in this net or any net inside it, at any
     /// depth, whether a firing holds it or takes it, and whether a step
     /// enters it or not: a timed transition's due instant, the recheck of
-    /// a transition whose last answer runs out, or the deadline of a firing
-    /// in flight, read from what the nets keep and note. Among instants
-    /// alike, the one met first in walk order, a net's own before those
-    /// inside it; within a net, the due instants of timed transitions in
-    /// the order the transitions are declared, then the rechecks in that
-    /// order, then the deadlines by firing id.
+    /// a transition whose last answer runs out, the deadline of a firing in
+    /// flight or between tries, or a next try, read from what the nets keep
+    /// and note. Among instants alike, the one met first in walk order, a
+    /// net's own before those inside it; within a net, the due instants of
+    /// timed transitions in the order the transitions are declared, then
+    /// the rechecks in that order, then the deadlines by firing id, then
+    /// the tries by firing id.
     pub(crate) fn first_due(&self) -> Option<Due> {
-        let fires = self
-            .earliest_wait()
-            .map(|(at, index)| (at, index, DueKind::Fires));
-        let rechecked = self
-            .earliest_recheck()
-            .map(|(at, index)| (at, index, DueKind::Recheck));
-        let deadline = self
-            .earliest_deadline()
-            .map(|(at, index, firing)| (at, index, DueKind::Deadline(firing)));
-        let tried = self
-            .next_tries()
-            .into_iter()
-            .min_by_key(|&(at, _, firing)| (at, firing.0))
-            .map(|(at, index, firing)| (at, index, DueKind::Try(firing)));
-        let order = |index: usize, kind: DueKind| match kind {
-            DueKind::Fires => (0, index as u64),
-            DueKind::Recheck => (1, index as u64),
-            DueKind::Deadline(firing) => (2, firing.0),
-            DueKind::Try(firing) => (3, firing.0),
-        };
-        let own = [fires, rechecked, deadline, tried]
-            .into_iter()
-            .flatten()
-            .min_by_key(|&(at, index, kind)| (at, order(index, kind)));
-        let mut due = own.map(|(at, index, kind)| Due {
-            at,
-            transition: TransitionId::of(self.id, index),
-            name: self.transitions[index].name.clone(),
-            net: self.id,
-            path: Vec::new(),
-            kind,
-        });
+        self.first_due_of(true, true)
+    }
+
+    /// [`first_due`](Net::first_due), without `in_flight` leaving out the
+    /// deadline of every firing in flight: what is due that no firing has
+    /// launched for; and without `rechecks` every recheck, which launches
+    /// nothing itself.
+    pub(crate) fn first_due_of(&self, in_flight: bool, rechecks: bool) -> Option<Due> {
+        let wanted = |kind| rechecks || kind != DueKind::Recheck;
+        let mut due = self.own_due(in_flight, &wanted);
         self.each_inside(&mut |inside| {
-            if let Some(inner) = inside.net.first_due()
+            if let Some(inner) = inside.net.first_due_of(in_flight, rechecks)
                 && due.as_ref().is_none_or(|due| inner.at < due.at)
             {
                 due = Some(Due {
@@ -663,9 +809,87 @@ impl Net {
         due
     }
 
+    /// The earliest thing due of this net's own, of a kind `wanted`: among
+    /// instants alike, in the order [`first_due`](Net::first_due) gives.
+    /// Without `in_flight`, no deadline of a firing in flight.
+    pub(crate) fn own_due(&self, in_flight: bool, wanted: &dyn Fn(DueKind) -> bool) -> Option<Due> {
+        let fires = self
+            .earliest_wait()
+            .map(|(at, index)| (at, index, DueKind::Fire));
+        let rechecked = wanted(DueKind::Recheck)
+            .then(|| self.earliest_recheck())
+            .flatten()
+            .map(|(at, index)| (at, index, DueKind::Recheck));
+        let deadline = self
+            .earliest_deadline(in_flight)
+            .map(|(at, index, firing)| (at, index, DueKind::Deadline(firing)));
+        let tried = self
+            .next_tries()
+            .into_iter()
+            .min_by_key(|&(at, _, firing)| (at, firing.0))
+            .map(|(at, index, firing)| (at, index, DueKind::Try(firing)));
+        [fires, rechecked, deadline, tried]
+            .into_iter()
+            .flatten()
+            .filter(|&(_, _, kind)| wanted(kind))
+            .min_by_key(|&(at, index, kind)| (at, among_alike(index, kind)))
+            .map(|due| self.own_due_at(due))
+    }
+
+    /// `kind` due at an instant of this net's own transition at an index.
+    fn own_due_at(&self, (at, index, kind): (SystemTime, usize, DueKind)) -> Due {
+        Due {
+            at,
+            transition: TransitionId::of(self.id, index),
+            name: self.transitions[index].name.clone(),
+            net: self.id,
+            path: Vec::new(),
+            kind,
+        }
+    }
+
+    /// Every thing due in this net or any net inside it at an instant
+    /// `passed`, each once: by instant, and among instants alike in the
+    /// order [`first_due`](Net::first_due) gives, which is the first of
+    /// them.
+    pub(crate) fn every_due(&self, passed: &dyn Fn(SystemTime) -> bool) -> Vec<Due> {
+        let mut dues = self.dues_in_walk_order(passed);
+        // The sort keeps the walk's order among instants alike.
+        dues.sort_by_key(|due| due.at);
+        dues
+    }
+
+    /// The same, net by net as the tree is walked, whatever their instants.
+    fn dues_in_walk_order(&self, passed: &dyn Fn(SystemTime) -> bool) -> Vec<Due> {
+        let kinds = |of: DueKind| move |(at, index)| (at, index, of);
+        let mut own: Vec<(SystemTime, usize, DueKind)> = Vec::new();
+        self.over_waits(|each| own.extend(each.map(kinds(DueKind::Fire))));
+        self.over_rechecks(|each| own.extend(each.map(kinds(DueKind::Recheck))));
+        own.extend(
+            self.deadlines(true)
+                .map(|(at, index, firing)| (at, index, DueKind::Deadline(firing))),
+        );
+        own.extend(
+            self.next_tries()
+                .into_iter()
+                .map(|(at, index, firing)| (at, index, DueKind::Try(firing))),
+        );
+        own.retain(|&(at, _, _)| passed(at));
+        own.sort_by_key(|&(_, index, kind)| among_alike(index, kind));
+        let mut dues: Vec<Due> = own.into_iter().map(|due| self.own_due_at(due)).collect();
+        self.each_inside(&mut |inside| {
+            for mut due in inside.net.dues_in_walk_order(passed) {
+                due.path.insert(0, inside.step.clone());
+                dues.push(due);
+            }
+        });
+        dues
+    }
+
     /// The instant the next try of each firing of this net's own between
     /// tries is due, with its transition's index and its id: those whose
-    /// transition is switched on, which alone launch. One whose wait failed
+    /// transition is switched on and whose cancel was not asked, which alone
+    /// launch. One whose wait failed
     /// for a changed parameter is due at once, from when it was worked out:
     /// the next call that lands fails it.
     pub(crate) fn next_tries(&self) -> Vec<(SystemTime, usize, FiringId)> {
@@ -679,6 +903,7 @@ impl Net {
             .flat_map(|(index, slot)| {
                 slot.flights
                     .iter()
+                    .filter(|flight| !flight.is_left())
                     .filter_map(move |flight| match &flight.stage {
                         crate::transition::Stage::BetweenTries(between) => {
                             Some((between.next_try_at, index, flight.id))
@@ -689,37 +914,103 @@ impl Net {
             .collect()
     }
 
-    /// The earliest net-time deadline of a firing of this net's own in
-    /// flight, with its transition's index and its id: the lowest id among
-    /// those alike.
-    fn earliest_deadline(&self) -> Option<(SystemTime, usize, FiringId)> {
+    /// The net-time deadline of each firing of this net's own between
+    /// tries whose transition declares one, whether or not that transition
+    /// is switched on, but for one whose cancel was asked.
+    fn deadlines_between_tries(&self) -> Vec<SystemTime> {
+        if !self.has_between_tries() {
+            return Vec::new();
+        }
         self.transitions
             .iter()
-            .enumerate()
-            .flat_map(|(index, slot)| {
-                slot.flights
-                    .iter()
-                    .filter_map(move |flight| Some((flight.watch.deadline_at()?, index, flight.id)))
-            })
+            .flat_map(|slot| &slot.flights)
+            .filter(|flight| flight.is_between_tries())
+            .filter_map(|flight| flight.deadline_due())
+            .collect()
+    }
+
+    /// The earliest net-time deadline after `since` of a firing between
+    /// tries, here or in a net at rest inside that no firing holds still, a
+    /// passive place's included: when a run that a function the engine
+    /// abandoned holds up, having looked at the clock's reading `since`,
+    /// looks again though none has returned, to fail that firing. A try
+    /// that comes due meanwhile launches nothing and wakes no such run. It
+    /// asks no function of a designer's.
+    pub(crate) fn deadline_between_tries_since(&self, since: SystemTime) -> Option<SystemTime> {
+        if self.summary().between_tries == 0 {
+            return None;
+        }
+        let mut earliest = self
+            .deadlines_between_tries()
+            .into_iter()
+            .filter(|at| *at > since)
+            .min();
+        self.each_inside(&mut |inside| {
+            if inside.at_rest
+                && !inside.held
+                && let Some(at) = inside.net.deadline_between_tries_since(since)
+            {
+                earliest = Some(earliest.map_or(at, |earliest| earliest.min(at)));
+            }
+        });
+        earliest
+    }
+
+    /// The earliest net-time deadline of a firing of this net's own between
+    /// tries, or with `in_flight` in flight too, with its transition's index
+    /// and its id, but for one whose cancel was asked: the lowest id among
+    /// those alike.
+    fn earliest_deadline(&self, in_flight: bool) -> Option<(SystemTime, usize, FiringId)> {
+        self.deadlines(in_flight)
             .min_by_key(|&(at, _, firing)| (at, firing.0))
     }
 
+    /// The deadlines [`earliest_deadline`](Net::earliest_deadline) is the
+    /// first of, transition by transition.
+    fn deadlines(
+        &self,
+        in_flight: bool,
+    ) -> impl Iterator<Item = (SystemTime, usize, FiringId)> + '_ {
+        self.transitions
+            .iter()
+            .enumerate()
+            .flat_map(move |(index, slot)| {
+                slot.flights
+                    .iter()
+                    .filter(move |flight| in_flight || flight.is_between_tries())
+                    .filter_map(move |flight| Some((flight.deadline_due()?, index, flight.id)))
+            })
+    }
+
     /// [`NetError::InFlight`] for the first transition of this net with a
-    /// firing in flight or reserved, if any: an import made now would have
-    /// that firing land, or launch, into the marking imported.
+    /// firing in flight or reserved, if any.
     pub(crate) fn check_landed(&self) -> Result<(), NetError> {
         let holding = self
             .transitions
             .iter()
             .position(|slot| !slot.flights.is_empty());
         match holding {
-            Some(index) => Err(NetError::InFlight {
-                transition: TransitionId::of(self.id, index),
-                name: self.transitions[index].name.clone(),
-                path: Vec::new(),
-                reserved: !self.transitions[index].in_flight(),
-                names: None,
-            }),
+            Some(index) => {
+                let slot = &self.transitions[index];
+                // One in flight, else one reserved, else one between tries.
+                let first = slot
+                    .flights
+                    .iter()
+                    .min_by_key(|flight| {
+                        (flight.is_waiting(), flight.is_between_tries(), flight.id.0)
+                    })
+                    .expect("it has a firing");
+                Err(NetError::InFlight {
+                    transition: TransitionId::of(self.id, index),
+                    name: slot.name.clone(),
+                    firing: first.id,
+                    path: Vec::new(),
+                    reserved: first.is_reserved(),
+                    between_tries: first.is_between_tries(),
+                    names: None,
+                    also: Box::default(),
+                })
+            }
             None => Ok(()),
         }
     }
@@ -728,9 +1019,7 @@ impl Net {
     /// at any depth, subnets and the nets tokens carry, at rest or taken, in
     /// walk order, the error's `path` naming the way down to the one found:
     /// what giving the tree a new clock asks, since a firing reserved or in
-    /// flight keeps instants of the clock it was launched on, and what an
-    /// import asks, since such a firing would land, or launch, into the
-    /// marking imported or into a net the import throws away.
+    /// flight keeps instants of the clock it was launched on.
     pub(crate) fn check_landed_in_tree(&self) -> Result<(), NetError> {
         self.check_landed()?;
         let mut found = Ok(());
@@ -741,8 +1030,10 @@ impl Net {
             if let Err(NetError::InFlight {
                 transition,
                 name,
+                firing,
                 path,
                 reserved,
+                between_tries,
                 ..
             }) = inside.net.check_landed_in_tree()
             {
@@ -751,9 +1042,12 @@ impl Net {
                 found = Err(NetError::InFlight {
                     transition,
                     name,
+                    firing,
                     names: self.way_names(&path),
                     path,
                     reserved,
+                    between_tries,
+                    also: Box::default(),
                 });
             }
         });
@@ -763,7 +1057,7 @@ impl Net {
     /// Calls `visit` with each net directly inside this one: its subnets,
     /// and the nets of each token of a place that holds nets, at rest or
     /// taken by a firing in flight, places in order.
-    fn each_inside(&self, visit: &mut dyn FnMut(Inside<'_>)) {
+    pub(crate) fn each_inside(&self, visit: &mut dyn FnMut(Inside<'_>)) {
         if !self.holds_nets {
             return;
         }
@@ -834,12 +1128,33 @@ impl Net {
         {
             differs("a summary", differ);
         }
+        let now = self.now();
         if let Some(kept) = self.kept.readiness()
             && !kept.external
-            && kept.until.is_none_or(|until| self.now() < until)
-            && let Err(differ) = kept.agrees_with(&self.readiness_now(true))
+            && self.holds_at(&kept, now)
         {
-            differs("a readiness", differ);
+            let fresh = self.readiness_now(true);
+            // A clock another thread moves may pass `until` while the
+            // readiness is worked out afresh: the two are then of other
+            // moments, and nothing to compare.
+            if self.now() == now
+                && let Err(differ) = kept.agrees_with(&fresh)
+            {
+                differs("a readiness", differ);
+            }
         }
+    }
+}
+
+/// Where `kind`, due of the transition at `index`, comes among the things
+/// due at one instant in one net: the due instants of timed transitions, in
+/// the order the transitions are declared, the rechecks in that order, the
+/// deadlines by firing id, then the tries by firing id.
+fn among_alike(index: usize, kind: DueKind) -> (u8, u64) {
+    match kind {
+        DueKind::Fire => (0, index as u64),
+        DueKind::Recheck => (1, index as u64),
+        DueKind::Deadline(firing) => (2, firing.get()),
+        DueKind::Try(firing) => (3, firing.get()),
     }
 }

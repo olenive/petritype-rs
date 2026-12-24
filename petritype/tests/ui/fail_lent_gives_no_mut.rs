@@ -1,7 +1,7 @@
 //! A loan lends its token to look at: it derefs to `&T` and never to
-//! `&mut T`, so a body cannot change what the engine keeps for it, and
-//! comparing it as its token opens no way to. A changed token is a new
-//! token, built from a clone.
+//! `&mut T`, so a transition function cannot change what the engine keeps
+//! for it, and comparing it as its token opens no way to. A changed token
+//! is a new token, built from a clone.
 
 use petritype::{Lent, NetBuilder, TakeArc};
 

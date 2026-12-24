@@ -10,7 +10,7 @@
 //! either a success or a [`FailedScrape`]. In Python those are `Union[...]`
 //! return annotations resolved by reflection; in Rust they are
 //! [`#[derive(Routed)]`](petritype::Routed) enums, whose payload types are
-//! matched to output places when the transition is declared, so a route with
+//! matched to output arcs when the transition is declared, so a route with
 //! nowhere to go is a build error rather than a surprise at run time.
 //!
 //! Note that a *failed* scrape here is ordinary data routed to a place, not a
@@ -320,7 +320,10 @@ mod tests {
         assert_eq!(summary.counts.landed, 0);
         assert_eq!(pipeline.net.now(), start());
         let scrape = pipeline.net.transition_named("Scrape").expect("declared");
-        assert_eq!(pipeline.net.due(scrape), Some(start() + FETCH_EVERY));
+        assert_eq!(
+            pipeline.net.transition_status(scrape).unwrap().due,
+            Some(start() + FETCH_EVERY)
+        );
     }
 
     /// `Scrape`'s box draws its timing as a row under its name.

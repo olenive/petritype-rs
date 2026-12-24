@@ -1,6 +1,6 @@
-//! A body handed a `&T` by a `ReadArc`, or a `Vec<&T>` by a `SurveyArc`,
-//! cannot write through it: the borrow is shared, so the token stays as it
-//! was.
+//! A transition function handed a `&T` by a `ReadArc`, or a `Vec<&T>` by a
+//! `SurveyArc`, cannot write through it: the borrow is shared, so the token
+//! stays as it was.
 
 use petritype::{NetBuilder, SurveyArc, ReadArc};
 

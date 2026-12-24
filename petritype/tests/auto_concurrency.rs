@@ -1,14 +1,15 @@
 //! Auto-concurrency: a transition declares the most of its
-//! firings that may be in flight at once, 1 unless it says more, and is
-//! enabled only while fewer are. Each firing lands or fails as itself, by
-//! its id, and the transition is in flight until its last one ends. The
+//! firings that may be reserved, in flight or between tries at once, 1
+//! unless it says more, and is enabled only while fewer are. Each firing
+//! lands or fails as itself, by its id, and the transition is in flight
+//! until its last one ends. The
 //! enabling degree counts the firings a transition could start now: the
 //! launch's own search made again with what each binding found would take
 //! set aside, over the tokens free now, up to what auto-concurrency allows.
 //!
-//! A firing stays in flight until a call that lands lands it, so a body
-//! whose firing must stay in flight across a `fire` or a `wait` waits at a
-//! gate until the test lets it through.
+//! A firing stays in flight until a call that lands lands it, so a
+//! transition function whose firing must stay in flight across a `fire` or
+//! a `wait` waits at a gate until the test lets it through.
 
 use std::num::NonZeroUsize;
 
@@ -21,8 +22,8 @@ use petritype::{
 mod support;
 use support::gate::Gate;
 
-/// Room for every body a test here holds in flight at once: no test here
-/// is about the capacity in threads.
+/// Room for every transition function a test here holds in flight at once:
+/// no test here is about the thread limit.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,
@@ -111,11 +112,16 @@ fn by_default_one_firing_is_in_flight_at_a_time() {
     let (_, info) = net.transitions().next().unwrap();
     assert_eq!(info.auto_concurrency, 1);
     assert_eq!(net.topology().transitions[0].auto_concurrency, 1);
-    assert_eq!(net.enabling_degree(cook), 1, "two orders, one cook");
+    assert_eq!(
+        net.transition_status(cook).unwrap().enabling_degree,
+        1,
+        "two orders, one cook"
+    );
     let first = fire(&mut net, cook);
-    assert!(!net.is_enabled(cook));
-    assert_eq!(net.enabling_degree(cook), 0);
-    assert!(!net.is_waiting_for_free_token(cook), "not enabled at all");
+    let status = net.transition_status(cook).unwrap();
+    assert!(!status.enabled);
+    assert_eq!(status.enabling_degree, 0);
+    assert!(!status.waiting_for_free_token, "not enabled at all");
     assert!(matches!(
         net.fire(cook),
         Err(NetError::NotEnabled {
@@ -127,7 +133,7 @@ fn by_default_one_firing_is_in_flight_at_a_time() {
     ));
     gates[0].open();
     lands(&mut net, &first);
-    assert_eq!(net.enabling_degree(cook), 1);
+    assert_eq!(net.transition_status(cook).unwrap().enabling_degree, 1);
 }
 
 /// Up to its auto-concurrency, firings are in flight at once, and each
@@ -139,17 +145,20 @@ fn up_to_its_auto_concurrency_firings_are_in_flight_and_each_lands_as_itself() {
     net.record_events(true);
     let (_, info) = net.transitions().next().unwrap();
     assert_eq!(info.auto_concurrency, 2);
-    assert_eq!(net.enabling_degree(cook), 2, "three orders, two cooks");
+    assert_eq!(
+        net.transition_status(cook).unwrap().enabling_degree,
+        2,
+        "three orders, two cooks"
+    );
 
     let first = fire(&mut net, cook);
-    assert!(net.is_enabled(cook), "one cook is free");
-    assert_eq!(net.enabling_degree(cook), 1);
+    let status = net.transition_status(cook).unwrap();
+    assert!(status.enabled, "one cook is free");
+    assert_eq!(status.enabling_degree, 1);
     let second = fire(&mut net, cook);
-    assert!(
-        !net.is_enabled(cook),
-        "both cooks are busy, one order waits"
-    );
-    assert_eq!(net.enabling_degree(cook), 0);
+    let status = net.transition_status(cook).unwrap();
+    assert!(!status.enabled, "both cooks are busy, one order waits");
+    assert_eq!(status.enabling_degree, 0);
     assert!(matches!(
         net.fire(cook),
         Err(NetError::NotEnabled {
@@ -175,7 +184,7 @@ fn up_to_its_auto_concurrency_firings_are_in_flight_and_each_lands_as_itself() {
     assert!(net.is_in_flight(cook), "the first is still out");
     assert_eq!(in_flight(&net), [(first_id, cook)]);
     assert_eq!(
-        net.enabling_degree(cook),
+        net.transition_status(cook).unwrap().enabling_degree,
         1,
         "one cook free, one order left"
     );
@@ -200,8 +209,8 @@ fn up_to_its_auto_concurrency_firings_are_in_flight_and_each_lands_as_itself() {
     assert_eq!(net.transition_counts(cook).landed, 2);
 }
 
-/// Two firings of one transition read one token at once: both bodies wait
-/// at the gate until both have launched.
+/// Two firings of one transition read one token at once: both functions
+/// wait at the gate until both have launched.
 #[test]
 fn two_firings_of_one_transition_may_read_one_token() {
     let gate = Gate::new();
@@ -229,7 +238,7 @@ fn two_firings_of_one_transition_may_read_one_token() {
         .id();
     let mut net = b.build().unwrap();
     assert_eq!(
-        net.enabling_degree(apply),
+        net.transition_status(apply).unwrap().enabling_degree,
         2,
         "the rule is read by both, and taken by neither"
     );
@@ -244,8 +253,8 @@ fn two_firings_of_one_transition_may_read_one_token() {
 }
 
 /// What a firing in flight holds counts against the degree until it lands,
-/// whether its body has returned or not: the degree and a switch land
-/// nothing.
+/// whether its transition function has returned or not: the degree and a
+/// switch land nothing.
 #[test]
 fn the_degree_counts_the_bindings_launches_would_find() {
     // A weight of two: five socks make two pairs, whatever room is left.
@@ -263,9 +272,13 @@ fn the_degree_counts_the_bindings_launches_would_find() {
         .auto_concurrency(5)
         .id();
     let mut net = b.build().unwrap();
-    assert_eq!(net.enabling_degree(wash), 2);
+    assert_eq!(net.transition_status(wash).unwrap().enabling_degree, 2);
     let pair = net.fire(wash).unwrap().expect("named");
-    assert_eq!(net.enabling_degree(wash), 1, "three socks left");
+    assert_eq!(
+        net.transition_status(wash).unwrap().enabling_degree,
+        1,
+        "three socks left"
+    );
     lands(&mut net, &pair);
 
     // A guard: only pairs of one colour, red red blue red blue, makes two.
@@ -291,7 +304,11 @@ fn the_degree_counts_the_bindings_launches_would_find() {
         .auto_concurrency(4)
         .id();
     let net = b.build().unwrap();
-    assert_eq!(net.enabling_degree(wash), 2, "red with red, blue with blue");
+    assert_eq!(
+        net.transition_status(wash).unwrap().enabling_degree,
+        2,
+        "red with red, blue with blue"
+    );
 
     // No input: as many as auto-concurrency allows, and none switched off.
     let mut b = NetBuilder::new();
@@ -301,18 +318,18 @@ fn the_degree_counts_the_bindings_launches_would_find() {
         .auto_concurrency(3)
         .id();
     let mut net = b.build().unwrap();
-    assert_eq!(net.enabling_degree(tick), 3);
+    assert_eq!(net.transition_status(tick).unwrap().enabling_degree, 3);
     let held = net.fire(tick).unwrap().expect("named");
-    assert_eq!(net.enabling_degree(tick), 2);
+    assert_eq!(net.transition_status(tick).unwrap().enabling_degree, 2);
     net.switch_off(tick).unwrap();
-    assert_eq!(net.enabling_degree(tick), 0);
+    assert_eq!(net.transition_status(tick).unwrap().enabling_degree, 0);
     lands(&mut net, &held);
 }
 
 /// While every token it would take is being read, a transition is enabled
 /// at degree 0, waiting for a free token, and the net's choice passes it
-/// over: `Look`'s body waits at the gate, so that its firings are in flight
-/// across the fires that follow.
+/// over: `Look`'s transition function waits at the gate, so that its
+/// firings are in flight across the fires that follow.
 #[test]
 fn a_transition_whose_tokens_are_all_being_read_waits_for_a_free_token_at_degree_zero() {
     let gate = Gate::new();
@@ -344,13 +361,15 @@ fn a_transition_whose_tokens_are_all_being_read_waits_for_a_free_token_at_degree
         .auto_concurrency(2)
         .id();
     let mut net = b.build().unwrap();
-    assert_eq!(net.enabling_degree(change), 1, "one light to change");
-    assert!(!net.is_waiting_for_free_token(change));
+    let status = net.transition_status(change).unwrap();
+    assert_eq!(status.enabling_degree, 1, "one light to change");
+    assert!(!status.waiting_for_free_token);
 
     let reading = fire(&mut net, look);
-    assert!(net.is_enabled(change), "the light is in its place");
-    assert_eq!(net.enabling_degree(change), 0, "and being read");
-    assert!(net.is_waiting_for_free_token(change));
+    let status = net.transition_status(change).unwrap();
+    assert!(status.enabled, "the light is in its place");
+    assert_eq!(status.enabling_degree, 0, "and being read");
+    assert!(status.waiting_for_free_token);
     let chosen = net
         .fire_with(None, ROOM)
         .unwrap()
@@ -363,8 +382,9 @@ fn a_transition_whose_tokens_are_all_being_read_waits_for_a_free_token_at_degree
     gate.open();
     let outcomes = net.wait(&[reading, chosen]).unwrap();
     assert!(outcomes.iter().all(Waited::landed), "{outcomes:?}");
-    assert!(!net.is_waiting_for_free_token(change));
-    assert_eq!(net.enabling_degree(change), 1);
+    let status = net.transition_status(change).unwrap();
+    assert!(!status.waiting_for_free_token);
+    assert_eq!(status.enabling_degree, 1);
 }
 
 #[test]

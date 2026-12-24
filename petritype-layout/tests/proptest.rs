@@ -367,21 +367,53 @@ impl TopologySpec {
                     let pa = u32_places[a % u32_places.len()];
                     let pb = u32_places[b_idx % u32_places.len()];
                     let o1 = out1.map(|idx| u32_places[idx % u32_places.len()]);
-                    // Avoid duplicate output arcs on the exact same place in one transition
-                    // unless distinct; if identical, drop the second output.
-                    let o2 = out2
-                        .map(|idx| u32_places[idx % u32_places.len()])
-                        .filter(|p| Some(p.id()) != o1.map(|q| q.id()));
+                    let o2 = out2.map(|idx| u32_places[idx % u32_places.len()]);
+                    // Two output arcs into one place: the second passes on
+                    // the take `a`, so that each carries something else; where
+                    // `a` reads, the second is dropped.
+                    let into_one = o2.is_some() && o2.map(|p| p.id()) == o1.map(|q| q.id());
+                    if let (true, Some(p1), Some(p2)) = (into_one, o1, o2)
+                        && !matches!(kind, PairInputKind::ReadSurvey)
+                    {
+                        let outputs = (p1.named("o1"), p2.named("o2").passing_on("a"));
+                        let mut tb = match kind {
+                            PairInputKind::TakeTake => b.transition(
+                                &t_name,
+                                (TakeArc::new(pa).named("a"), TakeArc::new(pb).named("b")),
+                                outputs,
+                                |x: Lent<u32>, y: Lent<u32>| (*y, x.pass_on()),
+                            ),
+                            PairInputKind::TakeRead => b.transition(
+                                &t_name,
+                                (TakeArc::new(pa).named("a"), ReadArc::new(pb).named("b")),
+                                outputs,
+                                |x: Lent<u32>, y: &u32| (*y, x.pass_on()),
+                            ),
+                            PairInputKind::TakeInhibit => {
+                                let mut tb = b.transition(
+                                    &t_name,
+                                    (TakeArc::new(pa).named("a"),),
+                                    outputs,
+                                    |x: Lent<u32>| (1_u32, x.pass_on()),
+                                );
+                                tb.inhibitor(InhibitorArc::new(pb).named("b"));
+                                tb
+                            }
+                            _ => b.transition(
+                                &t_name,
+                                (TakeArc::new(pa).named("a"), ResetArc::new(pb).named("b")),
+                                outputs,
+                                |x: Lent<u32>, _: Vec<Lent<u32>>| (1_u32, x.pass_on()),
+                            ),
+                        };
+                        assign_group(&mut tb, group);
+                        continue;
+                    }
+                    let o2 = o2.filter(|_| !into_one);
 
-                    // Only `TakeArc` pairs may share a single place on one transition
-                    // (which explicitly exercises multi-edge fanning between two nodes).
-                    let effective_kind = if pa.id() == pb.id() {
-                        PairInputKind::TakeTake
-                    } else {
-                        kind
-                    };
-
-                    match (effective_kind, o1, o2) {
+                    // Any input arcs may share a place, which exercises
+                    // multi-edge fanning between two nodes for every kind.
+                    match (kind, o1, o2) {
                         (PairInputKind::TakeTake, Some(p1), Some(p2)) => {
                             let mut tb = b.transition(
                                 &t_name,

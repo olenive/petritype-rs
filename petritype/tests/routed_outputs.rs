@@ -1,9 +1,9 @@
 //! Outputs routed by type.
 //!
 //! The question these tests answer is "where does this value go?" without the
-//! author writing an order down. A body returns one value; each payload
-//! inside it lands in the one output place that holds that payload's type;
-//! the wiring is resolved when the transition is declared and reported by
+//! author writing an order down. A transition function returns one value;
+//! each payload inside it goes along the one output arc its type fits; the
+//! wiring is resolved when the transition is declared and reported by
 //! `build`.
 
 use petritype::{
@@ -32,8 +32,8 @@ enum Outcome {
     Nothing,
 }
 
-/// A leaf: the whole struct is the payload, so it goes to the place of its
-/// own type. This is how a bare value is routed, since a std type such as
+/// A leaf: the whole struct is the payload, so it is routed by its own
+/// type. This is how a bare value is routed, since a std type such as
 /// `u32` has no place of its own to claim.
 #[derive(Debug, Clone, PartialEq, Routed)]
 struct Receipt(u32);
@@ -60,7 +60,8 @@ enum Tagged<T> {
     Nothing,
 }
 
-/// A body's failure, erased into [`petritype::FiringFailed`] by the engine.
+/// A transition function's failure, erased into [`petritype::FiringFailed`]
+/// by the engine.
 #[derive(Debug)]
 struct Refused;
 
@@ -137,7 +138,7 @@ fn each_variant_lands_in_the_place_of_its_payload_type() {
     let mut net = b.build().expect("one output place per payload type");
 
     assert_eq!(
-        net.step_one().expect("this body cannot fail"),
+        net.step_one().expect("this function cannot fail"),
         Some(interpret)
     );
     assert_eq!(
@@ -147,7 +148,7 @@ fn each_variant_lands_in_the_place_of_its_payload_type() {
     assert_eq!(net.count(uncertain.id()), 0);
 
     assert_eq!(
-        net.step_one().expect("this body cannot fail"),
+        net.step_one().expect("this function cannot fail"),
         Some(interpret)
     );
     assert_eq!(
@@ -167,7 +168,7 @@ fn the_order_of_the_output_places_does_not_matter() {
         let successes = b.place::<SuccessfulScrape>("Successes");
         let uncertain = b.place::<UncertainScrapeResult>("Uncertain");
         b.seed(pages, [ScrapedData("price: 3")]);
-        let body = |data: Lent<ScrapedData>| Outcome::Ok(SuccessfulScrape(data.0));
+        let function = |data: Lent<ScrapedData>| Outcome::Ok(SuccessfulScrape(data.0));
         if swapped {
             b.transition(
                 "Interpret",
@@ -176,7 +177,7 @@ fn the_order_of_the_output_places_does_not_matter() {
                     uncertain.named("uncertain").at_most(1),
                     successes.named("successes").at_most(1),
                 ),
-                body,
+                function,
             );
         } else {
             b.transition(
@@ -186,11 +187,11 @@ fn the_order_of_the_output_places_does_not_matter() {
                     successes.named("successes").at_most(1),
                     uncertain.named("uncertain").at_most(1),
                 ),
-                body,
+                function,
             );
         }
         let mut net = b.build().expect("either order resolves");
-        net.step_one().expect("this body cannot fail");
+        net.step_one().expect("this function cannot fail");
         (net, successes.id(), uncertain.id())
     }
 
@@ -228,7 +229,7 @@ fn a_unit_variant_produces_nothing() {
     net.record_events(true);
 
     assert_eq!(
-        net.step_one().expect("this body cannot fail"),
+        net.step_one().expect("this function cannot fail"),
         Some(interpret)
     );
     assert_eq!(net.count(successes.id()), 0);
@@ -258,7 +259,7 @@ fn a_derived_struct_is_routed_whole() {
     );
     let mut net = b.build().expect("the struct's own type is its destination");
 
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
     assert_eq!(values::<Receipt>(&net, receipts.id()), [Receipt(7)]);
 }
 
@@ -286,8 +287,8 @@ fn either_routes_one_of_two_without_an_enum_of_its_own() {
     );
     let mut net = b.build().expect("both sides have a place");
 
-    net.step_one().expect("this body cannot fail");
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
+    net.step_one().expect("this function cannot fail");
     assert_eq!(values::<Receipt>(&net, receipts.id()), [Receipt(2)]);
     assert_eq!(values::<Complaint>(&net, complaints.id()), [Complaint(3)]);
 }
@@ -308,9 +309,9 @@ fn an_option_routes_zero_or_one_token() {
         .build()
         .expect("an empty Option still declares its payload");
 
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
     assert_eq!(net.count(receipts.id()), 0, "None emitted nothing");
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
     assert_eq!(values::<Receipt>(&net, receipts.id()), [Receipt(5)]);
 }
 
@@ -342,7 +343,7 @@ fn a_vec_of_routed_values_is_a_batch() {
     );
     let mut net = b.build().expect("every element routes by its own type");
 
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
     assert_eq!(
         values::<Receipt>(&net, receipts.id()),
         [Receipt(1), Receipt(2)],
@@ -375,7 +376,7 @@ fn a_payload_is_a_leaf_even_when_it_is_a_vec() {
     );
     let mut net = b.build().expect("a Vec payload wants a Vec place");
 
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
     assert_eq!(net.count(one.id()), 0);
     assert_eq!(
         values::<Vec<Job>>(&net, batches.id()),
@@ -384,8 +385,8 @@ fn a_payload_is_a_leaf_even_when_it_is_a_vec() {
     );
 
     // The other variant of the same enum carries a bare `Job`, which is a
-    // different type and so a different place.
-    net.step_one().expect("this body cannot fail");
+    // different type and so goes along a different arc.
+    net.step_one().expect("this function cannot fail");
     assert_eq!(values::<Job>(&net, one.id()), [Job(1)]);
     assert_eq!(net.count(batches.id()), 1);
 }
@@ -410,13 +411,13 @@ fn a_generic_routed_enum_routes_its_payload() {
     );
     let mut net = b.build().expect("the payload type is the parameter");
 
-    net.step_one().expect("this body cannot fail");
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
+    net.step_one().expect("this function cannot fail");
     assert_eq!(values::<Receipt>(&net, receipts.id()), [Receipt(1)]);
 }
 
 #[test]
-fn a_routed_body_may_return_a_result() {
+fn a_routed_transition_function_may_return_a_result() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let receipts = b.place::<Receipt>("Receipts");
@@ -431,12 +432,12 @@ fn a_routed_body_may_return_a_result() {
         .build()
         .expect("failure wraps the routed form, it does not replace it");
 
-    net.step_one().expect("this body returned Ok");
+    net.step_one().expect("this function returned Ok");
     assert_eq!(values::<Receipt>(&net, receipts.id()), [Receipt(1)]);
 }
 
 #[test]
-fn an_err_from_a_routed_body_is_a_failure_and_loses_its_inputs() {
+fn an_err_from_a_routed_transition_function_is_a_failure_and_loses_its_inputs() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let receipts = b.place::<Receipt>("Receipts");
@@ -482,7 +483,7 @@ fn an_err_from_a_routed_body_is_a_failure_and_loses_its_inputs() {
             Event::Failed {
                 firing,
                 transition: fussy,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: String::from("refused"),
                 put_back,
                 abandoned: false,
@@ -491,6 +492,12 @@ fn an_err_from_a_routed_body_is_a_failure_and_loses_its_inputs() {
     );
 }
 
+/// `Spread` has the output arcs `complaints` and `receipts`, declared in
+/// that order, and returns a receipt, a complaint and a second receipt, in
+/// that order. They land arc by arc as declared, the complaint first, then
+/// the receipts in the order given; their ids are minted in that order, and
+/// the `Landed` lists them so, each with the arc its type chose and the
+/// arc's place.
 #[test]
 fn landed_names_the_place_each_routed_token_landed_in() {
     let mut b = NetBuilder::new();
@@ -519,12 +526,24 @@ fn landed_names_the_place_each_routed_token_landed_in() {
     net.record_events(true);
 
     let tokens = taken(&net, 0, inbox.id());
-    assert_eq!(net.step_one().expect("this body cannot fail"), Some(spread));
+    assert_eq!(
+        net.step_one().expect("this function cannot fail"),
+        Some(spread)
+    );
 
-    // Produced in emission order, each naming the place its type chose and
-    // the output arc to it.
+    assert_eq!(
+        values::<Receipt>(&net, receipts.id()),
+        [Receipt(1), Receipt(2)]
+    );
+    assert_eq!(values::<Complaint>(&net, complaints.id()), [Complaint(1)]);
     let receipt_tokens = placed(&net, 1, receipts.id());
     let complaint_tokens = placed(&net, 0, complaints.id());
+    let minted = [
+        complaint_tokens[0].id,
+        receipt_tokens[0].id,
+        receipt_tokens[1].id,
+    ];
+    assert!(minted.is_sorted(), "minted arc by arc: {minted:?}");
     let firing = FiringId::new(1);
     assert_eq!(
         timeless(net.drain_events()),
@@ -544,7 +563,7 @@ fn landed_names_the_place_each_routed_token_landed_in() {
             Event::Landed {
                 firing,
                 transition: spread,
-                produced: vec![receipt_tokens[0], complaint_tokens[0], receipt_tokens[1]],
+                produced: vec![complaint_tokens[0], receipt_tokens[0], receipt_tokens[1]],
                 note: None,
             },
         ]
@@ -589,36 +608,41 @@ fn two_output_places_of_one_type_are_named_by_build() {
     let error = b.build().unwrap_err();
     assert!(matches!(
         error,
-        BuildError::AmbiguousOutput { ref transition, type_name }
-            if transition == "Receipt" && type_name.ends_with("Receipt")
+        BuildError::AmbiguousOutput { ref transition, type_name, ref arcs }
+            if transition == "Receipt" && type_name.ends_with("Receipt") && arcs == &["here", "there"]
     ));
 }
 
 #[test]
-fn an_output_place_nothing_can_reach_is_named_by_build() {
+fn an_output_arc_nothing_can_reach_is_named_by_build() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let receipts = b.place::<Receipt>("Receipts");
     let complaints = b.place::<Complaint>("Complaints");
-    // The body can only ever produce a `Receipt`, so the arc drawn to
-    // "Complaints" is a lie about this net.
+    // The transition function can only ever produce a `Receipt`, so the arc
+    // drawn to "Complaints" is a lie about this net.
     b.transition(
         "Receipt",
         (TakeArc::new(inbox).named("inbox"),),
-        (receipts.named("receipts"), complaints.named("complaints")),
+        (receipts.named("receipts"), complaints.named("filed")),
         |n: Lent<u32>| Receipt(*n),
     );
 
     let error = b.build().unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "transition \"Receipt\" can route nothing along its output arc \"filed\" into place \
+         \"Complaints\""
+    );
     assert!(matches!(
         error,
-        BuildError::UnreachableOutput { ref transition, ref place }
-            if transition == "Receipt" && place == "Complaints"
+        BuildError::UnreachableOutput { ref transition, ref arc, ref place }
+            if transition == "Receipt" && arc == "filed" && place == "Complaints"
     ));
 }
 
 #[test]
-fn a_positional_body_may_still_have_two_outputs_of_one_type() {
+fn a_positional_transition_function_may_still_have_two_outputs_of_one_type() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let heavy = b.place::<u32>("Heavy");
@@ -641,9 +665,11 @@ fn a_positional_body_may_still_have_two_outputs_of_one_type() {
             }
         },
     );
-    let mut net = b.build().expect("a positional body routes nothing by type");
+    let mut net = b
+        .build()
+        .expect("a positional function routes nothing by type");
 
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
     assert_eq!(values::<u32>(&net, heavy.id()), [11]);
     assert_eq!(net.count(light.id()), 0);
 }
@@ -680,7 +706,7 @@ fn a_routing_problem_is_reported_by_build_not_by_transition() {
 }
 
 #[test]
-fn a_transition_with_no_outputs_and_a_routed_body_that_emits_nothing_builds() {
+fn a_transition_with_no_outputs_and_a_routed_function_that_emits_nothing_builds() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     b.seed(inbox, [1]);
@@ -699,6 +725,6 @@ fn a_transition_with_no_outputs_and_a_routed_body_that_emits_nothing_builds() {
     );
     let mut net = b.build().expect("no payload types, no output places");
 
-    net.step_one().expect("this body cannot fail");
+    net.step_one().expect("this function cannot fail");
     assert_eq!(net.counts().landed, 1);
 }

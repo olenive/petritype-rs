@@ -16,6 +16,11 @@ use petritype::Net;
 use petritype_runner::{Hosting, LoadError, NetEntry, ParamSpec};
 use serde::Deserialize;
 
+/// The executor the conformance hosts hand the runner: threads of its own,
+/// and what tells the workshop's `Ship` when its step has returned.
+#[path = "executor.rs"]
+pub mod executor;
+
 /// The protocol's conformance net `parcel-distribution` (PROTOCOL.md §11):
 /// parcels sorted, staged and dispatched, a truck taking the whole platform
 /// through a reset arc with a least of 2 and the last truck held back by
@@ -172,9 +177,9 @@ pub fn shop_registry() -> Vec<NetEntry> {
 /// The protocol's conformance net `traffic-light` (PROTOCOL.md §11): cars
 /// waiting at a light that cycles red, green and amber, every one of them
 /// going in one firing of `Go` while it is green, through a reset arc,
-/// which accepts an empty place, `"count": "all"` with `"at_least": 0` on
+/// which accepts an empty place, `"list_of": "all"` with `"at_least": 0` on
 /// the wire (§5.1); `Go` reads the light through a read arc, and `Change`
-/// moves it on. It declares two controls, `car` and `change`, which `press` runs,
+/// moves it on. It declares four controls, `car`, `change`, `hold` and `release`, which `press` runs,
 /// and gives the light's token a fill, which fills its place (§5.1). The file is
 /// the core's example (`petritype/examples/traffic_light/net.rs`), which
 /// depends on `petritype` and `serde` only, for this.
@@ -218,7 +223,7 @@ pub fn traffic_light_registry() -> Vec<NetEntry> {
 /// places of nets under each of the four stepping rules, and a second level,
 /// so that a transcript shows which transition each `step` fires. Its
 /// names, places, transitions, templates and seed match its Python twin's,
-/// `tests/protocol_nets/stepping_rules.py`. Every body
+/// `tests/protocol_nets/stepping_rules.py`. Every transition function
 /// passes its job on unchanged, and every token is an integer or a net.
 pub mod stepping_rules {
     use std::error::Error;
@@ -414,8 +419,8 @@ pub fn levels_registry() -> Vec<NetEntry> {
 /// group of its own, `Sealing`, so that a transcript shows `groups` and
 /// `group` in the topology of a net and of an inner net. Its names, places,
 /// transitions, groups, template and seed match its Python twin's,
-/// `tests/protocol_nets/groups.py`. Every body hands its letter on
-/// unchanged, and none fails.
+/// `tests/protocol_nets/groups.py`. Every transition function hands its
+/// letter on unchanged, and none fails.
 pub mod groups {
     use petritype::{Lent, Net, NetBuilder, Params, TakeArc, Templates};
     use petritype_runner::LoadError;
@@ -512,11 +517,12 @@ pub fn groups_registry() -> Vec<NetEntry> {
 /// §12.7): pots glazed on a bench and unloaded from a kiln through its
 /// port, where a cracked pot fails the firing that holds it, so that a
 /// transcript shows a failed firing that puts its token back, also for a
-/// firing that took its token from a port place; a pot moulded into what
-/// the transition has no output for, a failure of kind `result`; and a pot
+/// firing that took its token from a port place; a pot moulded whose result
+/// its output arc refuses, a failure of kind `result`; and a pot
 /// that dries far longer than its transition's real-time limit, a failure
 /// of kind `timed_out` whose function is abandoned and holds the net until
-/// it returns; and a pot packed while the workshop runs, whose reserved
+/// it returns, and a cracked one whose abandoned function then panics; and
+/// a pot packed while the workshop runs, whose reserved
 /// firing a cancel ends without stopping the run and whose launch, for a
 /// cracked pot, fails and stops it. Its names, places, transitions,
 /// template and seed match its Python twin's,
@@ -525,14 +531,20 @@ pub fn groups_registry() -> Vec<NetEntry> {
 /// The workshop reads real time from a source of its own
 /// ([`ManualTime`](petritype::ManualTime)), which stands still at
 /// [`opening`](workshop::opening) until a drying pot moves it, so that how
-/// `Dry` fails does not depend on how fast the machine is. `Dry`'s body,
-/// once begun, moves that source on by [`DRYING`](workshop::DRYING), past
-/// its real-time limit of [`DRY_LIMIT`](workshop::DRY_LIMIT): its firing
-/// has run out of time while the body runs, and the body is abandoned. The
-/// body then cools for [`COOLING`](workshop::COOLING) of the machine's
-/// time, so that it still runs while the host asks for the state and fires
-/// again, and returns. So no body can find its limit passed before it
-/// begins, and no limit but `Dry`'s is ever reached.
+/// `Dry` fails does not depend on how fast the machine is. `Dry`'s
+/// transition function, once begun, moves that source on by
+/// [`DRYING`](workshop::DRYING), past its real-time limit of
+/// [`DRY_LIMIT`](workshop::DRY_LIMIT): its firing has run out of time while
+/// the function runs, and the function is abandoned. The function then
+/// cools for [`COOLING`](workshop::COOLING) of the machine's time, so that
+/// it still runs while the host asks for the state and fires again, and
+/// returns, or, for a cracked pot, panics. `Ship`'s async function, for a
+/// lost pot, has the source moved on by [`LOST_FOR`](workshop::LOST_FOR),
+/// past its limit of [`SHIP_LIMIT`](workshop::SHIP_LIMIT), once its first
+/// step has returned and its task waits for what never comes
+/// ([`Steps`](crate::nets::executor::Steps)), so that the call that notices
+/// stops it while it waits. So no function can find its limit passed before
+/// it begins, and no limit but `Dry`'s and `Ship`'s is ever reached.
 pub mod workshop {
     use std::collections::HashSet;
     use std::fmt;
@@ -540,10 +552,11 @@ pub mod workshop {
     use std::time::{Duration, SystemTime};
 
     use petritype::{
-        Clock, Distribution, Lent, ManualTime, Net, NetBuilder, Params, PassOn, PlaceRef, TakeArc,
-        Templates,
+        Clock, Lent, Loan, ManualTime, Net, NetBuilder, Out, Params, PassOn, TakeArc, Templates,
     };
     use petritype_runner::LoadError;
+
+    use super::executor::Steps;
 
     /// How far a drying pot moves the workshop's real time on.
     pub const DRYING: Duration = Duration::from_millis(550);
@@ -552,8 +565,15 @@ pub mod workshop {
     pub const DRY_LIMIT: Duration = Duration::from_millis(50);
 
     /// How long, in the machine's time, a dried pot cools in its abandoned
-    /// body.
+    /// transition function.
     pub const COOLING: Duration = Duration::from_millis(1000);
+
+    /// The most real time a firing of `Ship` may take.
+    pub const SHIP_LIMIT: Duration = Duration::from_millis(50);
+
+    /// How far a lost pot's function has the workshop's real time moved
+    /// on, once it waits.
+    pub const LOST_FOR: Duration = Duration::from_millis(550);
 
     /// Where the workshop's source of real time stands until a pot dries:
     /// 2026-12-14T08:00:00Z.
@@ -574,8 +594,8 @@ pub mod workshop {
 
     impl std::error::Error for Cracked {}
 
-    /// The body of `Glaze`, `Unload` and `Pack`: a cracked pot fails the
-    /// firing, and any other is passed on unchanged.
+    /// The transition function of `Glaze`, `Unload` and `Pack`: a cracked
+    /// pot fails the firing, and any other is passed on unchanged.
     fn handle(pot: Lent<'_, String>) -> Result<(PassOn<String>,), Cracked> {
         if pot.starts_with("Cracked") {
             Err(Cracked((*pot).clone()))
@@ -605,9 +625,9 @@ pub mod workshop {
 
     impl std::error::Error for Unpolished {}
 
-    /// `Polish`'s body, which knows the pots it has coated once, for one
-    /// net: a cracked pot breaks, and any other is passed on at its second
-    /// coat.
+    /// `Polish`'s transition function, which knows the pots it has coated
+    /// once, for one net: a cracked pot breaks, and any other is passed on
+    /// at its second coat.
     fn polishing() -> impl Fn(Lent<'_, String>) -> Result<(PassOn<String>,), Unpolished> {
         let coated: Arc<Mutex<HashSet<String>>> = Arc::default();
         move |pot: Lent<'_, String>| {
@@ -621,21 +641,28 @@ pub mod workshop {
         }
     }
 
-    /// `Dry`'s body, on the workshop's source of real time: the pot, passed
-    /// on once it has dried, long after its firing ran out of time, and
-    /// cooled.
+    /// `Dry`'s transition function, on the workshop's source of real time:
+    /// the pot, passed on once it has dried, long after its firing ran out
+    /// of time, and cooled; a cracked pot, whose text begins with
+    /// `"Cracked"`, breaks as it cools, a panic, as its Python twin raises.
     fn dry(source: ManualTime) -> impl Fn(Lent<'_, String>) -> (PassOn<String>,) {
         move |pot: Lent<'_, String>| {
             source.move_on(DRYING);
             std::thread::sleep(COOLING);
+            if pot.starts_with("Cracked") {
+                panic!("{} broke as it cooled", *pot);
+            }
             (pot.pass_on(),)
         }
     }
 
-    /// `Mould`'s body: the pot, given to `clay`, which is no output of
-    /// `Mould`, so its result cannot be placed.
-    fn mould(clay: PlaceRef<String>) -> impl Fn(Lent<'_, String>) -> Distribution {
-        move |pot: Lent<'_, String>| Distribution::new().to(clay, (*pot).clone())
+    /// `Mould`'s transition function: the pot it took, passed on along
+    /// `pot`, an arc of new tokens, so its result cannot be placed. (The
+    /// Python twin gives it along an arc `Mould` does not have, which a
+    /// result by position cannot name; the wire sees the same failure, of
+    /// kind `result`.)
+    fn mould(pot: Lent<'_, String>) -> (Out<String>,) {
+        (Out::from(pot.pass_on()),)
     }
 
     /// The template `Kiln`: one place, `Hatch`, its port, of strings and
@@ -656,20 +683,26 @@ pub mod workshop {
     }
 
     /// The net as loaded: `Bench`, `Kiln` (a subnet place holding a
-    /// `Kiln`, inner first), `Shelf`, `Clay`, `Rack`, `Crate` and `Rough`,
-    /// every place empty.
+    /// `Kiln`, inner first), `Shelf`, `Clay`, `Rack`, `Crate`, `Rough` and
+    /// `Sent`, every place empty.
     /// `Dry` takes a pot from the rack, with a real-time limit of
     /// [`DRY_LIMIT`], and, since a pot that dries is waited for, not
-    /// worked on, ten of its bodies are counted for each of a run's
-    /// threads, each running on a thread of its own (`per_thread`); `Mould` one from the clay; `Glaze` one from the
+    /// worked on, ten calls of its transition function are counted for each
+    /// of a run's threads, each running on a thread of its own
+    /// (`per_thread`); `Mould` one from the clay; `Glaze` one from the
     /// bench and `Unload` one from the kiln's `Hatch`; each puts it on the
     /// shelf, `Mould` trying elsewhere. `Pack`, declared last, takes a pot
-    /// from the shelf into the crate, its body inline, and waits for its
-    /// launch, so that a running workshop, which is `"24/7"` and idles at
-    /// rest, reserves it and leaves the launch to the host. `Polish`, after
-    /// it, takes a pot from `Rough` and passes it on to the shelf, its body
-    /// inline; it has 2 tries, its wait the default, and is switched off
-    /// when a firing of it fails. `Dry` and
+    /// from the shelf into the crate, its transition function inline, and
+    /// waits for its launch, so that a running workshop, which is `"24/7"`
+    /// and idles at rest, reserves it and leaves the launch to the host.
+    /// `Polish`, after it, takes a pot from `Rough` and passes it on to the
+    /// shelf, its function inline; it has 2 tries, its wait the default,
+    /// and is switched off when a firing of it fails. `Ship`, declared
+    /// last, takes a pot from the crate and passes it on to `Sent`; its
+    /// function is async, with a real-time limit of [`SHIP_LIMIT`], and
+    /// passes a pot on at once, but for one whose text begins with
+    /// `"Lost"`, which waits for what never comes, `steps` having real time
+    /// moved on by [`LOST_FOR`] once its first step has returned. `Dry` and
     /// `Mould` are declared first, so each is the one a step chooses once
     /// its place has a pot.
     ///
@@ -680,7 +713,7 @@ pub mod workshop {
     ///
     /// Its clock is the real one, read from a source of its own that stands
     /// at [`opening`] until a drying pot moves it.
-    pub fn workshop(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+    pub fn workshop(_: &petritype_runner::Params, steps: &Steps) -> Result<Net, LoadError> {
         let templates = templates();
         let the_kiln = templates
             .build("Kiln", &Params::new())
@@ -696,7 +729,8 @@ pub mod workshop {
         let rack = b.place::<String>("Rack");
         let crate_place = b.place::<String>("Crate");
         let rough = b.place::<String>("Rough");
-        for place in [bench, shelf, clay, rack, crate_place, rough] {
+        let sent = b.place::<String>("Sent");
+        for place in [bench, shelf, clay, rack, crate_place, rough, sent] {
             b.serializable(place);
         }
         b.port(bench);
@@ -706,7 +740,7 @@ pub mod workshop {
             "Dry",
             (TakeArc::new(rack).named("pot"),),
             (shelf.named("pot").passing_on("pot"),),
-            dry(source),
+            dry(source.clone()),
         )
         .real_time_limit(DRY_LIMIT)
         .per_thread(10);
@@ -714,7 +748,7 @@ pub mod workshop {
             "Mould",
             (TakeArc::new(clay).named("pot"),),
             (shelf.named("pot"),),
-            mould(clay),
+            mould,
         );
         for (name, from) in [("Glaze", bench), ("Unload", hatch)] {
             b.transition(
@@ -741,7 +775,35 @@ pub mod workshop {
         .inline()
         .tries(2)
         .switched_off_when_failed(true);
+        let steps = steps.clone();
+        b.transition_async(
+            "Ship",
+            (TakeArc::new(crate_place).named("pot"),),
+            (sent.named("pot").passing_on("pot"),),
+            move |pot: Loan<String>| {
+                let (source, steps) = (source.clone(), steps.clone());
+                async move {
+                    if pot.starts_with("Lost") {
+                        // A van that never comes: real time moves on past
+                        // the limit once this step has returned, the task
+                        // waiting.
+                        steps.after_this_step(move || source.move_on(LOST_FOR));
+                        std::future::pending::<()>().await;
+                    }
+                    (pot.pass_on(),)
+                }
+            },
+        )
+        .real_time_limit(SHIP_LIMIT);
         Ok(b.build()?)
+    }
+
+    /// The workshop's factory, its `Ship` told by `steps` when its step has
+    /// returned.
+    pub fn factory(
+        steps: Steps,
+    ) -> impl Fn(&petritype_runner::Params) -> Result<Net, LoadError> + Send + Sync + 'static {
+        move |params| workshop(params, &steps)
     }
 }
 
@@ -763,8 +825,8 @@ fn workshop_entry(
     dead_code,
     reason = "for the tests, here and in the viewer; the binary carries every net by `registry`"
 )]
-pub fn workshop_registry() -> Vec<NetEntry> {
-    workshop_registry_built_by(workshop::workshop)
+pub fn workshop_registry(steps: &executor::Steps) -> Vec<NetEntry> {
+    workshop_registry_built_by(workshop::factory(steps.clone()))
 }
 
 /// The `workshop` net alone, as [`workshop_registry`] carries it, built by
@@ -834,7 +896,8 @@ pub mod cellar {
     /// a new bottle a year older, the newest in the rack, so it is enabled
     /// whenever the rack holds a bottle. `Inspect` reads the bottle at the
     /// front of the rack and waits for its launch, so that a reservation
-    /// holds a port's token from outside; its body produces nothing.
+    /// holds a port's token from outside; its transition function produces
+    /// nothing.
     ///
     /// The house is declared exposed, so that a transcript's `inject` by the
     /// pair on the house brings a bottle into the rack: an encapsulated net refuses
@@ -905,8 +968,8 @@ pub fn cellar_registry() -> Vec<NetEntry> {
 /// carries, its path through the token's step, its path as the token moves,
 /// and its end when the token is consumed. Its names, places, transitions,
 /// templates and seed match its Python twin's,
-/// `tests/protocol_nets/harbour.py`. Every body hands its token on
-/// unchanged, and none fails.
+/// `tests/protocol_nets/harbour.py`. Every transition function hands its
+/// token on unchanged, and none fails.
 pub mod harbour {
     use std::error::Error;
 
@@ -1021,7 +1084,7 @@ pub fn harbour_registry() -> Vec<NetEntry> {
 /// transcript shows such names addressed by path and carried in requests,
 /// results, notifications and the log, compared exactly as given. Its
 /// names, places, transitions, template and seed match its Python twin's,
-/// `tests/protocol_nets/odd_names.py`. Every body hands its
+/// `tests/protocol_nets/odd_names.py`. Every transition function hands its
 /// memo on unchanged, and none fails.
 pub mod odd_names {
     use petritype::{Lent, Net, NetBuilder, Params, TakeArc, Templates};
@@ -1184,13 +1247,12 @@ pub mod couriers {
     /// Ben and Dot, none carrying anything; `Orders` (keyed by `courier`)
     /// holding a lamp for Cleo, a book for Ben and a kite for Ada; `Calls`
     /// (keyed by `courier`), `Loaded` and `On Road` empty. `Load` takes an
-    /// order and hands its body the courier it names, which carries one
-    /// parcel more, the order going on to `Loaded`; `Dispatch` takes a call
-    /// and the courier it names, which goes on the road, or fails the
-    /// firing when it carries nothing, its inputs back where they were.
-    /// `Couriers` and
-    /// `Calls` are its ports, where a transcript `inject`s a courier and the
-    /// calls.
+    /// order and hands its transition function the courier it names, which
+    /// carries one parcel more, the order going on to `Loaded`; `Dispatch`
+    /// takes a call and the courier it names, which goes on the road, or
+    /// fails the firing when it carries nothing, its inputs back where they
+    /// were. `Couriers` and `Calls` are its ports, where a transcript
+    /// `inject`s a courier and the calls.
     pub fn couriers(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let mut b = NetBuilder::new();
         let couriers = b.place::<Courier>("Couriers");
@@ -1472,13 +1534,13 @@ pub mod roll_call {
 /// The protocol's conformance net `trays` (PROTOCOL.md §11, §5.1, §12): a
 /// unit, a token that is a net with two ports, handed an order through one
 /// and its shots collected from the other by the net around it, each outer
-/// arc naming the port it reaches with what its body puts and removes
-/// there; and room in a carried net, since a unit's `Orders In` holds one
-/// order at most: `Hand Over` reserves room there and is held back while it
-/// is full, while `Change Order`, which removes the order there as it moves
-/// the new one in, swaps it in a full place and passes over a unit with no
-/// order to remove. Its names, places, limits, template, transitions,
-/// guard, shot and seed match its Python twin's,
+/// arc naming the port it reaches with what its transition function puts
+/// and removes there; and room in a carried net, since a unit's `Orders In`
+/// holds one order at most: `Hand Over` reserves room there and is held
+/// back while it is full, while `Change Order`, which removes the order
+/// there as it moves the new one in, swaps it in a full place and passes
+/// over a unit with no order to remove. Its names, places, limits,
+/// template, transitions, guard, shot and seed match its Python twin's,
 /// `tests/protocol_nets/trays.py`.
 pub mod trays {
     use petritype::{
@@ -1566,8 +1628,8 @@ pub mod trays {
         );
         b.transition(
             "Collect",
-            // The body removes every shot, at least the one the guard waits
-            // for, and puts none back there.
+            // The transition function removes every shot, at least the one
+            // the guard waits for, and puts none back there.
             (TakeArc::new(field)
                 .reaching([Reach::new("Shots Out").removes_at_least(1)])
                 .named("unit"),),
@@ -1597,8 +1659,9 @@ pub mod trays {
             "Change Order",
             (
                 TakeArc::new(changes).named("change"),
-                // The body removes the order there and moves the change in:
-                // no room is needed, so a full tray is swapped.
+                // The transition function removes the order there and moves
+                // the change in: no room is needed, so a full tray is
+                // swapped.
                 TakeArc::new(field)
                     .reaching([Reach::new("Orders In").passing_on("change").removes(1)])
                     .named("unit"),
@@ -1622,14 +1685,15 @@ pub mod trays {
 /// The protocol's conformance net `post-office` (PROTOCOL.md §11, §12,
 /// DESIGN §6.9): posts, tokens that are each a net, one encapsulated, as every
 /// net not declared exposed is, and one the same but declared exposed, so that a
-/// transcript shows a body's write at a port landing, an `inject` by path
-/// landing at a port, refused at a private place of the encapsulated post, and
-/// landing there in the exposed one, and last a body's write into a private
-/// place failing its firing. Its names, places, templates, transitions and
-/// seed match its Python twin's, `tests/protocol_nets/post_office.py`.
+/// transcript shows a transition function's write at a port landing, an
+/// `inject` by path landing at a port, refused at a private place of the
+/// encapsulated post, and landing there in the exposed one, and last a
+/// function's write into a private place failing its firing. Its names,
+/// places, templates, transitions and seed match its Python twin's,
+/// `tests/protocol_nets/post_office.py`.
 ///
 /// The refused `Forge` puts back the forgery and the post it took, the post
-/// with its net as it was: what a body writes into a net lands with its
+/// with its net as it was: what a function writes into a net lands with its
 /// firing.
 pub mod post_office {
     use petritype::{Lent, Net, NetBuilder, NetError, Params, PassOn, Reach, TakeArc, Templates};
@@ -1834,13 +1898,16 @@ pub mod ballroom {
 }
 
 /// The `kitchen` conformance net of PROTOCOL.md §11: inhibitor arcs,
-/// weights and leasts, each of which a transcript shows changing whether
-/// its transition is enabled. The Python twin is
+/// weights and leasts, and arcs of one transition sharing a place, so that
+/// the transcripts show each of them change whether its transition is
+/// enabled and what a firing takes, reads and puts. The Python twin is
 /// `tests/protocol_nets/kitchen.py`.
 pub mod kitchen {
+    use std::fmt;
+
     use petritype::{
-        Filter, InhibitorArc, Lent, Net, NetBuilder, Offered, ReadArc, ResetArc, Selector,
-        SurveyArc, TakeArc, TransitionId,
+        Filter, Guard, InhibitorArc, Lent, Net, NetBuilder, Offered, PassOn, Placement,
+        PlacementFunction, ReadArc, ResetArc, Selector, SurveyArc, TakeArc, TransitionId,
     };
     use petritype_runner::LoadError;
     use serde::{Deserialize, Serialize};
@@ -1869,6 +1936,47 @@ pub mod kitchen {
         pub kind: String,
     }
 
+    /// Something in the fridge, dairy or not, fresh or spoiled.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Item {
+        pub name: String,
+        pub dairy: bool,
+        pub fresh: bool,
+    }
+
+    /// A cook of the brigade, at a station.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Cook {
+        pub name: String,
+        pub station: String,
+    }
+
+    /// Why `Sort Fridge` failed: the bin holds two items, and these are more.
+    #[derive(Debug)]
+    pub struct BinFull(pub String);
+
+    impl fmt::Display for BinFull {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "the bin holds two items, not {}", self.0)
+        }
+    }
+
+    impl std::error::Error for BinFull {}
+
+    /// A dish `Line Up` passes on, beside its name, which its placement
+    /// function reads: a `PassOn` holds nothing of its token.
+    type Dish = (String, PassOn<String>);
+
+    /// The items' names, oldest first, `"a, b, c"`, or `"nothing"`.
+    fn listed<'a>(items: impl IntoIterator<Item = &'a Item>) -> String {
+        let names: Vec<&str> = items.into_iter().map(|item| item.name.as_str()).collect();
+        if names.is_empty() {
+            "nothing".to_owned()
+        } else {
+            names.join(", ")
+        }
+    }
+
     fn priority(name: &str) -> Filter {
         Filter::equal("priority", name)
     }
@@ -1886,11 +1994,40 @@ pub mod kitchen {
     /// orders wait in the same place, and `Serve Urgent` takes an urgent
     /// one. `Clear Crates` takes every crate once two stand, `Compost`
     /// every scrap that is food once there is one, and `Brief Staff` takes
-    /// a notice and reads every member of staff once there is one. Every
-    /// body writes one line into `Log`. The kitchen's selector,
-    /// [`prefer_urgent`], serves an urgent order whenever that is one of
-    /// the things it could do, and otherwise does the first declared. Each
-    /// place the transcript writes into from outside is a port.
+    /// a notice and reads every member of staff once there is one. Each of
+    /// these transition functions writes one line into `Log`. The kitchen's
+    /// selector, [`prefer_urgent`], serves an urgent order whenever that is
+    /// one of the things it could do, and otherwise does the first
+    /// declared.
+    ///
+    /// The transitions declared after them show arcs of one transition
+    /// sharing a place, each place empty at load. `Sort Fridge` has three
+    /// arcs on `Fridge`, declared as a survey of the dairy, at least one, a
+    /// reset of the spoiled food and a take of one item, the snack. The take
+    /// chooses first, by the search: the oldest item that leaves the survey
+    /// some dairy. Then the reset takes the spoiled food left, and the
+    /// survey reads the dairy left. It fails when it would throw out more
+    /// than two items, and the items go back where they stood. `Cover`
+    /// takes a cook from `Brigade` and reads another of the same station
+    /// there (`same_key`), three firings at most at a time. `Plate Up`
+    /// passes a dish from `Hob` on into `Pass`, which holds three at most,
+    /// and puts a new side of bread in after it, so it needs room for two.
+    /// `Taste` takes a check from `Checks` and two plates from `Pass` and
+    /// passes both back, along arcs declared in the other order, so it
+    /// needs no room. `Clear Pass`, a batch of three at most, takes one
+    /// plate a time and surveys the plates left, at least one. Each of these
+    /// but `Plate Up` writes into `Log` too.
+    ///
+    /// `Line Up`, declared last, takes two soups from `Soups` and a salad
+    /// from `Salads` and passes all three on into `Counter`, along two arcs,
+    /// as its placement function `soup_salad_soup` places them: the first
+    /// soup, the salad, then the second soup. A soup gone cold, named
+    /// `cold ...`, it leaves out, which the arc that passes on the soups
+    /// does not allow, so that firing fails and its dishes go back. A salad
+    /// dropped, named `dropped ...`, it panics for, so that firing fails as
+    /// its placement function's and its dishes go back too.
+    ///
+    /// Each place the transcripts write into from outside is a port.
     pub fn kitchen(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let mut b = NetBuilder::new();
         let closed = b.place::<String>("Closed");
@@ -1902,18 +2039,39 @@ pub mod kitchen {
         let notices = b.place::<String>("Notices");
         let staff = b.place::<String>("Staff");
         let log = b.place::<String>("Log");
-        for place in [closed, eggs, recipes, crates, notices, staff, log] {
+        let fridge = b.place::<Item>("Fridge");
+        let brigade = b.place::<Cook>("Brigade");
+        let hob = b.place::<String>("Hob");
+        let pass = b.place::<String>("Pass");
+        let checks = b.place::<String>("Checks");
+        let soups = b.place::<String>("Soups");
+        let salads = b.place::<String>("Salads");
+        let counter = b.place::<String>("Counter");
+        for place in [
+            closed, eggs, recipes, crates, notices, staff, log, hob, pass, checks, soups, salads,
+            counter,
+        ] {
             b.serializable(place);
         }
         b.serializable(orders);
         b.serializable(scraps);
-        for place in [closed, eggs, recipes, crates, staff] {
+        b.serializable(fridge);
+        b.serializable(brigade);
+        for place in [
+            closed, eggs, recipes, crates, staff, hob, pass, checks, soups, salads,
+        ] {
             b.port(place);
         }
         b.port(orders);
         b.port(scraps);
+        b.port(fridge);
+        b.port(brigade);
+        b.capacity(pass, 3);
         b.key(orders, "priority", |o: &Order| o.priority.clone());
         b.key(scraps, "kind", |s: &Scrap| s.kind.clone());
+        b.key(fridge, "dairy", |i: &Item| i.dairy);
+        b.key(fridge, "fresh", |i: &Item| i.fresh);
+        b.key(brigade, "station", |c: &Cook| c.station.clone());
         b.seed(eggs, ["egg 1".to_owned(), "egg 2".to_owned()]);
         b.seed(recipes, ["Basque".to_owned()]);
         b.seed(orders, [order("toast", "routine"), order("soup", "urgent")]);
@@ -2004,6 +2162,134 @@ pub mod kitchen {
                 (format!("{notice} read to {}", staff.join(", ")),)
             },
         );
+        b.transition(
+            "Sort Fridge",
+            (
+                SurveyArc::new(fridge)
+                    .at_least(1)
+                    .filter(Filter::equal("dairy", true))
+                    .named("kept"),
+                ResetArc::new(fridge)
+                    .filter(Filter::equal("fresh", false))
+                    .named("spoiled"),
+                TakeArc::new(fridge).named("snack"),
+            ),
+            (log.named("sorted"),),
+            |kept: Vec<&Item>,
+             spoiled: Vec<Lent<Item>>,
+             snack: Lent<Item>|
+             -> Result<(String,), BinFull> {
+                let thrown = listed(spoiled.iter().map(|item| &**item));
+                if spoiled.len() > 2 {
+                    return Err(BinFull(thrown));
+                }
+                Ok((format!(
+                    "ate {}, threw out {thrown}, kept {}",
+                    snack.name,
+                    listed(kept)
+                ),))
+            },
+        );
+        b.transition(
+            "Cover",
+            (
+                TakeArc::new(brigade).named("cook"),
+                ReadArc::new(brigade).named("partner"),
+            ),
+            (log.named("relief"),),
+            |cook: Lent<Cook>, partner: &Cook| {
+                (format!(
+                    "{} covers {} at the {}",
+                    partner.name, cook.name, cook.station
+                ),)
+            },
+        )
+        .guard(Guard::same_key(("cook", "station"), ("partner", "station")))
+        .auto_concurrency(3);
+        b.transition(
+            "Plate Up",
+            (TakeArc::new(hob).named("dish"),),
+            (pass.named("plated").passing_on("dish"), pass.named("side")),
+            |dish: Lent<String>| {
+                let side = format!("bread for {}", *dish);
+                (dish.pass_on(), side)
+            },
+        );
+        b.transition(
+            "Taste",
+            (
+                TakeArc::new(checks).named("check"),
+                TakeArc::new(pass).named("first"),
+                TakeArc::new(pass).named("second"),
+            ),
+            (
+                pass.named("second_back").passing_on("second"),
+                pass.named("first_back").passing_on("first"),
+                log.named("note"),
+            ),
+            |check: Lent<String>,
+             first: Lent<String>,
+             second: Lent<String>|
+             -> (PassOn<String>, PassOn<String>, String) {
+                let note = format!("{}: {} and {} tasted", *check, *first, *second);
+                (second.pass_on(), first.pass_on(), note)
+            },
+        );
+        b.transition(
+            "Clear Pass",
+            (
+                TakeArc::new(pass).list_of(1).named("plates"),
+                SurveyArc::new(pass).at_least(1).named("left"),
+            ),
+            (log.named("served"),),
+            |plates: Vec<Lent<String>>, left: Vec<&String>| {
+                let left: Vec<&str> = left.iter().map(|plate| plate.as_str()).collect();
+                let left = left.join(", ");
+                let served: Vec<String> = plates
+                    .iter()
+                    .map(|plate| format!("{} served, {left} left", **plate))
+                    .collect();
+                (served,)
+            },
+        )
+        .batch_at_most(3);
+        let lined_up = (
+            counter.named("soups_out").passing_on("soups"),
+            counter.named("salad_out").passing_on("salad"),
+        );
+        let (soups_out, salad_out) = (lined_up.0.arc_ref(), lined_up.1.arc_ref());
+        b.transition(
+            "Line Up",
+            (
+                TakeArc::new(soups).list_of(2).named("soups"),
+                TakeArc::new(salads).named("salad"),
+            ),
+            lined_up,
+            (|soups: Vec<Lent<String>>, salad: Lent<String>| -> (Vec<Dish>, Dish) {
+                let dish = |dish: Lent<String>| (String::clone(&dish), dish.pass_on());
+                (soups.into_iter().map(dish).collect(), dish(salad))
+            })
+            .placement_function(
+                "soup_salad_soup",
+                move |(soups, salad): (Vec<Dish>, Dish)| {
+                    if salad.0.starts_with("dropped") {
+                        panic!("{} is on the floor", salad.0);
+                    }
+                    let mut soups = soups.into_iter();
+                    let first = soups.next().map(|soup| (&soups_out, soup));
+                    let rest = soups.map(|soup| (&soups_out, soup));
+                    let mut placement = Placement::new();
+                    for (arc, (name, dish)) in
+                        first.into_iter().chain([(&salad_out, salad)]).chain(rest)
+                    {
+                        if !name.starts_with("cold") {
+                            placement.push(arc, dish);
+                        }
+                    }
+                    placement
+                },
+            ),
+        );
         b.selector(Selector::function("prefer_urgent", (), prefer_urgent));
         Ok(b.build()?)
     }
@@ -2011,11 +2297,14 @@ pub mod kitchen {
 
 /// The `depot` conformance net of PROTOCOL.md §11: filters as functions,
 /// standard, a designer's and over all, a key with a fraction and a key
-/// that may be absent, net parameters a filter compares with, and a place's
-/// capacity. The Python twin is `tests/protocol_nets/depot.py`.
+/// that may be absent, net parameters a filter compares with, a place's
+/// capacity, and binding functions, a designer's and `even_shares`, with a
+/// binding function and a guard that fail. The Python twin is
+/// `tests/protocol_nets/depot.py`.
 pub mod depot {
     use petritype::{
-        Filter, InhibitorArc, Lent, Net, NetBuilder, Parameter, ResetArc, TakeArc, TieBreak,
+        BindingFunction, Candidates, Filter, Guard, InhibitorArc, Lent, Net, NetBuilder, Parameter,
+        ReadArc, ResetArc, TakeArc, TieBreak,
     };
     use petritype_runner::LoadError;
     use serde::{Deserialize, Serialize};
@@ -2027,6 +2316,15 @@ pub mod depot {
         pub weight: f64,
         pub zone: i64,
         pub courier: Option<String>,
+    }
+
+    /// A pallet: its id, the zone it goes to and the most weight it
+    /// carries.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Pallet {
+        pub id: String,
+        pub zone: i64,
+        pub carries: f64,
     }
 
     /// The two heaviest parcels handed, or every one if there are fewer,
@@ -2044,8 +2342,52 @@ pub mod depot {
         parcel.zone % 2 == 0
     }
 
-    /// The net as loaded, with no tokens: the transcript injects
-    /// them at `Dock`, its port. Parameters `limit` (20.0) and `home` (1).
+    /// The zone on a parcel's label. Zone 0 marks a label never read, and
+    /// asking for it panics, which is how a designer's function fails.
+    pub fn zone_of(parcel: &Parcel) -> i64 {
+        assert!(
+            parcel.zone != 0,
+            "the label of parcel {} was never read",
+            parcel.id
+        );
+        parcel.zone
+    }
+
+    /// The binding function of `pick`: of the parcels on the shelf, the
+    /// heaviest two of the pallet's zone, ties going to the older, or
+    /// nothing where fewer than two are of its zone. It reads every
+    /// parcel's zone, so a parcel whose label was never read makes it fail.
+    pub fn heaviest_pair<'a>(
+        parcels: Candidates<'a, Parcel>,
+        pallet: &Pallet,
+    ) -> Option<(Vec<&'a Parcel>,)> {
+        let mut ours: Vec<&Parcel> = parcels
+            .into_iter()
+            .filter(|parcel| zone_of(parcel) == pallet.zone)
+            .collect();
+        if ours.len() < 2 {
+            return None;
+        }
+        // A stable sort keeps the older of two of one weight first.
+        ours.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        ours.truncate(2);
+        Some((ours,))
+    }
+
+    /// The guard of `pick`: the parcels weigh no more together than the
+    /// pallet carries.
+    pub fn light_enough(parcels: &[&Parcel], pallet: &Pallet) -> bool {
+        parcels.iter().map(|parcel| parcel.weight).sum::<f64>() <= pallet.carries
+    }
+
+    /// The guard of `send_back`: a returned parcel goes back to the dock
+    /// once its label is read, which fails for a label never read.
+    pub fn labelled(parcel: &Parcel) -> bool {
+        zone_of(parcel) > 0
+    }
+
+    /// The net as loaded, with no tokens: the transcripts inject them at
+    /// its ports. Parameters `limit` (20.0) and `home` (1).
     /// A parcel over the limit goes to `Heavy`; one within it to `Light`
     /// if a courier has it and to `Held` if none has; `lift` takes the two
     /// heaviest of `Heavy` to `Crane`, which holds five at most, so that
@@ -2057,24 +2399,70 @@ pub mod depot {
     /// could work, the one declared last goes first
     /// ([`TieBreak::LastDeclared`]), so that a parcel goes as far as it can
     /// before the next is weighed.
+    ///
+    /// The transitions declared after them show binding functions, and
+    /// functions that fail, each on places empty at load. `pick`
+    /// takes a pallet from `Pallets`, which the engine picks, and the two
+    /// parcels of `Shelf` that [`heaviest_pair`] picks for it, and passes
+    /// them on to `Picked`; its guard [`light_enough`] turns down a pair
+    /// heavier than the pallet carries, and the search goes on to the next
+    /// pallet. `scan` reads a parcel of `Shelf`, waits for its launch and
+    /// puts nothing anywhere; meanwhile that parcel is no candidate for
+    /// `pick`. `consolidate` takes a booking from `Bookings` and passes the
+    /// parcels of `North Bay` and `South Bay` on to `Trailer`, which holds
+    /// four, sharing its room evenly between the two bays
+    /// ([`BindingFunction::even_shares`]). `send_back` passes a parcel from
+    /// `Returns` back to `Dock` once its guard [`labelled`] has read its
+    /// label. Zone 0 marks a label never read: `heaviest_pair` and
+    /// `labelled` panic for such a parcel ([`zone_of`]).
     pub fn depot(_: &petritype_runner::Params) -> Result<Net, LoadError> {
+        depot_with(heaviest_pair, light_enough)
+    }
+
+    /// The net of [`depot`], with `choose` as `pick`'s binding function
+    /// `heaviest_pair` and `weigh` as its guard `light_enough`, each asked
+    /// as they are: so that a test may see what each is handed.
+    pub fn depot_with<C, W>(choose: C, weigh: W) -> Result<Net, LoadError>
+    where
+        C: for<'a> Fn(Candidates<'a, Parcel>, &'a Pallet) -> Option<(Vec<&'a Parcel>,)>
+            + Send
+            + Sync
+            + 'static,
+        W: Fn(&[&Parcel], &Pallet) -> bool + Send + Sync + 'static,
+    {
         let mut b = NetBuilder::new();
         let [dock, heavy, light, held, crane, van, truck, claimed] = [
             "Dock", "Heavy", "Light", "Held", "Crane", "Van", "Truck", "Claimed",
         ]
         .map(|name| b.place::<Parcel>(name));
-        for place in [dock, heavy, light, held, crane, van, truck, claimed] {
+        let shelf = b.place::<Parcel>("Shelf");
+        let pallets = b.place::<Pallet>("Pallets");
+        let [picked, north_bay, south_bay] =
+            ["Picked", "North Bay", "South Bay"].map(|name| b.place::<Parcel>(name));
+        let bookings = b.place::<String>("Bookings");
+        let [trailer, returns] = ["Trailer", "Returns"].map(|name| b.place::<Parcel>(name));
+        for place in [
+            dock, heavy, light, held, crane, van, truck, claimed, shelf, picked, north_bay,
+            south_bay, trailer, returns,
+        ] {
             b.serializable(place);
         }
+        b.serializable(pallets);
+        b.serializable(bookings);
         for place in [dock, heavy, light, held] {
             b.key(place, "weight", |p: &Parcel| p.weight);
             b.key(place, "zone", |p: &Parcel| p.zone);
             b.key(place, "courier", |p: &Parcel| p.courier.clone());
         }
-        b.port(dock);
+        for place in [dock, shelf, north_bay, south_bay, returns] {
+            b.port(place);
+        }
+        b.port(pallets);
+        b.port(bookings);
         b.capacity(crane, 5);
-        b.serializable_param("limit", 20.0_f64);
-        b.serializable_param("home", 1_i64);
+        b.capacity(trailer, 4);
+        b.param("limit", 20.0_f64);
+        b.param("home", 1_i64);
         b.tie_break(TieBreak::LastDeclared);
         let within = || Filter::at_most("weight", Parameter::named("limit"));
         b.transition(
@@ -2144,6 +2532,58 @@ pub mod depot {
             (claimed.named("claimed").passing_on("parcel"),),
             |parcel: Lent<Parcel>| (parcel.pass_on(),),
         );
+        let pass_on_each =
+            |parcels: Vec<Lent<Parcel>>| parcels.into_iter().map(Lent::pass_on).collect::<Vec<_>>();
+        b.transition(
+            "pick",
+            (
+                TakeArc::new(shelf).list_of(2).named("parcels"),
+                TakeArc::new(pallets).named("pallet"),
+            ),
+            (picked.named("picked").passing_on("parcels"),),
+            move |parcels: Vec<Lent<Parcel>>, _pallet: Lent<Pallet>| (pass_on_each(parcels),),
+        )
+        .binding_function(BindingFunction::function(
+            "heaviest_pair",
+            ("parcels", "pallet"),
+            ("parcels",),
+            choose,
+        ))
+        .guard(Guard::function(
+            "light_enough",
+            ("parcels", "pallet"),
+            weigh,
+        ));
+        b.transition(
+            "scan",
+            (ReadArc::new(shelf).named("parcel"),),
+            (),
+            |_: &Parcel| {},
+        )
+        .waits_for_launch();
+        b.transition(
+            "consolidate",
+            (
+                TakeArc::new(bookings).named("booking"),
+                ResetArc::new(north_bay).named("north"),
+                ResetArc::new(south_bay).named("south"),
+            ),
+            (
+                trailer.named("from_north").passing_on("north"),
+                trailer.named("from_south").passing_on("south"),
+            ),
+            move |_booking: Lent<String>, north: Vec<Lent<Parcel>>, south: Vec<Lent<Parcel>>| {
+                (pass_on_each(north), pass_on_each(south))
+            },
+        )
+        .binding_function(BindingFunction::even_shares(&[]));
+        b.transition(
+            "send_back",
+            (TakeArc::new(returns).named("parcel"),),
+            (dock.named("back").passing_on("parcel"),),
+            |parcel: Lent<Parcel>| (parcel.pass_on(),),
+        )
+        .guard(Guard::function("labelled", ("parcel",), labelled));
         Ok(b.build()?)
     }
 }
@@ -2282,13 +2722,15 @@ pub mod bakery {
     use std::sync::{Arc, Condvar, Mutex, PoisonError};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use petritype::{Lent, Net, NetBuilder, Parameter, PassOn, TakeArc, Timing};
+    use petritype::{
+        ExternalState, Guard, Lent, Net, NetBuilder, Parameter, PassOn, TakeArc, Timing,
+    };
     use petritype_runner::LoadError;
     use serde::Deserialize;
 
-    /// How long `Proof`'s body waits for a `Ring` before it gives up, in
-    /// real time: far longer than any transcript, so that only a `Ring`
-    /// lets it go there.
+    /// How long `Proof`'s transition function waits for a `Ring` before it
+    /// gives up, in real time: far longer than any transcript, so that only
+    /// a `Ring` lets it go there.
     pub const HELD_AT_MOST: Duration = Duration::from_secs(30);
 
     /// `bakery`'s load parameters, both lengths in seconds on the wire:
@@ -2355,16 +2797,21 @@ pub mod bakery {
         start.checked_add(*rising)
     }
 
-    /// The body of every transition but `Proof` and `Ring`.
+    /// The guard of `Look`: it never gets light.
+    fn dark(_token: &String) -> bool {
+        false
+    }
+
+    /// The transition function of every transition but `Proof` and `Ring`.
     fn passed_on(token: Lent<'_, String>) -> (PassOn<String>,) {
         (token.pass_on(),)
     }
 
     /// The net as loaded, each place of strings and serializable:
     /// `Kneaded`, `Rested`, `Shaped` (`"loaf"`), `Risen`, `Starter`
-    /// (`"starter"`), `Door` (`"door"`), `Tray`, `Proofed`, `Bell` and
-    /// `Rung`. Each transition takes one token on an arc named `token` and
-    /// passes it on by one of that name:
+    /// (`"starter"`), `Door` (`"door"`), `Tray`, `Proofed`, `Bell`, `Rung`,
+    /// `Window` (`"window"`) and `Lit`. Each transition takes one token on
+    /// an arc named `token` and passes it on by one of that name:
     ///
     /// - `Rest`, `Kneaded` to `Rested`, due `rising` after its start by the
     ///   designer's timing [`rested`];
@@ -2374,21 +2821,25 @@ pub mod bakery {
     /// - `Open`, `Door` back to `Door`, daily at 07:30 at +01:00, and waits
     ///   for its launch;
     /// - `Proof`, `Tray` to `Proofed`, which must land within `proving` of
-    ///   its launch on the net's clock; its body, on a thread, is held open
-    ///   until a `Ring` lets it go, and fails after [`HELD_AT_MOST`];
-    /// - `Ring`, `Bell` to `Rung`, untimed; its body lets one `Proof` go,
-    ///   now or when one next starts.
+    ///   its launch on the net's clock; its transition function, on a
+    ///   thread, is held open until a `Ring` lets it go, and fails after
+    ///   [`HELD_AT_MOST`];
+    /// - `Ring`, `Bell` to `Rung`, untimed; its transition function lets
+    ///   one `Proof` go, now or when one next starts;
+    /// - `Look`, `Window` to `Lit`, untimed; its guard, the designer's
+    ///   `dark`, is always false and reads outside state, `the daylight`,
+    ///   asked again every 12 hours.
     ///
-    /// Every body but `Proof`'s is inline. The net is declared exposed, so
-    /// that a transcript injects into any place.
+    /// Every transition function but `Proof`'s is inline. The net is
+    /// declared exposed, so that a transcript injects into any place.
     pub fn bakery(params: BakeryParams) -> Result<Net, LoadError> {
         let oven = Oven::default();
         let mut b = NetBuilder::new();
-        b.serializable_param("rising", params.rising);
-        b.serializable_param("proving", params.proving);
+        b.param("rising", params.rising);
+        b.param("proving", params.proving);
         let places = [
             "Kneaded", "Rested", "Shaped", "Risen", "Starter", "Door", "Tray", "Proofed", "Bell",
-            "Rung",
+            "Rung", "Window", "Lit",
         ]
         .map(|name| b.place::<String>(name));
         for place in places {
@@ -2405,10 +2856,13 @@ pub mod bakery {
             proofed,
             bell,
             rung,
+            window,
+            lit,
         ] = places;
         b.seed(shaped, ["loaf".to_owned()]);
         b.seed(starter, ["starter".to_owned()]);
         b.seed(door, ["door".to_owned()]);
+        b.seed(window, ["window".to_owned()]);
         b.exposed();
         let token = |from| (TakeArc::new(from).named("token"),);
         b.transition(
@@ -2470,6 +2924,19 @@ pub mod bakery {
             },
         )
         .inline();
+        b.transition(
+            "Look",
+            token(window),
+            (lit.named("token").passing_on("token"),),
+            passed_on,
+        )
+        .inline()
+        .guard(Guard::function("dark", ("token",), dark))
+        .reads_external_state(
+            ExternalState::new()
+                .what("the daylight")
+                .recheck_every(Duration::from_secs(43_200)),
+        );
         Ok(b.build()?)
     }
 }
@@ -2505,10 +2972,16 @@ pub mod kiln {
         pub id: String,
     }
 
+    /// An inspector, by their id.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Inspector {
+        pub id: String,
+    }
+
     /// The template `crate`: one place, `Slots`, of pots, serializable,
     /// holding two at most and the pots its parameter `pots` names (a list
     /// of ids, none unless given), and no transition. Exposed, so that a
-    /// body whose arc reaches `Slots` may put a pot there.
+    /// transition function whose arc reaches `Slots` may put a pot there.
     fn crate_net(params: &Params) -> Result<Net, petritype::BuildError> {
         let pots: Vec<Pot> = params
             .get("pots")
@@ -2548,7 +3021,8 @@ pub mod kiln {
     /// `Kiln`, three; `Shelf`, which keeps two and starts empty; `Crates`,
     /// a place of nets holding two crates, inner first, the older's `Slots`
     /// holding `s1` and `s2`, the younger's empty; `Sold`; `Clay`, a port
-    /// of lumps with no limits; and `Wheel`, holding `"wheel"`. `Load`
+    /// of lumps with no limits; `Wheel`, holding `"wheel"`; and
+    /// `Inspectors`, a port, empty at first. `Load`
     /// takes exactly two pots into the kiln, waiting for its launch, two
     /// firings at once; `Fire` takes every pot of the kiln, at least one,
     /// to the shelf; `Pack` moves a pot from the shelf, its arc declaring a
@@ -2556,13 +3030,17 @@ pub mod kiln {
     /// shelf it may, at least one; and `Throw`, which fires in batches of 2
     /// to 3, takes two lumps a time from `Clay`, reads the wheel, and puts
     /// a new pot a time into `Greenware`, named `pot-` and the id of that
-    /// time's first lump. Every body but `Throw`'s passes its pots on, and
-    /// `Pack` its crate. The
-    /// controls on `Shelf`: `break_one` removes the shelf's oldest pot, and
-    /// `glaze_one` puts `-glazed` after the id of its oldest pot not
-    /// glazed, the pot keeping its token; each does nothing when there is
-    /// no such pot. `load_switch`, `launch_load` and `cancel_load` switch
-    /// `Load`, launch and cancel its oldest reservation.
+    /// time's first lump. `Inspect`, declared last, takes an inspector,
+    /// reads the oldest pot of the shelf and waits for its launch, four
+    /// firings at most at a time: while they are reserved the pot they
+    /// read is neither removed nor replaced. It puts nothing anywhere.
+    /// Every transition function but `Throw`'s and `Inspect`'s passes
+    /// its pots on, and `Pack` its crate. The controls on `Shelf`:
+    /// `break_one` removes the shelf's oldest pot, and `glaze_one` puts
+    /// `-glazed` after the id of its oldest pot not glazed, the pot keeping
+    /// its token; each does nothing when there is no such pot.
+    /// `load_switch`, `launch_load` and `cancel_load` switch `Load`, launch
+    /// and cancel its oldest reservation.
     pub fn kiln(_: &petritype_runner::Params) -> Result<Net, LoadError> {
         let templates = templates();
         let older = a_crate(&templates, &["s1", "s2"])?;
@@ -2576,14 +3054,17 @@ pub mod kiln {
         let sold = b.place::<Pot>("Sold");
         let clay = b.place::<Lump>("Clay");
         let wheel = b.place::<String>("Wheel");
+        let inspectors = b.place::<Inspector>("Inspectors");
         for place in [greenware, kiln, shelf, sold] {
             b.serializable(place);
         }
         b.serializable(crates);
         b.serializable(clay);
         b.serializable(wheel);
+        b.serializable(inspectors);
         b.port(greenware);
         b.port(clay);
+        b.port(inspectors);
         b.seed(wheel, ["wheel".to_owned()]);
         b.capacity(greenware, 6);
         b.capacity(kiln, 3);
@@ -2648,6 +3129,17 @@ pub mod kiln {
         )
         .batch_at_least(2)
         .batch_at_most(3);
+        b.transition(
+            "Inspect",
+            (
+                TakeArc::new(inspectors).named("inspector"),
+                ReadArc::new(shelf).named("pot"),
+            ),
+            (),
+            |_: Lent<Inspector>, _: &Pot| {},
+        )
+        .waits_for_launch()
+        .auto_concurrency(4);
         // Each gives one command, which fires nothing, and a shelf at its
         // minimum refuses a remove.
         let break_one = Control::button("break_one", "Break One", move |_, net| {
@@ -2875,8 +3367,9 @@ pub fn parcel_distribution_registry() -> Vec<NetEntry> {
     vec![parcel_distribution_entry()]
 }
 
-/// Every net the example binary carries.
-pub fn registry() -> Vec<NetEntry> {
+/// Every net the example binary carries, the workshop's `Ship` told by
+/// `steps` when its step has returned.
+pub fn registry(steps: &executor::Steps) -> Vec<NetEntry> {
     vec![
         parcel_distribution_entry(),
         transit_entry(),
@@ -2886,7 +3379,7 @@ pub fn registry() -> Vec<NetEntry> {
         stepping_rules_entry(),
         levels_entry(),
         groups_entry(),
-        workshop_entry(workshop::workshop),
+        workshop_entry(workshop::factory(steps.clone())),
         cellar_entry(),
         harbour_entry(),
         odd_names_entry(),

@@ -7,9 +7,9 @@
 //! each change of the net is whole, whether each timed transition is
 //! enabled, keeps its start while it stays so and sets it again each time
 //! it is chosen to fire; the transition is firable once the net's clock
-//! reads its due
-//! instant ([`Net::enabled_since`](crate::Net::enabled_since),
-//! [`Net::due`](crate::Net::due)).
+//! reads its due instant (its status's
+//! [`enabled_since`](crate::TransitionStatus::enabled_since) and
+//! [`due`](crate::TransitionStatus::due)).
 //!
 //! Three timings are standard and need no time zone data:
 //! [`after`](Timing::after), [`every`](Timing::every) and
@@ -49,8 +49,9 @@
 //!     .id();
 //! let mut net = b.build()?;
 //!
-//! assert_eq!(net.enabled_since(send), Some(nine));
-//! assert_eq!(net.due(send), Some(nine + Duration::from_secs(30)));
+//! let status = net.transition_status(send).expect("a transition of the net");
+//! assert_eq!(status.enabled_since, Some(nine));
+//! assert_eq!(status.due, Some(nine + Duration::from_secs(30)));
 //! assert_eq!(net.fire(None)?, None, "not due yet");
 //! assert_eq!(net.advance()?, nine + Duration::from_secs(30));
 //! let firing = net.fire(None)?.expect("due now");
@@ -565,8 +566,7 @@ impl Timing {
                 if length.is_zero() {
                     return None;
                 }
-                let doubled = 2u32.checked_pow(try_number?.checked_sub(1)?)?;
-                start.checked_add(length.checked_mul(doubled)?)?
+                start.checked_add(doubled(length, try_number?.checked_sub(1)?)?)?
             }
             Kind::Function(function) => function.ask(start, try_number, params)?,
         };
@@ -613,6 +613,15 @@ impl Timing {
             Kind::Function(_) => Ok(()),
         }
     }
+}
+
+/// `length` doubled `times` times; `None` where a [`Duration`] does not hold
+/// it, longer than any time a clock keeps.
+fn doubled(length: Duration, times: u32) -> Option<Duration> {
+    const SECOND: u128 = 1_000_000_000;
+    let nanos = length.as_nanos().checked_mul(2u128.checked_pow(times)?)?;
+    let seconds = u64::try_from(nanos / SECOND).ok()?;
+    Some(Duration::new(seconds, (nanos % SECOND) as u32))
 }
 
 /// A length in a drawing's words, or a parameter in angle brackets.
@@ -1219,7 +1228,16 @@ mod tests {
         assert_eq!(wait(&doubling, 2), Some(at(7)));
         assert_eq!(wait(&doubling, 3), Some(at(9)));
         assert_eq!(wait(&doubling, 11), Some(at(5 + 1024)));
-        assert_eq!(wait(&doubling, 64), None, "past what a length holds");
+        assert_eq!(wait(&doubling, 38), Some(at(5 + (1 << 37))));
+        assert_eq!(wait(&doubling, 39), None, "after the last a clock keeps");
+        let from_a_nanosecond = Timing::doubling(Duration::from_nanos(1));
+        assert_eq!(
+            wait(&from_a_nanosecond, 41),
+            Some(at(5) + Duration::from_millis(1_099_512))
+        );
+        assert_eq!(wait(&from_a_nanosecond, u32::MAX), None);
+        let longest = Timing::doubling(Duration::MAX);
+        assert_eq!((wait(&longest, 1), wait(&longest, 200)), (None, None));
         assert_eq!(wait(&doubling, 0), None, "there is no try 0");
         assert_eq!(wait(&Timing::doubling(Duration::ZERO), 1), None);
         assert_eq!(wait(&Timing::after(secs(30)), 4), Some(at(35)));

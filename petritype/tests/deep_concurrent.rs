@@ -3,21 +3,21 @@
 //! net's own, onto the one bounded pool of the call, and lands each in the
 //! net that launched it, by the way down to it.
 //!
-//! These tests count the bodies that run at once with deadlines, never
-//! sleeps: a body waits until the bodies it should run beside have started,
-//! or until [`DEADLINE`], which only a run that cannot overlap them meets.
-//! They show the cap holding across levels; the busy-token rule for every
-//! kind of arc that can read a place of nets, readers and their filters
-//! included;
-//! a reset arc holding its place until it has had its turn, on nets that never
-//! rest, and holding nothing else; each stepping rule, with no net starved, beside the sequential deep step;
-//! the same final marking and the same firings as the sequential deep step
-//! on confluent nets, under several caps; two nets of one name in one token,
-//! the failing one named by its id; a failure, a choice that cannot be made and a
-//! panic inside, each landing what is in flight; the limits counted at every
-//! level; subnets whose ports the net around them uses; three levels;
-//! encapsulated nets at every level; and a carried net run on the pool of
-//! the run around it.
+//! These tests count the functions that run at once with deadlines, never
+//! sleeps: a transition function waits until the functions it should run
+//! beside have started, or until [`DEADLINE`], which only a run that cannot
+//! overlap them meets. They show the thread limit holding across levels;
+//! the busy-token rule for every kind of arc that can read a place of nets,
+//! readers and their filters included; a reset arc holding its place until
+//! it has had its turn, on nets that never rest, and holding nothing else;
+//! each stepping rule, with no net starved, beside the sequential deep
+//! step; the same final marking and the same firings as the sequential deep
+//! step on confluent nets, under several thread limits; two nets of one
+//! name in one token, the failing one named by its id; a failure, a choice
+//! that cannot be made and a panic inside, each landing what is in flight;
+//! the limits counted at every level; subnets whose ports the net around
+//! them uses; three levels; encapsulated nets at every level; and a carried
+//! net run on the pool of the run around it.
 
 use std::any::Any;
 use std::collections::HashSet;
@@ -35,26 +35,28 @@ use petritype::{
     SurveyArc, TakeArc,
 };
 
-/// Long enough for a loaded machine to start every body a test waits for.
-/// A body waits this long only when the bodies it waits for cannot run
-/// beside it, and the test then fails on what it counted.
+/// Long enough for a loaded machine to start every transition function a
+/// test waits for. A function waits this long only when the functions it
+/// waits for cannot run beside it, and the test then fails on what it
+/// counted.
 const DEADLINE: Duration = Duration::from_secs(20);
 
-// ----- watching the bodies --------------------------------------------------------
+// ----- watching the functions -----------------------------------------------------
 
-/// How many bodies have run at once, and on which threads.
+/// How many functions have run at once, and on which threads.
 #[derive(Default)]
 struct Overlap {
-    /// Bodies running now, and the most there have been at once.
+    /// Functions running now, and the most there have been at once.
     state: Mutex<(usize, usize)>,
     changed: Condvar,
     threads: Mutex<HashSet<ThreadId>>,
 }
 
 impl Overlap {
-    /// One body: counted in, then held until `together` bodies have been
-    /// running at once, or the deadline has passed; then counted out.
-    fn body(&self, together: usize) {
+    /// One transition function: counted in, then held until `together`
+    /// functions have been running at once, or the deadline has passed;
+    /// then counted out.
+    fn call(&self, together: usize) {
         self.threads.lock().unwrap().insert(thread::current().id());
         let deadline = Instant::now() + DEADLINE;
         let mut state = self.state.lock().unwrap();
@@ -80,7 +82,7 @@ impl Overlap {
     }
 }
 
-/// A count a body can wait on, up to the deadline.
+/// A count a transition function can wait on, up to the deadline.
 #[derive(Default)]
 struct Count {
     value: Mutex<usize>,
@@ -119,9 +121,9 @@ fn run(net: &mut Net, mode: Mode) -> RunSummary {
 
 // ----- a few nets -------------------------------------------------------------------
 
-/// An inner net with `jobs` things to do, `Todo -Work-> Done`, `body`
+/// An inner net with `jobs` things to do, `Todo -Work-> Done`, `function`
 /// called with each job. Its `Todo` is a port.
-fn worker(jobs: u32, body: impl Fn(u32) + Send + Sync + 'static) -> Net {
+fn worker(jobs: u32, function: impl Fn(u32) + Send + Sync + 'static) -> Net {
     let mut b = NetBuilder::new();
     let todo = b.place::<u32>("Todo");
     let done = b.place::<u32>("Done");
@@ -132,17 +134,17 @@ fn worker(jobs: u32, body: impl Fn(u32) + Send + Sync + 'static) -> Net {
         (TakeArc::new(todo).named("todo"),),
         (done.named("done").passing_on("todo"),),
         move |n: Lent<u32>| {
-            body(*n);
+            function(*n);
             (n.pass_on(),)
         },
     );
     b.build().expect("a worker")
 }
 
-/// A worker whose bodies each wait in `overlap` for `together`.
+/// A worker whose functions each wait in `overlap` for `together`.
 fn overlapping(jobs: u32, overlap: &Arc<Overlap>, together: usize) -> Net {
     let overlap = Arc::clone(overlap);
-    worker(jobs, move |_| overlap.body(together))
+    worker(jobs, move |_| overlap.call(together))
 }
 
 /// An inner net that never comes to rest: `Spin` puts back what it takes.
@@ -198,10 +200,10 @@ fn unwrapped(events: &[Event]) -> Vec<(usize, &Event)> {
     events.iter().map(|event| open(event, 0)).collect()
 }
 
-// ----- bodies that overlap ---------------------------------------------------------
+// ----- functions that overlap ------------------------------------------------------
 
 #[test]
-fn sibling_inner_nets_run_their_bodies_at_once_under_each_rule() {
+fn sibling_inner_nets_run_their_functions_at_once_under_each_rule() {
     for stepping in [
         Stepping::InnerFirst,
         Stepping::TakeTurns,
@@ -221,7 +223,7 @@ fn sibling_inner_nets_run_their_bodies_at_once_under_each_rule() {
         assert_eq!(
             overlap.peak(),
             4,
-            "{stepping:?}: the four bodies ran at once"
+            "{stepping:?}: the four functions ran at once"
         );
         for inner in nets_in(&net, yard.id()) {
             assert_eq!(count(inner, "Done"), 1, "{stepping:?}");
@@ -231,7 +233,7 @@ fn sibling_inner_nets_run_their_bodies_at_once_under_each_rule() {
 }
 
 #[test]
-fn subnets_and_the_net_around_them_run_their_bodies_at_once() {
+fn subnets_and_the_net_around_them_run_their_functions_at_once() {
     let overlap = Arc::new(Overlap::default());
     let mut b = NetBuilder::new();
     let first = b.subnet_place("First", overlapping(1, &overlap, 3));
@@ -245,7 +247,7 @@ fn subnets_and_the_net_around_them_run_their_bodies_at_once() {
         (TakeArc::new(inbox).named("inbox"),),
         (outbox.named("outbox").passing_on("inbox"),),
         move |n: Lent<u32>| {
-            mine.body(3);
+            mine.call(3);
             (n.pass_on(),)
         },
     );
@@ -260,7 +262,7 @@ fn subnets_and_the_net_around_them_run_their_bodies_at_once() {
     assert_eq!(
         overlap.peak(),
         3,
-        "two subnets' bodies and the outer one at once"
+        "two subnets' functions and the outer one at once"
     );
     for place in [first.id(), second.id()] {
         assert_eq!(count(net.subnet(place).expect("a subnet"), "Done"), 1);
@@ -287,7 +289,7 @@ fn nets_three_levels_down_run_together_and_land_through_every_level() {
     let summary = run(&mut net, threads(4));
 
     assert_eq!(summary.counts.landed, 4);
-    assert_eq!(overlap.peak(), 4, "the four bottom bodies at once");
+    assert_eq!(overlap.peak(), 4, "the four bottom functions at once");
     let events: Vec<Event> = net.drain_events().collect();
     let landed = unwrapped(&events)
         .into_iter()
@@ -319,10 +321,11 @@ fn run_indefinitely_runs_sibling_inner_nets_at_once() {
     assert_eq!(overlap.peak(), 3);
 }
 
-// ----- the cap --------------------------------------------------------------------
+// ----- the thread limit -----------------------------------------------------------
 
 /// A crew member: a worker with `jobs`, and an inner-first `Tools` place
-/// holding a tool with `tool_jobs`, every body waiting in `overlap`.
+/// holding a tool with `tool_jobs`, every transition function waiting in
+/// `overlap`.
 fn crew_member(jobs: u32, tool_jobs: u32, overlap: &Arc<Overlap>, together: usize) -> Net {
     let mut b = NetBuilder::new();
     let todo = b.place::<u32>("Todo");
@@ -336,7 +339,7 @@ fn crew_member(jobs: u32, tool_jobs: u32, overlap: &Arc<Overlap>, together: usiz
         (TakeArc::new(todo).named("todo"),),
         (done.named("done").passing_on("todo"),),
         move |n: Lent<u32>| {
-            mine.body(together);
+            mine.call(together);
             (n.pass_on(),)
         },
     );
@@ -344,12 +347,12 @@ fn crew_member(jobs: u32, tool_jobs: u32, overlap: &Arc<Overlap>, together: usiz
 }
 
 #[test]
-fn the_cap_holds_across_levels() {
-    for cap in [1, 2, 3, 5] {
+fn the_thread_limit_holds_across_levels() {
+    for limit in [1, 2, 3, 5] {
         let overlap = Arc::new(Overlap::default());
         let mut b = NetBuilder::new();
-        // Four bodies of the net's own, three crew members with two jobs
-        // each, and each member's tool with two: sixteen bodies, three
+        // Four functions of the net's own, three crew members with two jobs
+        // each, and each member's tool with two: sixteen functions, three
         // levels.
         for i in 0..4 {
             let inbox = b.place::<u32>(format!("In{i}"));
@@ -361,24 +364,31 @@ fn the_cap_holds_across_levels() {
                 (TakeArc::new(inbox).named("inbox"),),
                 (out.named("out").passing_on("inbox"),),
                 move |n: Lent<u32>| {
-                    mine.body(cap);
+                    mine.call(limit);
                     (n.pass_on(),)
                 },
             );
         }
         let crew = b.place_nested::<Net>("Crew");
-        b.seed(crew, (0..3).map(|_| crew_member(2, 2, &overlap, cap)));
+        b.seed(crew, (0..3).map(|_| crew_member(2, 2, &overlap, limit)));
         b.stepping(crew, Stepping::TakeTurns);
-        let mut net = b.build().expect("three levels of bodies");
+        let mut net = b.build().expect("three levels of functions");
 
-        let summary = run(&mut net, threads(cap));
+        let summary = run(&mut net, threads(limit));
 
-        assert!(summary.quiesced, "cap {cap}");
-        assert_eq!(summary.counts.landed, 16, "cap {cap}: every body ran");
-        assert_eq!(overlap.peak(), cap, "cap {cap}: as many at once as the cap");
+        assert!(summary.quiesced, "limit {limit}");
+        assert_eq!(
+            summary.counts.landed, 16,
+            "limit {limit}: every function ran"
+        );
+        assert_eq!(
+            overlap.peak(),
+            limit,
+            "limit {limit}: as many at once as the limit"
+        );
         assert!(
-            overlap.threads() <= cap,
-            "cap {cap}: {} threads",
+            overlap.threads() <= limit,
+            "limit {limit}: {} threads",
             overlap.threads()
         );
         assert!(nothing_in_flight(&net));
@@ -525,7 +535,7 @@ fn busy_net(kind: Kind, waits: bool) -> (Net, Arc<Handed>, Arc<AtomicUsize>) {
             },
         ),
         Kind::ResetAtLeastOne | Kind::Reset => {
-            let body = move |_: Lent<()>, every: Vec<Lent<Unit>>| {
+            let function = move |_: Lent<()>, every: Vec<Lent<Unit>>| {
                 every.iter().for_each(|unit| mine.hand(unit));
                 mine.fired.fetch_add(1, Ordering::SeqCst);
             };
@@ -537,7 +547,7 @@ fn busy_net(kind: Kind, waits: bool) -> (Net, Arc<Handed>, Arc<AtomicUsize>) {
                         ResetArc::new(units).at_least(1).named("units"),
                     ),
                     (),
-                    body,
+                    function,
                 )
             } else {
                 b.transition(
@@ -547,7 +557,7 @@ fn busy_net(kind: Kind, waits: bool) -> (Net, Arc<Handed>, Arc<AtomicUsize>) {
                         ResetArc::new(units).named("units"),
                     ),
                     (),
-                    body,
+                    function,
                 )
             }
         }
@@ -833,18 +843,18 @@ fn the_sequential_driver_chooses_as_it_always_did() {
 // ----- a reset arc holds its place ------------------------------------------------
 
 /// Two legs that hand a baton to each other, so that, while both may
-/// launch, one of them always has a body in flight: the `k`th body of leg 0
-/// waits until leg 1 has started `k` times, and the `k`th of leg 1 until
-/// leg 0 has started `k + 1` times. A body waits at most its patience, or
-/// until the relay is released; only a leg that may not launch, because
-/// the driver holds its net still or has stopped launching, makes the
-/// other wait that long.
+/// launch, one of them always has a transition function in flight: the
+/// `k`th function of leg 0 waits until leg 1 has started `k` times, and the
+/// `k`th of leg 1 until leg 0 has started `k + 1` times. A function waits
+/// at most its patience, or until the relay is released; only a leg that
+/// may not launch, because the driver holds its net still or has stopped
+/// launching, makes the other wait that long.
 struct Relay {
     legs: Mutex<Legs>,
     changed: Condvar,
     patience: Duration,
-    /// Released once this many bodies have landed, so that a run that its
-    /// limit ends does not leave a leg waiting out its patience.
+    /// Released once this many functions have landed, so that a run that
+    /// its limit ends does not leave a leg waiting out its patience.
     release_at: Option<usize>,
 }
 
@@ -852,9 +862,9 @@ struct Relay {
 struct Legs {
     started: [usize; 2],
     landed: usize,
-    /// Bodies that waited out their patience.
+    /// Functions that waited out their patience.
     waited_out: usize,
-    /// How many bodies had landed when the first had waited [`STALL`].
+    /// How many functions had landed when the first had waited [`STALL`].
     stalled_at: Option<usize>,
     released: bool,
 }
@@ -877,8 +887,8 @@ impl Relay {
         })
     }
 
-    /// One body of leg `side`, waiting for the other leg when `waits`:
-    /// true when it waited out its patience.
+    /// One transition function of leg `side`, waiting for the other leg
+    /// when `waits`: true when it waited out its patience.
     fn leg(&self, side: usize, waits: bool) -> bool {
         let mut legs = self.legs.lock().unwrap();
         legs.started[side] += 1;
@@ -907,13 +917,13 @@ impl Relay {
         waited_out
     }
 
-    /// Lets every body go at once, from now on.
+    /// Lets every transition function go at once, from now on.
     fn release(&self) {
         self.legs.lock().unwrap().released = true;
         self.changed.notify_all();
     }
 
-    /// Waits until `at_least` bodies have landed, or the deadline.
+    /// Waits until `at_least` functions have landed, or the deadline.
     fn wait_landed(&self, at_least: usize) {
         let deadline = Instant::now() + DEADLINE;
         let mut legs = self.legs.lock().unwrap();
@@ -940,9 +950,9 @@ impl Relay {
 }
 
 /// A net that never comes to rest: for each of `sides`, `Run <side>` takes
-/// its lap and puts it back, each body a leg of `relay` on that side,
-/// waiting for the other leg when `waits`. With `fails`, a body that waited
-/// out its patience fails.
+/// its lap and puts it back, each transition function a leg of `relay` on
+/// that side, waiting for the other leg when `waits`. With `fails`, a
+/// function that waited out its patience fails.
 fn legs(relay: &Arc<Relay>, sides: &[usize], waits: bool, fails: bool) -> Net {
     let mut b = NetBuilder::new();
     for &side in sides {
@@ -1040,8 +1050,9 @@ fn after_six(arc: &str) -> Guard {
 
 #[test]
 fn a_reset_arc_on_nets_that_never_rest_holds_their_place_and_takes_it_whole() {
-    // Until the hold, whichever leg had its body in flight kept `Drain`
-    // waiting at every look, and the run went on until its limit.
+    // Until the hold, whichever leg had its transition function in flight
+    // kept `Drain` waiting at every look, and the run went on until its
+    // limit.
     let limits = Limits {
         stop_after_n_firings: Some(2_000),
         ..Limits::default()
@@ -1049,7 +1060,8 @@ fn a_reset_arc_on_nets_that_never_rest_holds_their_place_and_takes_it_whole() {
     for stepping in [Stepping::TakeTurns, Stepping::OuterFirst] {
         for two_nets in [true, false] {
             for mode in [Mode::Sequential, threads(4), Mode::Concurrent] {
-                // A sequential step runs one body at a time: no leg waits.
+                // A sequential step runs one transition function at a time:
+                // no leg waits.
                 let waits = mode != Mode::Sequential;
                 let relay = Relay::new(Duration::from_millis(50));
                 let nets = runners(&relay, two_nets, waits, false);
@@ -1220,7 +1232,7 @@ fn a_reset_arc_that_could_not_fire_anyway_holds_nothing_and_a_hold_lapses_when_i
         stop_after_n_firings: Some(200),
         ..Limits::default()
     };
-    // Three bodies at once at most: two legs and `Tick`.
+    // Three functions at once at most: two legs and `Tick`.
     for mode in [threads(4), threads(8)] {
         // A guard that is never true holds nothing: no leg waits out a
         // patience of the whole deadline, which only a hold would make it
@@ -1311,7 +1323,7 @@ fn a_reset_arc_that_could_not_fire_anyway_holds_nothing_and_a_hold_lapses_when_i
 
 #[test]
 fn a_hold_keeps_back_only_the_nets_of_its_place() {
-    // Five bodies wait at once at most: four legs and the desk's job.
+    // Five functions wait at once at most: four legs and the desk's job.
     for mode in [threads(6), threads(16)] {
         // Two fields of runners, each with a reset arc, and a desk whose worker
         // waits until both `Drain`s may go; its last job releases both
@@ -1373,16 +1385,16 @@ fn a_hold_keeps_back_only_the_nets_of_its_place() {
     }
 }
 
-/// Lets bodies through one at a time by permit, or all once opened.
+/// Lets functions through one at a time by permit, or all once opened.
 #[derive(Default)]
 struct Permits {
-    /// Permits not yet used, and whether every body may go.
+    /// Permits not yet used, and whether every transition function may go.
     state: Mutex<(usize, bool)>,
     changed: Condvar,
 }
 
 impl Permits {
-    /// One body: waits for a permit, or the deadline.
+    /// One transition function: waits for a permit, or the deadline.
     fn pass(&self) {
         let deadline = Instant::now() + DEADLINE;
         let mut state = self.state.lock().unwrap();
@@ -1412,7 +1424,9 @@ impl Permits {
 /// spinner's token while `Spin` is in flight, and once `Spin` lands it
 /// waits for a whole thread, which `Busy` keeps half of. The spinner stays
 /// held still, so `Spin` does not take the freed half and busy the token
-/// again before `Take` is offered.
+/// again before `Take` is offered. `Spin` returns only once a round has
+/// offered `Take` while it was in flight: a round lands what has come home
+/// before it launches, and would land it first.
 #[test]
 fn a_hold_lasts_while_its_transition_waits_for_a_thread() {
     let spin = Arc::new(Permits::default());
@@ -1479,8 +1493,9 @@ fn a_hold_lasts_while_its_transition_waits_for_a_thread() {
     let mut spins_before_take = None;
     let summary = drivers::run_indefinitely(&mut net, threads(1), None, &signal, |net| {
         rounds += 1;
-        if rounds == 2 {
-            // The first round is over: `Spin` is in flight, `Take` firable.
+        if rounds == 3 {
+            // The second round is over: `Spin` is in flight, and `Take`,
+            // firable, has waited for its token.
             spin.give(1);
         }
         let launched = nets_in(net, spinners.id())
@@ -1673,7 +1688,7 @@ fn a_selector_that_declines_the_transition_of_a_waiting_reset_arc_stops_the_run(
         assert_eq!(offers.len(), 1, "{mode:?}: offered once: {offers:?}");
         assert!(
             offers[0] >= 6,
-            "{mode:?}: offered once six bodies had landed: {offers:?}"
+            "{mode:?}: offered once six functions had landed: {offers:?}"
         );
         assert!(nothing_in_flight(&net), "{mode:?}");
         assert!(drained.lock().unwrap().is_empty(), "{mode:?}");
@@ -1971,14 +1986,14 @@ fn passive_nets_are_never_stepped() {
 
 // ----- the same as the sequential deep step, on confluent nets -------------------
 
-/// Each firing a body made, as `"net/transition/job"`.
+/// Each firing a transition function made, as `"net/transition/job"`.
 type Log = Arc<Mutex<Vec<String>>>;
 
-/// A worker named `name` whose bodies log what they do.
+/// A worker named `name` whose functions log what they do.
 fn logged(name: &str, jobs: u32, log: &Log) -> Net {
     let (name, log) = (name.to_owned(), Arc::clone(log));
     worker(jobs, move |n| {
-        // A body that yields lets the others run in between.
+        // A transition function that yields lets the others run in between.
         thread::yield_now();
         log.lock().unwrap().push(format!("{name}/Work/{n}"));
     })
@@ -2131,7 +2146,7 @@ fn factory_run(mode: Mode) -> (Vec<String>, Vec<String>, RunSummary) {
 }
 
 #[test]
-fn a_confluent_net_ends_as_the_sequential_deep_step_leaves_it_under_every_cap() {
+fn a_confluent_net_ends_as_the_sequential_deep_step_leaves_it_under_every_thread_limit() {
     let (marking, fired, summary) = factory_run(Mode::Sequential);
     assert!(summary.quiesced);
     assert!(
@@ -2150,7 +2165,7 @@ fn a_confluent_net_ends_as_the_sequential_deep_step_leaves_it_under_every_cap() 
             concurrent, marking,
             "{mode:?}: the same marking at every level"
         );
-        assert_eq!(fired_here, fired, "{mode:?}: the same bodies ran");
+        assert_eq!(fired_here, fired, "{mode:?}: the same functions ran");
         assert_eq!(summary_here, summary, "{mode:?}: the same counts");
     }
 }
@@ -2195,7 +2210,7 @@ fn mills_fed_through_their_ports_run_beside_the_net_around_them() {
                 (TakeArc::new(input).named("input"),),
                 (output.named("output"),),
                 move |n: Lent<u32>| {
-                    mine.body(2);
+                    mine.call(2);
                     (*n + 100,)
                 },
             );
@@ -2236,7 +2251,7 @@ fn mills_fed_through_their_ports_run_beside_the_net_around_them() {
 
 // ----- failures inside ------------------------------------------------------------
 
-/// What a failing body returns.
+/// What a failing transition function returns.
 #[derive(Debug)]
 struct Broken;
 
@@ -2503,8 +2518,9 @@ fn a_panic_inside_lands_everything_in_flight_and_lifts_what_the_net_logged() {
 #[test]
 fn a_panic_inside_a_deep_step_lifts_what_the_net_inside_had_logged() {
     // `Bags` keys its token by a key that panics once the net it carries
-    // has fired, so the middle net panics as it indexes the token again,
-    // with the bottom net's firing in its log.
+    // has fired, so the middle net's key fails as it indexes the token
+    // again, with the bottom net's firing in its log: an unnamed fire
+    // panics with it, and a run ends with it.
     let build = || {
         let mut m = NetBuilder::new();
         let bags = m.place_nested::<Net>("Bags");
@@ -2528,11 +2544,15 @@ fn a_panic_inside_a_deep_step_lifts_what_the_net_inside_had_logged() {
         net.record_events(true);
         let ran = catch_unwind(AssertUnwindSafe(|| match mode {
             None => net.fire(None).map(drop).map_err(drop),
-            Some(mode) => drivers::run(&mut net, mode, Limits::default())
-                .map(drop)
-                .map_err(drop),
+            Some(mode) => match drivers::run(&mut net, mode, Limits::default()) {
+                Err(drivers::DriverError::KeyRefused { .. }) => Err(()),
+                other => panic!("the run ends on the key: {other:?}"),
+            },
         }));
-        assert!(ran.is_err(), "{mode:?}: the key's panic went on");
+        assert!(
+            (ran.is_err() && mode.is_none()) || matches!(ran, Ok(Err(()))),
+            "{mode:?}: the fire's panic went on, or the run ended on the key"
+        );
         let events: Vec<Event> = net.drain_events().collect();
         let landed = unwrapped(&events)
             .into_iter()
@@ -2548,18 +2568,18 @@ fn a_panic_inside_a_deep_step_lifts_what_the_net_inside_had_logged() {
 
 #[test]
 fn the_limits_count_launches_at_every_level() {
-    let build = |bodies: &Arc<AtomicUsize>| {
-        let counted = |bodies: &Arc<AtomicUsize>| {
-            let bodies = Arc::clone(bodies);
+    let build = |calls: &Arc<AtomicUsize>| {
+        let counted = |calls: &Arc<AtomicUsize>| {
+            let calls = Arc::clone(calls);
             move |_: u32| {
-                bodies.fetch_add(1, Ordering::SeqCst);
+                calls.fetch_add(1, Ordering::SeqCst);
             }
         };
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("Inbox");
         let outbox = b.place::<u32>("Outbox");
         b.seed(inbox, 0..4);
-        let mine = counted(bodies);
+        let mine = counted(calls);
         b.transition(
             "Forward",
             (TakeArc::new(inbox).named("inbox"),),
@@ -2570,13 +2590,13 @@ fn the_limits_count_launches_at_every_level() {
             },
         );
         let crew = b.place_nested::<Net>("Crew");
-        b.seed(crew, (0..3).map(|_| worker(4, counted(bodies))));
+        b.seed(crew, (0..3).map(|_| worker(4, counted(calls))));
         b.stepping(crew, Stepping::TakeTurns);
-        b.build().expect("sixteen bodies")
+        b.build().expect("sixteen functions")
     };
     for mode in [Mode::Sequential, threads(1), threads(3), Mode::Concurrent] {
-        let bodies = Arc::new(AtomicUsize::new(0));
-        let mut net = build(&bodies);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut net = build(&calls);
         let limited = Limits {
             stop_after_n_firings: Some(7),
             ..Limits::default()
@@ -2585,7 +2605,7 @@ fn the_limits_count_launches_at_every_level() {
         assert!(!first.quiesced, "{mode:?}");
         assert_eq!(first.counts.landed, 7, "{mode:?}");
         assert_eq!(
-            bodies.load(Ordering::SeqCst),
+            calls.load(Ordering::SeqCst),
             7,
             "{mode:?}: seven launches, at any level"
         );
@@ -2594,8 +2614,8 @@ fn the_limits_count_launches_at_every_level() {
         assert!(rest.quiesced, "{mode:?}");
         assert_eq!(rest.counts.landed, 9, "{mode:?}");
 
-        let bodies = Arc::new(AtomicUsize::new(0));
-        let mut net = build(&bodies);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut net = build(&calls);
         let fused = Limits {
             error_after_n_firings: Some(5),
             ..Limits::default()
@@ -2606,15 +2626,15 @@ fn the_limits_count_launches_at_every_level() {
             }
             other => panic!("{mode:?}: the fuse, not {other:?}"),
         }
-        assert_eq!(bodies.load(Ordering::SeqCst), 5, "{mode:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 5, "{mode:?}");
         assert!(nothing_in_flight(&net), "{mode:?}");
     }
 }
 
 // ----- a carried net and the run around it --------------------------------------
 
-/// A net with a take-turns `Desk` of three workers whose bodies wait until
-/// `together` of them run at once.
+/// A net with a take-turns `Desk` of three workers whose functions wait
+/// until `together` of them run at once.
 fn office_of(overlap: &Arc<Overlap>, together: usize) -> Net {
     let mut b = NetBuilder::new();
     let desk = b.place_nested::<Net>("Desk");
@@ -2633,8 +2653,8 @@ fn a_carried_net_runs_on_the_pool_of_the_run_around_it() {
         b.seed(crates, [office_of(&owned, together)]);
         b.stepping(crates, Stepping::Passive);
         // Taken and passed on: a carried net runs on its own turns, never
-        // in a body's, and the run of the net around it drives it on the
-        // run's own pool.
+        // in a transition function's, and the run of the net around it
+        // drives it on the run's own pool.
         b.transition(
             "Haul",
             (TakeArc::new(crates).named("crates"),),
@@ -2721,7 +2741,7 @@ fn the_firings_inside_encapsulated_nets_are_their_own_moves() {
         // Encapsulated at every level, and no port anywhere but the bottom
         // workers' `Todo`: nothing from outside could put a token in, and
         // still every net inside fires, lands and is lifted.
-        let cap = match mode {
+        let at_once = match mode {
             Mode::ConcurrentWith { threads } => threads.get().min(3),
             // The default, 16, has room for all three.
             _ => 3,
@@ -2729,7 +2749,7 @@ fn the_firings_inside_encapsulated_nets_are_their_own_moves() {
         let overlap = Arc::new(Overlap::default());
         let mut m = NetBuilder::new();
         let bench = m.place_nested::<Net>("Bench");
-        m.seed(bench, (0..3).map(|_| overlapping(2, &overlap, cap)));
+        m.seed(bench, (0..3).map(|_| overlapping(2, &overlap, at_once)));
         let middle = m.build().expect("an encapsulated middle net");
         assert!(middle.is_encapsulated());
         let mut b = NetBuilder::new();
@@ -2743,7 +2763,7 @@ fn the_firings_inside_encapsulated_nets_are_their_own_moves() {
 
         assert!(summary.quiesced, "{mode:?}");
         assert_eq!(summary.counts.landed, 6, "{mode:?}");
-        assert_eq!(overlap.peak(), cap, "{mode:?}");
+        assert_eq!(overlap.peak(), at_once, "{mode:?}");
         let events: Vec<Event> = net.drain_events().collect();
         assert_eq!(
             unwrapped(&events)

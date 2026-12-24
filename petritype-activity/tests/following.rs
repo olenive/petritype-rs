@@ -313,7 +313,7 @@ fn a_failure_that_names_none_of_what_its_launch_took_forgets_their_looks() {
     roster.advance(&logged(Entry::Failed {
         firing: FiringId::new(1),
         transition: GO,
-        kind: FailureKind::Body,
+        kind: FailureKind::TransitionFunction,
         error: "hidden".to_owned(),
         put_back: Vec::new(),
     }));

@@ -1,0 +1,35 @@
+error[E0277]: a transition function must return its outputs, or a `Result` of them
+  --> tests/ui/fail_a_transition_function_returns_no_placement.rs:21:9
+   |
+17 |       b.transition(
+   |         ---------- required by a bound introduced by this call
+...
+21 | /         move |n: Lent<u32>| {
+22 | |             Placement::new().along(if *n % 2 == 0 { &to_even } else { &to_odd }, *n)
+23 | |         },
+   | |_________^ `Placement` is not a transition outcome
+   |
+   = help: the trait `IntoOutcome<(OutputArc<u32>, OutputArc<u32>), _>` is not implemented for `Placement`
+   = note: positional: outputs `(OutputArc<u32>, OutputArc<u32>)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
+   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
+   = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
+   = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
+   = note: a `Placement` is answered by a placement function, never by a transition function: return the value and declare `f.placement_function("name", |value| Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`
+help: the trait `IntoOutcome<Outputs, Failing<M>>` is implemented for `Result<O, E>`
+  --> src/transition_fn.rs
+   |
+   | / impl<Outputs, O, E, M> IntoOutcome<Outputs, marker::Failing<M>> for Result<O, E>
+   | | where
+   | |     O: IntoOutcome<Outputs, M>,
+   | |     E: Error + Send + Sync + 'static,
+   | |_____________________________________^
+   = note: required for `{closure@$DIR/tests/ui/fail_a_transition_function_returns_no_placement.rs:21:9: 21:28}` to implement `TransitionFn<(NamedArc<TakeArc<u32>>,), (OutputArc<u32>, OutputArc<u32>), (_, Placement)>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

@@ -1,164 +1,101 @@
-//! The loaded net's capacity in threads as the wire tells it (PROTOCOL.md
-//! §5, §6.3): the cap `load` stated, and the bodies on threads, each counted
-//! from its `launched` line to its `landed` or `failed` line, so that the
-//! lines are exact whatever the threads do between them.
+//! The loaded net's thread limit as the wire tells it (PROTOCOL.md §5,
+//! §6.3): the limit in force in its tree (`Net::threads`), which `load`
+//! states as it installs the net (`Net::set_thread_limit`), the threads the
+//! library has in use in the loaded net and every net inside it
+//! (`Net::threads_in_use`), and whether the system refuses a thread there
+//! (`Net::thread_refused`). The library counts a call from its launch to
+//! the moment it tells how the call ended, so what it has in use follows
+//! from the lines told before it, and the runner keeps no count and no
+//! limit of its own.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use petritype::{FiringId, Net, NetId, TransitionId};
+use petritype::Net;
 
 use crate::protocol;
 
-/// The capacity in threads and the bodies told launched and not yet ended,
-/// in the loaded net and every net inside it.
-#[derive(Debug, Clone)]
+/// The thread limit, the threads the library had in use when it was read,
+/// and whether a thread was refused: of the loaded net and every net inside
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Room {
-    threads: u64,
-    /// Each firing told launched whose body runs on a thread, by its net
-    /// and its id there, with its transition's `per_thread`.
-    bodies: HashMap<(NetId, FiringId), NonZeroU32>,
+    limit: u64,
+    in_use: BTreeMap<NonZeroU32, u64>,
+    refused: bool,
 }
 
 impl Room {
-    /// A room of `threads` threads with nothing in use.
-    pub(super) fn new(threads: u64) -> Room {
+    /// The thread limit in force in the tree of `net`, the loaded net,
+    /// beside the threads it has in use now and whether a thread is refused
+    /// there.
+    pub(super) fn of(net: &Net) -> Room {
         Room {
-            threads,
-            bodies: HashMap::new(),
+            limit: net.threads().get() as u64,
+            in_use: net.threads_in_use(),
+            refused: net.thread_refused(),
         }
     }
 
-    /// The cap.
-    pub(super) fn threads(&self) -> u64 {
-        self.threads
-    }
-
-    /// A firing of `transition` of `net` told launched: counted in when its
-    /// body runs on a thread.
-    pub(super) fn launched(&mut self, net: &Net, firing: FiringId, transition: TransitionId) {
-        if let Some(per_thread) = share(net, transition) {
-            self.bodies.insert((net.id(), firing), per_thread);
-        }
-    }
-
-    /// A firing told launched in the net `net` whose transition runs that
-    /// many bodies to a thread, or none for an inline one: for a net that
-    /// cannot be read as its event is told.
-    pub(super) fn launched_as(
-        &mut self,
-        net: NetId,
-        firing: FiringId,
-        per_thread: Option<NonZeroU32>,
-    ) {
-        if let Some(per_thread) = per_thread {
-            self.bodies.insert((net, firing), per_thread);
-        }
-    }
-
-    /// A firing told landed or failed: counted out.
-    pub(super) fn ended(&mut self, net: NetId, firing: FiringId) {
-        self.bodies.remove(&(net, firing));
-    }
-
-    /// What is in use, as `[per_thread, bodies]` pairs in ascending
+    /// The threads in use, as `[per_thread, count]` pairs in ascending
     /// `per_thread`, none at 0.
     pub(super) fn in_use(&self) -> Vec<(u32, u64)> {
-        let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
-        for per_thread in self.bodies.values() {
-            *counts.entry(per_thread.get()).or_default() += 1;
-        }
-        counts.into_iter().collect()
+        self.in_use
+            .iter()
+            .map(|(per_thread, count)| (per_thread.get(), *count))
+            .collect()
     }
 
-    /// As the wire writes it.
-    pub(super) fn wire(&self) -> protocol::Capacity {
-        protocol::Capacity {
-            threads: self.threads,
+    /// Whether the system refuses a thread in the tree.
+    pub(super) fn refused(&self) -> bool {
+        self.refused
+    }
+
+    /// As the wire writes it, `refused` only while it holds.
+    pub(super) fn wire(&self) -> protocol::ThreadLimit {
+        protocol::ThreadLimit {
+            limit: self.limit,
             in_use: self.in_use(),
+            refused: self.refused,
         }
-    }
-
-    /// This room with the bodies of the net `net` kept only for the firings
-    /// `in_flight`: what it was when those of the others had ended.
-    pub(super) fn keeping(&self, net: NetId, in_flight: &[FiringId]) -> Room {
-        let mut room = self.clone();
-        room.bodies
-            .retain(|&(of, firing), _| of != net || in_flight.contains(&firing));
-        room
-    }
-
-    /// Sets the cap: a hosted net's is that of the program's last call
-    /// that launched.
-    pub(super) fn set_threads(&mut self, threads: u64) {
-        self.threads = threads;
-    }
-
-    /// This room with one more body counted in: what a launch just made
-    /// left, for the sets told right after it.
-    pub(super) fn with(
-        &self,
-        net: NetId,
-        firing: FiringId,
-        per_thread: Option<NonZeroU32>,
-    ) -> Room {
-        let mut room = self.clone();
-        room.launched_as(net, firing, per_thread);
-        room
     }
 
     /// Whether a transition waits for a thread: `firable`, its tokens free
-    /// (`degree` above 0), and its body, on a thread unless it is `inline`,
-    /// does not fit what is left of the cap with `per_thread` bodies to a
-    /// thread.
-    pub(super) fn waits(&self, inline: bool, per_thread: u32, firable: bool, degree: u32) -> bool {
-        if inline || !firable || degree == 0 {
+    /// (`degree` above 0), and its transition function, which needs one
+    /// unless `no_thread` says it runs inline, async or waits for its
+    /// launch, does not fit what is left of the limit with `per_thread`
+    /// calls to a thread, or a thread is refused.
+    pub(super) fn waits(
+        &self,
+        no_thread: bool,
+        per_thread: u32,
+        firable: bool,
+        degree: u32,
+    ) -> bool {
+        if no_thread || !firable || degree == 0 {
             return false;
         }
-        !self.fits(NonZeroU32::new(per_thread).unwrap_or(NonZeroU32::MIN))
-    }
-
-    /// Whether one more body of a transition that runs `per_thread` bodies
-    /// to a thread fits: `Σ n / p + 1 / per_thread ≤ threads`, exactly.
-    fn fits(&self, per_thread: NonZeroU32) -> bool {
-        let mut in_use = BTreeMap::new();
-        for each in self.bodies.values() {
-            *in_use.entry(*each).or_default() += 1;
-        }
-        fits_beside(self.threads, &in_use, per_thread)
+        let per_thread = NonZeroU32::new(per_thread).unwrap_or(NonZeroU32::MIN);
+        self.refused || !fits_beside(self.limit, &self.in_use, per_thread)
     }
 }
 
-/// Whether one more body of a transition that runs `per_thread` bodies to a
-/// thread fits a cap of `threads` beside `in_use`, how many bodies are on
-/// threads at each `per_thread`: `Σ n / p + 1 / per_thread ≤ threads`,
-/// exactly.
-pub(super) fn fits_beside(
-    threads: u64,
-    in_use: &BTreeMap<NonZeroU32, u64>,
-    per_thread: NonZeroU32,
-) -> bool {
+/// Whether one more call of a transition function counted `per_thread`
+/// to a thread fits a thread limit of `limit` beside `in_use`, how many
+/// functions are on threads at each `per_thread`:
+/// `Σ n / p + 1 / per_thread ≤ limit`, exactly.
+fn fits_beside(limit: u64, in_use: &BTreeMap<NonZeroU32, u64>, per_thread: NonZeroU32) -> bool {
     let mut counts: BTreeMap<u64, u64> = in_use
         .iter()
         .map(|(each, count)| (u64::from(each.get()), *count))
         .collect();
     *counts.entry(u64::from(per_thread.get())).or_default() += 1;
-    within(threads, &counts)
+    within(limit, &counts)
 }
 
-/// The `per_thread` of `transition` of `net`, or `None` for an inline one,
-/// whose body runs on no thread of its own.
-pub(super) fn share(net: &Net, transition: TransitionId) -> Option<NonZeroU32> {
-    let (_, info) = net.transitions().nth(transition.index() as usize)?;
-    if info.inline {
-        return None;
-    }
-    Some(NonZeroU32::new(info.per_thread).unwrap_or(NonZeroU32::MIN))
-}
-
-/// Whether `Σ n / p ≤ cap` over `counts`, `n` bodies at each `p`: in whole
-/// numbers, as `Σ n · Π(other p) ≤ cap · Π p`, of any size.
-fn within(cap: u64, counts: &BTreeMap<u64, u64>) -> bool {
+/// Whether `Σ n / p ≤ limit` over `counts`, `n` functions at each `p`: in
+/// whole numbers, as `Σ n · Π(other p) ≤ limit · Π p`, of any size.
+fn within(limit: u64, counts: &BTreeMap<u64, u64>) -> bool {
     let mut used = Whole::from(0);
     for (&each, &count) in counts {
         let mut term = Whole::from(count);
@@ -167,7 +104,7 @@ fn within(cap: u64, counts: &BTreeMap<u64, u64>) -> bool {
         }
         used.add(&term);
     }
-    let mut room = Whole::from(cap);
+    let mut room = Whole::from(limit);
     for &each in counts.keys() {
         room.times(each);
     }
@@ -258,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_fits_while_the_shares_add_up_to_no_more_than_the_cap() {
+    fn a_call_fits_while_the_shares_add_up_to_no_more_than_the_limit() {
         assert!(within(1, &counts(&[(1, 1)])));
         assert!(!within(1, &counts(&[(1, 2)])));
         assert!(within(2, &counts(&[(1, 1), (2, 2)])), "1 + 2/2 = 2");
@@ -273,5 +210,63 @@ mod tests {
         let many = counts(&[(big, big), (big - 2, big - 2), (big - 4, 1)]);
         assert!(!within(2, &many), "1 + 1 + a sliver is more than 2");
         assert!(within(3, &many));
+    }
+
+    /// The wire tells the limit in force in the loaded net's tree, and a
+    /// request that launches states none: one thread stated by `load`
+    /// stands until another is stated on the net, which a state then
+    /// tells, and a `fire` leaves it in force.
+    #[test]
+    fn the_wire_tells_the_limit_in_force_and_a_request_states_none() {
+        use petritype::{Lent, NetBuilder, TakeArc};
+        use serde_json::{Value, json};
+
+        use crate::protocol::Request;
+        use crate::registry::{NetEntry, Params};
+
+        use super::super::{Input, Outgoing, Owner};
+
+        let entry = NetEntry::new("till", |_: &Params| {
+            let mut b = NetBuilder::new();
+            let coins = b.place::<u32>("Coins");
+            b.seed(coins, [1, 2]);
+            b.transition(
+                "Count",
+                (TakeArc::new(coins).named("coin"),),
+                (),
+                |_: Lent<u32>| {},
+            )
+            .inline();
+            Ok(b.build()?)
+        });
+        let mut owner = Owner::new(
+            vec![entry],
+            Default::default(),
+            std::time::Duration::from_secs(30),
+        );
+        let ask = |owner: &mut Owner, method: &str, params: Value| -> Value {
+            let request = Request {
+                id: "1".to_owned(),
+                method: method.to_owned(),
+                params,
+            };
+            let lines = owner.handle(Input::Request(request));
+            let Some(Outgoing::Line(answer)) = lines.last() else {
+                panic!("an answer");
+            };
+            serde_json::from_str::<Value>(answer).unwrap()["result"].clone()
+        };
+        let limit =
+            |owner: &mut Owner| ask(owner, "get_state", json!({}))["threads"]["limit"].clone();
+
+        ask(&mut owner, "load", json!({"net": "till", "threads": 1}));
+        assert_eq!(limit(&mut owner), 1, "as load stated it");
+        let two = std::num::NonZeroUsize::new(2).expect("not 0");
+        owner.loaded.as_mut().unwrap().net.set_thread_limit(two);
+        assert_eq!(limit(&mut owner), 2, "read from the tree");
+        let fired = ask(&mut owner, "fire", json!({"transition": "Count"}));
+        assert_eq!(fired["firings"][0]["status"], "landed", "{fired}");
+        assert_eq!(owner.loaded.as_ref().unwrap().net.threads(), two);
+        assert_eq!(limit(&mut owner), 2, "the fire stated none");
     }
 }

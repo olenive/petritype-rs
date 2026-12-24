@@ -183,8 +183,8 @@ pub fn car_name(
     }
 }
 
-/// `Go`'s body: every car that waited, oldest first, for `Passed`; the
-/// light was only read.
+/// `Go`'s transition function: every car that waited, oldest first, for
+/// `Passed`; the light was only read.
 pub fn go(cars: Vec<Lent<'_, String>>, _light: &Colour) -> (Vec<PassOn<String>>,) {
     (cars.into_iter().map(Lent::pass_on).collect(),)
 }
@@ -197,15 +197,15 @@ pub fn green_and_waiting(light: &Colour, cars: &[&String]) -> bool {
     *light == Colour::Green && !cars.is_empty()
 }
 
-/// `Change`'s body: the next colour, for `Light`.
+/// `Change`'s transition function: the next colour, for `Light`.
 pub fn change(light: Lent<'_, Colour>) -> (Colour,) {
     (next_colour(*light),)
 }
 
-/// `Hold`'s body, run when its launch lets the light go: the hold noted, for
-/// `Holds`, with the reason the launch handed it, `"held at red for the
-/// parade"`, or `"held at red"` for none; and for a reason, the firing's
-/// note, `"held for the parade"`.
+/// `Hold`'s transition function, run when its launch lets the light go: the
+/// hold noted, for `Holds`, with the reason the launch handed it, `"held at
+/// red for the parade"`, or `"held at red"` for none; and for a reason, the
+/// firing's note, `"held for the parade"`.
 pub fn hold(light: &Colour, firing: FiringInfo) -> (String,) {
     let reason = match firing.launch_value() {
         Value::Text(reason) => Some(reason.clone()),

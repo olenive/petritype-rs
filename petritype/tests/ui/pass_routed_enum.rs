@@ -1,5 +1,5 @@
 //! The DESIGN §4.5 web-scrape shape: a routed enum, whose variants pick the
-//! output place by the type they carry rather than by position.
+//! output arc by the type they carry rather than by position.
 
 use petritype::{Lent, NetBuilder, Routed, TakeArc};
 

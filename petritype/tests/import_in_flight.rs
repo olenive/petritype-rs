@@ -84,12 +84,21 @@ fn built(name: &str) -> Net {
         .expect("the template builds")
 }
 
-/// The refusal, if `import` was refused for a firing in flight.
+/// The one firing in flight that `import` was refused for, whatever else
+/// refused it.
 fn in_flight(import: Result<(), CommandError>) -> (String, Vec<PathStep>) {
-    match import {
-        Err(CommandError::Net(NetError::InFlight { name, path, .. })) => (name, path),
-        other => panic!("expected InFlight, got {other:?}"),
-    }
+    let Err(CommandError::Net(refused)) = import else {
+        panic!("expected a refusal, got {import:?}");
+    };
+    let mut firings = refused.reasons().filter_map(|reason| match reason {
+        NetError::InFlight { name, path, .. } => Some((name.clone(), path.clone())),
+        _ => None,
+    });
+    let first = firings
+        .next()
+        .unwrap_or_else(|| panic!("no firing: {refused:?}"));
+    assert_eq!(firings.next(), None);
+    first
 }
 
 #[test]
@@ -229,9 +238,9 @@ fn a_subnet_under_a_firing_on_its_ports_is_out_of_reach_of_an_import() {
 // ----- A firing of any net inside -------------------------------------------
 
 /// A worker: `Todo`, holding 1, and `Done`, with `Work` between them, whose
-/// firings wait for their launch with `reserved`; its body runs on a thread
-/// of its own and returns at once, its firing in flight until it is waited
-/// for.
+/// firings wait for their launch with `reserved`; its transition function
+/// runs on a thread of its own and returns at once, its firing in flight
+/// until it is waited for.
 fn worker(reserved: bool) -> Net {
     let mut b = NetBuilder::new();
     let todo = b.place::<u32>("Todo");
@@ -475,8 +484,9 @@ fn an_import_waits_for_a_firing_of_any_net_inside() {
 
                 match settle {
                     Settle::Cancel => {
-                        // A body that has returned lands as the cancel
-                        // catches up; a reservation is cancelled.
+                        // A transition function that has returned lands as
+                        // the cancel catches up; a reservation is
+                        // cancelled.
                         let ended = net.cancel_in_flight();
                         assert_eq!(ended.len(), 1, "{case}: {ended:?}");
                         let outcome = ended[0].outcome().expect("ended");
@@ -514,9 +524,10 @@ fn an_import_waits_for_a_firing_of_any_net_inside() {
 
 /// A firing cancelled while its function still runs leaves standing what
 /// is reserved in the net whose token that function keeps, reads or
-/// passes on, since no net changes under a running function. An import is
-/// refused for that reservation, and a second cancel does not end it; once
-/// the function has returned, a cancel ends it and the import goes ahead.
+/// passes on, its cancel asked, since no net changes under a running
+/// function. An import is refused for that reservation, and a second cancel
+/// does not end it; once the function has returned, a cancel ends it and the
+/// import goes ahead.
 #[test]
 fn an_import_waits_for_a_reservation_a_running_function_keeps_from_the_cancel() {
     for reads in [false, true] {
@@ -568,7 +579,11 @@ fn an_import_waits_for_a_reservation_a_running_function_keeps_from_the_cancel() 
         gate.arrivals(1);
 
         let ended = net.cancel_in_flight();
-        assert_eq!(ended, [holder], "{case}: only the holder is cancelled");
+        assert_eq!(ended, [holder, reservation.clone()], "{case}");
+        assert!(
+            reservation.is_reserved(),
+            "{case}: only its cancel is asked"
+        );
         assert_eq!(net.abandoned().len(), 1, "{case}: its function still runs");
         let refused_with = |net: &mut Net| match net.import_marking(&Marking::new()) {
             Err(CommandError::Net(NetError::InFlight {
@@ -585,8 +600,13 @@ fn an_import_waits_for_a_reservation_a_running_function_keeps_from_the_cancel() 
             net: String::new(),
         }];
         assert_eq!(refused_with(&mut net), ("Work".to_owned(), at.clone()));
+        assert_eq!(
+            net.cancel_in_flight(),
+            std::slice::from_ref(&reservation),
+            "{case}"
+        );
         assert!(
-            net.cancel_in_flight().is_empty(),
+            reservation.outcome().is_none(),
             "{case}: the reservation stands while the function runs"
         );
         assert_eq!(refused_with(&mut net), ("Work".to_owned(), at.clone()));

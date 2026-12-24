@@ -1,5 +1,5 @@
-//! Arc kinds, bodies over tuples, `transition()`, the transition read API, and
-//! the net id stamped into every place handle.
+//! Arc kinds, functions over tuples, `transition()`, the transition read
+//! API, and the net id stamped into every place handle.
 //!
 //! Nothing here fires: a transition is *declared* in these tests, and the
 //! checks are the ones the compiler and `build()` can make before anything
@@ -127,12 +127,12 @@ fn the_weigh_example_is_wired_as_declared() {
     assert_eq!(
         info.inputs,
         [(inbox.id(), RESET_AT_LEAST_1), (config.id(), READ),],
-        "input arcs keep declaration order, which is the body's parameter order"
+        "input arcs keep declaration order, which is the function's parameter order"
     );
     assert_eq!(
         info.outputs,
         [heavy.id(), light.id(), count.id()],
-        "output places keep declaration order, which is the returned tuple's order"
+        "output arcs keep declaration order, which is the returned tuple's order"
     );
     assert!(info.switched_on);
     assert_eq!(net.transition_named("Weigh"), Some(weigh));
@@ -163,7 +163,8 @@ fn transition_ids_are_handed_out_in_declaration_order() {
     assert_ne!(first, second);
 }
 
-/// One body parameter per arc kind, each with the type that kind produces.
+/// One transition function parameter per arc kind, each with the type that
+/// kind produces.
 #[test]
 fn every_arc_kind_is_accepted_with_its_own_parameter_type() {
     let mut b = NetBuilder::new();
@@ -197,7 +198,7 @@ fn every_arc_kind_is_accepted_with_its_own_parameter_type() {
 }
 
 #[test]
-fn a_body_may_have_no_inputs_or_twelve() {
+fn a_transition_function_may_have_no_inputs_or_twelve() {
     let mut b = NetBuilder::new();
     let p = b.place::<u32>("Numbers");
     // Twelve *distinct* places: a transition reads one place through one
@@ -263,13 +264,14 @@ fn a_body_may_have_no_inputs_or_twelve() {
 }
 
 #[test]
-fn a_body_may_have_no_outputs_or_twelve() {
+fn a_transition_function_may_have_no_outputs_or_twelve() {
     let mut b = NetBuilder::new();
     let p = b.place::<u32>("Numbers");
     // Twelve places: a transition has one output arc to a place.
     let s: Vec<PlaceRef<u32>> = (0..12).map(|i| b.place(format!("Sink {i}"))).collect();
 
-    // Zero outputs: the body must return `()`, never a discarded value.
+    // Zero outputs: the transition function must return `()`, never a
+    // discarded value.
     b.transition(
         "Sink it",
         (TakeArc::new(p).named("p"),),
@@ -304,8 +306,8 @@ fn a_body_may_have_no_outputs_or_twelve() {
     assert_eq!(widths, [0, 12]);
 }
 
-/// What a body gives an output arc is one token, zero or one, or many: the
-/// place's type decides which.
+/// What a transition function gives an output arc is one token, zero or
+/// one, or many: the place's type decides which.
 #[test]
 fn an_output_arc_may_be_given_one_token_maybe_one_or_many() {
     let mut b = NetBuilder::new();
@@ -346,7 +348,7 @@ fn an_output_arc_may_be_given_one_token_maybe_one_or_many() {
 }
 
 #[test]
-fn a_body_may_return_a_result() {
+fn a_transition_function_may_return_a_result() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<Parcel>("Inbox");
     let count = b.place::<u32>("Count");
@@ -372,11 +374,12 @@ fn a_body_may_return_a_result() {
     assert_eq!(net.transitions().count(), 2);
 }
 
-/// Bodies are `Fn` and must be `Send + Sync`: what a body shares with its
-/// host is an `Arc`, a `Mutex` or an atomic, and what it must remember
-/// between firings is a token, here a running total it takes and hands on.
+/// Transition functions are `Fn` and must be `Send + Sync`: what one
+/// shares with its host is an `Arc`, a `Mutex` or an atomic, and what it
+/// must remember between firings is a token, here a running total it takes
+/// and hands on.
 #[test]
-fn a_body_may_capture_state() {
+fn a_transition_function_may_capture_state() {
     let fired = Arc::new(AtomicU32::new(0));
     let seen = Arc::new(std::sync::Mutex::new(Vec::<u32>::new()));
 

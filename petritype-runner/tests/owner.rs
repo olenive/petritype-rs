@@ -49,7 +49,7 @@ fn pipeline(_: &Params) -> Result<Net, LoadError> {
     pipeline_at(None)
 }
 
-/// [`pipeline`], with the bodies of `Double` and `Tally` held at `gate`
+/// [`pipeline`], with the functions of `Double` and `Tally` held at `gate`
 /// when there is one.
 fn pipeline_at(gate: Option<Gate>) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
@@ -70,7 +70,7 @@ fn pipeline_at(gate: Option<Gate>) -> Result<Net, LoadError> {
     b.seed(inbox, [1, 2]);
     b.seed(total, [0]);
     b.seed(notes, ["z".repeat(1500)]);
-    b.serializable_param("limit", Limit(10));
+    b.param("limit", Limit(10));
     let held = gate.clone();
     b.transition(
         "Double",
@@ -148,7 +148,8 @@ fn bumper(_: &Params) -> Result<Net, LoadError> {
     bumper_at(None)
 }
 
-/// [`bumper`], with the body of `Bump` held at `gate` when there is one.
+/// [`bumper`], with the transition function of `Bump` held at `gate` when
+/// there is one.
 fn bumper_at(gate: Option<Gate>) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let ticks = b.place::<u32>("Ticks");
@@ -222,9 +223,10 @@ fn still() -> Value {
 }
 
 /// An owner over some nets: ids `"1"`, `"2"`, ... in order, and each
-/// request followed while a firing is in flight, each body's return fed as
-/// the owner's wake tells it, unless `follow` is off, for a test that holds
-/// a body at a gate and hears its return itself ([`H::let_go`]).
+/// request followed while a firing is in flight, each transition function's
+/// return fed as the owner's wake tells it, unless `follow` is off, for a
+/// test that holds a function at a gate and hears its return itself
+/// ([`H::let_go`]).
 struct H {
     owner: Owner,
     status: StatusCell,
@@ -244,7 +246,7 @@ impl H {
     }
 
     /// An owner over `nets` that writes its status in `status`, which the
-    /// nets' bodies may hold a copy of.
+    /// nets' functions may hold a copy of.
     fn watched(nets: Vec<NetEntry>, status: StatusCell) -> H {
         let mut owner = Owner::new(nets, Arc::clone(&status), Duration::from_secs(30));
         let wakes = Wakes::of(&mut owner);
@@ -273,7 +275,7 @@ impl H {
     }
 
     /// [`loaded`](H::loaded), over `pipeline` and `bumper` with their
-    /// bodies held at `gate`, following no request: the test hears each
+    /// functions held at `gate`, following no request: the test hears each
     /// return itself.
     fn held_at(net: &str, gate: &Gate) -> H {
         let (pipeline, bumper) = (gate.clone(), gate.clone());
@@ -289,7 +291,7 @@ impl H {
         h
     }
 
-    /// Loads `net` with a capacity of four threads.
+    /// Loads `net` with a thread limit of four.
     fn load(&mut self, net: &str) {
         let lines = self.send("load", json!({"net": net, "threads": 4}));
         assert_eq!(
@@ -328,19 +330,21 @@ impl H {
         }))
     }
 
-    /// Opens `gate` for good, waits for the `bodies` held there to return,
-    /// and feeds their return: the lines of their landings. A body that
-    /// comes to the gate later passes at once, so a test that holds another
-    /// lets each through with [`let_one`](H::let_one).
-    fn let_go(&mut self, gate: &Gate, bodies: usize) -> Vec<Value> {
+    /// Opens `gate` for good, waits for the `calls` held there to
+    /// return, and feeds their return: the lines of their landings. A
+    /// transition function that comes to the gate later passes at once, so
+    /// a test that holds another lets each through with
+    /// [`let_one`](H::let_one).
+    fn let_go(&mut self, gate: &Gate, calls: usize) -> Vec<Value> {
         self.wakes.all_taken();
         gate.open();
-        self.wakes.take(bodies);
+        self.wakes.take(calls);
         self.feed(Input::Returned)
     }
 
-    /// Lets one body through `gate`, waits for it to return, and feeds its
-    /// return: the lines of its landing and of what follows it.
+    /// Lets one transition function through `gate`, waits for it to return,
+    /// and feeds its return: the lines of its landing and of what follows
+    /// it.
     fn let_one(&mut self, gate: &Gate) -> Vec<Value> {
         self.wakes.all_taken();
         gate.let_one();
@@ -391,7 +395,7 @@ impl H {
 ///
 /// In a net with no priorities every enabled transition is firable, so an
 /// entry is firable exactly when its degree is above 0 or it waits; and
-/// with four threads no body here waits for one.
+/// with four threads no transition function here waits for one.
 fn degree(enabling_degree: u32, waiting_for_free_token: bool) -> Value {
     json!({"enabling_degree": enabling_degree, "waiting_for_free_token": waiting_for_free_token,
            "firable": enabling_degree > 0 || waiting_for_free_token,
@@ -447,16 +451,16 @@ fn find<'a>(lines: &'a [Value], method: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no {method} in {lines:#?}"))["params"]
 }
 
-fn versions(lines: &[Value]) -> Vec<u64> {
+fn stamps(lines: &[Value]) -> Vec<u64> {
     lines
         .iter()
-        .filter_map(|l| l["params"]["marking_version"].as_u64())
+        .filter_map(|l| l["params"]["marking_stamp"].as_u64())
         .collect()
 }
 
 /// Takes the `duration_ms` out of a notification's params or a log entry
-/// and returns it: the time a body took, read off a real clock, which a
-/// test bounds from below and never pins.
+/// and returns it: the time a transition function took, read off a real
+/// clock, which a test bounds from below and never pins.
 fn took(params: &mut Value) -> f64 {
     params
         .as_object_mut()
@@ -482,7 +486,7 @@ fn launched_at(params: &mut Value) -> String {
 fn describe_works_before_load() {
     let mut h = H::new();
     let d = h.result("describe", json!({}));
-    assert_eq!(d["protocol_version"], 3);
+    assert_eq!(d["protocol_version"], 4);
     assert_eq!(d["runtime"], "rust");
     assert_eq!(d["runtime_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(d["nets"].as_array().unwrap().len(), 6);
@@ -553,15 +557,18 @@ fn load_reports_progress_then_reloaded_then_answers() {
     assert_eq!(tags(&lines), ["load_progress", "reloaded", "#1"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"step": "build", "message": "building pipeline", "marking_version": 0, "running": false})
+        json!({"step": "build", "message": "building pipeline", "marking_stamp": 0,
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[1]["params"],
-        json!({"generation": 1, "reason": "load", "marking_version": 0, "running": false})
+        json!({"generation": 1, "reason": "load", "marking_stamp": 0,
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[2]["result"],
-        json!({"status": "loaded", "generation": 1, "marking_version": 0})
+        json!({"status": "loaded", "generation": 1, "marking_stamp": 0,
+               "running": false, "running_stamp": 0})
     );
 }
 
@@ -621,16 +628,13 @@ fn a_failed_load_keeps_the_previous_net() {
 }
 
 #[test]
-fn generation_and_marking_version_across_load_and_reset() {
+fn generation_and_marking_stamp_across_load_and_reset() {
     let mut h = H::loaded("pipeline");
-    h.send("fire", json!({"wait": true})); // launched, landed: version 2
+    h.send("fire", json!({"wait": true})); // launched, landed: stamp 2
     h.send("switch_off", json!({"transition": "Fail"})); // switched: 3
     let state = h.result("get_state", json!({}));
     assert_eq!(
-        (
-            state["generation"].clone(),
-            state["marking_version"].clone()
-        ),
+        (state["generation"].clone(), state["marking_stamp"].clone()),
         (json!(1), json!(3))
     );
     assert_eq!(
@@ -643,11 +647,13 @@ fn generation_and_marking_version_across_load_and_reset() {
     assert_eq!(tags(&lines), ["reloaded", "#5"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"generation": 2, "reason": "reset", "marking_version": 3, "running": false})
+        json!({"generation": 2, "reason": "reset", "marking_stamp": 3,
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[1]["result"],
-        json!({"status": "reset", "generation": 2, "marking_version": 3})
+        json!({"status": "reset", "generation": 2, "marking_stamp": 3,
+               "running": false, "running_stamp": 0})
     );
     let state = h.result("get_state", json!({}));
     assert_eq!(state["marking"]["places"]["Inbox"]["count"], 2, "rebuilt");
@@ -663,7 +669,8 @@ fn generation_and_marking_version_across_load_and_reset() {
     assert_eq!(lines[1]["params"]["generation"], 3);
     assert_eq!(
         lines[2]["result"],
-        json!({"status": "loaded", "generation": 3, "marking_version": 5})
+        json!({"status": "loaded", "generation": 3, "marking_stamp": 5,
+               "running": false, "running_stamp": 0})
     );
 }
 
@@ -673,7 +680,7 @@ fn generation_and_marking_version_across_load_and_reset() {
 fn get_state_has_the_protocol_shape() {
     let mut h = H::loaded("pipeline");
     let s = h.result("get_state", json!({}));
-    assert_eq!(s["protocol_version"], 3);
+    assert_eq!(s["protocol_version"], 4);
     assert_eq!(s["runtime"], "rust");
     assert_eq!(s["net"], "pipeline");
     assert_eq!(s["running"], false);
@@ -685,7 +692,7 @@ fn get_state_has_the_protocol_shape() {
     assert_eq!(
         s["topology"]["transitions"][0],
         json!({"name": "Double", "detail": {"params": ["owner::Limit"]}, "auto_concurrency": 1,
-               "per_thread": 1, "priority": 0.0, "inline": false, "waits_for_launch": false,
+               "per_thread": 1, "priority": 0.0, "runs": "thread", "waits_for_launch": false,
                "real_time_limit": 300.0, "tries": 1, "switched_off_when_failed": false})
     );
     assert_eq!(s["topology"]["tie_break"], "first_declared");
@@ -726,8 +733,8 @@ fn get_state_has_the_protocol_shape() {
         &json!({"name": "notes", "place": "Notes", "transition": "Tally",
                                   "direction": "in", "does": "read"})
     ));
-    // Two outputs of a body that returns a tuple: each arc by its name, as
-    // any output arc is.
+    // Two outputs of a transition function that returns a tuple: each arc
+    // by its name, as any output arc is.
     assert!(
         arcs.contains(&json!({"name": "mid", "place": "Mid", "transition": "Odd",
                                   "direction": "out", "count": 1}))
@@ -763,8 +770,8 @@ fn get_state_has_the_protocol_shape() {
     );
     assert_eq!(s["abandoned"], json!([]), "no function abandoned");
     assert_eq!(
-        s["capacity"],
-        json!({"threads": 4, "in_use": []}),
+        s["threads"],
+        json!({"limit": 4, "in_use": []}),
         "the threads `load` stated, none in use"
     );
 }
@@ -802,7 +809,7 @@ fn desk(_: &Params) -> Result<Net, LoadError> {
 /// `Serve` back on an empty place, and a firing lists what the reset arc
 /// took, nothing from an empty place, and nothing the survey read. The
 /// survey holds a share of each notice in the firing, so `Serve` runs off
-/// the owner's thread as every outer body does.
+/// the owner's thread as every outer transition function does.
 #[test]
 fn reset_and_survey_arcs_go_out_as_they_are_declared() {
     let mut h = H::over(vec![NetEntry::new("desk", desk)]);
@@ -839,9 +846,9 @@ fn reset_and_survey_arcs_go_out_as_they_are_declared() {
     assert_eq!(
         (
             &lines[3]["params"]["transitions"],
-            &lines[3]["params"]["capacity"]
+            &lines[3]["params"]["threads"]
         ),
-        (&json!({}), &json!({"threads": 4, "in_use": []}))
+        (&json!({}), &json!({"limit": 4, "in_use": []}))
     );
     assert_eq!(
         find(&lines, "launched")["tokens"],
@@ -1157,7 +1164,7 @@ fn a_transitions_consuming_arcs_name_their_tokens_in_the_order_the_topology_list
         if fails {
             let failed = find(&lines, "failed");
             assert_eq!(failed["put_back"], json!(taken), "{case}: {failed}");
-            assert_eq!(failed["kind"], "body", "{case}: {failed}");
+            assert_eq!(failed["kind"], "transition_function", "{case}: {failed}");
         }
 
         let read = |h: &mut H| h.result("get_state", json!({}))["topology"]["arcs"].clone();
@@ -1221,8 +1228,9 @@ fn get_place_tokens_pages() {
     );
     assert_eq!(
         p,
-        json!({"place": "Inbox", "marking_version": 0, "count": 2, "offset": 1, "limit": 5,
-               "tokens": [{"id": "1", "label": "2"}], "has_more": false})
+        json!({"place": "Inbox", "marking_stamp": 0, "count": 2, "offset": 1, "limit": 5,
+               "tokens": [{"id": "1", "label": "2"}], "has_more": false,
+               "running": false, "running_stamp": 0})
     );
     let p = h.result("get_place_tokens", json!({"place": "Inbox", "limit": 1}));
     assert_eq!(
@@ -1244,12 +1252,14 @@ fn get_token_as_json_or_text() {
     let t = h.result("get_token", json!({"id": "1"}));
     assert_eq!(
         t,
-        json!({"id": "1", "place": "Inbox", "type_name": "u32", "kind": "json", "value": 2})
+        json!({"id": "1", "place": "Inbox", "type_name": "u32", "kind": "json", "marking_stamp": 0, "value": 2,
+               "running": false, "running_stamp": 0})
     );
     let t = h.result("get_token", json!({"id": "2"}));
     assert_eq!(
         t,
-        json!({"id": "2", "place": "Total", "type_name": "u64", "kind": "text", "text": "0"})
+        json!({"id": "2", "place": "Total", "type_name": "u64", "kind": "text", "marking_stamp": 0, "text": "0",
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(h.error("get_token", json!({"id": "99"})), "unknown_token");
     assert_eq!(h.error("get_token", json!({"id": "x"})), "unknown_token");
@@ -1277,7 +1287,8 @@ fn a_token_that_holds_a_nan_or_an_infinity_is_text_and_has_no_json() {
         let t = h.result("get_token", json!({ "id": id }));
         assert_eq!(
             t,
-            json!({"id": id, "place": "Readings", "type_name": "f64", "kind": "text", "text": text}),
+            json!({"id": id, "place": "Readings", "type_name": "f64", "kind": "text", "marking_stamp": 0, "text": text,
+                   "running": false, "running_stamp": 0}),
             "no JSON form, where it was json with a null"
         );
     }
@@ -1310,32 +1321,32 @@ fn a_fire_that_waits_reports_launched_and_landed_before_its_answer() {
         lines[0]["params"],
         json!({"firing": 1, "transition": "Double",
                "tokens": [{"arc": "inbox", "place": "Inbox", "id": "0", "does": "take"}],
-               "marking_version": 1, "running": false})
+               "marking_stamp": 1, "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[1]["params"],
         json!({"transitions": {"Double": degree(0, false)},
-               "capacity": {"threads": 4, "in_use": [[1, 1]]},
-               "marking_version": 1, "running": false})
+               "threads": {"limit": 4, "in_use": [[1, 1]]},
+               "marking_stamp": 1, "running": false, "running_stamp": 0})
     );
     assert!(took(&mut lines[2]["params"]) >= 0.0);
     assert_eq!(
         lines[2]["params"],
         json!({"firing": 1, "transition": "Double",
                "produced": [{"arc": "mid", "place": "Mid", "id": "4", "label": "2"}],
-               "marking_version": 2, "running": false})
+               "marking_stamp": 2, "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[3]["params"],
         json!({"transitions": {"Double": degree(1, false), "Tally": degree(1, false)},
-               "capacity": {"threads": 4, "in_use": []},
-               "marking_version": 2, "running": false})
+               "threads": {"limit": 4, "in_use": []},
+               "marking_stamp": 2, "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[4]["result"],
         json!({"firings": [{"firing": 1, "transition": "Double", "status": "landed",
                             "produced": [{"arc": "mid", "place": "Mid", "id": "4", "label": "2"}]}],
-               "marking_version": 2, "running": false})
+               "marking_stamp": 2, "running": false, "running_stamp": 0})
     );
     assert_eq!(
         *h.status.lock().unwrap(),
@@ -1386,14 +1397,15 @@ fn a_fire_with_nothing_enabled_fires_nothing() {
         assert_eq!(
             lines,
             [json!({"id": h.next.to_string(),
-                    "result": {"firings": [], "marking_version": 0, "running": false}})]
+                    "result": {"firings": [], "marking_stamp": 0,
+                    "running": false, "running_stamp": 0}})]
         );
     }
 }
 
-/// A body that reads runs off the owner's thread as every outer body does:
-/// `launched`, and the answer at launch while the body is held, then
-/// `landed` once it returns.
+/// A transition function that reads runs off the owner's thread as every
+/// outer function does: `launched`, and the answer at launch while the
+/// function is held, then `landed` once it returns.
 #[test]
 fn a_reading_firing_is_launched_and_landed_as_any_other() {
     let gate = Gate::new();
@@ -1409,19 +1421,19 @@ fn a_reading_firing_is_launched_and_landed_as_any_other() {
                    {"arc": "ticks", "place": "Ticks", "id": "0", "does": "take"},
                    {"arc": "counter", "place": "Counter", "id": "3", "does": "take"},
                    {"arc": "increment", "place": "Increment", "id": "4", "does": "read"}],
-               "marking_version": 1, "running": false})
+               "marking_stamp": 1, "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[1]["params"],
         json!({"transitions": {"Bump": degree(0, false)},
-               "capacity": {"threads": 4, "in_use": [[1, 1]]},
-               "marking_version": 1, "running": false}),
-        "the counter is out, and the body uses a thread"
+               "threads": {"limit": 4, "in_use": [[1, 1]]},
+               "marking_stamp": 1, "running": false, "running_stamp": 0}),
+        "the counter is out, and the function uses a thread"
     );
     assert_eq!(
         lines[2]["result"],
         json!({"firings": [{"firing": 1, "transition": "Bump"}],
-               "marking_version": 1, "running": false}),
+               "marking_stamp": 1, "running": false, "running_stamp": 0}),
         "answered at launch, with no end yet"
     );
     let mut lines = h.let_go(&gate, 1);
@@ -1432,17 +1444,18 @@ fn a_reading_firing_is_launched_and_landed_as_any_other() {
         lines[0]["params"],
         json!({"firing": 1, "transition": "Bump",
                "produced": [{"arc": "counter", "place": "Counter", "id": "5", "label": "1"}],
-               "marking_version": 2, "running": false})
+               "marking_stamp": 2, "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[1]["params"],
         json!({"transitions": {"Bump": degree(1, false)},
-               "capacity": {"threads": 4, "in_use": []},
-               "marking_version": 2, "running": false})
+               "threads": {"limit": 4, "in_use": []},
+               "marking_stamp": 2, "running": false, "running_stamp": 0})
     );
 }
 
-/// What the status cell held each time a body looked at it, in order.
+/// What the status cell held each time a transition function looked at it,
+/// in order.
 type Sightings = Arc<Mutex<Vec<InFlightNow>>>;
 
 /// The firing in flight longest, as `seen` names it: its transition, and
@@ -1453,14 +1466,14 @@ fn longest(seen: &InFlightNow) -> Option<(String, Option<InnerAddress>)> {
         .map(|longest| (longest.transition.clone(), longest.address.clone()))
 }
 
-/// A body's look at the status cell, written in `seen`.
+/// A transition function's look at the status cell, written in `seen`.
 fn look(status: &StatusCell, seen: &Sightings) -> impl Fn() + Clone + Send + Sync + 'static {
     let (status, seen) = (Arc::clone(status), Arc::clone(seen));
     move || seen.lock().unwrap().push(status.lock().unwrap().clone())
 }
 
-/// One thing to do, `Todo -<transition>-> Done`, whose body looks at the
-/// status cell and, when `fails`, then fails.
+/// One thing to do, `Todo -<transition>-> Done`, whose transition function
+/// looks at the status cell and, when `fails`, then fails.
 fn chore(transition: &str, look: impl Fn() + Send + Sync + 'static, fails: bool) -> Net {
     let mut b = NetBuilder::new();
     let todo = b.place::<u32>("Todo");
@@ -1478,15 +1491,15 @@ fn chore(transition: &str, look: impl Fn() + Send + Sync + 'static, fails: bool)
     b.build().expect("a chore")
 }
 
-/// The `watched` net, whose every body looks at the status cell: `Work` in
-/// the net on the `Desk`, `Climb` in the subnet `Level`, `Stow` in the
-/// subnet `Hold` of the ship on the `Quay`, all inner first, and the outer
-/// `Tally`, which reads `Count` through a read arc and looks once it has
-/// passed `gate`. With `fails`, `Work` fails.
+/// The `watched` net, whose every transition function looks at the status
+/// cell: `Work` in the net on the `Desk`, `Climb` in the subnet `Level`,
+/// `Stow` in the subnet `Hold` of the ship on the `Quay`, all inner first,
+/// and the outer `Tally`, which reads `Count` through a read arc and looks
+/// once it has passed `gate`. With `fails`, `Work` fails.
 ///
-/// A body of a net inside runs within the call that fires it, which names
-/// it before it starts; `Tally` runs on its own thread, named once its
-/// launch has been handled, so it waits at the gate to look after that.
+/// A function of a net inside runs within the call that fires it, which
+/// names it before it starts; `Tally` runs on its own thread, named once
+/// its launch has been handled, so it waits at the gate to look after that.
 fn watched(status: &StatusCell, seen: &Sightings, fails: bool, gate: &Gate) -> NetEntry {
     let look = look(status, seen);
     let gate = gate.clone();
@@ -1522,7 +1535,7 @@ fn watched(status: &StatusCell, seen: &Sightings, fails: bool, gate: &Gate) -> N
 }
 
 #[test]
-fn the_status_names_a_body_in_an_inner_net_with_its_address_while_it_runs() {
+fn the_status_names_a_transition_function_in_an_inner_net_with_its_address_while_it_runs() {
     let status = StatusCell::default();
     let seen = Sightings::default();
     let gate = Gate::new();
@@ -1534,24 +1547,24 @@ fn the_status_names_a_body_in_an_inner_net_with_its_address_while_it_runs() {
 
     for (n, transition) in ["Work", "Climb", "Stow"].into_iter().enumerate() {
         let lines = h.send("fire", json!({"wait": true}));
-        // The body ran on a thread of its own within the fire, which landed
-        // it. Its thread tells of the return after handing over its result,
-        // which may be after the fire answered: waited for here, so that the
-        // next return heard is Tally's.
+        // The transition function ran on a thread of its own within the
+        // fire, which landed it. Its thread tells of the return after
+        // handing over its result, which may be after the fire answered:
+        // waited for here, so that the next return heard is Tally's.
         h.wakes.take(1);
         let fired = answered(&lines);
         assert_eq!(fired["transition"], transition);
         let sightings = seen.lock().unwrap().clone();
-        assert_eq!(sightings.len(), n + 1, "one look per body");
+        assert_eq!(sightings.len(), n + 1, "one look per function");
         assert_eq!(
             (sightings[n].in_flight, sightings[n].abandoned),
             (1, 0),
             "its own firing, counted in the tree"
         );
-        let (name, address) = longest(&sightings[n]).expect("a body runs");
+        let (name, address) = longest(&sightings[n]).expect("a function runs");
         assert_eq!(name, transition);
         // The address the answer gives the same firing.
-        let address = address.expect("a body inside has an address");
+        let address = address.expect("a function inside has an address");
         assert_eq!(serde_json::to_value(&address.path).unwrap(), fired["path"]);
         assert_eq!(address.nested_id, fired["nested_id"]);
         assert_eq!(
@@ -1560,7 +1573,7 @@ fn the_status_names_a_body_in_an_inner_net_with_its_address_while_it_runs() {
             "nothing in flight once {transition} landed"
         );
     }
-    // The outer body: named from its launch until it lands.
+    // The outer transition function: named from its launch until it lands.
     h.follow = false;
     let lines = h.send("fire", json!({}));
     assert_eq!(answered(&lines)["transition"], "Tally");
@@ -1568,14 +1581,14 @@ fn the_status_names_a_body_in_an_inner_net_with_its_address_while_it_runs() {
     assert_eq!(
         longest(&h.status.lock().unwrap()),
         Some(("Tally".to_owned(), None)),
-        "a body of the loaded net has no address"
+        "a function of the loaded net has no address"
     );
     h.let_go(&gate, 1);
     let sightings = seen.lock().unwrap().clone();
     assert_eq!(
         longest(&sightings[3]),
         Some(("Tally".to_owned(), None)),
-        "the body sees itself named"
+        "the function sees itself named"
     );
     assert_eq!(
         *h.status.lock().unwrap(),
@@ -1594,7 +1607,7 @@ fn the_status_names_a_body_in_an_inner_net_with_its_address_while_it_runs() {
 }
 
 #[test]
-fn the_status_names_each_inner_body_of_a_run_and_is_clear_after_a_failure() {
+fn the_status_names_each_inner_transition_function_of_a_run_and_is_clear_after_a_failure() {
     let status = StatusCell::default();
     let seen = Sightings::default();
     let gate = Gate::new();
@@ -1610,9 +1623,9 @@ fn the_status_names_each_inner_body_of_a_run_and_is_clear_after_a_failure() {
         ["inside/Work", "inside/Climb", "inside/Stow", "Tally"],
         "the run's turns, inner first, up to Tally, held"
     );
-    // Each inner body ran on a thread of its own within its turn, which
-    // landed it. Their returns are told after, and are waited for here, so
-    // that the next return heard is Tally's.
+    // Each inner transition function ran on a thread of its own within its
+    // turn, which landed it. Their returns are told after, and are waited
+    // for here, so that the next return heard is Tally's.
     h.wakes.take(3);
     let lines = h.let_go(&gate, 1);
     assert_eq!(tags(&lines).last().unwrap(), "execution_stopped");
@@ -1621,7 +1634,7 @@ fn the_status_names_each_inner_body_of_a_run_and_is_clear_after_a_failure() {
         .unwrap()
         .iter()
         .map(|sighting| {
-            let (name, address) = longest(sighting).expect("a body runs");
+            let (name, address) = longest(sighting).expect("a function runs");
             (name, address.is_some())
         })
         .collect();
@@ -1637,7 +1650,8 @@ fn the_status_names_each_inner_body_of_a_run_and_is_clear_after_a_failure() {
     );
     assert_eq!(*h.status.lock().unwrap(), InFlightNow::default());
 
-    // A body that fails lands too, and the status is cleared.
+    // A transition function that fails lands too, and the status is
+    // cleared.
     let status = StatusCell::default();
     let seen = Sightings::default();
     let mut h = H::watched(
@@ -1661,8 +1675,9 @@ fn the_status_names_each_inner_body_of_a_run_and_is_clear_after_a_failure() {
 
 /// A `load` of a net that has no transition of the name lists the function
 /// the old net abandoned all the same, under its old transition's name and
-/// its generation, refuses to launch while it runs, and tells its return
-/// with that generation.
+/// its generation, refuses to launch while it runs, counts it in the
+/// threads in use, and tells its return with that generation, which frees
+/// its share.
 #[test]
 fn a_load_of_another_net_lists_the_old_function_and_tells_its_return() {
     let gate = Gate::new();
@@ -1690,10 +1705,15 @@ fn a_load_of_another_net_lists_the_old_function_and_tells_its_return() {
         json!([{"firing": 1, "transition": "Double", "generation": 1, "kind": "cancelled",
                 "launched_at": "<time>"}])
     );
+    assert_eq!(state["threads"], json!({"limit": 4, "in_use": [[1, 1]]}));
     assert_eq!(h.error("fire", json!({})), "function_still_running");
 
     let lines = h.let_one(&gate);
-    assert_eq!(tags(&lines), ["function_returned"], "{lines:#?}");
+    assert_eq!(tags(&lines), ["function_returned", "enabled"], "{lines:#?}");
+    assert_eq!(
+        lines[1]["params"]["threads"],
+        json!({"limit": 4, "in_use": []})
+    );
     assert_eq!(
         (
             &lines[0]["params"]["firing"],
@@ -1705,11 +1725,11 @@ fn a_load_of_another_net_lists_the_old_function_and_tells_its_return() {
     assert_eq!(h.result("get_state", json!({}))["abandoned"], json!([]));
 }
 
-/// Every request is handled when it arrives, a body running or not: the
-/// reads see the marking as it stands, with the body's token taken, and a
-/// switch and a second firing are answered at once too.
+/// Every request is handled when it arrives, a transition function running
+/// or not: the reads see the marking as it stands, with the function's
+/// token taken, and a switch and a second firing are answered at once too.
 #[test]
-fn every_request_is_answered_while_a_body_runs() {
+fn every_request_is_answered_while_a_transition_function_runs() {
     let gate = Gate::new();
     let mut h = H::held_at("pipeline", &gate);
     let lines = h.send("fire", json!({})); // #2
@@ -1718,7 +1738,7 @@ fn every_request_is_answered_while_a_body_runs() {
     assert_eq!(
         longest(&h.status.lock().unwrap()),
         Some(("Double".into(), None)),
-        "a body of the loaded net has no inner address"
+        "a function of the loaded net has no inner address"
     );
 
     let s = h.result("get_state", json!({})); // #3
@@ -1732,19 +1752,22 @@ fn every_request_is_answered_while_a_body_runs() {
     );
     let lines = h.send("switch_off", json!({"transition": "Fail"}));
     assert_eq!(tags(&lines), ["switched", "#7"]);
-    assert_eq!(versions(&lines), [2]);
+    assert_eq!(stamps(&lines), [2]);
     // Double's one firing at a time is in flight and nothing else can
     // launch: the net's choice is answered at once, with no firing.
     let lines = h.send("fire", json!({}));
     assert_eq!(
         lines,
-        [json!({"id": "8", "result": {"firings": [], "marking_version": 2, "running": false}})]
+        [
+            json!({"id": "8", "result": {"firings": [], "marking_stamp": 2,
+                   "running": false, "running_stamp": 0}})
+        ]
     );
     assert_eq!(h.send("describe", json!({})).len(), 1, "#9");
 
     let lines = h.let_one(&gate);
     assert_eq!(tags(&lines), ["landed", "enabled"]);
-    assert_eq!(versions(&lines), [3, 3]);
+    assert_eq!(stamps(&lines), [3, 3]);
     // The next firing launches Double again, on the inbox's other number.
     let lines = h.send("fire", json!({}));
     assert_eq!(tags(&lines), ["launched", "enabled", "#10"]);
@@ -1754,12 +1777,12 @@ fn every_request_is_answered_while_a_body_runs() {
     assert_eq!(tags(&h.let_one(&gate)), ["landed", "enabled"]);
 }
 
-/// `reset` and `load` are done at once, a body in flight or not: the
-/// firing is cancelled, its token put back, and a new generation built;
-/// its function, which still runs, keeps every net that replaces the old
-/// one from launching until its return is told.
+/// `reset` and `load` are done at once, a transition function in flight or
+/// not: the firing is cancelled, its token put back, and a new generation
+/// built; its function, which still runs, keeps every net that replaces the
+/// old one from launching until its return is told.
 #[test]
-fn reset_and_load_cancel_a_body_in_flight_and_build_anew() {
+fn reset_and_load_cancel_a_firing_in_flight_and_build_anew() {
     let gate = Gate::new();
     let mut h = H::held_at("pipeline", &gate);
     assert_eq!(
@@ -1772,9 +1795,9 @@ fn reset_and_load_cancel_a_body_in_flight_and_build_anew() {
     assert_eq!(
         lines[0]["params"],
         json!({"firing": 1, "transition": "Double", "kind": "cancelled",
-               "error": "the firing was cancelled in flight", "abandoned": true,
+               "error": "the firing was cancelled before it landed", "abandoned": true,
                "put_back": [{"arc": "inbox", "place": "Inbox", "id": "0"}],
-               "marking_version": 2, "running": false})
+               "marking_stamp": 2, "running": false, "running_stamp": 0})
     );
     assert_eq!(lines[3]["result"]["generation"], 2);
     let lines = h.send("load", json!({"net": "pipeline", "threads": 4}));
@@ -1794,15 +1817,21 @@ fn reset_and_load_cancel_a_body_in_flight_and_build_anew() {
         json!([{"firing": 1, "transition": "Double", "generation": 1, "kind": "cancelled",
                 "launched_at": "<time>"}])
     );
+    assert_eq!(state["threads"], json!({"limit": 4, "in_use": [[1, 1]]}));
     assert_eq!(h.error("fire", json!({})), "function_still_running");
 
     let lines = h.let_one(&gate);
     assert_eq!(
         lines,
-        [json!({"method": "function_returned", "params": {
-            "firing": 1, "transition": "Double", "generation": 1,
-            "marking_version": 3, "running": false}})],
-        "of the first generation, and freeing nothing in the third"
+        [
+            json!({"method": "function_returned", "params": {
+                "firing": 1, "transition": "Double", "generation": 1,
+                "marking_stamp": 3, "running": false, "running_stamp": 0}}),
+            json!({"method": "enabled", "params": {
+                "transitions": {}, "threads": {"limit": 4, "in_use": []},
+                "marking_stamp": 3, "running": false, "running_stamp": 0}})
+        ],
+        "of the first generation, its share free once its return is told"
     );
     let lines = h.send("fire", json!({}));
     assert_eq!(tags(&lines), ["launched", "enabled", "#7"]);
@@ -1818,16 +1847,16 @@ fn start_runs_to_quiescence_and_stops() {
     assert_eq!(t[0], "#2", "answered before the run's notifications");
     assert_eq!(
         lines[0]["result"],
-        json!({"status": "started", "marking_version": 0, "running": true})
+        json!({"status": "started", "marking_stamp": 0, "running": true, "running_stamp": 1})
     );
-    // The whole run follows its answer: each body's return, and each
-    // tick the run asks for, fed as they come.
+    // The whole run follows its answer: each transition function's return,
+    // and each tick the run asks for, fed as they come.
     let all = lines;
     assert_eq!(tags(&all).last().unwrap(), "execution_stopped");
-    let last = versions(&all).into_iter().max().unwrap();
+    let last = stamps(&all).into_iter().max().unwrap();
     assert_eq!(
         all.last().unwrap()["params"],
-        json!({"reason": "no_enabled_transitions", "marking_version": last, "running": false})
+        json!({"reason": "no_enabled_transitions", "marking_stamp": last, "running": false, "running_stamp": 2})
     );
     let fired: Vec<_> = all
         .iter()
@@ -1854,7 +1883,7 @@ fn start_runs_to_quiescence_and_stops() {
         "2026-10-03T09:35:02.413Z"
     );
     // Notifications rose by exactly one each.
-    let v = versions(
+    let v = stamps(
         &all.into_iter()
             .filter(|l| {
                 l.get("method").is_some_and(|m| {
@@ -1876,7 +1905,7 @@ fn a_run_of_reading_firings_launches_each_as_the_last_lands() {
     assert_eq!(tags(&lines), ["#2", "launched", "enabled"]);
     assert!(
         !h.owner.wants_tick(),
-        "a body is out; its landing comes next"
+        "a function is out; its landing comes next"
     );
     for _ in 0..2 {
         assert_eq!(
@@ -1889,11 +1918,11 @@ fn a_run_of_reading_firings_launches_each_as_the_last_lands() {
         tags(&h.let_one(&gate)),
         ["landed", "enabled", "execution_stopped"]
     );
-    assert!(!h.owner.bodies_running(), "no next firing");
+    assert!(!h.owner.functions_running(), "no next firing");
 }
 
 #[test]
-fn stop_is_answered_while_a_body_runs_and_the_body_lands_normally() {
+fn stop_is_answered_while_a_transition_function_runs_and_its_firing_lands_normally() {
     let gate = Gate::new();
     let mut h = H::held_at("pipeline", &gate);
     let lines = h.send("start", json!({}));
@@ -1902,14 +1931,51 @@ fn stop_is_answered_while_a_body_runs_and_the_body_lands_normally() {
     assert_eq!(
         lines,
         [
-            json!({"id": "3", "result": {"status": "stopped", "marking_version": 1, "running": false}})
+            json!({"id": "3", "result": {"status": "stopped", "marking_stamp": 1, "running": false, "running_stamp": 2}})
         ]
     );
     let lines = h.let_go(&gate, 1);
     assert_eq!(tags(&lines), ["landed", "enabled"]);
     assert_eq!(lines[0]["params"]["running"], false);
-    assert!(!h.owner.bodies_running(), "no next firing");
+    assert!(!h.owner.functions_running(), "no next firing");
     assert!(h.tick().is_empty());
+}
+
+/// A request a started net refuses, a malformed one too, has its answer
+/// and nothing beside it: no notification tells of it, and the net runs on
+/// and takes the next.
+#[test]
+fn a_request_a_started_net_refuses_is_told_in_its_answer_alone() {
+    let mut h = H::loaded_still("watcher");
+    h.send("start", json!({}));
+    for (method, params, code) in [
+        (
+            "inject",
+            json!({"place": "Out", "token": 7}),
+            "not_serializable",
+        ),
+        (
+            "inject",
+            json!({"place": "Inbox", "token": "x"}),
+            "invalid_token",
+        ),
+        (
+            "inject",
+            json!({"place": "Nowhere", "token": 7}),
+            "unknown_place",
+        ),
+        ("inject", json!({"token": 7}), "invalid_params"),
+        ("explode", json!({}), "unknown_method"),
+    ] {
+        let lines = h.send(method, params);
+        assert_eq!(tags(&lines), [format!("#{}", h.next)], "{lines:#?}");
+        assert_eq!(lines[0]["error"]["code"], code);
+        assert!(h.tick().is_empty(), "nor later");
+    }
+    h.send("inject", json!({"place": "Inbox", "token": 7}));
+    let s = h.result("get_state", json!({}));
+    assert_eq!(s["running"], true);
+    assert_eq!(s["marking"]["places"]["Out"]["count"], 1);
 }
 
 #[test]
@@ -1919,7 +1985,7 @@ fn a_continuous_net_idles_once_per_spell() {
     assert_eq!(tags(&lines), ["#2", "idle"]);
     assert_eq!(
         lines[1]["params"],
-        json!({"idle_since": "2026-10-03T09:35:02.413Z", "marking_version": 0, "running": true})
+        json!({"idle_since": "2026-10-03T09:35:02.413Z", "marking_stamp": 0, "running": true, "running_stamp": 1})
     );
     assert!(h.tick().is_empty(), "same spell");
     assert!(h.tick().is_empty(), "same spell");
@@ -1932,9 +1998,9 @@ fn a_continuous_net_idles_once_per_spell() {
         ]
     );
     assert_eq!(
-        lines[6]["params"]["capacity"],
-        json!({"threads": 4, "in_use": []}),
-        "the landing frees the body's thread"
+        lines[6]["params"]["threads"],
+        json!({"limit": 4, "in_use": []}),
+        "the landing frees the function's thread"
     );
     assert_eq!(lines.last().unwrap()["params"]["running"], true);
     assert!(h.tick().is_empty());
@@ -1944,7 +2010,7 @@ fn a_continuous_net_idles_once_per_spell() {
 }
 
 #[test]
-fn a_failing_body_stops_a_run() {
+fn a_failing_transition_function_stops_a_run() {
     let mut h = H::loaded("pipeline");
     for t in ["Double", "Tally"] {
         h.send("switch_off", json!({ "transition": t }));
@@ -1968,9 +2034,9 @@ fn a_failing_body_stops_a_run() {
     );
     assert_eq!(
         lines[3]["params"],
-        json!({"firing": 1, "transition": "Fail", "kind": "body", "error": "refused",
+        json!({"firing": 1, "transition": "Fail", "kind": "transition_function", "error": "refused",
                "put_back": [{"arc": "bad", "place": "Bad", "id": "4"}],
-               "marking_version": 5, "running": true})
+               "marking_stamp": 5, "running": true, "running_stamp": 1})
     );
     assert_eq!(
         lines[4]["params"]["transitions"],
@@ -1980,7 +2046,7 @@ fn a_failing_body_stops_a_run() {
     assert_eq!(
         lines[5]["params"],
         json!({"reason": "transition_failed", "error_type": "error", "message": "refused",
-               "marking_version": 5, "running": false})
+               "marking_stamp": 5, "running": false, "running_stamp": 2})
     );
     let launched = lines[1]["params"]["launched_at"].clone();
     let mut log = h.result("get_log", json!({}));
@@ -2098,8 +2164,11 @@ fn nan_and_infinite_priorities_are_left_out_and_a_nan_is_an_error() {
     assert_eq!(s["marking"]["places"]["In"]["count"], 1);
 }
 
+/// A transition function that panics in the run's own turn stops the run
+/// as any failed firing does, `error_type` `"error"`, the panic in its
+/// words.
 #[test]
-fn a_panicking_body_stops_a_run_as_a_panic() {
+fn a_panicking_transition_function_stops_a_run_as_a_failed_firing() {
     let mut h = H::loaded("pipeline");
     for t in ["Double", "Tally"] {
         h.send("switch_off", json!({ "transition": t }));
@@ -2107,8 +2176,49 @@ fn a_panicking_body_stops_a_run_as_a_panic() {
     h.send("inject", json!({"place": "Panics", "token": 1}));
     let lines = h.send("start", json!({}));
     let stopped = find(&lines, "execution_stopped");
-    assert_eq!(stopped["error_type"], "panic");
+    assert_eq!(stopped["error_type"], "error");
     assert!(stopped["message"].as_str().unwrap().contains("kaboom"));
+}
+
+/// The same panic stops a run with the same `error_type` and words
+/// whichever call found its firing failed: the run's own turn, or the
+/// landing of a firing the program fired while the run's turn was held at
+/// a gate.
+#[test]
+fn a_panic_stops_a_run_alike_whichever_call_finds_its_firing_failed() {
+    let stopped = |lines: &[Value]| {
+        let stopped = find(lines, "execution_stopped");
+        (stopped["error_type"].clone(), stopped["message"].clone())
+    };
+    // The run's own turn fires `Boom`.
+    let mut h = H::loaded("pipeline");
+    for t in ["Double", "Tally"] {
+        h.send("switch_off", json!({ "transition": t }));
+    }
+    h.send("inject", json!({"place": "Panics", "token": 1}));
+    let own = stopped(&h.send("start", json!({})));
+
+    // The program fires `Boom` while the run's turn, `Double`, is held.
+    let gate = Gate::new();
+    let mut h = H::held_at("pipeline", &gate);
+    let started = h.send("start", json!({}));
+    assert_eq!(tags(&started), ["#2", "launched", "enabled"]);
+    gate.arrivals(1);
+    h.send("inject", json!({"place": "Panics", "token": 1}));
+    let fired = h.send("fire", json!({"transition": "Boom"}));
+    assert!(
+        !tags(&fired).contains(&"execution_stopped".to_owned()),
+        "{fired:#?}"
+    );
+    h.wakes.take(1);
+    let other = stopped(&h.feed(Input::Returned));
+    assert_eq!(
+        own,
+        (json!("error"), json!("panicked: kaboom")),
+        "the run's own turn"
+    );
+    assert_eq!(other, own, "a landing of the program's firing");
+    h.let_go(&gate, 1);
 }
 
 #[test]
@@ -2130,7 +2240,10 @@ fn a_failing_firing_is_answered_with_its_failure() {
     let failed = &lines[2]["params"];
     assert_eq!(failed["firing"], 1);
     assert_eq!(failed["transition"], "Fail");
-    assert_eq!(failed["kind"], "body", "the body returned an error");
+    assert_eq!(
+        failed["kind"], "transition_function",
+        "the function returned an error"
+    );
     assert_eq!(
         failed["put_back"],
         json!([{"arc": "bad", "place": "Bad", "id": "4"}])
@@ -2138,7 +2251,7 @@ fn a_failing_firing_is_answered_with_its_failure() {
     assert!(failed.get("consumed").is_none());
     assert_eq!(
         lines[4]["result"]["firings"],
-        json!([{"firing": 1, "transition": "Fail", "status": "failed", "kind": "body",
+        json!([{"firing": 1, "transition": "Fail", "status": "failed", "kind": "transition_function",
                 "error": "refused"}]),
         "the answer names the firing with its failure"
     );
@@ -2153,11 +2266,13 @@ fn inject_adds_a_token_and_answers_with_its_id() {
     assert_eq!(tags(&lines), ["added", "#2"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"place": "Inbox", "id": "4", "label": "5", "marking_version": 1, "running": false})
+        json!({"place": "Inbox", "id": "4", "label": "5", "marking_stamp": 1,
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[1]["result"],
-        json!({"status": "injected", "id": "4", "marking_version": 1})
+        json!({"status": "injected", "id": "4", "marking_stamp": 1,
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(
         h.error("inject", json!({"place": "Nope", "token": 1})),
@@ -2178,8 +2293,8 @@ fn inject_adds_a_token_and_answers_with_its_id() {
 }
 
 /// `Jobs -Apply-> Done`, `Apply` reading the `Rule` and of
-/// auto-concurrency 2, its body held at `gate`, and `Change`, which takes
-/// the rule; three jobs.
+/// auto-concurrency 2, its transition function held at `gate`, and
+/// `Change`, which takes the rule; three jobs.
 fn workshop_rules(gate: Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let rule = b.place::<u32>("Rule");
@@ -2209,7 +2324,7 @@ fn workshop_rules(gate: Gate) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// A post office whose counter shares a thread among four bodies and
+/// A post office whose counter shares a thread among four calls and
 /// takes turns, with a subnet `Back Room` that has a selector of its own.
 fn post_office(_: &Params) -> Result<Net, LoadError> {
     let mut inner = NetBuilder::new();
@@ -2251,11 +2366,10 @@ fn post_office(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// How a net settles a conflict, and how many of a transition's bodies
-/// are counted for each thread of the capacity, go out on its topology
-/// (PROTOCOL.md §5.1): the
-/// tie-break always, the selector's name where there is
-/// one, and a net inside a net with its own.
+/// How a net settles a conflict, and how many calls of a transition's
+/// function count as one thread against the thread limit, go out on its
+/// topology (PROTOCOL.md §5.1): the tie-break always, the selector's name
+/// where there is one, and a net inside a net with its own.
 #[test]
 fn a_topology_tells_the_tie_break_the_selector_and_per_thread_of_each_net() {
     let mut h = H::over(vec![NetEntry::new("post-office", post_office)]);
@@ -2344,17 +2458,21 @@ fn switch_on_and_switch_off_send_switched_only_on_change_and_enabled_only_on_cha
     assert_eq!(tags(&lines), ["switched", "enabled", "#2"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"transition": "Double", "switched_on": false, "marking_version": 1, "running": false})
+        json!({"transition": "Double", "switched_on": false, "marking_stamp": 1,
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[1]["params"]["transitions"],
         json!({"Double": degree(0, false)})
     );
-    assert_eq!(lines[2]["result"], json!({"marking_version": 1}));
+    assert_eq!(
+        lines[2]["result"],
+        json!({"marking_stamp": 1, "running": false, "running_stamp": 0})
+    );
     let lines = h.send("switch_off", json!({"transition": "Double"}));
     assert_eq!(
         lines,
-        [json!({"id": "3", "result": {"marking_version": 1}})]
+        [json!({"id": "3", "result": {"marking_stamp": 1, "running": false, "running_stamp": 0}})]
     );
 
     // Off and on again: switched twice, but the enabled set is sent each
@@ -2385,9 +2503,12 @@ fn set_param_reports_param_changed_under_the_request_name() {
     assert_eq!(tags(&lines), ["param_changed", "#2"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"param": "limit", "marking_version": 1, "running": false})
+        json!({"param": "limit", "marking_stamp": 1, "running": false, "running_stamp": 0})
     );
-    assert_eq!(lines[1]["result"], json!({"marking_version": 1}));
+    assert_eq!(
+        lines[1]["result"],
+        json!({"marking_stamp": 1, "running": false, "running_stamp": 0})
+    );
     assert_eq!(
         h.error(
             "set_param",
@@ -2440,7 +2561,7 @@ fn get_log_keeps_firings_by_names_with_seq_from_one() {
 }
 
 #[test]
-fn shutdown_answers_then_exits_even_with_a_body_airborne() {
+fn shutdown_answers_then_exits_even_with_a_transition_function_running() {
     let gate = Gate::new();
     let mut h = H::held_at("pipeline", &gate);
     assert_eq!(
@@ -2476,7 +2597,7 @@ fn bin(_: &Params) -> Result<Net, LoadError> {
     b.serializable(output);
     b.port(input);
     b.port(output);
-    b.serializable_param("lid", Lid(false));
+    b.param("lid", Lid(false));
     b.transition(
         "Move",
         (TakeArc::new(input).named("input"),),
@@ -2537,7 +2658,8 @@ fn depot(_: &Params) -> Result<Net, LoadError> {
     depot_at(None)
 }
 
-/// [`depot`], with the body of `Drive` held at `held` when there is one.
+/// [`depot`], with the transition function of `Drive` held at `held` when
+/// there is one.
 fn depot_at(held: Option<Gate>) -> Result<Net, LoadError> {
     let mut templates = Templates::new();
     templates.register("Bin", bin);
@@ -2739,7 +2861,7 @@ fn nested_places_say_so_and_their_tokens_list_their_nets() {
         truck,
         json!({"name": "bin", "nested_id": truck["nested_id"],
                "path": [{"place": "Lot", "token": "0", "net": "bin"}],
-               "template": "Bin", "count": 2})
+               "template": "Bin", "marking_stamp": 0, "count": 2})
     );
     let yard = held(&state, "Yard");
     assert_eq!(
@@ -2764,6 +2886,87 @@ fn nested_places_say_so_and_their_tokens_list_their_nets() {
     assert!(token.get("path").is_none() && token.get("nested_id").is_none());
 }
 
+/// Wherever a token is listed whole, its `nets` say the `marking_stamp` the
+/// inner net's own state says (PROTOCOL.md §12.2), a net a firing holds,
+/// listed with that firing's tokens, among them; and `get_token` says that
+/// of the net the token is in (§6.5).
+#[test]
+fn an_entry_of_nets_carries_the_stamp_its_net_stands_at() {
+    let gate = Gate::new();
+    let drive = gate.clone();
+    let mut h = H::over(vec![NetEntry::new("depot", move |_: &Params| {
+        depot_at(Some(drive.clone()))
+    })]);
+    h.load("depot");
+    h.follow = false;
+    let state = h.result("get_state", json!({}));
+    let (truck, yard) = (held(&state, "Lot"), held(&state, "Yard"));
+    assert_eq!(
+        (&truck["marking_stamp"], &yard["marking_stamp"]),
+        (&json!(0), &json!(0))
+    );
+    // Two puts into the truck's bin, one into the yard's, four out here.
+    let mut put = Value::Null;
+    for (net, puts) in [(&truck, 2), (&yard, 1)] {
+        for _ in 0..puts {
+            let at = json!({"place": "In", "token": 7, "nested_id": net["nested_id"]});
+            put = h.result("inject", at);
+        }
+    }
+    for _ in 0..4 {
+        h.result("inject", json!({"place": "Parcels", "token": 7}));
+    }
+
+    let own = |h: &mut H, net: &Value| {
+        let of = json!({"nested_id": net["nested_id"]});
+        h.result("get_state", of)["marking_stamp"].clone()
+    };
+    assert_eq!(
+        (own(&mut h, &truck), own(&mut h, &yard)),
+        (json!(2), json!(1))
+    );
+    let stamp = |token: &Value| token["nets"][0]["marking_stamp"].clone();
+    let state = h.result("get_state", json!({}));
+    assert_eq!(state["marking_stamp"], 4);
+    let page = h.result("get_place_tokens", json!({"place": "Lot"}));
+    let found = h.result("query", json!({"places": ["Lot", "Yard"]}));
+    let one = h.result("get_token", json!({"id": "0"}));
+    for (token, expected) in [
+        (&state["marking"]["places"]["Lot"]["tokens"][0], 2),
+        (&state["marking"]["places"]["Yard"]["tokens"][0], 1),
+        (&page["tokens"][0], 2),
+        (&found["matches"][0]["token"], 2),
+        (&found["matches"][1]["token"], 1),
+        (&one, 2),
+    ] {
+        assert_eq!(stamp(token), expected, "{token}");
+    }
+    assert_eq!(one["marking_stamp"], 4, "of the net the truck is in");
+    let inside = h.result(
+        "get_token",
+        json!({"id": put["id"], "nested_id": yard["nested_id"]}),
+    );
+    assert_eq!(inside["marking_stamp"], 1, "of the net named");
+
+    h.send("fire", json!({"transition": "Drive"}));
+    let state = h.result("get_state", json!({}));
+    let flying = &state["transitions"]["Drive"]["in_flight"][0]["tokens"][0];
+    assert_eq!(stamp(flying), 3, "told held, which counts: {flying}");
+    assert_eq!(own(&mut h, &truck), 3);
+    h.let_go(&gate, 1);
+
+    // One level down, in the state of the net around the bin.
+    let mut h = loaded_over("deep");
+    let middle = held(&h.result("get_state", json!({})), "Shelf");
+    let of = json!({"nested_id": middle["nested_id"]});
+    let bin = held(&h.result("get_state", of.clone()), "Box");
+    let at = json!({"place": "In", "token": 7, "nested_id": bin["nested_id"]});
+    h.result("inject", at);
+    let state = h.result("get_state", of);
+    assert_eq!(state["marking_stamp"], 0);
+    assert_eq!(held(&state, "Box")["marking_stamp"], 1);
+}
+
 #[test]
 fn a_path_and_a_nested_id_name_the_same_inner_net() {
     let mut h = loaded_still_over("depot");
@@ -2773,13 +2976,9 @@ fn a_path_and_a_nested_id_name_the_same_inner_net() {
     let by_path = h.result("get_state", json!({"path": truck["path"]}));
     assert_eq!(by_id, by_path);
     assert_eq!(
-        (
-            &by_id["net"],
-            &by_id["generation"],
-            &by_id["marking_version"]
-        ),
+        (&by_id["net"], &by_id["generation"], &by_id["marking_stamp"]),
         (&json!("bin"), &json!(1), &json!(0)),
-        "its name in its token, its first generation, its own version"
+        "its name in its token, its first generation, its own stamp"
     );
     assert_eq!(
         (&by_id["path"], &by_id["nested_id"], &by_id["template"]),
@@ -2808,14 +3007,16 @@ fn a_path_and_a_nested_id_name_the_same_inner_net() {
     );
     assert_eq!(
         page,
-        json!({"place": "In", "marking_version": 0, "count": 2, "offset": 0, "limit": 200,
+        json!({"place": "In", "marking_stamp": 0, "count": 2, "offset": 0, "limit": 200,
                "tokens": [{"id": "0", "label": "1"}, {"id": "1", "label": "2"}],
-               "has_more": false, "path": truck["path"], "nested_id": truck["nested_id"]})
+               "has_more": false, "path": truck["path"], "nested_id": truck["nested_id"],
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(
         h.result("get_token", json!({"id": "1", "path": truck["path"]})),
-        json!({"id": "1", "place": "In", "type_name": "u32", "kind": "json", "value": 2,
-               "path": truck["path"], "nested_id": truck["nested_id"]})
+        json!({"id": "1", "place": "In", "type_name": "u32", "kind": "json", "marking_stamp": 0, "value": 2,
+               "path": truck["path"], "nested_id": truck["nested_id"],
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(
         h.error(
@@ -2847,7 +3048,8 @@ fn the_empty_path_names_the_loaded_net() {
             "inject",
             json!({"place": "Parcels", "token": 7, "path": []})
         ),
-        json!({"status": "injected", "id": "2", "marking_version": 1})
+        json!({"status": "injected", "id": "2", "marking_stamp": 1,
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(
         h.error("step", json!({"path": []})),
@@ -3100,8 +3302,8 @@ fn every_name_can_be_spelt_in_a_path() {
     );
 
     // A firing inside is told under the same path, the enabled set its
-    // launch left too, and the answer says so; its body's thread is the
-    // loaded net's to count.
+    // launch left too, and the answer says so; its transition function's
+    // thread is the loaded net's to count.
     let lines = h.send("fire", json!({"wait": true}));
     assert_eq!(
         tags(&lines),
@@ -3201,11 +3403,11 @@ fn switches_parameters_and_runs_are_the_outer_net_s_alone() {
 }
 
 #[test]
-fn an_inner_event_moves_its_own_net_s_version_and_not_the_outer_one() {
+fn an_inner_event_moves_its_own_net_s_stamp_and_not_the_outer_one() {
     let mut h = loaded_over("depot");
     let state = h.result("get_state", json!({}));
     let truck = held(&state, "Lot");
-    let outer = state["marking_version"].clone();
+    let outer = state["marking_stamp"].clone();
     let lines = h.send(
         "inject",
         json!({"place": "In", "token": 3, "nested_id": truck["nested_id"]}),
@@ -3215,20 +3417,22 @@ fn an_inner_event_moves_its_own_net_s_version_and_not_the_outer_one() {
         lines[0]["params"],
         json!({"path": truck["path"], "nested_id": truck["nested_id"],
                "event": {"method": "added", "params": {"place": "In", "id": "2", "label": "3",
-                                                       "marking_version": 1, "running": false}},
-               "marking_version": outer, "running": false})
+                                                       "marking_stamp": 1,
+                                                       "running": false, "running_stamp": 0}},
+               "marking_stamp": outer, "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[1]["result"],
-        json!({"status": "injected", "id": "2", "marking_version": 1,
-               "path": truck["path"], "nested_id": truck["nested_id"]}),
-        "the version of the net injected into, and its address (PROTOCOL.md §12.3)"
+        json!({"status": "injected", "id": "2", "marking_stamp": 1,
+               "path": truck["path"], "nested_id": truck["nested_id"],
+               "running": false, "running_stamp": 0}),
+        "the stamp of the net injected into, and its address (PROTOCOL.md §12.3)"
     );
     let lines = h.send(
         "inject",
         json!({"place": "In", "token": 4, "path": truck["path"]}),
     );
-    assert_eq!(lines[0]["params"]["event"]["params"]["marking_version"], 2);
+    assert_eq!(lines[0]["params"]["event"]["params"]["marking_stamp"], 2);
     assert_eq!(
         (
             &lines[1]["result"]["path"],
@@ -3237,66 +3441,64 @@ fn an_inner_event_moves_its_own_net_s_version_and_not_the_outer_one() {
         (&truck["path"], &truck["nested_id"]),
         "addressed by its path, it answers with both"
     );
-    assert_eq!(lines[0]["params"]["marking_version"], outer);
+    assert_eq!(lines[0]["params"]["marking_stamp"], outer);
     let state = h.result("get_state", json!({}));
-    assert_eq!(
-        state["marking_version"], outer,
-        "the outer net did not move"
-    );
+    assert_eq!(state["marking_stamp"], outer, "the outer net did not move");
     assert_eq!(
         held(&state, "Lot")["count"],
         4,
         "the hint, read with the outer state"
     );
     assert_eq!(
-        h.result("get_state", json!({"nested_id": truck["nested_id"]}))["marking_version"],
+        h.result("get_state", json!({"nested_id": truck["nested_id"]}))["marking_stamp"],
         2
     );
 }
 
 /// `lines` without the loaded net's `enabled` lines that tell nothing but
-/// its capacity, as a body inside takes a thread and gives it back; each
-/// one taken out is checked to be such.
-fn but_capacity(lines: Vec<Value>) -> Vec<Value> {
+/// its threads in use, as a transition function inside takes a thread and
+/// gives it back; each one taken out is checked to be such.
+fn but_threads(lines: Vec<Value>) -> Vec<Value> {
     lines
         .into_iter()
         .filter(|line| {
             let told = line["method"] == "enabled";
             if told {
                 assert_eq!(line["params"]["transitions"], json!({}), "{line}");
-                assert!(line["params"]["capacity"].is_object(), "{line}");
+                assert!(line["params"]["threads"].is_object(), "{line}");
             }
             !told
         })
         .collect()
 }
 
-/// The loaded net's capacity as an `enabled` tells it when nothing else
-/// changed: a body inside took a thread, or gave it back.
-fn capacity_told(in_use: Value, marking_version: &Value) -> Value {
-    json!({"transitions": {}, "capacity": {"threads": 4, "in_use": in_use},
-           "marking_version": marking_version, "running": false})
+/// The loaded net's threads in use as an `enabled` tells them when nothing
+/// else changed: a transition function inside took a thread, or gave it
+/// back.
+fn threads_told(in_use: Value, marking_stamp: &Value) -> Value {
+    json!({"transitions": {}, "threads": {"limit": 4, "in_use": in_use},
+           "marking_stamp": marking_stamp, "running": false, "running_stamp": 0})
 }
 
 #[test]
 fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
     let mut h = loaded_over("depot");
     let truck = held(&h.result("get_state", json!({})), "Lot");
-    let outer = h.result("switch_off", json!({"transition": "Drive"}))["marking_version"].clone();
+    let outer = h.result("switch_off", json!({"transition": "Drive"}))["marking_stamp"].clone();
 
     let lines = h.send("fire", json!({"wait": true}));
     // Both moments of the inner firing, each in a `nested` line and each
-    // followed by the loaded net's capacity, which the body's thread moves,
-    // and its own net's enabled set: none while Move is in flight, then
-    // Move again.
+    // followed by the loaded net's threads in use, which the transition
+    // function's thread moves, and its own net's enabled set: none while
+    // Move is in flight, then Move again.
     assert_eq!(
         tags(&lines),
         [
             "nested", "enabled", "nested", "nested", "enabled", "nested", "#4"
         ]
     );
-    assert_eq!(lines[1]["params"], capacity_told(json!([[1, 1]]), &outer));
-    assert_eq!(lines[4]["params"], capacity_told(json!([]), &outer));
+    assert_eq!(lines[1]["params"], threads_told(json!([[1, 1]]), &outer));
+    assert_eq!(lines[4]["params"], threads_told(json!([]), &outer));
     let mut lines: Vec<Value> = lines
         .into_iter()
         .filter(|line| line["method"] != "enabled")
@@ -3308,14 +3510,15 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
                "event": {"method": "launched", "params": {
                    "firing": 1, "transition": "Move",
                    "tokens": [{"arc": "input", "place": "In", "id": "0", "does": "take"}],
-                   "marking_version": 1, "running": false}},
-               "marking_version": outer, "running": false})
+                   "marking_stamp": 1, "running": false, "running_stamp": 0}},
+               "marking_stamp": outer, "running": false, "running_stamp": 0})
     );
-    let enabled = |transitions: Value, version: u64| {
+    let enabled = |transitions: Value, stamp: u64| {
         json!({"path": truck["path"], "nested_id": truck["nested_id"],
                "event": {"method": "enabled", "params": {
-                   "transitions": transitions, "marking_version": version, "running": false}},
-               "marking_version": outer, "running": false})
+                   "transitions": transitions, "marking_stamp": stamp,
+                   "running": false, "running_stamp": 0}},
+               "marking_stamp": outer, "running": false, "running_stamp": 0})
     };
     assert_eq!(
         lines[1]["params"],
@@ -3325,7 +3528,7 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
     let mut nested = lines[2]["params"].clone();
     assert!(
         took(&mut nested["event"]["params"]) >= 0.0,
-        "the time the body took"
+        "the time the function took"
     );
     assert_eq!(
         nested,
@@ -3333,8 +3536,8 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
                "event": {"method": "landed", "params": {
                    "firing": 1, "transition": "Move",
                    "produced": [{"arc": "output", "place": "Out", "id": "2", "label": "1"}],
-                   "marking_version": 2, "running": false}},
-               "marking_version": outer, "running": false})
+                   "marking_stamp": 2, "running": false, "running_stamp": 0}},
+               "marking_stamp": outer, "running": false, "running_stamp": 0})
     );
     assert_eq!(
         lines[3]["params"],
@@ -3347,7 +3550,7 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
                             "nested_id": truck["nested_id"], "status": "landed",
                             "produced": [{"arc": "output", "place": "Out", "id": "2",
                                           "label": "1"}]}],
-               "marking_version": outer, "running": false})
+               "marking_stamp": outer, "running": false, "running_stamp": 0})
     );
     let lines = h.send("fire", json!({"wait": true}));
     assert_eq!(
@@ -3366,7 +3569,7 @@ fn a_fire_fires_inside_when_the_outer_net_has_nothing() {
     // The yard's bin holds 5, but the yard is passive.
     assert_eq!(
         h.result("fire", json!({"wait": true})),
-        json!({"firings": [], "marking_version": outer, "running": false})
+        json!({"firings": [], "marking_stamp": outer, "running": false, "running_stamp": 0})
     );
 
     let inner = h.result("get_state", json!({"nested_id": truck["nested_id"]}));
@@ -3531,14 +3734,14 @@ fn an_inner_enabled_set_follows_the_outer_one_and_only_when_it_changed() {
             "#6"
         ]
     );
-    for (at, held_by, version) in [
+    for (at, held_by, stamp) in [
         (1, json!([{"firing": 1, "transition": "Load"}]), 5),
         (5, json!([]), 7),
     ] {
         assert_eq!(
             lines[at]["params"]["event"],
             json!({"method": "held", "params": {
-                "held_by": held_by, "marking_version": version, "running": false}})
+                "held_by": held_by, "marking_stamp": stamp, "running": false, "running_stamp": 0}})
         );
     }
     let lines: Vec<Value> = [0, 2, 3, 4, 6, 7, 8]
@@ -3558,7 +3761,7 @@ fn an_inner_enabled_set_follows_the_outer_one_and_only_when_it_changed() {
     assert_eq!(lines[2]["params"]["event"]["params"]["label"], "7");
     assert_eq!(
         lines[2]["params"]["event"]["params"]["firing"], lines[3]["params"]["firing"],
-        "the body's write is the landing firing's"
+        "the function's write is the landing firing's"
     );
     let produced = &lines[3]["params"]["produced"];
     assert_eq!(produced.as_array().map(Vec::len), Some(1), "{produced}");
@@ -3573,16 +3776,17 @@ fn an_inner_enabled_set_follows_the_outer_one_and_only_when_it_changed() {
     assert_eq!(lines[3]["params"]["firing"], 1, "the depot's first");
     assert_eq!(
         lines[4]["params"],
-        json!({"transitions": {}, "capacity": {"threads": 4, "in_use": []},
-               "marking_version": 4, "running": false})
+        json!({"transitions": {}, "threads": {"limit": 4, "in_use": []},
+               "marking_stamp": 4, "running": false, "running_stamp": 0})
     );
     // Two firings, each `launched` and `landed`, one `added` in the bin,
-    // and the bin held and let go: version 7. An `enabled` moves no
-    // version.
+    // and the bin held and let go: stamp 7. An `enabled` moves no
+    // stamp.
     assert_eq!(
         lines[5]["params"]["event"],
         json!({"method": "enabled", "params": {"transitions": {"Move": degree(1, false)},
-                                                "marking_version": 7, "running": false}})
+                                                "marking_stamp": 7,
+                                                "running": false, "running_stamp": 0}})
     );
 }
 
@@ -3604,7 +3808,7 @@ fn a_net_an_inner_firing_puts_in_an_inner_place_is_known_from_that_firing_on() {
             "nested", "enabled", "nested", "nested", "nested", "enabled", "#2"
         ]
     );
-    let lines = but_capacity(lines);
+    let lines = but_threads(lines);
     assert_eq!(lines[0]["params"]["event"]["method"], "launched");
     assert_eq!(lines[0]["params"]["event"]["params"]["transition"], "Spawn");
     assert_eq!(lines[1]["params"]["event"]["method"], "enabled");
@@ -3625,7 +3829,7 @@ fn a_net_an_inner_firing_puts_in_an_inner_place_is_known_from_that_firing_on() {
         lines[3]["params"]["event"]["params"]["produced"][0]["place"], "Box",
         "the bin's place in the middle net"
     );
-    let lines = but_capacity(h.send("fire", json!({"wait": true})));
+    let lines = but_threads(h.send("fire", json!({"wait": true})));
     assert_eq!(tags(&lines), ["nested", "nested", "nested", "#3"]);
     for (line, method) in lines.iter().zip(["launched", "enabled", "landed"]) {
         assert_eq!(&line["params"]["nested_id"], bin);
@@ -3652,7 +3856,7 @@ fn an_injected_tokens_inner_nets_are_known_from_the_inject_on() {
     h.send("fire", json!({"wait": true}));
     h.send("fire", json!({"wait": true}));
     let truck = json!({"name": "T2", "bin": {"template": "Bin", "marking": {"In": [9]},
-                                            "params": {}, "switched_on": {}}});
+                                            "params": {"lid": false}, "switched_on": {"Move": true}}});
     let lines = h.send("inject", json!({"place": "Gate", "token": truck}));
     assert_eq!(
         tags(&lines),
@@ -3660,7 +3864,7 @@ fn an_injected_tokens_inner_nets_are_known_from_the_inject_on() {
         "nothing announced for the bin"
     );
     let bin = held(&h.result("get_state", json!({})), "Gate");
-    let lines = but_capacity(h.send("fire", json!({"wait": true})));
+    let lines = but_threads(h.send("fire", json!({"wait": true})));
     assert_eq!(tags(&lines), ["nested", "nested", "nested", "#8"]);
     for (line, method) in lines.iter().zip(["launched", "enabled", "landed"]) {
         assert_eq!(line["params"]["nested_id"], bin["nested_id"]);
@@ -3751,7 +3955,7 @@ fn reset_makes_every_old_nested_id_unknown() {
     assert_ne!(fresh["nested_id"], truck["nested_id"]);
     assert_eq!(fresh["path"], json!([step("Lot", "0", "bin")]));
     assert_eq!(
-        h.result("get_state", json!({"nested_id": fresh["nested_id"]}))["marking_version"],
+        h.result("get_state", json!({"nested_id": fresh["nested_id"]}))["marking_stamp"],
         0,
         "a new inner net starts its own count"
     );
@@ -3776,20 +3980,20 @@ fn a_run_fires_inner_nets_and_stops_only_when_nothing_is_enabled_anywhere() {
     assert_eq!(
         lines.last().unwrap(),
         &json!({"method": "execution_stopped", "params": {
-            "reason": "no_enabled_transitions", "marking_version": lines.last().unwrap()["params"]["marking_version"],
-            "running": false}})
+            "reason": "no_enabled_transitions", "marking_stamp": lines.last().unwrap()["params"]["marking_stamp"],
+            "running": false, "running_stamp": 2}})
     );
 }
 
-/// A read addressed into a net that a body holds is answered at once
-/// (PROTOCOL.md §12.3): by its nested id it reaches the bin in the truck
-/// `Drive` took, as it was at the launch, at its version, and says which
-/// firing holds it; an inject by its nested id is `held_by_firing`, naming
-/// that firing; a path through the taken token names no net, since a path
-/// names a net as the marking stands; and an address that names nothing is
-/// `unknown_net` at once, whatever is in flight.
+/// A read addressed into a net that a transition function holds is answered
+/// at once (PROTOCOL.md §12.3): by its nested id it reaches the bin in the
+/// truck `Drive` took, as it was at the launch, at its stamp, and says
+/// which firing holds it; an inject by its nested id is `held_by_firing`,
+/// naming that firing; a path through the taken token names no net, since a
+/// path names a net as the marking stands; and an address that names
+/// nothing is `unknown_net` at once, whatever is in flight.
 #[test]
-fn a_read_of_a_net_whose_token_a_body_holds_is_answered_at_once() {
+fn a_read_of_a_net_whose_token_a_transition_function_holds_is_answered_at_once() {
     let gate = Gate::new();
     let drive = gate.clone();
     let mut h = H::over(vec![NetEntry::new("depot", move |_: &Params| {
@@ -3808,8 +4012,8 @@ fn a_read_of_a_net_whose_token_a_body_holds_is_answered_at_once() {
         lines[1]["params"]["event"],
         json!({"method": "held", "params": {
             "held_by": [{"firing": 1, "transition": "Drive"}],
-            "marking_version": before["marking_version"].as_u64().unwrap() + 1,
-            "running": false}}),
+            "marking_stamp": before["marking_stamp"].as_u64().unwrap() + 1,
+            "running": false, "running_stamp": 0}}),
         "the bin's own stream tells it is held"
     );
     gate.arrivals(1);
@@ -3832,8 +4036,8 @@ fn a_read_of_a_net_whose_token_a_body_holds_is_answered_at_once() {
         "as it was at the launch"
     );
     assert_eq!(
-        held_bin["marking_version"],
-        before["marking_version"].as_u64().unwrap() + 1,
+        held_bin["marking_stamp"],
+        before["marking_stamp"].as_u64().unwrap() + 1,
         "one more, for its `held`"
     );
     for read in [
@@ -3923,9 +4127,10 @@ fn a_read_of_a_net_whose_token_a_body_holds_is_answered_at_once() {
         (
             &after["path"],
             &json!({"method": "held", "params": {
-                "held_by": [], "marking_version": after["marking_version"], "running": false}})
+                "held_by": [], "marking_stamp": after["marking_stamp"],
+                "running": false, "running_stamp": 0}})
         ),
-        "let go where it now rests, at the version a read gives"
+        "let go where it now rests, at the stamp a read gives"
     );
     assert!(
         after.get("held_by").is_none(),
@@ -3944,7 +4149,7 @@ fn an_inner_failure_is_a_failed_firing_and_stops_a_run() {
     );
     h.send("fire", json!({"wait": true}));
     h.send("fire", json!({"wait": true}));
-    let lines = but_capacity(h.send("fire", json!({"wait": true})));
+    let lines = but_threads(h.send("fire", json!({"wait": true})));
     assert_eq!(lines[0]["params"]["event"]["method"], "launched");
     assert_eq!(
         (
@@ -3957,7 +4162,7 @@ fn an_inner_failure_is_a_failed_firing_and_stops_a_run() {
     let failed = &lines[2]["params"];
     assert_eq!(failed["event"]["method"], "failed");
     assert_eq!(failed["event"]["params"]["firing"], 3);
-    assert_eq!(failed["event"]["params"]["kind"], "body");
+    assert_eq!(failed["event"]["params"]["kind"], "transition_function");
     assert_eq!(failed["event"]["params"]["error"], "refused");
     assert_eq!(
         failed["event"]["params"]["put_back"],
@@ -3968,9 +4173,9 @@ fn an_inner_failure_is_a_failed_firing_and_stops_a_run() {
         lines.last().unwrap()["result"],
         json!({"firings": [{"firing": 3, "transition": "Move", "path": truck["path"],
                             "nested_id": truck["nested_id"], "status": "failed",
-                            "kind": "body", "error": "refused"}],
-               "marking_version": lines.last().unwrap()["result"]["marking_version"],
-               "running": false})
+                            "kind": "transition_function", "error": "refused"}],
+               "marking_stamp": lines.last().unwrap()["result"]["marking_stamp"],
+               "running": false, "running_stamp": 0})
     );
     let log = h.result("get_log", json!({"nested_id": truck["nested_id"]}));
     let last = log["entries"].as_array().unwrap().last().unwrap().clone();
@@ -4014,7 +4219,7 @@ fn get_log_keeps_one_ring_and_filters_it_by_the_chain_of_nets() {
         "a path through two bare nets, each step naming its net with the empty string"
     );
 
-    // Depth two: one wrapper, the full path, the innermost net's version.
+    // Depth two: one wrapper, the full path, the innermost net's stamp.
     let lines = h.send(
         "inject",
         json!({"place": "In", "token": 8, "path": leaf["path"]}),
@@ -4027,7 +4232,7 @@ fn get_log_keeps_one_ring_and_filters_it_by_the_chain_of_nets() {
         ),
         (&leaf["path"], &leaf["nested_id"])
     );
-    assert_eq!(lines[0]["params"]["event"]["params"]["marking_version"], 1);
+    assert_eq!(lines[0]["params"]["event"]["params"]["marking_stamp"], 1);
 
     // The middle net's own `Move` first, then its inner net's.
     let lines = h.send("fire", json!({"wait": true}));
@@ -4036,7 +4241,7 @@ fn get_log_keeps_one_ring_and_filters_it_by_the_chain_of_nets() {
         (&first["transition"], &first["nested_id"]),
         (&json!("Move"), &middle["nested_id"])
     );
-    let lines = but_capacity(h.send("fire", json!({"wait": true})));
+    let lines = but_threads(h.send("fire", json!({"wait": true})));
     for (line, method) in lines.iter().zip(["launched", "enabled", "landed"]) {
         assert_eq!(line["params"]["path"], leaf["path"]);
         assert_eq!(line["params"]["event"]["method"], method);
@@ -4104,7 +4309,8 @@ fn zoo(_: &Params) -> Result<Net, LoadError> {
     zoo_at(None)
 }
 
-/// [`zoo`], with the body of `Move` held at `gate` when there is one.
+/// [`zoo`], with the transition function of `Move` held at `gate` when
+/// there is one.
 fn zoo_at(gate: Option<Gate>) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let pen = b.place::<Animal>("Pen");
@@ -4127,8 +4333,8 @@ fn zoo_at(gate: Option<Gate>) -> Result<Net, LoadError> {
         ],
     );
     b.seed(notes, ["counted in spring".to_owned()]);
-    b.serializable_param("wanted", "Bird".to_owned());
-    b.serializable_param("sighted", None::<String>);
+    b.param("wanted", "Bird".to_owned());
+    b.param("sighted", None::<String>);
     b.transition(
         "Move",
         (TakeArc::new(pen).named("pen"),),
@@ -4356,11 +4562,11 @@ fn equality_on_a_key_with_a_fraction_is_refused_and_distinct_lists_numbers() {
 #[test]
 fn under_a_filter_reads_list_and_count_the_matching_tokens() {
     let mut h = zoo_with(&[]);
-    let before = h.result("get_state", json!({}))["marking_version"].clone();
+    let before = h.result("get_state", json!({}))["marking_stamp"].clone();
     let set = h.result("set_filter", json!({ "filter": birds() }));
     assert_eq!(
         set,
-        json!({ "marking_version": before }),
+        json!({ "marking_stamp": before, "running": false, "running_stamp": 0}),
         "it moves nothing"
     );
     let state = h.result("get_state", json!({}));
@@ -4372,7 +4578,7 @@ fn under_a_filter_reads_list_and_count_the_matching_tokens() {
         json!({"count": 1, "matching": 0, "tokens": []}),
         "a place that does not declare the key contributes nothing"
     );
-    assert_eq!(state["marking_version"], before, "versions are the net's");
+    assert_eq!(state["marking_stamp"], before, "stamps are the net's");
     assert_eq!(
         ids(&h.result("get_state", json!({"token_limit": 1})), "Pen"),
         ["0"]
@@ -4383,7 +4589,7 @@ fn under_a_filter_reads_list_and_count_the_matching_tokens() {
     // Cleared: everything again, and no `matching`.
     assert_eq!(
         h.result("set_filter", json!({})),
-        json!({ "marking_version": before })
+        json!({ "marking_stamp": before, "running": false, "running_stamp": 0})
     );
     let state = h.result("get_state", json!({}));
     assert_eq!(ids(&state, "Pen"), ["0", "1", "2", "3"]);
@@ -4440,14 +4646,14 @@ fn under_a_filter_firings_list_the_matching_tokens_and_hidden_stands_in() {
         (&lines[0]["params"]["firing"], &lines[2]["params"]["firing"]),
         (&json!(2), &json!(2))
     );
-    let v = lines[2]["params"]["marking_version"].as_u64().unwrap();
+    let v = lines[2]["params"]["marking_stamp"].as_u64().unwrap();
     assert_eq!(
-        lines[0]["params"]["marking_version"].as_u64().unwrap() + 1,
+        lines[0]["params"]["marking_stamp"].as_u64().unwrap() + 1,
         v,
-        "they move the version as ever"
+        "they move the stamp as ever"
     );
 
-    // An injected mammal is `hidden`, a bird `added`; each moves the version.
+    // An injected mammal is `hidden`, a bird `added`; each moves the stamp.
     let lines = h.send(
         "inject",
         json!({"place": "Pen", "token": {"name": "Mole", "class": "Mammal", "legs": 4}}),
@@ -4455,14 +4661,14 @@ fn under_a_filter_firings_list_the_matching_tokens_and_hidden_stands_in() {
     assert_eq!(
         lines[0],
         json!({"method": "hidden", "params": {"kind": "added", "place": "Pen",
-               "marking_version": v + 1, "running": false}})
+               "marking_stamp": v + 1, "running": false, "running_stamp": 0}})
     );
-    assert_eq!(lines[1]["result"]["marking_version"], v + 1);
+    assert_eq!(lines[1]["result"]["marking_stamp"], v + 1);
     let lines = h.send(
         "inject",
         json!({"place": "Pen", "token": {"name": "Kite", "class": "Bird", "legs": 2}}),
     );
-    assert_eq!(find(&lines, "added")["marking_version"], v + 2);
+    assert_eq!(find(&lines, "added")["marking_stamp"], v + 2);
     assert_eq!(find(&lines, "added")["keys"]["name"], "Kite");
 }
 
@@ -4542,12 +4748,12 @@ fn a_parameter_a_filter_names_brings_tokens_into_and_out_of_view() {
         "out of view first, then into view, each in id order"
     );
     assert_eq!(lines[3]["params"]["keys"]["name"], "Fox");
-    let v = versions(&lines);
+    let v = stamps(&lines);
     assert!(
         v.windows(2).all(|pair| pair[1] == pair[0] + 1),
         "each a state notification: {v:?}"
     );
-    assert_eq!(lines[5]["result"]["marking_version"], v[4]);
+    assert_eq!(lines[5]["result"]["marking_stamp"], v[4]);
     assert_eq!(ids(&h.result("get_state", json!({})), "Pen"), ["1", "3"]);
 
     // A filter that names no parameter: the change brings nothing.
@@ -4768,10 +4974,11 @@ fn query_uses_its_own_filter_or_else_the_connection_s() {
 #[test]
 fn distinct_lists_values_in_order_of_first_appearance() {
     let mut h = zoo_with(&[]);
-    let v = h.result("get_state", json!({}))["marking_version"].clone();
+    let v = h.result("get_state", json!({}))["marking_stamp"].clone();
     assert_eq!(
         h.result("distinct", json!({"key": "class"})),
-        json!({"marking_version": v, "key": "class", "values": ["Bird", "Mammal"]})
+        json!({"marking_stamp": v, "key": "class", "values": ["Bird", "Mammal"],
+               "running": false, "running_stamp": 0})
     );
     h.send(
         "inject",
@@ -4819,7 +5026,7 @@ fn a_failed_firing_tells_what_was_shown_and_shows_it_again() {
     );
     let failed = find(&lines, "failed");
     assert_eq!(failed["put_back"], json!([robin]));
-    assert_eq!(failed["kind"], "body");
+    assert_eq!(failed["kind"], "transition_function");
     assert!(
         failed.get("restored").is_none(),
         "a failed firing's tokens are always back, so nothing tells it"
@@ -4838,14 +5045,14 @@ fn a_failed_firing_tells_what_was_shown_and_shows_it_again() {
     let lines = h.send("fire", json!({"wait": true}));
     assert_eq!(find(&lines, "launched")["tokens"], json!([]));
     assert_eq!(find(&lines, "failed")["put_back"], json!([]));
-    assert_eq!(find(&lines, "failed")["kind"], "body");
+    assert_eq!(find(&lines, "failed")["kind"], "transition_function");
 }
 
-/// `set_filter`, like `query` and `distinct`, is answered while a body
-/// runs, and what is told after it goes through the filter it set: the
-/// landing of a firing launched before it too.
+/// `set_filter`, like `query` and `distinct`, is answered while a
+/// transition function runs, and what is told after it goes through the
+/// filter it set: the landing of a firing launched before it too.
 #[test]
-fn set_filter_and_query_are_answered_while_a_body_runs() {
+fn set_filter_and_query_are_answered_while_a_transition_function_runs() {
     let gate = Gate::new();
     let held = gate.clone();
     let mut h = zoo_over(
@@ -4868,10 +5075,14 @@ fn set_filter_and_query_are_answered_while_a_body_runs() {
     );
     gate.arrivals(1);
     let lines = h.send("query", json!({}));
-    assert_eq!(tags(&lines), ["#5"], "a read, answered while the body runs");
+    assert_eq!(
+        tags(&lines),
+        ["#5"],
+        "a read, answered while the function runs"
+    );
     assert_eq!(
         lines[0]["result"]["count"], 4,
-        "Robin is in the body's hands: three animals and the note"
+        "Robin is in the function's hands: three animals and the note"
     );
     assert_eq!(tags(&h.send("distinct", json!({"key": "class"}))), ["#6"]);
     assert_eq!(
@@ -4910,8 +5121,8 @@ fn a_filter_on_an_inner_net_projects_that_net_alone() {
     );
     assert_eq!(
         set,
-        json!({"marking_version": 0}),
-        "the inner net's version"
+        json!({"marking_stamp": 0, "running": false, "running_stamp": 0}),
+        "the inner net's stamp"
     );
     let inner = h.result("get_state", json!({"nested_id": truck["nested_id"]}));
     assert_eq!(
@@ -4926,8 +5137,8 @@ fn a_filter_on_an_inner_net_projects_that_net_alone() {
     assert_eq!(outer["marking"]["places"]["Lot"]["tokens"][0]["id"], "0");
 
     // Inside, `Move` takes from `In` (hidden) and gives to `Out` (shown).
-    // Its body takes a thread of the loaded net's capacity, which the
-    // loaded net's own `enabled` tells.
+    // Its transition function takes a thread of the loaded net's thread
+    // limit, which the loaded net's own `enabled` tells.
     let lines = h.send("fire", json!({"wait": true}));
     let event = &lines[0]["params"]["event"];
     assert_eq!(event["method"], "launched");
@@ -4935,7 +5146,7 @@ fn a_filter_on_an_inner_net_projects_that_net_alone() {
     assert_eq!(
         (
             &lines[1]["method"],
-            &lines[1]["params"]["capacity"]["in_use"]
+            &lines[1]["params"]["threads"]["in_use"]
         ),
         (&json!("enabled"), &json!([[1, 1]]))
     );
@@ -4953,7 +5164,7 @@ fn a_filter_on_an_inner_net_projects_that_net_alone() {
     assert_eq!(
         lines[0]["params"]["event"],
         json!({"method": "hidden", "params": {"kind": "added", "place": "In",
-               "marking_version": 3, "running": false}})
+               "marking_stamp": 3, "running": false, "running_stamp": 0}})
     );
     let lines = h.send(
         "inject",
@@ -5045,10 +5256,10 @@ fn null_for_an_optional_field_counts_as_absent() {
         h.result("get_state", json!({})),
         "no address: the outer net"
     );
-    let version = h.result("get_state", json!({}))["marking_version"].clone();
+    let stamp = h.result("get_state", json!({}))["marking_stamp"].clone();
     assert_eq!(
         h.result("set_filter", json!({"filter": null})),
-        json!({ "marking_version": version }),
+        json!({ "marking_stamp": stamp, "running": false, "running_stamp": 0}),
         "cleared"
     );
     assert_eq!(h.result("query", json!({}))["count"], 5);
@@ -5079,13 +5290,13 @@ fn null_for_an_optional_field_counts_as_absent() {
         Some(2),
         "Double and Tally"
     );
-    let version = h.result("get_state", json!({}))["marking_version"].clone();
+    let stamp = h.result("get_state", json!({}))["marking_stamp"].clone();
     assert_eq!(
         h.result(
             "set_param",
             json!({"param": "limit", "value": 3, "path": null})
-        )["marking_version"],
-        version.as_u64().unwrap() + 1
+        )["marking_stamp"],
+        stamp.as_u64().unwrap() + 1
     );
     // And `null` params are `{}`.
     let lines = h.send("get_state", Value::Null);
@@ -5142,7 +5353,7 @@ fn a_produced_tokens_inner_nets_are_known_from_its_landing_on() {
     );
     assert_eq!(
         lines[4]["params"],
-        capacity_told(json!([]), &lines[3]["params"]["marking_version"]),
+        threads_told(json!([]), &lines[3]["params"]["marking_stamp"]),
         "the outer net's, for the thread given back"
     );
     assert_eq!(
@@ -5154,7 +5365,7 @@ fn a_produced_tokens_inner_nets_are_known_from_its_landing_on() {
     let inner = h.result("get_state", json!({"nested_id": bin["nested_id"]}));
     assert_eq!(inner["transitions"]["Move"]["enabled"], true);
 
-    let lines = but_capacity(h.send("fire", json!({"wait": true})));
+    let lines = but_threads(h.send("fire", json!({"wait": true})));
     assert_eq!(tags(&lines), ["nested", "nested", "nested", "#6"]);
     assert_eq!(lines[0]["params"]["event"]["method"], "launched");
     assert_eq!(lines[1]["params"]["event"]["method"], "enabled");
@@ -5227,7 +5438,8 @@ fn carousel(params: &Params) -> Result<Net, LoadError> {
     carousel_at(params, None)
 }
 
-/// [`carousel`], with the body of `Spin` held at `gate` when there is one.
+/// [`carousel`], with the transition function of `Spin` held at `gate` when
+/// there is one.
 fn carousel_at(params: &Params, gate: Option<Gate>) -> Result<Net, LoadError> {
     let mut inner = NetBuilder::new();
     let todo = inner.place::<u32>("Todo");
@@ -5406,7 +5618,7 @@ fn a_run_follows_the_loaded_net_s_stepping_rules() {
         };
         h.wakes.take(inside(&lines));
         while firings(&lines).len() < expected.len() {
-            assert!(h.owner.bodies_running(), "{stepping}: a Spin is held");
+            assert!(h.owner.functions_running(), "{stepping}: a Spin is held");
             let more = h.let_one(&gate);
             h.wakes.take(inside(&more));
             lines.extend(more);
@@ -5415,7 +5627,10 @@ fn a_run_follows_the_loaded_net_s_stepping_rules() {
         h.send("stop", json!({}));
         let lines = h.let_go(&gate, 1);
         assert_eq!(firings(&lines), ["Spin"], "{stepping}: the last one lands");
-        assert!(!h.owner.bodies_running(), "{stepping}: and nothing follows");
+        assert!(
+            !h.owner.functions_running(),
+            "{stepping}: and nothing follows"
+        );
     }
 }
 
@@ -5587,10 +5802,10 @@ fn get_state_lists_the_controls_and_the_styles() {
 }
 
 /// A press of a control that fires is a `fire` of its transition: its
-/// launch told first, then its answer at launch with the version after it,
-/// then the landing once the body returns; the firing is logged and counted
-/// as any firing is. A press of any other control tells its events first,
-/// as ordinary notifications, then its answer.
+/// launch told first, then its answer at launch with the stamp after it,
+/// then the landing once the transition function returns; the firing is
+/// logged and counted as any firing is. A press of any other control tells
+/// its events first, as ordinary notifications, then its answer.
 #[test]
 fn press_runs_the_control_and_tells_its_events_first() {
     let mut h = panel_loaded();
@@ -5625,7 +5840,7 @@ fn press_runs_the_control_and_tells_its_events_first() {
     assert_eq!(
         lines[2]["result"],
         json!({"status": "pressed", "firings": [{"firing": 1, "transition": "Flip"}],
-               "marking_version": launched["marking_version"]})
+               "marking_stamp": launched["marking_stamp"], "running": false, "running_stamp": 0})
     );
     let log = h.result("get_log", json!({}));
     assert_eq!(log["entries"][0]["transition"], "Flip");
@@ -5692,10 +5907,11 @@ fn a_press_that_does_nothing_says_why() {
         !message.contains("TransitionId"),
         "a transition is named by its name alone: {message}"
     );
-    assert_eq!(h.result("get_state", json!({}))["marking_version"], 0);
+    assert_eq!(h.result("get_state", json!({}))["marking_stamp"], 0);
     assert_eq!(
         h.result("press", json!({"control": "mode", "value": "b"})),
-        json!({"status": "nothing", "reason": "mode has nothing to do", "marking_version": 0})
+        json!({"status": "nothing", "reason": "mode has nothing to do", "marking_stamp": 0,
+               "running": false, "running_stamp": 0})
     );
 }
 
@@ -5833,9 +6049,9 @@ fn a_net_a_control_puts_in_place_of_another_is_followed() {
     }
 }
 
-// ----- how long an inline body took --------------------------------------------
+// ----- how long an inline transition function took -----------------------------
 
-/// How long each body below takes, at least.
+/// How long each transition function below takes, at least.
 const NAP: Duration = Duration::from_millis(10);
 
 /// [`NAP`] as the wire's `duration_ms`.
@@ -5862,8 +6078,8 @@ fn napping(items: &[u32]) -> Net {
     b.build().expect("the napping net builds")
 }
 
-/// Bodies inside, which the call that fires them waits for, and one of the
-/// loaded net, each taking [`NAP`]: `cot`, a napping net in a token of
+/// Functions inside, which the call that fires them waits for, and one of
+/// the loaded net, each taking [`NAP`]: `cot`, a napping net in a token of
 /// `Cots`, with 1 then 13 in it; `den`, the same net as the subnet of the
 /// subnet place `Den`; and `tender`, whose `Tend` takes a number from
 /// `Ticks` (1, then 13) and reads the `Chart`, sleeping, and refuses 13,
@@ -5932,10 +6148,10 @@ fn ms(value: &Value) -> f64 {
 
 /// A firing inside a token's net and one inside a subnet are waited for
 /// within the `fire` or the tick that fired them: each `landed` and log entry
-/// carries the time the body took, and so does the log entry of one that
-/// failed.
+/// carries the time the transition function took, and so does the log entry
+/// of one that failed.
 #[test]
-fn a_firing_inside_carries_the_time_its_body_took() {
+fn a_firing_inside_carries_the_time_its_transition_function_took() {
     for net in ["cot", "den"] {
         let mut h = sleepy(net);
         let lines = h.send("fire", json!({"wait": true}));
@@ -5968,11 +6184,11 @@ fn a_firing_inside_carries_the_time_its_body_took() {
     }
 }
 
-/// An outer body with a read arc runs off the owner's thread as every
-/// outer body does: it is told as `launched`, then `landed` or `failed`,
-/// and logged as fired or failed.
+/// An outer transition function with a read arc runs off the owner's thread
+/// as every outer function does: it is told as `launched`, then `landed` or
+/// `failed`, and logged as fired or failed.
 #[test]
-fn an_outer_body_with_a_read_arc_is_launched_and_landed() {
+fn an_outer_transition_function_with_a_read_arc_is_launched_and_landed() {
     let mut h = sleepy("tender");
     let lines = h.send("fire", json!({"wait": true}));
     assert_eq!(
@@ -5997,7 +6213,7 @@ fn an_outer_body_with_a_read_arc_is_launched_and_landed() {
     assert_eq!(
         (&lines[2]["params"]["kind"], &lines[2]["params"]["put_back"]),
         (
-            &json!("body"),
+            &json!("transition_function"),
             &json!([{"arc": "ticks", "place": "Ticks", "id": "1"}])
         ),
         "the chart, only read, is not put back"
@@ -6019,10 +6235,10 @@ fn an_outer_body_with_a_read_arc_is_launched_and_landed() {
 }
 
 /// A press that fires is a `fire` of its transition, answered at launch:
-/// the landing that follows carries the time the body took, as any
-/// firing's does.
+/// the landing that follows carries the time the transition function took,
+/// as any firing's does.
 #[test]
-fn a_pressed_firing_carries_the_time_its_body_took() {
+fn a_pressed_firing_carries_the_time_its_transition_function_took() {
     let mut h = sleepy("tender");
     let lines = h.send("press", json!({"control": "tend"}));
     assert_eq!(
@@ -6035,8 +6251,8 @@ fn a_pressed_firing_carries_the_time_its_body_took() {
 // ----- the net's own code panicking ---------------------------------------------
 
 /// A parameter whose `Clone` panics: a parameter arc copies it while its
-/// transition launches, before the body runs.
-#[derive(Debug)]
+/// transition launches, before the transition function runs.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct Brittle;
 
 impl Clone for Brittle {
@@ -6199,11 +6415,11 @@ fn unlucky(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// A key function that panics as a firing lands, on a token the body
-/// passed on, fails that firing: nothing lands, the token is back in `In`
-/// with its id, a run stops on it, and the owner serves on. One that panics
-/// on a token an inject brings refuses it, `invalid_token`, and puts
-/// nothing.
+/// A key function that panics as a firing lands, on a token the transition
+/// function passed on, fails that firing: nothing lands, the token is back
+/// in `In` with its id, a run stops on it, and the owner serves on. One
+/// that panics on a token an inject brings refuses it, `invalid_token`, and
+/// puts nothing.
 #[test]
 fn a_key_function_panicking_fails_a_landing_and_refuses_an_inject() {
     let mut h = H::over(vec![NetEntry::new("unlucky", unlucky)]);
@@ -6224,7 +6440,7 @@ fn a_key_function_panicking_fails_a_landing_and_refuses_an_inject() {
     );
     assert_eq!(
         failed["kind"], "result",
-        "the body returned; its result could not be placed"
+        "the function returned; its result could not be placed"
     );
     let error = failed["error"].as_str().unwrap();
     assert!(

@@ -242,9 +242,9 @@ pub enum Pressed {
     Nothing(String),
     /// A [`Command::Fire`] was applied, a [fire control](Control::fire)'s
     /// say: the firing, at launch, as [`Net::fire`](crate::Net::fire)
-    /// hands it back. Its body runs like any other, and a failure is its
-    /// outcome. For a transition that waits for its launch, the firing is
-    /// reserved.
+    /// hands it back. Its transition function runs like any other, and a
+    /// failure is its outcome. For a transition that waits for its launch,
+    /// the firing is reserved.
     Fired(crate::Firing),
     /// A [`Command::Launch`] was applied, a
     /// [launch control](Control::launch)'s say: the firing, at launch, as
@@ -569,8 +569,8 @@ impl Control {
     /// transition and its action [`Action::Fire`]. A press is a
     /// [`fire`](Net::fire) of it: [`Pressed::Fired`] at launch, and a
     /// transition that cannot launch is refused with the reason,
-    /// [`PressError::Fire`], the net untouched; a body that fails is its
-    /// firing's [`Outcome`](crate::Outcome).
+    /// [`PressError::Fire`], the net untouched; a transition function that
+    /// fails is its firing's [`Outcome`](crate::Outcome).
     pub fn fire(
         name: impl Into<String>,
         label: impl Into<String>,
@@ -832,13 +832,13 @@ impl Net {
     /// [`apply`](Net::apply) does, from inside the net.
     ///
     /// A [`Fire`](Command::Fire) returns at launch with the firing,
-    /// [`Pressed::Fired`], the body running like any other and a failure
-    /// its [`Outcome`](crate::Outcome); a [`Launch`](Command::Launch) and a
-    /// [`Cancel`](Command::Cancel) return theirs, [`Pressed::Launched`] and
-    /// [`Pressed::Cancelled`]; any other command [`Pressed::Applied`], its
-    /// effects ordinary [`Event`](crate::Event)s in the log. A function
-    /// that gives no command is [`Pressed::Nothing`], `<name> has nothing
-    /// to do`.
+    /// [`Pressed::Fired`], the transition function running like any other
+    /// and a failure its [`Outcome`](crate::Outcome); a
+    /// [`Launch`](Command::Launch) and a [`Cancel`](Command::Cancel) return
+    /// theirs, [`Pressed::Launched`] and [`Pressed::Cancelled`]; any other
+    /// command [`Pressed::Applied`], its effects ordinary
+    /// [`Event`](crate::Event)s in the log. A function that gives no
+    /// command is [`Pressed::Nothing`], `<name> has nothing to do`.
     ///
     /// The press itself notices nothing of the net's firings: the function
     /// reads the net as it stands, a firing out of time still in flight.
@@ -877,8 +877,8 @@ impl Net {
     }
 
     /// [`press`](Net::press), a [`Fire`](Command::Fire) or a
-    /// [`Launch`](Command::Launch) judged against the capacity in threads
-    /// `launch` states and, with `launch.wait`, waited for, as
+    /// [`Launch`](Command::Launch) judged against the thread limit `launch`
+    /// states, else the one in force, and, with `launch.wait`, waited for, as
     /// [`apply_with`](Net::apply_with) does. `press` is this with
     /// [`Launch::default()`](crate::Launch).
     ///
@@ -895,6 +895,28 @@ impl Net {
         value: Value,
         launch: crate::Launch,
     ) -> Result<Pressed, PressError> {
+        let command = self.press_asked(name, value)?;
+        self.press_applied(name, command, launch)
+    }
+
+    /// The first moment of [`press_with`](Net::press_with): checks `value`
+    /// against the kind of the control called `name` and asks its function
+    /// for its command, applying nothing. `None` where it gives none.
+    ///
+    /// Hidden: for the runner crate, which answers a panic here as the
+    /// control's own and a panic in [`press_applied`](Net::press_applied)
+    /// as the panic of what its command runs, a fire's or a launch's.
+    ///
+    /// # Errors
+    ///
+    /// [`PressError::UnknownControl`], [`PressError::WrongKind`] and
+    /// [`PressError::Refused`], as [`press`](Net::press) refuses them.
+    ///
+    /// # Panics
+    ///
+    /// If the control's function panics.
+    #[doc(hidden)]
+    pub fn press_asked(&self, name: &str, value: Value) -> Result<Option<Command>, PressError> {
         let control = self
             .controls
             .iter()
@@ -910,7 +932,34 @@ impl Net {
                 reason,
             })?;
         // The function reads the net, and changes nothing of it.
-        let Some(command) = (control.function)(value, self)? else {
+        (control.function)(value, self)
+    }
+
+    /// The second moment of [`press_with`](Net::press_with): applies the
+    /// `command` the control called `name` gave, from inside the net, as
+    /// [`press_with`](Net::press_with) does, `launch` judging a
+    /// [`Fire`](Command::Fire) or a [`Launch`](Command::Launch); for no
+    /// command, [`Pressed::Nothing`], `<name> has nothing to do`.
+    ///
+    /// Hidden: for the runner crate, as [`press_asked`](Net::press_asked)
+    /// is.
+    ///
+    /// # Errors
+    ///
+    /// The net's refusal of the command, under what it was, as
+    /// [`press`](Net::press) refuses it.
+    ///
+    /// # Panics
+    ///
+    /// If what the command runs does, as [`apply`](Net::apply) would.
+    #[doc(hidden)]
+    pub fn press_applied(
+        &mut self,
+        name: &str,
+        command: Option<Command>,
+        launch: crate::Launch,
+    ) -> Result<Pressed, PressError> {
+        let Some(command) = command else {
             return Ok(Pressed::Nothing(format!("{name} has nothing to do")));
         };
         let what = What::of(&command);

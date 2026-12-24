@@ -23,21 +23,21 @@
 //! a door open and no announcement; the cabin closes its doors one at a
 //! time once everyone aboard has settled (`Close Doors`); `Depart` takes
 //! only a vehicle with no door open; `Arrive` opens every door and puts the
-//! announcement up in its own body; `Alight` wants the announcement; and
-//! the cabin takes it down once everyone has gone (`Clear Announcement`),
-//! which leaves it boarding. So the journey runs under unnamed
-//! [`Net::fire`]s, with nothing switched off and no transition picked by
-//! name: the city fires whatever it can, and a cabin gets its turn when
-//! the city can fire nothing, which is exactly when a vehicle is waiting on
-//! what happens inside it. That is the stepping rule
+//! announcement up in its own transition function; `Alight` wants the
+//! announcement; and the cabin takes it down once everyone has gone (`Clear
+//! Announcement`), which leaves it boarding. So the journey runs under
+//! unnamed [`Net::fire`]s, with nothing switched off and no transition
+//! picked by name: the city fires whatever it can, and a cabin gets its
+//! turn when the city can fire nothing, which is exactly when a vehicle is
+//! waiting on what happens inside it. That is the stepping rule
 //! [`Stepping::OuterFirst`], stated on every place that holds vehicles; a
 //! cabin holds no nets, so the city is the one level with a rule to state.
 //! Vehicles go round a fixed loop, `Depot`, `Central`, `Harbour`, `Airport`
 //! and back ([`Location::next`]), unless the net parameter `destination`
 //! names a station; passengers who step off go to `Arrived`, never back to
 //! a platform, or they would board again where they got off. An empty
-//! vehicle closes up and moves on, so once everyone has arrived the vehicles
-//! go on circulating.
+//! vehicle closes up and moves on, so once everyone has arrived the
+//! vehicles go on circulating.
 //!
 //! **The city reaches a cabin only at its ports.** Every net is encapsulated
 //! unless its definition declares it exposed, so from outside it takes tokens
@@ -45,9 +45,10 @@
 //! `Board` puts a passenger in and `Alight` takes one out, and
 //! `Announcements`, `Doors Open` and `Doors Closed`, where `Arrive` opens
 //! the doors and puts the announcement up. Each arc of the city that hands
-//! a body a vehicle names the ports that body reaches, so a drawing of the
-//! city shows every way it reaches into a cabin. The city is encapsulated too: its
-//! one port is `Depot`, where a vehicle comes into service from outside.
+//! a transition function a vehicle names the ports that function reaches,
+//! so a drawing of the city shows every way it reaches into a cabin. The
+//! city is encapsulated too: its one port is `Depot`, where a vehicle comes
+//! into service from outside.
 //!
 //! As two places, the doors show the phase on a drawing of the cabin, and a
 //! vehicle with more doors has more tokens.
@@ -56,9 +57,9 @@ use std::error::Error;
 use std::fmt;
 
 use petritype::{
-    Distribution, Guard, InhibitorArc, Lent, NamedArc, Nested, Net, NetBuilder, NetError,
-    OutputArc, Param, Params, PassOn, PlaceRef, Reach, ReadArc, Stepping, SurveyArc, TakeArc,
-    TemplateError, Templates, TieBreak, TokenId, TransitionId,
+    CarryOn, Guard, InhibitorArc, Lent, NamedArc, Nested, Net, NetBuilder, NetError, OutputArc,
+    Param, Params, PassOn, PlaceRef, Placement, PlacementFunction, Reach, ReadArc, Stepping,
+    SurveyArc, TakeArc, TemplateError, Templates, TieBreak, TokenId, TransitionId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -204,9 +205,9 @@ impl Vehicle {
         })
     }
 
-    /// The vehicle round a stand-in cabin ([`Net::stand_in`]): what a body
-    /// that changes its data builds the new vehicle from, to carry the
-    /// cabin on ([`Lent::carry_on`]).
+    /// The vehicle round a stand-in cabin ([`Net::stand_in`]): what a
+    /// transition function that changes its data builds the new vehicle
+    /// from, to carry the cabin on ([`Lent::carry_on`]).
     pub fn with_stand_in(&self) -> Vehicle {
         Vehicle {
             name: self.name.clone(),
@@ -216,8 +217,8 @@ impl Vehicle {
         }
     }
 
-    /// A place of the cabin by name, typed: a body that reaches inside knows
-    /// the templates' place names, not their handles.
+    /// A place of the cabin by name, typed: a transition function that
+    /// reaches inside knows the templates' place names, not their handles.
     pub fn place(&self, name: &'static str) -> Result<PlaceRef<String>, TransitError> {
         self.cabin
             .place_ref::<String>(name)
@@ -327,8 +328,8 @@ fn empty(place: PlaceRef<String>, name: &str) -> NamedArc<InhibitorArc<String>> 
 /// doors, `Doors Open` and `Doors Closed`, one token per door, the door's
 /// name. A door open and no announcement standing is boarding; a door open
 /// and an announcement standing is alighting; every door closed is under
-/// way. All three are ports, since `Arrive`, a body of the city, opens the
-/// doors and puts the announcement up.
+/// way. All three are ports, since `Arrive`, a transition function of the
+/// city, opens the doors and puts the announcement up.
 #[derive(Clone, Copy)]
 struct Control {
     announcements: PlaceRef<String>,
@@ -357,9 +358,9 @@ impl Control {
 /// where the template has seats, and `capacity`.
 fn parameters(b: &mut NetBuilder, seats: Option<usize>, capacity: usize) {
     if let Some(seats) = seats {
-        b.serializable_param("seats", SeatCount(seats));
+        b.param("seats", SeatCount(seats));
     }
-    b.serializable_param("capacity", Capacity(capacity));
+    b.param("capacity", Capacity(capacity));
 }
 
 /// `Sit`'s guard: fewer are seated than the cabin has seats.
@@ -539,7 +540,9 @@ pub fn deck(params: &Params) -> Result<Net, BoxedError> {
 /// three are its ports.
 pub fn pod(params: &Params) -> Result<Net, BoxedError> {
     let seats = number(params, "seats", 4)?;
-    let capacity = number(params, "capacity", seats)?;
+    // Built from the seats alone, as the Python twin builds it: a pod
+    // whose capacity was set since says so in what it was built with.
+    let capacity = seats;
     let mut b = NetBuilder::new();
     b.tie_break(tie_break(params)?);
     let door = port(&mut b, "Door");
@@ -597,7 +600,7 @@ pub const WAITING: [(Location, &[&str]); 3] = [
     (Location::Harbour, &["Finn", "Gwen"]),
 ];
 
-/// What a body that reaches inside a vehicle can find wrong.
+/// What a transition function that reaches inside a vehicle can find wrong.
 #[derive(Debug)]
 pub enum TransitError {
     /// The vehicle's cabin has no such place: a template without it.
@@ -681,8 +684,8 @@ pub fn front_cabin(net: &Net, place: PlaceRef<Vehicle>) -> Option<&Net> {
     (!nets.is_empty()).then(|| nets.remove(0).1)
 }
 
-// The city's guards: each asks for the vehicle its arc would hand the body,
-// and reads its cabin.
+// The city's guards: each asks for the vehicle its arc would hand the
+// transition function, and reads its cabin.
 
 /// `Board`'s guard: the vehicle is boarding (a door open, no announcement
 /// standing) and has room (everyone in the cabin, door included, below
@@ -759,7 +762,7 @@ pub fn build_city_tied(
         b.serializable(place);
     }
     b.port(stations.at(Location::Depot));
-    b.serializable_param("destination", Destination(destination));
+    b.param("destination", Destination(destination));
 
     b.seed(
         stations.at(Location::Depot),
@@ -814,8 +817,8 @@ pub fn build_city_tied(
         let station = stations.at(location);
         b.transition(
             format!("Alight {location}"),
-            // The body removes the one passenger at the door, and puts none
-            // there.
+            // The transition function removes the one passenger at the
+            // door, and puts none there.
             (TakeArc::new(station)
                 .reaching([Reach::new("Door").removes(1)])
                 .named("vehicle"),),
@@ -868,10 +871,26 @@ pub fn build_city_tied(
         .guard(Guard::function("can_depart", ("vehicle",), can_depart))
         .id()
     });
+    // One output arc into each station, a vehicle arriving along the one
+    // for its destination: the transition function says where it arrives,
+    // and the placement function `route_arrival` puts it along that arc.
+    let arrivals = (
+        stations.at(Location::Depot).named("depot").at_most(1),
+        stations.at(Location::Central).named("central").at_most(1),
+        stations.at(Location::Harbour).named("harbour").at_most(1),
+        stations.at(Location::Airport).named("airport").at_most(1),
+    );
+    let arriving = [
+        arrivals.0.arc_ref(),
+        arrivals.1.arc_ref(),
+        arrivals.2.arc_ref(),
+        arrivals.3.arc_ref(),
+    ];
     let arrive = b
         .transition(
             "Arrive",
-            // The body removes every closed door, and puts none back there.
+            // The transition function removes every closed door, and puts
+            // none back there.
             (TakeArc::new(in_transit)
                 .reaching([
                     Reach::new("Doors Closed").removes_at_most_any(),
@@ -879,13 +898,8 @@ pub fn build_city_tied(
                     "Announcements".into(),
                 ])
                 .named("vehicle"),),
-            (
-                stations.at(Location::Depot).named("depot").at_most(1),
-                stations.at(Location::Central).named("central").at_most(1),
-                stations.at(Location::Harbour).named("harbour").at_most(1),
-                stations.at(Location::Airport).named("airport").at_most(1),
-            ),
-            move |vehicle: Lent<Vehicle>| -> Result<Distribution, TransitError> {
+            arrivals,
+            (|vehicle: Lent<Vehicle>| -> Result<(Location, CarryOn<Vehicle>), TransitError> {
                 let destination =
                     vehicle
                         .destination
@@ -919,9 +933,14 @@ pub fn build_city_tied(
                     destination: None,
                     ..vehicle.with_stand_in()
                 };
-                let arrived = vehicle.carry_on(standing);
-                Ok(Distribution::new().to(stations.at(destination), arrived))
-            },
+                Ok((destination, vehicle.carry_on(standing)))
+            })
+            .placement_function(
+                "route_arrival",
+                move |(destination, arrived): (Location, CarryOn<Vehicle>)| {
+                    Placement::new().along(&arriving[destination as usize], arrived)
+                },
+            ),
         )
         .id();
 

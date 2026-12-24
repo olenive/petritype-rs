@@ -12,8 +12,8 @@ use std::fmt;
 
 use petritype::{
     Event, Filter, FiringFailed, Guard, InhibitorArc, Launch, Lent, Net, NetBuilder, NetError,
-    Param, Parameter, PassOnAll, PlaceRef, Reach, ReadArc, ResetArc, SurveyArc, TakeArc,
-    TransitionId,
+    Param, Parameter, PassOnAll, PlaceRef, Placement, PlacementFunction, Reach, ReadArc, ResetArc,
+    SurveyArc, TakeArc, TransitionId,
 };
 use petritype_dot::{Highlight, RankDir, Style, dot, dot_with};
 
@@ -26,11 +26,7 @@ struct Cfg(u32);
 #[derive(Debug, Clone, PartialEq)]
 struct Tally(u32);
 
-/// A parameter type, which a diagram names but never prints.
-#[derive(Clone)]
-struct ApiToken(String);
-
-/// A body's refusal, so that a firing can fail on purpose.
+/// A transition function's refusal, so that a firing can fail on purpose.
 #[derive(Debug)]
 struct Refused;
 
@@ -328,7 +324,7 @@ fn a_failed_event_outlines_in_red() {
     let mut net = b.build().expect("the net builds");
     net.record_events(true);
 
-    fire_and_wait(&mut net, None).expect_err("the body refuses");
+    fire_and_wait(&mut net, None).expect_err("the function refuses");
     let failed = net.drain_events().next_back().expect("one Failed event");
     let highlight = Highlight::from_event(&failed).expect("a firing");
     assert!(highlight.failed);
@@ -423,10 +419,10 @@ fn every_arc_kind_has_its_own_attributes() {
         text.contains("  p3 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1];\n"),
         "a read arc lends without consuming",
     );
-    // Two outputs of a body that returns a tuple, and no name on either: a
-    // body's result is given per output arc by name, which the inspector
-    // shows. An arc of one new token has no words; one that passes on says
-    // whose tokens at its head.
+    // Two outputs of a transition function that returns a tuple, and no
+    // name on either: a function's result is given per output arc by name,
+    // which the inspector shows. An arc of one new token has no words; one
+    // that passes on says whose tokens at its head.
     assert!(text.contains("  t0 -> p4 [color=black, penwidth=1];\n"));
     assert!(
         text.contains("  t0 -> p5 [color=black, penwidth=1, headlabel=\"passes on batch\"];\n")
@@ -560,8 +556,9 @@ fn a_keyed_arc_is_dashed_with_no_words_on_it() {
 }
 
 /// Two take arcs of one transition on one place are two
-/// arrows, each drawn as itself: a take arc with its own filter, and both
-/// outlined by a firing that took a token through each.
+/// arrows, each drawn as itself: a take arc with its own filter and its
+/// name, since it shares its place, and both outlined by a firing that took
+/// a token through each.
 #[test]
 fn two_arcs_on_one_place_are_two_arrows() {
     let mut b = NetBuilder::new();
@@ -594,8 +591,8 @@ fn two_arcs_on_one_place_are_two_arrows() {
     assert_eq!(
         arrows(&dot(&net)),
         [
-            "  p0 -> t0 [style=dashed, color=black, penwidth=1];",
-            "  p0 -> t0 [style=dashed, color=black, penwidth=1];",
+            "  p0 -> t0 [style=dashed, color=black, penwidth=1, label=\"hall\"];",
+            "  p0 -> t0 [style=dashed, color=black, penwidth=1, label=\"hall_2\"];",
         ]
     );
 
@@ -611,6 +608,130 @@ fn two_arcs_on_one_place_are_two_arrows() {
     assert!(
         lit.iter().all(|line| line.contains("color=magenta")),
         "{lit:?}"
+    );
+}
+
+/// `Dance` takes a lady and a gentleman from `Ballroom` and passes both
+/// back: the two take arcs and the two output arcs share the place, each
+/// with another of its transition in the same direction, so each has its
+/// name written at it.
+#[test]
+fn the_drawing_of_dance_writes_the_name_of_each_arc_that_shares_its_place() {
+    let mut b = NetBuilder::new();
+    let hall = b.place::<(String, String)>("Ballroom");
+    b.key(hall, "role", |(_, role): &(String, String)| role.clone());
+    b.transition(
+        "Dance",
+        (
+            TakeArc::new(hall)
+                .filter(Filter::equal("role", "lady"))
+                .named("lady"),
+            TakeArc::new(hall)
+                .filter(Filter::equal("role", "gentleman"))
+                .named("gentleman"),
+        ),
+        (
+            hall.named("lady_back").passing_on("lady"),
+            hall.named("gentleman_back").passing_on("gentleman"),
+        ),
+        |a: Lent<(String, String)>, c: Lent<(String, String)>| (a.pass_on(), c.pass_on()),
+    );
+    let text = dot(&b.build().unwrap());
+    assert_eq!(
+        lines_for(&text, "p0 -> t0"),
+        [
+            "  p0 -> t0 [style=dashed, color=black, penwidth=1, label=\"lady\"];",
+            "  p0 -> t0 [style=dashed, color=black, penwidth=1, label=\"gentleman\"];",
+        ]
+    );
+    assert_eq!(
+        lines_for(&text, "t0 -> p0"),
+        [
+            "  t0 -> p0 [color=black, penwidth=1, headlabel=\"passes on lady\", label=\"lady_back\"];",
+            "  t0 -> p0 [color=black, penwidth=1, headlabel=\"passes on gentleman\", \
+             label=\"gentleman_back\"];",
+        ]
+    );
+}
+
+/// Graphviz reads the name written at each arc that shares its place, two
+/// take arcs on `P` and two output arcs into `Q`, and draws it. Skipped
+/// where Graphviz is not installed.
+#[test]
+fn graphviz_draws_the_name_of_each_arc_that_shares_its_place() {
+    let mut b = NetBuilder::new();
+    let p = b.place::<u32>("P");
+    let q = b.place::<u32>("Q");
+    b.transition(
+        "T",
+        (TakeArc::new(p).named("x"), TakeArc::new(p).named("y")),
+        (
+            q.named("from_x").passing_on("x"),
+            q.named("from_y").passing_on("y"),
+        ),
+        |x: Lent<u32>, y: Lent<u32>| (x.pass_on(), y.pass_on()),
+    );
+    let text = dot(&b.build().expect("the net builds"));
+    let Some(svg) = graphviz_svg(&text) else {
+        eprintln!("dot is not installed; skipped");
+        return;
+    };
+    for name in ["x", "y", "from_x", "from_y"] {
+        assert!(svg.contains(&format!(">{name}</text>")), "{name}: {svg}");
+    }
+}
+
+/// An arc is named only beside another arc of its transition in the same
+/// direction: `T` takes from `P` and `Q` and puts into `Q` and `P`, and `U`
+/// takes from `P` too, and no arc carries a `label`. A take beside two
+/// inhibitor arcs on one place is not named either, and a take and a read
+/// beside an inhibitor arc are named, the inhibitor arc not.
+#[test]
+fn an_arc_is_named_only_beside_another_of_its_transition_that_takes_or_reads() {
+    let mut b = NetBuilder::new();
+    let p = b.place::<u32>("P");
+    let q = b.place::<u32>("Q");
+    b.transition(
+        "T",
+        (TakeArc::new(p).named("x"), TakeArc::new(q).named("y")),
+        (q.named("a"), p.named("b").passing_on("y")),
+        |x: Lent<u32>, y: Lent<u32>| (*x, y.pass_on()),
+    );
+    b.transition("U", (TakeArc::new(p).named("u"),), (), |_: Lent<u32>| ());
+    let text = dot(&b.build().unwrap());
+    let arcs = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| line.contains(" -> ") && line.contains(" label=\""))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert!(arcs(&text).is_empty(), "{text}");
+
+    let mut b = NetBuilder::new();
+    let p = b.place::<u32>("P");
+    let q = b.place::<u32>("Q");
+    let out = b.place::<u32>("Out");
+    b.transition(
+        "T",
+        (
+            TakeArc::new(p).named("x"),
+            ReadArc::new(p).named("y"),
+            TakeArc::new(q).named("z"),
+        ),
+        (out.named("out"),),
+        |x: Lent<u32>, _: &u32, _: Lent<u32>| (*x,),
+    )
+    .inhibitor(InhibitorArc::new(p).count(3).named("stop"))
+    .inhibitor(InhibitorArc::new(q).count(2).named("full"))
+    .inhibitor(InhibitorArc::new(q).count(3).named("fuller"));
+    let text = dot(&b.build().unwrap());
+    assert_eq!(
+        arcs(&text),
+        [
+            "  p0 -> t0 [color=black, penwidth=1, label=\"x\"];",
+            "  p0 -> t0 [style=dotted, color=dimgray, arrowhead=normal, penwidth=1, label=\"y\"];",
+        ],
+        "{text}"
     );
 }
 
@@ -679,18 +800,18 @@ fn parameters_are_a_last_label_line_of_their_names_in_angle_brackets() {
     let mut b = NetBuilder::new();
     let urls = b.place::<String>("Urls");
     let pages = b.place::<String>("Pages");
-    b.param("api_token", ApiToken(String::from("secret")));
-    b.param("cfgs", vec![Cfg(1)]);
+    b.param("site", String::from("elsewhere"));
+    b.param("factors", vec![1_u32]);
     b.transition(
         "Fetch",
         (
             TakeArc::new(urls).named("urls"),
-            Param::<ApiToken>::named("api_token"),
-            Param::<Vec<Cfg>>::named("cfgs"),
+            Param::<String>::named("site"),
+            Param::<Vec<u32>>::named("factors"),
         ),
         (pages.named("pages"),),
-        |url: Lent<String>, token: ApiToken, cfgs: Vec<Cfg>| {
-            (format!("{}/{}/{}", *url, token.0, cfgs.len()),)
+        |url: Lent<String>, site: String, factors: Vec<u32>| {
+            (format!("{}/{}/{}", *url, site, factors.len()),)
         },
     );
     let net = b.build().expect("the net builds");
@@ -698,20 +819,21 @@ fn parameters_are_a_last_label_line_of_their_names_in_angle_brackets() {
     let line = lines_for(&dot(&net), "t0")[0].to_owned();
     assert!(
         line.ends_with(
-            "label=\"Fetch\\n<api_token, cfgs>\", tooltip=\"Fetch: the transition's name\\n\
-             <api_token, cfgs>: parameters the body reads\"];"
+            "label=\"Fetch\\n<site, factors>\", tooltip=\"Fetch: the transition's name\\n\
+             <site, factors>: parameters the transition function reads\"];"
         ),
-        "the names, in the body's order: {line}",
+        "the names, in the function's order: {line}",
     );
     // A parameter is not an arc: the transition still has exactly two.
     assert_eq!(dot(&net).matches(" -> ").count(), 2);
-    // And the value is never printed, secret or not.
-    assert!(!dot(&net).contains("secret"));
+    // And the value is never printed.
+    assert!(!dot(&net).contains("elsewhere"));
 }
 
 /// Two parameters of one type are two names; a parameter that only the
-/// guard asks for is not on the line, which lists what the body is handed,
-/// and a body handed none has no line. The guard keeps the square brackets.
+/// guard asks for is not on the line, which lists what the transition
+/// function is handed, and a transition function handed none has no line.
+/// The guard keeps the square brackets.
 #[test]
 fn two_parameters_of_one_type_are_two_names_and_a_guard_s_alone_are_not_drawn() {
     let mut b = NetBuilder::new();
@@ -798,9 +920,9 @@ fn auto_concurrency_above_one_is_drawn_straight_after_the_name() {
     assert!(
         text.contains(concat!(
             r#"label="Cook\n×3\n[open]\n<rush>", tooltip="Cook: the transition's name\n"#,
-            r#"×3: auto-concurrency, up to 3 firings in flight at once\n"#,
+            r#"×3: auto-concurrency, up to 3 firings reserved, in flight or between tries at once\n"#,
             r#"[open]: guard, which must pass for the transition to be enabled\n"#,
-            r#"<rush>: parameters the body reads"];"#,
+            r#"<rush>: parameters the transition function reads"];"#,
         )),
         "{text}"
     );
@@ -819,16 +941,68 @@ fn auto_concurrency_above_one_is_drawn_straight_after_the_name() {
     assert!(
         svg.contains(
             "xlink:title=\"Cook: the transition&#39;s name&#10;\
-             ×3: auto&#45;concurrency, up to 3 firings in flight at once&#10;\
+             ×3: auto&#45;concurrency, up to 3 firings reserved, in flight or between tries at once&#10;\
              [open]: guard, which must pass for the transition to be enabled&#10;\
-             &lt;rush&gt;: parameters the body reads\""
+             &lt;rush&gt;: parameters the transition function reads\""
         ),
         "{svg}"
     );
 }
 
-/// How many bodies count for each thread is a row when it is not 1, straight
-/// after the auto-concurrency and before the priority.
+/// A transition whose function has a placement function draws it by its
+/// name, `placement route`, straight after its guard, beside the
+/// parameters' line; one without draws no such row.
+#[test]
+fn a_placement_function_is_drawn_by_its_name_after_the_guard() {
+    let mut b = NetBuilder::new();
+    let orders = b.place::<f64>("Orders");
+    let small = b.place::<f64>("Small");
+    let large = b.place::<f64>("Large");
+    b.param("rush", false);
+    let (to_small, to_large) = (
+        small.named("small").at_most(1),
+        large.named("large").at_most(1),
+    );
+    let (small_arc, large_arc) = (to_small.arc_ref(), to_large.arc_ref());
+    b.transition(
+        "Sort",
+        (
+            TakeArc::new(orders).named("order"),
+            Param::<bool>::named("rush"),
+        ),
+        (to_small, to_large),
+        (|order: Lent<f64>, _: bool| *order).placement_function("route", move |order: f64| {
+            Placement::new().along(if order < 5.0 { &small_arc } else { &large_arc }, order)
+        }),
+    )
+    .guard(Guard::function("open", ("rush",), |rush: &bool| !*rush));
+    b.transition(
+        "Serve",
+        (TakeArc::new(small).named("plate"),),
+        (),
+        |_: Lent<f64>| (),
+    );
+    let net = b.build().expect("the net builds");
+    let text = dot(&net);
+    assert!(
+        text.contains(concat!(
+            r#"label="Sort\n[open]\nplacement route\n<rush>", tooltip="Sort: the transition's name\n"#,
+            r#"[open]: guard, which must pass for the transition to be enabled\n"#,
+            r#"placement route: placement function, which says along which output arc each token "#,
+            r#"goes and in what order they land\n"#,
+            r#"<rush>: parameters the transition function reads"];"#,
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"label="Serve", tooltip="Serve: the transition's name"];"#),
+        "{text}"
+    );
+}
+
+/// How many calls of a transition's function count for each thread is a
+/// row when it is not 1, straight after the auto-concurrency and before
+/// the priority.
 #[test]
 fn per_thread_is_drawn_after_the_auto_concurrency_and_before_the_priority() {
     let mut b = NetBuilder::new();
@@ -854,8 +1028,9 @@ fn per_thread_is_drawn_after_the_auto_concurrency_and_before_the_priority() {
         text.contains(concat!(
             r#"label="Fetch\n×3\n10 per thread\npriority 5", "#,
             r#"tooltip="Fetch: the transition's name\n"#,
-            r#"×3: auto-concurrency, up to 3 firings in flight at once\n"#,
-            r#"10 per thread: 10 of its bodies are counted for each thread of the capacity, "#,
+            r#"×3: auto-concurrency, up to 3 firings reserved, in flight or between tries at once\n"#,
+            r#"10 per thread: 10 calls of its transition function count as one thread against "#,
+            r#"the thread limit, "#,
             r#"each running on a thread of its own\n"#,
             r#"priority 5: holds back transitions of lower priority in this net"];"#,
         )),
@@ -2366,8 +2541,8 @@ fn reading_external_state_is_a_row_under_the_guard() {
     }
     let net = b.build().expect("the net builds");
     let text = dot(&net);
-    let what = "its guard, a filter or its priority reads what the net does not hold, \
-                so the net asks again rather than keeping the answer";
+    let what = "its guard, a filter, its priority or its binding function reads what the \
+                net does not hold, so the net asks again rather than keeping the answer";
     let node = |name: &str, row: Option<&str>| {
         let (label, tooltip) = match row {
             None => (String::new(), String::new()),
@@ -2432,9 +2607,10 @@ fn waiting_for_launch_is_a_row_after_reading_external_state() {
         format!(
             "label=\"{name}\\nreads external state: a clerk{row}\\n<rush>\", \
              tooltip=\"{name}: the transition's name\\n\
-             reads external state: a clerk: its guard, a filter or its priority reads what \
-             the net does not hold, so the net asks again rather than keeping the answer\
-             {tooltip}\\n<rush>: parameters the body reads\"];"
+             reads external state: a clerk: its guard, a filter, its priority or its binding \
+             function reads what the net does not hold, so the net asks again rather than \
+             keeping the answer\
+             {tooltip}\\n<rush>: parameters the transition function reads\"];"
         )
     };
     let plain = lines_for(&text, "t0")[0];
@@ -2445,7 +2621,7 @@ fn waiting_for_launch_is_a_row_after_reading_external_state() {
             "Approve",
             "\\nwaits for launch",
             "\\nwaits for launch: a firing chosen is reserved, its tokens taken, \
-             and its body runs once it is launched",
+             and its transition function runs once it is launched",
         )),
         "{approve}"
     );
@@ -2538,7 +2714,7 @@ fn a_reserved_transition_is_light_goldenrod_and_one_in_flight_still_gold() {
         resting(&net),
     );
 
-    go.send(()).expect("the first body waits");
+    go.send(()).expect("the first function waits");
     let outcomes = net.wait(&[first]).expect("a firing of this net");
     assert!(outcomes[0].landed(), "the first lands: {outcomes:?}");
     assert!(
@@ -2549,7 +2725,7 @@ fn a_reserved_transition_is_light_goldenrod_and_one_in_flight_still_gold() {
     let second = net
         .launch(second.id(), Value::None)
         .expect("the second launches");
-    go.send(()).expect("the second body waits");
+    go.send(()).expect("the second function waits");
     let outcomes = net.wait(&[second]).expect("a firing of this net");
     assert!(outcomes[0].landed(), "the second lands: {outcomes:?}");
     assert!(resting(&net).contains("fillcolor=lightgreen"));
@@ -2603,7 +2779,7 @@ fn a_reserved_transition_keeps_the_outline_of_its_last_event() {
         let first = net.fire(approve).expect("reserves").expect("named");
         net.fire(approve).expect("reserves").expect("named");
         net.launch(first.id(), value)
-            .expect("an inline body lands at its launch");
+            .expect("an inline firing lands at its launch");
         let last = net.drain_events().next_back().expect("its end");
         assert!(
             matches!(last, Event::Landed { .. } | Event::Failed { .. }),

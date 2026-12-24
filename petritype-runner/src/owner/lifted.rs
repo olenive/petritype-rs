@@ -93,7 +93,8 @@ impl<'e> Lifted<'e> {
     }
 
     /// The net it happened in, if its token is where the event says, at
-    /// every level: not while a body holds it, nor once it is gone.
+    /// every level: not while a transition function holds it, nor once it
+    /// is gone.
     pub(super) fn live<'a>(&self, outer: &'a Net) -> Option<&'a Net> {
         self.levels.iter().try_fold(outer, |here, level| {
             let found = match level.token {
@@ -157,23 +158,23 @@ impl Loaded {
 
     /// One event lifted out of an inner net as the `nested` line the wire
     /// carries (PROTOCOL.md §12.4): the notification the inner net would
-    /// send on its own, with its own names and version, inside one wrapper
-    /// with the full path and the loaded net's version, each token it tells
+    /// send on its own, with its own names and stamp, inside one wrapper
+    /// with the full path and the loaded net's stamp, each token it tells
     /// as `placed` noted it at the event. An inner firing also
     /// gets its log entry and its net's progress here. `took` is how long
-    /// the firing this event ends took, when the owner timed it (one an
-    /// unnamed `fire` made inside); a firing it did not time, one of the
-    /// host program's, carries 0.
+    /// the firing this event ends took, when the owner timed it: one that
+    /// landed, or that an unnamed `fire` made inside; a firing it did not
+    /// time, one of the host program's, carries 0.
     ///
-    /// A change of a port place (§12.7) moves the versions on its far side
+    /// A change of a port place (§12.7) moves the stamps on its far side
     /// too ([`cross`](Loaded::cross)), which the inner notification
     /// carries; when the loaded net is the net around the subnet that told
-    /// it, `loaded_version` moves, and the wrapper carries its new value.
+    /// it, `loaded_stamp` moves, and the wrapper carries its new value.
     pub(super) fn lift(
         &mut self,
         event: &Event,
         placed: &mut Placed,
-        loaded_version: &mut u64,
+        loaded_stamp: &mut u64,
         now: SystemTime,
         took: Option<Duration>,
     ) -> (Notification, Moment) {
@@ -192,7 +193,7 @@ impl Loaded {
             .inner
             .get(&nested_id)
             .expect("lifted_path made the record");
-        let version = inner.marking_version + 1;
+        let stamp = inner.marking_stamp + 1;
         let telling = Telling {
             names: &inner.names,
             id: nested_id,
@@ -204,24 +205,24 @@ impl Loaded {
             &mut lens,
             placed,
             lifted.event,
-            inner.marking_version,
+            inner.marking_stamp,
             took,
             None,
         );
         self.restore(Some(nested_id), lens);
-        // The quiet path (`note_lifted`) raises versions by this rule
+        // The quiet path (`note_lifted`) raises stamps by this rule
         // without building the notification: the two must agree.
         debug_assert_eq!(notification.is_state(), is_state_event(lifted.event));
         if notification.is_state() {
             self.inner
                 .get_mut(&nested_id)
                 .expect("lifted_path made the record")
-                .marking_version = version;
+                .marking_stamp = stamp;
             let mut changed = changed_places(lifted.event);
             changed.extend(self.room_changed(Some(nested_id), lifted.event));
             moment = self.hold(Some(nested_id), &path, lifted.event, placed);
             changed.extend(moment.ports.iter().copied());
-            let (subnets, outer) = self.cross(Some(nested_id), &changed, loaded_version);
+            let (subnets, outer) = self.cross(Some(nested_id), &changed, loaded_stamp);
             notification.across(subnets, outer);
         }
         self.log_lifted(&lifted, &path, now, took);
@@ -229,17 +230,18 @@ impl Loaded {
             path,
             nested_id: nested_id.to_string(),
             event: Box::new(notification),
-            marking_version: *loaded_version,
-            running,
+            marking_stamp: *loaded_stamp,
+            running: running.is,
+            running_stamp: running.stamp,
         };
         (line, moment)
     }
 
     /// What one event lifted out of an inner net changes when nobody is
     /// listening to a hosted net: what [`lift`](Loaded::lift) keeps (the
-    /// net's record, its version and the versions across its ports, its log
+    /// net's record, its stamp and the stamps across its ports, its log
     /// entry and its progress), with no notification built.
-    pub(super) fn note_lifted(&mut self, event: &Event, loaded_version: &mut u64, now: SystemTime) {
+    pub(super) fn note_lifted(&mut self, event: &Event, loaded_stamp: &mut u64, now: SystemTime) {
         let lifted = Lifted::of(event).expect("note_lifted is given a lifted event");
         let path = self.lifted_path(&lifted);
         let nested_id = lifted.nested_id();
@@ -248,17 +250,33 @@ impl Loaded {
             self.inner
                 .get_mut(&nested_id)
                 .expect("lifted_path made the record")
-                .marking_version += 1;
+                .marking_stamp += 1;
             let mut changed = changed_places(lifted.event);
             changed.extend(self.room_changed(Some(nested_id), lifted.event));
             // Nobody reads the lines, so nothing was read at the events.
             let moment = self.hold(Some(nested_id), &path, lifted.event, &Placed::default());
             changed.extend(moment.ports.iter().copied());
-            self.cross(Some(nested_id), &changed, loaded_version);
+            self.cross(Some(nested_id), &changed, loaded_stamp);
             self.note_held(&moment);
         }
         // The host program fired it, and the owner timed nothing.
         self.log_lifted(&lifted, &path, now, None);
+    }
+
+    /// When a try of `transition` of the inner net `nested_id`, launched
+    /// now, is out of time, by the loaded net's source of real time: its
+    /// transition's real-time limit from now, a little after the core's own
+    /// reckoning, so that the core finds it out of time then.
+    fn ends_by(&self, nested_id: NetId, transition: petritype::TransitionId) -> Duration {
+        let limit = self
+            .inner
+            .get(&nested_id)
+            .and_then(|record| record.topology.as_ref())
+            .and_then(|topology| topology.transitions.get(transition.index() as usize))
+            .map_or(petritype::DEFAULT_REAL_TIME_LIMIT, |each| {
+                each.real_time_limit
+            });
+        self.net.real_time().elapsed().saturating_add(limit)
     }
 
     /// The log entry and the progress of an inner firing, when the lifted
@@ -293,12 +311,14 @@ impl Loaded {
                     due_at: *due_at,
                     deadline_at: None,
                     times: *times,
+                    ends_by: None,
                 };
                 self.inner_flights.insert((nested_id, *firing), flight);
                 return;
             }
             Event::Launched {
                 firing,
+                transition,
                 launched_at,
                 due_at,
                 deadline_at,
@@ -323,8 +343,26 @@ impl Loaded {
                     due_at: *due_at,
                     deadline_at: *deadline_at,
                     times,
+                    ends_by: Some(self.ends_by(nested_id, *transition)),
                 };
                 self.inner_flights.insert((nested_id, *firing), flight);
+                return;
+            }
+            // Between tries, its time is not counted; its next try's counts
+            // from that try's launch.
+            Event::TryFailed { firing, .. } => {
+                if let Some(flight) = self.inner_flights.get_mut(&(nested_id, *firing)) {
+                    flight.ends_by = None;
+                }
+                return;
+            }
+            Event::TryLaunched {
+                firing, transition, ..
+            } => {
+                let ends_by = self.ends_by(nested_id, *transition);
+                if let Some(flight) = self.inner_flights.get_mut(&(nested_id, *firing)) {
+                    flight.ends_by = Some(ends_by);
+                }
                 return;
             }
             Event::Landed {

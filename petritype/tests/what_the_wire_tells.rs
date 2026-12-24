@@ -2,10 +2,10 @@
 //! alone: each firing with its launch and its tokens, a token a firing took
 //! read where the net keeps it, the firings that hold a token or a net,
 //! what outranks a transition, an abandoned function's why and since when,
-//! a body's write told with its firing, the words of a firing out of time,
-//! a function of a replaced net listed whatever the new net has, and the
-//! summary a heartbeat tells. None of these readings asks a guard, a key or
-//! a priority function of its own.
+//! a transition function's write told with its firing, the words of a
+//! firing out of time, a function of a replaced net listed whatever the new
+//! net has, and the summary a heartbeat tells. None of these readings asks
+//! a guard, a key or a priority function of its own.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,15 +21,16 @@ mod support;
 use support::Waiting;
 use support::gate::{Gate, Returns};
 
-/// Room for every body a test here holds at once.
+/// Room for every transition function a test here holds at once.
 const ROOM: Launch = Launch {
     threads: std::num::NonZeroUsize::new(8),
     wait: false,
 };
 
 /// `Receiving -Sort-> Sorted`, `Sort` reading `Rates` too, up to two
-/// firings in flight, each body waiting at `gate`. `Receiving` is keyed by
-/// the parcel's weight, its key function counting its calls in `keyed`.
+/// firings in flight, each transition function waiting at `gate`.
+/// `Receiving` is keyed by the parcel's weight, its key function counting
+/// its calls in `keyed`.
 struct Sorting {
     net: Net,
     sort: TransitionId,
@@ -336,7 +337,7 @@ fn an_abandoned_function_holds_what_its_firing_read_and_put_back_until_it_return
         (1, 1),
         "counted as listed, until its return is told"
     );
-    net.catch_up();
+    net.catch_up().unwrap();
     assert_eq!(
         (net.in_flight_summary().abandoned, net.abandoned().len()),
         (0, 0)
@@ -348,10 +349,10 @@ fn an_abandoned_function_holds_what_its_firing_read_and_put_back_until_it_return
     assert!(net.token_held_by(receiving.id(), parcel).is_empty());
 }
 
-/// `Jobs -Work-> Done`, `Work`'s body asking for its firing and doing what
-/// `body` does with it, its real-time limit `limit`.
+/// `Jobs -Work-> Done`, `Work`'s transition function asking for its firing
+/// and doing what `function` does with it, its real-time limit `limit`.
 fn timed(
-    body: impl Fn(&FiringInfo) + Send + Sync + 'static,
+    function: impl Fn(&FiringInfo) + Send + Sync + 'static,
     limit: Duration,
 ) -> (Net, TransitionId) {
     let mut b = NetBuilder::new();
@@ -364,7 +365,7 @@ fn timed(
             (TakeArc::new(jobs).named("job"), AskFiring),
             (done.named("done").passing_on("job"),),
             move |job: Lent<u32>, firing: FiringInfo| {
-                body(&firing);
+                function(&firing);
                 (job.pass_on(),)
             },
         )
@@ -375,8 +376,8 @@ fn timed(
 
 /// The failure of a firing out of time says whether its function was
 /// abandoned, in the Python library's words, and its `Failed` says so with
-/// `abandoned`: true for a body still held when its time was up, false for
-/// one that came back late, which leaves nothing running.
+/// `abandoned`: true for a transition function still held when its time was
+/// up, false for one that came back late, which leaves nothing running.
 #[test]
 fn a_firing_out_of_time_says_whether_its_function_was_abandoned() {
     let gate = Gate::new();
@@ -394,8 +395,8 @@ fn a_firing_out_of_time_says_whether_its_function_was_abandoned() {
     assert_eq!(
         failure.error.to_string(),
         format!(
-            "firing {} of transition 'Work' ran past its real_time_limit of 0.02 s: its function \
-             still runs, abandoned, and no net launches beside it until it returns",
+            "firing {} of transition \"Work\" ran out of its real_time_limit of 0.02 s: its \
+             function, abandoned, has not returned, and no net launches beside it until it returns",
             firing.id()
         )
     );
@@ -412,7 +413,8 @@ fn a_firing_out_of_time_says_whether_its_function_was_abandoned() {
     assert_eq!(net.abandoned()[0].kind, FailureKind::TimedOut);
     gate.open();
 
-    // A body that waits until its time is up and then returns: late.
+    // A transition function that waits until its time is up and then
+    // returns: late.
     let (mut net, work) = timed(
         |firing| {
             while !firing.real_time_left().is_zero() {
@@ -425,7 +427,7 @@ fn a_firing_out_of_time_says_whether_its_function_was_abandoned() {
     let returns = Returns::of(&mut net);
     let firing = net.fire_with(work, ROOM).unwrap().expect("named");
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     let failure = firing
         .outcome()
         .and_then(petritype::Outcome::failure)
@@ -433,7 +435,7 @@ fn a_firing_out_of_time_says_whether_its_function_was_abandoned() {
     assert_eq!(
         failure.error.to_string(),
         format!(
-            "firing {} of transition 'Work' ran past its real_time_limit of 0.005 s: it ended \
+            "firing {} of transition \"Work\" ran out of its real_time_limit of 0.005 s: it ended \
              late, and its result is refused",
             firing.id()
         )
@@ -771,14 +773,15 @@ fn an_abandoned_function_holds_the_nets_its_tokens_carry() {
 
     gate.open();
     returns.take(2);
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.net_held_by(towed_id).is_empty());
     assert!(net.net_held_by(watched_id).is_empty());
 }
 
 /// `High` at priority 2 and `Low` at 0, each taking from a place of its
-/// own, its body waiting at `gate`; and `Odd`, whose priority function
-/// answers NaN, its own place empty until `odd` is put in.
+/// own, its transition function waiting at `gate`; and `Odd`, whose
+/// priority function answers NaN, its own place empty until `odd` is put
+/// in.
 fn ranked(
     gate: &Gate,
 ) -> (
@@ -832,7 +835,7 @@ fn ranked(
 /// What outranks an enabled transition is the transition the `Outranked`
 /// refusal names, with its priority: a firable one, and once it is in
 /// flight, its firing. A transition whose priority function fails says so,
-/// and nothing outranks it. Each reading is the same in `standing`.
+/// and nothing outranks it. Each reading is the same in `transition_statuses`.
 #[test]
 fn what_outranks_is_what_the_refusal_names() {
     let gate = Gate::new();
@@ -841,9 +844,20 @@ fn what_outranks_is_what_the_refusal_names() {
         outranker.map(|each| (each.transition, each.priority, each.firing))
     };
     let firable = Some((high, 2.0, None));
-    assert_eq!(told(net.outranked_by(low)), firable);
-    assert_eq!(net.outranked_by(high), None, "firable");
-    assert_eq!(net.outranked_by(odd), None, "not enabled");
+    assert_eq!(
+        told(net.transition_status(low).unwrap().outranked_by),
+        firable
+    );
+    assert_eq!(
+        net.transition_status(high).unwrap().outranked_by,
+        None,
+        "firable"
+    );
+    assert_eq!(
+        net.transition_status(odd).unwrap().outranked_by,
+        None,
+        "not enabled"
+    );
     let NetError::Outranked(refused) = net.fire(low).unwrap_err() else {
         panic!("outranked");
     };
@@ -851,24 +865,31 @@ fn what_outranks_is_what_the_refusal_names() {
         (refused.by, refused.by_priority, refused.in_flight),
         (high, 2.0, false)
     );
-    assert_eq!(told(net.standing()[1].outranked_by), firable);
+    assert_eq!(told(net.transition_statuses()[1].outranked_by), firable);
 
     let flying = net.fire_with(high, ROOM).unwrap().expect("named");
     let by_firing = Some((high, 2.0, Some(flying.id())));
-    assert_eq!(told(net.outranked_by(low)), by_firing);
+    assert_eq!(
+        told(net.transition_status(low).unwrap().outranked_by),
+        by_firing
+    );
     let NetError::Outranked(refused) = net.fire(low).unwrap_err() else {
         panic!("outranked");
     };
     assert_eq!((refused.by, refused.in_flight), (high, true));
 
     net.put(odd_place, 1);
-    assert!(net.priority_failed(odd));
-    assert_eq!(net.outranked_by(odd), None, "its priority failed");
-    assert!(!net.priority_failed(low) && !net.priority_failed(high));
-    let standing = net.standing();
-    assert!(standing[2].priority_failed && standing[2].outranked_by.is_none());
+    let status = net.transition_status(odd).unwrap();
+    assert!(status.priority_failed);
+    assert_eq!(status.outranked_by, None, "its priority failed");
+    assert!(
+        !net.transition_status(low).unwrap().priority_failed
+            && !net.transition_status(high).unwrap().priority_failed
+    );
+    let statuses = net.transition_statuses();
+    assert!(statuses[2].priority_failed && statuses[2].outranked_by.is_none());
     assert_eq!(
-        told(standing[1].outranked_by),
+        told(statuses[1].outranked_by),
         by_firing,
         "a failed priority holds nothing back"
     );
@@ -919,7 +940,7 @@ fn the_readings_ask_no_function_of_their_own() {
     gate.arrivals(1);
     let rule = ids(&net, rules)[0];
     // Every answer worked out once.
-    let _ = net.standing();
+    let _ = net.transition_statuses();
     let before = (
         guarded.load(Ordering::SeqCst),
         ranked_calls.load(Ordering::SeqCst),
@@ -928,9 +949,8 @@ fn the_readings_ask_no_function_of_their_own() {
         let _ = net.firings_in_flight();
         let _ = net.token_held_by(rules.id(), rule);
         let _ = net.net_held_by(net.id());
-        let _ = net.outranked_by(work);
-        let _ = net.priority_failed(work);
-        let _ = net.standing();
+        let _ = net.transition_status(work);
+        let _ = net.transition_statuses();
         let _ = net.in_flight_summary();
     }
     assert_eq!(
@@ -945,12 +965,12 @@ fn the_readings_ask_no_function_of_their_own() {
     net.wait(&[firing]).expect("lands");
 }
 
-/// A body's write into a net its token carries is told, inside the net, as
-/// that firing's: its `Added` and `Removed` carry the firing's id, a firing
-/// of the net that holds the token, whose `Landed` follows. A program's
-/// write carries none.
+/// A transition function's write into a net its token carries is told,
+/// inside the net, as that firing's: its `Added` and `Removed` carry the
+/// firing's id, a firing of the net that holds the token, whose `Landed`
+/// follows. A program's write carries none.
 #[test]
-fn a_bodys_write_into_a_carried_net_is_told_with_its_firing() {
+fn a_transition_function_s_write_into_a_carried_net_is_told_with_its_firing() {
     let mut b = NetBuilder::new();
     let bay = b.place::<String>("Bay");
     b.port(bay);
@@ -1106,12 +1126,13 @@ fn a_function_of_a_replaced_net_is_listed_whatever_the_new_net_has() {
 
     gate.open();
     returns.next();
-    after.catch_up();
+    after.catch_up().unwrap();
     assert!(after.drain_events().any(|event| event
         == Event::FunctionReturned {
             firing: firing.id(),
             transition: bake,
             net: old,
+            error: None,
         }));
     assert!(after.abandoned().is_empty());
     assert!(after.fire(spin).unwrap().is_some(), "launches again");

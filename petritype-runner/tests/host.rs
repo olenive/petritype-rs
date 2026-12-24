@@ -97,7 +97,7 @@ fn parsed(lines: Vec<String>) -> Vec<Value> {
 
 /// Fires `transition`, or the net's choice for `None`, and waits for it to
 /// end, as a program does in one change: the transition that fired, `None`
-/// when nothing could, and a body's failure as the error.
+/// when nothing could, and a transition function's failure as the error.
 fn fire_and_wait(
     net: &mut Net,
     transition: impl Into<Option<TransitionId>>,
@@ -144,8 +144,8 @@ fn result(host: &mut Host, method: &str, params: Value) -> Value {
 }
 
 /// Takes the `duration_ms` out of a notification's params and returns it:
-/// the time a body took, read off a real clock, which a test bounds from
-/// below and never pins.
+/// the time a transition function took, read off a real clock, which a test
+/// bounds from below and never pins.
 fn took(params: &mut Value) -> f64 {
     let ms = params
         .as_object_mut()
@@ -168,8 +168,8 @@ fn launched_at(params: &mut Value) -> String {
 }
 
 /// `line` with the `duration_ms` of a `landed`, lifted or not, written as
-/// `0`: the time a body took, read off a real clock, differs between two
-/// runs of the same firing.
+/// `0`: the time a transition function took, read off a real clock, differs
+/// between two runs of the same firing.
 fn timeless(line: &str) -> String {
     let mut value: Value = serde_json::from_str(line).expect("every line is JSON");
     for at in ["/params/duration_ms", "/params/event/params/duration_ms"] {
@@ -196,7 +196,7 @@ fn the_net_is_loaded_from_the_start_and_running() {
     let state = result(&mut host, "get_state", json!({}));
     assert_eq!(state["net"], "doubler");
     assert_eq!(state["generation"], 1);
-    assert_eq!(state["marking_version"], 0);
+    assert_eq!(state["marking_stamp"], 0);
     assert_eq!(state["running"], true);
     assert_eq!(state["marking"]["places"]["Inbox"]["count"], 2);
 
@@ -208,7 +208,7 @@ fn the_net_is_loaded_from_the_start_and_running() {
 fn what_the_host_fires_is_told_logged_and_counted() {
     let mut host = Host::new("doubler", doubler());
     let (fired, lines) = changed(&mut host, |net| fire_and_wait(net, None));
-    assert!(fired.expect("the body does not fail").is_some());
+    assert!(fired.expect("the function does not fail").is_some());
     // The enabled set is compared once, after the change: Double is in
     // flight between the two lines, and enabled again at the end.
     assert_eq!(methods(&lines), ["launched", "landed"]);
@@ -218,7 +218,7 @@ fn what_the_host_fires_is_told_logged_and_counted() {
         launched,
         json!({"firing": 1, "transition": "Double",
                "tokens": [{"arc": "inbox", "place": "Inbox", "id": "0", "does": "take"}],
-               "marking_version": 1, "running": true})
+               "marking_stamp": 1, "running": true, "running_stamp": 1})
     );
     let mut landed = lines[1]["params"].clone();
     took(&mut landed);
@@ -226,7 +226,7 @@ fn what_the_host_fires_is_told_logged_and_counted() {
         landed,
         json!({"firing": 1, "transition": "Double",
                "produced": [{"arc": "out", "place": "Out", "id": "2", "label": "2"}],
-               "marking_version": 2, "running": true})
+               "marking_stamp": 2, "running": true, "running_stamp": 1})
     );
 
     // The second firing empties Inbox, so nothing is enabled any more.
@@ -240,7 +240,7 @@ fn what_the_host_fires_is_told_logged_and_counted() {
     );
 
     let state = result(&mut host, "get_state", json!({}));
-    assert_eq!(state["marking_version"], 4);
+    assert_eq!(state["marking_stamp"], 4);
     assert_eq!(state["marking"]["places"]["Out"]["count"], 2);
     assert_eq!(
         state["progress"]["counts"],
@@ -269,7 +269,7 @@ fn several_firings_in_one_change_are_told_in_order() {
     let (count, lines) = changed(&mut host, |net| {
         let mut count = 0;
         while fire_and_wait(net, None)
-            .expect("the body does not fail")
+            .expect("the function does not fail")
             .is_some()
         {
             count += 1;
@@ -283,12 +283,7 @@ fn several_firings_in_one_change_are_told_in_order() {
     );
     let told: Vec<(&Value, &Value)> = lines[..4]
         .iter()
-        .map(|line| {
-            (
-                &line["params"]["firing"],
-                &line["params"]["marking_version"],
-            )
-        })
+        .map(|line| (&line["params"]["firing"], &line["params"]["marking_stamp"]))
         .collect();
     assert_eq!(
         told,
@@ -310,7 +305,7 @@ fn a_change_that_does_nothing_tells_nothing() {
     assert_eq!(count, 2);
     assert!(lines.is_empty(), "{lines:#?}");
     assert_eq!(
-        result(&mut host, "get_state", json!({}))["marking_version"],
+        result(&mut host, "get_state", json!({}))["marking_stamp"],
         0
     );
 }
@@ -372,8 +367,9 @@ fn a_launched_firing_is_logged_when_it_lands_with_what_it_took() {
     );
 }
 
-/// `Inbox -Double-> Out`, holding 1 and 2, `Inbox` its port, each body of
-/// `Double` waiting at `gate` until the test lets it through.
+/// `Inbox -Double-> Out`, holding 1 and 2, `Inbox` its port, each
+/// transition function of `Double` waiting at `gate` until the test lets it
+/// through.
 fn held_doubler(gate: &Gate) -> Net {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
@@ -393,12 +389,102 @@ fn held_doubler(gate: &Gate) -> Net {
     b.build().expect("the net builds")
 }
 
-/// A firing the program cancels with `Net::cancel_in_flight` while its body
-/// runs is a failed firing, of kind `cancelled`: the host tells it with the
-/// tokens put back, logs it and counts it as failed, leaving `last_landed`
-/// where the last landing put it. Its body runs on, abandoned, the token it
-/// was handed in use until it returns; its return is told
-/// `function_returned` at the program's next change after it.
+/// Whether the system refuses a thread to the one test that has it so.
+static REFUSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Starts a thread for a transition function, unless [`REFUSING`] says the
+/// system refuses one.
+fn refusing_starter(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    if REFUSING.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(std::io::Error::other("no threads here"));
+    }
+    std::thread::spawn(work);
+    Ok(())
+}
+
+/// The program's step that the system refuses a thread while a call counts
+/// launches nothing and logs nothing, and the host tells the refusal it
+/// began by the loaded net's `enabled`: `threads` refused, and `Wash`
+/// waiting for a thread. The landing of `Cook`, whose function counted,
+/// ends it (`rules/firing.md` 15).
+#[test]
+fn a_thread_the_system_refuses_the_program_is_told_as_the_refusal_begins_and_ends() {
+    let gate = Gate::new();
+    let mut b = NetBuilder::new();
+    let orders = b.place::<u32>("Orders");
+    let dishes = b.place::<u32>("Dishes");
+    let done = b.place::<u32>("Done");
+    b.seed(orders, [1]);
+    b.seed(dishes, [2]);
+    let held = gate.clone();
+    let cook = b
+        .transition(
+            "Cook",
+            (TakeArc::new(orders).named("order"),),
+            (done.named("done"),),
+            move |n: Lent<u32>| {
+                held.pass();
+                (*n,)
+            },
+        )
+        .id();
+    b.transition(
+        "Wash",
+        (TakeArc::new(dishes).named("dish"),),
+        (done.named("done"),),
+        |n: Lent<u32>| (*n,),
+    );
+    let mut net = b.build().expect("the kitchen builds");
+    net.set_thread_starter(refusing_starter);
+    let mut host = Host::new("kitchen", net);
+    let (tell, returns) = mpsc::channel();
+    changed(&mut host, |net| {
+        net.wake_on_return(move || {
+            let _ = tell.send(());
+        });
+    });
+    changed(&mut host, |net| net.fire(cook).expect("Cook launches"));
+    gate.arrivals(1);
+
+    REFUSING.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (stepped, lines) = changed(&mut host, |net| net.step().expect("a step is a wait"));
+    REFUSING.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(stepped.is_empty(), "nothing launched");
+    assert_eq!(methods(&lines), ["enabled"], "{lines:#?}");
+    assert_eq!(
+        lines[0]["params"]["threads"],
+        json!({"limit": 16, "in_use": [[1, 1]], "refused": true})
+    );
+    assert_eq!(
+        lines[0]["params"]["transitions"]["Wash"]["waiting_for_thread"],
+        true
+    );
+    let (_, again) = changed(&mut host, |net| net.step().expect("a step is a wait"));
+    assert!(again.is_empty(), "the refusal holds, and nothing changed");
+
+    gate.open();
+    returns
+        .recv_timeout(PATIENCE)
+        .expect("Cook's function returned");
+    let (_, lines) = changed(&mut host, Net::catch_up);
+    assert_eq!(methods(&lines), ["landed", "enabled"], "{lines:#?}");
+    assert_eq!(
+        lines[1]["params"]["threads"],
+        json!({"limit": 16, "in_use": []})
+    );
+    assert_eq!(
+        lines[1]["params"]["transitions"]["Wash"]["waiting_for_thread"],
+        false
+    );
+}
+
+/// A firing the program cancels with `Net::cancel_in_flight` while its
+/// transition function runs is a failed firing, of kind `cancelled`: the
+/// host tells it with the tokens put back, logs it and counts it as failed,
+/// leaving `last_landed` where the last landing put it. Its function runs
+/// on, abandoned, the token it was handed in use until it returns; its
+/// return is told `function_returned` at the program's next change after
+/// it.
 #[test]
 fn a_firing_the_program_cancels_is_told_as_cancelled_and_its_return_later() {
     let gate = Gate::new();
@@ -413,7 +499,7 @@ fn a_firing_the_program_cancels_is_told_as_cancelled_and_its_return_later() {
     changed(&mut host, |net| fire_and_wait(net, None).expect("fires"));
     returns
         .recv_timeout(PATIENCE)
-        .expect("the first body returned");
+        .expect("the first function returned");
 
     let (_, lines) = changed(&mut host, |net| {
         let double = net.transition_named("Double").expect("Double");
@@ -427,7 +513,7 @@ fn a_firing_the_program_cancels_is_told_as_cancelled_and_its_return_later() {
     assert_eq!(
         state["transitions"]["Double"]["counts"],
         json!({"reserved": 2, "launched": 2, "landed": 1, "failed": 0}),
-        "in flight while its body is held"
+        "in flight while its function is held"
     );
     assert_eq!(state["transitions"]["Double"]["in_flight"][0]["firing"], 2);
 
@@ -437,9 +523,9 @@ fn a_firing_the_program_cancels_is_told_as_cancelled_and_its_return_later() {
     assert_eq!(
         lines[0]["params"],
         json!({"firing": 2, "transition": "Double", "kind": "cancelled",
-               "error": "the firing was cancelled in flight", "abandoned": true,
+               "error": "the firing was cancelled before it landed", "abandoned": true,
                "put_back": [{"arc": "inbox", "place": "Inbox", "id": "1"}],
-               "marking_version": 4, "running": true})
+               "marking_stamp": 4, "running": true, "running_stamp": 1})
     );
     assert_eq!(
         lines[1]["params"]["transitions"],
@@ -470,11 +556,11 @@ fn a_firing_the_program_cancels_is_told_as_cancelled_and_its_return_later() {
     returns
         .recv_timeout(PATIENCE)
         .expect("the abandoned function returned");
-    let (_, lines) = changed(&mut host, |net| net.catch_up());
+    let (_, lines) = changed(&mut host, |net| net.catch_up().unwrap());
     assert_eq!(methods(&lines), ["function_returned", "enabled"]);
     assert_eq!(
         lines[0]["params"],
-        json!({"firing": 2, "transition": "Double", "marking_version": 5, "running": true})
+        json!({"firing": 2, "transition": "Double", "marking_stamp": 5, "running": true, "running_stamp": 1})
     );
     assert_eq!(
         lines[1]["params"]["transitions"],
@@ -541,8 +627,45 @@ fn the_wire_cannot_load_drive_or_change_the_net() {
         "unknown_method"
     );
     let state = result(&mut host, "get_state", json!({}));
-    assert_eq!(state["marking_version"], 0);
+    assert_eq!(state["marking_stamp"], 0);
     assert_eq!(state["marking"]["places"]["Inbox"]["count"], 2);
+}
+
+/// The program orders what drives its net, so a viewer's numbers are never
+/// looked at: a driving request is `unsupported` whatever it carries of them
+/// (PROTOCOL.md §6.7), and a read ignores both.
+#[test]
+fn a_host_looks_at_no_viewer_s_number() {
+    let mut host = Host::new("doubler", doubler());
+    for method in [
+        "load",
+        "reset",
+        "start",
+        "stop",
+        "fire",
+        "step",
+        "launch",
+        "cancel",
+        "inject",
+        "switch_on",
+        "switch_off",
+        "set_param",
+        "press",
+        "advance",
+        "set_clock_rate",
+    ] {
+        for params in [
+            json!({"viewer": "anna", "request_number": 2}),
+            json!({"viewer": "anna", "request_number": 1}),
+            json!({"viewer": "anna"}),
+            json!({"viewer": 7, "request_number": "x"}),
+        ] {
+            let line = ask(&mut host, method, params.clone());
+            assert_eq!(line["error"]["code"], "unsupported", "{method} {params}");
+            assert_eq!(line["error"].get("data"), None, "{method} {params}");
+        }
+    }
+    result(&mut host, "get_state", json!({"viewer": "anna"}));
 }
 
 #[test]
@@ -576,7 +699,27 @@ fn set_running_changes_what_every_later_line_says() {
     let heartbeat: Value = serde_json::from_str(&host.heartbeat()).expect("JSON");
     assert_eq!(heartbeat["method"], "heartbeat");
     assert_eq!(heartbeat["params"]["running"], false);
-    assert_eq!(heartbeat["params"]["marking_version"], 2);
+    assert_eq!(heartbeat["params"]["marking_stamp"], 2);
+}
+
+/// `running_stamp` rises as the program says otherwise than before, and
+/// stays where it says the same again (PROTOCOL.md §4).
+#[test]
+fn set_running_raises_running_stamp_only_where_it_changes_running() {
+    let mut host = Host::new("doubler", doubler());
+    let mut told = Vec::new();
+    for running in [true, false, false, true] {
+        host.set_running(running);
+        let heartbeat: Value = serde_json::from_str(&host.heartbeat()).expect("JSON");
+        for said in [
+            &heartbeat["params"],
+            &result(&mut host, "get_state", json!({})),
+        ] {
+            assert_eq!(said["running"], running);
+            told.push(said["running_stamp"].as_u64().expect("a stamp"));
+        }
+    }
+    assert_eq!(told, [1, 1, 2, 2, 2, 2, 3, 3], "running from the start: 1");
 }
 
 #[test]
@@ -587,7 +730,7 @@ fn a_firing_inside_a_token_is_told_nested_and_its_net_can_be_read() {
     let nested_id = held["nested_id"].as_str().expect("a nested id").to_owned();
 
     let (step, lines) = changed(&mut host, |net| fire_and_wait(net, None));
-    assert!(step.expect("the body does not fail").is_some());
+    assert!(step.expect("the function does not fail").is_some());
     // Both moments of the firing, then the bin's enabled set: its `In` is
     // empty.
     assert_eq!(
@@ -599,8 +742,8 @@ fn a_firing_inside_a_token_is_told_nested_and_its_net_can_be_read() {
         .iter()
         .map(|line| {
             assert_eq!(line["params"]["nested_id"], nested_id.as_str());
-            // The outer net's version does not move for what happens inside.
-            assert_eq!(line["params"]["marking_version"], 0);
+            // The outer net's stamp does not move for what happens inside.
+            assert_eq!(line["params"]["marking_stamp"], 0);
             line["params"]["event"].clone()
         })
         .collect();
@@ -610,23 +753,23 @@ fn a_firing_inside_a_token_is_told_nested_and_its_net_can_be_read() {
         events[0],
         json!({"method": "launched", "params": {"firing": 1, "transition": "Move",
                "tokens": [{"arc": "input", "place": "In", "id": "0", "does": "take"}],
-               "marking_version": 1, "running": true}})
+               "marking_stamp": 1, "running": true, "running_stamp": 1}})
     );
     assert_eq!(
         events[1],
         json!({"method": "landed", "params": {"firing": 1, "transition": "Move",
                "produced": [{"arc": "output", "place": "Out", "id": "0", "label": "7"}],
-               "marking_version": 2, "running": true}})
+               "marking_stamp": 2, "running": true, "running_stamp": 1}})
     );
     assert_eq!(
         events[2],
         json!({"method": "enabled", "params": {"transitions": {"Move": degree(0, false)},
-               "marking_version": 2, "running": true}})
+               "marking_stamp": 2, "running": true, "running_stamp": 1}})
     );
 
     let inner = result(&mut host, "get_state", json!({"nested_id": nested_id}));
     assert_eq!(inner["marking"]["places"]["Out"]["count"], 1);
-    assert_eq!(inner["marking_version"], 2);
+    assert_eq!(inner["marking_stamp"], 2);
     assert_eq!(inner["progress"]["counts"]["landed"], 1);
 
     // Progress is per net (PROTOCOL.md §5.4): the outer net does not count
@@ -840,7 +983,7 @@ use Act::{Fire, Land, Launch, PutCrate, Switch};
 use Inside::{PutIn, PutOut, Step};
 
 /// One yard as the program drives it: its bins' ids, in the order they were
-/// made, the firing it launched, in flight, and the capacity in threads its
+/// made, the firing it launched, in flight, and the thread limit its
 /// launches state, 16 where none.
 #[derive(Default)]
 struct Run {
@@ -850,9 +993,9 @@ struct Run {
 }
 
 impl Run {
-    /// A run whose launches state two threads, another capacity than the
-    /// 16 the host's net starts with, which leaves room for anything enabled
-    /// beside the firing in flight.
+    /// A run whose launches state two threads, another thread limit than
+    /// the 16 the host's net starts with, which leaves room for anything
+    /// enabled beside the firing in flight.
     fn of_two_threads() -> Run {
         Run {
             threads: std::num::NonZeroUsize::new(2),
@@ -908,7 +1051,7 @@ impl Run {
                     };
                     match inside {
                         Step => {
-                            fire_and_wait(bin, None).expect("the body does not fail");
+                            fire_and_wait(bin, None).expect("the function does not fail");
                         }
                         PutIn(n) => put(bin, "In", n),
                         PutOut(n) => put(bin, "Out", n),
@@ -948,7 +1091,7 @@ fn alike(line: &str, ids: &[NetId]) -> String {
 /// `value` with every time read off a clock masked: when a firing launched,
 /// a log entry's start and duration, when a net last made progress and
 /// what its clock reads. Two hosts launch at their own moments on their
-/// own real clocks, and their bodies take their own time.
+/// own real clocks, and their functions take their own time.
 fn launchless(value: &mut Value) {
     match value {
         Value::Object(fields) => {
@@ -989,8 +1132,8 @@ fn everything(host: &mut Host, ids: &[NetId]) -> Vec<String> {
 ///
 /// In a net with no priorities every enabled transition is firable, so an
 /// entry is firable exactly when its degree is above 0 or it waits. The
-/// tests that use it leave room in the capacity in threads: none waits for
-/// one.
+/// tests that use it leave room in the thread limit: none waits for a
+/// thread.
 fn degree(enabling_degree: u32, waiting_for_free_token: bool) -> Value {
     json!({"enabling_degree": enabling_degree, "waiting_for_free_token": waiting_for_free_token,
            "firable": enabling_degree > 0 || waiting_for_free_token,
@@ -1010,9 +1153,9 @@ fn degrees(each: &[(&str, u32)]) -> Degrees {
 
 /// Every transition's enabling degree and waiting as `get_state` reports
 /// them in the net `nested_id` names, the outer net for `None`; `None` when
-/// it cannot be read (its token is in a body's hands). Each agrees with the
-/// transition's `enabled`: enabled exactly when its degree is above 0 or
-/// it waits for a free token.
+/// it cannot be read (its token is in a transition function's hands). Each
+/// agrees with the transition's `enabled`: enabled exactly when its degree
+/// is above 0 or it waits for a free token.
 fn enabled_read(host: &mut Host, nested_id: Option<&str>) -> Option<Degrees> {
     let params = nested_id.map_or_else(|| json!({}), |id| json!({"nested_id": id}));
     let line = ask(host, "get_state", params);
@@ -1243,8 +1386,8 @@ fn a_launched_firing_may_cross_the_switch_either_way() {
     }
     host.set_listening(true);
     let mut held = Held::read(&mut host, &run.ids);
-    // The emptied bin is in the body's hands, and is read by its nested id
-    // as it was at the launch.
+    // The emptied bin is in the transition function's hands, and is read by
+    // its nested id as it was at the launch.
     assert!(held.0[1].is_some(), "a held net is read at once");
     let lines = parsed(make(&mut host, &mut run, Land));
     assert_eq!(methods(&lines)[0], "landed");
@@ -1297,13 +1440,13 @@ fn a_launched_firing_may_cross_the_switch_either_way() {
     assert_eq!(landed["produced"].as_array().map(Vec::len), Some(1));
 }
 
-/// A launch made while nobody listens that states another capacity than
-/// the host's net had is the host's capacity from then on: `get_state`
+/// A launch made while nobody listens that states another thread limit
+/// than the host's net had is the host's limit from then on: `get_state`
 /// tells it once someone listens, and judges by it which transitions wait
 /// for a thread, as a host listening throughout does, and so do the lines
 /// after.
 #[test]
-fn a_host_quiet_while_a_launch_states_a_capacity_tells_that_capacity() {
+fn a_host_quiet_while_a_launch_states_a_thread_limit_tells_that_limit() {
     let one = || Run {
         threads: std::num::NonZeroUsize::new(1),
         ..Run::default()
@@ -1312,7 +1455,7 @@ fn a_host_quiet_while_a_launch_states_a_capacity_tells_that_capacity() {
     let mut watched = Host::new("yard", yard(&mut watched_run.ids));
     let mut quiet = Host::new("yard", yard(&mut quiet_run.ids));
     assert_eq!(
-        result(&mut quiet, "get_state", json!({}))["capacity"]["threads"],
+        result(&mut quiet, "get_state", json!({}))["threads"]["limit"],
         16
     );
     quiet.set_listening(false);
@@ -1322,7 +1465,7 @@ fn a_host_quiet_while_a_launch_states_a_capacity_tells_that_capacity() {
     quiet.set_listening(true);
 
     let state = result(&mut quiet, "get_state", json!({}));
-    assert_eq!(state["capacity"], json!({"threads": 1, "in_use": [[1, 1]]}));
+    assert_eq!(state["threads"], json!({"limit": 1, "in_use": [[1, 1]]}));
     assert_eq!(state["transitions"]["Double"]["firable"], true);
     assert_eq!(state["transitions"]["Double"]["waiting_for_thread"], true);
     assert_eq!(
@@ -1356,10 +1499,10 @@ fn a_quiet_host_makes_no_lines_and_keeps_its_log_and_progress() {
     quiet.set_listening(false);
     let changes: [fn(&mut Net, &mut Option<Firing>); 6] = [
         |net, _| {
-            fire_and_wait(net, None).expect("the body does not fail");
+            fire_and_wait(net, None).expect("the function does not fail");
         },
         |net, _| {
-            fire_and_wait(net, None).expect("the body does not fail");
+            fire_and_wait(net, None).expect("the function does not fail");
         },
         |net, _| {
             net.put(net.place_ref::<u32>("Inbox").expect("Inbox"), 5);
@@ -1506,18 +1649,18 @@ fn a_viewer_attaches_reads_the_state_and_follows_the_program() {
     let state = viewer.next(&mut server);
     assert_eq!(state["id"], "1");
     assert_eq!(state["result"]["net"], "doubler");
-    assert_eq!(state["result"]["marking_version"], 0);
+    assert_eq!(state["result"]["marking_stamp"], 0);
 
     let fired = server.change(|net| fire_and_wait(net, None));
-    assert!(fired.expect("the body does not fail").is_some());
+    assert!(fired.expect("the function does not fail").is_some());
     let line = viewer.next(&mut server);
     assert_eq!(line["method"], "launched");
     assert_eq!(line["params"]["firing"], 1);
-    assert_eq!(line["params"]["marking_version"], 1);
+    assert_eq!(line["params"]["marking_stamp"], 1);
     let line = viewer.next(&mut server);
     assert_eq!(line["method"], "landed");
     assert_eq!(line["params"]["firing"], 1);
-    assert_eq!(line["params"]["marking_version"], 2);
+    assert_eq!(line["params"]["marking_stamp"], 2);
 
     viewer.send("2", "step");
     let refused = viewer.next(&mut server);
@@ -1538,7 +1681,7 @@ fn a_viewer_hears_nothing_before_its_first_request_and_answers_are_its_own() {
     // Only the first has asked anything: only it is told of the firing.
     server
         .change(|net| fire_and_wait(net, None))
-        .expect("the body does not fail");
+        .expect("the function does not fail");
     assert_eq!(first.next(&mut server)["method"], "launched");
     assert_eq!(first.next(&mut server)["method"], "landed");
 
@@ -1548,7 +1691,7 @@ fn a_viewer_hears_nothing_before_its_first_request_and_answers_are_its_own() {
     second.send("1", "get_state");
     let state = second.next(&mut server);
     assert_eq!(state["id"], "1");
-    assert_eq!(state["result"]["marking_version"], 2);
+    assert_eq!(state["result"]["marking_stamp"], 2);
     // Its answer went to it alone: the first's next line answers the first.
     first.send("2", "get_state");
     assert_eq!(first.next(&mut server)["id"], "2");
@@ -1556,7 +1699,7 @@ fn a_viewer_hears_nothing_before_its_first_request_and_answers_are_its_own() {
     // From here both follow.
     server
         .change(|net| fire_and_wait(net, None))
-        .expect("the body does not fail");
+        .expect("the function does not fail");
     for viewer in [&mut first, &mut second] {
         assert_eq!(viewer.next(&mut server)["method"], "launched");
         assert_eq!(viewer.next(&mut server)["method"], "landed");
@@ -1575,7 +1718,7 @@ fn a_viewer_that_leaves_is_forgotten_and_the_program_goes_on() {
     wait_for_viewers(&mut server, 0);
     server
         .change(|net| fire_and_wait(net, None))
-        .expect("the body does not fail");
+        .expect("the function does not fail");
     assert_eq!(
         server.net().count(server.net().place_named("Out").unwrap()),
         1
@@ -1598,7 +1741,7 @@ fn put_in(server: &mut HostServer, n: u32) {
 fn double_all(server: &mut HostServer) {
     server.change(|net| {
         while fire_and_wait(net, None)
-            .expect("the body does not fail")
+            .expect("the function does not fail")
             .is_some()
         {}
     });
@@ -1606,7 +1749,7 @@ fn double_all(server: &mut HostServer) {
 
 /// What a viewer that has just attached is told: the state after a long
 /// unwatched run, then the next change, with the enabled set it read.
-fn attach_and_follow(server: &mut HostServer, version: u64, fired: u64) {
+fn attach_and_follow(server: &mut HostServer, stamp: u64, fired: u64) {
     let mut viewer = Viewer::connect(server);
     wait_for_viewers(server, 1);
     // Connected and silent, it does not count as listening.
@@ -1614,7 +1757,7 @@ fn attach_and_follow(server: &mut HostServer, version: u64, fired: u64) {
 
     viewer.send("1", "get_state");
     let state = viewer.next(server);
-    assert_eq!(state["result"]["marking_version"], version);
+    assert_eq!(state["result"]["marking_stamp"], stamp);
     assert_eq!(state["result"]["progress"]["counts"]["landed"], fired);
     assert_eq!(state["result"]["marking"]["places"]["Out"]["count"], fired);
     assert_eq!(state["result"]["transitions"]["Double"]["enabled"], false);
@@ -1625,7 +1768,7 @@ fn attach_and_follow(server: &mut HostServer, version: u64, fired: u64) {
     put_in(server, 9);
     let added = viewer.next(server);
     assert_eq!(added["method"], "added");
-    assert_eq!(added["params"]["marking_version"], version + 1);
+    assert_eq!(added["params"]["marking_stamp"], stamp + 1);
     let enabled = viewer.next(server);
     assert_eq!(enabled["method"], "enabled");
     assert_eq!(
@@ -1648,10 +1791,10 @@ fn a_server_nobody_watches_is_quiet_until_a_viewer_asks_and_after_the_last_leave
         put_in(&mut server, n);
         server
             .change(|net| fire_and_wait(net, None))
-            .expect("the body does not fail");
+            .expect("the function does not fail");
     }
     double_all(&mut server);
-    // A put moves the version by one, a firing by two: launched and landed.
+    // A put moves the stamp by one, a firing by two: launched and landed.
     attach_and_follow(&mut server, 1_504, 502);
 
     // Quiet again, and the next viewer is served as the first was.
@@ -1736,12 +1879,12 @@ fn a_landing_the_program_drains_itself_is_told_to_nobody_and_not_logged() {
     // is the set last told, at the launch; what is in use is not, since the
     // landing nobody was told of freed its thread.
     let (fired, lines) = changed(&mut host, |net| fire_and_wait(net, None));
-    assert!(fired.expect("the body does not fail").is_some());
+    assert!(fired.expect("the function does not fail").is_some());
     assert_eq!(methods(&lines), ["launched", "landed", "enabled"]);
     assert_eq!(lines[0]["params"]["firing"], 2);
     assert_eq!(lines[1]["params"]["firing"], 2);
     assert_eq!(lines[2]["params"]["transitions"], json!({}));
-    assert_eq!(lines[2]["params"]["capacity"]["in_use"], json!([]));
+    assert_eq!(lines[2]["params"]["threads"]["in_use"], json!([]));
     // The landing nobody was told of is not logged; the one after it is.
     let log = result(&mut host, "get_log", json!({}));
     let ids: Vec<&Value> = log["entries"]
@@ -1854,7 +1997,7 @@ fn a_viewer_that_reads_nothing_is_dropped_and_the_program_goes_on() {
         server.change(|net| {
             let notes = net.place_ref::<String>("Notes").expect("Notes");
             net.put(notes, note.clone());
-            fire_and_wait(net, None).expect("the body does not fail");
+            fire_and_wait(net, None).expect("the function does not fail");
         });
         server.serve();
     }
@@ -1886,7 +2029,7 @@ fn the_heartbeat_comes_at_the_period_given() {
         .maybe_next(&mut server, PATIENCE)
         .expect("a heartbeat");
     assert_eq!(line["method"], "heartbeat");
-    assert_eq!(line["params"]["marking_version"], 0);
+    assert_eq!(line["params"]["marking_stamp"], 0);
 }
 
 #[test]

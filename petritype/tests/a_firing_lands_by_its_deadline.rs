@@ -1,35 +1,37 @@
 //! A transition may declare a net-time deadline: by when each of its
 //! firings must have landed, on the net's clock, declared with the timing
-//! functions and worked out once, at the launch. A firing whose body has not
-//! returned when the clock reads its deadline has failed, of kind
-//! `deadline_passed`, ended as one that ran out of its real-time limit is;
-//! both limits apply, and the one the net first finds passed ends it, the
-//! real-time limit where one look finds both. On a clock that stands
-//! still a deadline is due and holds `advance`; on one that moves, a run
-//! wakes for it. None of it sleeps: clocks stand still or follow a
-//! `ManualTime`, and gates hold bodies open.
+//! functions and worked out once, at the launch. A firing whose transition
+//! function has not returned when the clock reads its deadline has failed,
+//! of kind `deadline_passed`, ended as one that ran out of its real-time
+//! limit is; both limits apply, and the one the net first finds passed ends
+//! it, the real-time limit where one look finds both. On a clock that
+//! stands still a deadline is due and holds `advance`; on one that moves, a
+//! run wakes for it. None of it sleeps: clocks stand still or follow a
+//! `ManualTime`, and gates hold functions open.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
-    AskFiring, BuildError, Clock, DeadlineFailed, DeadlinePassed, Event, ExternalState,
-    FailureKind, FiringFailed, FiringInfo, Guard, Launch, Lent, ManualTime, Net, NetBuilder,
-    NetError, Outcome, Parameter, TakeArc, TimedOut, Timing, TimingRefusal, TransitionId,
-    control::Value,
+    AskFiring, BuildError, Clock, DeadlineFailed, DeadlinePassed, DueKind, Event, ExternalState,
+    FailureKind, FiringFailed, FiringId, FiringInfo, FunctionUse, Guard, Launch, Lent, Loan,
+    ManualTime, Net, NetBuilder, NetError, Outcome, Parameter, Stepping, TakeArc, TimedOut, Timing,
+    TimingRefusal, TransitionId, Waiting, control::Value,
 };
 
 mod support;
-use support::gate::{Deadline, Gate, PATIENCE, Returns};
+use support::executors::ByHand;
+use support::gate::{Deadline, Gate, PATIENCE, Returns, within_patience};
 
 const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];
 
 const HOUR: Duration = Duration::from_secs(3_600);
 
-/// A launch that hands a body to a thread and does not wait for it.
+/// A launch that hands a transition function to a thread and does not wait
+/// for it.
 const ROOM: Launch = Launch {
     threads: std::num::NonZeroUsize::new(4),
     wait: false,
@@ -52,9 +54,9 @@ fn still() -> NetBuilder {
     b
 }
 
-/// `Job -Glaze-> Done`, one job, going by `clock`: `Glaze`'s body hands its
-/// firing out on `told` and waits at `gate`; its net-time deadline is
-/// `deadline` and its real-time limit `limit`.
+/// `Job -Glaze-> Done`, one job, going by `clock`: `Glaze`'s transition
+/// function hands its firing out on `told` and waits at `gate`; its
+/// net-time deadline is `deadline` and its real-time limit `limit`.
 fn shop(
     clock: Clock,
     deadline: impl Into<Timing>,
@@ -189,7 +191,14 @@ fn a_deadline_is_refused_as_a_timing_is() {
     assert_eq!(
         b.build().err(),
         Some(BuildError::DuplicateFunctionName {
-            name: "soon".into()
+            name: "soon".into(),
+            given: Box::new(FunctionUse::DeadlineOf {
+                transition: "Glaze".into()
+            }),
+            first: Box::new(FunctionUse::TimingOf {
+                transition: "Glaze".into()
+            }),
+            why: "is another function".into(),
         })
     );
 }
@@ -197,7 +206,8 @@ fn a_deadline_is_refused_as_a_timing_is() {
 /// A deadline is a whole millisecond, an answer between two taken up to the
 /// later; an answer before the launch is the launch instant, which the
 /// clock reads at the launch: that firing is late at once, and fails
-/// without its body starting, while the one due a millisecond on lands.
+/// without its transition function starting, while the one due a
+/// millisecond on lands.
 #[test]
 fn a_deadline_is_a_whole_millisecond_never_before_the_launch() {
     let mut b = still();
@@ -222,8 +232,9 @@ fn a_deadline_is_a_whole_millisecond_never_before_the_launch() {
     assert_eq!(failed.kind, FailureKind::DeadlinePassed);
     assert_eq!(
         failed.error.to_string(),
-        "firing 1 of transition 'Early' ran past its net_time_deadline of \
-         2027-01-15T09:00:00.000Z: its body had not begun, and never runs"
+        "firing 1 of transition \"Early\" had not landed by its net-time deadline, \
+         2027-01-15T09:00:00.000Z: its deadline was its launch, so its transition function \
+         never started"
     );
     let between = net.fire(between).unwrap().unwrap();
     assert_eq!(
@@ -241,7 +252,7 @@ fn a_deadline_is_a_whole_millisecond_never_before_the_launch() {
 /// does not move it. A reserved firing has none until it is launched, and
 /// then counts from its launch. It is told wherever the launch instant is:
 /// the `Launched`, the firings in flight, the firing handed back and the
-/// firing a body asks for.
+/// firing a transition function asks for.
 #[test]
 fn a_deadline_is_worked_out_at_the_launch_and_told_with_it() {
     let gate = Gate::new();
@@ -280,10 +291,10 @@ fn a_deadline_is_worked_out_at_the_launch_and_told_with_it() {
     let mut net = b.build().unwrap();
     net.record_events(true);
     let glazing = net.fire_with(glaze, ROOM).unwrap().unwrap();
-    let info = heard.recv_timeout(PATIENCE).expect("the body starts");
+    let info = heard.recv_timeout(PATIENCE).expect("the function starts");
     let deadline = Some(nine() + secs(60));
     assert_eq!(glazing.deadline_at(), deadline, "handed back");
-    assert_eq!(info.deadline_at(), deadline, "asked for by the body");
+    assert_eq!(info.deadline_at(), deadline, "asked for by the function");
     assert_eq!(net.firings_in_flight()[0].deadline_at, deadline);
     net.set_param("within", secs(120)).unwrap();
     assert_eq!(glazing.deadline_at(), deadline, "a later parameter");
@@ -323,28 +334,29 @@ fn a_deadline_is_worked_out_at_the_launch_and_told_with_it() {
 
 /// A deadline function that fails, answering no instant, one after the last
 /// a clock keeps, or panicking, fails the firing at its launch, before its
-/// body starts: its tokens are put back, and the failure is told as a
-/// failing body's is, of kind `body`, carrying a [`DeadlineFailed`], within
-/// the call that launched it, inline and on a thread.
+/// transition function starts: its tokens are put back, and the failure is
+/// told as a failing transition function's is, but of kind `net_function`,
+/// carrying a [`DeadlineFailed`], within the call that launched it, inline
+/// and on a thread.
 #[test]
 fn a_deadline_that_fails_fails_the_firing_at_its_launch() {
     let past = SystemTime::UNIX_EPOCH + Duration::from_millis(253_402_300_800_000);
     let cases = [
         (
             Timing::function("none", (), |_: SystemTime| None),
-            "the net_time_deadline of firing 1 of transition 'Glaze' answered no instant a \
+            "the net_time_deadline of firing 1 of transition \"Glaze\" answered no instant a \
              clock keeps",
         ),
         (
             Timing::function("past", (), move |_: SystemTime| Some(past)),
-            "the net_time_deadline of firing 1 of transition 'Glaze' answered no instant a \
+            "the net_time_deadline of firing 1 of transition \"Glaze\" answered no instant a \
              clock keeps",
         ),
         (
             Timing::function("panics", (), |_: SystemTime| -> Option<SystemTime> {
                 panic!("no deadline today")
             }),
-            "the net_time_deadline of firing 1 of transition 'Glaze' panicked: no deadline today",
+            "the net_time_deadline of firing 1 of transition \"Glaze\" panicked: no deadline today",
         ),
     ];
     for ((deadline, words), inline) in cases
@@ -373,13 +385,13 @@ fn a_deadline_that_fails_fails_the_firing_at_its_launch() {
         net.record_events(true);
         let firing = net.fire_with(glaze, ROOM).unwrap().unwrap();
         let failed = failure(firing.outcome());
-        assert_eq!(failed.kind, FailureKind::Body, "{words}");
+        assert_eq!(failed.kind, FailureKind::NetFunction, "{words}");
         let error = failed
             .error
             .downcast_ref::<DeadlineFailed>()
             .expect("a deadline that failed");
         assert_eq!(error.to_string(), words);
-        assert_eq!(called.load(Ordering::SeqCst), 0, "its body never ran");
+        assert_eq!(called.load(Ordering::SeqCst), 0, "its function never ran");
         assert_eq!(count(&net, "Job"), 1, "its token is back");
         assert_eq!(firing.deadline_at(), None);
         let kinds: Vec<&str> = net
@@ -390,7 +402,7 @@ fn a_deadline_that_fails_fails_the_firing_at_its_launch() {
                     Some("launched")
                 }
                 Event::Failed { kind, .. } => {
-                    assert_eq!(kind, FailureKind::Body);
+                    assert_eq!(kind, FailureKind::NetFunction);
                     Some("failed")
                 }
                 _ => None,
@@ -400,14 +412,46 @@ fn a_deadline_that_fails_fails_the_firing_at_its_launch() {
     }
 }
 
+/// A run, in either mode, that launches a firing whose deadline fails ends
+/// with that failure, of kind `net_function`, its transition function never
+/// called.
+#[test]
+fn a_deadline_that_fails_in_a_run_ends_it_as_a_failure_of_a_net_function() {
+    for mode in MODES {
+        let called = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&called);
+        let mut b = still();
+        let job = b.place::<u32>("Job");
+        b.seed(job, [7]);
+        b.transition(
+            "Glaze",
+            (TakeArc::new(job).named("job"),),
+            (),
+            move |_: Lent<u32>| {
+                calls.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .net_time_deadline(Timing::function("none", (), |_: SystemTime| None));
+        let mut net = b.build().unwrap();
+        let ran = drivers::run(&mut net, mode, Limits::default());
+        let Err(DriverError::FiringFailed { error, .. }) = ran else {
+            panic!("{mode:?}: the deadline's failure ends the run, not {ran:?}");
+        };
+        assert_eq!(error.kind, FailureKind::NetFunction, "{mode:?}");
+        assert!(error.error.is::<DeadlineFailed>(), "{mode:?}: {error}");
+        assert_eq!(called.load(Ordering::SeqCst), 0, "{mode:?}: never called");
+        assert_eq!(count(&net, "Job"), 1, "{mode:?}: its token is back");
+    }
+}
+
 // ----- passed -----------------------------------------------------------------------
 
 /// On a clock that stands still, a firing held open past its deadline fails
 /// once the holder has advanced to the deadline and the net is next looked
 /// at: of kind `deadline_passed`, its tokens put back, its function
 /// abandoned and still running, and the net launching nothing until it
-/// returns. Its body learns it was abandoned once the clock reads its
-/// deadline, before the net looks.
+/// returns. Its transition function learns it was abandoned once the clock
+/// reads its deadline, before the net looks.
 #[test]
 fn a_firing_held_open_past_its_deadline_fails_once_the_net_looks() {
     let gate = Gate::new();
@@ -422,12 +466,12 @@ fn a_firing_held_open_past_its_deadline_fails_once_the_net_looks() {
     let returns = Returns::of(&mut net);
     net.record_events(true);
     let firing = net.fire_with(glaze, ROOM).unwrap().unwrap();
-    let info = heard.recv_timeout(PATIENCE).expect("the body starts");
+    let info = heard.recv_timeout(PATIENCE).expect("the function starts");
     let deadline = nine() + secs(300);
     assert_eq!(net.advance().unwrap(), deadline, "advance goes to it");
-    assert!(info.abandoned(), "the body learns it");
+    assert!(info.abandoned(), "the function learns it");
     assert!(firing.outcome().is_none(), "the net has not looked");
-    assert_eq!(net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(net.catch_up().unwrap(), std::slice::from_ref(&firing));
     let failed = failure(firing.outcome());
     assert_eq!(failed.kind, FailureKind::DeadlinePassed);
     let passed = failed
@@ -446,9 +490,9 @@ fn a_firing_held_open_past_its_deadline_fails_once_the_net_looks() {
     );
     assert_eq!(
         failed.error.to_string(),
-        "firing 1 of transition 'Glaze' ran past its net_time_deadline of \
-         2027-01-15T09:05:00.000Z: its function still runs, abandoned, and no net launches \
-         beside it until it returns"
+        "firing 1 of transition \"Glaze\" had not landed by its net-time deadline, \
+         2027-01-15T09:05:00.000Z: its function, abandoned, has not returned, and no net \
+         launches beside it until it returns"
     );
     assert_eq!(count(&net, "Job"), 1, "its token is back");
     let abandoned = net.abandoned();
@@ -461,7 +505,7 @@ fn a_firing_held_open_past_its_deadline_fails_once_the_net_looks() {
     assert_eq!(net.next_due(), None, "it happened as its firing ended");
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty());
     let told: Vec<FailureKind> = net
         .drain_events()
@@ -499,7 +543,7 @@ fn a_firing_whose_function_returned_before_its_deadline_lands() {
         if !late {
             assert_eq!(net.advance().unwrap(), nine() + secs(300));
         }
-        net.catch_up();
+        net.catch_up().unwrap();
         match firing.outcome() {
             Some(Outcome::Landed { .. }) => assert!(!late, "it lands"),
             outcome => {
@@ -508,7 +552,7 @@ fn a_firing_whose_function_returned_before_its_deadline_lands() {
                 assert_eq!(failed.kind, FailureKind::DeadlinePassed);
                 assert_eq!(
                     failed.error.to_string(),
-                    "firing 1 of transition 'Glaze' ran past its net_time_deadline of \
+                    "firing 1 of transition \"Glaze\" had not landed by its net-time deadline, \
                      2027-01-15T09:05:00.000Z: it ended late, and its result is refused"
                 );
                 assert!(net.abandoned().is_empty(), "it had returned");
@@ -518,15 +562,16 @@ fn a_firing_whose_function_returned_before_its_deadline_lands() {
     }
 }
 
-/// A body that ends when the clock reads its deadline or later fails the
-/// firing, `deadline_passed`, however it ends: returning, returning an
-/// error or panicking, on a thread or inline. Its result is refused, its
-/// tokens put back and nothing abandoned; the failure carries no cause.
-/// Inline, the body moves the clock's source to its deadline and then
-/// ends; on a thread, the test moves it while the body waits at its gate,
-/// lets the body go, and the net looks once it has returned.
+/// A transition function that ends when the clock reads its deadline or
+/// later fails the firing, `deadline_passed`, however it ends: returning,
+/// returning an error or panicking, on a thread or inline. Its result is
+/// refused, its tokens put back and nothing abandoned; the failure's source
+/// is what the function failed with, and none for one that returned.
+/// Inline, the function moves the clock's source to its deadline and then
+/// ends; on a thread, the test moves it while the function waits at its
+/// gate, lets the function go, and the net looks once it has returned.
 #[test]
-fn a_body_that_ends_at_its_deadline_fails_however_it_ends() {
+fn a_transition_function_that_ends_at_its_deadline_fails_however_it_ends() {
     #[derive(Clone, Copy, Debug)]
     enum Ends {
         Returns,
@@ -551,13 +596,13 @@ fn a_body_that_ends_at_its_deadline_fails_however_it_ends() {
             let job = b.place::<u32>("Job");
             let done = b.place::<u32>("Done");
             b.seed(job, [1]);
-            let (body_gate, moves) = (gate.clone(), inline.then(|| hand.clone()));
+            let (function_gate, moves) = (gate.clone(), inline.then(|| hand.clone()));
             let mut glaze = b.transition(
                 "Glaze",
                 (TakeArc::new(job).named("job"),),
                 (done.named("done").passing_on("job"),),
                 move |n: Lent<u32>| -> Result<(petritype::PassOn<u32>,), Refused> {
-                    body_gate.pass();
+                    function_gate.pass();
                     if let Some(hand) = &moves {
                         hand.move_on(secs(300));
                     }
@@ -584,7 +629,7 @@ fn a_body_that_ends_at_its_deadline_fails_however_it_ends() {
                 gate.open();
                 returns.next();
                 assert!(firing.outcome().is_none(), "the net has not looked");
-                net.catch_up();
+                net.catch_up().unwrap();
             }
             let failed = failure(firing.outcome());
             let case = format!("inline {inline}, {ends:?}");
@@ -594,32 +639,68 @@ fn a_body_that_ends_at_its_deadline_fails_however_it_ends() {
                 .downcast_ref::<DeadlinePassed>()
                 .expect("a deadline passed");
             assert!(!passed.abandoned, "{case}");
-            assert!(std::error::Error::source(passed).is_none(), "{case}");
+            // What it failed with, if it failed, is the deadline's source.
+            let own = match ends {
+                Ends::Returns => None,
+                Ends::Errs => Some("refused"),
+                Ends::Panics => Some("panicked: late, and broken"),
+            };
+            assert_eq!(
+                std::error::Error::source(passed)
+                    .map(ToString::to_string)
+                    .as_deref(),
+                own,
+                "{case}"
+            );
             assert_eq!((count(&net, "Job"), count(&net, "Done")), (1, 0), "{case}");
             assert!(net.abandoned().is_empty(), "{case}");
         }
     }
 }
 
+/// What a firing of `Glaze` whose deadline was its launch fails with,
+/// however it launched.
+const AT_THE_LAUNCH: &str = "firing 1 of transition \"Glaze\" had not landed by its net-time \
+                             deadline, 2027-01-15T09:00:00.000Z: its deadline was its launch, so \
+                             its transition function never started";
+
 /// A deadline the clock reads already at the launch, an `after` of length
 /// 0 or an answer before the launch, makes the firing late at once: its
-/// body never starts, and within the call that launched it, the firing is
-/// told `Launched` with its deadline, then `Failed`, `deadline_passed`, its
-/// tokens put back and nothing abandoned, as a firing whose deadline
-/// function failed is. Inline and on a thread, by every launching call: a
-/// named and an unnamed `fire`, a `step`, and the `launch` of a reserved
-/// firing.
+/// transition function never starts, and within the call that launched it,
+/// the firing is told `Launched` with its deadline, then `Failed`,
+/// `deadline_passed`, its tokens put back and nothing abandoned, as a
+/// firing whose deadline function failed is, with tries left too, no try
+/// told. One sentence tells it, on its outcome, on its `Failed` and as the
+/// failure a run ends with. Inline, on a thread and async, by every
+/// launching call: a named and an unnamed `fire`, a `step`, the `launch` of
+/// a reserved firing, and a run in either mode.
 #[test]
 fn a_deadline_the_clock_reads_at_the_launch_fails_the_firing_at_once() {
-    #[derive(Clone, Copy, Debug)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     enum How {
         Named,
         Unnamed,
         Step,
         Reserved,
+        Async,
+        Tries,
+        Run(Mode),
     }
-    for how in [How::Named, How::Unnamed, How::Step, How::Reserved] {
+    let hows = [
+        How::Named,
+        How::Unnamed,
+        How::Step,
+        How::Reserved,
+        How::Async,
+        How::Tries,
+        How::Run(Mode::Sequential),
+        How::Run(Mode::Concurrent),
+    ];
+    for how in hows {
         for inline in [false, true] {
+            if inline && how == How::Async {
+                continue;
+            }
             for deadline in [
                 Timing::after(Duration::ZERO),
                 Timing::function("before", (), |launch: SystemTime| {
@@ -632,35 +713,65 @@ fn a_deadline_the_clock_reads_at_the_launch_fails_the_firing_at_once() {
                 let mut b = still();
                 let job = b.place::<u32>("Job");
                 b.seed(job, [7]);
-                let mut glaze = b.transition(
-                    "Glaze",
-                    (TakeArc::new(job).named("job"),),
-                    (),
-                    move |_: Lent<u32>| {
+                let inputs = (TakeArc::new(job).named("job"),);
+                let mut glaze = if how == How::Async {
+                    b.transition_async("Glaze", inputs, (), move |_: Loan<u32>| {
+                        let calls = Arc::clone(&calls);
+                        async move {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                        }
+                    })
+                } else {
+                    b.transition("Glaze", inputs, (), move |_: Lent<u32>| {
                         calls.fetch_add(1, Ordering::SeqCst);
-                    },
-                );
+                    })
+                };
                 glaze.net_time_deadline(deadline);
                 if inline {
                     glaze.inline();
                 }
-                if matches!(how, How::Reserved) {
+                if how == How::Reserved {
                     glaze.waits_for_launch();
+                }
+                if how == How::Tries {
+                    glaze.tries(2);
                 }
                 let glaze = glaze.id();
                 let mut net = b.build().unwrap();
+                let by_hand = ByHand::new();
+                if how == How::Async {
+                    net.set_spawner(by_hand.spawner()).unwrap();
+                }
                 net.record_events(true);
-                let firing = match how {
-                    How::Named => net.fire_with(glaze, ROOM).unwrap().unwrap(),
-                    How::Unnamed => net.fire_with(None, ROOM).unwrap().unwrap(),
-                    How::Step => net.step_with(ROOM).unwrap().remove(0),
+                let failed = match how {
+                    How::Named | How::Async | How::Tries => {
+                        failure(net.fire_with(glaze, ROOM).unwrap().unwrap().outcome())
+                    }
+                    How::Unnamed => failure(net.fire_with(None, ROOM).unwrap().unwrap().outcome()),
+                    How::Step => failure(net.step_with(ROOM).unwrap().remove(0).outcome()),
                     How::Reserved => {
                         net.step().unwrap();
-                        net.launch_with(glaze, Value::None, ROOM).unwrap()
+                        let firing = net.launch_with(glaze, Value::None, ROOM).unwrap();
+                        failure(firing.outcome())
                     }
+                    How::Run(mode) => match drivers::run(&mut net, mode, Limits::default()) {
+                        Err(DriverError::FiringFailed { error, .. }) => *error,
+                        other => panic!("{case}: the run ends with the failure, not {other:?}"),
+                    },
                 };
-                let failed = failure(firing.outcome());
+                by_hand.run_until_stalled();
                 assert_eq!(failed.kind, FailureKind::DeadlinePassed, "{case}");
+                assert_eq!(failed.error.to_string(), AT_THE_LAUNCH, "{case}");
+                assert_eq!(failed.error_text(), AT_THE_LAUNCH, "{case}");
+                let passed = failed
+                    .error
+                    .downcast_ref::<DeadlinePassed>()
+                    .expect("a DeadlinePassed");
+                assert_eq!(
+                    (passed.deadline_at, passed.begun, passed.abandoned),
+                    (nine(), false, false),
+                    "{case}"
+                );
                 assert_eq!(called.load(Ordering::SeqCst), 0, "{case}: never ran");
                 assert_eq!(count(&net, "Job"), 1, "{case}: its token is back");
                 assert!(net.abandoned().is_empty(), "{case}");
@@ -670,7 +781,13 @@ fn a_deadline_the_clock_reads_at_the_launch_fails_the_firing_at_once() {
                         Event::Launched { deadline_at, .. } => {
                             Some(format!("launched by {deadline_at:?}"))
                         }
-                        Event::Failed { kind, .. } => Some(format!("failed {kind:?}")),
+                        Event::Failed {
+                            kind,
+                            error,
+                            abandoned,
+                            ..
+                        } => Some(format!("failed {kind:?} ({error}) abandoned {abandoned}")),
+                        Event::TryFailed { .. } => Some("try_failed".to_owned()),
                         _ => None,
                     })
                     .collect();
@@ -678,7 +795,10 @@ fn a_deadline_the_clock_reads_at_the_launch_fails_the_firing_at_once() {
                     told,
                     [
                         format!("launched by {:?}", Some(nine())),
-                        format!("failed {:?}", FailureKind::DeadlinePassed),
+                        format!(
+                            "failed {:?} ({AT_THE_LAUNCH}) abandoned false",
+                            FailureKind::DeadlinePassed
+                        ),
                     ],
                     "{case}"
                 );
@@ -690,9 +810,9 @@ fn a_deadline_the_clock_reads_at_the_launch_fails_the_firing_at_once() {
 /// Both limits apply to a firing that has both, and the one the net first
 /// finds passed ends it, the kind saying which: each way round, the net
 /// looking between. Where one look finds both passed, the real-time limit
-/// is told, whichever was reached first; a body that asked meanwhile
-/// whether it was abandoned decides nothing. On a still clock a deadline
-/// is reached at the advance to it.
+/// is told, whichever was reached first; a transition function that asked
+/// meanwhile whether it was abandoned decides nothing. On a still clock a
+/// deadline is reached at the advance to it.
 #[test]
 fn a_firing_with_both_limits_is_ended_by_the_first_found_passed() {
     // (what happens, in order, the kind expected)
@@ -702,7 +822,7 @@ fn a_firing_with_both_limits_is_ended_by_the_first_found_passed() {
         Deadline,
         /// The net looks.
         Look,
-        /// The body asks whether it was abandoned.
+        /// The transition function asks whether it was abandoned.
         Asks,
     }
     let cases: [(&[Step], FailureKind); 7] = [
@@ -735,7 +855,7 @@ fn a_firing_with_both_limits_is_ended_by_the_first_found_passed() {
             told,
         );
         let firing = net.fire_with(glaze, ROOM).unwrap().unwrap();
-        let info = heard.recv_timeout(PATIENCE).expect("the body starts");
+        let info = heard.recv_timeout(PATIENCE).expect("the function starts");
         for step in steps {
             match step {
                 Step::RealTime(seconds) => hand.move_on(secs(*seconds)),
@@ -743,12 +863,12 @@ fn a_firing_with_both_limits_is_ended_by_the_first_found_passed() {
                     net.advance_to(nine() + secs(60)).unwrap();
                 }
                 Step::Look => {
-                    net.catch_up();
+                    net.catch_up().unwrap();
                 }
                 Step::Asks => assert!(info.abandoned(), "{steps:?}"),
             }
         }
-        net.catch_up();
+        net.catch_up().unwrap();
         let failed = failure(firing.outcome());
         assert_eq!(failed.kind, kind, "{steps:?}");
         match kind {
@@ -788,7 +908,7 @@ fn on_a_moving_clock_the_limit_found_passed_first_ends_the_firing() {
         if change_rate {
             net.set_clock_rate(2.0).unwrap();
         }
-        net.catch_up();
+        net.catch_up().unwrap();
         let failed = failure(firing.outcome());
         assert_eq!(
             failed.kind, kind,
@@ -803,8 +923,8 @@ fn on_a_moving_clock_the_limit_found_passed_first_ends_the_firing() {
 /// `each_round`, between a round that noticed nothing and the run's wait,
 /// so that no move comes during the wait; working the wait out, the run
 /// finds the deadline reached, and its next round fails the firing. The
-/// program moves it once the body is held at its gate, so that the body
-/// has started.
+/// program moves it once the transition function is held at its gate, so
+/// that the function has started.
 #[test]
 fn a_run_works_its_wake_out_from_a_deadline() {
     let hand = ManualTime::new(nine());
@@ -820,7 +940,9 @@ fn a_run_works_its_wake_out_from_a_deadline() {
     let signal = RunSignal::new();
     let run_signal = signal.clone();
     let held = gate.clone();
-    let running = thread::spawn(move || {
+    // Bounded beside the deadline: a stop ends no landing of a transition
+    // function still out on a source moved by hand.
+    let ran = within_patience("the run", move || {
         let _deadline = Deadline::on(&run_signal);
         let (mut moved, mut last) = (false, None);
         drivers::run_indefinitely(&mut net, Mode::Concurrent, None, &run_signal, |net| {
@@ -833,7 +955,6 @@ fn a_run_works_its_wake_out_from_a_deadline() {
             last = Some(counter);
         })
     });
-    let ran = running.join().unwrap();
     gate.open();
     assert!(
         !signal.is_stopped(),
@@ -883,8 +1004,8 @@ fn on_a_moving_clock_a_run_wakes_for_a_deadline() {
     }
 }
 
-/// `wait` for a firing whose body is out wakes at its deadline on a clock
-/// that moves, and fails it.
+/// `wait` for a firing whose transition function is out wakes at its
+/// deadline on a clock that moves, and fails it.
 #[test]
 fn a_wait_wakes_at_a_deadline_on_a_moving_clock() {
     let hand = ManualTime::new(nine());
@@ -963,7 +1084,7 @@ fn on_a_still_clock_a_deadline_is_due() {
         other => panic!("due first, not {other:?}"),
     }
     assert!(matches!(net.advance(), Err(NetError::DueFirst(_))));
-    assert_eq!(net.catch_up(), [firing]);
+    assert_eq!(net.catch_up().unwrap(), [firing]);
     assert_eq!(net.next_due(), None, "it has happened");
     assert!(matches!(net.advance(), Err(NetError::NothingDue)));
     assert_eq!(net.advance_by(secs(1)).unwrap(), deadline + secs(1));
@@ -984,7 +1105,8 @@ fn what_is_due_at_one_instant_in_one_net_comes_in_order() {
         Look,
         /// Due ten seconds after it is enabled, from the build.
         Tick,
-        /// A deadline ten seconds after its launch, its body held.
+        /// A deadline ten seconds after its launch, its transition function
+        /// held.
         Deadline,
     }
     /// What is declared, in order; which deadlines are launched, in
@@ -1069,6 +1191,128 @@ fn what_is_due_at_one_instant_in_one_net_comes_in_order() {
     }
 }
 
+/// `b` with `Charge`, whose next try is due ten seconds after its first
+/// failed, and `Glaze`, whose deadline is ten seconds after its launch:
+/// inline, two tries each, the first failing.
+fn a_try_and_a_deadline(b: &mut NetBuilder) {
+    for (name, wait) in [("Charge", 10), ("Glaze", 60)] {
+        let from = b.place::<u32>(format!("{name} in"));
+        b.seed(from, [1]);
+        let tried = AtomicBool::new(false);
+        let mut t = b.transition(
+            name,
+            (TakeArc::new(from).named("n"),),
+            (),
+            move |_: Lent<u32>| match tried.swap(true, Ordering::SeqCst) {
+                true => Ok(()),
+                false => Err(std::io::Error::other("not yet")),
+            },
+        );
+        t.inline()
+            .tries(2)
+            .wait_between_tries(Timing::after(secs(wait)));
+        if name == "Glaze" {
+            t.net_time_deadline(Timing::after(secs(10)));
+        }
+    }
+}
+
+/// `Charge` and `Glaze` of `net` fired, `first` first.
+fn both_fired(net: &mut Net, first: &str) {
+    let second = if first == "Glaze" { "Charge" } else { "Glaze" };
+    for name in [first, second] {
+        let transition = net.transition_named(name).unwrap();
+        let firing = net.fire(transition).unwrap().expect("named");
+        assert!(firing.is_between_tries());
+    }
+}
+
+/// Where one firing's deadline and another's next try are due at one
+/// instant, the deadline comes first, whichever firing was launched first:
+/// a refused `advance` names it; a net that a firing holds, in which neither
+/// can happen, is said to wait for it; and the next call that lands fails
+/// that firing before it launches the try (`rules/firing.md` 2).
+#[test]
+fn a_deadline_comes_before_another_firing_s_try_due_at_the_same_instant() {
+    let at = nine() + secs(10);
+    for first in ["Charge", "Glaze"] {
+        let mut b = still();
+        a_try_and_a_deadline(&mut b);
+        let mut net = b.build().unwrap();
+        net.record_events(true);
+        both_fired(&mut net, first);
+        let glaze = net.transition_named("Glaze").unwrap();
+        let of_glaze = FiringId::new(if first == "Glaze" { 1 } else { 2 });
+        assert_eq!(net.next_due(), Some(at), "{first}");
+        for reached in [false, true] {
+            if reached {
+                assert_eq!(net.advance().unwrap(), at, "{first}");
+            }
+            match net.advance_to(at + secs(1)) {
+                Err(NetError::DueFirst(due)) => {
+                    assert_eq!((due.transition, due.due), (glaze, at), "{first}");
+                    let words = format!(
+                        "firing {of_glaze} of transition \"Glaze\" reaches its net_time_deadline at"
+                    );
+                    assert!(due.to_string().contains(&words), "{first}: {due}");
+                }
+                other => panic!("{first}: due first, not {other:?}"),
+            }
+        }
+        net.drain_events().for_each(drop);
+        net.catch_up().unwrap();
+        let told: Vec<&str> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::Failed { transition, .. } if transition == glaze => Some("Glaze failed"),
+                Event::TryLaunched { .. } => Some("Charge tried"),
+                Event::Landed { .. } => Some("Charge landed"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            ["Glaze failed", "Charge tried", "Charge landed"],
+            "{first}"
+        );
+
+        // The same net, its token taken by a reservation as they come due.
+        let mut inner = NetBuilder::new();
+        a_try_and_a_deadline(&mut inner);
+        let mut b = still();
+        let [shop, moved] = ["Shop", "Moved"].map(|name| {
+            let place = b.place_nested::<Net>(name);
+            b.stepping(place, Stepping::Passive);
+            place
+        });
+        b.seed(shop, [inner.build().unwrap()]);
+        let carry = b
+            .transition(
+                "Carry",
+                (TakeArc::new(shop).named("shop"),),
+                (moved.named("moved").passing_on("shop"),),
+                |shop: Lent<Net>| (shop.pass_on(),),
+            )
+            .waits_for_launch()
+            .id();
+        let mut net = b.build().unwrap();
+        let token = net.tokens(shop.id()).next().unwrap().0;
+        net.nested_scope(shop.id(), token, |nets| both_fired(nets[0].1, first))
+            .unwrap();
+        net.fire(carry).unwrap().expect("reserved");
+        assert_eq!(net.advance().unwrap(), at, "{first}");
+        let waits = match net.waiting() {
+            Some(Waiting::Launch(launch)) => launch.clock.expect("and for the clock"),
+            other => panic!("{first}: waits for the clock, not {other:?}"),
+        };
+        assert_eq!(
+            (waits.at, waits.what),
+            (at, DueKind::Deadline(of_glaze)),
+            "{first}"
+        );
+    }
+}
+
 /// A net with a firing in flight is not at rest: a run given `until` on a
 /// clock that stands still waits for the firing and does not advance to
 /// its deadline, which only the holder's advance reaches; the firing lands,
@@ -1095,7 +1339,7 @@ fn a_run_does_not_advance_to_the_deadline_of_a_firing_in_flight() {
         });
         gate.arrivals(1);
         gate.open();
-        let (summary, now) = running.join().unwrap();
+        let (summary, now) = within_patience("the run", move || running.join()).unwrap();
         let summary = summary.unwrap();
         assert_eq!(
             (summary.counts.landed, summary.counts.failed),
@@ -1129,11 +1373,11 @@ fn reserving() -> Net {
 /// does not come under another clock, as `set_clock` does not give it one:
 /// as a subnet at the build or seeded, the build is refused,
 /// `BuildError::InFlight`; put into a place, `NetError::InFlight`; handed
-/// out by a body, the firing fails, its result refused; and written by a
-/// body into a net its token carries, the write is refused, the body told,
-/// and the firing fails as the body's, whatever the body made of it.
-/// Nothing changes. Once the firing has landed, the same net enters, and
-/// goes by the tree's clock.
+/// out by a transition function, the firing fails, its result refused; and
+/// written by a function into a net its token carries, the write is
+/// refused, the function told, and the firing fails as the function's,
+/// whatever the function made of it. Nothing changes. Once the firing has
+/// landed, the same net enters, and goes by the tree's clock.
 #[test]
 fn a_net_with_a_firing_in_flight_does_not_come_under_another_clock() {
     let elsewhere = nine() + secs(86_400);
@@ -1191,7 +1435,8 @@ fn a_net_with_a_firing_in_flight_does_not_come_under_another_clock() {
     assert_eq!(tree.count(berths.id()), 0);
     assert_eq!(tree.drain_events().count(), 0, "nothing told");
 
-    // Handed out by a body: its firing fails, the result refused.
+    // Handed out by a transition function: its firing fails, the result
+    // refused.
     let mut b = still();
     let order = b.place::<u32>("Order");
     let ships = b.place_nested::<Net>("Ships");
@@ -1211,9 +1456,9 @@ fn a_net_with_a_firing_in_flight_does_not_come_under_another_clock() {
     assert_eq!(failed.kind, FailureKind::Unplaced, "{failed:?}");
     assert_eq!((count(&maker, "Order"), count(&maker, "Ships")), (1, 0));
 
-    // Written by a body into the port of a net its token carries: refused
-    // as the body writes it, and the firing fails as the body's, though
-    // the body drops the refusal and returns.
+    // Written by a transition function into the port of a net its token
+    // carries: refused as the function writes it, and the firing fails as
+    // the function's, though the function drops the refusal and returns.
     let mut harbour = NetBuilder::new();
     let berth = harbour.place_nested::<Net>("Berth");
     harbour.port(berth);
@@ -1241,9 +1486,9 @@ fn a_net_with_a_firing_in_flight_does_not_come_under_another_clock() {
         .id();
     let mut moorer = b.build().unwrap();
     let moored = moorer.fire(moor).unwrap().expect("named");
-    assert_eq!(*told.lock().unwrap(), Some(true), "the body is told");
+    assert_eq!(*told.lock().unwrap(), Some(true), "the function is told");
     let failed = failure(moored.outcome());
-    assert_eq!(failed.kind, FailureKind::Body, "{failed:?}");
+    assert_eq!(failed.kind, FailureKind::TransitionFunction, "{failed:?}");
     assert!(
         matches!(
             failed.error.downcast_ref::<NetError>(),

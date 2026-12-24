@@ -1,59 +1,61 @@
 //! An input arc's reach: the places of the nets its tokens carry that its
-//! body changes, each with what the body puts there and what it removes
-//! ([`Reach`], [`Removal`]).
+//! transition function changes, each with what the function puts there and
+//! what it removes ([`Reach`], [`Removal`]).
 
 use std::fmt;
 
 use crate::arc::{AtMost, Declared, Exact, OutputCount};
 
-/// One place of the nets an input arc's tokens carry that its body changes:
-/// an entry of the arc's [`reaching`](crate::TakeArc::reaching), by the
-/// place's name in those nets, with what the body puts there and what it
-/// removes.
+/// One place of the nets an input arc's tokens carry that its transition
+/// function changes: an entry of the arc's
+/// [`reaching`](crate::TakeArc::reaching), by the place's name in those
+/// nets, with what the transition function puts there and what it removes.
 ///
-/// A body changes only the places its arc reaches, whether the carried net
-/// is exposed or encapsulated: a put, a removal, a token moved in. An
-/// encapsulated net is reached only at its ports. Reading needs no reach.
+/// A transition function changes only the places its arc reaches, whether
+/// the carried net is exposed or encapsulated: a put, a removal, a token
+/// moved in. An encapsulated net is reached only at its ports. Reading
+/// needs no reach.
 ///
-/// What the body puts is declared in an output arc's words, and each
-/// method sets one part of it, a later call replacing an earlier one:
-/// an exact count ([`count`](Reach::count),
+/// What the transition function puts is declared in an output arc's words,
+/// and each method sets one part of it, a later call replacing an earlier
+/// one: an exact count ([`count`](Reach::count),
 /// [`as_many_as`](Reach::as_many_as)), or a range from a least
 /// ([`at_least`](Reach::at_least), 0 unless given) to a most
 /// ([`at_most`](Reach::at_most), [`at_most_any`](Reach::at_most_any),
 /// [`at_most_as_many_as`](Reach::at_most_as_many_as); any where a least is
-/// given alone), and whether the body moves in the tokens an input arc took
-/// ([`passing_on`](Reach::passing_on)). What it removes is declared in an
-/// input arc's words: an exact number ([`removes`](Reach::removes)), or a
-/// range from a least ([`removes_at_least`](Reach::removes_at_least), 0
-/// unless given) to a most ([`removes_at_most`](Reach::removes_at_most),
+/// given alone), and whether the transition function moves in the tokens an
+/// input arc took ([`passing_on`](Reach::passing_on)). What it removes is
+/// declared in an input arc's words: an exact number
+/// ([`removes`](Reach::removes)), or a range from a least
+/// ([`removes_at_least`](Reach::removes_at_least), 0 unless given) to a
+/// most ([`removes_at_most`](Reach::removes_at_most),
 /// [`removes_at_most_any`](Reach::removes_at_most_any); any where a least
 /// is given alone). The numbers count for each net the arc takes that has
 /// the place.
 ///
 /// A name alone puts any number of new tokens there, none included, and
-/// removes none. An entry that states no removal lets the body remove
-/// nothing there, and one that states a removal and no put lets it put
-/// nothing there: a removal the entry does not allow, or a put, is refused
-/// as it is made and fails the firing. A token whose net holds, at a place
-/// an entry removes from, fewer tokens the body may remove than the entry's
-/// least is passed over, as one the arc's filter refuses: a token read by a
-/// firing of that net may not be removed, and one such a firing took is
-/// not there.
+/// removes none. An entry that states no removal lets the transition
+/// function remove nothing there, and one that states a removal and no put
+/// lets it put nothing there: a removal the entry does not allow, or a put,
+/// is refused as it is made and fails the firing. A token whose net holds,
+/// at a place an entry removes from, fewer tokens the transition function
+/// may remove than the entry's least is passed over, as one the arc's
+/// filter refuses: a token read by a firing of that net may not be removed,
+/// and one such a firing took is not there.
 ///
 /// A place with a [capacity](crate::NetBuilder::capacity) needs a most for
-/// what the body puts there, a number or as many as an input arc took, or
-/// a removal alone: each firing reserves there, when it takes the token,
-/// that most less the least it removes, never below 0, and a token whose
-/// net has not that room is passed over. So the token at a full place of
-/// capacity 1 is swapped in one firing by an entry that puts 1 and removes
-/// 1: the body removes first, since a put that would take the place over
-/// its capacity as it is made is refused. A net that arrives in a place an
-/// arc with no such most takes from, and that has the place with a
-/// capacity, is refused
+/// what the transition function puts there, a number or as many as an input
+/// arc took, or a removal alone: each firing reserves there, when it takes
+/// the token, that most less the least it removes, never below 0, and a
+/// token whose net has not that room is passed over. So the token at a full
+/// place of capacity 1 is swapped in one firing by an entry that puts 1 and
+/// removes 1: the transition function removes first, since a put that would
+/// take the place over its capacity as it is made is refused. A net that
+/// arrives in a place an arc with no such most takes from, and that has the
+/// place with a capacity, is refused
 /// ([`NetError::ReachWithoutMost`](crate::NetError::ReachWithoutMost)); at
-/// a port of a subnet, the arcs of the net around that take from it
-/// through its window are asked too, whichever net it arrives by.
+/// a port of a subnet, the arcs of the net around that take from it through
+/// its window are asked too, whichever net it arrives by.
 ///
 /// A name turns into a `Reach` that declares no number, so `reaching` takes
 /// names and `Reach`es alike:
@@ -116,30 +118,32 @@ use crate::arc::{AtMost, Declared, Exact, OutputCount};
 pub struct Reach {
     /// The place, by its name in the nets the arc's tokens carry.
     pub place: String,
-    /// How many tokens the body puts there each firing, in each net taken
-    /// that has the place, as an output arc's [`OutputCount`]; `None` for a
-    /// reach that declares no number, which puts any number where it states
-    /// no removal and none where it states one. [`allows`](Reach::allows)
-    /// reads it.
+    /// How many tokens the transition function puts there each firing, in
+    /// each net taken that has the place, as an output arc's
+    /// [`OutputCount`]; `None` for a reach that declares no number, which
+    /// puts any number where it states no removal and none where it states
+    /// one. [`allows`](Reach::allows) reads it.
     pub count: Option<OutputCount>,
-    /// The input arc whose tokens the body moves there, as declared with
-    /// [`passing_on`](Reach::passing_on): every token it moves there is one
-    /// that arc took. `None` for a reach of new tokens.
+    /// The input arc whose tokens the transition function moves there, as
+    /// declared with [`passing_on`](Reach::passing_on): every token it
+    /// moves there is one that arc took. `None` for a reach of new tokens.
     pub passes_on: Option<String>,
-    /// How many tokens the body removes there each firing, in each net
-    /// taken that has the place; `None` for a reach that states no removal,
-    /// which lets the body remove none there.
+    /// How many tokens the transition function removes there each firing,
+    /// in each net taken that has the place; `None` for a reach that states
+    /// no removal, which lets the function remove none there.
     pub removes: Option<Removal>,
-    /// What was written of what the body puts, for the build's checks.
+    /// What was written of what the transition function puts, for the
+    /// build's checks.
     declared: Declared,
-    /// What was written of what the body removes, for the build's checks.
+    /// What was written of what the transition function removes, for the
+    /// build's checks.
     declared_removal: DeclaredRemoval,
 }
 
-/// How many tokens a body removes from a place of a net its token carries,
-/// each firing, as an entry of its arc's reach states it in an input arc's
-/// words: [`Reach::removes`]. Counted in each net the arc takes that has
-/// the place.
+/// How many tokens a transition function removes from a place of a net its
+/// token carries, each firing, as an entry of its arc's reach states it in
+/// an input arc's words: [`Reach::removes`]. Counted in each net the arc
+/// takes that has the place.
 ///
 /// [`Display`](fmt::Display) writes it in a drawing's words: `2`, `0..2`,
 /// `1..any`.
@@ -158,7 +162,7 @@ pub enum Removal {
     /// [`Reach::removes_at_most_any`], `None`, which a least stated alone
     /// has too.
     Range {
-        /// The fewest tokens the body removes.
+        /// The fewest tokens the transition function removes.
         at_least: u32,
         /// The most, `None` for any number.
         at_most: Option<u32>,
@@ -166,8 +170,8 @@ pub enum Removal {
 }
 
 impl Removal {
-    /// The least and the most tokens the body may remove, the most `None`
-    /// for any number.
+    /// The least and the most tokens the transition function may remove,
+    /// the most `None` for any number.
     ///
     /// ```
     /// use petritype::Removal;
@@ -182,8 +186,9 @@ impl Removal {
         }
     }
 
-    /// The fewest tokens the body removes: what the tokens there must be at
-    /// the firing's first moment, and what the room it reserves counts.
+    /// The fewest tokens the transition function removes: what the tokens
+    /// there must be at the firing's first moment, and what the room it
+    /// reserves counts.
     pub(crate) fn least(&self) -> u32 {
         self.allows().0
     }
@@ -245,9 +250,9 @@ impl serde::Serialize for Removal {
     }
 }
 
-/// What a reach states of what the body removes, as written, before the
-/// net is built checks it. Each method of [`Reach`] sets one field, a later
-/// call replacing an earlier one.
+/// What a reach states of what the transition function removes, as written,
+/// before the net is built checks it. Each method of [`Reach`] sets one
+/// field, a later call replacing an earlier one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct DeclaredRemoval {
     /// [`Reach::removes`].
@@ -275,7 +280,7 @@ pub(crate) fn declared_removal(declared: &DeclaredRemoval) -> Option<Removal> {
 
 impl Reach {
     /// The place named `place` in the nets the arc's tokens carry, with
-    /// nothing declared of what the body puts there.
+    /// nothing declared of what the transition function puts there.
     pub fn new(place: impl Into<String>) -> Reach {
         Reach {
             place: place.into(),
@@ -309,7 +314,8 @@ impl Reach {
     }
 
     /// At most `most` tokens each firing, 1 or more, as on an output arc.
-    /// An entry whose body puts nothing there states only what it removes.
+    /// An entry where the transition function puts nothing states only
+    /// what it removes.
     pub fn at_most(mut self, most: u32) -> Self {
         self.declared.at_most = Some(AtMost::Number(most));
         self.resolved()
@@ -328,51 +334,51 @@ impl Reach {
         self.resolved()
     }
 
-    /// The tokens the body moves there are those the input arc named `arc`,
-    /// of the same transition, took, moved in with
-    /// [`CarriedNet::put_lent`](crate::CarriedNet::put_lent): one that takes.
-    /// With nothing else declared, exactly as many as that arc took, all of
-    /// them moved in. A token taken is moved into no place whose reach does
-    /// not declare its arc, and a new token into none that does.
+    /// The tokens the transition function moves there are those the input
+    /// arc named `arc`, of the same transition, took, moved in with
+    /// [`CarriedNet::put_lent`](crate::CarriedNet::put_lent): one that
+    /// takes. With nothing else declared, exactly as many as that arc took,
+    /// all of them moved in. A token taken is moved into no place whose
+    /// reach does not declare its arc, and a new token into none that does.
     pub fn passing_on(mut self, arc: impl Into<String>) -> Self {
         self.declared.passes_on = Some(arc.into());
         self.resolved()
     }
 
-    /// The body removes exactly `count` tokens there each firing, 1 or
-    /// more. Without a least or a most for what it removes.
+    /// The transition function removes exactly `count` tokens there each
+    /// firing, 1 or more. Without a least or a most for what it removes.
     pub fn removes(mut self, count: u32) -> Self {
         self.declared_removal.exactly = Some(count);
         self.resolved()
     }
 
-    /// The body removes at least `least` tokens there each firing; with no
-    /// most stated, any number from it. A token whose net has fewer there
-    /// that the body may remove is passed over.
+    /// The transition function removes at least `least` tokens there each
+    /// firing; with no most stated, any number from it. A token whose net
+    /// has fewer there that the function may remove is passed over.
     pub fn removes_at_least(mut self, least: u32) -> Self {
         self.declared_removal.at_least = Some(least);
         self.resolved()
     }
 
-    /// The body removes at most `most` tokens there each firing, 1 or
-    /// more, from the least.
+    /// The transition function removes at most `most` tokens there each
+    /// firing, 1 or more, from the least.
     pub fn removes_at_most(mut self, most: u32) -> Self {
         self.declared_removal.at_most = Some(Some(most));
         self.resolved()
     }
 
-    /// The body removes any number of tokens there each firing, from the
-    /// least.
+    /// The transition function removes any number of tokens there each
+    /// firing, from the least.
     pub fn removes_at_most_any(mut self) -> Self {
         self.declared_removal.at_most = Some(None);
         self.resolved()
     }
 
-    /// The least and the most tokens the body may put there in a firing in
-    /// which the input arc the count names took `took`, the most `None` for
-    /// any number: [`OutputCount::allows`] of its count; `(0, None)` for a
-    /// reach that declares no number and states no removal, and `(0,
-    /// Some(0))` for one that states a removal alone.
+    /// The least and the most tokens the transition function may put there
+    /// in a firing in which the input arc the count names took `took`, the
+    /// most `None` for any number: [`OutputCount::allows`] of its count;
+    /// `(0, None)` for a reach that declares no number and states no
+    /// removal, and `(0, Some(0))` for one that states a removal alone.
     pub fn allows(&self, took: u32) -> (u32, Option<u32>) {
         match (&self.count, &self.removes) {
             (Some(count), _) => count.allows(took),
@@ -381,23 +387,25 @@ impl Reach {
         }
     }
 
-    /// What was written of what the body puts, as the build checks it.
+    /// What was written of what the transition function puts, as the build
+    /// checks it.
     pub(crate) fn declared(&self) -> &Declared {
         &self.declared
     }
 
-    /// What was written of what the body removes, as the build checks it.
+    /// What was written of what the transition function removes, as the
+    /// build checks it.
     pub(crate) fn declared_removal(&self) -> &DeclaredRemoval {
         &self.declared_removal
     }
 
-    /// Whether it declares nothing of what the body puts.
+    /// Whether it declares nothing of what the transition function puts.
     pub(crate) fn puts_unstated(&self) -> bool {
         self.declared == Declared::default()
     }
 
-    /// The fewest tokens the body removes there, 0 for a reach that states
-    /// no removal.
+    /// The fewest tokens the transition function removes there, 0 for a
+    /// reach that states no removal.
     pub(crate) fn removes_least(&self) -> u32 {
         self.removes.as_ref().map_or(0, Removal::least)
     }

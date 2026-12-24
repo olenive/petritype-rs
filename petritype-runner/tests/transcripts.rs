@@ -21,15 +21,15 @@
 //!   `"1"`, `"2"`, ... in order, and a missing `params` is `{}`.
 //! - `expect` is every line the request causes, in order: its notifications
 //!   and its response, and the lines that follow it while a firing it
-//!   launched is in flight. A body's return is told by the owner's wake and
-//!   fed back, or, once the earliest limit is up, a tick lets the owner fail
-//!   the firing, and a run that asks for a tick gets one, so the lines of
-//!   the whole firing belong to the exchange that caused it. An abandoned
-//!   function's return comes after what the request that ended its firing
-//!   caused: an exchange whose lines are fewer than it expects awaits it
-//!   (PROTOCOL.md §11).
+//!   launched is in flight. A transition function's return is told by the
+//!   owner's wake and fed back, or, once the earliest limit is up, a tick
+//!   lets the owner fail the firing, and a run that asks for a tick gets
+//!   one, so the lines of the whole firing belong to the exchange that
+//!   caused it. An abandoned function's return comes after what the request
+//!   that ended its firing caused: an exchange whose lines are fewer than
+//!   it expects awaits it (PROTOCOL.md §11).
 //! - Masks may stand for any value in any position: `"<label>"`, `"<time>"`
-//!   and `"<id>"` match any string, `"<ms>"` and `"<version>"` any number (a
+//!   and `"<id>"` match any string, `"<ms>"` and `"<stamp>"` any number (a
 //!   boolean is not a number), `"<any>"` any value at all. `"<id:NAME>"`
 //!   matches any string and binds it to `NAME` for the rest of the
 //!   transcript: a later `"<id:NAME>"` in an `expect` must be that string,
@@ -73,9 +73,9 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, Outgoing, Owner};
@@ -87,16 +87,21 @@ mod nets;
 
 mod common;
 
+#[path = "common/gate.rs"]
+#[allow(dead_code)]
+mod gate;
+
 /// An owner replayed against with no process, and the channel the returns
-/// of its bodies are told on.
+/// of its functions are told on.
 struct Replayer {
     owner: Owner,
     returns: Receiver<()>,
 }
 
 /// How long past the earliest real-time limit the owner is ticked to fail
-/// a firing out of time: so that a body returning at the edge of its time
-/// comes home, for the core to judge, rather than racing the tick.
+/// a firing out of time: so that a transition function returning at the
+/// edge of its time comes home, for the core to judge, rather than racing
+/// the tick.
 const GRACE: Duration = Duration::from_millis(20);
 
 /// How long a replay waits for an abandoned function to return.
@@ -112,15 +117,16 @@ impl Replayer {
     }
 
     /// Every line one input causes, and those of what follows while a
-    /// firing of the loaded net is in flight: each body's return as it is
-    /// told, the earliest limit when its time comes first, and the ticks a
-    /// running net asks for.
+    /// firing of the loaded net is in flight: each transition function's
+    /// return as it is told, the earliest limit when its time comes first,
+    /// and the ticks a running net asks for.
     fn run(&mut self, input: Input) -> Vec<Value> {
         let mut lines = Vec::new();
         let mut next = Some(input);
         while let Some(input) = next.take() {
             for outgoing in self.owner.handle(input) {
                 if let Outgoing::Line(line) = outgoing {
+                    gate::no_core_id(&line);
                     lines.push(serde_json::from_str(&line).expect("every line is JSON"));
                 }
             }
@@ -141,7 +147,7 @@ impl Replayer {
     /// (PROTOCOL.md §11).
     fn exchange(&mut self, request: Request, expected: usize) -> Vec<Value> {
         let mut lines = self.run(Input::Request(request));
-        while lines.len() < expected && self.owner.bodies_running() {
+        while lines.len() < expected && self.owner.functions_running() {
             match self.returns.recv_timeout(RETURN_WAIT) {
                 Ok(()) => lines.extend(self.run(Input::Returned)),
                 Err(_) => break,
@@ -155,7 +161,7 @@ impl Replayer {
 type Bindings = BTreeMap<String, String>;
 
 const STRING_MASKS: [&str; 3] = ["<label>", "<time>", "<id>"];
-const NUMBER_MASKS: [&str; 2] = ["<ms>", "<version>"];
+const NUMBER_MASKS: [&str; 2] = ["<ms>", "<stamp>"];
 const ANY: &str = "<any>";
 
 /// The `NAME` of a `"<id:NAME>"` mask, if `value` is one.
@@ -242,7 +248,10 @@ struct Mismatch {
 /// The registry that carries a conformance net of PROTOCOL.md §11 alone, so
 /// that its transcripts may pin `describe` in full, or `None` for any other
 /// net.
-fn conformance_registry(net: &str) -> Option<Vec<petritype_runner::NetEntry>> {
+fn conformance_registry(
+    net: &str,
+    steps: &nets::executor::Steps,
+) -> Option<Vec<petritype_runner::NetEntry>> {
     Some(match net {
         "parcel-distribution" => nets::parcel_distribution_registry(),
         "transit" => nets::transit_registry(),
@@ -252,7 +261,7 @@ fn conformance_registry(net: &str) -> Option<Vec<petritype_runner::NetEntry>> {
         "stepping-rules" => nets::stepping_rules_registry(),
         "levels" => nets::levels_registry(),
         "groups" => nets::groups_registry(),
-        "workshop" => nets::workshop_registry(),
+        "workshop" => nets::workshop_registry(steps),
         "cellar" => nets::cellar_registry(),
         "harbour" => nets::harbour_registry(),
         "odd-names" => nets::odd_names_registry(),
@@ -297,7 +306,7 @@ impl Transcript {
         {
             return Err(whole(format!("{file}: never loads its own net {net:?}")));
         }
-        if conformance_registry(&net).is_none() {
+        if conformance_registry(&net, &nets::executor::Steps::default()).is_none() {
             return Err(whole(format!(
                 "{file}: {net:?} is no conformance net of PROTOCOL.md §11"
             )));
@@ -313,26 +322,31 @@ impl Transcript {
 /// Replays one transcript through a fresh `Owner` carrying its net alone
 /// ([`conformance_registry`]) and returns every mismatch ([`compare`]).
 fn replay(path: &Path) -> Vec<Mismatch> {
-    replay_carrying(path, |net| {
-        conformance_registry(net).expect("checked when read")
+    replay_carrying(path, |net, steps| {
+        conformance_registry(net, steps).expect("checked when read")
     })
 }
 
 /// Replays one transcript as [`replay`] does, through an `Owner` carrying
-/// what `registry` gives for the transcript's net.
+/// what `registry` gives for the transcript's net, told by the steps of the
+/// pool the owner hands the tasks of async functions to, as the example
+/// binary does.
 fn replay_carrying(
     path: &Path,
-    registry: impl FnOnce(&str) -> Vec<petritype_runner::NetEntry>,
+    registry: impl FnOnce(&str, &nets::executor::Steps) -> Vec<petritype_runner::NetEntry>,
 ) -> Vec<Mismatch> {
     let transcript = match Transcript::read(path) {
         Ok(transcript) => transcript,
         Err(mismatch) => return vec![mismatch],
     };
-    let mut replayer = Replayer::new(Owner::new(
-        registry(&transcript.net),
+    let pool = nets::executor::Pool::new(2);
+    let mut owner = Owner::new(
+        registry(&transcript.net, &pool.steps()),
         Default::default(),
         Duration::from_secs(30),
-    ));
+    );
+    owner.set_spawner(pool.spawner());
+    let mut replayer = Replayer::new(owner);
     compare(&transcript, |request, expected| {
         replayer.exchange(request, expected)
     })
@@ -426,8 +440,124 @@ fn every_transcript_holds() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
 }
 
-/// Starts a body's thread, which waits four of `Dry`'s real-time limits
-/// before it takes its body: a machine slow to begin one.
+/// `running` and `running_stamp` as `line` says them (PROTOCOL.md §4): in a
+/// notification, once more in the event a `nested` wraps, in a result and in
+/// the `data` of an `overtaken`. None for a line that says neither, and
+/// `null` for one of the two left out.
+fn running_told(line: &Value) -> Vec<(&Value, &Value)> {
+    let body = line
+        .get("params")
+        .or_else(|| line.get("result"))
+        .unwrap_or(&line["error"]["data"]);
+    let mut said = Vec::new();
+    if body.get("running").is_some() || body.get("running_stamp").is_some() {
+        said.push((&body["running"], &body["running_stamp"]));
+    }
+    if line["method"] == "nested" {
+        said.extend(running_told(&body["event"]));
+    }
+    said
+}
+
+/// Where the `running_stamp` of `exchanges` is not the count of the changes
+/// of `running` from 0 at rest (PROTOCOL.md §4): from line to line it rises
+/// by one where `running` changes and stays where it does not, a `nested`
+/// and the event it wraps saying the same.
+fn out_of_step(exchanges: &[Value]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut last = (json!(false), json!(0));
+    for (index, exchange) in exchanges.iter().enumerate() {
+        let lines = exchange["expect"].as_array().expect("expect");
+        for (line, told) in lines.iter().enumerate() {
+            for (running, stamp) in running_told(told) {
+                let changes = u64::from(*running != last.0);
+                let expected = last.1.as_u64().map(|last| last + changes);
+                if !running.is_boolean() || stamp.as_u64() != expected {
+                    problems.push(format!(
+                        "exchange {index}, line {line}: running {running} at {stamp}, not {expected:?}"
+                    ));
+                }
+                last = (running.clone(), stamp.clone());
+            }
+        }
+    }
+    problems
+}
+
+#[test]
+fn a_transcript_s_running_stamp_rises_where_running_changes_and_nowhere_else() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/protocol");
+    let paths = transcripts_in(&dir);
+    assert!(
+        paths.len() >= 32,
+        "the transcripts are missing from {dir:?}"
+    );
+    for path in paths {
+        let Ok(Transcript {
+            file, exchanges, ..
+        }) = Transcript::read(&path)
+        else {
+            panic!("{path:?} is no transcript");
+        };
+        let tells = exchanges
+            .iter()
+            .flat_map(|exchange| exchange["expect"].as_array().expect("expect"))
+            .any(|line| !running_told(line).is_empty());
+        assert!(tells, "{file} never says whether the net runs");
+        let problems = out_of_step(&exchanges);
+        assert!(problems.is_empty(), "{file}:\n{}", problems.join("\n"));
+    }
+}
+
+/// Whichever stamp it is, a notification's, one inside a `nested`, a
+/// result's or an `overtaken`'s; and whichever `running`.
+#[test]
+fn a_transcript_with_one_stamp_altered_is_out_of_step() {
+    let told = |is: bool, stamp: u64| json!({"running": is, "running_stamp": stamp});
+    let mut nested = told(true, 1);
+    nested["event"] = json!({"method": "landed", "params": told(true, 1)});
+    let mut overtaken = told(true, 1);
+    overtaken["last_applied"] = json!(2);
+    let exchanges = [
+        json!({"expect": [{"method": "reloaded", "params": told(false, 0)},
+                          {"id": "1", "result": told(false, 0)}]}),
+        json!({"expect": [{"id": "2", "result": told(true, 1)},
+                          {"method": "nested", "params": nested}]}),
+        json!({"expect": [{"id": "3", "error": {"code": "overtaken", "data": overtaken}}]}),
+        json!({"expect": [{"id": "4", "error": {"code": "not_enabled"}},
+                          {"id": "5", "result": {"status": "ok"}}]}),
+        json!({"expect": [{"id": "6", "result": told(false, 2)}]}),
+    ];
+    assert_eq!(out_of_step(&exchanges), Vec::<String>::new());
+    for (exchange, body) in [
+        (0, "/expect/0/params"),
+        (0, "/expect/1/result"),
+        (1, "/expect/0/result"),
+        (1, "/expect/1/params"),
+        (1, "/expect/1/params/event/params"),
+        (2, "/expect/0/error/data"),
+        (4, "/expect/0/result"),
+    ] {
+        let kept = exchanges[exchange].pointer(body).expect("a pair");
+        let stamp = kept["running_stamp"].as_i64().expect("a stamp");
+        for (key, value) in [
+            ("running_stamp", json!(stamp + 1)),
+            ("running_stamp", json!(stamp - 1)),
+            ("running", json!(kept["running"] == false)),
+        ] {
+            let mut exchanges = exchanges.clone();
+            exchanges[exchange].pointer_mut(body).expect("a pair")[key] = value.clone();
+            assert!(
+                !out_of_step(&exchanges).is_empty(),
+                "exchange {exchange}, {body}: {key} {value}"
+            );
+        }
+    }
+}
+
+/// Starts a transition function's thread, which waits four of `Dry`'s
+/// real-time limits before it calls its function: a machine slow to begin
+/// one.
 fn a_late_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
     thread::Builder::new()
         .spawn(move || {
@@ -437,17 +567,18 @@ fn a_late_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
         .map(drop)
 }
 
-/// Recording 12 holds however late a body begins: the workshop's real time
-/// stands still until `Dry`'s body moves it, so `Dry`'s firing runs out of
-/// time while its body runs, and the body is abandoned, as on a quick
-/// machine. Each body's thread here waits four of `Dry`'s limits before it
-/// begins.
+/// Recording 12 holds however late a transition function begins: the
+/// workshop's real time stands still until `Dry`'s function moves it, so
+/// `Dry`'s firing runs out of time while its function runs, and the
+/// function is abandoned, as on a quick machine. Each function's thread
+/// here waits four of `Dry`'s limits before it begins.
 #[test]
-fn the_failures_transcript_holds_however_late_a_body_begins() {
+fn the_failures_transcript_holds_however_late_a_transition_function_begins() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/protocol/12_failures.json");
-    let mismatches: Vec<String> = replay_carrying(&path, |_| {
-        nets::workshop_registry_built_by(|params| {
-            let mut net = nets::workshop::workshop(params)?;
+    let mismatches: Vec<String> = replay_carrying(&path, |_, steps| {
+        let steps = steps.clone();
+        nets::workshop_registry_built_by(move |params| {
+            let mut net = nets::workshop::workshop(params, &steps)?;
             net.set_thread_starter(a_late_thread);
             Ok(net)
         })
@@ -539,10 +670,10 @@ impl Pipes {
     /// Sends `request` and gathers the lines it causes: every line up to its
     /// response, and after it, while fewer than `expected` lines have come
     /// or the last is a `launched` whose landing is still to come, what
-    /// follows, as the landings of bodies follow a `fire` answered at launch
-    /// and the firings of a running net the answer to `start`. Each line is
-    /// waited for as long as a loaded machine may need, so that only a line
-    /// that never comes ends the wait.
+    /// follows, as the landings of functions follow a `fire` answered at
+    /// launch and the firings of a running net the answer to `start`. Each
+    /// line is waited for as long as a loaded machine may need, so that
+    /// only a line that never comes ends the wait.
     fn exchange(&mut self, request: Request, expected: usize) -> Vec<Value> {
         let line = json!({"id": request.id, "method": request.method, "params": request.params});
         let stdin = self.stdin.as_mut().expect("stdin is open");
@@ -574,9 +705,25 @@ impl Pipes {
         lines
     }
 
-    /// Closes stdin, which ends the process, and waits for it to exit.
+    /// Closes stdin, which ends the process, and waits for it to exit:
+    /// for its output to close, as long as a line is waited for, and then
+    /// for its status. A process that kept its output open fails the test
+    /// rather than hang it.
     fn finish(mut self) {
         drop(self.stdin.take());
+        let wait = Duration::from_secs(30);
+        let deadline = Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    let _ = self.child.kill();
+                    panic!("the process kept its output open {wait:?} after its input closed");
+                }
+            }
+        }
         let status = self.child.wait().unwrap();
         assert!(status.success(), "exit {status:?}");
     }
@@ -635,7 +782,7 @@ fn the_masks() {
     ));
     assert!(!matches(&json!({"a": "<ms>"}), &json!({"a": "1"}), b));
     assert!(
-        !matches(&json!({"a": "<version>"}), &json!({"a": true}), b),
+        !matches(&json!({"a": "<stamp>"}), &json!({"a": true}), b),
         "a boolean is not a number"
     );
     assert!(
@@ -823,10 +970,11 @@ fn reached(net: &petritype::Net, transition: &str, arc: &str) -> Vec<Entry> {
 /// exactly one passenger out, whom its guard makes sure of, removing them
 /// from the door and putting none there, and `Arrive` removes every closed
 /// door, any number, and puts none back among the closed ones. `kiln`'s
-/// places declare their limits, a crate's `Slots` its own, every body but
-/// `Throw`'s passes its pots on, `Pack` moves the pot it took into the
-/// crate, `Throw` fires in batches of 2 to 3, a new pot a time, and its one
-/// control is a button with code of its own on `Shelf`, with no action.
+/// places declare their limits, a crate's `Slots` its own, every transition
+/// function but `Throw`'s passes its pots on, `Pack` moves the pot it took
+/// into the crate, `Throw` fires in batches of 2 to 3, a new pot a time,
+/// and its one control is a button with code of its own on `Shelf`, with no
+/// action.
 #[test]
 fn the_conformance_nets_declare_as_their_twins_do() {
     let none = petritype_runner::Params::new();
@@ -862,7 +1010,8 @@ fn the_conformance_nets_declare_as_their_twins_do() {
             Some("1".to_owned()),
         )]
     );
-    let workshop = nets::workshop::workshop(&none).expect("workshop builds");
+    let workshop = nets::workshop::workshop(&none, &nets::executor::Steps::default())
+        .expect("workshop builds");
     assert_eq!(
         declared(&workshop, "Mould", "pot"),
         (petritype::OutputCount::ONE.to_string(), None)
@@ -931,6 +1080,7 @@ fn the_conformance_nets_declare_as_their_twins_do() {
             place("Sold", None, 0, false),
             place("Clay", None, 0, true),
             place("Wheel", None, 0, false),
+            place("Inspectors", None, 0, true),
         ]
     );
     let a_crate = nets::kiln::templates()

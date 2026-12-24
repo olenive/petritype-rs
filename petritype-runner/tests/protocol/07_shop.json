@@ -10,7 +10,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -39,8 +39,9 @@
      "params": {
       "step": "build",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -48,8 +49,9 @@
      "params": {
       "generation": 1,
       "reason": "load",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -57,7 +59,9 @@
      "result": {
       "status": "loaded",
       "generation": 1,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -70,12 +74,13 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "shop",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -109,7 +114,7 @@
         {
          "name": "Price Order",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -204,8 +209,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -232,8 +237,9 @@
       "place": "Orders",
       "id": "<id:order_1>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -247,8 +253,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -256,7 +263,9 @@
      "result": {
       "status": "injected",
       "id": "<id:order_1>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -283,8 +292,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -298,8 +308,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -307,8 +317,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -325,20 +336,22 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -359,8 +372,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -383,8 +397,9 @@
       "place": "Promotions",
       "id": "<id:10_off>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -392,7 +407,9 @@
      "result": {
       "status": "injected",
       "id": "<id:10_off>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -416,8 +433,9 @@
       "place": "Promotions",
       "id": "<id:5_off_orders_over>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -425,7 +443,9 @@
      "result": {
       "status": "injected",
       "id": "<id:5_off_orders_over>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -448,8 +468,9 @@
       "place": "Promotions",
       "id": "<id:free_shipping>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -457,7 +478,9 @@
      "result": {
       "status": "injected",
       "id": "<id:free_shipping>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -471,16 +494,18 @@
      "id": "9",
      "result": {
       "status": "started",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
      "method": "idle",
      "params": {
       "idle_since": "<time>",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     }
    ]
@@ -505,8 +530,9 @@
       "place": "Orders",
       "id": "<id:order_2>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -520,8 +546,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -529,7 +556,9 @@
      "result": {
       "status": "injected",
       "id": "<id:order_2>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -564,8 +593,9 @@
         "does": "read"
        }
       ],
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -579,8 +609,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -588,8 +618,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
@@ -618,28 +649,31 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     },
     {
      "method": "idle",
      "params": {
       "idle_since": "<time>",
-      "marking_version": "<version>",
-      "running": true
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 1
      }
     }
    ]
@@ -653,8 +687,9 @@
      "id": "11",
      "result": {
       "status": "stopped",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -671,8 +706,9 @@
      "id": "12",
      "result": {
       "firings": [],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -685,12 +721,13 @@
     {
      "id": "13",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "shop",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 2,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -724,7 +761,7 @@
         {
          "name": "Price Order",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -850,8 +887,8 @@
        "last_progress_at": "<time>"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -882,7 +919,10 @@
        },
        "savings": [],
        "total": 1650
-      }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -922,7 +962,10 @@
         }
        ],
        "total": 2520
-      }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -946,7 +989,10 @@
        "order": 2,
        "promotion": "10% off",
        "amount": 280
-      }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -970,7 +1016,10 @@
        "order": 2,
        "promotion": "Free shipping",
        "amount": 450
-      }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
      }
     }
    ]
@@ -996,7 +1045,360 @@
        "amount_off": 0,
        "minimum": 0,
        "free_shipping": false
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 2
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "viewer": "anna",
+     "request_number": 2
+    }
+   },
+   "expect": [
+    {
+     "id": "19",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
+     }
+    },
+    {
+     "method": "idle",
+     "params": {
+      "idle_since": "<time>",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 3
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "stop",
+    "params": {
+     "viewer": "anna",
+     "request_number": 1
+    }
+   },
+   "expect": [
+    {
+     "id": "20",
+     "error": {
+      "message": "<label>",
+      "code": "overtaken",
+      "data": {
+       "last_applied": 2,
+       "running": true,
+       "running_stamp": 3
       }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "viewer": "anna",
+     "request_number": 2
+    }
+   },
+   "expect": [
+    {
+     "id": "21",
+     "error": {
+      "message": "<label>",
+      "code": "overtaken",
+      "data": {
+       "last_applied": 2,
+       "running": true,
+       "running_stamp": 3
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "stop",
+    "params": {
+     "viewer": "ben",
+     "request_number": 1
+    }
+   },
+   "expect": [
+    {
+     "id": "22",
+     "result": {
+      "status": "stopped",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "stop",
+    "params": {
+     "viewer": "anna",
+     "request_number": 5
+    }
+   },
+   "expect": [
+    {
+     "id": "23",
+     "result": {
+      "status": "stopped",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Nowhere",
+     "viewer": "anna",
+     "request_number": 7
+    }
+   },
+   "expect": [
+    {
+     "id": "24",
+     "error": {
+      "message": "<label>",
+      "code": "unknown_transition"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Promotions",
+     "token": {
+      "name": "Half price",
+      "percent_off": 50
+     },
+     "viewer": "anna",
+     "request_number": 6
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Promotions",
+      "id": "<id:half_price>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    },
+    {
+     "id": "25",
+     "result": {
+      "status": "injected",
+      "id": "<id:half_price>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "stop",
+    "params": {
+     "viewer": "anna"
+    }
+   },
+   "expect": [
+    {
+     "id": "26",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_params"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "viewer": "anna",
+     "request_number": "8"
+    }
+   },
+   "expect": [
+    {
+     "id": "27",
+     "error": {
+      "message": "<label>",
+      "code": "invalid_params"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_log",
+    "params": {
+     "after": 2,
+     "viewer": "anna",
+     "request_number": 1
+    }
+   },
+   "expect": [
+    {
+     "id": "28",
+     "result": {
+      "entries": [],
+      "running": false,
+      "running_stamp": 4
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "viewer": "anna",
+     "request_number": 8
+    }
+   },
+   "expect": [
+    {
+     "id": "29",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    },
+    {
+     "method": "idle",
+     "params": {
+      "idle_since": "<time>",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 5
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "reset",
+    "params": {
+     "viewer": "anna",
+     "request_number": 9
+    }
+   },
+   "expect": [
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 2,
+      "reason": "reset",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    },
+    {
+     "id": "30",
+     "result": {
+      "status": "reset",
+      "generation": 2,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 6
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start",
+    "params": {
+     "viewer": "anna",
+     "request_number": 8
+    }
+   },
+   "expect": [
+    {
+     "id": "31",
+     "error": {
+      "message": "<label>",
+      "code": "overtaken",
+      "data": {
+       "last_applied": 9,
+       "running": false,
+       "running_stamp": 6
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "start"
+   },
+   "expect": [
+    {
+     "id": "32",
+     "result": {
+      "status": "started",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 7
+     }
+    },
+    {
+     "method": "idle",
+     "params": {
+      "idle_since": "<time>",
+      "marking_stamp": "<stamp>",
+      "running": true,
+      "running_stamp": 7
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "stop"
+   },
+   "expect": [
+    {
+     "id": "33",
+     "result": {
+      "status": "stopped",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 8
      }
     }
    ]

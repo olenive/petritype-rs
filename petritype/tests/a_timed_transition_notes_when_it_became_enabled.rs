@@ -84,26 +84,35 @@ fn the_start_is_the_reading_at_the_event() {
         .timing(Timing::after(secs(30)))
         .id();
     let mut net = b.build().unwrap();
-    assert_eq!(net.enabled_since(carry), Some(nine()), "as the net is made");
-    assert_eq!(net.enabled_since(send), None);
+    assert_eq!(
+        net.transition_status(carry).unwrap().enabled_since,
+        Some(nine()),
+        "as the net is made"
+    );
+    assert_eq!(net.transition_status(send).unwrap().enabled_since, None);
     hand.move_on(secs(2));
     let letter = net.put(mail, 1);
     hand.move_on(secs(3));
     assert_eq!(net.now(), nine() + secs(5));
+    let status = net.transition_status(send).unwrap();
     assert_eq!(
-        net.enabled_since(send),
+        status.enabled_since,
         Some(nine() + secs(2)),
         "the reading at the put"
     );
-    assert_eq!(net.due(send), Some(nine() + secs(32)));
+    assert_eq!(status.due, Some(nine() + secs(32)));
     net.remove(mail.id(), letter).unwrap();
     hand.move_on(secs(1));
-    assert_eq!((net.enabled_since(send), net.due(send)), (None, None));
+    let status = net.transition_status(send).unwrap();
+    assert_eq!((status.enabled_since, status.due), (None, None));
     net.put(mail, 2);
     hand.move_on(secs(1));
-    assert_eq!(net.enabled_since(send), Some(nine() + secs(6)));
     assert_eq!(
-        net.enabled_since(carry),
+        net.transition_status(send).unwrap().enabled_since,
+        Some(nine() + secs(6))
+    );
+    assert_eq!(
+        net.transition_status(carry).unwrap().enabled_since,
         Some(nine()),
         "no event reached it"
     );
@@ -137,7 +146,10 @@ fn a_subnet_reached_through_a_window_is_noted_with_the_event() {
     net.put(window, 1);
     hand.move_on(secs(3));
     let inside = net.subnet(desk.id()).unwrap();
-    assert_eq!(inside.enabled_since(answer), Some(nine() + secs(2)));
+    assert_eq!(
+        inside.transition_status(answer).unwrap().enabled_since,
+        Some(nine() + secs(2))
+    );
     assert_eq!(net.next_due(), Some(nine() + secs(32)));
 }
 
@@ -158,24 +170,46 @@ fn switched_off_guarded_or_full_it_is_not_enabled() {
         .timing(Timing::after(secs(10)))
         .id();
     let mut net = b.build().unwrap();
-    assert_eq!(net.enabled_since(ping), Some(nine()));
+    assert_eq!(
+        net.transition_status(ping).unwrap().enabled_since,
+        Some(nine())
+    );
     net.switch_off(ping).unwrap();
-    assert_eq!(net.enabled_since(ping), None, "switched off");
+    assert_eq!(
+        net.transition_status(ping).unwrap().enabled_since,
+        None,
+        "switched off"
+    );
     net.advance_to(nine() + secs(1)).unwrap();
     net.switch_on(ping).unwrap();
-    assert_eq!(net.enabled_since(ping), Some(nine() + secs(1)));
+    assert_eq!(
+        net.transition_status(ping).unwrap().enabled_since,
+        Some(nine() + secs(1))
+    );
     net.set_param("open", false).unwrap();
-    assert_eq!(net.enabled_since(ping), None, "its guard says no");
+    assert_eq!(
+        net.transition_status(ping).unwrap().enabled_since,
+        None,
+        "its guard says no"
+    );
     net.advance_to(nine() + secs(2)).unwrap();
     net.set_param("open", true).unwrap();
-    assert_eq!(net.enabled_since(ping), Some(nine() + secs(2)));
+    assert_eq!(
+        net.transition_status(ping).unwrap().enabled_since,
+        Some(nine() + secs(2))
+    );
     assert_eq!(net.advance().unwrap(), nine() + secs(12));
     let firing = net.fire(ping).unwrap().unwrap();
-    assert_eq!(net.enabled_since(ping), None, "its one firing in flight");
+    assert_eq!(
+        net.transition_status(ping).unwrap().enabled_since,
+        None,
+        "its one firing in flight"
+    );
     gate.open();
     net.wait(&[firing]).unwrap();
-    assert_eq!(net.enabled_since(ping), Some(nine() + secs(12)));
-    assert_eq!(net.due(ping), Some(nine() + secs(22)));
+    let status = net.transition_status(ping).unwrap();
+    assert_eq!(status.enabled_since, Some(nine() + secs(12)));
+    assert_eq!(status.due, Some(nine() + secs(22)));
 }
 
 /// Neither priority nor a token being read by another firing is part of
@@ -219,22 +253,25 @@ fn priority_and_a_token_being_read_are_no_part_of_enabled() {
         .id();
     let mut net = b.build().unwrap();
     assert_eq!(net.firable().unwrap(), [rush]);
-    assert!(net.is_enabled(shred));
+    let status = net.transition_status(shred).unwrap();
+    assert!(status.enabled);
     assert_eq!(
-        net.enabled_since(shred),
+        status.enabled_since,
         Some(nine()),
         "below Rush, and enabled"
     );
     net.fire(rush).unwrap().unwrap();
     let reading = net.fire(read).unwrap().unwrap();
     net.advance_to(nine() + secs(5)).unwrap();
-    assert!(net.is_enabled(shred));
-    assert_eq!(net.enabling_degree(shred), 0, "its token is being read");
-    assert_eq!(net.enabled_since(shred), Some(nine()));
+    let status = net.transition_status(shred).unwrap();
+    assert!(status.enabled);
+    assert_eq!(status.enabling_degree, 0, "its token is being read");
+    assert_eq!(status.enabled_since, Some(nine()));
     gate.open();
     net.wait(&[reading]).unwrap();
-    assert_eq!(net.enabled_since(shred), Some(nine()), "the same start");
-    assert_eq!(net.due(shred), Some(nine() + secs(10)));
+    let status = net.transition_status(shred).unwrap();
+    assert_eq!(status.enabled_since, Some(nine()), "the same start");
+    assert_eq!(status.due, Some(nine() + secs(10)));
 }
 
 /// A transition that reads a place whose only token a firing in flight has
@@ -270,23 +307,25 @@ fn a_reader_of_a_place_whose_only_token_a_firing_took_waits_anew() {
         .timing(Timing::after(secs(10)))
         .id();
     let mut net = b.build().unwrap();
-    assert_eq!(net.enabled_since(read), Some(nine()));
-    let taking = net.fire(take).unwrap().unwrap();
-    assert!(
-        !net.is_enabled(read),
-        "its only token was taken at the launch"
+    assert_eq!(
+        net.transition_status(read).unwrap().enabled_since,
+        Some(nine())
     );
-    assert_eq!(net.enabled_since(read), None);
-    assert_eq!(net.due(read), None);
+    let taking = net.fire(take).unwrap().unwrap();
+    let status = net.transition_status(read).unwrap();
+    assert!(!status.enabled, "its only token was taken at the launch");
+    assert_eq!(status.enabled_since, None);
+    assert_eq!(status.due, None);
     net.advance_to(nine() + secs(4)).unwrap();
     gate.open();
     net.wait(&[taking]).unwrap();
+    let status = net.transition_status(read).unwrap();
     assert_eq!(
-        net.enabled_since(read),
+        status.enabled_since,
         Some(nine() + secs(4)),
         "its wait starts over at the landing"
     );
-    assert_eq!(net.due(read), Some(nine() + secs(14)));
+    assert_eq!(status.due, Some(nine() + secs(14)));
 }
 
 // ----- set again when chosen --------------------------------------------------------
@@ -294,7 +333,7 @@ fn a_reader_of_a_place_whose_only_token_a_firing_took_waits_anew() {
 /// Chosen to fire and still enabled, a transition starts again at the
 /// reading then: one firing each time it comes due, whatever its
 /// auto-concurrency. Launched as chosen or reserved alike. Two threads,
-/// for two bodies of `Ping` in flight at once.
+/// for two functions of `Ping` in flight at once.
 #[test]
 fn chosen_and_still_enabled_it_starts_again() {
     let two = Launch {
@@ -320,19 +359,24 @@ fn chosen_and_still_enabled_it_starts_again() {
     assert_eq!(net.advance().unwrap(), nine() + secs(10));
     let first = net.fire_with(ping, two).unwrap().unwrap();
     assert_eq!(first.due_at(), Some(nine() + secs(10)));
+    let status = net.transition_status(ping).unwrap();
     assert_eq!(
-        net.enabled_since(ping),
+        status.enabled_since,
         Some(nine() + secs(10)),
         "started again"
     );
-    assert_eq!(net.due(ping), Some(nine() + secs(20)));
+    assert_eq!(status.due, Some(nine() + secs(20)));
     assert!(matches!(
         net.fire_with(ping, two),
         Err(petritype::NetError::NotDue(_))
     ));
     let reserved = net.fire_with(hold, two).unwrap().unwrap();
     assert!(reserved.is_reserved());
-    assert_eq!(net.enabled_since(hold), Some(nine() + secs(10)), "reserved");
+    assert_eq!(
+        net.transition_status(hold).unwrap().enabled_since,
+        Some(nine() + secs(10)),
+        "reserved"
+    );
     assert_eq!(
         net.fire_with(None, two).unwrap(),
         None,
@@ -341,13 +385,17 @@ fn chosen_and_still_enabled_it_starts_again() {
 
     assert_eq!(net.advance().unwrap(), nine() + secs(20));
     let second = net.fire_with(ping, two).unwrap().unwrap();
-    assert_eq!(net.enabled_since(ping), None, "two in flight: not enabled");
+    assert_eq!(
+        net.transition_status(ping).unwrap().enabled_since,
+        None,
+        "two in flight: not enabled"
+    );
     for gate in &gates {
         gate.open();
     }
     net.wait(&[first, second]).unwrap();
     assert_eq!(
-        net.enabled_since(ping),
+        net.transition_status(ping).unwrap().enabled_since,
         Some(nine() + secs(20)),
         "landed then"
     );
@@ -381,10 +429,16 @@ fn disabled_and_enabled_again_within_one_event_it_keeps_its_start() {
     assert_eq!(net.drain_events().count(), 1, "one event");
     let after = net.tokens(mail.id()).next().unwrap().0;
     assert_ne!(before, after, "the place was emptied and filled again");
-    assert_eq!(net.enabled_since(send), Some(nine()));
+    assert_eq!(
+        net.transition_status(send).unwrap().enabled_since,
+        Some(nine())
+    );
     net.remove(mail.id(), after).unwrap();
     net.put(mail, 1);
-    assert_eq!(net.enabled_since(send), Some(nine() + secs(5)));
+    assert_eq!(
+        net.transition_status(send).unwrap().enabled_since,
+        Some(nine() + secs(5))
+    );
 }
 
 // ----- noted when a change is whole -------------------------------------------------
@@ -423,21 +477,30 @@ fn the_tokens_one_call_puts_or_takes_are_one_change() {
     let mut net = b.build().unwrap();
     net.check_kept_answers(true);
     net.advance_to(nine() + secs(5)).unwrap();
-    let seen = read_at_each_event(&mut net, move |net| net.enabled_since(send));
+    let seen = read_at_each_event(&mut net, move |net| {
+        net.transition_status(send).unwrap().enabled_since
+    });
     net.set_tokens(mail, [2]);
     assert_eq!(
         *seen.lock().unwrap(),
         [Some(nine()), Some(nine())],
         "what was last noted, at the removal and at the put"
     );
-    assert_eq!(net.enabled_since(send), Some(nine()), "the same start");
+    assert_eq!(
+        net.transition_status(send).unwrap().enabled_since,
+        Some(nine()),
+        "the same start"
+    );
 
     seen.lock().unwrap().clear();
     let token = net.tokens(mail.id()).next().unwrap().0;
     net.remove(mail.id(), token).unwrap();
     net.put(mail, 3);
     assert_eq!(*seen.lock().unwrap(), [None, Some(nine() + secs(5))]);
-    assert_eq!(net.enabled_since(send), Some(nine() + secs(5)));
+    assert_eq!(
+        net.transition_status(send).unwrap().enabled_since,
+        Some(nine() + secs(5))
+    );
 }
 
 /// A change through a window holds the subnet's noting until it is whole:
@@ -465,12 +528,20 @@ fn a_subnet_reached_through_a_window_is_noted_once_the_change_is_whole() {
     let mut net = b.build().unwrap();
     net.advance_to(nine() + secs(5)).unwrap();
     let seen = read_at_each_event(&mut net, move |net| {
-        net.subnet(desk).unwrap().enabled_since(answer)
+        net.subnet(desk)
+            .unwrap()
+            .transition_status(answer)
+            .unwrap()
+            .enabled_since
     });
     net.set_tokens(window, [2]);
     assert_eq!(*seen.lock().unwrap(), [Some(nine()), Some(nine())]);
     assert_eq!(
-        net.subnet(desk).unwrap().enabled_since(answer),
+        net.subnet(desk)
+            .unwrap()
+            .transition_status(answer)
+            .unwrap()
+            .enabled_since,
         Some(nine())
     );
 }
@@ -502,7 +573,11 @@ fn an_import_is_one_change_its_subnets_with_it() {
     net.import_marking(&marking).unwrap();
     hand.move_on(secs(3));
     assert_eq!(
-        net.subnet(bay).unwrap().enabled_since(ping),
+        net.subnet(bay)
+            .unwrap()
+            .transition_status(ping)
+            .unwrap()
+            .enabled_since,
         Some(nine() + secs(2)),
         "switched on by the import, as it was made"
     );
@@ -540,19 +615,28 @@ fn the_firings_one_call_cancels_are_one_change() {
     for _ in 0..2 {
         assert!(net.fire(hold).unwrap().unwrap().is_reserved());
     }
-    assert_eq!(net.enabled_since(send), None, "both tokens taken");
+    assert_eq!(
+        net.transition_status(send).unwrap().enabled_since,
+        None,
+        "both tokens taken"
+    );
     net.advance_to(nine() + secs(5)).unwrap();
-    let seen = read_at_each_event(&mut net, move |net| net.enabled_since(send));
+    let seen = read_at_each_event(&mut net, move |net| {
+        net.transition_status(send).unwrap().enabled_since
+    });
     assert_eq!(net.cancel_in_flight().len(), 2);
     assert_eq!(*seen.lock().unwrap(), [None, None]);
-    assert_eq!(net.enabled_since(send), Some(nine() + secs(5)));
+    assert_eq!(
+        net.transition_status(send).unwrap().enabled_since,
+        Some(nine() + secs(5))
+    );
 }
 
-/// A landing is one change, noted before its `Landed` is told: a body that
-/// takes a token from a place of a net its token carries and puts it back
-/// there does not start over the wait of a transition of that net that
-/// reads the place; nor does a firing that passes a token back to the
-/// place it took it from, for a transition that reads another token
+/// A landing is one change, noted before its `Landed` is told: a transition
+/// function that takes a token from a place of a net its token carries and
+/// puts it back there does not start over the wait of a transition of that
+/// net that reads the place; nor does a firing that passes a token back to
+/// the place it took it from, for a transition that reads another token
 /// there.
 #[test]
 fn a_landing_that_puts_a_token_back_keeps_the_start() {
@@ -613,7 +697,9 @@ fn a_landing_that_puts_a_token_back_keeps_the_start() {
         let (token, _) = net.tokens(garages.id()).next().unwrap();
         net.token::<Net>(garages.id(), token)
             .unwrap()
-            .enabled_since(tow)
+            .transition_status(tow)
+            .unwrap()
+            .enabled_since
     };
     assert_eq!(in_garage(&net), Some(nine()));
     net.advance_to(nine() + secs(5)).unwrap();
@@ -623,7 +709,11 @@ fn a_landing_that_puts_a_token_back_keeps_the_start() {
 
     let passed = net.fire(pass).unwrap().unwrap();
     net.wait(&[passed]).unwrap();
-    assert_eq!(net.enabled_since(watch), Some(nine()), "the same start");
+    assert_eq!(
+        net.transition_status(watch).unwrap().enabled_since,
+        Some(nine()),
+        "the same start"
+    );
 }
 
 /// A guard that fails as its transition is noted leaves it noted not
@@ -644,18 +734,25 @@ fn a_guard_that_fails_as_it_is_noted_clears_the_start() {
         .timing(Timing::after(secs(10)))
         .id();
     let mut net = b.build().unwrap();
-    assert_eq!(net.enabled_since(ping), Some(nine()));
+    assert_eq!(
+        net.transition_status(ping).unwrap().enabled_since,
+        Some(nine())
+    );
     net.advance_to(nine() + secs(5)).unwrap();
     net.set_param("broken", true).unwrap();
+    let status = net.transition_status(ping).unwrap();
     assert_eq!(
-        (net.enabled_since(ping), net.due(ping)),
+        (status.enabled_since, status.due),
         (None, None),
         "noted not enabled"
     );
     let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| net.enabled()));
     assert!(asked.is_err(), "asked, the guard fails");
     net.set_param("broken", false).unwrap();
-    assert_eq!(net.enabled_since(ping), Some(nine() + secs(5)));
+    assert_eq!(
+        net.transition_status(ping).unwrap().enabled_since,
+        Some(nine() + secs(5))
+    );
 }
 
 // ----- the due instant, kept ------------------------------------------------------
@@ -695,9 +792,12 @@ fn the_due_instant_is_kept_until_the_start_or_a_parameter_changes() {
     let asked = || calls.load(Ordering::SeqCst);
     assert_eq!(asked(), 1, "as the net is made");
     for _ in 0..3 {
-        assert_eq!(net.due(send), Some(nine() + secs(10)));
+        assert_eq!(
+            net.transition_status(send).unwrap().due,
+            Some(nine() + secs(10))
+        );
         assert_eq!(net.next_due(), Some(nine() + secs(10)));
-        net.standing();
+        net.transition_statuses();
         net.firable().unwrap();
     }
     net.put(mail, 3);
@@ -705,20 +805,27 @@ fn the_due_instant_is_kept_until_the_start_or_a_parameter_changes() {
     net.set_param("other", 2_u32).unwrap();
     assert_eq!(asked(), 1, "nothing changed its start or its parameter");
     net.set_param("wait", secs(20)).unwrap();
-    assert_eq!(net.due(send), Some(nine() + secs(20)));
+    assert_eq!(
+        net.transition_status(send).unwrap().due,
+        Some(nine() + secs(20))
+    );
     assert_eq!(asked(), 2);
     assert_eq!(net.advance().unwrap(), nine() + secs(20));
     net.fire(None).unwrap().unwrap();
-    assert_eq!(net.due(send), Some(nine() + secs(40)), "started again");
+    assert_eq!(
+        net.transition_status(send).unwrap().due,
+        Some(nine() + secs(40)),
+        "started again"
+    );
     assert_eq!(asked(), 3);
 }
 
 // ----- the readings ---------------------------------------------------------------
 
-/// `enabled_since` and `due`, by transition and in the standing, are none
-/// for an untimed transition, for a timed one not enabled and for an
-/// unknown id; a net with no timed transition reads none of them, nor
-/// anything due.
+/// `enabled_since` and `due`, in one transition's status and in the
+/// listing, are none for an untimed transition and for a timed one not
+/// enabled, and an unknown id has no status; a net with no timed
+/// transition reads none of them, nor anything due.
 #[test]
 fn the_readings_are_none_where_nothing_is_timed_or_enabled() {
     let mut b = still();
@@ -733,11 +840,11 @@ fn the_readings_are_none_where_nothing_is_timed_or_enabled() {
         )
         .id();
     let untimed = b.build().unwrap();
-    assert_eq!(untimed.enabled_since(post), None);
-    assert_eq!(untimed.due(post), None);
-    assert!(!untimed.timing_failed(post));
+    let status = untimed.transition_status(post).unwrap();
+    assert_eq!((status.enabled_since, status.due), (None, None));
+    assert!(!status.timing_failed);
     assert_eq!(untimed.next_due(), None);
-    let stood = untimed.standing()[0];
+    let stood = untimed.transition_statuses()[0].clone();
     assert!(stood.firable);
     assert_eq!((stood.enabled_since, stood.due), (None, None));
     assert!(!stood.timing_failed);
@@ -754,15 +861,11 @@ fn the_readings_are_none_where_nothing_is_timed_or_enabled() {
         .timing(Timing::after(secs(30)))
         .id();
     let mut timed = b.build().unwrap();
-    let unknown = TransitionId::new(7);
-    assert_eq!((timed.enabled_since(send), timed.due(send)), (None, None));
-    assert_eq!(
-        (timed.enabled_since(unknown), timed.due(unknown)),
-        (None, None)
-    );
-    assert!(!timed.timing_failed(unknown));
+    let status = timed.transition_status(send).unwrap();
+    assert_eq!((status.enabled_since, status.due), (None, None));
+    assert_eq!(timed.transition_status(TransitionId::new(7)), None);
     timed.put(mail, 1);
-    let stood = timed.standing()[0];
+    let stood = timed.transition_statuses()[0].clone();
     assert_eq!(stood.enabled_since, Some(nine()));
     assert_eq!(stood.due, Some(nine() + secs(30)));
     assert!(!stood.firable && !stood.timing_failed);
@@ -819,7 +922,9 @@ fn noting_asks_only_the_timed_transitions_an_event_reached() {
     assert!(count(&on_timed) >= 1, "noted at the event");
     assert_eq!(count(&on_untimed), 0);
     assert_eq!(
-        net.enabled_since(net.transition_named("Send").unwrap()),
+        net.transition_status(net.transition_named("Send").unwrap())
+            .unwrap()
+            .enabled_since,
         Some(nine())
     );
 
@@ -839,15 +944,19 @@ fn noting_asks_only_the_timed_transitions_an_event_reached() {
 fn a_net_entering_a_tree_with_another_clock_starts_over() {
     let long_ago = SystemTime::UNIX_EPOCH + secs(1_000_000_000);
     let (inner, ping) = pinger(Clock::simulated(long_ago));
-    assert_eq!(inner.enabled_since(ping), Some(long_ago));
+    assert_eq!(
+        inner.transition_status(ping).unwrap().enabled_since,
+        Some(long_ago)
+    );
     let mut b = still();
     let bay = b.subnet_place("Bay", inner).id();
     let shelf = b.place_nested::<Net>("Shelf");
     b.stepping(shelf, Stepping::Passive);
     let mut net = b.build().unwrap();
     let in_the_bay = net.subnet(bay).unwrap();
-    assert_eq!(in_the_bay.enabled_since(ping), Some(nine()));
-    assert_eq!(in_the_bay.due(ping), Some(nine() + secs(10)));
+    let status = in_the_bay.transition_status(ping).unwrap();
+    assert_eq!(status.enabled_since, Some(nine()));
+    assert_eq!(status.due, Some(nine() + secs(10)));
 
     net.advance_to(nine() + secs(3)).unwrap();
     let (carried, _) = pinger(Clock::simulated(long_ago));
@@ -855,7 +964,8 @@ fn a_net_entering_a_tree_with_another_clock_starts_over() {
     let (since, due) = net
         .nested_scope(shelf.id(), token, |nets| {
             let carried = &nets[0].1;
-            (carried.enabled_since(ping), carried.due(ping))
+            let status = carried.transition_status(ping).unwrap();
+            (status.enabled_since, status.due)
         })
         .unwrap();
     assert_eq!(since, Some(nine() + secs(3)));
@@ -882,9 +992,17 @@ fn a_net_given_a_new_clock_starts_over() {
     let mut net = b.build().unwrap();
     let later = nine() + secs(3_600);
     net.set_clock(Clock::simulated(later)).unwrap();
-    assert_eq!(net.enabled_since(send), Some(later));
-    assert_eq!(net.due(send), Some(later + secs(30)));
-    assert_eq!(net.subnet(bay).unwrap().enabled_since(ping), Some(later));
+    let status = net.transition_status(send).unwrap();
+    assert_eq!(status.enabled_since, Some(later));
+    assert_eq!(status.due, Some(later + secs(30)));
+    assert_eq!(
+        net.subnet(bay)
+            .unwrap()
+            .transition_status(ping)
+            .unwrap()
+            .enabled_since,
+        Some(later)
+    );
 }
 
 /// A duplicate goes by a copy of its original's clock, and starts every
@@ -902,9 +1020,12 @@ fn a_duplicate_starts_over_on_its_copy_of_the_clock() {
     net.advance_to(nine() + secs(5)).unwrap();
     let copy = net.duplicate().unwrap();
     assert_eq!(copy.now(), nine() + secs(5));
-    assert_eq!(copy.enabled_since(ping), Some(nine() + secs(5)));
     assert_eq!(
-        net.enabled_since(ping),
+        copy.transition_status(ping).unwrap().enabled_since,
+        Some(nine() + secs(5))
+    );
+    assert_eq!(
+        net.transition_status(ping).unwrap().enabled_since,
         Some(nine()),
         "the original keeps its own"
     );
@@ -939,11 +1060,18 @@ fn a_restored_net_starts_at_the_reading_at_the_restore() {
     let send = net.transition_named("Send").unwrap();
     let mail = net.place_ref::<u32>("Mail").unwrap();
     net.put(mail, 1);
-    assert_eq!(net.enabled_since(send), Some(nine()));
+    assert_eq!(
+        net.transition_status(send).unwrap().enabled_since,
+        Some(nine())
+    );
     hand.move_on(secs(3_600));
     let saved = net.to_json().unwrap();
     let restored = templates.restore(saved).unwrap();
-    assert_eq!(restored.enabled_since(send), Some(nine() + secs(3_600)));
-    assert_eq!(restored.due(send), Some(nine() + secs(3_630)));
-    assert_eq!(net.enabled_since(send), Some(nine()));
+    let status = restored.transition_status(send).unwrap();
+    assert_eq!(status.enabled_since, Some(nine() + secs(3_600)));
+    assert_eq!(status.due, Some(nine() + secs(3_630)));
+    assert_eq!(
+        net.transition_status(send).unwrap().enabled_since,
+        Some(nine())
+    );
 }

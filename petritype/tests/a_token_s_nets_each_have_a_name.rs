@@ -1,9 +1,9 @@
 //! A token's nets are known by their names, so a token whose `Nested::nets`
 //! gives one name to two of its nets is refused wherever it enters a place:
-//! a put, a command, a firing's output, a body's put into a net it holds, a
-//! load, and the initial marking (`BuildError::NetsShareName`). `nets` is
-//! the designer's code and is asked again each time the token enters a
-//! place, of what it says then.
+//! a put, a command, a firing's output, a transition function's put into a
+//! net it holds, a load, and the initial marking
+//! (`BuildError::NetsShareName`). `nets` is the designer's code and is
+//! asked again each time the token enters a place, of what it says then.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,7 +55,7 @@ const WORDS: &str = "a token for place \"Pairs\" carries two nets named \"twin\"
                      are known by their names, so each has one of its own";
 
 fn shares_a_name(refused: &NetError) -> bool {
-    matches!(refused, NetError::NetsShareName { place, name } if place == "Pairs" && name == "twin")
+    matches!(refused, NetError::NetsShareName { place, name, .. } if place == "Pairs" && name == "twin")
 }
 
 /// A put and a command of such a token are refused, the net unchanged; a
@@ -89,7 +89,7 @@ fn a_seed_whose_nets_share_a_name_is_refused_as_the_net_is_built() {
     let refused = b.build().unwrap_err();
     assert!(matches!(
         &refused,
-        petritype::BuildError::NetsShareName { place, name } if place == "Pairs" && name == "twin"
+        petritype::BuildError::NetsShareName { place, name, .. } if place == "Pairs" && name == "twin"
     ));
     assert_eq!(refused.to_string(), WORDS);
 }
@@ -122,10 +122,10 @@ fn a_firing_whose_output_s_nets_share_a_name_fails() {
     assert_eq!(net.count(orders.id()), 1, "its token is back");
 }
 
-/// A body's put of such a token into a net its token carries is refused as
-/// it is made, and fails the firing.
+/// A transition function's put of such a token into a net its token carries
+/// is refused as it is made, and fails the firing.
 #[test]
-fn a_body_s_put_of_a_token_whose_nets_share_a_name_is_refused() {
+fn a_transition_function_s_put_of_a_token_whose_nets_share_a_name_is_refused() {
     let mut inner = NetBuilder::new();
     let pairs = inner.place_nested::<Pair>("Pairs");
     inner.port(pairs);
@@ -154,7 +154,7 @@ fn a_body_s_put_of_a_token_whose_nets_share_a_name_is_refused() {
     let Some(Outcome::Failed(failed)) = firing.outcome() else {
         panic!("failed, not {:?}", firing.outcome());
     };
-    assert_eq!(failed.kind, FailureKind::Body);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
     assert!(
         failed
             .error
@@ -252,7 +252,7 @@ mod with_serde {
         twins[0]["twins"] = true.into();
         marking.insert("Pairs", twins);
         match net.import_marking(&marking) {
-            Err(CommandError::Net(NetError::NetsShareName { place, name })) => {
+            Err(CommandError::Net(NetError::NetsShareName { place, name, .. })) => {
                 assert_eq!((place.as_str(), name.as_str()), ("Pairs", "left"));
             }
             other => panic!("refused, not {other:?}"),

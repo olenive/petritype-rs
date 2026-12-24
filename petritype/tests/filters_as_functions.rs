@@ -1,8 +1,11 @@
 //! Filters as functions on reset and survey arcs, and keys that
 //! may be absent as the index keeps them.
 
+use std::sync::{Arc, Mutex};
+
 use petritype::{
-    BuildError, Filter, FilterRefusal, Lent, NetBuilder, Query, ResetArc, SurveyArc, TakeArc,
+    BuildError, Command, Filter, FilterRefusal, Lent, Net, NetBuilder, NetError, PlaceRef, Query,
+    ReadArc, ResetArc, SurveyArc, TakeArc,
 };
 
 mod support;
@@ -33,8 +36,8 @@ fn two_lightest<'a>(crates: &[&'a Crate]) -> Vec<&'a Crate> {
     lightest
 }
 
-/// A survey arc with a filter over all lends the body what the filter
-/// returned, oldest first, and leaves every crate where it is.
+/// A survey arc with a filter over all lends the transition function what
+/// the filter returned, oldest first, and leaves every crate where it is.
 #[test]
 fn a_survey_arc_lends_what_its_filter_over_all_returns_oldest_first() {
     let mut b = NetBuilder::new();
@@ -100,15 +103,226 @@ fn a_least_counts_what_the_filter_over_all_returns() {
     net.put(yard, crate_("a", 30, None));
     net.put(yard, crate_("b", 10, None));
     net.put(yard, crate_("c", 40, None));
-    assert!(!net.is_enabled(clear), "three crates, one light");
+    assert!(
+        !net.transition_status(clear).unwrap().enabled,
+        "three crates, one light"
+    );
     net.put(yard, crate_("d", 5, None));
-    assert!(net.is_enabled(clear));
+    assert!(net.transition_status(clear).unwrap().enabled);
     net.step_one().unwrap();
     let left: Vec<&str> = net
         .tokens(yard.id())
         .map(|(t, _)| net.token::<Crate>(yard.id(), t).unwrap().label)
         .collect();
     assert_eq!(left, ["a", "c"]);
+}
+
+fn values(net: &Net, place: PlaceRef<u32>) -> Vec<u32> {
+    net.tokens(place.id())
+        .map(|(token, _)| *net.token::<u32>(place.id(), token).unwrap())
+        .collect()
+}
+
+/// `T`'s reset arc on `P`, `[1, 2, 3, 5]`, has a filter over all that
+/// returns the odd tokens, and a limit holds it to the oldest two: a
+/// minimum of 2 on `P`, or a capacity of 2 on `Out`, which it passes all it
+/// takes on to. A reserved firing reads 1, which it would take, 2, which its
+/// filter refuses, or 5, which the limit cuts. Its filter is handed no token
+/// in use, so it waits for that token; once the reader is cancelled it
+/// takes 1 and 3.
+#[test]
+fn a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_token_is_in_use() {
+    for minimum in [true, false] {
+        for read in [1, 2, 5] {
+            let case = format!("minimum: {minimum}, read: {read}");
+            let handed: Arc<Mutex<Vec<Vec<u32>>>> = Arc::default();
+            let mut b = NetBuilder::new();
+            let p = b.place::<u32>("P");
+            let out = b.place::<u32>("Out");
+            b.seed(p, [1, 2, 3, 5]);
+            if minimum {
+                b.minimum(p, 2);
+            } else {
+                b.capacity(out, 2);
+            }
+            let hold = b
+                .transition(
+                    "Hold",
+                    (ReadArc::new(p)
+                        .filter(Filter::function("it", move |n: &u32| *n == read))
+                        .named("seen"),),
+                    (),
+                    |_: &u32| {},
+                )
+                .waits_for_launch()
+                .id();
+            let into = Arc::clone(&handed);
+            let t = b
+                .transition(
+                    "T",
+                    (ResetArc::new(p)
+                        .filter_all("odd", move |tokens: &[&u32]| {
+                            into.lock()
+                                .unwrap()
+                                .push(tokens.iter().map(|n| **n).collect());
+                            tokens.iter().copied().filter(|n| *n % 2 == 1).collect()
+                        })
+                        .named("rest"),),
+                    (out.named("out").passing_on("rest"),),
+                    |rest: Vec<Lent<u32>>| {
+                        (rest.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),)
+                    },
+                )
+                .id();
+            let mut net = b.build().unwrap();
+            // Recorded, so not checked: the check asks every function again.
+            net.check_kept_answers(false);
+            let reserved = net.fire(hold).unwrap().expect("reserved");
+            handed.lock().unwrap().clear();
+            let status = net.transition_status(t).unwrap();
+            assert!(status.enabled, "{case}");
+            assert_eq!(status.enabling_degree, 0, "{case}");
+            assert!(status.waiting_for_free_token, "{case}");
+            // The search for a launch comes first and hands the filter no
+            // token in use; the search that counts tokens in use, last, hands
+            // it the token read, with every other.
+            let asked = std::mem::take(&mut *handed.lock().unwrap());
+            let (counting, launch) = asked.split_last().expect("the filter was asked");
+            assert_eq!(
+                counting,
+                &[1, 2, 3, 5],
+                "{case}: the filter was handed {asked:?}"
+            );
+            assert!(
+                launch.iter().all(|tokens| !tokens.contains(&read)),
+                "{case}: the search for a launch handed {launch:?}"
+            );
+            let refused = net.fire_and_wait(t).unwrap_err();
+            assert!(
+                matches!(
+                    &refused,
+                    NetError::TokensBeingRead {
+                        transition, reader: Some((reader, _)), firing: Some(firing), takes, ..
+                    } if *transition == t && *reader == hold && *firing == reserved.id()
+                        && *takes == (read == 1)
+                ),
+                "{case}: {refused:?}"
+            );
+            let (what, why) = if read == 1 {
+                (
+                    "a token it would take",
+                    "a firing that takes a token needs it alone, and one being read is held, \
+                     shared, until its firing lands",
+                )
+            } else {
+                (
+                    "a token its filter would be handed",
+                    "its filter is handed every token the other arcs leave, none in use, so it \
+                     waits while one is",
+                )
+            };
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "transition \"T\" waits for a free token: firing {} of transition \"Hold\" \
+                     reads {what}, until it lands, and {why}. Fire it again once that firing has \
+                     landed",
+                    reserved.id()
+                ),
+                "{case}"
+            );
+            assert_eq!(values(&net, p), [1, 2, 3, 5], "{case}");
+            net.apply(Command::cancel(hold)).unwrap();
+            net.fire_and_wait(t).unwrap();
+            assert_eq!(values(&net, out), [1, 3], "{case}");
+            assert_eq!(values(&net, p), [2, 5], "{case}");
+        }
+    }
+}
+
+/// `T`'s reset arc on `P`, `[1, 2, 3, 5]`, alone, beside a take there or
+/// beside a survey there, has a filter over all that returns the odd tokens,
+/// and no limit bounds it. A reserved firing reads 2, which its filter would
+/// refuse: its filter is handed no token in use, so it cannot say so, and `T`
+/// waits for 2, refused as for a token being read, which it would hand its
+/// filter, not take. A survey arc reads what the reset arc leaves, so it
+/// leaves the reset arc's filter every token.
+#[test]
+fn a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_handed_is_in_use() {
+    for beside in ["alone", "a take", "a survey"] {
+        let mut b = NetBuilder::new();
+        let p = b.place::<u32>("P");
+        let seen = b.place::<String>("Seen");
+        b.seed(p, [1, 2, 3, 5]);
+        let hold = b
+            .transition(
+                "Hold",
+                (ReadArc::new(p)
+                    .filter(Filter::function("two", |n: &u32| *n == 2))
+                    .named("two"),),
+                (),
+                |_: &u32| {},
+            )
+            .waits_for_launch()
+            .id();
+        let rest = ResetArc::new(p)
+            .filter_all("odd", |tokens: &[&u32]| {
+                tokens.iter().copied().filter(|n| *n % 2 == 1).collect()
+            })
+            .named("rest");
+        let listed = |tokens: &[Lent<u32>]| tokens.iter().map(|n| **n).collect::<Vec<_>>();
+        let t = match beside {
+            "a take" => b.transition(
+                "T",
+                (TakeArc::new(p).named("one"), rest),
+                (seen.named("out"),),
+                move |one: Lent<u32>, rest: Vec<Lent<u32>>| {
+                    (format!("{} {:?}", *one, listed(&rest)),)
+                },
+            ),
+            "a survey" => b.transition(
+                "T",
+                (rest, SurveyArc::new(p).named("left")),
+                (seen.named("out"),),
+                move |rest: Vec<Lent<u32>>, left: Vec<&u32>| {
+                    (format!("{:?} {left:?}", listed(&rest)),)
+                },
+            ),
+            _ => b.transition(
+                "T",
+                (rest,),
+                (seen.named("out"),),
+                move |rest: Vec<Lent<u32>>| (format!("{:?}", listed(&rest)),),
+            ),
+        }
+        .id();
+        let mut net = b.build().unwrap();
+        let reserved = net.fire(hold).unwrap().expect("reserved");
+        let status = net.transition_status(t).unwrap();
+        assert!(status.enabled, "beside {beside}");
+        assert!(status.waiting_for_free_token, "beside {beside}");
+        let refused = net.fire(t).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                NetError::TokensBeingRead { transition, reader: Some((reader, _)), takes: false, .. }
+                    if *transition == t && *reader == hold
+            ),
+            "beside {beside}: {refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "transition \"T\" waits for a free token: firing {} of transition \"Hold\" reads \
+                 a token its filter would be handed, until it lands, and its filter is handed \
+                 every token the other arcs leave, none in use, so it waits while one is. Fire it \
+                 again once that firing has landed",
+                reserved.id()
+            ),
+            "beside {beside}"
+        );
+        assert_eq!(values(&net, p), [1, 2, 3, 5], "beside {beside}");
+    }
 }
 
 #[test]

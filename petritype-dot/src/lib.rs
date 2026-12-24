@@ -29,20 +29,21 @@
 //! | element | drawn as |
 //! |---|---|
 //! | place | `shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1`; the label is the place name; then its limits, each on a line of its own where declared, `capacity 5` for its [capacity](petritype::NetBuilder::capacity) and `keeps 2` for its [minimum](petritype::NetBuilder::minimum); then, for a place with a capacity that has tokens out with a firing or room reserved for tokens coming ([`Net::holding`]), one line `3 here, 1 out, 1 coming`, a part that is 0 left out; then one line per token |
-//! | transition | `shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1`; straight under its name `×3`, its [auto-concurrency](petritype::TransitionBuilder::auto_concurrency), when it is above 1; then its [batch firing](petritype::TransitionBuilder::batch), `batch`, or with a bound `batch 5..any`, `batch 1..10` or `batch 5..10`; then `10 per thread`, how many of its bodies [are counted for each thread](petritype::TransitionBuilder::per_thread) of the capacity, when it is not 1; then its [priority](petritype::priority) in words, `priority 5` for a number other than 0 and `priority urgency` for a function named `urgency`; then its [guard](petritype::Guard) as one bracketed line, as coloured Petri nets draw one, never cut short: `[parcel.zone = van.zone and fits]`, a `same_key` as `arc.key = arc.key`, a designer's guard by its name, `all_of` joined by `and` with an inner one in round brackets; then `reads external state` for a transition that [declares](petritype::TransitionBuilder::reads_external_state) one of its functions reads what the net does not hold, with `: the clock` when it says what and `, rechecked every 1s` when it says how often; then its [timing](petritype::timing) as it writes itself, `after 30s`, `every 5min`, `every 1min from 2027-01-15T00:00:07.000Z`, `daily at 08:00 +01:00`, a designer's function by its name and a parameter in angle brackets, `after <wait>`; then its [net-time deadline](petritype::TransitionBuilder::net_time_deadline) as `lands by` and the same words, `lands by after 5min`, `lands by daily at 17:00 +00:00`, `lands by <name>` for a designer's function; then, for a transition of more than 1 [try](petritype::TransitionBuilder::tries), `tries 3,` and its [wait between tries](petritype::TransitionBuilder::wait_between_tries): `at once` for a wait of 0, `waits 30s`, `waits 1s doubling`, `waits until every 5min`, `waits until daily at 08:00 +01:00`, `waits` and a designer's function by its name; then `switched off when failed` for a transition [so declared](petritype::TransitionBuilder::switched_off_when_failed); then `waits for launch` for a transition whose firings [wait for their launch](petritype::TransitionBuilder::waits_for_launch); a last line `<paused>` or `<lower, upper>` names the net [parameters](petritype::Param) its body is handed, in the body's order, so square brackets mean its guard alone. A `tooltip` has a line for each row the box has, in its order, starting with what the row shows: `Cook: the transition's name`, `×3: auto-concurrency, up to 3 firings in flight at once`, `batch 5..10: batch firing: each firing does the transition as many times as fit, from 5 to 10, as one firing`, `10 per thread: 10 of its bodies are counted for each thread of the capacity, each running on a thread of its own`, `priority 5: holds back transitions of lower priority in this net`, `[open]: guard, which must pass for the transition to be enabled`, `reads external state: the clock: its guard, a filter or its priority reads what the net does not hold, so the net asks again rather than keeping the answer`, `after 30s: timing: due then, counted from the instant it became enabled, and firable no sooner`, `lands by after 5min: net-time deadline: each firing must have landed by then, counted from its launch, or it fails`, `tries 3, waits 1s doubling: tries: a firing's function is started up to 3 times, each try after one that failed or ran out of its real-time limit once the wait is over`, `switched off when failed: a firing that fails, a cancel excepted, switches the transition off`, `waits for launch: a firing chosen is reserved, its tokens taken, and its body runs once it is launched`, `<rush>: parameters the body reads`. A length, a recheck's interval as a timing's, is written by [`Timing::length_words`](petritype::Timing::length_words): `2h`, `5min`, `90s`, `1500ms`, `0.5ms`, `0s` |
+//! | transition | `shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1`; straight under its name `×3`, its [auto-concurrency](petritype::TransitionBuilder::auto_concurrency), when it is above 1; then its [batch firing](petritype::TransitionBuilder::batch), `batch`, or with a bound `batch 5..any`, `batch 1..10` or `batch 5..10`; then `10 per thread`, how many calls of its transition function [count as one thread](petritype::TransitionBuilder::per_thread) against the thread limit, when it is not 1; then its [priority](petritype::priority) in words, `priority 5` for a number other than 0 and `priority urgency` for a function named `urgency`; then its [binding function](petritype::binding_function), `binding heaviest_two` for a designer's named `heaviest_two`, `binding declaration order`, `binding even shares`, or `binding parcels as much as fits, at least 1, up to <load>`, each bound where given and a net parameter in angle brackets; then its [guard](petritype::Guard) as one bracketed line, as coloured Petri nets draw one, never cut short: `[parcel.zone = van.zone and fits]`, a `same_key` as `arc.key = arc.key`, a designer's guard by its name, `all_of` joined by `and` with an inner one in round brackets; then `placement route` for a transition with a [placement function](petritype::PlacementFunction) named `route`; then `reads external state` for a transition that [declares](petritype::TransitionBuilder::reads_external_state) one of its functions reads what the net does not hold, with `: the clock` when it says what and `, rechecked every 1s` when it says how often; then its [timing](petritype::timing) as it writes itself, `after 30s`, `every 5min`, `every 1min from 2027-01-15T00:00:07.000Z`, `daily at 08:00 +01:00`, a designer's function by its name and a parameter in angle brackets, `after <wait>`; then its [net-time deadline](petritype::TransitionBuilder::net_time_deadline) as `lands by` and the same words, `lands by after 5min`, `lands by daily at 17:00 +00:00`, `lands by <name>` for a designer's function; then, for a transition of more than 1 [try](petritype::TransitionBuilder::tries), `tries 3,` and its [wait between tries](petritype::TransitionBuilder::wait_between_tries): `at once` for a wait of 0, `waits 30s`, `waits 1s doubling`, `waits until every 5min`, `waits until daily at 08:00 +01:00`, `waits` and a designer's function by its name; then `switched off when failed` for a transition [so declared](petritype::TransitionBuilder::switched_off_when_failed); then `waits for launch` for a transition whose firings [wait for their launch](petritype::TransitionBuilder::waits_for_launch); a last line `<paused>` or `<lower, upper>` names the net [parameters](petritype::Param) its transition function is handed, in the function's order, so square brackets mean its guard alone. A `tooltip` has a line for each row the box has, in its order, starting with what the row shows: `Cook: the transition's name`, `×3: auto-concurrency, up to 3 firings reserved, in flight or between tries at once`, `batch 5..10: batch firing: each firing does the transition as many times as fit, from 5 to 10, as one firing`, `10 per thread: 10 calls of its transition function count as one thread against the thread limit, each running on a thread of its own`, `priority 5: holds back transitions of lower priority in this net`, `binding heaviest_two: binding function, which says what a firing takes from each arc marked chosen`, `[open]: guard, which must pass for the transition to be enabled`, `placement route: placement function, which says along which output arc each token goes and in what order they land`, `reads external state: the clock: its guard, a filter, its priority or its binding function reads what the net does not hold, so the net asks again rather than keeping the answer`, `after 30s: timing: due then, counted from the instant it became enabled, and firable no sooner`, `lands by after 5min: net-time deadline: each firing must have landed by then, counted from its launch, or it fails`, `tries 3, waits 1s doubling: tries: a firing's function is started up to 3 times, each try after one that failed or ran out of its real-time limit once the wait is over`, `switched off when failed: a firing that fails, a cancel excepted, switches the transition off`, `waits for launch: a firing chosen is reserved, its tokens taken, and its transition function runs once it is launched`, `<rush>: parameters the transition function reads`. A length, a recheck's interval as a timing's, is written by [`Timing::length_words`](petritype::Timing::length_words): `2h`, `5min`, `90s`, `1500ms`, `0.5ms`, `0s` |
 //! | transition, in flight | `fillcolor=gold, color=darkorange, penwidth=2` (this one is *working*) |
 //! | transition, a firing reserved and none in flight | `fillcolor=lightgoldenrod1`: it waits for someone to [launch](petritype::Net::launch) it and is not working; a highlight outlines it as any other |
 //! | transition, switched off | `fillcolor=lightgray, style="filled,dashed"` (*new*: the Python renderer had no switched-off state) |
 //! | highlighted node | `color=magenta` (`color=red` for a failure), `penwidth=2` on a place and `3` on a transition; an in-flight transition keeps its gold, as in Python |
 //! | input arc, the head at the transition: what it does | an arc that takes or reads keeps Graphviz's arrowhead; an [`InhibitorArc`](petritype::InhibitorArc), the literature's small circle, `arrowhead=odot`; an arc of a kind this version does not know, `arrowhead=none, headlabel="?"` |
 //! | input arc, the line: whether tokens stay, and whether there is a filter | `color=black` for an arc that takes; `style=dotted, color=dimgray` for one whose tokens stay, a read and an inhibitor arc; `style=dashed` for an arc with a [filter](petritype::TakeArc::filter), in the same colours (Graphviz has no line of dashes and dots by turns, so a read with a filter is dashed in the read's grey); `penwidth=1` |
-//! | input arc, the tail at the place: how many | nothing for a take or a read arc of one token; `taillabel="<n>"` for one that declares a [list](petritype::TakeArc::list_of), a 1 included, so that a number means the body is handed a list, and for an inhibitor arc's count above 1; `dir=both, arrowtail=obox`, a hollow square, for a [`ResetArc`](petritype::ResetArc) or a [`SurveyArc`](petritype::SurveyArc) with no least; `dir=both, arrowtail=box`, a filled square, for one with a least, and a least above 1 as `taillabel="<n>"` beside the square, since Graphviz cannot write inside it; for an arc that [cancels what is reserved](petritype::TakeArc::cancels_reserved), `cancels reserved` on a line of its own above any number, `taillabel="cancels reserved"` or `taillabel="cancels reserved\n3"` |
-//! | an input arc that names the places it [reaches](petritype::TakeArc::reaching) | drawn as any arc that takes, with no words: what its body changes is drawn as arrows at the place it takes from |
+//! | input arc, the tail at the place: how many | nothing for a take or a read arc of one token; `taillabel="<n>"` for one that declares a [list](petritype::TakeArc::list_of), a 1 included, so that a number means the transition function is handed a list, and for an inhibitor arc's count above 1; `dir=both, arrowtail=obox`, a hollow square, for a [`ResetArc`](petritype::ResetArc) or a [`SurveyArc`](petritype::SurveyArc) with no least; `dir=both, arrowtail=box`, a filled square, for one with a least, and a least above 1 as `taillabel="<n>"` beside the square, since Graphviz cannot write inside it; for an arc that [cancels what is reserved](petritype::TakeArc::cancels_reserved), `cancels reserved` on a line of its own above any number, `taillabel="cancels reserved"` or `taillabel="cancels reserved\n3"`; for an arc its transition's [binding function](petritype::binding_function) decides, `chosen` on a line of its own below `cancels reserved` and above any number, `taillabel="chosen\n2"`, with `tooltip="chosen: the transition's binding function chooses the tokens it takes"` |
+//! | an input arc that names the places it [reaches](petritype::TakeArc::reaching) | drawn as any arc that takes, with no words: what its transition function changes is drawn as arrows at the place it takes from |
 //! | a place that holds nets, which an arc that reaches takes from | `shape=Mrecord`, its fill, style and outline as a place's: one box with rounded corners, its label a record with the place's label as the title and a cell for each place of the carried nets that a reach of any arc at that place names, in the order first named, showing that place's name; the cells are named `reach0`, `reach1`, ... by position, and for a port of a subnet place that holds nets, inside the port's cell, `port<k>reach0`, ... |
-//! | a reach entry: what the body puts | an arrow from the transition to the entry's cell, `color=black, penwidth=1, headport=reach<k>`, with `headlabel` as an output arc of the same numbers writes it: `passes on <arc>` where it passes on, then its count where it is not the default; a name alone, which puts any number, `0..any`; none for an entry that states a removal alone, which puts none |
-//! | a reach entry: what the body removes | an arrow from the entry's cell to the transition, `color=black, penwidth=1, tailport=reach<k>`, with `taillabel` its number where it is not exactly one, `2`, `0..2`, `1..any`; none for an entry that states no removal |
-//! | output arc | `color=black, penwidth=1`; its name is the inspector's to show |
+//! | a reach entry: what the transition function puts | an arrow from the transition to the entry's cell, `color=black, penwidth=1, headport=reach<k>`, with `headlabel` as an output arc of the same numbers writes it: `passes on <arc>` where it passes on, then its count where it is not the default; a name alone, which puts any number, `0..any`; none for an entry that states a removal alone, which puts none |
+//! | a reach entry: what the transition function removes | an arrow from the entry's cell to the transition, `color=black, penwidth=1, tailport=reach<k>`, with `taillabel` its number where it is not exactly one, `2`, `0..2`, `1..any`; none for an entry that states no removal |
+//! | output arc | `color=black, penwidth=1`; its name is the inspector's to show, but where it shares its place (below) |
 //! | output arc, the head at the place: how many, and whose | nothing for an arc of one new token; for an arc that [passes on](petritype::OutputArc::passing_on), `headlabel="passes on <arc>"`; under it, on a line of its own, the [count](petritype::OutputCount) where it is not the default (for an arc that passes on, as many as its input arc took, or 1 where that arc takes 1): `3`, `as many as parcels`, `0..1`, `2..12`, `1..any`, `0..as many as parcels` |
+//! | an arc that shares its place with another arc of its transition in the same direction | its name written at it, `label="<name>"`: an arc that takes or reads beside another that takes or reads, an output arc beside another output arc into the place; an inhibitor arc is neither counted nor named, and every other arc carries no `label` |
 //! | highlighted arc | both its ends highlighted: the kind's shape is kept and its `color` and `penwidth` become `magenta`/`red` and `2` |
 //! | [subnet place](petritype::NetBuilder::subnet_place) | `shape=Mrecord, style=filled, fillcolor=lightskyblue, color=black, penwidth=1`: one box with rounded corners, its label a record with the place's name as the title and a cell per port, in the subnet's order, showing the port's name, its limits as a place writes them, and its count; the cells are named `port0`, `port1`, ... by position, and the ports are not drawn as nodes of their own |
 //! | highlighted subnet place | when the firing touched one of its ports, `color=magenta` (`red` for a failure) and `penwidth=2`, as a place |
@@ -82,26 +83,28 @@
 //! renderer's included. Each part of an input arc says one thing: the head
 //! what the arc does, the line whether its tokens stay and whether it has a
 //! filter, and the tail how many, at most one number and no words. What the
-//! body of an arc that reaches into the nets its tokens carry changes there
-//! is drawn as arrows between its transition and cells of the place it takes
-//! from, one cell for each place it changes, their direction the movement:
-//! to the cell for what the body puts, from it for what it removes, each
-//! with its number as an arc writes one and no sign. A bare
-//! number is exact and a number with a square is a least, and a number is
-//! always in the full colour, so it can be read on a faint line. An output
-//! arc says at its head how many tokens it carries where that is not one,
-//! and the input arc whose tokens it passes on, in the words both libraries
-//! write, so that a token that keeps its identity is told from a new one. An inhibitor arc takes nothing, so its line is a read's: one rule
-//! for every line, over the literature's solid line. What a filter is, an
-//! inspector says. Not taken: the literature's double arrowhead for a reset arc, which
-//! says nothing for an arc that reads all, and puts "how many" on the end
-//! that says what the arc does.
+//! transition function of an arc that reaches into the nets its tokens
+//! carry changes there is drawn as arrows between its transition and cells
+//! of the place it takes from, one cell for each place it changes, their
+//! direction the movement: to the cell for what the transition function
+//! puts, from it for what it removes, each with its number as an arc writes
+//! one and no sign. A bare number is exact and a number with a square is a
+//! least, and a number is always in the full colour, so it can be read on a
+//! faint line. An output arc says at its head how many tokens it carries
+//! where that is not one, and the input arc whose tokens it passes on, in
+//! the words both libraries write, so that a token that keeps its identity
+//! is told from a new one. An inhibitor arc takes nothing, so its line is a
+//! read's: one rule for every line, over the literature's solid line. What
+//! a filter is, an inspector says. Not taken: the literature's double
+//! arrowhead for a reset arc, which says nothing for an arc that reads all,
+//! and puts "how many" on the end that says what the arc does.
 //!
 //! A guard is one bracketed line under its transition's name, as coloured
 //! Petri nets draw one, never cut short; a designer's guard is shown by its
 //! name, which is why it has one. Square brackets mean the guard alone, so
-//! the parameters a body is handed are named in angle brackets: a name says
-//! more than a type, such as a whole number, which was once written there.
+//! the parameters a transition function is handed are named in angle
+//! brackets: a name says more than a type, such as a whole number, which
+//! was once written there.
 //!
 //! # Drawing a net
 //!
@@ -164,9 +167,10 @@ use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 
 use petritype::{
-    ArcInfo, ArcKind, AtMost, Batch, Count, Does, Event, ExternalState, Filter, GuardInfo, Holding,
-    Net, OutputCount, PlaceId, PlaceInfo, PriorityInfo, Reach, Removal, Snapshot, TieBreak, Timing,
-    TokenId, TransitionId, TransitionInfo,
+    ArcInfo, ArcKind, AtMost, Batch, BindingBound, BindingFunction, BindingFunctionInfo, Count,
+    Does, Event, ExternalState, Filter, GuardInfo, Holding, Net, OutputCount, PlaceId, PlaceInfo,
+    PriorityInfo, Reach, Removal, Snapshot, TieBreak, Timing, TokenId, TransitionId,
+    TransitionInfo,
 };
 
 /// Anything the renderer can draw: a live [`Net`] or an owned [`Snapshot`].
@@ -684,11 +688,55 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
             _ => None,
         })
         .collect();
+    // The input arcs each transition's binding function decides, by
+    // transition and name: each writes `chosen` at its tail.
+    let chosen: Vec<(TransitionId, &str)> = source
+        .transitions()
+        .flat_map(|(transition, info)| {
+            info.input_names
+                .iter()
+                .zip(info.chosen_by_binding_function)
+                .filter(|(_, chosen)| **chosen)
+                .map(move |(name, _)| (transition, name.as_str()))
+        })
+        .collect();
+    // Of each transition, the arcs that take or read on each place, and the
+    // output arcs into it: an arc that shares its place with another of its
+    // transition in the same direction has its name written at it. An
+    // inhibitor arc is neither counted nor named.
+    let mut sharing: HashMap<(TransitionId, PlaceId, bool), usize> = HashMap::new();
+    for arc in source.arcs() {
+        match arc {
+            ArcInfo::Input {
+                place,
+                transition,
+                kind,
+                ..
+            } if matches!(kind.does, Does::Take | Does::Read) => {
+                *sharing.entry((transition, place, true)).or_default() += 1;
+            }
+            ArcInfo::Output {
+                transition, place, ..
+            } => *sharing.entry((transition, place, false)).or_default() += 1,
+            _ => {}
+        }
+    }
+    let named = |transition: TransitionId, place: PlaceId, input: bool, name: &str| {
+        if sharing
+            .get(&(transition, place, input))
+            .is_some_and(|&arcs| arcs > 1)
+        {
+            format!(", label=\"{}\"", escape(name))
+        } else {
+            String::new()
+        }
+    };
     for arc in source.arcs() {
         // The arrows of an input arc's reach, drawn after the arc itself.
         let mut arrows: Vec<(String, String, String)> = Vec::new();
         let drawn = match arc {
             ArcInfo::Input {
+                name,
                 place,
                 transition,
                 kind,
@@ -708,7 +756,17 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
                         .any(|(t, name)| *t == transition && name == arc)
                 };
                 let highlight = lit.then(|| style.colour());
-                let mut attrs = input_attrs(kind, (filter.as_ref(), cancels_reserved), highlight);
+                let decided = chosen
+                    .iter()
+                    .any(|&(t, arc)| t == transition && arc == name);
+                let mut attrs = input_attrs(
+                    kind,
+                    (filter.as_ref(), cancels_reserved, decided),
+                    highlight,
+                );
+                if matches!(kind.does, Does::Take | Does::Read) {
+                    attrs.push_str(&named(transition, place, true, &name));
+                }
                 if let Some(cell) = cell {
                     attrs.push_str(&format!(", tailport=port{cell}"));
                 }
@@ -731,6 +789,7 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
                 Some((format!("p{node}"), format!("t{to}"), attrs))
             }
             ArcInfo::Output {
+                name,
                 transition,
                 place,
                 count,
@@ -753,6 +812,7 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
                     passes_on_one,
                     lit.then(|| style.colour()),
                 );
+                attrs.push_str(&named(transition, place, false, &name));
                 if let Some(cell) = cell {
                     attrs.push_str(&format!(", headport=port{cell}"));
                 }
@@ -846,7 +906,8 @@ fn place_node(
         "filled"
     };
     // A place that holds nets, with a cell for each place of theirs its arcs
-    // reach, at which the arrows of what a body puts and removes end.
+    // reach, at which the arrows of what a transition function puts and
+    // removes end.
     if let Some(names) = reached.get(&id) {
         return format!(
             "p{index} [shape=Mrecord, style={node_style}, fillcolor=deepskyblue, \
@@ -904,13 +965,13 @@ fn reach_fields(port: Option<usize>, names: &[String]) -> String {
 }
 
 /// The attributes of the arrows of one reach entry, `(puts, removes)`,
-/// either `None` where the entry draws none. What the body puts is an
-/// arrow from the transition to the cell, written as an output arc of the
-/// same numbers writes them at its head, a name alone as `0..any`, any
-/// number; an entry that states a removal alone puts none, and draws no
-/// such arrow. What it removes is an arrow from the cell to the transition,
-/// its number at its tail where it is not exactly one, as an input arc
-/// writes a number: `2`, `0..2`, `1..any`. Neither has a sign.
+/// either `None` where the entry draws none. What the transition function
+/// puts is an arrow from the transition to the cell, written as an output
+/// arc of the same numbers writes them at its head, a name alone as
+/// `0..any`, any number; an entry that states a removal alone puts none,
+/// and draws no such arrow. What it removes is an arrow from the cell to
+/// the transition, its number at its tail where it is not exactly one, as
+/// an input arc writes a number: `2`, `0..2`, `1..any`. Neither has a sign.
 fn reach_arrows(
     reach: &Reach,
     takes_one: &dyn Fn(&str) -> bool,
@@ -983,7 +1044,9 @@ fn transition_node(
         info.batch,
         info.per_thread,
         info.priority,
+        info.binding_function,
         info.guard,
+        info.placement_function,
         info.reads_external_state,
         info.timing,
         info.net_time_deadline,
@@ -1141,26 +1204,27 @@ fn record_text(text: &str) -> String {
 /// its name; its auto-concurrency, `×3`, when it is above 1, as an arc's
 /// weight is drawn only above 1; its [batch firing](petritype::TransitionBuilder::batch),
 /// `batch`, or with a bound `batch 5..any`, `batch 1..10` or `batch 5..10`;
-/// how many of its bodies are counted for each
-/// thread of the capacity, `10 per thread`, when it is not 1; its priority in
-/// words, `priority 5` for a number other than 0, the default, which draws
-/// nothing, and `priority urgency` for a function named `urgency`; its guard
-/// in square brackets;
-/// `reads external state` when it declares that one of its functions reads
-/// what the net does not hold, with `: the clock` when it says what and
-/// `, rechecked every 1s` when it says how often
-/// ([`Timing::length_words`]); its
-/// [timing](petritype::timing) as the timing writes itself, `after 30s`,
-/// `every 5min from <anchor>`, `daily at 08:00 +01:00` or a designer's
-/// function by its name; its
-/// [net-time deadline](petritype::TransitionBuilder::net_time_deadline) as
-/// `lands by` and the timing words of its function, `lands by after 5min`;
-/// `waits for launch` when
-/// its firings are reserved and wait to be launched; and the names of the net
-/// parameters its body is handed in angle brackets, so that square brackets
-/// on a transition mean its guard alone. The Python renderer words the rows
-/// it has alike (`NodeLabel.transition_rows`). It takes one argument for each
-/// thing the box shows, so that a test names each.
+/// how many calls of its transition function count as one thread against
+/// the thread limit, `10 per thread`, when it is not 1; its priority in words,
+/// `priority 5` for a number other than 0, the default, which draws
+/// nothing, and `priority urgency` for a function named `urgency`; its
+/// [binding function](petritype::binding_function), `binding` and its words
+/// ([`binding_words`]); its guard in square brackets; `placement route`
+/// for a placement function named `route`; `reads external state` when it
+/// declares that one of its
+/// functions reads what the net does not hold, with `: the clock` when it
+/// says what and `, rechecked every 1s` when it says how often
+/// ([`Timing::length_words`]); its [timing](petritype::timing) as the
+/// timing writes itself, `after 30s`, `every 5min from <anchor>`, `daily at
+/// 08:00 +01:00` or a designer's function by its name; its [net-time
+/// deadline](petritype::TransitionBuilder::net_time_deadline) as `lands by`
+/// and the timing words of its function, `lands by after 5min`; `waits for
+/// launch` when its firings are reserved and wait to be launched; and the
+/// names of the net parameters its transition function is handed in angle
+/// brackets, so that square brackets on a transition mean its guard alone.
+/// The Python renderer words the rows it has alike
+/// (`NodeLabel.transition_rows`). It takes one argument for each thing the
+/// box shows, so that a test names each.
 #[allow(clippy::too_many_arguments)]
 fn transition_rows(
     name: &str,
@@ -1168,7 +1232,9 @@ fn transition_rows(
     batch: Option<Batch>,
     per_thread: u32,
     priority: &PriorityInfo,
+    binding: Option<&BindingFunction>,
     guard: Option<&GuardInfo>,
+    placement: Option<&str>,
     external: Option<&ExternalState>,
     timing: Option<&Timing>,
     deadline: Option<&Timing>,
@@ -1180,7 +1246,9 @@ fn transition_rows(
     if auto_concurrency > 1 {
         rows.push((
             format!("×{auto_concurrency}"),
-            format!("auto-concurrency, up to {auto_concurrency} firings in flight at once"),
+            format!(
+                "auto-concurrency, up to {auto_concurrency} firings reserved, in flight or between tries at once"
+            ),
         ));
     }
     if let Some(batch) = batch {
@@ -1202,8 +1270,8 @@ fn transition_rows(
         rows.push((
             format!("{per_thread} per thread"),
             format!(
-                "{per_thread} of its bodies are counted for each thread of the capacity, each \
-                 running on a thread of its own"
+                "{per_thread} calls of its transition function count as one thread against the \
+                 thread limit, each running on a thread of its own"
             ),
         ));
     }
@@ -1218,10 +1286,25 @@ fn transition_rows(
             "holds back transitions of lower priority in this net".to_owned(),
         ));
     }
+    if let Some(binding) = binding {
+        rows.push((
+            format!("binding {}", binding_words(binding)),
+            "binding function, which says what a firing takes from each arc marked chosen"
+                .to_owned(),
+        ));
+    }
     if let Some(guard) = guard {
         rows.push((
             format!("[{}]", guard_label(guard)),
             "guard, which must pass for the transition to be enabled".to_owned(),
+        ));
+    }
+    if let Some(placement) = placement {
+        rows.push((
+            format!("placement {placement}"),
+            "placement function, which says along which output arc each token goes and in what \
+             order they land"
+                .to_owned(),
         ));
     }
     if let Some(external) = external {
@@ -1236,8 +1319,8 @@ fn transition_rows(
         }
         rows.push((
             row,
-            "its guard, a filter or its priority reads what the net does not hold, \
-             so the net asks again rather than keeping the answer"
+            "its guard, a filter, its priority or its binding function reads what the net does \
+             not hold, so the net asks again rather than keeping the answer"
                 .to_owned(),
         ));
     }
@@ -1278,14 +1361,15 @@ fn transition_rows(
     if waits_for_launch {
         rows.push((
             "waits for launch".to_owned(),
-            "a firing chosen is reserved, its tokens taken, and its body runs once it is launched"
+            "a firing chosen is reserved, its tokens taken, and its transition function runs once \
+             it is launched"
                 .to_owned(),
         ));
     }
     if !params.is_empty() {
         rows.push((
             format!("<{}>", params.join(", ")),
-            "parameters the body reads".to_owned(),
+            "parameters the transition function reads".to_owned(),
         ));
     }
     rows
@@ -1320,8 +1404,8 @@ fn transition_label(rows: &[(String, String)]) -> String {
 
 /// A transition's `tooltip`: a line for each of its
 /// [rows](transition_rows), in the box's order, starting with what the row
-/// shows and saying what it is, `×3: auto-concurrency, up to 3 firings in
-/// flight at once`.
+/// shows and saying what it is, `×3: auto-concurrency, up to 3 firings
+/// reserved, in flight or between tries at once`.
 fn transition_tooltip(rows: &[(String, String)]) -> String {
     rows.iter()
         .map(|(row, what)| format!("{row}: {what}"))
@@ -1332,10 +1416,12 @@ fn transition_tooltip(rows: &[(String, String)]) -> String {
 /// The attributes of a place → transition arc, as the definition's
 /// drawing has it: no words on the arc; the head says what it does, the
 /// line whether its tokens stay and whether it has a filter, the tail how
-/// many.
+/// many, under `cancels reserved` for an arc that declares it and `chosen`
+/// for one its transition's binding function decides (`chosen`), the
+/// latter with a tooltip line saying so.
 fn input_attrs(
     kind: ArcKind,
-    (filter, cancels_reserved): (Option<&Filter>, bool),
+    (filter, cancels_reserved, chosen): (Option<&Filter>, bool, bool),
     highlight: Option<&str>,
 ) -> String {
     let stays = kind.does != Does::Take;
@@ -1365,8 +1451,9 @@ fn input_attrs(
     }
     attrs.push(String::from("penwidth=1"));
     // The tail: the number of a take or a read arc's list, 1 included, and
-    // an inhibitor arc's count above 1; above it, on a line of its own,
-    // `cancels reserved` for an arc that declares it.
+    // an inhibitor arc's count above 1; above it, each on a line of its
+    // own, `cancels reserved` for an arc that declares it, then `chosen`
+    // for one its binding function decides.
     let number = match kind.count {
         Count::One => None,
         Count::Number(1) if kind.does == Does::Inhibit => None,
@@ -1381,15 +1468,52 @@ fn input_attrs(
             (at_least > 1).then_some(at_least)
         }
     };
-    let tail = match (cancels_reserved, number) {
-        (true, Some(number)) => Some(format!("cancels reserved\n{number}")),
-        (true, None) => Some(String::from("cancels reserved")),
-        (false, number) => number.map(|number| number.to_string()),
-    };
-    if let Some(tail) = tail {
-        attrs.push(format!("taillabel=\"{}\"", escape(&tail)));
+    let tail: Vec<String> = [
+        cancels_reserved.then(|| String::from("cancels reserved")),
+        chosen.then(|| String::from("chosen")),
+        number.map(|number| number.to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !tail.is_empty() {
+        attrs.push(format!("taillabel=\"{}\"", escape(&tail.join("\n"))));
+    }
+    if chosen {
+        attrs.push(format!(
+            "tooltip=\"{}\"",
+            escape("chosen: the transition's binding function chooses the tokens it takes")
+        ));
     }
     join_attrs(attrs, highlight)
+}
+
+/// A transition's binding function in the words its row writes after
+/// `binding`: a designer's by its name, `declaration order`, `even shares`,
+/// whatever arcs they name, and `parcels as much as fits` with `, at least
+/// 1` and `, up to 4` where given, a net parameter in angle brackets, `up
+/// to <load>`.
+fn binding_words(binding: &BindingFunction) -> String {
+    let bound = |bound: &BindingBound| match bound {
+        BindingBound::Number(number) => number.to_string(),
+        BindingBound::Parameter(name) => format!("<{name}>"),
+    };
+    match binding.info() {
+        BindingFunctionInfo::AsMuchAsFits { arc, least, most } => {
+            let mut words = format!("{arc} as much as fits");
+            for (said, given) in [("at least", least), ("up to", most)] {
+                if let Some(given) = given {
+                    words.push_str(&format!(", {said} {}", bound(given)));
+                }
+            }
+            words
+        }
+        BindingFunctionInfo::DeclarationOrder { .. } => String::from("declaration order"),
+        BindingFunctionInfo::EvenShares { .. } => String::from("even shares"),
+        // A designer's, and a binding function this renderer does not know
+        // yet, by its name.
+        _ => binding.name().to_owned(),
+    }
 }
 
 /// A transition's guard as a reader writes one, never cut short:
@@ -1422,8 +1546,9 @@ fn guard_label(guard: &GuardInfo) -> String {
 /// `passes on <arc>` for an arc that passes on, and under it how many
 /// tokens, where that is not the arc's default (one, or for an arc that
 /// passes on, as many as its input arc took, which is one where
-/// `passes_on_one`, that arc taking exactly one). Which output a body's
-/// result is given for is the arc's name, which an inspector shows.
+/// `passes_on_one`, that arc taking exactly one). Which output a transition
+/// function's result is given for is the arc's name, which an inspector
+/// shows.
 fn output_attrs(
     count: &OutputCount,
     passes_on: Option<&str>,
@@ -1556,6 +1681,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
             Tries::NONE,
             false,
             params,
@@ -1571,6 +1698,8 @@ mod tests {
             None,
             1,
             &priority,
+            None,
+            None,
             None,
             None,
             None,
@@ -1595,6 +1724,8 @@ mod tests {
                 None,
                 1,
                 priority.info(),
+                None,
+                None,
                 None,
                 None,
                 None,
@@ -1634,7 +1765,9 @@ mod tests {
             None,
             1,
             Priority::number(2.0).info(),
+            None,
             Some(guard.info()),
+            None,
             None,
             None,
             None,
@@ -1645,9 +1778,58 @@ mod tests {
         assert_eq!(transition_label(&rows), "Cook\npriority 2\n[open]");
     }
 
-    /// How many bodies count for each thread is a row when it is not 1,
-    /// after the auto-concurrency and before the priority, its tooltip line
-    /// saying what it means.
+    /// A placement function is a row by its name, `placement route`, right
+    /// after the guard row where there is one and before what is read from
+    /// outside, its tooltip line saying what it does; a transition without
+    /// one has no such row.
+    #[test]
+    fn a_placement_function_is_a_row_by_its_name_after_the_guard() {
+        let guard = petritype::Guard::function("open", ("order",), |_: &u32| true);
+        let external = petritype::ExternalState::new().what("the clock");
+        let rows = |guard: Option<&petritype::GuardInfo>, placement: Option<&str>| {
+            let rows = transition_rows(
+                "Sort",
+                1,
+                None,
+                1,
+                Priority::number(0.0).info(),
+                None,
+                guard,
+                placement,
+                Some(&external),
+                None,
+                None,
+                Tries::NONE,
+                false,
+                &[],
+            );
+            (transition_label(&rows), transition_tooltip(&rows))
+        };
+        let (label, tooltip) = rows(Some(guard.info()), Some("route"));
+        assert_eq!(
+            label,
+            "Sort\n[open]\nplacement route\nreads external state: the clock"
+        );
+        assert!(
+            tooltip.contains(
+                "\nplacement route: placement function, which says along which output arc \
+                 each token goes and in what order they land\n"
+            ),
+            "{tooltip}"
+        );
+        assert_eq!(
+            rows(None, Some("route")).0,
+            "Sort\nplacement route\nreads external state: the clock"
+        );
+        assert_eq!(
+            rows(Some(guard.info()), None).0,
+            "Sort\n[open]\nreads external state: the clock"
+        );
+    }
+
+    /// How many calls of a transition's function count for each thread is a
+    /// row when it is not 1, after the auto-concurrency and before the
+    /// priority, its tooltip line saying what it means.
     #[test]
     fn per_thread_other_than_one_is_a_row_after_the_auto_concurrency() {
         let names = [String::from("rush")];
@@ -1658,6 +1840,8 @@ mod tests {
                 None,
                 per_thread,
                 Priority::number(5.0).info(),
+                None,
+                None,
                 None,
                 None,
                 None,
@@ -1674,11 +1858,11 @@ mod tests {
         assert_eq!(
             tooltip,
             "Fetch: the transition's name\n\
-             ×20: auto-concurrency, up to 20 firings in flight at once\n\
-             10 per thread: 10 of its bodies are counted for each thread of the capacity, each \
-             running on a thread of its own\n\
+             ×20: auto-concurrency, up to 20 firings reserved, in flight or between tries at once\n\
+             10 per thread: 10 calls of its transition function count as one thread against \
+             the thread limit, each running on a thread of its own\n\
              priority 5: holds back transitions of lower priority in this net\n\
-             <rush>: parameters the body reads"
+             <rush>: parameters the transition function reads"
         );
         let rows = transition_rows(
             "Fetch",
@@ -1686,6 +1870,8 @@ mod tests {
             None,
             3,
             &PriorityInfo::default(),
+            None,
+            None,
             None,
             None,
             None,
@@ -1716,7 +1902,9 @@ mod tests {
                 None,
                 1,
                 &PriorityInfo::default(),
+                None,
                 Some(guard.info()),
+                None,
                 external,
                 None,
                 None,
@@ -1730,8 +1918,8 @@ mod tests {
         assert_eq!(label, "Tick\n[daytime]\n<rush>");
         assert!(!tooltip.contains("external"), "{tooltip}");
 
-        let what = "its guard, a filter or its priority reads what the net does not hold, \
-                    so the net asks again rather than keeping the answer";
+        let what = "its guard, a filter, its priority or its binding function reads what the \
+                    net does not hold, so the net asks again rather than keeping the answer";
         let marked = |external: ExternalState, row: &str| {
             let (label, tooltip) = rows(Some(&external));
             assert_eq!(label, format!("Tick\n[daytime]\n{row}\n<rush>"));
@@ -1741,7 +1929,7 @@ mod tests {
                     "Tick: the transition's name\n\
                      [daytime]: guard, which must pass for the transition to be enabled\n\
                      {row}: {what}\n\
-                     <rush>: parameters the body reads"
+                     <rush>: parameters the transition function reads"
                 )
             );
         };
@@ -1786,6 +1974,8 @@ mod tests {
                 None,
                 1,
                 &PriorityInfo::default(),
+                None,
+                None,
                 None,
                 None,
                 None,
@@ -1851,6 +2041,8 @@ mod tests {
             None,
             None,
             None,
+            None,
+            None,
             Tries {
                 tries: 2,
                 wait: Some(&wait),
@@ -1899,6 +2091,8 @@ mod tests {
                 None,
                 1,
                 &PriorityInfo::default(),
+                None,
+                None,
                 None,
                 Some(&external),
                 timing,
@@ -1961,6 +2155,8 @@ mod tests {
                 None,
                 1,
                 &PriorityInfo::default(),
+                None,
+                None,
                 None,
                 None,
                 Some(&timing),
@@ -2031,6 +2227,8 @@ mod tests {
                 None,
                 1,
                 &PriorityInfo::default(),
+                None,
+                None,
                 None,
                 Some(&ExternalState::new().recheck_every(interval)),
                 Some(&Timing::after(interval)),
@@ -2146,13 +2344,13 @@ mod tests {
         assert_eq!(
             tooltip_of("Cook", 3, &names),
             "Cook: the transition's name\n\
-             ×3: auto-concurrency, up to 3 firings in flight at once\n\
-             <rush, heat>: parameters the body reads",
+             ×3: auto-concurrency, up to 3 firings reserved, in flight or between tries at once\n\
+             <rush, heat>: parameters the transition function reads",
         );
         assert_eq!(
             tooltip_of("Cook", 2, &[]),
             "Cook: the transition's name\n\
-             ×2: auto-concurrency, up to 2 firings in flight at once",
+             ×2: auto-concurrency, up to 2 firings reserved, in flight or between tries at once",
         );
         // Each tooltip line starts with its label line.
         let rows = transition_rows(
@@ -2161,6 +2359,8 @@ mod tests {
             None,
             1,
             &PriorityInfo::default(),
+            None,
+            None,
             None,
             None,
             None,
@@ -2179,7 +2379,7 @@ mod tests {
         assert_eq!(
             escape(&tooltip_of("Say \"hi\"", 2, &[])),
             "Say \\\"hi\\\": the transition's name\\n\
-             ×2: auto-concurrency, up to 2 firings in flight at once",
+             ×2: auto-concurrency, up to 2 firings reserved, in flight or between tries at once",
         );
     }
 

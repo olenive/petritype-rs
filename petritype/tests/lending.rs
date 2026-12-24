@@ -1,17 +1,17 @@
-//! A body is lent what it takes (DESIGN §6.2): the engine keeps a taken
-//! token out of its place while the firing is in flight, so a failed
-//! firing has every token back where it was, with its id, whatever its
-//! type; a body passes a token on with `pass_on`; and a firing lands all
-//! its outputs or none.
+//! A transition function is lent what it takes (DESIGN §6.2): the engine
+//! keeps a taken token out of its place while the firing is in flight, so a
+//! failed firing has every token back where it was, with its id, whatever
+//! its type; a function passes a token on with `pass_on`; and a firing
+//! lands all its outputs or none.
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use petritype::{
-    Distribution, Event, FailureKind, Filter, FiringFailed, Inputs, KeyFault, KeyRefused, Launch,
-    Lent, Nested, Net, NetBuilder, NetError, NetId, OutputArc, Outputs, PassOn, PassOnFault,
-    PassOnRefused, PlaceId, PlaceRef, Query, TakeArc, TokenId,
+    Event, FailureKind, Filter, FiringFailed, Inputs, KeyFault, KeyRefused, Launch, Lent, Nested,
+    Net, NetBuilder, NetError, NetId, OutputArc, Outputs, PassOn, PassOnFault, PassOnRefused,
+    PlaceId, PlaceRef, Placement, PlacementFunction, Query, TakeArc, TokenId,
 };
 
 mod support;
@@ -90,11 +90,11 @@ fn yard(panics: bool) -> (Net, PlaceRef<Crate>, petritype::TransitionId) {
 
 // ----- tokens always back, where they were ------------------------------------
 
-/// A body that fails, by an `Err` or a panic, leaves the token it took from
-/// the middle of its place where it was, with its id, though no one can
-/// clone it; the same value, not a copy.
+/// A transition function that fails, by an `Err` or a panic, leaves the
+/// token it took from the middle of its place where it was, with its id,
+/// though no one can clone it; the same value, not a copy.
 #[test]
-fn a_failing_or_panicking_body_leaves_a_token_that_cannot_be_cloned_where_it_was() {
+fn a_failing_or_panicking_function_leaves_a_token_that_cannot_be_cloned_where_it_was() {
     for panics in [false, true] {
         let (mut net, yard, pick) = yard(panics);
         let before = ids(&net, yard);
@@ -121,9 +121,9 @@ fn a_failing_or_panicking_body_leaves_a_token_that_cannot_be_cloned_where_it_was
 }
 
 /// Two firings in flight that took tokens from one place fail in the
-/// opposite order to their launches, each body held at a gate of its own,
-/// a token put in meanwhile behind them: each token is back where it was,
-/// among the others, with its id.
+/// opposite order to their launches, each transition function held at a
+/// gate of its own, a token put in meanwhile behind them: each token is
+/// back where it was, among the others, with its id.
 #[test]
 fn two_firings_failing_out_of_order_put_their_tokens_back_where_they_were() {
     let (first_gate, second_gate) = (Gate::new(), Gate::new());
@@ -156,7 +156,7 @@ fn two_firings_failing_out_of_order_put_their_tokens_back_where_they_were() {
     let mut net = b.build().expect("a yard");
     let before = ids(&net, yard);
 
-    // Two bodies on threads at once.
+    // Two functions on threads at once.
     let two_threads = Launch {
         threads: NonZeroUsize::new(2),
         wait: false,
@@ -221,7 +221,7 @@ fn a_taken_token_is_not_counted_listed_queried_or_bound_while_its_firing_is_in_f
     );
     assert!(net.token::<Crate>(yard.id(), one).is_none());
     assert!(
-        !net.is_enabled(other),
+        !net.transition_status(other).unwrap().enabled,
         "no other binding chooses it: the only crate 1 is out"
     );
     assert!(net.wait(&[firing]).unwrap()[0].landed());
@@ -262,9 +262,9 @@ fn a_save_in_flight_writes_the_taken_token_back_in_its_place() {
 }
 
 /// A save in flight writes a token that carries a net, which its firing
-/// took, back in its place with its net as it was, though the body has
-/// written into the net: what the body wrote lands with the firing, and a
-/// save holds landed work.
+/// took, back in its place with its net as it was, though the transition
+/// function has written into the net: what the function wrote lands with
+/// the firing, and a save holds landed work.
 #[cfg(feature = "serde")]
 #[test]
 fn a_save_in_flight_writes_a_carrier_back_with_its_net_as_it_was() {
@@ -316,13 +316,14 @@ fn a_save_in_flight_writes_a_carrier_back_with_its_net_as_it_was() {
     assert_eq!(inside.count(inside.place_named("Inbox").unwrap()), 1);
 }
 
-/// A save and a duplicate made while a body still runs, holding a token
-/// that carries a net it has written into, are made, not refused: the token
-/// is in its place with its net as it was, and the duplicate has no firing.
-/// What the body wrote lands with the firing, in the original alone.
+/// A save and a duplicate made while a transition function still runs,
+/// holding a token that carries a net it has written into, are made, not
+/// refused: the token is in its place with its net as it was, and the
+/// duplicate has no firing. What the function wrote lands with the firing,
+/// in the original alone.
 #[cfg(feature = "serde")]
 #[test]
-fn a_save_and_a_duplicate_while_a_body_holds_a_carrier_write_it_back_as_it_was() {
+fn a_save_and_a_duplicate_while_a_function_holds_a_carrier_write_it_back_as_it_was() {
     use petritype::{Params, Templates};
 
     let mut posts = Templates::new();
@@ -370,7 +371,7 @@ fn a_save_and_a_duplicate_while_a_body_holds_a_carrier_write_it_back_as_it_was()
         .fire(net.transition_named("Deliver"))
         .unwrap()
         .expect("named");
-    // The body has written, and waits at the gate.
+    // The transition function has written, and waits at the gate.
     gate.arrivals(1);
     assert_eq!(net.firings_in_flight().len(), 1);
 
@@ -379,7 +380,7 @@ fn a_save_and_a_duplicate_while_a_body_holds_a_carrier_write_it_back_as_it_was()
         before,
         "the post saved in its place, its inbox empty"
     );
-    let duplicate = net.duplicate().expect("duplicated while the body runs");
+    let duplicate = net.duplicate().expect("duplicated while the function runs");
     assert_eq!(duplicate.export_marking().unwrap(), before);
     assert!(duplicate.firings_in_flight().is_empty(), "no firing");
     assert_eq!(inbox(&duplicate), 0);
@@ -393,8 +394,8 @@ fn a_save_and_a_duplicate_while_a_body_holds_a_carrier_write_it_back_as_it_was()
 // ----- a token that carries a net ----------------------------------------------
 
 /// A taken token that carries a net comes back after a failure, with its id
-/// and its net as it was: what the body wrote lands with its firing, and
-/// the firing did not land.
+/// and its net as it was: what the transition function wrote lands with its
+/// firing, and the firing did not land.
 #[test]
 fn a_taken_token_that_carries_a_net_comes_back_untouched_after_a_failure() {
     let mut inner = NetBuilder::new();
@@ -437,7 +438,7 @@ fn a_taken_token_that_carries_a_net_comes_back_untouched_after_a_failure() {
             [
                 Event::Launched { .. },
                 Event::Failed {
-                    kind: FailureKind::Body,
+                    kind: FailureKind::TransitionFunction,
                     ..
                 }
             ]
@@ -535,15 +536,17 @@ fn a_failed_landing_after_carry_on_leaves_the_old_token_and_its_net() {
 
 // ----- landing is all or nothing --------------------------------------------------
 
-/// A `Distribution` that names a place the transition does not write fails
-/// the firing at landing: nothing lands, the token for a place it does
-/// write included, and the input is back.
+/// A `Placement` that names an arc that is not one of the transition's
+/// fails the firing at landing: nothing lands, the token along an arc it
+/// has included, and the input is back.
 #[test]
-fn a_distribution_to_a_place_not_written_lands_nothing_and_leaves_the_input() {
+fn a_placement_along_an_arc_not_its_own_lands_nothing_and_leaves_the_input() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
     let elsewhere = b.place::<u32>("Elsewhere");
+    let to_out = out.named("out");
+    let (along, stray) = (to_out.arc_ref(), elsewhere.named("elsewhere").arc_ref());
     b.seed(inbox, [1, 2, 3]);
     let route = b
         .transition(
@@ -551,8 +554,13 @@ fn a_distribution_to_a_place_not_written_lands_nothing_and_leaves_the_input() {
             (TakeArc::new(inbox)
                 .filter(Filter::function("two", |n: &u32| *n == 2))
                 .named("n"),),
-            (out.named("out"),),
-            move |n: Lent<u32>| Distribution::new().to(out, *n).to(elsewhere, n.pass_on()),
+            (to_out,),
+            (|n: Lent<u32>| (*n, n.pass_on())).placement_function(
+                "astray",
+                move |(copy, n): (u32, PassOn<u32>)| {
+                    Placement::new().along(&along, copy).along(&stray, n)
+                },
+            ),
         )
         .id();
     let mut net = b.build().unwrap();
@@ -722,9 +730,9 @@ fn part_of_a_list_is_passed_on_beside_new_tokens() {
     assert_eq!(produced_into(&mut net, evens.id()), 2);
 }
 
-/// What a body takes by name and gives by name: a loan in a wiring of
-/// inputs, passed on through a wiring of outputs, `PassOn<T>`, `Option` and
-/// `Vec` of it.
+/// What a transition function takes by name and gives by name: a loan in a
+/// wiring of inputs, passed on through a wiring of outputs, `PassOn<T>`,
+/// `Option` and `Vec` of it.
 #[derive(Inputs)]
 struct Sorting<'a> {
     parcel: Lent<'a, u32>,
@@ -775,28 +783,33 @@ fn a_token_is_passed_on_through_a_wiring_struct() {
     assert_eq!(values(&net, others), [2, 3]);
 }
 
-/// A `Distribution` names the place of a token passed on, beside a new one
+/// A `Placement` names the arc of a token passed on, beside a new one
 /// along an arc of its own.
 #[test]
-fn a_token_is_passed_on_through_a_distribution() {
+fn a_token_is_passed_on_through_a_placement() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let small = b.place::<u32>("Small");
     let large = b.place::<u32>("Large");
     let next = b.place::<u32>("Next");
     b.seed(inbox, [3, 30]);
+    let arcs = (
+        small.named("small").passing_on("n").at_least(0),
+        large.named("large").passing_on("n").at_least(0),
+        next.named("next"),
+    );
+    let (to_small, to_large, to_next) = (arcs.0.arc_ref(), arcs.1.arc_ref(), arcs.2.arc_ref());
     b.transition(
         "Route",
         (TakeArc::new(inbox).named("n"),),
-        (
-            small.named("small").passing_on("n").at_least(0),
-            large.named("large").passing_on("n").at_least(0),
-            next.named("next"),
+        arcs,
+        (|n: Lent<u32>| (*n, n.pass_on())).placement_function(
+            "by_size",
+            move |(value, n): (u32, PassOn<u32>)| {
+                let to = if value < 10 { &to_small } else { &to_large };
+                Placement::new().along(&to_next, value + 1).along(to, n)
+            },
         ),
-        move |n: Lent<u32>| {
-            let to = if *n < 10 { small } else { large };
-            Distribution::new().to(next, *n + 1).to(to, n.pass_on())
-        },
     );
     let mut net = b.build().unwrap();
     net.step_one().unwrap();
@@ -806,9 +819,9 @@ fn a_token_is_passed_on_through_a_distribution() {
     assert_eq!(values(&net, next), [4, 31]);
 }
 
-/// A body that keeps a `PassOn` past its firing and returns it from the
-/// next one passes on a token another firing was lent: the firing fails,
-/// and its own token is back.
+/// A transition function that keeps a `PassOn` past its firing and returns
+/// it from the next one passes on a token another firing was lent: the
+/// firing fails, and its own token is back.
 #[test]
 fn a_token_passed_on_by_another_firing_fails_the_firing() {
     let kept: Arc<Mutex<Option<PassOn<u32>>>> = Arc::default();

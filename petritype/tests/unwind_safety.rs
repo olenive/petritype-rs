@@ -11,7 +11,8 @@
 //!   airborne first, so none is in flight when the panic comes out;
 //! - a scope whose closure panics still indexes the token again, lifts the
 //!   inner events and checks that the subnet is the one it lent, and a key
-//!   function that panics as a scope indexes its token loses none of them.
+//!   that fails as a scope works its token's keys out again loses none of
+//!   them.
 //!
 //! The Python library holds its concurrent runs to the same rule: a guard,
 //! a priority or a selector that raises mid-sweep lands the firings in
@@ -32,8 +33,9 @@ use support::Waiting;
 use support::gate::Gate;
 
 /// Opens its gate as it is dropped: held by code about to panic, it opens
-/// the gate as the panic unwinds, so that a body waiting there is still
-/// running when that code panics and returns before the panic comes out.
+/// the gate as the panic unwinds, so that a transition function waiting
+/// there is still running when that code panics and returns before the
+/// panic comes out.
 struct OpensAsItUnwinds(Gate);
 
 impl Drop for OpensAsItUnwinds {
@@ -54,6 +56,11 @@ fn message(payload: &(dyn std::any::Any + Send)) -> String {
         .downcast_ref::<String>()
         .cloned()
         .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .or_else(|| {
+            payload
+                .downcast_ref::<KeyRefused>()
+                .map(ToString::to_string)
+        })
         .unwrap_or_default()
 }
 
@@ -65,59 +72,14 @@ fn panics<R>(act: impl FnOnce() -> R) -> String {
     }
 }
 
-// ----- a launch that panics ------------------------------------------------
-
-/// A place of names keyed by the name, whose key function panics while
-/// `fragile` is set, and a transition that takes a name out of it.
-fn keyed_names() -> (Net, PlaceRef<String>, TransitionId, Arc<AtomicBool>) {
-    let fragile = Arc::new(AtomicBool::new(false));
-    let mut b = NetBuilder::new();
-    let names = b.place::<String>("Names");
-    let gone = b.place::<String>("Gone");
-    let breaks = Arc::clone(&fragile);
-    b.key(names, "name", move |name: &String| {
-        assert!(!breaks.load(Ordering::SeqCst), "the key function broke");
-        name.clone()
-    });
-    b.seed(names, ["Ada".to_owned()]);
-    let leave = b
-        .transition(
-            "Leave",
-            (TakeArc::new(names).named("names"),),
-            (gone.named("gone").passing_on("names"),),
-            |name: Lent<String>| (name.pass_on(),),
-        )
-        .id();
-    (b.build().expect("a keyed place"), names, leave, fragile)
-}
-
-#[test]
-fn a_key_function_that_panics_in_a_take_puts_the_body_back() {
-    for how in ["fire", "unnamed fire", "step", "sequential", "concurrent"] {
-        let (mut net, names, leave, fragile) = keyed_names();
-        fragile.store(true, Ordering::SeqCst);
-        let said = panics(|| match how {
-            "fire" => drop(net.fire(leave)),
-            "unnamed fire" => drop(net.fire(None)),
-            "step" => drop(net.step()),
-            "sequential" => drop(drivers::run(&mut net, Mode::Sequential, Limits::default())),
-            _ => drop(drivers::run(&mut net, Mode::Concurrent, Limits::default())),
-        });
-        assert!(said.contains("the key function broke"), "{how}: {said}");
-        assert!(net.in_flight().is_empty(), "{how}: Leave is not in flight");
-        assert_eq!(net.count(names.id()), 1, "{how}: Ada is where she was");
-
-        fragile.store(false, Ordering::SeqCst);
-        assert_eq!(net.step_one().expect("Leave fires"), Some(leave), "{how}");
-    }
-}
-
 // ----- a launch that panics takes nothing -----------------------------------
 
 /// A parameter value whose `Clone` panics while its flag is set.
 #[derive(Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Brittle {
     n: u32,
+    #[cfg_attr(feature = "serde", serde(skip))]
     breaks: Arc<AtomicBool>,
 }
 
@@ -173,16 +135,15 @@ impl Nested for Crate {
 }
 
 /// Each way the launch runs the net's own code after a consuming arc has
-/// chosen its token: a parameter's `Clone`, a later take's key function
-/// and a nested token's `nets_mut`. Each panics, and
-/// the job is still in `Jobs`, with its id, and indexed, since the launch
-/// moves no token until all of that code has run. Through `fire`, named or not,
-/// `step` and both drivers.
+/// chosen its token: a parameter's `Clone` and a nested token's
+/// `nets_mut`. Each panics, and the job is still in `Jobs`, with its id,
+/// since the launch moves no token until all of that code has run. Through
+/// `fire`, named or not, `step` and both drivers.
 #[test]
 fn a_launch_that_panics_takes_none_of_its_tokens() {
     type Declare =
         fn(&mut NetBuilder, PlaceRef<u32>, PlaceRef<u32>, Arc<AtomicBool>) -> TransitionId;
-    let cases: [(&str, &str, Declare); 3] = [
+    let cases: [(&str, &str, Declare); 2] = [
         (
             "a parameter's clone",
             "the clone broke",
@@ -196,28 +157,6 @@ fn a_launch_that_panics_takes_none_of_its_tokens() {
                     ),
                     (out.named("out"),),
                     |n: Lent<u32>, c: Brittle| (*n * c.n,),
-                )
-                .id()
-            },
-        ),
-        (
-            "a later take's keys",
-            "the key function broke",
-            |b, jobs, out, breaks| {
-                let names = b.place::<String>("Names");
-                b.key(names, "name", move |name: &String| {
-                    assert!(!breaks.load(Ordering::SeqCst), "the key function broke");
-                    name.clone()
-                });
-                b.seed(names, ["Ada".to_owned()]);
-                b.transition(
-                    "Use",
-                    (
-                        TakeArc::new(jobs).named("jobs"),
-                        TakeArc::new(names).named("names"),
-                    ),
-                    (out.named("out").passing_on("jobs"),),
-                    |n: Lent<u32>, _: Lent<String>| (n.pass_on(),),
                 )
                 .id()
             },
@@ -283,16 +222,16 @@ fn a_launch_that_panics_takes_none_of_its_tokens() {
 // ----- a concurrent driver that panics on its own thread -------------------
 
 /// `Slow` takes from `A` and `Other` from `B`, each into `Done`; `Slow` is
-/// declared first, so it launches first, and its body waits at `held`.
-/// `question` says what of `Other`'s panics once `Slow` has launched: its
-/// `"guard"`, its `"priority"` or the net's `"selector"`. Each gives the
-/// same answer for the same inputs, so each panics on what `Slow`'s launch
-/// changed, and opens `held` as its panic unwinds. For a guard `Other` also
-/// waits for `A` to be empty, through an inhibitor arc, which holds it back
-/// before its guard is asked, and the guard panics whenever it is asked;
-/// for a priority `Other` surveys `A`, and its priority panics once `A` is
-/// empty; and the selector panics once `Slow` is not among the transitions
-/// it is offered.
+/// declared first, so it launches first, and its transition function waits
+/// at `held`. `question` says what of `Other`'s panics once `Slow` has
+/// launched: its `"guard"`, its `"priority"` or the net's `"selector"`.
+/// Each gives the same answer for the same inputs, so each panics on what
+/// `Slow`'s launch changed, and opens `held` as its panic unwinds. For a
+/// guard `Other` also waits for `A` to be empty, through an inhibitor arc,
+/// which holds it back before its guard is asked, and the guard panics
+/// whenever it is asked; for a priority `Other` surveys `A`, and its
+/// priority panics once `A` is empty; and the selector panics once `Slow`
+/// is not among the transitions it is offered.
 fn two_lanes(question: &str, held: &Gate) -> (Net, [PlaceRef<u32>; 3]) {
     let mut b = NetBuilder::new();
     let a = b.place::<u32>("A");
@@ -375,8 +314,9 @@ fn slow_landed_first(net: &Net, places: [PlaceRef<u32>; 3]) {
     assert_eq!(landed, [10], "Slow landed");
 }
 
-/// `Slow`'s body waits at a gate that the question opens as its panic
-/// unwinds, so that `Slow` is still running when the question panics.
+/// `Slow`'s transition function waits at a gate that the question opens as
+/// its panic unwinds, so that `Slow` is still running when the question
+/// panics.
 #[test]
 fn a_question_that_panics_mid_sweep_lands_the_firing_in_flight_first() {
     for indefinitely in [false, true] {
@@ -410,16 +350,16 @@ fn a_question_that_panics_mid_sweep_lands_the_firing_in_flight_first() {
     }
 }
 
-/// Two threads, so that two bodies run at once.
+/// Two threads, so that two functions run at once.
 fn two_threads() -> Mode {
     Mode::ConcurrentWith {
         threads: std::num::NonZeroUsize::new(2).expect("not zero"),
     }
 }
 
-/// `Slow`'s body waits at a gate that `each_round` opens as its panic
-/// unwinds, so that `Slow` is still airborne then, and lands before the
-/// panic goes on.
+/// `Slow`'s transition function waits at a gate that `each_round` opens as
+/// its panic unwinds, so that `Slow` is still airborne then, and lands
+/// before the panic goes on.
 #[test]
 fn a_panic_of_each_round_lands_the_firing_in_flight_first() {
     let held = Gate::new();
@@ -501,7 +441,7 @@ fn a_key_function_that_panics_at_a_landing_fails_that_firing_and_lets_the_others
         matches!(&refused.why, KeyFault::Panicked(message) if message.contains("the key function broke on 1")),
         "{refused}"
     );
-    assert!(net.in_flight().is_empty(), "both bodies are home");
+    assert!(net.in_flight().is_empty(), "both functions are home");
     assert!(!net.is_in_flight(fast) && !net.is_in_flight(slow));
     assert_eq!(
         net.tokens(left.id()).map(|(id, _)| id).collect::<Vec<_>>(),

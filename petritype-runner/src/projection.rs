@@ -108,7 +108,8 @@ impl Projection {
     }
 
     /// Whether the query keeps the token where it stands now; false when
-    /// the net cannot be read (an inner net whose token a body holds).
+    /// the net cannot be read (an inner net whose token a transition
+    /// function holds).
     pub(crate) fn keeps(&self, net: Option<&Net>, place: PlaceId, token: TokenId) -> bool {
         net.is_some_and(|net| net.matches(&self.query, place, token).unwrap_or(false))
     }

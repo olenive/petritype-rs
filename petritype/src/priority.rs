@@ -7,7 +7,7 @@
 //! ([`Priority::function`]). It holds lower transitions back, the
 //! literature's meaning: a transition is **firable** when it is enabled and
 //! no transition of higher priority in its own net is firable or has a
-//! firing in flight ([`Net::is_firable`](crate::Net::is_firable)). It is
+//! firing in flight ([`TransitionStatus::firable`](crate::TransitionStatus::firable)). It is
 //! asked of the binding a launch would take, the oldest; of a transition
 //! that waits for a free token, of the oldest binding counting the tokens in
 //! use, the one that makes it enabled. A transition with no binding has no
@@ -83,6 +83,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::arity::for_each_arity;
+use crate::filter::FunctionId;
 use crate::ids::TransitionId;
 use crate::sealed::{
     ErasedPriority, ErasedPriorityFn, ErasedSelector, ErasedSelectorFn, GuardArg, GuardInput,
@@ -133,6 +134,7 @@ impl Priority {
                 asks,
                 handed,
                 function: TypeId::of::<F>(),
+                captures_nothing: size_of::<F>() == 0,
                 call,
             }),
         }
@@ -246,6 +248,9 @@ pub struct PriorityFunction {
     /// The type of the function itself: what tells two functions under one
     /// name apart, which a build refuses.
     pub(crate) function: TypeId,
+    /// Whether the function captures nothing, so that its type alone says
+    /// which function it is.
+    captures_nothing: bool,
     call: Arc<ErasedPriorityFn>,
 }
 
@@ -259,6 +264,11 @@ impl PriorityFunction {
     /// the function's arguments.
     pub fn asks(&self) -> &[String] {
         &self.asks
+    }
+
+    /// Which function it is.
+    pub(crate) fn id(&self) -> FunctionId {
+        FunctionId::of(self.function, self.captures_nothing, &self.call)
     }
 
     /// Asks it of these inputs, one per name it asks for, in that order.
@@ -408,6 +418,12 @@ impl Selector {
     /// arguments after the first.
     pub fn asks(&self) -> &[String] {
         &self.asks
+    }
+
+    /// The function it is, for the answers kept of it: a net has one
+    /// selector.
+    pub(crate) fn id(&self) -> FunctionId {
+        FunctionId::Type(self.function)
     }
 
     /// Asks it to choose among `offered`, handed `inputs`, one per name it

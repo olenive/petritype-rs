@@ -1,4 +1,4 @@
-//! A body that returns a bare `u32` rather than a tuple.
+//! A transition function that returns a bare `u32` rather than a tuple.
 //!
 //! Routed outputs did not make this compile, and are not meant to: routing is
 //! by type, so only a type that can be a destination may be routed: an enum

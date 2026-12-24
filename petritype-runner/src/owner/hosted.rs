@@ -26,8 +26,8 @@ impl Owner {
     /// The net is loaded from the start, as generation 1, under `name`. The
     /// wire reads it (`describe` and the reads) and nothing else: every
     /// other method is `unsupported`, and the owner never fires it. It
-    /// reports `running: true` until [`set_running`](Owner::set_running)
-    /// says otherwise.
+    /// reports `running: true`, at `running_stamp` 1, until
+    /// [`set_running`](Owner::set_running) says otherwise.
     pub(crate) fn hosted(
         name: &'static str,
         net: Net,
@@ -40,9 +40,9 @@ impl Owner {
         .description("Owned by the program that serves it.");
         let mut owner = Owner::new(vec![entry], status, heartbeat);
         owner.hosted = true;
-        let threads = net.threads();
-        owner.install(0, Params::new(), threads, net);
-        owner.loaded.as_mut().expect(HOSTED).running = true;
+        // The thread limit is the host program's to state.
+        owner.install(0, Params::new(), None, net);
+        owner.loaded.as_mut().expect(HOSTED).running.set(true);
         owner.mirror_gauges();
         owner
     }
@@ -52,22 +52,18 @@ impl Owner {
         &self.loaded.as_ref().expect(HOSTED).net
     }
 
-    /// The version the loaded net's marking is at: the version of the
+    /// The stamp the loaded net's marking is at: the stamp of the
     /// last line [`handle`](Owner::handle) or a hosted change made that
     /// moved it.
-    pub(crate) fn marking_version(&self) -> u64 {
-        self.marking_version
-    }
-
-    /// Whether the hosted net is reported as running.
-    pub(crate) fn running(&self) -> bool {
-        self.loaded.as_ref().is_some_and(|l| l.running)
+    pub(crate) fn marking_stamp(&self) -> u64 {
+        self.marking_stamp
     }
 
     /// What every later line says of the hosted net's `running`: whether
-    /// the host program is firing it.
+    /// the host program is firing it. Its `running_stamp` rises where that
+    /// changes.
     pub(crate) fn set_running(&mut self, running: bool) {
-        self.loaded.as_mut().expect(HOSTED).running = running;
+        self.loaded.as_mut().expect(HOSTED).running.set(running);
         self.mirror_gauges();
     }
 
@@ -99,7 +95,8 @@ impl Owner {
     /// rest and compares no enabled set.
     ///
     /// A call that leaves the net's event log empty costs the closure and
-    /// nothing else.
+    /// nothing else, but where the system began or ended a refusal of a
+    /// thread, which a listener is told by the loaded net's `enabled`.
     pub(crate) fn host_changes<R>(
         &mut self,
         change: impl FnOnce(&mut Net) -> R,
@@ -109,14 +106,15 @@ impl Owner {
         let result = change(&mut loaded.net);
         let (events, placed) = loaded.drain_named();
         if events.is_empty() {
+            // A launch the system refused a thread may be all it did.
+            if self.listening && loaded.refusal_moved() {
+                loaded.compare_outer_enabled(self.marking_stamp, None, &mut out);
+            }
             return (result, out);
         }
         // A token the host put in or a firing produced may carry nets
         // nobody has seen: their enabled sets are taken silently (§7.2).
         let live = loaded.know_new();
-        // The capacity in threads is the program's last call that launched,
-        // whether anyone listens or not.
-        loaded.room.set_threads(loaded.net.threads().get() as u64);
         // Each firing is counted in the progress of the net it was in alone
         // (PROTOCOL.md §5.4), as the events are told or noted.
         if self.listening {
@@ -125,9 +123,9 @@ impl Owner {
             self.note_events(&events);
         }
         let loaded = self.loaded.as_mut().expect(HOSTED);
-        // While the body of a firing the host launched holds tokens, or a
-        // reservation does, the nets inside them keep their records.
-        if loaded.flights.is_empty() && loaded.net.in_flight_summary().reserved == 0 {
+        // While a firing the host launched or reserved holds tokens, the
+        // nets inside them keep their records.
+        if loaded.holds_no_token() {
             loaded.prune(&live);
         }
         self.mirror_gauges();
@@ -135,56 +133,47 @@ impl Owner {
     }
 
     /// Keeps what `events` changed, for a hosted net nobody is listening
-    /// to, and builds no notification: the marking version, raised once
+    /// to, and builds no notification: the marking stamp, raised once
     /// for each event a state notification would have told of, and the
-    /// versions across the port places it changed (§12.7); the log entry
+    /// stamps across the port places it changed (§12.7); the log entry
     /// and progress of every firing, the outer net's and the inner nets';
-    /// and the inner nets' records and versions, and which of them had
+    /// and the inner nets' records and stamps, and which of them had
     /// events. In the order logged, so that the log is the one a listener's
     /// would be. No enabled set is compared:
     /// [`set_listening`](Owner::set_listening) takes them afresh. A hosted
     /// net has no projection (`set_filter` is not served there), so there
     /// is no view to reconcile either.
     fn note_events(&mut self, events: &[Event]) {
-        let marking_version = &mut self.marking_version;
+        let marking_stamp = &mut self.marking_stamp;
         let loaded = self.loaded.as_mut().expect(HOSTED);
         // Every instant the runner tells is the net's clock's reading.
         let now = loaded.net.now();
         for event in events {
             if is_lifted(event) {
-                loaded.note_lifted(event, marking_version, now);
+                loaded.note_lifted(event, marking_stamp, now);
                 continue;
             }
             if is_state_event(event) {
-                *marking_version += 1;
+                *marking_stamp += 1;
                 let mut changed = changed_places(event);
                 changed.extend(loaded.room_changed(None, event));
                 // Nobody reads the lines, so nothing was read at the events.
                 let moment = loaded.hold(None, &[], event, &Placed::default());
                 changed.extend(moment.ports.iter().copied());
-                loaded.cross(None, &changed, marking_version);
+                loaded.cross(None, &changed, marking_stamp);
                 loaded.note_held(&moment);
-            }
-            match *event {
-                Event::Launched {
-                    firing, transition, ..
-                } => loaded.room.launched(&loaded.net, firing, transition),
-                Event::Landed { firing, .. } | Event::Failed { firing, .. } => {
-                    loaded.room.ended(loaded.net.id(), firing);
-                }
-                _ => {}
             }
             loaded.record_firing(event, now, None);
         }
-        reconcile(&mut loaded.flights, &mut loaded.room, &loaded.net);
+        reconcile(&mut loaded.flights, &loaded.net);
     }
 }
 
 /// Forgets every firing among `flights` that `net`, a hosted net, no
-/// longer has in flight, matched by its id, and its body in
-/// `room` with it: its landing never reached the owner as events, because
-/// the program drained the net's events itself inside a change.
-pub(super) fn reconcile(flights: &mut Vec<Flight>, room: &mut Room, net: &Net) {
+/// longer has in flight, matched by its id: its landing never reached the
+/// owner as events, because the program drained the net's events itself
+/// inside a change.
+pub(super) fn reconcile(flights: &mut Vec<Flight>, net: &Net) {
     if flights.is_empty() {
         return;
     }
@@ -199,7 +188,6 @@ pub(super) fn reconcile(flights: &mut Vec<Flight>, room: &mut Room, net: &Net) {
         .map(|each| each.firing)
         .collect();
     flights.retain(|flight| in_flight.contains(&flight.firing) || between.contains(&flight.firing));
-    *room = room.keeping(net.id(), &in_flight);
 }
 
 impl Loaded {
@@ -398,18 +386,20 @@ impl Loaded {
     /// outer net's and those of every inner net with a record, and tells no
     /// one: what a hosted net does when someone starts listening, so that
     /// what it remembers is what that reader's `get_state` reports. An inner
-    /// net whose token a body holds is read as it was at the launch, as a
-    /// reader reads it (PROTOCOL.md §12.3).
+    /// net whose token a transition function holds is read as it was at the
+    /// launch, as a reader reads it (PROTOCOL.md §12.3).
     fn refresh_enabled(&mut self) {
-        self.last_enabled = enablings(&self.net, &self.names, &self.room);
-        self.last_in_use = self.room.in_use();
+        let room = Room::of(&self.net);
+        self.last_enabled = enablings(&self.net, &self.names, &room);
+        self.last_in_use = room.in_use();
+        self.last_refused = room.refused();
         let records = &mut self.inner;
         let mut refreshed = HashSet::new();
         walk_all_held(&self.net, &mut |_, way, _, net| {
             if let Some(record) = records.get_mut(&net.id()) {
                 record.see(net);
                 record.last_path = path_of(way);
-                record.last_enabled = enablings(net, &record.names, &self.room);
+                record.last_enabled = enablings(net, &record.names, &room);
                 refreshed.insert(net.id());
             }
             None::<()>
@@ -429,8 +419,8 @@ mod tests {
     /// they share.
     #[test]
     fn a_firing_landed_unseen_is_forgotten_and_its_sibling_kept() {
-        // The second order's body waits until the test lets it go, so that
-        // the first lands alone.
+        // The transition function's call for the second order waits until
+        // the test lets it go, so that the first lands alone.
         let (release, gate) = std::sync::mpsc::channel::<()>();
         let gate = std::sync::Mutex::new(gate);
         let mut b = NetBuilder::new();
@@ -452,7 +442,7 @@ mod tests {
             .auto_concurrency(2)
             .id();
         let mut net = b.build().unwrap();
-        // Room for both bodies at once.
+        // Room for both calls at once.
         let two = petritype::Launch {
             threads: std::num::NonZeroUsize::new(2),
             wait: false,
@@ -471,19 +461,20 @@ mod tests {
             between: false,
         };
         let mut flights = vec![flight(first.id()), flight(second.id())];
-        let mut room = Room::new(2);
-        room.launched(&net, first.id(), cook);
-        room.launched(&net, second.id(), cook);
         let kept = second.id();
         assert!(net.wait(&[first]).unwrap()[0].landed());
-        reconcile(&mut flights, &mut room, &net);
+        reconcile(&mut flights, &net);
         let left: Vec<FiringId> = flights.iter().map(|flight| flight.firing).collect();
         assert_eq!(left, [kept]);
-        assert_eq!(room.in_use(), [(1, 1)], "its body is counted out with it");
+        assert_eq!(
+            Room::of(&net).in_use(),
+            [(1, 1)],
+            "its function is counted out with it"
+        );
         release.send(()).unwrap();
         assert!(net.wait(&[second]).unwrap()[0].landed());
-        reconcile(&mut flights, &mut room, &net);
+        reconcile(&mut flights, &net);
         assert!(flights.is_empty());
-        assert!(room.in_use().is_empty());
+        assert!(Room::of(&net).in_use().is_empty());
     }
 }

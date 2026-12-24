@@ -18,6 +18,8 @@ thiserror = "2"
 log = "0.4"
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
+# A spawner for a Tokio runtime, `petritype::tokio`: its runtime alone.
+tokio = { version = "1.54", default-features = false, features = ["rt"], optional = true }
 
 # A browser has no clock std can read: there the real-time limits read the
 # page's clock through `web-time`, and std's clock everywhere else.
@@ -31,9 +33,12 @@ trybuild = "1"
 # packaged, which is what makes this dependency cycle legal. The examples are
 # also the `petritype-dot` acceptance suite, so they draw the nets they run.
 petritype-dot = { path = "../petritype-dot" }
+# The `tokio` feature's tests build a multi-thread runtime.
+tokio = { version = "1.54", default-features = false, features = ["rt", "rt-multi-thread"] }
 
 [features]
 serde = ["dep:serde", "dep:serde_json", "web-time/serde"]
+tokio = ["dep:tokio"]
 # For the library's own tests: every net built checks what it keeps, as
 # `Net::check_kept_answers` asks, so that the whole suite can run under the check.
 check-kept-answers = []
@@ -43,7 +48,7 @@ check-kept-answers = []
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(petritype_workspace)"] }
 
-# The first eight examples port the Python acceptance set (DESIGN §14). Each one is
+# The first five examples port the Python acceptance set (DESIGN §14). Each one is
 # a program that runs its net and a test module that asserts what the Python
 # example asserted, so `cargo test` covers them as well as `cargo run`.
 [[example]]
@@ -89,9 +94,9 @@ test = true
 required-features = ["serde"]
 
 # Input arcs that accept an empty place (DESIGN §4.4), the survey, and
-# wiring by name (DESIGN §4.5): a shop pricing orders with whatever
-# promotions are running, its body a library function taking a struct of
-# inputs. The net itself is `examples/shop/net.rs`, the protocol's
+# wiring by name (DESIGN §4.4, §4.5): a shop pricing orders with whatever
+# promotions are running, its transition function a library function taking
+# a struct of inputs. The net itself is `examples/shop/net.rs`, the protocol's
 # conformance net `shop`, whose tokens go over the wire as JSON: hence the
 # feature.
 [[example]]
@@ -125,6 +130,13 @@ required-features = ["serde"]
 [[example]]
 name = "hike"
 test = true
+
+# The firing benchmark of `dev-docs/BENCHMARK.md`, which `just bench` runs in
+# release mode: a program of its own, timed with the standard library, so
+# without a harness and without a dependency.
+[[bench]]
+name = "firing"
+harness = false
 
 [package.metadata.docs.rs]
 all-features = true

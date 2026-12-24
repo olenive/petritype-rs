@@ -1,10 +1,13 @@
 //! What a batch's lines tell of a token or a net, read as each event
 //! happens (PROTOCOL.md §7.1, §12.3, §13.4): a batch is told after the call
 //! that logged it, when a token one of its events placed may already be
-//! taken again, or replaced, and an inner net may be held by a body.
+//! taken again, or replaced, and an inner net may be held by a transition
+//! function.
 
 use std::collections::{HashMap, VecDeque};
+use std::mem::{Discriminant, discriminant};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use petritype::{Event, FiringId, Net, NetId, PlaceId, Query, TokenId};
 
@@ -25,8 +28,10 @@ pub(super) struct Noted {
 /// What an observer of the loaded net and of every net inside it read at
 /// each event: each token a `Landed`, `Added` or `Mutated` names, by its
 /// net, place and id, oldest first, a token placed twice in a batch once
-/// for each time; and the nets the tokens a `Landed` or `Failed` placed
-/// carry directly, by the firing's net and its id.
+/// for each time; the nets the tokens a `Landed` or `Failed` placed carry
+/// directly, by the firing's net and its id; how long the function of
+/// each firing that landed took; and which firings that may hold a net beside
+/// one that lets go of it have had their cancel asked.
 #[derive(Debug, Default)]
 pub(super) struct Placed {
     /// Whether anyone reads the lines: a hosted net nobody listens to
@@ -37,7 +42,17 @@ pub(super) struct Placed {
     queries: HashMap<NetId, Query>,
     tokens: HashMap<(NetId, PlaceId, TokenId), VecDeque<Noted>>,
     carried: HashMap<(NetId, FiringId), Vec<NetId>>,
+    /// The time the function of each firing that landed took, by the
+    /// firing's net and its id.
+    took: HashMap<(NetId, FiringId), Duration>,
+    /// By the net and the firing of an event after which a `held` may be told,
+    /// and the event's kind: each firing there whose cancel was asked and that
+    /// had not ended ([`Net::cancels_asked`]). None noted where there is none.
+    asked: HashMap<Happened, Vec<(NetId, FiringId)>>,
 }
+
+/// An event of a firing: its net, the firing, and the event's kind.
+type Happened = (NetId, FiringId, Discriminant<Event>);
 
 impl Placed {
     /// A record shared with the observer [`observe`] attaches, which notes
@@ -54,10 +69,24 @@ impl Placed {
         if !self.noting {
             return;
         }
+        if let Event::Landed { firing, .. }
+        | Event::Failed { firing, .. }
+        | Event::TryFailed { firing, .. }
+        | Event::FunctionReturned { firing, .. } = event
+        {
+            let asked = net.cancels_asked();
+            if !asked.is_empty() {
+                let happened = (net.id(), *firing, discriminant(event));
+                self.asked.insert(happened, asked);
+            }
+        }
         match event {
             Event::Landed {
                 firing, produced, ..
             } => {
+                if let Some(took) = net.function_took(*firing) {
+                    self.took.insert((net.id(), *firing), took);
+                }
                 for token in produced {
                     self.note_token(net, token.place, token.id);
                 }
@@ -134,6 +163,25 @@ impl Placed {
         noted
     }
 
+    /// The time the function of the firing `firing` of the net `net` took,
+    /// which landed.
+    pub(super) fn took(&self, net: NetId, firing: FiringId) -> Option<Duration> {
+        self.took.get(&(net, firing)).copied()
+    }
+
+    /// Whether, as `event`, of the firing `firing` of the net `net`, happened,
+    /// the cancel of `holder`, a firing by its net and its id, was asked, the
+    /// firing not ended.
+    pub(super) fn asked(
+        &self,
+        (net, firing, event): (NetId, FiringId, &Event),
+        holder: (NetId, FiringId),
+    ) -> bool {
+        self.asked
+            .get(&(net, firing, discriminant(event)))
+            .is_some_and(|asked| asked.contains(&holder))
+    }
+
     /// Whether the tokens the `Landed` or `Failed` of the firing `firing`
     /// of the net `net` placed carried the net `carried` directly as it
     /// happened.
@@ -152,6 +200,8 @@ pub(super) fn drain(placed: &Mutex<Placed>) -> Placed {
         queries: HashMap::new(),
         tokens: std::mem::take(&mut placed.tokens),
         carried: std::mem::take(&mut placed.carried),
+        took: std::mem::take(&mut placed.took),
+        asked: std::mem::take(&mut placed.asked),
     }
 }
 
@@ -163,6 +213,8 @@ pub(super) fn set_noting(placed: &Mutex<Placed>, noting: bool) {
     if !noting {
         placed.tokens.clear();
         placed.carried.clear();
+        placed.took.clear();
+        placed.asked.clear();
     }
 }
 

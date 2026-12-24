@@ -99,7 +99,7 @@ fn a_reading_asked_twice_asks_the_guard_once() {
     let first = net.enabled();
     assert!(asked(&count) > 0);
     assert_eq!(net.enabled(), first);
-    assert_eq!(net.standing(), net.standing());
+    assert_eq!(net.transition_statuses(), net.transition_statuses());
     assert_eq!(asked(&count), 0, "nothing changed, nothing is asked");
 }
 
@@ -226,9 +226,10 @@ fn choices_and_readings_with_no_change_ask_nothing() {
         assert!(net.step().unwrap().is_empty());
         assert!(net.enabled().is_empty());
         assert!(net.firable().unwrap().is_empty());
-        assert_eq!(net.standing()[0].priority, None);
-        assert_eq!(net.enabling_degree(shut), 0);
-        assert!(!net.is_waiting_for_free_token(shut));
+        assert_eq!(net.transition_statuses()[0].priority, None);
+        let status = net.transition_status(shut).unwrap();
+        assert_eq!(status.enabling_degree, 0);
+        assert!(!status.waiting_for_free_token);
         assert_eq!(net.waiting(), None);
         assert!(net.fire(shut).is_err());
     };
@@ -282,9 +283,9 @@ fn a_parameter_set_and_a_switch_ask_only_what_they_reach() {
 
     net.set_param("x", 0_u32).unwrap();
     assert_eq!(net.enabled(), [ids[1]]);
-    // Refused, each is searched for twice: for a launch, then with every
-    // token counted.
-    assert_eq!(each_asked(&counts), [2, 0, 2], "X and Z name x");
+    // Refused, each is asked once: nothing is in use, so no search counts
+    // the tokens in use after the search for a launch.
+    assert_eq!(each_asked(&counts), [1, 0, 1], "X and Z name x");
 
     net.switch_off(ids[1]).unwrap();
     assert!(net.enabled().is_empty());
@@ -353,14 +354,14 @@ fn a_launch_and_a_landing_ask_only_the_transitions_on_their_places() {
 
     gate.open();
     returns.next();
-    net.catch_up();
+    net.catch_up().unwrap();
     assert_eq!(net.enabled(), [ids[1], ids[2]]);
     assert_eq!(each_asked(&counts), [0, 1, 0], "the landing reaches B");
 }
 
-/// `Reader` reads the token in `S` for as long as its body is held;
-/// `Taker` would take it. The launch and the landing each ask `Taker`
-/// again, and nothing between does.
+/// `Reader` reads the token in `S` for as long as its transition function
+/// is held; `Taker` would take it. The launch and the landing each ask
+/// `Taker` again, and nothing between does.
 #[test]
 fn a_token_read_by_a_firing_asks_its_place_at_the_launch_and_the_landing() {
     let (count, seen) = counter();
@@ -395,22 +396,30 @@ fn a_token_read_by_a_firing_asks_its_place_at_the_launch_and_the_landing() {
     let mut net = b.build().unwrap();
     net.check_kept_answers(false);
     let returns = Returns::of(&mut net);
-    assert_eq!(net.enabling_degree(taker), 1);
+    assert_eq!(net.transition_status(taker).unwrap().enabling_degree, 1);
     asked(&count);
 
     net.fire(reader).unwrap();
-    assert_eq!(net.enabling_degree(taker), 0, "the token is read");
+    assert_eq!(
+        net.transition_status(taker).unwrap().enabling_degree,
+        0,
+        "the token is read"
+    );
     assert!(asked(&count) > 0, "the launch reaches S");
     for _ in 0..3 {
-        assert!(net.is_waiting_for_free_token(taker));
+        assert!(net.transition_status(taker).unwrap().waiting_for_free_token);
         assert!(net.firable().unwrap().contains(&taker));
     }
     assert_eq!(asked(&count), 0, "nothing between asks again");
 
     gate.open();
     returns.next();
-    net.catch_up();
-    assert_eq!(net.enabling_degree(taker), 1, "free again");
+    net.catch_up().unwrap();
+    assert_eq!(
+        net.transition_status(taker).unwrap().enabling_degree,
+        1,
+        "free again"
+    );
     assert!(asked(&count) > 0, "the landing reaches S");
 }
 
@@ -485,17 +494,26 @@ fn an_abandoned_function_frees_its_tokens_when_the_net_notices_it() {
     let mut net = b.build().unwrap();
     let returns = Returns::of(&mut net);
     assert!(net.fire_and_wait(slow).is_err(), "out of time");
-    assert_eq!(net.enabling_degree(slow), 0, "its token is back, in use");
+    assert_eq!(
+        net.transition_status(slow).unwrap().enabling_degree,
+        0,
+        "its token is back, in use"
+    );
 
     gate.open();
     returns.next();
     assert_eq!(net.abandoned().len(), 1, "not noticed yet");
-    assert_eq!(net.enabling_degree(slow), 0, "in use until the net notices");
-    assert!(net.is_waiting_for_free_token(slow));
+    let status = net.transition_status(slow).unwrap();
+    assert_eq!(status.enabling_degree, 0, "in use until the net notices");
+    assert!(status.waiting_for_free_token);
 
-    net.catch_up();
+    net.catch_up().unwrap();
     assert!(net.abandoned().is_empty());
-    assert_eq!(net.enabling_degree(slow), 1, "free once noticed");
+    assert_eq!(
+        net.transition_status(slow).unwrap().enabling_degree,
+        1,
+        "free once noticed"
+    );
 }
 
 /// A marking loaded marks every answer: a place it empties leaves no
@@ -742,11 +760,11 @@ fn a_token_through_a_port_asks_only_the_transitions_on_that_port() {
     let readings = |net: &Net| {
         assert_eq!(net.enabled().len(), 2);
         assert_eq!(net.firable().unwrap().len(), 2);
-        assert_eq!(net.standing().len(), 2);
+        assert_eq!(net.transition_statuses().len(), 2);
         assert!(!net.is_quiescent_deep());
         let level = net.subnet(sub.id()).expect("a subnet");
         assert_eq!(level.enabled().len(), 2);
-        assert_eq!(level.standing().len(), 2);
+        assert_eq!(level.transition_statuses().len(), 2);
     };
     net.put(window_a, 1);
     net.put(window_b, 1);
@@ -818,13 +836,13 @@ fn a_change_two_levels_down_asks_only_the_transitions_on_the_carrying_places() {
     let (carrier, _) = net.tokens(ms.id()).next().expect("the middle net");
     let readings = |net: &mut Net| {
         assert_eq!(net.enabled().len(), 2);
-        assert_eq!(net.standing().len(), 2);
+        assert_eq!(net.transition_statuses().len(), 2);
         assert!(!net.is_quiescent_deep());
         assert_eq!(net.waiting(), None);
         net.nested_scope(ms.id(), carrier, |nets| {
             let middle = &*nets[0].1;
             assert_eq!(middle.enabled().len(), 2);
-            assert_eq!(middle.standing().len(), 2);
+            assert_eq!(middle.transition_statuses().len(), 2);
         })
         .unwrap();
     };
@@ -990,11 +1008,10 @@ fn a_transition_that_reads_external_state_is_asked_at_every_choice() {
         assert!(net.enabled().is_empty());
         calls.push(each_asked(&counts));
     }
-    // Each time the guard says no, the transition is searched for twice:
-    // for a launch, then with every token counted.
+    // Each time the guard says no, once: its one answer stands.
     assert_eq!(
         calls,
-        [[2, 2], [2, 0], [2, 0], [2, 0]],
+        [[1, 1], [1, 0], [1, 0], [1, 0]],
         "Outside at each, Twin at the first"
     );
 }
@@ -1288,15 +1305,103 @@ fn between_tries_in_held_subnet_keeps_readiness_consistent_across_advance() {
     outer.fire(hold).unwrap().unwrap();
     // Populate outer's kept readiness before the retry is due.
     assert!(!outer.is_quiescent_deep());
-    assert_eq!(
-        outer.waiting().as_deref(),
-        Some(petritype::WAITS_FOR_LAUNCH)
-    );
+    assert!(matches!(
+        outer.waiting(),
+        Some(petritype::Waiting::Launch(launch)) if launch.transition == hold
+    ));
     // Advance to start + 2s (when Retry is due): kept readiness must still agree with fresh.
     outer.advance().unwrap();
     assert!(!outer.is_quiescent_deep());
-    assert_eq!(
-        outer.waiting().as_deref(),
-        Some(petritype::WAITS_FOR_LAUNCH)
-    );
+    assert!(matches!(
+        outer.waiting(),
+        Some(petritype::Waiting::Launch(launch)) if launch.transition == hold
+    ));
+}
+
+/// A net taken through a window onto a subnet's port is counted, once its
+/// firing lands, where it landed, and no longer in the subnet, whose summary
+/// counted it while the firing held it. The net `Till`, at the port `Bay`
+/// of the subnet `Desk`, has a firing of `Charge` between tries throughout,
+/// on a clock that stands still; `Move`, reserved and then launched, takes
+/// it through the window to `Moved`.
+#[test]
+fn a_net_taken_through_a_window_leaves_the_subnet_s_summary_as_it_lands() {
+    #[derive(Debug)]
+    struct Declined;
+    impl std::fmt::Display for Declined {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("declined")
+        }
+    }
+    impl std::error::Error for Declined {}
+
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let orders = b.place::<u32>("Orders");
+    let paid = b.place::<u32>("Paid");
+    b.seed(orders, [1]);
+    let charge = b
+        .transition(
+            "Charge",
+            (TakeArc::new(orders).named("order"),),
+            (paid.named("paid"),),
+            |_: Lent<u32>| -> Result<(u32,), Declined> { Err(Declined) },
+        )
+        .inline()
+        .tries(2)
+        .wait_between_tries(petritype::Timing::after(Duration::from_secs(60)))
+        .id();
+    let till = b.build().unwrap();
+
+    let mut b = NetBuilder::new();
+    let bay = b.place_nested::<Net>("Bay");
+    b.port(bay);
+    b.seed(bay, [till]);
+    let desk = b.build().unwrap();
+
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()));
+    let desk = b.subnet_place("Desk", desk);
+    let yard = b.port_of::<Net>(desk, "Bay");
+    let moved = b.place_nested::<Net>("Moved");
+    let move_till = b
+        .transition(
+            "Move",
+            (TakeArc::new(yard).named("till"),),
+            (moved.named("till").passing_on("till"),),
+            |till: Lent<Net>| (till.pass_on(),),
+        )
+        .waits_for_launch()
+        .inline()
+        .id();
+    let mut net = b.build().unwrap();
+    let (token, _) = net.tokens(yard.id()).next().expect("the till");
+    let charging = net
+        .nested_scope(yard.id(), token, |nets| nets[0].1.fire(charge).unwrap())
+        .unwrap()
+        .expect("named");
+    assert!(charging.is_between_tries());
+    // Reserved, then between tries, around and in the subnet.
+    let counted = |net: &Net| {
+        let around = net.in_flight_summary();
+        let desk = net.subnet(desk.id()).expect("a subnet").in_flight_summary();
+        (around.reserved, around.between_tries, desk.between_tries)
+    };
+    assert_eq!(counted(&net), (0, 1, 1), "at the port");
+
+    let reserved = net.fire(move_till).unwrap().expect("named");
+    assert!(reserved.is_reserved());
+    assert_eq!(counted(&net), (1, 1, 1), "taken from the port");
+
+    let landed = net
+        .launch_with(
+            move_till,
+            petritype::control::Value::None,
+            petritype::Launch::WAIT,
+        )
+        .unwrap();
+    assert!(landed.outcome().is_some_and(|outcome| outcome.landed()));
+    assert_eq!(net.count(moved.id()), 1);
+    assert!(charging.is_between_tries());
+    assert_eq!(counted(&net), (0, 1, 0), "in Moved alone");
 }

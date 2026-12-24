@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use petritype::{Lent, Net, NetBuilder, TakeArc};
 use petritype_runner::protocol::{
-    Describe, NetDescription, Notification, Request, Response, State, Topology, Transition,
+    Describe, DistinctResult, Firings, InnerNet, NetDescription, Notification, PlaceTokens,
+    Pressed, QueryResult, Request, Response, State, SubnetEntry, TokenValue, Topology, Transition,
     TransitionDetail,
 };
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, ParamSpec, Params};
@@ -41,7 +42,7 @@ fn doubler(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// An owner over `doubler`, and the returns of its bodies.
+/// An owner over `doubler`, and the returns of its functions.
 struct Runner {
     owner: Owner,
     wakes: Wakes,
@@ -58,8 +59,8 @@ fn new_owner() -> Runner {
     Runner { owner, wakes }
 }
 
-/// The lines the owner writes for `request`, and those of each body's
-/// return while a firing is in flight.
+/// The lines the owner writes for `request`, and those of each transition
+/// function's return while a firing is in flight.
 fn lines(runner: &mut Runner, request: Value) -> Vec<Value> {
     let request = Request::parse(&request.to_string()).expect("a request");
     settle(
@@ -225,7 +226,7 @@ fn a_reader_takes_a_missing_mode_detail_or_detail_params_as_absent() {
         "and not written"
     );
 
-    let transition = json!({"name": "Sort", "inline": false, "waits_for_launch": false,
+    let transition = json!({"name": "Sort", "runs": "thread", "waits_for_launch": false,
         "real_time_limit": 300.0, "auto_concurrency": 1, "per_thread": 1, "priority": 0.0,
         "tries": 1, "switched_off_when_failed": false});
     for detail in [
@@ -240,4 +241,72 @@ fn a_reader_takes_a_missing_mode_detail_or_detail_params_as_absent() {
             .unwrap_or_else(|error| panic!("{transition}: {error}"));
         assert_eq!(read.detail, TransitionDetail::default(), "{transition}");
     }
+}
+
+/// Reads `value`, whole, as `T` and writes it back the same, and refuses it
+/// where it leaves out one of `fields`, which the protocol always sends,
+/// naming the field.
+fn needs<T: DeserializeOwned + serde::Serialize>(value: Value, fields: &[&str]) {
+    let read: T = serde_json::from_value(value.clone())
+        .unwrap_or_else(|error| panic!("{value}, whole, refused: {error}"));
+    assert_eq!(serde_json::to_value(&read).unwrap(), value);
+    for field in fields {
+        let mut without = value.clone();
+        without.as_object_mut().unwrap().remove(*field).unwrap();
+        let refused = serde_json::from_value::<T>(without)
+            .err()
+            .unwrap_or_else(|| panic!("{value} is read without {field:?}"));
+        assert!(
+            refused
+                .to_string()
+                .contains(&format!("missing field `{field}`")),
+            "{refused}"
+        );
+    }
+}
+
+/// An answer always says whether the net runs and how often that has
+/// changed, and the stamp of the net it is about, and an entry of `nets` and
+/// a `subnet` the stamp of the net they name (PROTOCOL.md §4, §6, §12.2,
+/// §12.7), so a reader refuses one that does not.
+#[test]
+fn a_reader_refuses_an_answer_without_running_or_a_stamp() {
+    let fields = ["marking_stamp", "running", "running_stamp"];
+    needs::<PlaceTokens>(
+        json!({"place": "Inbox", "marking_stamp": 3, "running": true, "running_stamp": 1,
+               "count": 0, "offset": 0, "limit": 200, "tokens": [], "has_more": false}),
+        &fields,
+    );
+    needs::<TokenValue>(
+        json!({"id": "1", "place": "Inbox", "type_name": "u32", "kind": "json", "value": 21,
+               "marking_stamp": 3, "running": true, "running_stamp": 1}),
+        &fields,
+    );
+    needs::<QueryResult>(
+        json!({"marking_stamp": 3, "running": true, "running_stamp": 1, "count": 0,
+               "matches": []}),
+        &fields,
+    );
+    needs::<DistinctResult>(
+        json!({"marking_stamp": 3, "running": true, "running_stamp": 1, "key": "size",
+               "values": []}),
+        &fields,
+    );
+    needs::<Pressed>(
+        json!({"status": "pressed", "marking_stamp": 3, "running": true, "running_stamp": 1}),
+        &fields,
+    );
+    needs::<Firings>(
+        json!({"firings": [], "marking_stamp": 3, "running": true, "running_stamp": 1}),
+        &fields,
+    );
+    needs::<InnerNet>(
+        json!({"name": "bin", "nested_id": "3", "path": [{"place": "Lot", "token": "0", "net": "bin"}],
+               "marking_stamp": 3, "count": 0}),
+        &fields[..1],
+    );
+    needs::<SubnetEntry>(
+        json!({"nested_id": "3", "path": [{"place": "Level"}], "marking_stamp": 3, "count": 0}),
+        &fields[..1],
+    );
 }

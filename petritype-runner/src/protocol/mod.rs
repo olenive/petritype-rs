@@ -20,6 +20,7 @@
 //! character in a name has a special meaning.
 
 mod address;
+mod binding_function;
 mod filter;
 mod framing;
 mod guard;
@@ -31,13 +32,16 @@ mod timing;
 mod topology;
 
 pub use address::{PathStep, PlaceName, parse_path};
+pub use binding_function::BindingFunction;
 pub use filter::Filter;
-pub use framing::{ErrorBody, ErrorCode, Malformed, Outcome, Request, Response};
+pub use framing::{
+    ErrorBody, ErrorCode, Malformed, OtherReason, Outcome, RefusedWrite, Request, Response,
+};
 pub use guard::{ArcKey, Guard};
 pub use lengths::{instant, seconds};
 pub use notifications::{
-    Capacity, EnabledTransitions, Enabling, FailureKind, FiringToken, HeldPlace, HiddenKind, Keys,
-    LaunchValue, Longest, Notification, OutrankedBy, Produced, PutBack,
+    EnabledTransitions, Enabling, FailureKind, FiringToken, HeldPlace, HiddenKind, KeyFailure,
+    Keys, LaunchValue, Longest, Notification, OutrankedBy, Produced, PutBack, ThreadLimit,
 };
 pub use results::{
     Describe, DistinctResult, Fired, FiringStatus, Firings, LogEntry, LogOutcome, LogToken,
@@ -47,22 +51,23 @@ pub use results::{
 pub use state::{
     AbandonedFiring, Clock, ClockKind, Counts, HeldBack, Holder, InFlightFiring, InFlightToken,
     InnerNet, LeftBehind, Limit, Marking, PlaceEntry, PlaceMarking, Progress, Rate, ReservedFiring,
-    RoomReserved, State, SubnetEntry, SubnetMarking, Token, TransitionState,
+    RoomReserved, State, SubnetEntry, SubnetMarking, Token, TransitionState, Waiting, WaitingDue,
+    WaitingHolder, WaitingHolderState, WaitingKind, WaitingToken, WaitingUse,
 };
 pub use timing::{Timing, TimingArgument};
 pub use topology::{
     AtMost, BatchAtMost, Control, ControlConfig, Count, Direction, Does, ExternalState, Fill, Key,
-    KeyKind, ListOf, Place, PlaceStyle, Priority, Reach, Stepping, TieBreak, Topology, TopologyArc,
-    Transition, TransitionDetail,
+    KeyKind, ListOf, Place, PlaceStyle, PlacementFunction, Priority, Reach, Stepping, TieBreak,
+    Topology, TopologyArc, Transition, TransitionDetail,
 };
 
 #[cfg(test)]
 pub(crate) use framing::to_value;
 pub(crate) use framing::{HEARTBEAT_WRITES, to_line};
 
-/// The protocol version this crate speaks. A reader of version 3 does not
-/// read version 2 (PROTOCOL.md §10).
-pub const PROTOCOL_VERSION: u32 = 3;
+/// The protocol version this crate speaks. A reader of version 4 does not
+/// read version 3 (PROTOCOL.md §10).
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// What every Rust runner reports as its `runtime`.
 pub const RUNTIME: &str = "rust";

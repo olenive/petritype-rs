@@ -1,7 +1,8 @@
-//! What a program reads of the capacity in threads between its calls:
-//! `Net::threads`, the capacity the last call that launched stated;
-//! `Net::threads_in_use`, the bodies on threads that have not returned, in
-//! the net and the nets inside it, by their `per_thread`; and
+//! What a program reads of the thread limit between its calls:
+//! `Net::threads`, the limit the last call that stated one stated, 16
+//! before any; `Net::threads_in_use`, the calls on threads whose end the
+//! net has not recorded, in the net and the nets inside it, by their
+//! `per_thread`; and
 //! `Net::is_waiting_for_thread`, a transition firable and able to launch
 //! but for a thread.
 
@@ -15,20 +16,19 @@ use petritype::{Launch, Lent, Net, NetBuilder, NetError, PlaceRef, TakeArc, Tran
 mod support;
 use support::gate::{Gate, Returns};
 
-/// A launch judged against a capacity of `threads`, returning at launch.
-fn capped(threads: usize) -> Launch {
+/// A launch judged against a thread limit of `threads`, returning at launch.
+fn limited(threads: usize) -> Launch {
     Launch {
         threads: NonZeroUsize::new(threads),
         wait: false,
     }
 }
 
-/// The capacity a launch that states none is judged against: 16, on every
-/// machine.
+/// The thread limit before any call states one: 16, on every machine.
 const DEFAULT: NonZeroUsize = NonZeroUsize::new(16).expect("16 is not 0");
 
-/// A transition `name` taking a `u32` from `from` into `to`, its body
-/// passing `gate` first.
+/// A transition `name` taking a `u32` from `from` into `to`, its transition
+/// function passing `gate` first.
 fn gated(
     b: &mut NetBuilder,
     name: &str,
@@ -54,7 +54,7 @@ fn per_thread(n: u32) -> NonZeroU32 {
 }
 
 #[test]
-fn threads_is_the_capacity_the_last_call_that_launched_stated() {
+fn threads_is_the_limit_the_last_call_that_stated_one_stated() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let out = b.place::<u32>("Out");
@@ -71,10 +71,10 @@ fn threads_is_the_capacity_the_last_call_that_launched_stated() {
     let mut net = b.build().unwrap();
     assert_eq!(net.threads(), DEFAULT, "16, before any call");
 
-    let firing = net.fire_with(work, capped(3)).unwrap().expect("named");
+    let firing = net.fire_with(work, limited(3)).unwrap().expect("named");
     assert_eq!(net.threads().get(), 3);
     net.put(inbox, 4);
-    net.catch_up();
+    net.catch_up().unwrap();
     assert_eq!(
         net.threads().get(),
         3,
@@ -82,18 +82,22 @@ fn threads_is_the_capacity_the_last_call_that_launched_stated() {
     );
     net.wait(&[firing]).unwrap();
 
-    let stepped = net.step_with(capped(2)).unwrap();
+    let stepped = net.step_with(limited(2)).unwrap();
     assert_eq!(net.threads().get(), 2, "a step states one too");
     net.wait(&stepped).unwrap();
     net.fire(work).unwrap();
-    assert_eq!(net.threads(), DEFAULT, "a call that states none: 16");
+    assert_eq!(
+        net.threads().get(),
+        2,
+        "a call that states none keeps the limit in force"
+    );
 }
 
-/// Every call that launches and states no capacity takes 16 threads, on
-/// every machine: `fire`, `step`, `launch` and a run in either mode, each
-/// right after a call that stated another.
+/// Every call that launches and states no thread limit keeps the one in
+/// force: `fire`, `step`, `launch` and a run in either mode, each right
+/// after a call that stated three.
 #[test]
-fn every_call_that_states_no_capacity_takes_sixteen_threads() {
+fn every_call_that_states_no_thread_limit_keeps_the_one_in_force() {
     type Call = fn(&mut Net, TransitionId, TransitionId, PlaceRef<u32>);
     let calls: [(&str, Call); 6] = [
         ("fire", |net, work, _, _| {
@@ -109,7 +113,7 @@ fn every_call_that_states_no_capacity_takes_sixteen_threads() {
         }),
         ("launch", |net, _, approve, waiting| {
             net.put(waiting, 4);
-            let reserved = net.fire_with(approve, capped(3)).unwrap();
+            let reserved = net.fire_with(approve, limited(3)).unwrap();
             assert!(reserved.expect("named").is_reserved());
             assert_eq!(net.threads().get(), 3, "a reservation states one too");
             net.launch_with(approve, Value::None, Launch::WAIT).unwrap();
@@ -151,22 +155,22 @@ fn every_call_that_states_no_capacity_takes_sixteen_threads() {
         assert_eq!(net.threads(), DEFAULT, "{call}: before any call");
         let three = Launch {
             wait: true,
-            ..capped(3)
+            ..limited(3)
         };
         assert!(net.fire_with(work, three).unwrap().is_some());
         assert_eq!(net.threads().get(), 3, "{call}: as stated");
 
         make(&mut net, work, approve, waiting);
-        assert_eq!(net.threads(), DEFAULT, "{call}: 16 again");
+        assert_eq!(net.threads().get(), 3, "{call}: still the one in force");
     }
 }
 
-/// Each body on a thread that has not returned counts at its transition's
-/// `per_thread`, in this net and in a token's net inside it; an inline
-/// body counts nowhere; a body that has returned frees its share before
-/// any call lands it.
+/// Each transition function on a thread counts at its transition's
+/// `per_thread`, in this net and in a token's net inside it, until its
+/// firing lands; an inline function counts nowhere. A function that has
+/// returned holds its share until a call lands it.
 #[test]
-fn threads_in_use_counts_the_bodies_on_threads_here_and_inside_by_their_share() {
+fn threads_in_use_counts_the_functions_on_threads_here_and_inside_by_their_share() {
     let gate = Gate::new();
     let mut inner = NetBuilder::new();
     let todo = inner.place::<u32>("Todo");
@@ -212,7 +216,7 @@ fn threads_in_use_counts_the_bodies_on_threads_here_and_inside_by_their_share() 
     let mut net = b.build().unwrap();
     assert!(net.threads_in_use().is_empty(), "none at first");
 
-    let room = capped(8);
+    let room = limited(8);
     let mut firings = vec![
         net.fire_with(whole, room).unwrap().expect("named"),
         net.fire_with(half, room).unwrap().expect("named"),
@@ -228,7 +232,7 @@ fn threads_in_use_counts_the_bodies_on_threads_here_and_inside_by_their_share() 
     let inline = net.fire_with(quick, room).unwrap().expect("named");
     assert!(
         inline.outcome().is_some(),
-        "an inline body has run and landed"
+        "an inline function has run and landed"
     );
     firings.push(inline);
     assert_eq!(
@@ -240,21 +244,26 @@ fn threads_in_use_counts_the_bodies_on_threads_here_and_inside_by_their_share() 
     let returns = Returns::of(&mut net);
     gate.open();
     returns.take(4);
-    assert!(
-        net.threads_in_use().is_empty(),
-        "every body has returned, nothing landed yet"
+    assert_eq!(
+        net.threads_in_use(),
+        BTreeMap::from([(per_thread(1), 2), (per_thread(2), 2)]),
+        "every function has returned, nothing landed yet"
     );
     assert_eq!(net.in_flight(), [whole, half], "landed by no call yet");
     net.wait(&firings).unwrap();
+    assert!(
+        net.threads_in_use().is_empty(),
+        "every call has landed, the Work inside by the wait around it"
+    );
 }
 
 /// A transition is waiting for a thread while it is firable and able to
-/// launch and its body would take the net past the capacity of the last
-/// call that launched; an inline transition, and one that is not enabled,
-/// never are. A body that returns frees its thread before any call lands
-/// it.
+/// launch and its transition function would take the net past the thread
+/// limit of the last call that launched; an inline transition, and one
+/// that is not enabled, never are. A function that has returned holds its thread
+/// until a call lands it.
 #[test]
-fn a_transition_waits_for_a_thread_while_the_capacity_is_full() {
+fn a_transition_waits_for_a_thread_while_the_thread_limit_is_reached() {
     let gate = Gate::new();
     let mut b = NetBuilder::new();
     let first_in = b.place::<u32>("FirstIn");
@@ -284,15 +293,15 @@ fn a_transition_waits_for_a_thread_while_the_capacity_is_full() {
         "nothing on a thread yet"
     );
 
-    let held = net.fire_with(first, capped(1)).unwrap().expect("named");
+    let held = net.fire_with(first, limited(1)).unwrap().expect("named");
     assert!(net.is_waiting_for_thread(second), "the one thread is taken");
     assert!(
         !net.is_waiting_for_thread(inline),
-        "an inline body needs none"
+        "an inline function needs none"
     );
     assert!(!net.is_waiting_for_thread(starved), "not enabled");
     assert!(!net.is_waiting_for_thread(first), "in flight, not enabled");
-    match net.fire_with(second, capped(1)) {
+    match net.fire_with(second, limited(1)) {
         Err(NetError::WaitingForThread(waiting)) => assert_eq!(waiting.transition, second),
         other => panic!("refused for want of a thread, not {other:?}"),
     }
@@ -300,9 +309,13 @@ fn a_transition_waits_for_a_thread_while_the_capacity_is_full() {
     gate.open();
     returns.next();
     assert!(
-        !net.is_waiting_for_thread(second),
-        "the thread is free once the body has returned, landed or not"
+        net.is_waiting_for_thread(second),
+        "the thread is held until the function's firing lands"
     );
     assert_eq!(net.in_flight(), [first]);
     net.wait(&[held]).unwrap();
+    assert!(
+        !net.is_waiting_for_thread(second),
+        "the thread is free once the firing has landed"
+    );
 }

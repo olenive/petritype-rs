@@ -1,4 +1,5 @@
-//! A body's value for an output arc whose type is not the type of its place.
+//! A transition function's value for an output arc whose type is not the
+//! type of its place.
 
 use petritype::{Lent, NetBuilder, TakeArc};
 

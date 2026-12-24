@@ -3,25 +3,25 @@
 //! calls, public so that a derive in another crate can reach them, and
 //! hidden because nothing else should.
 //!
-//! The derives are the documented way to wire a body to a net by field
-//! name; [`Inputs`](crate::Inputs) and [`Outputs`](crate::Outputs) say what
-//! they generate and why.
-//! This module is to them what [`routing`](crate::routing) is to
+//! The derives are the documented way to wire a transition function to a
+//! net by field name; [`Inputs`](crate::Inputs) and
+//! [`Outputs`](crate::Outputs) say what they generate and why. This module
+//! is to them what [`routing`](crate::routing) is to
 //! [`Routed`](crate::Routed), with one difference: `routing` is a public
 //! API in its own right, and this is not. Nothing here is covered by the
 //! crate's stability promises, and an impl written by hand against it is a
-//! contract the author keeps alone: a position that describes one number
-//! of arcs and takes another panics the firing.
+//! contract the author keeps alone: a position that describes one number of
+//! arcs and takes another panics the firing.
 
 use std::any::TypeId;
 
 pub use crate::erased::ErasedCursor as Cursor;
-pub use crate::sealed::{ArcSealed, PlaceTupleSealed};
+pub use crate::sealed::{AcceptsSealed, ArcSealed, PlaceTupleSealed};
 
-use crate::arc::{InputSpec, OutputSpec, Reads};
-use crate::body::Accepts;
-pub use crate::body::Shape;
+use crate::arc::{InputSpec, OutputArcRef, OutputSpec, Reads};
 use crate::erased::Produced;
+use crate::transition_fn::Accepts;
+pub use crate::transition_fn::Shape;
 
 /// What [`ArcSealed::describe`] appends to: one spec per arc, in order.
 ///
@@ -68,6 +68,19 @@ pub fn output_place<F: Accepts<V>, V>(field: &F, name: &'static str, out: &mut P
     out.push(field.spec(name.to_owned()));
 }
 
+/// The token type of the place an output field of type `V` is wired to by
+/// `F`.
+pub type TokenOf<F, V> = <F as AcceptsSealed<V>>::Token;
+
+/// The handle of the output arc a field is wired to, the field naming the
+/// arc: what the method `#[derive(Outputs)]` writes for each field gives.
+pub fn output_arc_ref<F: Accepts<V>, V>(
+    field: &F,
+    name: &'static str,
+) -> OutputArcRef<TokenOf<F, V>> {
+    field.arc_ref(name)
+}
+
 /// Appends what a field's type tells of the tokens it is worth.
 pub fn output_shape<F: Accepts<V>, V>(out: &mut Vec<Shape>) {
     out.push(F::shape());
@@ -88,9 +101,9 @@ pub fn output_type<F: Accepts<V>, V>(out: &mut PlaceTypes) {
     out.push(F::token_type());
 }
 
-/// A struct a body returns, wired by name to `Outputs`, the struct of
-/// outputs `#[derive(Outputs)]` generated for it: the named return form
-/// ([`marker::Named`](crate::marker::Named)).
+/// A struct a transition function returns, wired by name to `Outputs`, the
+/// struct of outputs `#[derive(Outputs)]` generated for it: the named
+/// return form ([`marker::Named`](crate::marker::Named)).
 ///
 /// The derive implements it for the returned struct, once for its own
 /// struct of outputs, which is how the named form is chosen: only that

@@ -1,5 +1,6 @@
 //! Shop: a survey arc, which reads a place that may be empty (DESIGN §4.4),
-//! and a library function wired into a net by field name (DESIGN §4.5).
+//! and a library function wired into a net by field name (DESIGN §4.4,
+//! §4.5).
 //!
 //! The conformance net `shop` of the shared protocol (`PROTOCOL.md` §11),
 //! which lives in [`net`] so that a runner can carry the same file. A shop
@@ -14,13 +15,13 @@
 //! them. A reset arc, which takes every token and also accepts an empty
 //! place, is the traffic light's (`examples/traffic_light.rs`).
 //!
-//! The body, [`price_order`](net::price_order), takes a struct of inputs
-//! and returns a struct of outputs that name no place and no kind of arc;
-//! `#[derive(Inputs)]` and `#[derive(Outputs)]` make the structs of arcs
-//! the net fills, and each field names its arc. Its result goes along two
-//! arcs: a receipt to `Priced`, and one saving per promotion that applies
-//! to `Savings`, so several tokens along one arc, or none, which that arc
-//! declares (`OutputArc::new(savings).at_most_any()`).
+//! The transition function, [`price_order`](net::price_order), takes a
+//! struct of inputs and returns a struct of outputs that name no place and
+//! no kind of arc; `#[derive(Inputs)]` and `#[derive(Outputs)]` make the
+//! structs of arcs the net fills, and each field names its arc. Its result
+//! goes along two arcs: a receipt to `Priced`, and one saving per promotion
+//! that applies to `Savings`, so several tokens along one arc, or none,
+//! which that arc declares (`OutputArc::new(savings).at_most_any()`).
 //!
 //! `main` runs the example day of the shared transcript
 //! `07_shop.json`: an order priced with nothing running, then

@@ -1,14 +1,16 @@
 //! A `Param` stands in the input tuple like an arc, anywhere in it, and the
-//! body takes the parameter's type by value.
+//! transition function takes the parameter's type by value.
 
 use petritype::{Lent, NetBuilder, Param, TakeArc};
 
-/// Deliberately not `Debug`: a parameter type needs no such bound, and a
-/// secret should not have one.
+/// Not `Debug`: a parameter type needs no such bound. With the `serde`
+/// feature it is data that serde writes and reads.
 #[derive(Clone)]
-struct ApiToken(String);
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct Host(String);
 
 #[derive(Clone)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Scale(u32);
 
 fn main() {
@@ -16,15 +18,15 @@ fn main() {
     let urls = b.place::<String>("Urls");
     let pages = b.place::<String>("Pages");
 
-    b.param("api_token", ApiToken(String::from("s3cret")));
+    b.param("host", Host(String::from("example.org")));
     b.param("scale", Scale(2));
 
     b.transition(
         "Fetch",
-        (Param::<Scale>::named("scale"), TakeArc::new(urls).named("urls"), Param::<ApiToken>::named("api_token")),
+        (Param::<Scale>::named("scale"), TakeArc::new(urls).named("urls"), Param::<Host>::named("host")),
         (pages.named("pages"),),
-        |scale: Scale, url: Lent<String>, token: ApiToken| {
-            (format!("{url}?n={}&token={}", scale.0, token.0),)
+        |scale: Scale, url: Lent<String>, host: Host| {
+            (format!("{}/{url}?n={}", host.0, scale.0),)
         },
     );
 

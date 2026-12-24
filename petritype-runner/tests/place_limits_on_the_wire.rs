@@ -6,8 +6,8 @@
 //! `launched`; why a transition is held back, `held_back`, in its state and
 //! its `enabled` entry; room reserved or freed at a port as a change of the
 //! port; and the refusals `place_full` and `below_minimum`. Every net here
-//! is built by hand; every body runs inline, so that a firing lands within
-//! the call that launches it.
+//! is built by hand; every transition function runs inline, so that a
+//! firing lands within the call that launches it.
 
 use std::time::Duration;
 
@@ -510,7 +510,7 @@ fn an_arc_of_every_token_tells_what_it_left_behind() {
 // ----- H1: room at a port ---------------------------------------------------------
 
 /// Room reserved at a port, and freed there by a landing that puts
-/// nothing, is a change of the port: the subnet's version rides along, and
+/// nothing, is a change of the port: the subnet's stamp rides along, and
 /// the port's entry tells the same `coming` in both nets' states. While the
 /// reservation stands, an inject at the port is `held_by_firing` (it was
 /// `place_full`, the room counted, before a firing on a port held the
@@ -532,7 +532,7 @@ fn room_reserved_or_freed_at_a_port_is_a_change_of_the_port() {
         reserved[0]["room_reserved"],
         json!([{"place": "Kiln", "port": "Hatch", "room": 1}])
     );
-    assert_eq!(reserved[0]["subnet_marking_versions"], json!({"Kiln": 1}));
+    assert_eq!(reserved[0]["subnet_marking_stamps"], json!({"Kiln": 1}));
     let outer = h.state();
     let inner = h.result("get_state", json!({"nested_id": nested}));
     assert_eq!(
@@ -543,20 +543,27 @@ fn room_reserved_or_freed_at_a_port_is_a_change_of_the_port() {
         inner["marking"]["places"]["Hatch"]["coming"], 1,
         "counted once"
     );
-    assert_eq!(inner["marking_version"], 1);
+    assert_eq!(inner["marking_stamp"], 1);
     // Load's firing, reserved with an arc on the port, holds the kiln still:
-    // nothing is written there from outside until it ends.
+    // nothing is written there from outside until it ends. The place has no
+    // room either, for that firing's, which is told first.
     let refused = h.error(
         "inject",
         json!({"place": "Kiln", "port": "Hatch", "token": 5}),
     );
-    assert_eq!(refused["code"], "held_by_firing");
+    assert_eq!(refused["code"], "place_full");
+    assert_eq!(refused["data"]["also"][0]["code"], "held_by_firing");
+    assert_eq!(
+        refused["data"]["also"][0]["message"],
+        "the subnet of place \"Kiln\" is held still while firing 1 of transition \"Load\", which \
+         has an arc on one of its ports, is reserved"
+    );
 
     let lines = h.send("launch", json!({"transition": "Load"}));
     let landed = told(&lines, "landed");
     assert_eq!(landed[0]["produced"], json!([]));
     assert_eq!(
-        landed[0]["subnet_marking_versions"],
+        landed[0]["subnet_marking_stamps"],
         json!({"Kiln": 2}),
         "the room freed is a change of the port"
     );
@@ -569,7 +576,7 @@ fn room_reserved_or_freed_at_a_port_is_a_change_of_the_port() {
 /// Room reserved in a net a taken token carries is named by that net's
 /// nested id and the place's name there; that net's state counts it as
 /// coming while the firing holds the net, which its own stream tells in a
-/// `held` line, moving its version by one; and once the place is full, the
+/// `held` line, moving its stamp by one; and once the place is full, the
 /// transition is held back naming it.
 #[test]
 fn room_in_a_carried_net_is_named_by_its_nested_id() {
@@ -585,17 +592,17 @@ fn room_in_a_carried_net_is_named_by_its_nested_id() {
     );
     let held = h.result("get_state", json!({"nested_id": unit}));
     assert_eq!(held["marking"]["places"]["Orders In"]["coming"], 1);
-    let version = before["marking_version"].as_u64().unwrap() + 1;
+    let stamp = before["marking_stamp"].as_u64().unwrap() + 1;
     assert_eq!(
-        held["marking_version"], version,
-        "the reservation moves the version of the net it holds by one"
+        held["marking_stamp"], stamp,
+        "the reservation moves the stamp of the net it holds by one"
     );
     assert_eq!(
         told(&lines, "nested")[0]["event"],
         json!({"method": "held", "params": {
             "held_by": [{"firing": 1, "transition": "Hand Over", "reserved": true}],
             "places": [{"place": "Orders In", "coming": 1}],
-            "marking_version": version, "running": false}})
+            "marking_stamp": stamp, "running": false, "running_stamp": 0}})
     );
     let state = h.state();
     assert_eq!(
@@ -604,10 +611,25 @@ fn room_in_a_carried_net_is_named_by_its_nested_id() {
     );
     h.send("launch", json!({"transition": "Hand Over"}));
     let state = h.state();
-    let unit = state["marking"]["places"]["Field"]["tokens"][0]["nets"][0]["nested_id"].clone();
+    let carrier = &state["marking"]["places"]["Field"]["tokens"][0];
+    let unit = carrier["nets"][0]["nested_id"].clone();
     assert_eq!(
         state["transitions"]["Hand Over"]["held_back"],
         json!({"limit": "room", "arc": "unit", "place": "Orders In", "nested_id": unit})
+    );
+    let refused = h.error("fire", json!({"transition": "Hand Over"}));
+    assert_eq!(refused["code"], "not_enabled");
+    assert_eq!(
+        refused["message"],
+        format!(
+            "firing \"Hand Over\" by name is refused: transition \"Hand Over\" is not enabled: \
+             no room in place \
+             \"Orders In\" of net \"Unit\" (nested_id {}), which token {} of place \
+             \"Field\" carries: it has room for 0 and the firing needs 1",
+            unit.as_str().unwrap(),
+            carrier["id"].as_str().unwrap()
+        ),
+        "the carried net named as the wire names it"
     );
 }
 

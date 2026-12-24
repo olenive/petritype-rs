@@ -13,7 +13,7 @@ use petritype::control::{Control, Value};
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{
     Clock, Lent, ManualTime, Net, NetBuilder, NetError, NotEnabledReason, Offered, PressError,
-    ReadArc, Selector, TakeArc, Timing, TransitionBuilder, TransitionId, WAITS_FOR_CLOCK,
+    ReadArc, Selector, TakeArc, Timing, TransitionBuilder, TransitionId,
 };
 
 mod support;
@@ -70,15 +70,18 @@ fn a_timed_transition_is_firable_from_its_due_instant() {
         .timing(Timing::after(secs(30)))
         .id();
     let mut net = b.build().unwrap();
-    assert!(net.is_enabled(send));
-    assert!(!net.is_firable(send).unwrap());
+    assert!(net.transition_status(send).unwrap().enabled);
+    assert!(!net.transition_status(send).unwrap().firable);
     assert!(net.firable().unwrap().is_empty());
-    assert!(!net.standing()[0].firable);
+    assert!(!net.transition_statuses()[0].firable);
     net.advance_to(nine() + secs(29)).unwrap();
-    assert!(!net.is_firable(send).unwrap(), "a second early");
+    assert!(
+        !net.transition_status(send).unwrap().firable,
+        "a second early"
+    );
     assert_eq!(net.advance().unwrap(), nine() + secs(30));
-    assert!(net.is_firable(send).unwrap());
-    assert!(net.standing()[0].firable);
+    assert!(net.transition_status(send).unwrap().firable);
+    assert!(net.transition_statuses()[0].firable);
     let firing = net.fire(None).unwrap().expect("due");
     assert_eq!(firing.transition(), send);
 }
@@ -97,11 +100,14 @@ fn not_yet_due_it_holds_nothing_back_and_outranked_it_waits_all_the_same() {
     let low = with_token(&mut b, "Low").id();
     let mut net = b.build().unwrap();
     assert_eq!(net.firable().unwrap(), [low]);
-    let stood = net.standing()[high.index() as usize];
+    let stood = net.transition_statuses()[high.index() as usize].clone();
     assert_eq!(stood.priority, Some(2.0), "its priority is told");
     assert!(!stood.firable);
     assert_eq!(stood.outranked_by, None, "nothing firable is above it");
-    assert_eq!(net.standing()[low.index() as usize].outranked_by, None);
+    assert_eq!(
+        net.transition_statuses()[low.index() as usize].outranked_by,
+        None
+    );
     assert_eq!(net.fire(None).unwrap().unwrap().transition(), low);
 
     let mut b = still();
@@ -110,18 +116,15 @@ fn not_yet_due_it_holds_nothing_back_and_outranked_it_waits_all_the_same() {
         .timing(Timing::after(secs(10)))
         .id();
     let mut net = b.build().unwrap();
+    let status = net.transition_status(later).unwrap();
+    assert_eq!(status.enabled_since, Some(nine()), "outranked, and started");
     assert_eq!(
-        net.enabled_since(later),
-        Some(nine()),
-        "outranked, and started"
-    );
-    assert_eq!(
-        net.outranked_by(later).map(|by| by.transition),
+        status.outranked_by.map(|by| by.transition),
         Some(urgent),
         "outranked before it is due, as it will be once due"
     );
     assert_eq!(net.advance().unwrap(), nine() + secs(10));
-    let stood = net.standing()[later.index() as usize];
+    let stood = net.transition_statuses()[later.index() as usize].clone();
     assert!(!stood.firable);
     assert_eq!(stood.outranked_by.map(|by| by.transition), Some(urgent));
     assert_eq!(net.fire(None).unwrap().unwrap().transition(), urgent);
@@ -169,11 +172,23 @@ fn everything_that_chooses_asks_firable() {
     ));
     let summary = drivers::run(&mut net, Mode::Sequential, Limits::default()).unwrap();
     assert_eq!(summary.counts.launched, 0, "a run");
-    assert_eq!(summary.waiting.as_deref(), Some(WAITS_FOR_CLOCK));
+    assert_eq!(
+        summary.waiting.as_ref().map(petritype::Waiting::words),
+        Some(
+            "waits for the clock: transition \"Inside\" is due to fire at \
+             2027-01-15T09:00:10.000Z (in the net of the subnet place \"Bay\")"
+        ),
+        "of the two due together, the one a step comes to first"
+    );
     assert!(offered.lock().unwrap().is_empty(), "nothing offered");
 
     assert_eq!(net.advance().unwrap(), nine() + secs(10));
     let fired = [net.fire(None).unwrap(), net.fire(None).unwrap()];
+    assert_eq!(
+        fired[0].as_ref().map(|firing| firing.transition()),
+        Some(inside),
+        "the net inside first, its place's nets stepped before the net around"
+    );
     let (own, deep): (Vec<_>, Vec<_>) = fired
         .into_iter()
         .map(|firing| firing.expect("both due"))
@@ -363,10 +378,15 @@ fn one_due_later_waits_behind_the_earliest_that_cannot_launch() {
     let mut net = b.build().unwrap();
     let reading = net.fire(read).unwrap().unwrap();
     hand.move_on(secs(25));
-    assert!(net.is_firable(early).unwrap() && net.is_firable(later).unwrap());
+    assert!(
+        net.transition_status(early).unwrap().firable
+            && net.transition_status(later).unwrap().firable
+    );
     assert_eq!(net.fire(None).unwrap(), None, "Later waits behind Early");
-    let why = net.waiting().expect("Early waits for its token");
-    assert!(why.contains("\"Early\""), "{why}");
+    assert!(
+        matches!(net.waiting(), Some(petritype::Waiting::FreeToken(free)) if free.transition == early),
+        "Early waits for its token"
+    );
     gate.open();
     net.wait(&[reading]).unwrap();
     net.switch_off(read).unwrap();
@@ -454,8 +474,11 @@ fn the_fuse_does_not_blow_on_a_transition_waiting_out_its_delay() {
         let summary = drivers::run(&mut net, mode, fused).unwrap();
         assert_eq!(summary.counts.launched, 0, "{mode:?}");
         assert_eq!(
-            summary.waiting.as_deref(),
-            Some(WAITS_FOR_CLOCK),
+            summary.waiting.as_ref().map(petritype::Waiting::words),
+            Some(
+                "waits for the clock: transition \"Send\" is due to fire at \
+                 2027-01-15T09:00:10.000Z"
+            ),
             "{mode:?}"
         );
         assert!(!summary.quiesced, "{mode:?}");

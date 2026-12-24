@@ -1,14 +1,15 @@
 //! Every transition has a real-time limit: its own, its net's default, or
 //! the library's five minutes; never zero, never unlimited. It counts real
-//! time from a firing's launch until its body returns, whatever happens in
-//! between, and a firing that runs past it fails as timed out, its tokens
-//! back with their ids, and a run stops. The net notices a limit that has
-//! passed at its next call that launches, lands, waits or cancels; a read
-//! or a write notices nothing. A result waiting to be landed is not late.
+//! time from a firing's launch until its transition function returns,
+//! whatever happens in between, and a firing that runs out of it fails as
+//! timed out, its tokens back with their ids, and a run stops. The net
+//! notices a limit that has passed at its next call that launches, lands,
+//! waits or cancels; a read or a write notices nothing. A result waiting to
+//! be landed is not late.
 //!
-//! A body meant to run past its limit waits at a gate the test opens at
-//! the end, and a test that needs a body to have returned waits to hear
-//! it, so that what the tests see never hangs on how long a body takes.
+//! A function meant to run out of its limit waits at a gate the test opens at
+//! the end, and a test that needs a function to have returned waits to hear
+//! it, so that what the tests see never hangs on how long a function takes.
 //! Real time passes only where a limit must be reached, while nothing
 //! else can happen.
 
@@ -25,13 +26,13 @@ mod support;
 use support::Waiting;
 use support::gate::{Gate, Returns};
 
-/// A limit a body is meant to keep to by far.
+/// A limit a transition function is meant to keep to by far.
 const AMPLE: Duration = Duration::from_secs(10);
-/// A limit a body is meant to run past by far.
+/// A limit a transition function is meant to run out of long before it returns.
 const SHORT: Duration = Duration::from_millis(30);
-/// How long a late inline body takes, which the test cannot hold at a gate
-/// since it runs on the test's own thread: twice [`SHORT`], past it for
-/// sure, since the sleep starts after the launch.
+/// How long a late inline transition function takes, which the test cannot
+/// hold at a gate since it runs on the test's own thread: twice [`SHORT`],
+/// past it for sure, since the sleep starts after the launch.
 const LONG: Duration = Duration::from_millis(60);
 
 struct Work {
@@ -42,7 +43,8 @@ struct Work {
 }
 
 /// `Inbox -Work-> Out` with one token, with a real-time limit of `limit`,
-/// inline or not, `Work`'s body calling `takes` once it has started.
+/// inline or not, `Work`'s transition function calling `takes` once it has
+/// started.
 fn work(takes: impl Fn() + Send + Sync + 'static, limit: Duration, inline: bool) -> Work {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
@@ -71,15 +73,15 @@ fn work(takes: impl Fn() + Send + Sync + 'static, limit: Duration, inline: bool)
     }
 }
 
-/// [`work`] on a thread, its body held at the gate that comes with it
-/// until the test opens it.
+/// [`work`] on a thread, its transition function held at the gate that
+/// comes with it until the test opens it.
 fn held(limit: Duration) -> (Work, Gate) {
     let gate = Gate::new();
     let held = gate.clone();
     (work(move || held.pass(), limit, false), gate)
 }
 
-/// [`work`], its body returning at once.
+/// [`work`], its transition function returning at once.
 fn quick(limit: Duration, inline: bool) -> Work {
     work(|| {}, limit, inline)
 }
@@ -117,7 +119,7 @@ fn last_failed(net: &mut Net) -> (FailureKind, Vec<PlacedToken>) {
 
 /// Lets real time pass until a firing launched before this call, of a
 /// transition whose limit is `limit`, is past it. A limit is reached only
-/// by real time, and the bodies tested so are held at a gate or have
+/// by real time, and the functions tested so are held at a gate or have
 /// returned meanwhile, so nothing else can happen.
 fn let_limit_pass(limit: Duration) {
     thread::sleep(limit * 2);
@@ -126,10 +128,10 @@ fn let_limit_pass(limit: Duration) {
 /// How many nets [`returned_in_time`] builds before it gives up.
 const TRIES: usize = 10;
 
-/// [`quick`] fired on a thread, once its body has been heard to return
-/// before its limit was up. Whether a body on another thread returns
-/// within its limit is up to how busy the machine is, so a firing heard
-/// too late is let go and the net built again.
+/// [`quick`] fired on a thread, once its transition function has been heard
+/// to return before its limit was up. Whether a function on another thread
+/// returns within its limit is up to how busy the machine is, so a firing
+/// heard too late is let go and the net built again.
 fn returned_in_time(limit: Duration) -> (Work, Firing) {
     for _ in 0..TRIES {
         let mut w = quick(limit, false);
@@ -143,7 +145,7 @@ fn returned_in_time(limit: Duration) -> (Work, Firing) {
             return (w, firing);
         }
     }
-    panic!("no body returned within {limit:?} in {TRIES} tries: the machine is too busy");
+    panic!("no function returned within {limit:?} in {TRIES} tries: the machine is too busy");
 }
 
 #[test]
@@ -205,10 +207,16 @@ fn every_transition_keeps_to_its_own_limit_its_nets_or_the_librarys() {
     );
 }
 
+/// A limit of zero, or one the clock cannot count to, is refused as the
+/// net is built, the refusal naming whose limit it is and saying why.
 #[test]
 fn a_limit_of_zero_or_one_the_clock_cannot_count_to_is_refused_at_build() {
     let pass = |n: Lent<u32>| (n.pass_on(),);
-    for limit in [Duration::ZERO, Duration::MAX] {
+    let why = "a limit is more than zero and finite, so that every firing ends in a known time";
+    for (limit, written) in [
+        (Duration::ZERO, "0ns"),
+        (Duration::MAX, "18446744073709551615.999999999s"),
+    ] {
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("Inbox");
         b.transition(
@@ -218,12 +226,17 @@ fn a_limit_of_zero_or_one_the_clock_cannot_count_to_is_refused_at_build() {
             pass,
         )
         .real_time_limit(limit);
+        let refused = b.build().err();
         assert_eq!(
-            b.build().err(),
+            refused,
             Some(BuildError::InvalidRealTimeLimit {
                 transition: Some("Work".to_owned()),
                 limit
             })
+        );
+        assert_eq!(
+            refused.unwrap().to_string(),
+            format!("transition \"Work\" has a real-time limit of {written}: {why}")
         );
 
         let mut b = NetBuilder::new();
@@ -235,19 +248,24 @@ fn a_limit_of_zero_or_one_the_clock_cannot_count_to_is_refused_at_build() {
             (inbox.named("back").passing_on("inbox"),),
             pass,
         );
+        let refused = b.build().err();
         assert_eq!(
-            b.build().err(),
+            refused,
             Some(BuildError::InvalidRealTimeLimit {
                 transition: None,
                 limit
             })
         );
+        assert_eq!(
+            refused.unwrap().to_string(),
+            format!("the net's default has a real-time limit of {written}: {why}")
+        );
     }
 }
 
-/// `wait` waits for a body until its time is up and no longer, the body
-/// held at its gate meanwhile: the firing fails as timed out, its token
-/// back with its id, counted as failed.
+/// `wait` waits for a transition function until its time is up and no
+/// longer, the function held at its gate meanwhile: the firing fails as
+/// timed out, its token back with its id, counted as failed.
 #[test]
 fn a_firing_past_its_limit_fails_timed_out_with_its_tokens_back() {
     let (mut w, gate) = held(SHORT);
@@ -281,12 +299,12 @@ fn a_firing_past_its_limit_fails_timed_out_with_its_tokens_back() {
     gate.open();
 }
 
-/// An inline body runs within the launch and is waited for, however long
-/// it takes, and checked when it returns: a late result is refused, and
-/// nothing is left running. The late body takes real time on the test's
-/// own thread, where nothing else runs while it does.
+/// An inline transition function runs within the launch and is waited for,
+/// however long it takes, and checked when it returns: a late result is
+/// refused, and nothing is left running. The late function takes real time
+/// on the test's own thread, where nothing else runs while it does.
 #[test]
-fn an_inline_body_is_checked_when_it_returns() {
+fn an_inline_transition_function_is_checked_when_it_returns() {
     let mut w = work(|| thread::sleep(LONG), SHORT, true);
     w.net.record_events(true);
     let firing = w.net.fire(w.work).unwrap().expect("named");
@@ -295,7 +313,7 @@ fn an_inline_body_is_checked_when_it_returns() {
     assert_eq!(limit_of(failed), Some(SHORT));
     assert_eq!(
         failed.error.to_string(),
-        "firing 1 of transition 'Work' ran past its real_time_limit of 0.03 s: \
+        "firing 1 of transition \"Work\" ran out of its real_time_limit of 0.03 s: \
          it ended late, and its result is refused"
     );
     assert_eq!(last_failed(&mut w.net).0, FailureKind::TimedOut);
@@ -328,15 +346,15 @@ fn stopped_by_time_out(ran: &Result<drivers::RunSummary, DriverError>) {
     );
 }
 
-/// A firing whose time is up while its body runs on is noticed at the
-/// net's next call that launches, lands, waits or cancels, and fails there
-/// as timed out, its token back; a read notices nothing, and a write
-/// nothing either (`a_write_notices_nothing.rs`). Its function is
-/// abandoned, and the result it brings back late is refused. Of the calls
-/// that launch, a fire and a step notice it before they refuse to launch
-/// while that function runs; a run, whose firing it is from the run's
-/// start, stops on its time-out as on any failure of its own. A cancel
-/// notices it before it cancels, or refuses, anything.
+/// A firing whose time is up while its transition function runs on is
+/// noticed at the net's next call that launches, lands, waits or cancels,
+/// and fails there as timed out, its token back; a read notices nothing,
+/// and a write nothing either (`a_write_notices_nothing.rs`). Its function
+/// is abandoned, and the result it brings back late is refused. Of the
+/// calls that launch, a fire and a step notice it before they refuse to
+/// launch while that function runs; a run, whose firing it is from the
+/// run's start, stops on its time-out as on any failure of its own. A
+/// cancel notices it before it cancels, or refuses, anything.
 #[test]
 fn a_firing_out_of_time_is_noticed_at_the_next_call_that_lands() {
     type Call = fn(&mut Work, &Firing);
@@ -345,7 +363,7 @@ fn a_firing_out_of_time_is_noticed_at_the_next_call_that_lands() {
             w.net.wait(std::slice::from_ref(firing)).unwrap();
         }),
         ("catch_up", |w, firing| {
-            assert_eq!(w.net.catch_up(), std::slice::from_ref(firing));
+            assert_eq!(w.net.catch_up().unwrap(), std::slice::from_ref(firing));
         }),
         ("fire", |w, _| {
             assert!(matches!(
@@ -407,7 +425,7 @@ fn a_firing_out_of_time_is_noticed_at_the_next_call_that_lands() {
 
         gate.open();
         returns.next();
-        w.net.catch_up();
+        w.net.catch_up().unwrap();
         assert!(
             w.net.abandoned().is_empty(),
             "{name}: its function returned"
@@ -421,9 +439,10 @@ fn a_firing_out_of_time_is_noticed_at_the_next_call_that_lands() {
     }
 }
 
-/// A body that returned in time has a result that waits to be landed, and
-/// is not late however long it waits: a call that changes the net and
-/// does not land leaves it in flight, and the call that lands it lands it.
+/// A transition function that returned in time has a result that waits to
+/// be landed, and is not late however long it waits: a call that changes
+/// the net and does not land leaves it in flight, and the call that lands
+/// it lands it.
 #[test]
 fn a_result_waiting_to_be_landed_is_not_late() {
     let limit = Duration::from_millis(80);
@@ -431,7 +450,7 @@ fn a_result_waiting_to_be_landed_is_not_late() {
     let_limit_pass(limit);
     w.net.put(w.out, 1);
     assert_eq!(w.net.in_flight(), [w.work], "still in flight, not late");
-    assert_eq!(w.net.catch_up(), std::slice::from_ref(&firing));
+    assert_eq!(w.net.catch_up().unwrap(), std::slice::from_ref(&firing));
     assert!(firing.outcome().is_some_and(Outcome::landed), "in time");
     assert_eq!(w.net.count(w.out.id()), 2);
 
@@ -441,7 +460,7 @@ fn a_result_waiting_to_be_landed_is_not_late() {
     assert!(outcomes[0].landed(), "in time");
 }
 
-/// `Slow` runs past its limit, held at its gate, and `Quick` does not: a
+/// `Slow` runs out of its limit, held at its gate, and `Quick` does not: a
 /// run stops on the time-out, waits for `Quick` to land, and ends while
 /// `Slow`'s function still runs. Quick is held at a gate of its own, which
 /// opens as Slow's failure is told, so that it is in flight when the run

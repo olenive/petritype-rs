@@ -3,16 +3,17 @@
 //! not, with every place and transition named by its name alone and every
 //! net as the caller writes it, given what the failure knew of the net
 //! (`NetMention`): the nets a refusal names by id when the firing held
-//! them, the net a failure or a choice a body passed on was in, and none
-//! for a net the body built. What it is written from lies beside the event,
-//! never in it. `NetError::message_naming` and `CommandError::message_naming`
-//! word an error with the caller's names for its nets, and `SelectionFailed`
-//! says the nested id of the net that chose, and words itself the same way.
+//! them, the net a failure or a choice a transition function passed on was
+//! in, and none for a net the function built. What it is written from lies
+//! beside the event, never in it. `NetError::message_naming` and
+//! `CommandError::message_naming` word an error with the caller's names for
+//! its nets, and `SelectionFailed` says the nested id of the net that
+//! chose, and words itself the same way.
 
 use petritype::{
-    Distribution, EncapsulatedRefusal, Event, Guard, Lent, Net, NetBuilder, NetError, NetId,
-    NetMention, Offered, PassOn, Priority, SelectionFailed, SelectionFault, Selector, Stepping,
-    TakeArc, TransitionId,
+    EncapsulatedRefusal, Event, Guard, Lent, Net, NetBuilder, NetError, NetId, NetMention, Offered,
+    PassOn, Placement, PlacementFunction, Priority, SelectionFailed, SelectionFault, Selector,
+    Stepping, TakeArc, TransitionId,
 };
 
 mod support;
@@ -38,32 +39,32 @@ fn first<R>(net: &mut Net, place: &str, f: impl FnOnce(&mut Net) -> R) -> R {
         .expect("a place of nets")
 }
 
-/// What a body does with the net it is lent.
-type Body = fn(&Lent<Net>) -> Result<(), NetError>;
+/// What a transition function does with the net it is lent.
+type Act = fn(&Lent<Net>) -> Result<(), NetError>;
 
 /// The words of a refusal, given how it writes the net it names.
 type Words<'a> = &'a dyn Fn(&str) -> String;
 
-/// An exposed net whose `Use` lends its body `held` through a take arc
-/// that reaches no place, and whose body does `body` with it and passes it
-/// on.
-fn field(held: Net, body: Body) -> Net {
-    field_with(held, body)
+/// An exposed net whose `Use` lends its transition function `held` through
+/// a take arc that reaches no place, and whose function does `act` with
+/// it and passes it on.
+fn field(held: Net, act: Act) -> Net {
+    field_with(held, act)
 }
 
-/// [`field`], for a body with an error of its own type.
+/// [`field`], for a transition function with an error of its own type.
 fn field_with<E: std::error::Error + Send + Sync + 'static>(
     held: Net,
-    body: fn(&Lent<Net>) -> Result<(), E>,
+    act: fn(&Lent<Net>) -> Result<(), E>,
 ) -> Net {
-    field_reaching(held, Vec::new(), body)
+    field_reaching(held, Vec::new(), act)
 }
 
 /// [`field_with`], its take arc reaching `reach`.
 fn field_reaching<E: std::error::Error + Send + Sync + 'static>(
     held: Net,
     reach: Vec<petritype::Reach>,
-    body: fn(&Lent<Net>) -> Result<(), E>,
+    act: fn(&Lent<Net>) -> Result<(), E>,
 ) -> Net {
     let mut b = NetBuilder::new();
     let orders = b.place::<u32>("Orders");
@@ -80,14 +81,15 @@ fn field_reaching<E: std::error::Error + Send + Sync + 'static>(
         ),
         (field.named("field").passing_on("field"),),
         move |_: Lent<u32>, net: Lent<Net>| -> Result<(PassOn<Net>,), E> {
-            body(&net)?;
+            act(&net)?;
             Ok((net.pass_on(),))
         },
     );
     b.build().expect("a field")
 }
 
-/// Puts a token into `place` of the net a body is lent, as its firing lands.
+/// Puts a token into `place` of the net a transition function is lent, as
+/// its firing lands.
 fn put(net: &Lent<Net>, place: &str) -> Result<(), NetError> {
     let place = net.place_ref::<String>(place).expect("the place");
     net.net().put(place, "x".to_owned())
@@ -146,28 +148,39 @@ fn known(id: NetId) -> String {
     format!("<{id} NetId({id})>")
 }
 
+/// What follows of a put at `Ledger` of `net`, a place no arc's reach names.
+fn not_reached(net: &str) -> String {
+    format!(
+        "; also, the arc that hands the transition function {net} does not name place \"Ledger\" \
+         in its reaching, and a transition function changes only the places its arc reaches. \
+         Name it there, .reaching([\"Ledger\"]), beside any place the arc names already"
+    )
+}
+
 #[test]
 fn a_refusal_names_the_nets_the_firing_held_by_id() {
     let not_a_port = |net: &str| {
         format!(
             "cannot put a token into \"Ledger\" from outside {net}, which is encapsulated: from outside \
              it, tokens are written only at its ports, and \"Ledger\" is not one. Mark the place \
-             as a port, start the net with the token in its definition, or declare the net exposed"
+             as a port, start the net with the token in its definition, or declare the net \
+             exposed{}",
+            not_reached(net)
         )
     };
     let undeclared = |net: &str| {
         format!(
-            "cannot put a token into \"Inbox\" of {net} from a body: the arc that hands the body \
-             the net does not name the place in its reaching. Name it there, \
+            "cannot put a token into \"Inbox\" of {net} from a transition function: the arc that \
+             hands the function the net does not name the place in its reaching. Name it there, \
              .reaching([\"Inbox\"]), beside any place the arc names already"
         )
     };
-    let cases: [(Net, Body, Words<'_>); 2] = [
+    let cases: [(Net, Act, Words<'_>); 2] = [
         (post(false), |net| put(net, "Ledger"), &not_a_port),
         (post(false), |net| put(net, "Inbox"), &undeclared),
     ];
-    for (held, body, said) in cases {
-        let mut net = field(held, body);
+    for (held, act, said) in cases {
+        let mut net = field(held, act);
         net.record_events(true);
         let named = id_in(&mut net, "Field");
         assert_eq!(fail_use(&mut net), [said(&known(named))]);
@@ -175,7 +188,7 @@ fn a_refusal_names_the_nets_the_firing_held_by_id() {
 }
 
 #[test]
-fn a_net_the_body_built_is_known_by_its_name_alone() {
+fn a_net_the_transition_function_built_is_known_by_its_name_alone() {
     let mut net = field(post(false), |_| {
         let mut built = post(false);
         let ledger = built.place_ref::<String>("Ledger").expect("the place");
@@ -191,7 +204,7 @@ fn a_net_the_body_built_is_known_by_its_name_alone() {
 }
 
 #[test]
-fn an_error_of_the_body_s_own_keeps_its_words_and_names_no_net() {
+fn an_error_of_the_transition_function_s_own_keeps_its_words_and_names_no_net() {
     #[derive(Debug)]
     struct Jammed;
     impl std::fmt::Display for Jammed {
@@ -247,8 +260,10 @@ fn a_failure_is_written_where_it_is_lifted_from_a_token_s_net_and_from_a_subnet(
         format!(
             "cannot put a token into \"Ledger\" from outside {}, which is encapsulated: from outside \
              it, tokens are written only at its ports, and \"Ledger\" is not one. Mark the place \
-             as a port, start the net with the token in its definition, or declare the net exposed",
-            known(id)
+             as a port, start the net with the token in its definition, or declare the net \
+             exposed{}",
+            known(id),
+            not_reached(&known(id))
         )
     });
     expected.sort();
@@ -297,10 +312,10 @@ fn a_failure_s_event_carries_nothing_more_when_written_out() {
     );
 }
 
-// ----- an error a body returns, and a failure it passes on ---------------------------
+// ----- an error a transition function returns, and a failure it passes on ------------
 
 #[test]
-fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
+fn a_library_error_a_transition_function_returns_names_each_place_and_transition_alone() {
     fn ledger() -> Net {
         let mut b = NetBuilder::new();
         let ledger = b.place::<String>("Ledger");
@@ -315,7 +330,7 @@ fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
         let _ = ledger;
         b.build().expect("a ledger")
     }
-    let cases: [(Net, Body, &str); 3] = [
+    let cases: [(Net, Act, &str); 3] = [
         (
             ledger(),
             |net| {
@@ -323,14 +338,14 @@ fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
                 let gone = "99".parse().expect("an id");
                 net.net().remove(ledger, gone).map(drop)
             },
-            // A token has no name, and keeps its id.
-            "place \"Ledger\" holds no token TokenId(99)",
+            // A token has no name, and goes by its number.
+            "place \"Ledger\" holds no token 99",
         ),
         (
             ledger(),
             |_| {
-                // A scope on a subnet place is opened on a net the body
-                // has to itself: one it built.
+                // A scope on a subnet place is opened on a net the
+                // transition function has to itself: one it built.
                 let mut built = ledger();
                 let ledger = built.place_named("Ledger").expect("Ledger");
                 built.subnet_scope(ledger, |_| ())
@@ -355,42 +370,44 @@ fn a_library_error_a_body_returns_names_each_place_and_transition_alone() {
             "transition \"Turn\" is not enabled: no binding",
         ),
     ];
-    for (held, body, said) in cases {
-        // The arc names the place the first body removes from, and states
-        // a removal there.
+    for (held, act, said) in cases {
+        // The arc names the place the first transition function removes
+        // from, and states a removal there.
         let reach = vec![petritype::Reach::new("Ledger").removes_at_most_any()];
-        let mut net = field_reaching(held, reach, body);
+        let mut net = field_reaching(held, reach, act);
         net.record_events(true);
         assert_eq!(fail_use(&mut net), [said]);
     }
 
-    // The engine's own refusal of what a body made.
+    // The engine's own refusal of what a transition function made.
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("Inbox");
     let uploads = b.place::<u32>("Uploads");
-    let elsewhere = b.place::<u32>("Elsewhere");
+    let elsewhere = b.place::<u32>("Elsewhere").named("elsewhere").arc_ref();
     b.seed(inbox, [1]);
     b.transition(
         "Weigh",
         (TakeArc::new(inbox).named("inbox"),),
         (uploads.named("uploads"),),
-        move |n: Lent<u32>| Distribution::new().to(elsewhere, n.pass_on()),
+        (|n: Lent<u32>| n.pass_on()).placement_function("astray", move |n: PassOn<u32>| {
+            Placement::new().along(&elsewhere, n)
+        }),
     );
     let mut net = b.build().expect("a net");
     net.record_events(true);
-    net.step_one().expect_err("not an output");
+    net.step_one().expect_err("not an output arc");
     assert_eq!(
         failures(&mut net),
         [
-            "transition \"Weigh\" distributed a token to place \"Elsewhere\", which is not one of \
-          its outputs"
+            "transition \"Weigh\" placed a token along arc \"elsewhere\" into place \
+             \"Elsewhere\", which is not one of its output arcs"
         ]
     );
 }
 
 #[cfg(feature = "serde")]
 #[test]
-fn an_error_of_the_json_route_a_body_returns_names_its_place_alone() {
+fn an_error_of_the_json_route_a_transition_function_returns_names_its_place_alone() {
     fn ledger() -> Net {
         let mut b = NetBuilder::new();
         let ledger = b.place::<String>("Ledger");
@@ -398,7 +415,8 @@ fn an_error_of_the_json_route_a_body_returns_names_its_place_alone() {
         b.exposed();
         b.build().expect("a ledger")
     }
-    // The JSON route writes a net the body has to itself: one it built.
+    // The JSON route writes a net the transition function has to itself:
+    // one it built.
     let mut net = field_with(ledger(), |_| {
         ledger()
             .apply_json(petritype::JsonCommand::Extend {
@@ -425,6 +443,7 @@ fn encapsulated(place: Option<&str>, why: EncapsulatedRefusal) -> NetError {
         place: place.map(str::to_owned),
         act: "put a token into",
         why,
+        also: Box::default(),
     }
 }
 
@@ -445,16 +464,17 @@ fn each_refusal_names_its_nets_as_the_caller_gives_them_and_keeps_every_other_wo
         ),
         (
             encapsulated(Some("Inbox"), EncapsulatedRefusal::Undeclared),
-            "cannot put a token into \"Inbox\" of the net with nested_id 7 from a body: the arc \
-             that hands the body the net does not name the place in its reaching. Name it there, \
-             .reaching([\"Inbox\"]), beside any place the arc names already",
+            "cannot put a token into \"Inbox\" of the net with nested_id 7 from a transition \
+             function: the arc that hands the function the net does not name the place in its \
+             reaching. Name it there, .reaching([\"Inbox\"]), beside any place the arc names \
+             already",
         ),
         (
             encapsulated(Some("Inbox"), EncapsulatedRefusal::Deeper),
-            "cannot put a token into \"Inbox\" of the net with nested_id 7 from a body: the net \
-             is inside the net the body holds, and an arc's reaching names ports of the net it \
-             hands over, not of the nets inside it. Put the token at a port of the net the body \
-             holds, and let a transition of that net carry it further in",
+            "cannot put a token into \"Inbox\" of the net with nested_id 7 from a transition \
+             function: the net is inside the net the function holds, and an arc's reaching names \
+             ports of the net it hands over, not of the nets inside it. Put the token at a port of \
+             the net the function holds, and let a transition of that net carry it further in",
         ),
         (
             encapsulated(Some("Inbox"), around()),
@@ -469,6 +489,7 @@ fn each_refusal_names_its_nets_as_the_caller_gives_them_and_keeps_every_other_wo
                 place: None,
                 act: "import a marking into",
                 why: around(),
+                also: Box::default(),
             },
             "cannot import a marking into the net with nested_id 7: the net is inside a net that \
              is not loaded, which is encapsulated, and an import replaces the tokens of every place, so \
@@ -645,8 +666,9 @@ fn the_net_s_own_choice_names_each_transition_alone_and_keeps_its_display() {
              the firable transitions [\"Turn\" (TransitionId(0))], and answers with one of \
              them"
                 .to_owned(),
-            // A transition the net does not have has no name to go by.
-            format!("the selector chose TransitionId(9), which this net does not have; {offered}"),
+            // A transition the net does not have has no name to go by,
+            // and its id is not told.
+            format!("the selector chose a transition this net does not have; {offered}"),
         ),
         (
             failure(declining),
@@ -682,13 +704,15 @@ fn an_error_of_the_json_route_names_its_place_alone_and_keeps_its_display() {
     };
     let place = |n: u32| -> PlaceId { serde_json::from_value(json!(n)).expect("a place id") };
     let parse = || serde_json::from_str::<u32>("\"seven\"").unwrap_err();
-    let subnet = CommandError::CannotLoadSubnet {
+    let subnet = CommandError::Net(NetError::CannotLoadSubnet {
         place: place(4),
         name: "Branch".into(),
-        source: Box::new(CommandError::NoSuchPlaceName {
+        source: Box::new(CommandError::Net(NetError::NoSuchPlaceName {
             name: "Shelf".into(),
-        }),
-    };
+            also: Box::default(),
+        })),
+        also: Box::default(),
+    });
     let encode = CommandError::CannotEncodeToken {
         place: place(2),
         name: "Tally".into(),
@@ -709,9 +733,8 @@ fn an_error_of_the_json_route_names_its_place_alone_and_keeps_its_display() {
         ),
         (
             subnet,
-            "place \"Branch\" (PlaceId(4)): the saved subnet does not load: no place named \
-             \"Shelf\"",
-            "place \"Branch\": the saved subnet does not load: no place named \"Shelf\"",
+            "in subnet place \"Branch\" (PlaceId(4)): no place named \"Shelf\"",
+            "in subnet place \"Branch\": no place named \"Shelf\"",
         ),
         (
             encode,
@@ -733,9 +756,10 @@ fn an_error_of_the_json_route_names_its_place_alone_and_keeps_its_display() {
     );
 }
 
-/// A net a body builds: `Yard`, a subnet place whose subnet's `Turn` is in
-/// flight, launched and not landed, as nothing lands it until a call of
-/// the subnet's does, and an import into the net refused for it.
+/// A net a transition function builds: `Yard`, a subnet place whose
+/// subnet's `Turn` is in flight, launched and not landed, as nothing lands
+/// it until a call of the subnet's does, and an import into the net refused
+/// for it.
 #[cfg(feature = "serde")]
 fn import_into_a_net_in_flight() -> Result<(), petritype::CommandError> {
     a_net_with_a_subnet_in_flight()
@@ -777,22 +801,30 @@ fn a_net_with_a_subnet_in_flight() -> (Net, petritype::NetId) {
 #[test]
 fn a_firing_in_flight_in_a_subnet_names_the_subnet_by_where_it_is_not_by_its_place_id() {
     let (mut built, yard) = a_net_with_a_subnet_in_flight();
-    // Refused before the marking is read.
+    // Its subnet, which no template built, has no saved form either.
     let refused = built
         .import_marking(&petritype::Marking::new())
         .expect_err("in flight");
     assert_eq!(
         refused.to_string(),
         format!(
-            "transition \"Turn\" (TransitionId(0)) is in flight in net \"{yard:?}\", the subnet of \
-             place \"Yard\""
+            "subnet place \"Yard\" (PlaceId(0)) holds a net built without a template, so it has no \
+             saved form to load; also, firing 1 of transition \"Turn\" is in flight in net \
+             \"{yard:?}\", the subnet of place \"Yard\", until it lands"
         ),
         "the error's own words"
     );
+    // A failed firing's text says the same, the subnet by its id, which
+    // is the id of a net the transition function built.
     let mut net = field_with(post(false), |_| import_into_a_net_in_flight());
     net.record_events(true);
-    assert_eq!(
-        fail_use(&mut net),
-        ["transition \"Turn\" inside <?> is in flight"]
+    let said = fail_use(&mut net);
+    let subnet = said[0]
+        .split_once("; also, firing 1 of transition \"Turn\" is in flight in <")
+        .and_then(|(_, rest)| rest.strip_suffix(">, the subnet of place \"Yard\", until it lands"))
+        .and_then(|net| net.split_once(' '));
+    assert!(
+        subnet.is_some_and(|(id, name)| name == format!("NetId({id})")),
+        "{said:?}"
     );
 }

@@ -4,7 +4,6 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -12,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::host::refusal;
 use crate::lines::{self, Line, Lines, MAX_LINE_ENV};
-use crate::owner::{Gauges, InFlightNow, Input, Outgoing, Owner, StatusCell};
+use crate::owner::{Gauges, InFlightNow, Input, Outgoing, Owner, Running, StatusCell};
 use crate::protocol::{self, HEARTBEAT_WRITES, Request};
 use crate::registry::NetEntry;
 
@@ -24,9 +23,9 @@ const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(30);
 pub(crate) const HEARTBEAT_ENV: &str = "PETRITYPE_RUNNER_HEARTBEAT_MS";
 
 /// How many messages may wait for the owner loop: requests and the returns
-/// of bodies. While that many wait, the reader reads no more of stdin, so a
-/// host that writes faster than the net is served is slowed down, never
-/// held in memory.
+/// of transition functions. While that many wait, the reader reads no more
+/// of stdin, so a host that writes faster than the net is served is slowed
+/// down, never held in memory.
 const OWNER_QUEUE: usize = 1024;
 
 /// How many batches of lines may wait for the writer. While that many wait,
@@ -60,17 +59,17 @@ const USAGE: &str = "usage: <binary> [--net <name>]              serve the net p
 /// While serving, file descriptor 1 is moved, for the rest of the process
 /// (Unix only): the protocol keeps a private copy of the real stdout, opened
 /// close-on-exec, and fd 1 becomes a copy of stderr. Whatever writes to
-/// stdout from then on, a `println!` in a transition body, a library, another
-/// thread, lands on stderr instead of corrupting the protocol, and a child
-/// process a body starts inherits stderr as its stdout and never the
-/// protocol stream. Anything written to stdout before `main` is flushed
-/// first. Elsewhere stdout is shared, and nothing else may print to it. So
-/// `main` is meant to be the whole of the binary's `main`, called once:
-/// called again, it would take stderr for the protocol.
+/// stdout from then on, a `println!` in a transition function, a library,
+/// another thread, lands on stderr instead of corrupting the protocol, and
+/// a child process a function starts inherits stderr as its stdout and
+/// never the protocol stream. Anything written to stdout before `main` is
+/// flushed first. Elsewhere stdout is shared, and nothing else may print to
+/// it. So `main` is meant to be the whole of the binary's `main`, called
+/// once: called again, it would take stderr for the protocol.
 ///
 /// The heartbeat goes out every 30 seconds, or every
 /// `PETRITYPE_RUNNER_HEARTBEAT_MS` milliseconds when that variable is set.
-/// A heartbeat's `marking_version` is that of the lines written before it,
+/// A heartbeat's `marking_stamp` is that of the lines written before it,
 /// so it never runs ahead of a notification or falls behind one. A request
 /// line is at most 4 MiB long without its newline, or
 /// `PETRITYPE_RUNNER_MAX_LINE_BYTES` bytes when that variable holds a
@@ -79,13 +78,13 @@ const USAGE: &str = "usage: <binary> [--net <name>]              serve the net p
 /// the process serves the lines after it, as the Python runner does
 /// (PROTOCOL.md §2).
 ///
-/// The loop around the owner waits for a request, a body's return, which
-/// the net tells it ([`Owner::wake_on_return`]), or the earliest real-time
-/// limit of a firing in flight or, while a run goes, the next thing due on
-/// the clock ([`Owner::wake_in`]), and for nothing else:
-/// no poll and no periodic look. The tick a running net asks for once a
-/// turn ended within a request waits behind every request that has come in,
-/// so a `stop` sent then is answered before the net fires again.
+/// The loop around the owner waits for a request, a function's return,
+/// which the net tells it ([`Owner::wake_on_return`]), or the earliest
+/// real-time limit of a firing in flight or, while a run goes, the next
+/// thing due on the clock ([`Owner::wake_in`]), and for nothing else: no
+/// poll and no periodic look. The tick a running net asks for once a turn
+/// ended within a request waits behind every request that has come in, so a
+/// `stop` sent then is answered before the net fires again.
 ///
 /// What waits between the threads is bounded: while 1024 requests and
 /// returns wait for the owner, stdin is not read further, and while 1024
@@ -93,9 +92,9 @@ const USAGE: &str = "usage: <binary> [--net <name>]              serve the net p
 /// neither a host that writes faster than it is served nor one that stops
 /// reading is buffered for without end. At exit the process waits 5 seconds
 /// at most for its last lines to be written, then ends with whatever the
-/// host has not read, abandoning the bodies still running. It exits 1 when
-/// it cannot start one of its threads. A body runs on the thread its launch
-/// started for it, unless its transition is inline.
+/// host has not read, abandoning the functions that have not returned. It
+/// exits 1 when it cannot start one of its threads. A function runs on the
+/// thread its launch started for it, unless its transition is inline.
 ///
 /// `nets` is any list of entries, for example an array:
 ///
@@ -107,6 +106,34 @@ const USAGE: &str = "usage: <binary> [--net <name>]              serve the net p
 /// }
 /// ```
 pub fn main(nets: impl IntoIterator<Item = NetEntry>) -> ExitCode {
+    main_serving(nets, None)
+}
+
+/// [`main`], every net loaded or reset handing the tasks of its async
+/// functions to `spawner`, the executor the binary runs
+/// ([`Owner::set_spawner`]). Without one, as with [`main`], a launch of
+/// an async function is refused `no_spawner`.
+///
+/// ```no_run
+/// # use petritype_runner::{NetEntry, Params, LoadError};
+/// # fn build(_: &Params) -> Result<petritype::Net, LoadError> { unimplemented!() }
+/// # fn executor() -> petritype::Spawner { unimplemented!() }
+/// fn main() -> std::process::ExitCode {
+///     petritype_runner::main_with_spawner([NetEntry::new("my-net", build)], executor())
+/// }
+/// ```
+pub fn main_with_spawner(
+    nets: impl IntoIterator<Item = NetEntry>,
+    spawner: petritype::Spawner,
+) -> ExitCode {
+    main_serving(nets, Some(spawner))
+}
+
+/// [`main`], with the spawner a host gave, if one.
+fn main_serving(
+    nets: impl IntoIterator<Item = NetEntry>,
+    spawner: Option<petritype::Spawner>,
+) -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let Some(command) = parse_args(&args) else {
         eprintln!("{USAGE}");
@@ -135,7 +162,7 @@ pub fn main(nets: impl IntoIterator<Item = NetEntry>) -> ExitCode {
             }
         }
     } else {
-        serve(nets)
+        serve(nets, spawner)
     }
 }
 
@@ -197,9 +224,9 @@ enum WriterMessage {
     /// Lines to write together, in order, then flush, and, for the owner's
     /// lines, the owner's state once they are written: what the heartbeats
     /// after them say.
-    Batch(Vec<String>, Option<Stamp>),
-    /// A heartbeat to write, if a net is loaded, with the version of the
-    /// lines written before it.
+    Batch(Vec<String>, Option<Written>),
+    /// A heartbeat to write, if a net is loaded, with the marking stamp of
+    /// the lines written before it.
     Heartbeat(Beat),
     /// Flush and stop.
     Done,
@@ -207,16 +234,16 @@ enum WriterMessage {
 
 /// The owner's state after a batch of its lines, as the writer keeps it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Stamp {
+struct Written {
     loaded: bool,
-    marking_version: u64,
+    marking_stamp: u64,
 }
 
-impl Stamp {
-    fn of(owner: &Owner) -> Stamp {
-        Stamp {
+impl Written {
+    fn of(owner: &Owner) -> Written {
+        Written {
             loaded: owner.is_loaded(),
-            marking_version: owner.marking_version(),
+            marking_stamp: owner.marking_stamp(),
         }
     }
 }
@@ -226,19 +253,19 @@ impl Stamp {
 #[derive(Debug, Clone, Default)]
 struct Beat {
     in_flight: InFlightNow,
-    running: bool,
+    running: Running,
 }
 
 impl Beat {
-    /// The `heartbeat` line, after lines that left the owner as `stamp`
+    /// The `heartbeat` line, after lines that left the owner as `written`
     /// says; `None` while no net is loaded.
-    fn line(self, stamp: Stamp) -> Option<String> {
-        if !stamp.loaded {
+    fn line(self, written: Written) -> Option<String> {
+        if !written.loaded {
             return None;
         }
         let line = self
             .in_flight
-            .heartbeat(stamp.marking_version, self.running)
+            .heartbeat(written.marking_stamp, self.running)
             .to_line()
             .expect(HEARTBEAT_WRITES);
         Some(line)
@@ -274,7 +301,7 @@ fn spawn<T: Send + 'static>(
     }
 }
 
-fn serve(nets: Vec<NetEntry>) -> ExitCode {
+fn serve(nets: Vec<NetEntry>, spawner: Option<petritype::Spawner>) -> ExitCode {
     let stdout = match guard_stdout() {
         Ok(stdout) => stdout,
         Err(error) => {
@@ -284,14 +311,17 @@ fn serve(nets: Vec<NetEntry>) -> ExitCode {
     };
     let status = StatusCell::default();
     let mut owner = Owner::new(nets, Arc::clone(&status), heartbeat_period());
+    if let Some(spawner) = spawner {
+        owner.set_spawner(spawner);
+    }
     let max_line = max_line_bytes();
     let gauges = owner.gauges();
     let period = owner.heartbeat();
 
     let (to_owner, inbox) = mpsc::sync_channel::<Message>(OWNER_QUEUE);
-    // A body's return is told on the loop's own channel. It must not wait:
-    // with the channel full, the loop has inputs enough, and the next of
-    // them lands what has returned.
+    // A transition function's return is told on the loop's own channel. It
+    // must not wait: with the channel full, the loop has inputs enough, and
+    // the next of them lands what has returned.
     let returns = to_owner.clone();
     owner.wake_on_return(move || {
         let _ = returns.try_send(Message::Input(Input::Returned));
@@ -323,8 +353,8 @@ fn serve(nets: Vec<NetEntry>) -> ExitCode {
     }
 
     let mut tick_waiting = false;
-    // The stamp the writer has last been given.
-    let mut written = Stamp::default();
+    // What the writer has last been given.
+    let mut written = Written::default();
     while let Some(message) = next_message(&inbox, &mut tick_waiting, owner.wake_in()) {
         let input = match message {
             Message::Input(input) => input,
@@ -347,17 +377,17 @@ fn serve(nets: Vec<NetEntry>) -> ExitCode {
                 Outgoing::Exit => exit = true,
             }
         }
-        // The version moves with the lines that tell of it, so a batch of
-        // none rarely changes the stamp; when it does, it goes all the same.
-        let stamp = Stamp::of(&owner);
-        if (!batch.is_empty() || stamp != written)
+        // The marking stamp moves with the lines that tell of it, so a batch of
+        // none rarely changes it; when it does, it goes all the same.
+        let after = Written::of(&owner);
+        if (!batch.is_empty() || after != written)
             && to_writer
-                .send(WriterMessage::Batch(batch, Some(stamp)))
+                .send(WriterMessage::Batch(batch, Some(after)))
                 .is_err()
         {
             break;
         }
-        written = stamp;
+        written = after;
         if exit {
             break;
         }
@@ -371,9 +401,9 @@ fn serve(nets: Vec<NetEntry>) -> ExitCode {
 }
 
 /// The heartbeat thread: every `period`, a heartbeat to the writer, which
-/// writes it with the version of the lines before it, until the writer has
-/// gone. It is not waited for: while the writer is a full queue behind, the
-/// host is reading nothing and the heartbeat is let go. It reads the status
+/// writes it with the marking stamp of the lines before it, until the
+/// writer has gone. It is not waited for: while the writer is a full queue
+/// behind, the host is reading nothing and the heartbeat is let go. It reads the status
 /// cell, and tells the owner nothing.
 fn beat(
     period: Duration,
@@ -385,7 +415,7 @@ fn beat(
         thread::sleep(period);
         let beat = Beat {
             in_flight: lock(status).clone(),
-            running: gauges.running.load(Ordering::Relaxed),
+            running: gauges.running(),
         };
         if let Err(TrySendError::Disconnected(_)) =
             to_writer.try_send(WriterMessage::Heartbeat(beat))
@@ -445,11 +475,11 @@ fn finish(
 /// A tick that comes in is not handed out at once. It sets `tick_waiting`,
 /// and the loop gets [`Input::Tick`] only when the channel is empty, so the
 /// ticks that came in while the owner was busy count as one, and a request
-/// that arrived during an inline body is handled when that body lands,
-/// before any tick fires the net again. The loop sets `tick_waiting` itself
-/// when the owner [wants a tick](Owner::wants_tick), and waits no longer
-/// than `wake_in` for a message before it hands out a tick of its own
-/// ([`Owner::wake_in`]).
+/// that arrived during an inline transition function is handled when that
+/// function lands, before any tick fires the net again. The loop sets
+/// `tick_waiting` itself when the owner [wants a tick](Owner::wants_tick),
+/// and waits no longer than `wake_in` for a message before it hands out a
+/// tick of its own ([`Owner::wake_in`]).
 fn next_message(
     inbox: &Receiver<Message>,
     tick_waiting: &mut bool,
@@ -513,20 +543,20 @@ fn read_lines(to_owner: &SyncSender<Message>, max: usize) {
 
 /// Writes whole batches, flushing after each, so that nothing can come
 /// between a request's notifications and its response, and the heartbeats
-/// between them, each with the marking version of the owner's last batch.
+/// between them, each with the marking stamp of the owner's last batch.
 /// Stops on [`WriterMessage::Done`], when every sender has gone, or when a
 /// write fails.
 fn write_lines(out: &mut dyn Write, inbox: &Receiver<WriterMessage>) {
-    let mut stamp = Stamp::default();
+    let mut written = Written::default();
     for message in inbox {
         let lines = match message {
             WriterMessage::Batch(lines, after) => {
                 if let Some(after) = after {
-                    stamp = after;
+                    written = after;
                 }
                 lines
             }
-            WriterMessage::Heartbeat(beat) => match beat.line(stamp) {
+            WriterMessage::Heartbeat(beat) => match beat.line(written) {
                 Some(line) => vec![line],
                 None => continue,
             },
@@ -545,13 +575,13 @@ fn write_lines(out: &mut dyn Write, inbox: &Receiver<WriterMessage>) {
 }
 
 /// Keeps a private copy of the real stdout for the protocol and points file
-/// descriptor 1 at stderr, so that a body's `println!` cannot corrupt the
-/// protocol stream.
+/// descriptor 1 at stderr, so that a transition function's `println!`
+/// cannot corrupt the protocol stream.
 #[cfg(unix)]
 fn guard_stdout() -> io::Result<Box<dyn Write + Send>> {
     io::stdout().flush()?;
-    // Close-on-exec, and above the standard three: a child process a body
-    // spawns must not inherit the protocol stream.
+    // Close-on-exec, and above the standard three: a child process a
+    // transition function spawns must not inherit the protocol stream.
     let protocol = rustix::io::fcntl_dupfd_cloexec(io::stdout(), 3)?;
     rustix::stdio::dup2_stdout(io::stderr())?;
     Ok(Box::new(io::BufWriter::new(std::fs::File::from(protocol))))
@@ -620,18 +650,18 @@ mod tests {
     }
 
     #[test]
-    fn a_heartbeat_carries_the_version_of_the_lines_written_before_it() {
+    fn a_heartbeat_carries_the_marking_stamp_of_the_lines_written_before_it() {
         let (to_writer, inbox) = mpsc::sync_channel(16);
         let beat = || {
             WriterMessage::Heartbeat(Beat {
                 in_flight: InFlightNow::default(),
-                running: true,
+                running: Running { is: true, stamp: 1 },
             })
         };
-        let after = |version| {
-            Some(Stamp {
+        let after = |stamp| {
+            Some(Written {
                 loaded: true,
-                marking_version: version,
+                marking_stamp: stamp,
             })
         };
         let messages = [
@@ -660,7 +690,7 @@ mod tests {
         let told: Vec<String> = lines
             .iter()
             .map(|line| match line["method"].as_str() {
-                Some("heartbeat") => format!("heartbeat {}", line["params"]["marking_version"]),
+                Some("heartbeat") => format!("heartbeat {}", line["params"]["marking_stamp"]),
                 Some(method) => method.to_owned(),
                 None => "refusal".to_owned(),
             })

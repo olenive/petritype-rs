@@ -97,13 +97,45 @@ pub enum Outcome {
     Error(ErrorBody),
 }
 
-/// `{"message", "code"}` of an error response.
+/// `{"message", "code", "data"?}` of an error response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {
     /// Free text for a human.
     pub message: String,
     /// One of the closed set, for a program.
     pub code: ErrorCode,
+    /// What a program reads of the error beyond its code, written only
+    /// where the code has it: for `key_failed`, the key that failed
+    /// ([`KeyFailure`](super::KeyFailure)); for `overtaken`, an object of
+    /// `last_applied`, `running` and `running_stamp` (§6.7); for `due_first`,
+    /// the other things due that the advance would pass, and, whatever the
+    /// code, for a write refused for several reasons, the others
+    /// ([`RefusedWrite`], §3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+/// The `data` of the error that answers a write refused for several reasons
+/// at once, an `inject` or a press (PROTOCOL.md §3), and of the one that
+/// answers an `advance` that would pass several things due, each a reason of
+/// code `due_first`. The error's code is the first reason's, and its message
+/// says every reason, of one kind the first three and how many more. Absent
+/// where there is one reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedWrite {
+    /// Every reason but the first, in their order.
+    pub also: Vec<OtherReason>,
+}
+
+/// One reason more that a write, or an `advance`, was refused for
+/// ([`RefusedWrite`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtherReason {
+    /// The code it would be answered with alone. A code this version does
+    /// not know is kept as written.
+    pub code: ErrorCode,
+    /// The reason, for a person, naming no act.
+    pub message: String,
 }
 
 /// The error codes of PROTOCOL.md §3.
@@ -148,12 +180,20 @@ pub enum ErrorCode {
     /// a failed request.
     EncapsulatedNet,
     /// `fire`, `step`, `start` or a `press` that fires, while a function
-    /// the engine abandoned still runs, in the net or in any net inside it
-    /// (§6.3). A `reset` does not lift it.
+    /// the engine abandoned has not returned, in the net or in any net
+    /// inside it (§6.3). A `reset` does not lift it.
     FunctionStillRunning,
-    /// A launch whose body's thread the system refused with nothing in
-    /// flight. Nothing was taken.
+    /// A launch whose transition function's thread the system refused with
+    /// nothing in flight. Nothing was taken.
     ThreadUnavailable,
+    /// A launch of an async transition function that no executor took: the
+    /// runtime has none, or its executor refused the task. Nothing was
+    /// taken.
+    NoSpawner,
+    /// A request that would wait for an async transition function whose
+    /// executor runs tasks only on the runner's own thread, which the wait
+    /// would block. The wait changed nothing.
+    WaitWouldBlock,
     /// A launch in a net held still (§12.3); no request
     /// reaches one yet.
     NetHeld,
@@ -174,16 +214,17 @@ pub enum ErrorCode {
     /// A `fire` or a press of a transition that waits for a free token: one
     /// carrying a net with a firing in flight.
     CarrierBusy,
-    /// A `fire` or a press of a transition whose body does not fit the
-    /// capacity in threads.
+    /// A `fire` or a press of a transition whose function does
+    /// not fit the thread limit.
     WaitingForThread,
     /// A request that would change a net, addressed into a net a firing
     /// holds (§12.3): an `inject` by its `nested_id`, or by a path through a
     /// token a firing reads or an abandoned function keeps. The message
     /// names each firing that holds it. Nothing changed.
     HeldByFiring,
-    /// A guard, filter, priority or selector, or a copy of a token, failed
-    /// before any launch.
+    /// A guard, filter, binding function, priority, timing or selector, or a
+    /// copy of a token, failed: the message says before any launch, or after
+    /// how many, each told before the answer.
     NetFunctionFailed,
     /// A `launch`, or a press of a launch control, that named nothing
     /// reserved: a transition with no firing reserved, one that does not
@@ -199,14 +240,22 @@ pub enum ErrorCode {
     /// message names what is due and when. Nothing changed.
     DueFirst,
     /// A request's write that would take a place over its capacity,
-    /// counted over the firings reserved or in flight: an `inject`, a
+    /// counted over the firings reserved, in flight or between tries: an `inject`, a
     /// control's, a `load`'s, or any other that puts or replaces tokens.
-    /// Of an `inject`'s refusals it comes after every other. Nothing
-    /// changed.
+    /// Nothing changed.
     PlaceFull,
     /// A request's write that would leave fewer tokens present in a place
     /// than before and fewer than its minimum. Nothing changed.
     BelowMinimum,
+    /// The request's change was made, and told, but a key of a token whose
+    /// net it changed could not be worked out again, and the token rests
+    /// without keys (PROTOCOL.md §13.1): `data` names it
+    /// ([`KeyFailure`](super::KeyFailure)).
+    KeyFailed,
+    /// A driving request from a viewer that has had one of the same or a
+    /// higher number applied (§6.7): `data` says which, `last_applied`, and
+    /// whether the net runs. Nothing changed.
+    Overtaken,
     /// Anything else.
     Internal,
     /// A code this version does not know, by the name it was written with,
@@ -234,6 +283,8 @@ impl ErrorCode {
             ErrorCode::EncapsulatedNet => "encapsulated_net",
             ErrorCode::FunctionStillRunning => "function_still_running",
             ErrorCode::ThreadUnavailable => "thread_unavailable",
+            ErrorCode::NoSpawner => "no_spawner",
+            ErrorCode::WaitWouldBlock => "wait_would_block",
             ErrorCode::NetHeld => "net_held",
             ErrorCode::NotEnabled => "not_enabled",
             ErrorCode::NotDue => "not_due",
@@ -248,6 +299,8 @@ impl ErrorCode {
             ErrorCode::DueFirst => "due_first",
             ErrorCode::PlaceFull => "place_full",
             ErrorCode::BelowMinimum => "below_minimum",
+            ErrorCode::KeyFailed => "key_failed",
+            ErrorCode::Overtaken => "overtaken",
             ErrorCode::Internal => "internal",
             ErrorCode::Other(code) => code,
         }
@@ -286,6 +339,7 @@ impl Response {
             outcome: Outcome::Error(ErrorBody {
                 message: message.into(),
                 code,
+                data: None,
             }),
         }
     }
@@ -362,14 +416,15 @@ mod tests {
         let n = Notification::Switched {
             transition: "T".into(),
             switched_on: false,
-            marking_version: 3,
+            marking_stamp: 3,
             running: false,
+            running_stamp: 0,
         };
         assert!(n.is_state());
         assert_eq!(
             to_value(&n),
             json!({"method": "switched", "params": {
-                "transition": "T", "switched_on": false, "marking_version": 3, "running": false}})
+                "transition": "T", "switched_on": false, "marking_stamp": 3, "running": false, "running_stamp": 0}})
         );
         let back: Notification = serde_json::from_value(to_value(&n)).unwrap();
         assert_eq!(back, n);
@@ -393,6 +448,8 @@ mod tests {
             ErrorCode::EncapsulatedNet,
             ErrorCode::FunctionStillRunning,
             ErrorCode::ThreadUnavailable,
+            ErrorCode::NoSpawner,
+            ErrorCode::WaitWouldBlock,
             ErrorCode::NetHeld,
             ErrorCode::NotEnabled,
             ErrorCode::NotDue,
@@ -407,10 +464,65 @@ mod tests {
             ErrorCode::DueFirst,
             ErrorCode::PlaceFull,
             ErrorCode::BelowMinimum,
+            ErrorCode::KeyFailed,
+            ErrorCode::Overtaken,
             ErrorCode::Internal,
         ] {
             assert_eq!(to_value(&code), json!(code.as_str()));
         }
+    }
+
+    /// A key that failed is told in one shape in three places (PROTOCOL.md
+    /// §13.1): the `data` of a `key_failed` answer, of a running net's
+    /// `execution_stopped` and of the `key_failed` notification, each read
+    /// back as it was written.
+    #[test]
+    fn a_key_that_failed_is_one_shape_in_an_answer_a_stop_and_a_notification() {
+        let data = json!({"key": "crates", "place": "Bays", "token": "3",
+                          "path": [{"place": "Yards", "token": "1", "net": ""}], "nested_id": "7"});
+        let line = json!({"id": "4", "error": {"message": "KeyRefused: words",
+                          "code": "key_failed", "data": data}});
+        let answer: Response = serde_json::from_value(line.clone()).unwrap();
+        assert_eq!(to_value(&answer), line);
+        let failure: super::super::KeyFailure = serde_json::from_value(data.clone()).unwrap();
+        for notification in [
+            Notification::ExecutionStopped {
+                reason: "key_failed".into(),
+                error_type: Some("KeyRefused".into()),
+                message: Some("words".into()),
+                data: Some(failure.clone()),
+                next_due: None,
+                waiting: None,
+                marking_stamp: 5,
+                running: false,
+                running_stamp: 0,
+            },
+            Notification::KeyFailed {
+                data: failure.clone(),
+                error_type: "KeyRefused".into(),
+                message: "words".into(),
+                marking_stamp: 5,
+                running: false,
+                running_stamp: 0,
+            },
+        ] {
+            let written = to_value(&notification);
+            assert_eq!(written["params"]["data"], data, "{written}");
+            let back: Notification = serde_json::from_value(written).unwrap();
+            assert_eq!(back, notification);
+        }
+        assert_eq!(
+            Notification::KeyFailed {
+                data: failure,
+                error_type: "KeyRefused".into(),
+                message: "words".into(),
+                marking_stamp: 5,
+                running: false,
+                running_stamp: 0,
+            }
+            .method(),
+            "key_failed"
+        );
     }
 
     /// An answer carrying a code this version does not know is read whole:

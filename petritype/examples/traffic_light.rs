@@ -21,10 +21,10 @@
 //! `Hold` reads `Light` and waits for its launch: a firing chosen for it is
 //! reserved, not launched, and holds the light it reads, so `Change`, which
 //! takes the light, waits for a free token and the light stays as it is. A
-//! launch lets it go, handing it a reason: only then does its body run,
-//! reading the reason as its firing's launch value, and note the hold in
-//! `Holds`, `"held at red for the parade"`, and as its firing's note,
-//! `"held for the parade"`.
+//! launch lets it go, handing it a reason: only then does its transition
+//! function run, reading the reason as its firing's launch value, and note
+//! the hold in `Holds`, `"held at red for the parade"`, and as its firing's
+//! note, `"held for the parade"`.
 //!
 //! The net also declares, as data a viewer draws without knowing it, how
 //! the light looks (its token a [`Colour`](net::Colour) drawn as the lamp
@@ -224,7 +224,7 @@ fn script(light: &mut TrafficLight) -> Result<Vec<Row>, Box<dyn Error>> {
         );
     }
     // `release` launches the reservation with the reason chosen: `Hold`'s
-    // body notes the hold, and the light is free to change.
+    // transition function notes the hold, and the light is free to change.
     press(
         light,
         "release",
@@ -950,7 +950,10 @@ mod tests {
             set_colour(&mut light, colour);
             light.net.put(light.waiting, "Car 1".to_owned());
             assert_eq!(light.net.count(light.light.id()), 1, "a light to read");
-            assert!(!light.net.is_enabled(light.go), "a car waiting at {colour}");
+            assert!(
+                !light.net.transition_status(light.go).unwrap().enabled,
+                "a car waiting at {colour}"
+            );
             assert_eq!(
                 light.net.enabled(),
                 [light.change, light.hold],
@@ -962,7 +965,10 @@ mod tests {
 
         let mut light = build_traffic_light().expect("the net builds");
         set_colour(&mut light, Colour::Green);
-        assert!(!light.net.is_enabled(light.go), "green, nobody waiting");
+        assert!(
+            !light.net.transition_status(light.go).unwrap().enabled,
+            "green, nobody waiting"
+        );
         assert_eq!(light.net.enabled(), [light.change, light.hold]);
         assert_eq!(fire_choice(&mut light.net).unwrap(), Some(light.change));
         assert_eq!(colour(&light.net, light.light), Some(Colour::Amber));
@@ -1093,9 +1099,9 @@ mod tests {
     /// `hold` reserves `Hold`, whose reservation reads the light and holds
     /// it: `Change`, which would take it, is refused, and the light stays.
     /// `release` launches the reservation with the reason chosen, which
-    /// `Hold`'s body notes, in `Holds` and as its firing's note; a launch
-    /// with no value notes the hold alone, with no firing's note, and a
-    /// release with nothing reserved is refused.
+    /// `Hold`'s transition function notes, in `Holds` and as its firing's
+    /// note; a launch with no value notes the hold alone, with no firing's
+    /// note, and a release with nothing reserved is refused.
     #[test]
     fn a_hold_keeps_the_light_until_its_release_launches_it() {
         let mut light = build_traffic_light().expect("the net builds");

@@ -161,10 +161,15 @@ fn simulated(rate: Option<Value>) -> Value {
 // ----- E1, E2: load, reset and the state ----------------------------------------
 
 /// Without a `clock`, or with `{"kind": "real"}`, the clock is real; a
-/// simulated one starts where it is told, at rate 0 unless given one.
+/// simulated one starts where it is told, at rate 0 unless given one. Real
+/// time is a `ManualTime` that never moves, so a clock at rate 2 still
+/// reads its start when the state is asked for.
 #[test]
 fn a_load_names_the_clock() {
-    let mut h = H::lookout();
+    let hand = ManualTime::new(start());
+    let mut h = H::over(vec![NetEntry::new("lookout", move |_: &Params| {
+        lookout_on(Some(&hand))
+    })]);
     h.load("lookout", None);
     let clock = h.clock();
     assert_eq!(clock["kind"], "real");
@@ -265,20 +270,48 @@ fn a_load_gives_a_clock_only_to_a_net_at_rest() {
     assert_eq!(error["code"], "invalid_params", "{lines:#?}");
     let message = error["message"].as_str().unwrap();
     assert!(
-        message.contains("reserved or in flight") && message.contains("at rest"),
+        message.contains("reserved, in flight or between tries") && message.contains("at rest"),
         "{message}"
     );
 }
 
+/// An instant the wire gives is accepted when given back, whatever its
+/// year, up to the last a clock keeps: the one a clock is loaded at, and
+/// `next_due`, ten seconds on, as `Look` is asked again.
+#[test]
+fn an_instant_given_is_accepted_when_given_back() {
+    let mut h = H::lookout();
+    for (from, due) in [
+        ("2255-06-05T23:47:34.741Z", "2255-06-05T23:47:44.741Z"),
+        ("4255-11-25T01:22:57.663Z", "4255-11-25T01:23:07.663Z"),
+        ("6400-02-29T23:59:59.999Z", "6400-03-01T00:00:09.999Z"),
+        ("9999-12-31T23:59:49.999Z", "9999-12-31T23:59:59.999Z"),
+    ] {
+        h.load("lookout", Some(json!({"kind": "simulated", "start": from})));
+        let clock = h.clock();
+        assert_eq!(
+            (&clock["now"], &clock["next_due"]),
+            (&json!(from), &json!(due))
+        );
+        let moved = h.result("advance", json!({"to": clock["next_due"]}));
+        assert_eq!(moved["now"], due);
+        let moved = h.result("advance", json!({"to": moved["now"]}));
+        assert_eq!(moved["now"], due, "to where it is");
+    }
+}
+
 /// A `reset` makes the clock again as it was loaded: a simulated one back
-/// at its start, at the rate it was loaded with.
+/// at its start, at the rate it was loaded with. Real time is a
+/// `ManualTime` that never moves, so the clock at rate 0.5 still reads its
+/// start when the state is asked for after the reset.
 #[test]
 fn a_reset_makes_the_clock_again_as_loaded() {
-    let mut h = H::lookout();
+    let hand = ManualTime::new(start());
+    let mut h = H::over(vec![NetEntry::new("lookout", move |_: &Params| {
+        lookout_on(Some(&hand))
+    })]);
     h.load("lookout", Some(simulated(Some(json!(0.5)))));
     h.result("set_clock_rate", json!({"rate": 0}));
-    // To an instant: the clock ran at 0.5 on the machine's time until the
-    // rate was set, so a length would land a little past it.
     h.result("advance", json!({"to": "2030-01-01T00:00:05.000Z"}));
     assert_eq!(h.clock()["now"], "2030-01-01T00:00:05.000Z");
     h.result("reset", json!({}));
@@ -300,7 +333,7 @@ fn every_state_tells_the_clock_after_running() {
     let written = serde_json::to_string(&state).unwrap();
     assert!(
         written.contains(&format!(
-            r#""running":false,"clock":{{"kind":"simulated","now":"{START}","rate":0,"next_due":"2030-01-01T00:00:10.000Z"}},"topology""#
+            r#""running":false,"running_stamp":0,"clock":{{"kind":"simulated","now":"{START}","rate":0,"next_due":"2030-01-01T00:00:10.000Z"}},"topology""#
         )),
         "{written}"
     );
@@ -339,12 +372,13 @@ fn advance_moves_the_clock_and_tells_it() {
     assert_eq!(
         lines[0],
         json!({"method": "clock", "params": {"now": "2030-01-01T00:00:01.500Z", "rate": 0,
-               "next_due": "2030-01-01T00:00:11.500Z", "marking_version": 0, "running": false}}),
+               "next_due": "2030-01-01T00:00:11.500Z", "marking_stamp": 0,
+               "running": false, "running_stamp": 0}}),
         "the look after the advance asked `Look` again"
     );
     assert_eq!(
         lines.last().unwrap()["result"],
-        json!({"now": "2030-01-01T00:00:01.500Z"})
+        json!({"now": "2030-01-01T00:00:01.500Z", "running": false, "running_stamp": 0})
     );
     assert_eq!(lines.len(), 2, "{lines:#?}");
     let lines = h.send("advance", json!({"to": "2030-01-01T00:00:12.000Z"}));
@@ -357,17 +391,17 @@ fn advance_moves_the_clock_and_tells_it() {
     );
     assert_eq!(
         h.result("advance", json!({})),
-        json!({"now": "2030-01-01T00:00:11.500Z"}),
+        json!({"now": "2030-01-01T00:00:11.500Z", "running": false, "running_stamp": 0}),
         "to the next time anything is due"
     );
     assert_eq!(
         h.result("advance", json!({"by": 0.001})),
-        json!({"now": "2030-01-01T00:00:11.501Z"}),
+        json!({"now": "2030-01-01T00:00:11.501Z", "running": false, "running_stamp": 0}),
         "the recheck the clock came to was asked at the look after it"
     );
     assert_eq!(
         h.result("advance", json!({"to": "2030-01-01T00:00:20Z"})),
-        json!({"now": "2030-01-01T00:00:20.000Z"})
+        json!({"now": "2030-01-01T00:00:20.000Z", "running": false, "running_stamp": 0})
     );
     h.result("get_state", json!({}));
     for params in [
@@ -422,10 +456,9 @@ fn set_clock_rate_changes_the_rate_and_tells_it() {
         "{lines:#?}"
     );
     assert!(
-        lines
-            .last()
-            .unwrap()
-            .contains(&format!(r#""result":{{"now":"{START}","rate":60}}"#)),
+        lines.last().unwrap().contains(&format!(
+            r#""result":{{"now":"{START}","rate":60,"running":false,"running_stamp":0}}"#
+        )),
         "{lines:#?}"
     );
     assert_eq!(lines.len(), 2, "{lines:#?}");
@@ -435,12 +468,14 @@ fn set_clock_rate_changes_the_rate_and_tells_it() {
     assert_eq!(
         lines[0],
         json!({"method": "clock", "params": {"now": "2030-01-01T00:00:06.000Z", "rate": 1,
-               "next_due": "2030-01-01T00:00:16.000Z", "marking_version": 0, "running": false}}),
+               "next_due": "2030-01-01T00:00:16.000Z", "marking_stamp": 0,
+               "running": false, "running_stamp": 0}}),
         "the look after the change asked `Look` again"
     );
     assert_eq!(
         lines[1]["result"],
-        json!({"now": "2030-01-01T00:00:06.000Z", "rate": 1})
+        json!({"now": "2030-01-01T00:00:06.000Z", "rate": 1,
+               "running": false, "running_stamp": 0})
     );
     assert_eq!(lines.len(), 2, "{lines:#?}");
     for params in [json!({}), json!({"rate": -1}), json!({"rate": "fast"})] {

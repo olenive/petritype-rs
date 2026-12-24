@@ -11,7 +11,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -40,8 +40,9 @@
      "params": {
       "step": "build",
       "message": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -49,8 +50,9 @@
      "params": {
       "generation": 1,
       "reason": "load",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -58,7 +60,9 @@
      "result": {
       "status": "loaded",
       "generation": 1,
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -72,12 +76,13 @@
     {
      "id": "3",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "kiln",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -125,13 +130,19 @@
          "name": "Wheel",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Inspectors",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
         {
          "name": "Load",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -143,7 +154,7 @@
         {
          "name": "Fire",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -155,7 +166,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -167,7 +178,7 @@
         {
          "name": "Sell",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -179,7 +190,7 @@
         {
          "name": "Throw",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -189,6 +200,18 @@
          "switched_off_when_failed": false,
          "batch_at_least": 2,
          "batch_at_most": 3
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 4,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -303,6 +326,20 @@
          "transition": "Throw",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "inspector",
+         "place": "Inspectors",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read"
         }
        ],
        "tie_break": "first_declared",
@@ -430,6 +467,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -468,6 +522,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 2
             }
            ]
@@ -487,6 +542,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 0
             }
            ]
@@ -509,6 +565,10 @@
            "label": "<label>"
           }
          ]
+        },
+        "Inspectors": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -523,8 +583,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -548,12 +608,13 @@
     {
      "id": "4",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -603,8 +664,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "path": [
@@ -637,12 +698,13 @@
     {
      "id": "5",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -683,8 +745,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "path": [
@@ -713,7 +775,9 @@
      "result": {
       "status": "nothing",
       "reason": "break_one has nothing to do",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -735,8 +799,9 @@
       "place": "Greenware",
       "id": "<id:g1>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -744,7 +809,9 @@
      "result": {
       "status": "injected",
       "id": "<id:g1>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -766,8 +833,9 @@
       "place": "Greenware",
       "id": "<id:g2>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -781,8 +849,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -790,7 +859,9 @@
      "result": {
       "status": "injected",
       "id": "<id:g2>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -812,8 +883,9 @@
       "place": "Greenware",
       "id": "<id:g3>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -821,7 +893,9 @@
      "result": {
       "status": "injected",
       "id": "<id:g3>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -843,8 +917,9 @@
       "place": "Greenware",
       "id": "<id:g4>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -852,7 +927,9 @@
      "result": {
       "status": "injected",
       "id": "<id:g4>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -874,8 +951,9 @@
       "place": "Greenware",
       "id": "<id:g5>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -883,7 +961,9 @@
      "result": {
       "status": "injected",
       "id": "<id:g5>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -905,8 +985,9 @@
       "place": "Greenware",
       "id": "<id:g6>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -914,7 +995,9 @@
      "result": {
       "status": "injected",
       "id": "<id:g6>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -973,8 +1056,9 @@
         "room": 2
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -993,8 +1077,9 @@
         }
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1007,8 +1092,9 @@
         "transition": "Load"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1022,12 +1108,13 @@
     {
      "id": "15",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "kiln",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -1075,13 +1162,19 @@
          "name": "Wheel",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Inspectors",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
         {
          "name": "Load",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -1093,7 +1186,7 @@
         {
          "name": "Fire",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1105,7 +1198,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1117,7 +1210,7 @@
         {
          "name": "Sell",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1129,7 +1222,7 @@
         {
          "name": "Throw",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1139,6 +1232,18 @@
          "switched_off_when_failed": false,
          "batch_at_least": 2,
          "batch_at_most": 3
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 4,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -1253,6 +1358,20 @@
          "transition": "Throw",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "inspector",
+         "place": "Inspectors",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read"
         }
        ],
        "tie_break": "first_declared",
@@ -1412,6 +1531,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -1467,6 +1603,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 2
             }
            ]
@@ -1486,6 +1623,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 0
             }
            ]
@@ -1508,6 +1646,10 @@
            "label": "<label>"
           }
          ]
+        },
+        "Inspectors": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -1522,9 +1664,15 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
+      },
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 1,
+       "transition": "Load"
       }
      }
     }
@@ -1582,16 +1730,17 @@
       "firing": 1,
       "transition": "Load",
       "launched_at": "<time>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -1599,8 +1748,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1623,8 +1773,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1638,12 +1789,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -1670,8 +1822,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -1685,12 +1838,13 @@
     {
      "id": "19",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "kiln",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -1738,13 +1892,19 @@
          "name": "Wheel",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Inspectors",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
         {
          "name": "Load",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -1756,7 +1916,7 @@
         {
          "name": "Fire",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1768,7 +1928,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1780,7 +1940,7 @@
         {
          "name": "Sell",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1792,7 +1952,7 @@
         {
          "name": "Throw",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -1802,6 +1962,18 @@
          "switched_off_when_failed": false,
          "batch_at_least": 2,
          "batch_at_most": 3
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 4,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -1916,6 +2088,20 @@
          "transition": "Throw",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "inspector",
+         "place": "Inspectors",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read"
         }
        ],
        "tie_break": "first_declared",
@@ -2049,6 +2235,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -2113,6 +2316,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 2
             }
            ]
@@ -2132,6 +2336,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 0
             }
            ]
@@ -2154,6 +2359,10 @@
            "label": "<label>"
           }
          ]
+        },
+        "Inspectors": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -2168,8 +2377,8 @@
        "last_progress_at": "<time>"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -2205,8 +2414,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2220,8 +2430,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -2229,8 +2439,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2253,8 +2464,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2290,12 +2502,13 @@
         }
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2322,8 +2535,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2337,12 +2551,13 @@
     {
      "id": "21",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "kiln",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -2390,13 +2605,19 @@
          "name": "Wheel",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Inspectors",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
         {
          "name": "Load",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -2408,7 +2629,7 @@
         {
          "name": "Fire",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2420,7 +2641,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2432,7 +2653,7 @@
         {
          "name": "Sell",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2444,7 +2665,7 @@
         {
          "name": "Throw",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -2454,6 +2675,18 @@
          "switched_off_when_failed": false,
          "batch_at_least": 2,
          "batch_at_most": 3
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 4,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -2568,6 +2801,20 @@
          "transition": "Throw",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "inspector",
+         "place": "Inspectors",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read"
         }
        ],
        "tie_break": "first_declared",
@@ -2706,6 +2953,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -2770,6 +3034,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 2
             }
            ]
@@ -2789,6 +3054,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 0
             }
            ]
@@ -2811,6 +3077,10 @@
            "label": "<label>"
           }
          ]
+        },
+        "Inspectors": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -2825,8 +3095,8 @@
        "last_progress_at": "<time>"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -2901,8 +3171,9 @@
         "room": 2
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2921,8 +3192,9 @@
         }
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2935,8 +3207,9 @@
         "transition": "Load"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -2956,16 +3229,17 @@
       "firing": 3,
       "transition": "Load",
       "launched_at": "<time>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -2973,8 +3247,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -2997,8 +3272,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3012,12 +3288,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3044,8 +3321,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -3079,8 +3357,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3094,8 +3373,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -3103,8 +3382,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3127,8 +3407,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3154,12 +3435,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3186,8 +3468,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -3226,8 +3509,9 @@
         "room": 2
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3241,8 +3525,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3255,8 +3540,9 @@
         "transition": "Load"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -3278,8 +3564,9 @@
       "place": "Greenware",
       "id": "<id:g7>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3287,7 +3574,9 @@
      "result": {
       "status": "injected",
       "id": "<id:g7>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -3309,8 +3598,9 @@
       "place": "Greenware",
       "id": "<id:g8>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3329,8 +3619,9 @@
         }
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3338,7 +3629,9 @@
      "result": {
       "status": "injected",
       "id": "<id:g8>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -3358,16 +3651,17 @@
       "firing": 5,
       "transition": "Load",
       "launched_at": "<time>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -3375,8 +3669,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3399,8 +3694,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3414,12 +3710,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3446,8 +3743,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -3481,8 +3779,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3496,8 +3795,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -3505,8 +3804,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3529,8 +3829,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3544,12 +3845,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3576,8 +3878,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -3616,8 +3919,9 @@
         "room": 2
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3631,8 +3935,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3645,8 +3950,9 @@
         "transition": "Load"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -3666,16 +3972,17 @@
       "firing": 7,
       "transition": "Load",
       "launched_at": "<time>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -3683,8 +3990,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3707,8 +4015,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3722,12 +4031,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3754,8 +4064,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -3789,8 +4100,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3804,8 +4116,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -3813,8 +4125,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3837,20 +4150,22 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3877,8 +4192,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -3919,8 +4235,9 @@
         "room": 1
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3949,12 +4266,14 @@
           "coming": 1
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3968,8 +4287,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -3977,8 +4296,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -3999,12 +4319,14 @@
         "id": "<id:crate_g1>",
         "label": "<label>",
         "firing": 9,
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -4021,8 +4343,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -4046,12 +4369,14 @@
           "coming": 0
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -4065,12 +4390,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -4091,8 +4417,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -4133,8 +4460,9 @@
         "room": 1
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -4163,12 +4491,14 @@
           "coming": 1
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -4182,8 +4512,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -4191,8 +4521,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -4213,12 +4544,14 @@
         "id": "<id:crate_g2>",
         "label": "<label>",
         "firing": 10,
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -4235,8 +4568,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -4260,12 +4594,14 @@
           "coming": 0
          }
         ],
-        "marking_version": "<version>",
-        "running": false
+        "marking_stamp": "<stamp>",
+        "running": false,
+        "running_stamp": 0
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -4285,12 +4621,13 @@
         }
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -4311,8 +4648,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -4326,12 +4664,13 @@
     {
      "id": "37",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "kiln",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -4379,13 +4718,19 @@
          "name": "Wheel",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Inspectors",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
         {
          "name": "Load",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -4397,7 +4742,7 @@
         {
          "name": "Fire",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -4409,7 +4754,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -4421,7 +4766,7 @@
         {
          "name": "Sell",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -4433,7 +4778,7 @@
         {
          "name": "Throw",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -4443,6 +4788,18 @@
          "switched_off_when_failed": false,
          "batch_at_least": 2,
          "batch_at_most": 3
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 4,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -4557,6 +4914,20 @@
          "transition": "Throw",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "inspector",
+         "place": "Inspectors",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read"
         }
        ],
        "tie_break": "first_declared",
@@ -4676,6 +5047,23 @@
         "priority": 0.0
        },
        "Throw": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Inspect": {
         "switched_on": true,
         "enabled": false,
         "enabling_degree": 0,
@@ -4754,6 +5142,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 2
             }
            ]
@@ -4773,6 +5162,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 2
             }
            ]
@@ -4795,6 +5185,10 @@
            "label": "<label>"
           }
          ]
+        },
+        "Inspectors": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -4809,8 +5203,8 @@
        "last_progress_at": "<time>"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -4851,12 +5245,13 @@
     {
      "id": "39",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -4906,8 +5301,8 @@
        "last_progress_at": null
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
       "path": [
@@ -4936,15 +5331,18 @@
      "params": {
       "place": "Shelf",
       "id": "<id:g3>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "id": "40",
      "result": {
       "status": "pressed",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -4992,8 +5390,9 @@
         "limit": "minimum"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -5018,8 +5417,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -5027,8 +5426,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -5057,8 +5457,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -5077,12 +5478,13 @@
         }
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -5115,8 +5517,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -5130,12 +5533,13 @@
     {
      "id": "42",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "kiln",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -5183,13 +5587,19 @@
          "name": "Wheel",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Inspectors",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
         {
          "name": "Load",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -5201,7 +5611,7 @@
         {
          "name": "Fire",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -5213,7 +5623,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -5225,7 +5635,7 @@
         {
          "name": "Sell",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -5237,7 +5647,7 @@
         {
          "name": "Throw",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -5247,6 +5657,18 @@
          "switched_off_when_failed": false,
          "batch_at_least": 2,
          "batch_at_most": 3
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 4,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -5361,6 +5783,20 @@
          "transition": "Throw",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "inspector",
+         "place": "Inspectors",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read"
         }
        ],
        "tie_break": "first_declared",
@@ -5498,6 +5934,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -5545,6 +5998,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 2
             }
            ]
@@ -5564,6 +6018,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 2
             }
            ]
@@ -5599,6 +6054,10 @@
            "label": "<label>"
           }
          ]
+        },
+        "Inspectors": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -5613,8 +6072,8 @@
        "last_progress_at": "<time>"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -5652,15 +6111,18 @@
       "place": "Shelf",
       "id": "<id:g7>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "id": "44",
      "result": {
       "status": "pressed",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -5679,15 +6141,18 @@
       "place": "Shelf",
       "id": "<id:g8>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "id": "45",
      "result": {
       "status": "pressed",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -5705,7 +6170,9 @@
      "result": {
       "status": "nothing",
       "reason": "glaze_one has nothing to do",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -5727,8 +6194,9 @@
       "place": "Greenware",
       "id": "<id:g9>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -5736,7 +6204,9 @@
      "result": {
       "status": "injected",
       "id": "<id:g9>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -5758,8 +6228,9 @@
       "place": "Greenware",
       "id": "<id:g10>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -5773,8 +6244,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -5782,7 +6254,9 @@
      "result": {
       "status": "injected",
       "id": "<id:g10>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -5821,8 +6295,9 @@
         "room": 2
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -5836,8 +6311,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -5850,8 +6326,9 @@
         "transition": "Load"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -5870,15 +6347,18 @@
      "params": {
       "transition": "Load",
       "switched_on": false,
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "id": "50",
      "result": {
       "status": "pressed",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -5943,12 +6423,13 @@
     {
      "id": "54",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "kiln",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -5996,13 +6477,19 @@
          "name": "Wheel",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Inspectors",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
         {
          "name": "Load",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -6014,7 +6501,7 @@
         {
          "name": "Fire",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -6026,7 +6513,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -6038,7 +6525,7 @@
         {
          "name": "Sell",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -6050,7 +6537,7 @@
         {
          "name": "Throw",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -6060,6 +6547,18 @@
          "switched_off_when_failed": false,
          "batch_at_least": 2,
          "batch_at_most": 3
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 4,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -6174,6 +6673,20 @@
          "transition": "Throw",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "inspector",
+         "place": "Inspectors",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read"
         }
        ],
        "tie_break": "first_declared",
@@ -6338,6 +6851,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -6385,6 +6915,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 2
             }
            ]
@@ -6404,6 +6935,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 2
             }
            ]
@@ -6439,6 +6971,10 @@
            "label": "<label>"
           }
          ]
+        },
+        "Inspectors": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -6453,9 +6989,15 @@
        "last_progress_at": "<time>"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
+      },
+      "waiting": {
+       "kind": "launch",
+       "words": "<label>",
+       "firing": 12,
+       "transition": "Load"
       }
      }
     }
@@ -6474,14 +7016,17 @@
      "params": {
       "transition": "Load",
       "switched_on": true,
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "id": "55",
      "result": {
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -6501,16 +7046,17 @@
       "firing": 12,
       "transition": "Load",
       "launched_at": "<time>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "method": "enabled",
      "params": {
       "transitions": {},
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -6518,8 +7064,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6542,8 +7089,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6557,12 +7105,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6589,8 +7138,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -6624,8 +7174,9 @@
         "does": "take"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6639,8 +7190,8 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": [
         [
          1,
@@ -6648,8 +7199,9 @@
         ]
        ]
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6672,8 +7224,9 @@
        }
       ],
       "duration_ms": "<ms>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6699,12 +7252,13 @@
         "waiting_for_thread": false
        }
       },
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6731,8 +7285,9 @@
         ]
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -6754,8 +7309,9 @@
       "place": "Greenware",
       "id": "<id:g11>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6763,7 +7319,9 @@
      "result": {
       "status": "injected",
       "id": "<id:g11>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -6785,8 +7343,9 @@
       "place": "Greenware",
       "id": "<id:g12>",
       "label": "<label>",
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6800,8 +7359,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6809,7 +7369,9 @@
      "result": {
       "status": "injected",
       "id": "<id:g12>",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -6848,8 +7410,9 @@
         "room": 2
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6863,8 +7426,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6877,8 +7441,9 @@
         "transition": "Load"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -6896,14 +7461,17 @@
      "params": {
       "transition": "Load",
       "switched_on": false,
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "id": "61",
      "result": {
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -6935,8 +7503,9 @@
         "id": "<id:g12>"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -6951,8 +7520,9 @@
         "error": "<label>"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -6966,12 +7536,13 @@
     {
      "id": "63",
      "result": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "runtime": "<label>",
       "net": "kiln",
       "generation": 1,
-      "marking_version": "<version>",
+      "marking_stamp": "<stamp>",
       "running": false,
+      "running_stamp": 0,
       "clock": {
        "kind": "real",
        "now": "<time>"
@@ -7019,13 +7590,19 @@
          "name": "Wheel",
          "type_name": "<label>",
          "serializable": true
+        },
+        {
+         "name": "Inspectors",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
         }
        ],
        "transitions": [
         {
          "name": "Load",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": true,
          "real_time_limit": 300.0,
          "auto_concurrency": 2,
@@ -7037,7 +7614,7 @@
         {
          "name": "Fire",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -7049,7 +7626,7 @@
         {
          "name": "Pack",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -7061,7 +7638,7 @@
         {
          "name": "Sell",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -7073,7 +7650,7 @@
         {
          "name": "Throw",
          "detail": "<any>",
-         "inline": false,
+         "runs": "thread",
          "waits_for_launch": false,
          "real_time_limit": 300.0,
          "auto_concurrency": 1,
@@ -7083,6 +7660,18 @@
          "switched_off_when_failed": false,
          "batch_at_least": 2,
          "batch_at_most": 3
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 4,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
        "arcs": [
@@ -7197,6 +7786,20 @@
          "transition": "Throw",
          "direction": "out",
          "count": 1
+        },
+        {
+         "name": "inspector",
+         "place": "Inspectors",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read"
         }
        ],
        "tie_break": "first_declared",
@@ -7331,6 +7934,23 @@
          "landed": 0,
          "failed": 0
         }
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
@@ -7395,6 +8015,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 2
             }
            ]
@@ -7414,6 +8035,7 @@
               }
              ],
              "template": "crate",
+             "marking_stamp": "<stamp>",
              "count": 2
             }
            ]
@@ -7449,6 +8071,10 @@
            "label": "<label>"
           }
          ]
+        },
+        "Inspectors": {
+         "count": 0,
+         "tokens": []
         }
        }
       },
@@ -7463,8 +8089,8 @@
        "last_progress_at": "<time>"
       },
       "abandoned": [],
-      "capacity": {
-       "threads": 4,
+      "threads": {
+       "limit": 4,
        "in_use": []
       }
      }
@@ -7485,8 +8111,9 @@
      "params": {
       "transition": "Load",
       "switched_on": true,
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -7500,15 +8127,18 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
      "id": "64",
      "result": {
       "status": "pressed",
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -7547,8 +8177,9 @@
         "room": 2
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -7562,8 +8193,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -7576,8 +8208,9 @@
         "transition": "Load"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -7609,8 +8242,9 @@
         "id": "<id:g12>"
        }
       ],
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -7624,8 +8258,9 @@
         "waiting_for_thread": false
        }
       },
-      "marking_version": "<version>",
-      "running": false
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     },
     {
@@ -7641,7 +8276,9 @@
         "error": "<label>"
        }
       ],
-      "marking_version": "<version>"
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]
@@ -7659,6 +8296,1799 @@
      "error": {
       "message": "<label>",
       "code": "not_reserved"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Sell",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 16,
+      "transition": "Sell",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "pots",
+        "place": "Shelf",
+        "id": "<id:g7>",
+        "does": "take"
+       },
+       {
+        "arc": "pots",
+        "place": "Shelf",
+        "id": "<id:g8>",
+        "does": "take"
+       }
+      ],
+      "left_behind": [
+       {
+        "arc": "pots",
+        "left": 2,
+        "place": "Shelf",
+        "limit": "minimum"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Pack": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pot",
+         "place": "Shelf"
+        }
+       },
+       "Sell": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 16,
+      "transition": "Sell",
+      "produced": [
+       {
+        "arc": "sold",
+        "place": "Sold",
+        "id": "<id:g7>",
+        "label": "<label>"
+       },
+       {
+        "arc": "sold",
+        "place": "Sold",
+        "id": "<id:g8>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sell": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pots",
+         "place": "Shelf"
+        }
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "68",
+     "result": {
+      "firings": [
+       {
+        "firing": 16,
+        "transition": "Sell",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "sold",
+          "place": "Sold",
+          "id": "<id:g7>",
+          "label": "<label>"
+         },
+         {
+          "arc": "sold",
+          "place": "Sold",
+          "id": "<id:g8>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Inspectors",
+     "token": {
+      "id": "i1"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Inspectors",
+      "id": "<id:i1>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Inspect": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "69",
+     "result": {
+      "status": "injected",
+      "id": "<id:i1>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Inspectors",
+     "token": {
+      "id": "i2"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Inspectors",
+      "id": "<id:i2>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Inspect": {
+        "enabling_degree": 2,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "70",
+     "result": {
+      "status": "injected",
+      "id": "<id:i2>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Inspectors",
+     "token": {
+      "id": "i3"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Inspectors",
+      "id": "<id:i3>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Inspect": {
+        "enabling_degree": 3,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "71",
+     "result": {
+      "status": "injected",
+      "id": "<id:i3>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Inspectors",
+     "token": {
+      "id": "i4"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Inspectors",
+      "id": "<id:i4>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Inspect": {
+        "enabling_degree": 4,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "72",
+     "result": {
+      "status": "injected",
+      "id": "<id:i4>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Inspect"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 17,
+      "transition": "Inspect",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "inspector",
+        "place": "Inspectors",
+        "id": "<id:i1>",
+        "does": "take"
+       },
+       {
+        "arc": "pot",
+        "place": "Shelf",
+        "id": "<id:g9>",
+        "does": "read"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Inspect": {
+        "enabling_degree": 3,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "73",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 17,
+        "transition": "Inspect"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Inspect"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 18,
+      "transition": "Inspect",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "inspector",
+        "place": "Inspectors",
+        "id": "<id:i2>",
+        "does": "take"
+       },
+       {
+        "arc": "pot",
+        "place": "Shelf",
+        "id": "<id:g9>",
+        "does": "read"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Inspect": {
+        "enabling_degree": 2,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "74",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 18,
+        "transition": "Inspect"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Inspect"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 19,
+      "transition": "Inspect",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "inspector",
+        "place": "Inspectors",
+        "id": "<id:i3>",
+        "does": "take"
+       },
+       {
+        "arc": "pot",
+        "place": "Shelf",
+        "id": "<id:g9>",
+        "does": "read"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Inspect": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "75",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 19,
+        "transition": "Inspect"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Inspect"
+    }
+   },
+   "expect": [
+    {
+     "method": "reserved",
+     "params": {
+      "firing": 20,
+      "transition": "Inspect",
+      "reserved_at": "<time>",
+      "tokens": [
+       {
+        "arc": "inspector",
+        "place": "Inspectors",
+        "id": "<id:i4>",
+        "does": "take"
+       },
+       {
+        "arc": "pot",
+        "place": "Shelf",
+        "id": "<id:g9>",
+        "does": "read"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Inspect": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "76",
+     "result": {
+      "firings": [],
+      "reserved": [
+       {
+        "firing": 20,
+        "transition": "Inspect"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "break_one"
+    }
+   },
+   "expect": [
+    {
+     "id": "77",
+     "error": {
+      "message": "<label>",
+      "code": "below_minimum",
+      "data": {
+       "also": [
+        {
+         "code": "tokens_being_read",
+         "message": "<label>"
+        },
+        {
+         "code": "tokens_being_read",
+         "message": "<label>"
+        },
+        {
+         "code": "tokens_being_read",
+         "message": "<label>"
+        },
+        {
+         "code": "tokens_being_read",
+         "message": "<label>"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "glaze_one"
+    }
+   },
+   "expect": [
+    {
+     "id": "78",
+     "error": {
+      "message": "<label>",
+      "code": "tokens_being_read",
+      "data": {
+       "also": [
+        {
+         "code": "tokens_being_read",
+         "message": "<label>"
+        },
+        {
+         "code": "tokens_being_read",
+         "message": "<label>"
+        },
+        {
+         "code": "tokens_being_read",
+         "message": "<label>"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state",
+    "params": {}
+   },
+   "expect": [
+    {
+     "id": "79",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "net": "kiln",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Greenware",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 6
+        },
+        {
+         "name": "Kiln",
+         "type_name": "<label>",
+         "serializable": true,
+         "capacity": 3
+        },
+        {
+         "name": "Shelf",
+         "type_name": "<label>",
+         "serializable": true,
+         "minimum": 2
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "nested": true,
+         "stepping": "inner_first"
+        },
+        {
+         "name": "Sold",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Clay",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Wheel",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Inspectors",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Load",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 2,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Fire",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Pack",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sell",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Throw",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 2,
+         "batch_at_most": 3
+        },
+        {
+         "name": "Inspect",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": true,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 4,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "pots",
+         "place": "Greenware",
+         "transition": "Load",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "loaded",
+         "place": "Kiln",
+         "transition": "Load",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pots",
+         "place": "Kiln",
+         "transition": "Fire",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "fired",
+         "place": "Shelf",
+         "transition": "Fire",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "crate",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "in",
+         "does": "take",
+         "reaches": [
+          {
+           "place": "Slots",
+           "count": {
+            "as_many_as": "pot"
+           },
+           "passes_on": "pot"
+          }
+         ]
+        },
+        {
+         "name": "packed",
+         "place": "Crates",
+         "transition": "Pack",
+         "direction": "out",
+         "count": {
+          "as_many_as": "crate"
+         },
+         "passes_on": "crate"
+        },
+        {
+         "name": "pots",
+         "place": "Shelf",
+         "transition": "Sell",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "sold",
+         "place": "Sold",
+         "transition": "Sell",
+         "direction": "out",
+         "count": {
+          "as_many_as": "pots"
+         },
+         "passes_on": "pots"
+        },
+        {
+         "name": "lumps",
+         "place": "Clay",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "wheel",
+         "place": "Wheel",
+         "transition": "Throw",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "thrown",
+         "place": "Greenware",
+         "transition": "Throw",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "inspector",
+         "place": "Inspectors",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "pot",
+         "place": "Shelf",
+         "transition": "Inspect",
+         "direction": "in",
+         "does": "read"
+        }
+       ],
+       "tie_break": "first_declared",
+       "controls": [
+        {
+         "name": "break_one",
+         "label": "Break One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "glaze_one",
+         "label": "Glaze One",
+         "kind": "button",
+         "node": "Shelf"
+        },
+        {
+         "name": "load_switch",
+         "label": "Load On",
+         "kind": "toggle",
+         "node": "Load",
+         "action": "switch",
+         "config": {
+          "value": true
+         }
+        },
+        {
+         "name": "launch_load",
+         "label": "Launch Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "launch"
+        },
+        {
+         "name": "cancel_load",
+         "label": "Cancel Load",
+         "kind": "button",
+         "node": "Load",
+         "action": "cancel"
+        }
+       ]
+      },
+      "transitions": {
+       "Load": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 7,
+         "launched": 5,
+         "landed": 5,
+         "failed": 2
+        },
+        "priority": 0.0
+       },
+       "Fire": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 5,
+         "launched": 5,
+         "landed": 5,
+         "failed": 0
+        }
+       },
+       "Pack": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pot",
+         "place": "Shelf"
+        }
+       },
+       "Sell": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        },
+        "held_back": {
+         "limit": "minimum",
+         "arc": "pots",
+         "place": "Shelf"
+        }
+       },
+       "Throw": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Inspect": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [
+         {
+          "firing": 17,
+          "reserved_at": "<time>",
+          "tokens": [
+           {
+            "arc": "inspector",
+            "place": "Inspectors",
+            "does": "take",
+            "id": "<id:i1>",
+            "label": "<label>"
+           },
+           {
+            "arc": "pot",
+            "place": "Shelf",
+            "does": "read",
+            "id": "<id:g9>",
+            "label": "<label>",
+            "held_by": [
+             {
+              "firing": 17,
+              "transition": "Inspect",
+              "reserved": true
+             },
+             {
+              "firing": 18,
+              "transition": "Inspect",
+              "reserved": true
+             },
+             {
+              "firing": 19,
+              "transition": "Inspect",
+              "reserved": true
+             },
+             {
+              "firing": 20,
+              "transition": "Inspect",
+              "reserved": true
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "firing": 18,
+          "reserved_at": "<time>",
+          "tokens": [
+           {
+            "arc": "inspector",
+            "place": "Inspectors",
+            "does": "take",
+            "id": "<id:i2>",
+            "label": "<label>"
+           },
+           {
+            "arc": "pot",
+            "place": "Shelf",
+            "does": "read",
+            "id": "<id:g9>",
+            "label": "<label>",
+            "held_by": [
+             {
+              "firing": 17,
+              "transition": "Inspect",
+              "reserved": true
+             },
+             {
+              "firing": 18,
+              "transition": "Inspect",
+              "reserved": true
+             },
+             {
+              "firing": 19,
+              "transition": "Inspect",
+              "reserved": true
+             },
+             {
+              "firing": 20,
+              "transition": "Inspect",
+              "reserved": true
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "firing": 19,
+          "reserved_at": "<time>",
+          "tokens": [
+           {
+            "arc": "inspector",
+            "place": "Inspectors",
+            "does": "take",
+            "id": "<id:i3>",
+            "label": "<label>"
+           },
+           {
+            "arc": "pot",
+            "place": "Shelf",
+            "does": "read",
+            "id": "<id:g9>",
+            "label": "<label>",
+            "held_by": [
+             {
+              "firing": 17,
+              "transition": "Inspect",
+              "reserved": true
+             },
+             {
+              "firing": 18,
+              "transition": "Inspect",
+              "reserved": true
+             },
+             {
+              "firing": 19,
+              "transition": "Inspect",
+              "reserved": true
+             },
+             {
+              "firing": 20,
+              "transition": "Inspect",
+              "reserved": true
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "firing": 20,
+          "reserved_at": "<time>",
+          "tokens": [
+           {
+            "arc": "inspector",
+            "place": "Inspectors",
+            "does": "take",
+            "id": "<id:i4>",
+            "label": "<label>"
+           },
+           {
+            "arc": "pot",
+            "place": "Shelf",
+            "does": "read",
+            "id": "<id:g9>",
+            "label": "<label>",
+            "held_by": [
+             {
+              "firing": 17,
+              "transition": "Inspect",
+              "reserved": true
+             },
+             {
+              "firing": 18,
+              "transition": "Inspect",
+              "reserved": true
+             },
+             {
+              "firing": 19,
+              "transition": "Inspect",
+              "reserved": true
+             },
+             {
+              "firing": 20,
+              "transition": "Inspect",
+              "reserved": true
+             }
+            ]
+           }
+          ]
+         }
+        ],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 4,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Greenware": {
+         "count": 2,
+         "out": 0,
+         "coming": 0,
+         "tokens": [
+          {
+           "id": "<id:g11>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g12>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Kiln": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Shelf": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:g9>",
+           "label": "<label>",
+           "held_by": [
+            {
+             "firing": 17,
+             "transition": "Inspect",
+             "reserved": true
+            },
+            {
+             "firing": 18,
+             "transition": "Inspect",
+             "reserved": true
+            },
+            {
+             "firing": 19,
+             "transition": "Inspect",
+             "reserved": true
+            },
+            {
+             "firing": 20,
+             "transition": "Inspect",
+             "reserved": true
+            }
+           ]
+          },
+          {
+           "id": "<id:g10>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Crates": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:crate>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_2>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "marking_stamp": "<stamp>",
+             "count": 2
+            }
+           ]
+          },
+          {
+           "id": "<id:crate_crates>",
+           "label": "<label>",
+           "nets": [
+            {
+             "name": "",
+             "nested_id": "<id:crate_3>",
+             "path": [
+              {
+               "place": "Crates",
+               "token": "<id:crate_crates>",
+               "net": ""
+              }
+             ],
+             "template": "crate",
+             "marking_stamp": "<stamp>",
+             "count": 2
+            }
+           ]
+          }
+         ]
+        },
+        "Sold": {
+         "count": 5,
+         "tokens": [
+          {
+           "id": "<id:g4>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g5>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g6>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g7>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:g8>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Clay": {
+         "count": 0,
+         "tokens": []
+        },
+        "Wheel": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wheel>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Inspectors": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 20,
+        "launched": 14,
+        "landed": 14,
+        "failed": 2
+       },
+       "last_landed": "Sell",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Inspect",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 17,
+      "transition": "Inspect",
+      "launched_at": "<time>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 17,
+      "transition": "Inspect",
+      "produced": [],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "80",
+     "result": {
+      "firings": [
+       {
+        "firing": 17,
+        "transition": "Inspect",
+        "status": "landed",
+        "produced": []
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Inspect",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 18,
+      "transition": "Inspect",
+      "launched_at": "<time>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 18,
+      "transition": "Inspect",
+      "produced": [],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "81",
+     "result": {
+      "firings": [
+       {
+        "firing": 18,
+        "transition": "Inspect",
+        "status": "landed",
+        "produced": []
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "launch",
+    "params": {
+     "transition": "Inspect",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 19,
+      "transition": "Inspect",
+      "launched_at": "<time>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 19,
+      "transition": "Inspect",
+      "produced": [],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "82",
+     "result": {
+      "firings": [
+       {
+        "firing": 19,
+        "transition": "Inspect",
+        "status": "landed",
+        "produced": []
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "cancel",
+    "params": {
+     "transition": "Inspect"
+    }
+   },
+   "expect": [
+    {
+     "method": "failed",
+     "params": {
+      "firing": 20,
+      "transition": "Inspect",
+      "kind": "cancelled",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "inspector",
+        "place": "Inspectors",
+        "id": "<id:i4>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Inspect": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "83",
+     "result": {
+      "firings": [
+       {
+        "firing": 20,
+        "transition": "Inspect",
+        "status": "failed",
+        "kind": "cancelled",
+        "error": "<label>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "press",
+    "params": {
+     "control": "glaze_one"
+    }
+   },
+   "expect": [
+    {
+     "method": "mutated",
+     "params": {
+      "place": "Shelf",
+      "id": "<id:g9>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "84",
+     "result": {
+      "status": "pressed",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
      }
     }
    ]

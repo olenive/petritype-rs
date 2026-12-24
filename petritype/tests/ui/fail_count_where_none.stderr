@@ -5,7 +5,7 @@ error[E0277]: only an inhibitor arc or an output arc has a count
    |                             ^^^^^ this arc has no count
    |
    = help: the trait `petritype::sealed::CountOnInhibitorOrOutput` is not implemented for `TakeArc<u32>`
-   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the body, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
+   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the transition function, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
 note: required by a bound in `TakeArc::<T>::count`
   --> src/arc.rs
    |
@@ -26,7 +26,7 @@ error[E0277]: only an inhibitor arc or an output arc has a count
    |                             ^^^^^ this arc has no count
    |
    = help: the trait `petritype::sealed::CountOnInhibitorOrOutput` is not implemented for `ReadArc<u32>`
-   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the body, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
+   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the transition function, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
 note: required by a bound in `ReadArc::<T>::count`
   --> src/arc.rs
    |
@@ -47,7 +47,7 @@ error[E0277]: only an inhibitor arc or an output arc has a count
    |                                        ^^^^^ this arc has no count
    |
    = help: the trait `petritype::sealed::CountOnInhibitorOrOutput` is not implemented for `ListOf<TakeArc<u32>>`
-   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the body, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
+   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the transition function, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
 note: required by a bound in `ListOf::<A>::count`
   --> src/arc.rs
    |
@@ -68,7 +68,7 @@ error[E0277]: only an inhibitor arc or an output arc has a count
    |                              ^^^^^ this arc has no count
    |
    = help: the trait `petritype::sealed::CountOnInhibitorOrOutput` is not implemented for `ResetArc<u32>`
-   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the body, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
+   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the transition function, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
 note: required by a bound in `ResetArc::<T>::count`
   --> src/arc.rs
    |
@@ -89,7 +89,7 @@ error[E0277]: only an inhibitor arc or an output arc has a count
    |                               ^^^^^ this arc has no count
    |
    = help: the trait `petritype::sealed::CountOnInhibitorOrOutput` is not implemented for `SurveyArc<u32>`
-   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the body, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
+   = note: a `TakeArc` or a `ReadArc` says how many tokens it hands the transition function, as a list, with `.list_of(n)`, a 1 included, and hands one token as it is with none; a `ResetArc` or a `SurveyArc` hands every token, and says how many must be there with `.at_least(n)`
 note: required by a bound in `SurveyArc::<T>::count`
   --> src/arc.rs
    |

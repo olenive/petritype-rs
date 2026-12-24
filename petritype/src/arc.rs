@@ -1,5 +1,5 @@
-//! Arcs: what each input arc declares, what it hands the body, and the
-//! output arc, a place with its name and what it carries.
+//! Arcs: what each input arc declares, what it hands the transition
+//! function, and the output arc, a place with its name and what it carries.
 //!
 //! An input arc declares three things: what it does with tokens (take them,
 //! read them, or count them to hold its transition back), how many (a
@@ -8,7 +8,7 @@
 //! names cover it, each made from its place with `new`, given the rest by
 //! chainable methods, and named last with `named`:
 //!
-//! | arc | does | how many | body parameter | needs tokens present |
+//! | arc | does | how many | transition function parameter | needs tokens present |
 //! |---|---|---|---|---|
 //! | [`TakeArc<T>`] | takes, lent | 1 | [`Lent<T>`](Lent) | one its filter accepts |
 //! | [`TakeArc::list_of`] | takes, lent | `n`, 1 or more | `Vec<Lent<T>>`, oldest first | `n` its filter accepts |
@@ -47,14 +47,16 @@
 //! inputs that `#[derive(Inputs)]` generated, the field names its arc, and
 //! no name is written. Each mistake, an arc without a name in a tuple or a
 //! named arc in a struct of inputs, is a compile error. An inhibitor arc
-//! hands the body nothing, so it is in neither: it is added on the
-//! transition with
+//! hands the transition function nothing, so it is in neither: it is added
+//! on the transition with
 //! [`TransitionBuilder::inhibitor`](crate::TransitionBuilder::inhibitor),
-//! and comes after the body's inputs among the transition's input arcs. An
-//! **output arc** is a place with its name, [`PlaceRef::named`], an
-//! [`OutputArc`], which carries one new token each firing unless it
-//! declares how many and whose; in a struct of outputs its field names it,
-//! and a bare place there is an arc that declares nothing.
+//! and comes after the function's inputs among the transition's
+//! input arcs. An **output arc** is a place with its name,
+//! [`PlaceRef::named`], an [`OutputArc`], which carries one new token each
+//! firing unless it declares how many and whose; in a struct of outputs its
+//! field names it, and a bare place there is an arc that declares nothing.
+//! A [`Placement`](crate::Placement) names an output arc by its handle, an
+//! [`OutputArcRef`].
 //!
 //! A reset or a survey arc with a [least](ResetArc::at_least) holds its
 //! transition back until its place has that many tokens its filter
@@ -63,21 +65,21 @@
 //! at, when something is there costs no second transition guarded on the
 //! place being empty ([`ArcKind::requires_presence`]).
 //!
-//! A transition may take from one place through two or more take arcs,
-//! each with tokens of its own: it is enabled only while the
-//! place holds enough for every arc, and the arcs choose in declaration
-//! order, each the oldest tokens no arc before it chose. An inhibitor arc
-//! may share a place with any other arc of its transition, since it takes
-//! nothing. Every other arc beside another arc on its place is a
-//! [`BuildError::ArcCannotSharePlace`](crate::BuildError::ArcCannotSharePlace).
+//! Input arcs of one transition may share a place, each with tokens of its
+//! own: it is enabled only while the place holds enough for every arc. The
+//! arcs of a number choose in declaration order, each the oldest tokens no
+//! arc before it chose; then a reset arc takes what they leave, and a
+//! survey arc reads what is left. An inhibitor arc counts what is there
+//! before the firing. Two reset arcs, or two survey arcs, on one place are
+//! a [`BuildError::ArcCannotSharePlace`](crate::BuildError::ArcCannotSharePlace).
 //!
-//! A read arc lends the body tokens that stay in their place, from a share
-//! its firing holds until it lands: any number of
+//! A read arc lends the transition function tokens that stay in their
+//! place, from a share its firing holds until it lands: any number of
 //! firings may read one token at once, and an arc that takes passes over it
-//! meanwhile for the oldest free token. A token is
-//! changed by taking it and putting a new one back, or worked on where it
-//! stands by passing it on to its own place, where it keeps its id and its
-//! position ([`Lent::pass_on`]).
+//! meanwhile for the oldest free token. A token is changed by taking it and
+//! putting a new one back, or worked on where it stands by passing it on to
+//! its own place, where it keeps its id and its position
+//! ([`Lent::pass_on`]).
 //!
 //! One more kind of input is not an arc at all: [`Param<T>`](crate::Param)
 //! reads a value off the net rather than out of a place (DESIGN §10). It
@@ -87,18 +89,20 @@
 
 use std::any::TypeId;
 use std::fmt;
+use std::marker::PhantomData;
 
 use crate::arity::for_each_arity;
-use crate::erased::TakenToken;
-use crate::erased::{ErasedCursor, ErasedInput};
+use crate::erased::{ArcAddress, TakenToken};
+use crate::erased::{ErasedCursor, ErasedInput, OwnedCursor, OwnedInput};
 use crate::filter::{Filter, FilterOverAll};
 use crate::ids::{NetId, PlaceId, PlaceRef, TransitionId};
 use crate::lent::Lent;
+use crate::loan::{Loan, ReadLoan};
 use crate::place::into_value;
 use crate::reach::Reach;
 use crate::sealed::{
-    ArcSealed, ArcTupleSealed, CancelsOnTake, CountOnInhibitorOrOutput, FilterAllOnAll,
-    ListOfOnTakeOrRead, NameWrittenLast, ReachOnTake,
+    ArcSealed, ArcTupleSealed, AsyncArcSealed, CancelsOnTake, CountOnInhibitorOrOutput,
+    FilterAllOnAll, ListOfOnTakeOrRead, NameWrittenLast, ReachOnTake,
 };
 use crate::wiring::Extract;
 
@@ -116,12 +120,12 @@ use crate::wiring::Extract;
 pub enum Does {
     /// Takes its tokens out of the place: [`TakeArc`] and [`ResetArc`].
     Take,
-    /// Lends its tokens to the body where they lie, to look at:
-    /// [`ReadArc`] and [`SurveyArc`].
+    /// Lends its tokens to the transition function where they lie, to look
+    /// at: [`ReadArc`] and [`SurveyArc`].
     Read,
-    /// Hands the body nothing, and enables its transition only while its
-    /// place holds fewer than its count of tokens its filter accepts:
-    /// [`InhibitorArc`].
+    /// Hands the transition function nothing, and enables its transition
+    /// only while its place holds fewer than its count of tokens its filter
+    /// accepts: [`InhibitorArc`].
     Inhibit,
 }
 
@@ -129,14 +133,15 @@ pub enum Does {
 /// over as a list: the `count` of [`ArcKind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Count {
-    /// One token, handed to the body as it is: a [`TakeArc`] or a
-    /// [`ReadArc`] that declares no [`list_of`](TakeArc::list_of).
+    /// One token, handed to the transition function as it is: a [`TakeArc`]
+    /// or a [`ReadArc`] that declares no [`list_of`](TakeArc::list_of).
     One,
     /// A number of tokens, the literature's arc weight. For a [`TakeArc`]
     /// or a [`ReadArc`], declared with [`TakeArc::list_of`] or
-    /// [`ReadArc::list_of`], a 1 included: the body is handed a list. For
-    /// an [`InhibitorArc`], the number of tokens that holds its transition
-    /// back, 1 unless declared with [`InhibitorArc::count`].
+    /// [`ReadArc::list_of`], a 1 included: the transition function is
+    /// handed a list. For an [`InhibitorArc`], the number of tokens that
+    /// holds its transition back, 1 unless declared with
+    /// [`InhibitorArc::count`].
     Number(u32),
     /// Every token the place holds that the arc's filter accepts, of which
     /// at least `at_least` must be there: [`ResetArc`] and [`SurveyArc`].
@@ -263,8 +268,8 @@ impl ArcKind {
         }
     }
 
-    /// Whether this is an [`InhibitorArc`], which hands the body nothing
-    /// and takes no part in choosing tokens.
+    /// Whether this is an [`InhibitorArc`], which hands the transition
+    /// function nothing and takes no part in choosing tokens.
     pub(crate) fn inhibits(self) -> bool {
         self.does == Does::Inhibit
     }
@@ -281,16 +286,9 @@ impl ArcKind {
         self.consumes() && self.requires_presence()
     }
 
-    /// Whether this arc takes a number of tokens of its own, which is what
-    /// lets it read a place that another input arc of its transition reads:
-    /// a [`TakeArc`], with a [list](TakeArc::list_of) or not (DESIGN §4.4).
-    pub(crate) fn takes_a_number(self) -> bool {
-        self.does == Does::Take && self.count.weight().is_some()
-    }
-
-    /// Whether this arc gives its body one token rather than a list or
-    /// nothing, which is what a key can be read from: an arc that declares
-    /// no list, whatever it does with its token.
+    /// Whether this arc gives its transition function one token rather than
+    /// a list or nothing, which is what a key can be read from: an arc that
+    /// declares no list, whatever it does with its token.
     pub(crate) fn gives_one(self) -> bool {
         self.does != Does::Inhibit && self.count == Count::One
     }
@@ -328,7 +326,8 @@ impl ArcKind {
 /// nodes at all. The builder splits them (the arcs become
 /// [`TransitionInfo::inputs`](crate::TransitionInfo::inputs), the parameters
 /// [`TransitionInfo::params`](crate::TransitionInfo::params)) and keeps the
-/// tuple order beside them so that the body's arguments can be rebuilt in it.
+/// tuple order beside them so that the transition function's arguments can
+/// be rebuilt in it.
 ///
 /// [`ArcKind`] deliberately gains no variant for a parameter: a parameter is
 /// not a *kind of arc*, and everything that reads arcs (the enabling check,
@@ -354,16 +353,17 @@ pub enum InputSpec {
         net: NetId,
         /// The arc's filter, if it has one.
         filter: Option<Filter>,
-        /// The places of its tokens' nets the arc says its body changes
-        /// ([`reaching`](TakeArc::reaching)); empty for an arc that names
-        /// none.
+        /// The places of its tokens' nets the arc says its transition
+        /// function changes ([`reaching`](TakeArc::reaching)); empty for an
+        /// arc that names none.
         reaches: Vec<Reach>,
         /// Whether it cancels the firings reserved in the nets of the tokens
         /// it takes ([`cancels_reserved`](TakeArc::cancels_reserved)).
         cancels_reserved: bool,
     },
     /// A [`Param<T>`](crate::Param): no place, no net, just the name and
-    /// the type of the parameter whose value the body is handed a clone of.
+    /// the type of the parameter whose value the transition function is
+    /// handed a clone of.
     Param {
         /// The parameter's name.
         name: String,
@@ -374,8 +374,8 @@ pub enum InputSpec {
         /// [`BuildError::MissingParam`](crate::BuildError::MissingParam).
         type_name: &'static str,
     },
-    /// [`AskFiring`](crate::AskFiring): the body's own firing, no place
-    /// and no parameter.
+    /// [`AskFiring`](crate::AskFiring): the transition function's own
+    /// firing, no place and no parameter.
     Firing,
 }
 
@@ -605,9 +605,9 @@ fn is_one(count: &OutputCount) -> bool {
 /// The two directions are two variants rather than a `from`/`to` pair
 /// because they carry different things: an input arc carries the
 /// [kind](ArcKind) saying *how* the transition reads the place, and an
-/// output arc how many tokens it carries and whose. A body gives its result per
-/// output arc, by that name; a tuple's positions and a wiring struct's
-/// fields are the arcs in the order they are listed.
+/// output arc how many tokens it carries and whose. A transition function
+/// gives its result per output arc, by that name; a tuple's positions and a
+/// wiring struct's fields are the arcs in the order they are listed.
 ///
 /// With the `serde` feature it is `Serialize` (never `Deserialize`) in the
 /// core's id form, for logs and tests, tagged by direction under `"arc"`,
@@ -644,12 +644,12 @@ pub enum ArcInfo {
         /// `None` for an arc without one.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         filter: Option<Filter>,
-        /// The places of its tokens' nets that the arc says its body
-        /// changes, each with what the body puts there, as declared with
-        /// [`reaching`](TakeArc::reaching); empty for an arc that names
-        /// none, and with `serde` then not written. A drawing writes them on
-        /// the arc, and the body changes a net it is handed at these places
-        /// alone.
+        /// The places of its tokens' nets that the arc says its transition
+        /// function changes, each with what the function puts there, as
+        /// declared with [`reaching`](TakeArc::reaching); empty for an arc
+        /// that names none, and with `serde` then not written. A drawing
+        /// writes them on the arc, and the function changes a net it is
+        /// handed at these places alone.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
         reaches: Vec<Reach>,
         /// Whether, as its firing lands, it cancels every firing reserved in
@@ -662,7 +662,7 @@ pub enum ArcInfo {
     /// transition → place.
     Output {
         /// The arc's name, unique among its transition's outputs: what the
-        /// body gives its result for.
+        /// transition function gives its result for.
         name: String,
         /// The transition writing.
         transition: TransitionId,
@@ -683,15 +683,15 @@ pub enum ArcInfo {
     },
 }
 
-/// Takes a number of tokens from a place, oldest first; the body parameter
-/// is `T`. An **arc**, in the literature's word.
+/// Takes a number of tokens from a place, oldest first; the transition
+/// function parameter is `T`. An **arc**, in the literature's word.
 ///
 /// Made from its place with [`new`](TakeArc::new) and named last with
 /// [`named`](TakeArc::named); [`filter`](TakeArc::filter) has it
 /// take the oldest token a [`Filter`] accepts, wherever it stands, and
 /// leave every other token where it is, with its id;
 /// [`reaching`](TakeArc::reaching) names the ports of its tokens' nets its
-/// body writes.
+/// transition function writes.
 ///
 /// ```
 /// # use petritype::{Lent, NetBuilder, TakeArc};
@@ -735,7 +735,7 @@ pub enum ArcInfo {
 ///     .id();
 /// let mut net = b.build()?;
 ///
-/// assert!(!net.is_enabled(dance), "two ladies, no gentleman");
+/// assert!(!net.transition_status(dance).unwrap().enabled, "two ladies, no gentleman");
 /// net.put(ballroom, ("Ben".into(), "gentleman".into()));
 /// assert_eq!(net.fire_with(None, Launch::WAIT)?.map(|f| f.transition()), Some(dance));
 /// assert_eq!(net.count(ballroom.id()), 1, "Cleo waits");
@@ -751,8 +751,9 @@ pub enum ArcInfo {
 /// names", the transition's guard pairs the two,
 /// [`Guard::same_key`](crate::Guard::same_key).
 ///
-/// The body is lent the token ([`Lent`]), which the engine keeps: if the
-/// firing fails, the token is back where it was in its place, with its id.
+/// The transition function is lent the token ([`Lent`]), which the engine
+/// keeps: if the firing fails, the token is back where it was in its place,
+/// with its id.
 pub struct TakeArc<T> {
     place: PlaceRef<T>,
     filter: Option<Filter>,
@@ -761,8 +762,8 @@ pub struct TakeArc<T> {
 }
 
 /// Takes every token of a place, oldest first, or every token its
-/// [`filter`](ResetArc::filter) accepts; the body parameter is
-/// `Vec<Lent<T>>`. A **reset arc**, in the literature's word.
+/// [`filter`](ResetArc::filter) accepts; the transition function parameter
+/// is `Vec<Lent<T>>`. A **reset arc**, in the literature's word.
 ///
 /// With no least it takes whatever the place holds, nothing included, and
 /// never holds its transition back ([`ArcKind::requires_presence`] is
@@ -782,11 +783,11 @@ pub struct TakeArc<T> {
 /// its least counts what it may take. On a place with a minimum it no
 /// longer empties its place, as the literature's reset arc does.
 ///
-/// Firing takes the tokens as a take arc does, and lends them to the body:
-/// the firing's [`Launched`](crate::Event::Launched) names
-/// each of them, which may be none from this place, and a firing that fails
-/// has them back where they were, with their ids.
-/// With no least it does not count as consuming for
+/// Firing takes the tokens as a take arc does, and lends them to the
+/// transition function: the firing's [`Launched`](crate::Event::Launched)
+/// names each of them, which may be none from this place, and a firing that
+/// fails has them back where they were, with their ids. With no least it
+/// does not count as consuming for
 /// [`assert_no_source_transitions`](crate::NetBuilder::assert_no_source_transitions)
 /// or [`assert_acyclic`](crate::NetBuilder::assert_acyclic): a transition
 /// whose only input is such an arc fires for ever on an empty place.
@@ -840,8 +841,9 @@ pub struct ResetArc<T> {
     cancels_reserved: bool,
 }
 
-/// Lends the body a number of tokens of a place to look at, where they lie;
-/// the body parameter is `&T`. A **read arc**.
+/// Lends the transition function a number of tokens of a place to look at,
+/// where they lie; the function's parameter is `&T`. A **read
+/// arc**.
 ///
 /// Nothing moves, nothing is copied, and no event is emitted for the token,
 /// which keeps its id and its place; the firing's `consumed` does not name
@@ -851,13 +853,13 @@ pub struct ResetArc<T> {
 /// declared with [`place_no_clone`](crate::NetBuilder::place_no_clone) and
 /// on a place of net-carrying tokens
 /// ([`place_nested`](crate::NetBuilder::place_nested)). The firing holds a
-/// share of the token until it lands, and the body is lent it from there,
-/// so the body runs off the net like any other. The token is *being read*
-/// meanwhile: it stays in its place, other firings may read it too, and
-/// nothing changes it, takes it or runs the nets it carries until every
-/// reader has landed. An arc that takes passes over it for the oldest free
-/// token, and a transition that fits only tokens being read is enabled and
-/// cannot launch until one is free.
+/// share of the token until it lands, and the transition function is lent
+/// it from there, so the function runs off the net like any
+/// other. The token is *being read* meanwhile: it stays in its place, other
+/// firings may read it too, and nothing changes it, takes it or runs the
+/// nets it carries until every reader has landed. An arc that takes passes
+/// over it for the oldest free token, and a transition that fits only
+/// tokens being read is enabled and cannot launch until one is free.
 ///
 /// ```
 /// # use petritype::{Launch, Lent, NetBuilder, ReadArc, TakeArc};
@@ -889,9 +891,10 @@ pub struct ReadArc<T> {
     filter: Option<Filter>,
 }
 
-/// Lends the body every token of a place to look at, oldest first, zero or
-/// more, or every token its [`filter`](SurveyArc::filter) accepts; the body
-/// parameter is `Vec<&T>`, possibly empty. A **survey arc**.
+/// Lends the transition function every token of a place to look at, oldest
+/// first, zero or more, or every token its [`filter`](SurveyArc::filter)
+/// accepts; the function's parameter is `Vec<&T>`, possibly empty.
+/// A **survey arc**.
 ///
 /// With no least the arc is satisfied by an empty place
 /// ([`ArcKind::requires_presence`] is false); with
@@ -950,15 +953,15 @@ pub struct SurveyArc<T> {
 /// [filter](InhibitorArc::filter) accepts: 1 unless declared, so by default
 /// only while the place holds none. An **inhibitor arc**.
 ///
-/// It hands the body nothing, holds nothing and takes nothing, so it is no
-/// parameter of the body and no input of a tuple or a wiring: it is added
-/// on the transition with
+/// It hands the transition function nothing, holds nothing and takes
+/// nothing, so it is no parameter of the function and no input
+/// of a tuple or a wiring: it is added on the transition with
 /// [`TransitionBuilder::inhibitor`](crate::TransitionBuilder::inhibitor),
-/// named last like every arc, and stands after the body's inputs among the
-/// transition's input arcs. It counts every token in its place, a token
-/// another arc of the same firing is about to take included, as the
-/// marking stands before the firing; a token a firing in flight took is
-/// out of its place and is not counted.
+/// named last like every arc, and stands after the function's
+/// inputs among the transition's input arcs. It counts every token in its
+/// place, a token another arc of the same firing is about to take included,
+/// as the marking stands before the firing; a token a firing in flight took
+/// is out of its place and is not counted.
 ///
 /// Since it takes nothing, it may share its place with any other arc of
 /// its transition: "take a routine order while no urgent order waits".
@@ -987,7 +990,7 @@ pub struct SurveyArc<T> {
 ///
 /// net.put(orders, (1, false));
 /// net.put(orders, (2, true));
-/// assert!(!net.is_enabled(routine), "an urgent order waits");
+/// assert!(!net.transition_status(routine).unwrap().enabled, "an urgent order waits");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
@@ -1001,17 +1004,18 @@ pub struct InhibitorArc<T> {
 }
 
 /// A take or a read arc that declares a list, made by
-/// [`TakeArc::list_of`] (the body parameter is `Vec<Lent<T>>`) or
-/// [`ReadArc::list_of`] (`Vec<&T>`): the arc is given that many tokens, the
-/// literature's arc weight, the oldest its filter accepts, oldest first,
-/// and its transition is enabled only while that many are there.
+/// [`TakeArc::list_of`] (the transition function parameter is
+/// `Vec<Lent<T>>`) or [`ReadArc::list_of`] (`Vec<&T>`): the arc is given
+/// that many tokens, the literature's arc weight, the oldest its filter
+/// accepts, oldest first, and its transition is enabled only while that
+/// many are there.
 ///
 /// The number is a value, so it may come from data. A list of 1 is handed
-/// as a list, to the body and to a guard, a priority or a selector that
-/// asks for the arc, and is told from the arc that declares none in its
-/// net's topology ([`Count::Number`] against [`Count::One`]), on the wire
-/// and in a drawing; in everything that only counts tokens it is that arc.
-/// 0 is refused when the net is built
+/// as a list, to the transition function and to a guard, a priority or a
+/// selector that asks for the arc, and is told from the arc that declares
+/// none in its net's topology ([`Count::Number`] against [`Count::One`]),
+/// on the wire and in a drawing; in everything that only counts tokens it
+/// is that arc. 0 is refused when the net is built
 /// ([`BuildError::InvalidCount`](crate::BuildError::InvalidCount)). Two
 /// take arcs on one place, with a list or not, each take the oldest tokens
 /// no arc declared before them chose. A read arc with a list holds its
@@ -1033,7 +1037,7 @@ pub struct InhibitorArc<T> {
 ///     .id();
 /// let mut net = b.build()?;
 /// assert_eq!(net.fire_with(None, Launch::WAIT)?.map(|f| f.transition()), Some(bond));
-/// assert!(!net.is_enabled(bond), "one radical left");
+/// assert!(!net.transition_status(bond).unwrap().enabled, "one radical left");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct ListOf<A> {
@@ -1154,8 +1158,8 @@ named!(
 /// tokens one firing produces along it.
 ///
 /// A transition's outputs are a tuple of these, in the order of the elements
-/// the body returns: `(invoices.named("invoice"),)`. The name is unique
-/// among the transition's outputs.
+/// the transition function returns: `(invoices.named("invoice"),)`. The
+/// name is unique among the transition's outputs.
 ///
 /// An arc that declares nothing carries exactly one token each firing. It
 /// declares otherwise, after its name, with one of:
@@ -1199,10 +1203,10 @@ named!(
 /// ```
 ///
 /// What an arc declares is checked when the net is built, against its
-/// transition's input arcs and, where the body's type tells, against what
-/// the body returns for it; and again as each firing lands, which fails
-/// with a [`OutputRefused`](crate::OutputRefused) if its result does not
-/// keep to it.
+/// transition's input arcs and, where the transition function's type tells,
+/// against what it returns for it; and again as each
+/// firing lands, which fails with a [`OutputRefused`](crate::OutputRefused)
+/// if its result does not keep to it.
 ///
 /// In a struct of outputs that `#[derive(Outputs)]` generated, a field
 /// names its arc, so the arc is written without one:
@@ -1244,6 +1248,33 @@ impl<T> OutputArc<T> {
     /// The arc's name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// A handle to this arc, for a [`Placement`](crate::Placement) to put
+    /// tokens along: taken before the arc is handed to its transition, and
+    /// moved into the placement function that uses it.
+    ///
+    /// ```
+    /// # use petritype::{Lent, NetBuilder, Placement, PlacementFunction, TakeArc};
+    /// # let mut b = NetBuilder::new();
+    /// # let inbox = b.place::<u32>("Inbox");
+    /// # let small = b.place::<u32>("Small");
+    /// # let large = b.place::<u32>("Large");
+    /// let small = small.named("small").at_most(1);
+    /// let large = large.named("large").at_most(1);
+    /// let (to_small, to_large) = (small.arc_ref(), large.arc_ref());
+    /// b.transition(
+    ///     "Sort",
+    ///     (TakeArc::new(inbox).named("inbox"),),
+    ///     (small, large),
+    ///     (|n: Lent<u32>| *n).placement_function("by_size", move |n: u32| {
+    ///         let arc = if n < 10 { &to_small } else { &to_large };
+    ///         Placement::new().along(arc, n)
+    ///     }),
+    /// );
+    /// ```
+    pub fn arc_ref(&self) -> OutputArcRef<T> {
+        OutputArcRef::new(self.place, self.name.as_str())
     }
 
     /// The spec the builder records for this arc.
@@ -1331,6 +1362,95 @@ impl<T, Name> OutputArc<T, Name> {
     }
 }
 
+/// A handle to an output arc, for a [`Placement`](crate::Placement) to put
+/// tokens along: [`OutputArc::arc_ref`] for an arc of a tuple of
+/// outputs, and for a field of a struct of outputs that `#[derive(Outputs)]`
+/// generated, which names its arc, the method of that struct named for the
+/// field with `_arc_ref` after it, `arcs.heavy_arc_ref()`.
+///
+/// It names its arc by the arc's name and place, and carries the place's
+/// token type, so that a token of another type does not compile. As a firing
+/// lands, the arc is found among its transition's output arcs; a handle that
+/// names none of them, or a place of another net, fails the firing with a
+/// [`PlacementError`](crate::PlacementError).
+///
+/// A placement function is called for every firing, so a handle is used by
+/// reference:
+/// each token sent along it shares the handle's name and copies no string.
+/// Cloning a handle is as cheap, for one wanted in two transition
+/// functions.
+pub struct OutputArcRef<T> {
+    arc: ArcAddress,
+    /// As in [`PlaceRef`]: never `PhantomData<T>`, so that the handle is
+    /// `Send`, `Sync` and `Clone` whatever its token is.
+    marker: PhantomData<fn() -> T>,
+}
+
+impl<T> OutputArcRef<T> {
+    /// The handle of the arc named `name` into `place`.
+    pub(crate) fn new(place: PlaceRef<T>, name: &str) -> Self {
+        OutputArcRef {
+            arc: ArcAddress {
+                name: name.into(),
+                place: place.id(),
+                net: place.net(),
+            },
+            marker: PhantomData,
+        }
+    }
+
+    /// The arc's name.
+    pub fn name(&self) -> &str {
+        &self.arc.name
+    }
+
+    /// The place it writes to.
+    pub fn place(&self) -> PlaceRef<T> {
+        PlaceRef::new(self.arc.net, self.arc.place)
+    }
+
+    /// The arc, as a token sent along it is addressed.
+    pub(crate) fn address(&self) -> &ArcAddress {
+        &self.arc
+    }
+}
+
+impl<T> Clone for OutputArcRef<T> {
+    fn clone(&self) -> Self {
+        OutputArcRef {
+            arc: self.arc.clone(),
+            marker: PhantomData,
+        }
+    }
+}
+
+impl<T> fmt::Debug for OutputArcRef<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("OutputArcRef")
+            .field(&self.arc.name)
+            .field(&self.arc.place)
+            .field(&self.arc.net)
+            .field(&std::any::type_name::<T>())
+            .finish()
+    }
+}
+
+/// Two handles are one handle where they name one arc: the same name into
+/// the same place of the same net.
+impl<T> PartialEq for OutputArcRef<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.arc == other.arc
+    }
+}
+
+impl<T> Eq for OutputArcRef<T> {}
+
+impl<T> std::hash::Hash for OutputArcRef<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.arc.hash(state);
+    }
+}
+
 impl<T> TakeArc<T> {
     /// An arc that takes one token from `place`, the oldest; name it with
     /// [`named`](TakeArc::named), last, unless a wiring's field names it.
@@ -1351,12 +1471,12 @@ impl<T> TakeArc<T> {
     }
 
     /// Takes `count` tokens, the oldest its filter accepts, and hands them
-    /// to the body as `Vec<Lent<T>>`, oldest first: the arc weight. The
-    /// transition is enabled only while that many are there. A list of 1
-    /// takes as the arc without one, and hands its token in a list; 0 is
-    /// refused when the net is built
-    /// ([`BuildError::InvalidCount`](crate::BuildError::InvalidCount)).
-    /// See [`ListOf`].
+    /// to the transition function as `Vec<Lent<T>>`, oldest first: the arc
+    /// weight. The transition is enabled only while that many are there. A
+    /// list of 1 takes as the arc without one, and hands its token in a
+    /// list; 0 is refused when the net is built
+    /// ([`BuildError::InvalidCount`](crate::BuildError::InvalidCount)). See
+    /// [`ListOf`].
     pub fn list_of(self, count: u32) -> ListOf<Self> {
         ListOf { arc: self, count }
     }
@@ -1385,10 +1505,10 @@ impl<T> ResetArc<T> {
     /// Takes the tokens `choose` returns: a filter over all the tokens,
     /// named `name`, handed every token of the place free to the arc,
     /// oldest first, which returns the ones to use. The arc's
-    /// [least](ResetArc::at_least) counts what it returns, and the body is
-    /// handed them oldest first, whatever order they were returned in.
-    /// Every other token stays where it is. A second call replaces the
-    /// first, a [`filter`](ResetArc::filter) included.
+    /// [least](ResetArc::at_least) counts what it returns, and the
+    /// transition function is handed them oldest first, whatever order they
+    /// were returned in. Every other token stays where it is. A second call
+    /// replaces the first, a [`filter`](ResetArc::filter) included.
     ///
     /// Only an arc whose count is all has one, so it is written on a
     /// [`ResetArc`] or a [`SurveyArc`] and on no other arc. It returns
@@ -1460,12 +1580,13 @@ impl<T> ReadArc<T> {
         self
     }
 
-    /// Lends `count` tokens, the oldest its filter accepts, to the body as
-    /// `Vec<&T>`, oldest first: the arc weight. The transition is enabled
-    /// only while that many are there. A list of 1 reads as the arc without
-    /// one, and hands its token in a list; 0 is refused when the net is
-    /// built ([`BuildError::InvalidCount`](crate::BuildError::InvalidCount)).
-    /// See [`ListOf`].
+    /// Lends `count` tokens, the oldest its filter accepts, to the
+    /// transition function as `Vec<&T>`, oldest first: the arc weight. The
+    /// transition is enabled only while that many are there. A list of 1
+    /// reads as the arc without one, and hands its token in a list; 0 is
+    /// refused when the net is built
+    /// ([`BuildError::InvalidCount`](crate::BuildError::InvalidCount)). See
+    /// [`ListOf`].
     pub fn list_of(self, count: u32) -> ListOf<Self> {
         ListOf { arc: self, count }
     }
@@ -1492,8 +1613,8 @@ impl<T> SurveyArc<T> {
     /// Lends the tokens `choose` returns: a filter over all the tokens,
     /// named `name`, as [`ResetArc::filter_all`] has one, handed every
     /// token of the place, oldest first, which returns the ones to use; the
-    /// body is handed them oldest first. A second call replaces the first,
-    /// a [`filter`](SurveyArc::filter) included.
+    /// transition function is handed them oldest first. A second call
+    /// replaces the first, a [`filter`](SurveyArc::filter) included.
     pub fn filter_all<F>(mut self, name: impl Into<String>, choose: F) -> Self
     where
         T: 'static,
@@ -1579,7 +1700,8 @@ list_of!(TakeArc, ReadArc);
 
 impl<T> ListOf<TakeArc<T>> {
     /// The arc's [`reaching`](TakeArc::reaching): the places of its
-    /// tokens' nets the body changes. A second call replaces the first.
+    /// tokens' nets the transition function changes. A second call replaces
+    /// the first.
     pub fn reaching<R: Into<Reach>>(self, places: impl IntoIterator<Item = R>) -> Self {
         ListOf {
             arc: self.arc.reaching(places),
@@ -1653,16 +1775,17 @@ no_filter_all!(TakeArc<T>, ReadArc<T>, InhibitorArc<T>, ListOf<A>);
 macro_rules! reaching {
     ($($name:ident),*) => {$(
         impl<T> $name<T> {
-            /// Names the places of its tokens' nets the body changes, for
-            /// an arc on a place whose tokens carry nets
+            /// Names the places of its tokens' nets the transition function
+            /// changes, for an arc on a place whose tokens carry nets
             /// ([`place_nested`](crate::NetBuilder::place_nested)), where
-            /// its body goes inside them: a name, or a [`Reach`] that says
-            /// what the body puts and removes there. Only an arc that takes
-            /// has a reach: a body that reads a token only reads its net.
+            /// its function goes inside them: a name, or a [`Reach`] that
+            /// says what the function puts and removes there. Only an arc
+            /// that takes has a reach: a function that reads a token only
+            /// reads its net.
             ///
             /// The entries are carried on [`ArcInfo::Input`], on the wire as
             /// `reaches`, and a drawing shows them as arrows to and from
-            /// cells of the place the arc takes from. A body is held to
+            /// cells of the place the arc takes from. A function is held to
             /// them: it puts, removes or moves a token only at a place the
             /// arc names, in an exposed net or at a port of an encapsulated
             /// one
@@ -1670,11 +1793,10 @@ macro_rules! reaching {
             /// and puts and removes there what the entry allows
             /// ([`NetError::BeyondReach`](crate::NetError::BeyondReach),
             /// [`NetError::RemovalBeyondReach`](crate::NetError::RemovalBeyondReach)).
-            /// Naming a place the body
-            /// never changes, or one the net lacks, is no error, and a place
-            /// that is no port stays encapsulated whatever the arc names.
-            /// They name places of the nets the arc hands over, never of a
-            /// net inside one
+            /// Naming a place the function never changes, or one the net
+            /// lacks, is no error, and a place that is no port stays
+            /// encapsulated whatever the arc names. They name places of the
+            /// nets the arc hands over, never of a net inside one
             /// ([`EncapsulatedRefusal::Deeper`](crate::EncapsulatedRefusal::Deeper)).
             /// An arc on a place that holds no nets may not name any
             /// ([`BuildError::ReachIntoNoNets`](crate::BuildError::ReachIntoNoNets)),
@@ -1798,21 +1920,22 @@ impl<T> ListOf<ReadArc<T>> {
 /// of the arcs in this module, reading one place. The other implementor is
 /// [`Param<T>`](crate::Param), which reads a value off the net instead,
 /// with no place and no node in the diagram, and is here because the tuple
-/// of inputs is also the list of the body's parameters, and a parameter
-/// occupies one of those positions like anything else.
+/// of inputs is also the list of the transition function's parameters, and
+/// a parameter occupies one of those positions like anything else.
 ///
 /// Sealed: a [named](NamedArc) arc and [`Param<T>`](crate::Param) are the
 /// only implementors in this crate, and the bound exists so that a
 /// transition's inputs are checked at compile time: an arc in a tuple is
-/// named, and an arc without its name is not an input. What each one hands the body is the
-/// table at the top of this module, plus `T` for a `Param<T>`. The one
-/// implementor outside it is the wiring that `#[derive(Inputs)]` generates,
-/// a struct of inputs that wires several arcs in one position and hands
-/// the body the struct it was derived from; the derive reaches the engine
-/// half through a hidden module, which is the seal's one opening. The
-/// engine half (how an input describes itself to the builder and how its
-/// argument is taken out) is `ArcSealed`, so that this trait carries
-/// nothing a place arc and a parameter cannot both answer.
+/// named, and an arc without its name is not an input. What each one hands
+/// the transition function is the table at the top of this module, plus `T`
+/// for a `Param<T>`. The one implementor outside it is the wiring that
+/// `#[derive(Inputs)]` generates, a struct of inputs that wires several
+/// arcs in one position and hands the transition function the struct it was
+/// derived from; the derive reaches the engine half through a hidden
+/// module, which is the seal's one opening. The engine half (how an input
+/// describes itself to the builder and how its argument is taken out) is
+/// `ArcSealed`, so that this trait carries nothing a place arc and a
+/// parameter cannot both answer.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not an input arc",
     label = "not an input arc",
@@ -1820,7 +1943,7 @@ impl<T> ListOf<ReadArc<T>> {
             `TakeArc::new(p).named(\"order\")`, and so for `ResetArc`, `ReadArc` and \
             `SurveyArc`; `Param::<T>::named(..)` and `AskFiring` are the inputs that read no \
             place",
-    note = "a struct of such inputs, bound to a body's struct by field name, is the \
+    note = "a struct of such inputs, bound to a transition function's struct by field name, is the \
             `...Arcs` struct that `#[derive(Inputs)]` generates for it"
 )]
 pub trait InputArc: ArcSealed {}
@@ -1828,12 +1951,12 @@ pub trait InputArc: ArcSealed {}
 /// An input that can fill a field of type `V` in a struct of inputs: the
 /// bound on every field of the wiring `#[derive(Inputs)]` generates.
 ///
-/// A body may take its inputs as one struct with a field per input, bound
-/// to the net **by name**: the struct names no place and no kind of arc,
-/// so that one library function serves nets that read its inputs in
-/// different ways, and each net wires every field to any input whose
-/// argument is that field's type. This trait is "whose argument is that
-/// field's type", one impl per arc, as in the table at the top of this
+/// A transition function may take its inputs as one struct with a field per
+/// input, bound to the net **by name**: the struct names no place and no
+/// kind of arc, so that one library function serves nets that read its
+/// inputs in different ways, and each net wires every field to any input
+/// whose argument is that field's type. This trait is "whose argument is
+/// that field's type", one impl per arc, as in the table at the top of this
 /// module:
 ///
 /// | input | reads |
@@ -1850,7 +1973,7 @@ pub trait InputArc: ArcSealed {}
 /// A field of type `Lent<'a, T>` holds a loan of a token taken for one
 /// call, and a field of type `&'a T` or `Vec<&'a T>` borrows the tokens a
 /// read arc lends, which stay in their place; the struct then has the
-/// lifetime `'a`, and the body takes it as `Inputs<'_>`.
+/// lifetime `'a`, and the transition function takes it as `Inputs<'_>`.
 ///
 /// In a wiring the field names its arc, so an arc there has no name of its
 /// own: `TakeArc::new(orders)`, never `.named(..)`. Only an arc without a
@@ -1860,19 +1983,16 @@ pub trait InputArc: ArcSealed {}
 /// ```
 /// use petritype::{Inputs, Launch, Lent, NetBuilder, Param, SurveyArc, TakeArc};
 ///
-/// #[derive(Debug, Clone)]
-/// struct Rate(u32);
-///
 /// // The library side: no place and no arc in sight.
 /// #[derive(Inputs)]
 /// struct Pricing<'a> {
 ///     order: Lent<'a, u32>,
 ///     promos: Vec<&'a u32>,
-///     rate: Rate,
+///     rate: u32,
 /// }
 ///
 /// fn price(p: Pricing<'_>) -> (u32,) {
-///     (*p.order * p.rate.0 - p.promos.iter().copied().sum::<u32>(),)
+///     (*p.order * p.rate - p.promos.iter().copied().sum::<u32>(),)
 /// }
 ///
 /// // The net side: each field wired to an input that reads its type.
@@ -1880,7 +2000,7 @@ pub trait InputArc: ArcSealed {}
 /// let orders = b.place::<u32>("Orders");
 /// let promos = b.place::<u32>("Promos");
 /// let priced = b.place::<u32>("Priced");
-/// b.param("rate", Rate(3));
+/// b.param("rate", 3_u32);
 /// b.seed(orders, [10]);
 /// b.seed(promos, [1, 2]);
 /// b.transition(
@@ -2051,7 +2171,7 @@ impl<T: Send + Sync + 'static> ArcSealed for ResetArc<T> {
 }
 
 /// Lends the token from the firing's share, while it stays in its place: no
-/// `Clone` bound, and the body cannot change the token.
+/// `Clone` bound, and the transition function cannot change the token.
 impl<T: Send + Sync + 'static> ArcSealed for ReadArc<T> {
     type Arg<'a> = &'a T;
 
@@ -2147,6 +2267,115 @@ impl<A: ArcSealed> ArcSealed for NamedArc<A> {
 /// made by the arcs' `named`, so `A` is always an arc.
 impl<A: ArcSealed> InputArc for NamedArc<A> {}
 
+// What each arc hands an async function, owned: a `Loan` for a token
+// taken, a `ReadLoan` for one read, and a list of either where the arc
+// hands a function on a thread a list. The panics cannot happen, as in
+// `taken_token`: the engine builds the variant from the arc's own kind.
+
+/// The token a take arc took, as an owned loan.
+fn loaned<T>(input: OwnedInput) -> Loan<T> {
+    match input {
+        OwnedInput::Taken(taken) => Loan::new(taken.value, taken.ticket, taken.loaned),
+        other => panic!("expected one taken token for this arc, got {other:?}"),
+    }
+}
+
+/// Every token a reset arc or a take of a list took, oldest first, as owned
+/// loans.
+fn loaned_all<T>(input: OwnedInput) -> Vec<Loan<T>> {
+    match input {
+        OwnedInput::TakenMany(taken) => taken
+            .into_iter()
+            .map(|taken| Loan::new(taken.value, taken.ticket, taken.loaned))
+            .collect(),
+        other => panic!("expected every taken token for this arc, got {other:?}"),
+    }
+}
+
+/// The token a read arc reads, as an owned loan.
+fn read_loaned<T>(input: OwnedInput) -> ReadLoan<T> {
+    match input {
+        OwnedInput::Lent(token) => ReadLoan::new(token.value, token.loaned),
+        other => panic!("expected a lent token for this arc, got {other:?}"),
+    }
+}
+
+/// Every token a survey arc or a read of a list reads, oldest first, as
+/// owned loans.
+fn read_loaned_all<T>(input: OwnedInput) -> Vec<ReadLoan<T>> {
+    match input {
+        OwnedInput::LentMany(tokens) => tokens
+            .into_iter()
+            .map(|token| ReadLoan::new(token.value, token.loaned))
+            .collect(),
+        other => panic!("expected every token lent for this arc, got {other:?}"),
+    }
+}
+
+/// The value a parameter's input cloned, or the function's firing, owned.
+pub(crate) fn owned_value<T: Send + Sync + 'static>(input: OwnedInput) -> T {
+    match input {
+        OwnedInput::Token(token) => into_value::<T>(token),
+        other => panic!("expected an owned value, got {other:?}"),
+    }
+}
+
+impl<T: Send + Sync + 'static> AsyncArcSealed for TakeArc<T> {
+    type Owned = Loan<T>;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Loan<T> {
+        loaned(inputs.take())
+    }
+}
+
+impl<T: Send + Sync + 'static> AsyncArcSealed for ResetArc<T> {
+    type Owned = Vec<Loan<T>>;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Vec<Loan<T>> {
+        loaned_all(inputs.take())
+    }
+}
+
+impl<T: Send + Sync + 'static> AsyncArcSealed for ReadArc<T> {
+    type Owned = ReadLoan<T>;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> ReadLoan<T> {
+        read_loaned(inputs.take())
+    }
+}
+
+impl<T: Send + Sync + 'static> AsyncArcSealed for SurveyArc<T> {
+    type Owned = Vec<ReadLoan<T>>;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Vec<ReadLoan<T>> {
+        read_loaned_all(inputs.take())
+    }
+}
+
+impl<T: Send + Sync + 'static> AsyncArcSealed for ListOf<TakeArc<T>> {
+    type Owned = Vec<Loan<T>>;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Vec<Loan<T>> {
+        loaned_all(inputs.take())
+    }
+}
+
+impl<T: Send + Sync + 'static> AsyncArcSealed for ListOf<ReadArc<T>> {
+    type Owned = Vec<ReadLoan<T>>;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> Vec<ReadLoan<T>> {
+        read_loaned_all(inputs.take())
+    }
+}
+
+impl<A: AsyncArcSealed> AsyncArcSealed for NamedArc<A> {
+    type Owned = A::Owned;
+
+    fn extract_owned(inputs: &mut OwnedCursor<'_>) -> A::Owned {
+        A::extract_owned(inputs)
+    }
+}
+
 // What each arc reads, for a field of a struct of inputs: the public
 // `Reads` and its engine half `Extract`, one pair per arc, with the bounds
 // of the arc's `ArcSealed` impl. Written out rather than generated, so
@@ -2214,17 +2443,17 @@ impl<'a, T: Send + Sync + 'static> Extract<'a, Vec<&'a T>> for ListOf<ReadArc<T>
 /// [`NetBuilder::transition`](crate::NetBuilder::transition). A single arc
 /// still goes in a tuple, as in `(TakeArc::new(inbox).named("n"),)`, because the
 /// tuple is what carries the arity, and a [`Param<T>`](crate::Param) may
-/// stand anywhere in it: the tuple is the body's parameter list, in order.
-/// So may a struct of arcs that `#[derive(Inputs)]` generated, which is one
-/// position however many arcs it wires.
+/// stand anywhere in it: the tuple is the transition function's parameter
+/// list, in order. So may a struct of arcs that `#[derive(Inputs)]`
+/// generated, which is one position however many arcs it wires.
 ///
 /// A lone struct of arcs goes in a tuple too, `(PricingArcs { .. },)`,
 /// like a lone arc. Accepting either alone would take a blanket impl for
 /// any [`InputArc`] beside the tuples', and with two impls in reach of
 /// every input tuple the compiler stops saying which input is wrong: a
 /// place handle in the tuple would be reported as "not a tuple", and a
-/// body that returns the wrong number of outputs as a mismatch of its
-/// parameters.
+/// transition function that returns the wrong number of outputs as a
+/// mismatch of its parameters.
 #[diagnostic::on_unimplemented(
     message = "a transition's inputs must be a tuple of input arcs",
     label = "not a tuple of input arcs",
@@ -2436,6 +2665,33 @@ mod tests {
         assert_arc::<SurveyArc<Rc<u32>>>();
         assert_arc::<OutputArc<Rc<u32>>>();
         assert_arc::<OutputArc<Rc<u32>, ()>>();
+        assert_arc::<OutputArcRef<Rc<u32>>>();
+    }
+
+    /// A handle names its arc by name and place, with its net, and two
+    /// handles of one arc are equal however each was taken.
+    #[test]
+    fn an_output_arc_s_handle_names_it_by_name_and_place() {
+        let red = PlaceRef::<u32>::new(NetId(4), PlaceId(2));
+        let blue = PlaceRef::<u32>::new(NetId(4), PlaceId(3));
+        let arc = red.named("red").at_most(1);
+        let handle = arc.arc_ref();
+        assert_eq!(handle.name(), "red");
+        assert_eq!(handle.place(), red);
+        assert_eq!(
+            handle,
+            arc.clone().count(2).arc_ref(),
+            "what it declares is no part of it"
+        );
+        assert_eq!(handle.clone(), handle);
+        assert_ne!(handle, red.named("crimson").arc_ref());
+        assert_ne!(handle, blue.named("red").arc_ref());
+        let elsewhere = PlaceRef::<u32>::new(NetId(5), PlaceId(2));
+        assert_ne!(handle, elsewhere.named("red").arc_ref());
+        assert_eq!(
+            format!("{handle:?}"),
+            "OutputArcRef(\"red\", PlaceId(2), NetId(4), \"u32\")"
+        );
     }
 
     /// Every kind an arc can declare in this version, in the order of the
@@ -2531,10 +2787,6 @@ mod tests {
             ]
         );
         assert_eq!(kinds(ArcKind::takes_every), ["ResetArc 1", "ResetArc 0"]);
-        assert_eq!(
-            kinds(ArcKind::takes_a_number),
-            ["TakeArc", "TakeArc list_of 1", "TakeArc list_of 3"]
-        );
         assert_eq!(
             kinds(ArcKind::inhibits),
             ["InhibitorArc", "InhibitorArc count 2"]
@@ -2666,8 +2918,8 @@ mod tests {
     }
 
     /// A tuple may mix the two kinds of input, and it describes them in the
-    /// order they were written, which is the order the body's parameters
-    /// are in.
+    /// order they were written, which is the order the transition
+    /// function's parameters are in.
     #[test]
     fn a_tuple_may_mix_arcs_and_parameters() {
         #[derive(Clone)]

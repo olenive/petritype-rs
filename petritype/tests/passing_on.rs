@@ -8,17 +8,17 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use petritype::{
-    Distribution, Does, Event, FailureKind, Filter, FiringId, Guard, InputToken, Launch, Lent, Net,
-    NetBuilder, NetError, Out, OutputArc, OutputFault, OutputRefused, Outputs, PassOn, PassOnAll,
-    PlaceRef, PlacedToken, Query, ResetArc, TakeArc, TokenId,
+    Does, Event, FailureKind, Filter, FiringId, Guard, InputToken, Launch, Lent, Net, NetBuilder,
+    NetError, Out, OutputArc, OutputFault, OutputRefused, Outputs, PassOn, PassOnAll, PlaceRef,
+    PlacedToken, Placement, PlacementFunction, Query, ResetArc, TakeArc, TokenId,
 };
 
 mod support;
 use support::gate::{Gate, InTurn};
 use support::{UNTIMED, Waiting, timeless};
 
-/// Room for every body a test here holds in flight at once: no test here
-/// is about the capacity in threads.
+/// Room for every transition function a test here holds in flight at once:
+/// no test here is about the thread limit.
 const ROOM: Launch = Launch {
     threads: NonZeroUsize::new(8),
     wait: false,
@@ -93,14 +93,15 @@ fn board_both(net: &mut Net, quay: PlaceRef<Car>) -> TokenId {
 
 // ----- back to its own place, where it stood ------------------------------------
 
-/// How a body passes the token, or the tokens, it took from `Yard` on.
+/// How a transition function passes the token, or the tokens, it took from
+/// `Yard` on.
 #[derive(Debug, Clone, Copy)]
 enum Form {
     Alone,
     Optional,
     BesideNew,
     Wiring,
-    Distributed,
+    Placed,
     AllOfAList,
     PartOfAList,
 }
@@ -148,10 +149,16 @@ fn yard(form: Form, to_yard: bool) -> (Net, PlaceRef<u32>, PlaceRef<u32>) {
             },
             |n: Lent<u32>| Back { yard: n.pass_on() },
         ),
-        Form::Distributed => {
-            b.transition("Back", (two().named("n"),), output, move |n: Lent<u32>| {
-                Distribution::new().to(to, n.pass_on())
-            })
+        Form::Placed => {
+            let along = output.0.arc_ref();
+            b.transition(
+                "Back",
+                (two().named("n"),),
+                output,
+                (|n: Lent<u32>| n.pass_on()).placement_function("back", move |n: PassOn<u32>| {
+                    Placement::new().along(&along, n)
+                }),
+            )
         }
         Form::AllOfAList => b.transition(
             "Back",
@@ -185,7 +192,7 @@ fn a_token_passed_on_to_its_own_place_keeps_its_position_in_every_form() {
         Form::Alone,
         Form::Optional,
         Form::Wiring,
-        Form::Distributed,
+        Form::Placed,
         Form::AllOfAList,
         Form::PartOfAList,
     ] {
@@ -441,8 +448,8 @@ fn through_a_port_a_token_takes_an_id_of_the_net_it_enters() {
 /// With ids out of order, a failed firing puts what it took back where it
 /// stood, not where its id would put it: a firing that fails at once, and
 /// two in flight that fail in the opposite order to their launches with a
-/// token put in meanwhile. Each body waits at a gate of its own, so that
-/// the test chooses the order.
+/// token put in meanwhile. Each transition function waits at a gate of its
+/// own, so that the test chooses the order.
 #[test]
 fn a_failed_firing_leaves_a_token_where_it_stood_whatever_its_id() {
     let mut b = NetBuilder::new();

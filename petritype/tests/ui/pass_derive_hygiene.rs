@@ -83,7 +83,13 @@ struct F1 {
 /// A field type with a `for<'a>` of its own.
 #[derive(petritype::Inputs)]
 struct Hooked {
-    hook: for<'a> fn(&'a u32) -> u32,
+    hook: std::marker::PhantomData<for<'a> fn(&'a u32) -> u32>,
+}
+
+type Hook = std::marker::PhantomData<for<'a> fn(&'a u32) -> u32>;
+
+fn call(_: Hook, n: &u32) -> u32 {
+    double(n)
 }
 
 /// A field `#[cfg]` leaves out names a type that does not exist.
@@ -108,7 +114,7 @@ fn main() {
     let smalls = b.place::<u8>("Smalls");
     b.seed(ns, [1, 2, 3, 4]);
     b.param("n", 5_u32);
-    b.param("hook", double as for<'a> fn(&'a u32) -> u32);
+    b.param("hook", Hook::default());
     b.transition(
         "Bare",
         (bare::PricingArcs { order: TakeArc::new(ns) },),
@@ -140,7 +146,7 @@ fn main() {
         "Hook",
         (HookedArcs { hook: Param::named("hook") }, TakeArc::new(ns).named("ns")),
         (ns.named("ns"),),
-        |h: Hooked, n: Lent<u32>| ((h.hook)(&n),),
+        |h: Hooked, n: Lent<u32>| (call(h.hook, &n),),
     );
     b.transition(
         "Configured",

@@ -1,22 +1,23 @@
 //! Integration tests for encapsulated nets (DESIGN §6.9): every net takes tokens
 //! from outside it only at its ports, unless it declares itself exposed, and
-//! an encapsulated net shields the nets inside it from the program. A body
-//! writes into the net of a token it takes through the loan, which has no knobs;
-//! a body held to its arc's reach is in `tests/reaches.rs`.
+//! an encapsulated net shields the nets inside it from the program. A
+//! transition function writes into the net of a token it takes through the
+//! loan, which has no knobs; a function held to its arc's reach is in
+//! `tests/reaches.rs`.
 //!
-//! One test, or a few, per line of the rule: who is outside (a body by each
-//! arc kind that takes a token's net, the program by each method,
+//! One test, or a few, per line of the rule: who is outside (a function by
+//! each arc kind that takes a token's net, the program by each method,
 //! `nested_scope`, `subnet_scope`, an erased `Command`), a net two levels
-//! down, an exposed net, a net with no port, a window of a net a body holds,
-//! the nets inside an encapsulated net, and each thing that stays allowed
-//! (reading, stepping, the whole-state acts, the program's knobs and firing
-//! by name, a net's own control, its seeds and its own firings), and a
-//! token a firing uses up, which is held by nothing when it drops. The
-//! Python cases Rust cannot express are those of a net reached outside the
-//! scopes: a net put into a place's list directly, one held in flight by a
-//! body, one whose outer net is gone, a subnet swapped for another, and a
-//! copy made by `deepcopy` or `pickle`. The runner's `inject` is tested in
-//! `petritype-runner`.
+//! down, an exposed net, a net with no port, a window of a net a function
+//! holds, the nets inside an encapsulated net, and each thing that stays
+//! allowed (reading, stepping, the whole-state acts, the program's knobs
+//! and firing by name, a net's own control, its seeds and its own firings),
+//! and a token a firing uses up, which is held by nothing when it drops.
+//! The Python cases Rust cannot express are those of a net reached outside
+//! the scopes: a net put into a place's list directly, one held in flight
+//! by a function, one whose outer net is gone, a subnet swapped for
+//! another, and a copy made by `deepcopy` or `pickle`. The runner's
+//! `inject` is tested in `petritype-runner`.
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -27,8 +28,8 @@ use petritype::drivers::{self, Limits, Mode};
 use petritype::{
     CarriedNet, Command, CommandError, Does, EncapsulatedRefusal, Event, FailureKind, Filter,
     FiringFailed, FiringId, InhibitorArc, InputToken, Lent, Nested, Net, NetBuilder, NetError,
-    NetId, PassOn, PathStep, PlaceRef, PlacedToken, ReadArc, ResetArc, Stepping, TakeArc, TieBreak,
-    TransitionId, Waited,
+    NetId, PassOn, PathStep, PlaceRef, PlacedToken, PlacementFunction, Reach, ReadArc, ResetArc,
+    Stepping, TakeArc, TieBreak, TransitionId, Waited,
 };
 
 mod support;
@@ -39,6 +40,7 @@ use support::{Waiting, timeless};
 
 /// A parameter of a unit, for the knobs.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Speed(u32);
 
 /// A unit, a net a token carries: `Orders In`, a port unless `port` is
@@ -96,8 +98,9 @@ fn order(unit: &mut Net) {
     unit.put(orders, "Advance".to_owned());
 }
 
-/// [`order`] into a net a body took: the write lands with the firing, and
-/// a refusal fails the firing whatever the body makes of it.
+/// [`order`] into a net a transition function took: the write lands with
+/// the firing, and a refusal fails the firing whatever the function makes
+/// of it.
 fn order_carried(unit: &CarriedNet<'_>) {
     let _ = unit.put(place(unit, "Orders In"), "Advance".to_owned());
 }
@@ -795,7 +798,7 @@ fn a_net_two_levels_down_is_under_its_own_rule_whoever_reaches_it() {
     assert!(matches!(refused, Err(NetError::EncapsulatedNet { .. })));
 }
 
-// ----- a body, by each arc kind that takes a token's net --------------------
+// ----- a transition function, by each arc kind that takes a token's net -----
 
 /// Fires the field's own transition once and gives back how it went: the
 /// unit inside has nothing to fire.
@@ -814,7 +817,7 @@ fn failed_encapsulated(result: Result<Option<TransitionId>, NetError>) -> Firing
 }
 
 #[test]
-fn a_take_arc_body_reaches_the_same_net_under_the_same_rule() {
+fn a_transition_function_through_a_take_arc_reaches_the_same_net_under_the_same_rule() {
     type Write = fn(&CarriedNet<'_>);
     for (write, lands) in [
         (order_carried as Write, true),
@@ -839,7 +842,8 @@ fn a_take_arc_body_reaches_the_same_net_under_the_same_rule() {
         } else {
             failed_encapsulated(result);
             // The unit is back in its place after the failure, with its
-            // net as it was: the order the body wrote first did not land.
+            // net as it was: the order the transition function wrote first
+            // did not land.
             assert_eq!(net.count(field), 1);
             assert_eq!(strings(front(&net), "Orders In"), Vec::<String>::new());
         }
@@ -847,7 +851,7 @@ fn a_take_arc_body_reaches_the_same_net_under_the_same_rule() {
 }
 
 #[test]
-fn the_body_of_a_take_arc_with_a_filter_is_held_to_the_ports() {
+fn the_transition_function_through_a_take_arc_with_a_filter_is_held_to_the_ports() {
     type Write = fn(&CarriedNet<'_>);
     for (write, lands) in [
         (order_carried as Write, true),
@@ -877,14 +881,14 @@ fn the_body_of_a_take_arc_with_a_filter_is_held_to_the_ports() {
 }
 
 #[test]
-fn the_body_of_a_reset_arc_with_a_least_or_none_is_held_to_the_ports() {
+fn the_transition_function_through_a_reset_arc_with_a_least_or_none_is_held_to_the_ports() {
     for no_least in [false, true] {
         type Write = fn(&CarriedNet<'_>);
         for (write, lands) in [
             (order_carried as Write, true),
             (order_then_note_carried, false),
         ] {
-            let body = move |units: Vec<Lent<Net>>| {
+            let function = move |units: Vec<Lent<Net>>| {
                 units.iter().for_each(|unit| write(&unit.net()));
                 (units.into_iter().map(Lent::pass_on).collect::<Vec<_>>(),)
             };
@@ -895,7 +899,7 @@ fn the_body_of_a_reset_arc_with_a_least_or_none_is_held_to_the_ports() {
                         "Reach",
                         (arc,),
                         (field.named("field").passing_on("field"),),
-                        body,
+                        function,
                     );
                 } else {
                     let arc = ResetArc::new(field)
@@ -906,7 +910,7 @@ fn the_body_of_a_reset_arc_with_a_least_or_none_is_held_to_the_ports() {
                         "Reach",
                         (arc,),
                         (field.named("field").passing_on("field"),),
-                        body,
+                        function,
                     );
                 }
             });
@@ -922,7 +926,7 @@ fn the_body_of_a_reset_arc_with_a_least_or_none_is_held_to_the_ports() {
 }
 
 #[test]
-fn a_read_arc_body_reads_an_encapsulated_net_s_private_places() {
+fn a_transition_function_through_a_read_arc_reads_an_encapsulated_net_s_private_places() {
     let mut b = NetBuilder::new();
     let orders = b.place::<String>("Orders In");
     let notes = b.place::<String>("Notes");
@@ -947,7 +951,7 @@ fn a_read_arc_body_reads_an_encapsulated_net_s_private_places() {
 }
 
 #[test]
-fn a_body_that_drops_the_refusal_fails_all_the_same() {
+fn a_transition_function_that_drops_the_refusal_fails_all_the_same() {
     let mut net = field_of(unit(), |b, field| {
         b.transition(
             "Reach",
@@ -1027,13 +1031,1067 @@ fn a_failed_firing_restores_what_any_failure_restores_and_logs_the_refusal() {
     assert!(failure.contains("\"Notes\""), "{failure}");
     assert_eq!(
         kind,
-        FailureKind::Body,
-        "the body broke the rule, which is found when it returns: a failure of the body, not of its result"
+        FailureKind::TransitionFunction,
+        "the function broke the rule, which is found when it returns: a failure of the function, not of its result"
     );
 }
 
+// ----- a refused write, and a failure after it ---------------------------------
+
+/// What `File`'s function does after it puts a note into the unit's
+/// `Notes`, or would have.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Then {
+    /// Hands the unit back and returns receipt 7, which its placement
+    /// function places along `receipt`.
+    Files,
+    /// Returns `Err`: the pen broke.
+    Errs,
+    /// Panics: the pen broke.
+    Panics,
+    /// Returns receipt 7, and its placement function panics.
+    PlacementPanics,
+    /// Returns receipt 7, which its placement function places along
+    /// `stray`, an output arc of `Stray` and not of `File`.
+    Strays,
+    /// Passes the refusal on with `?`.
+    PassesOn,
+    /// Unwraps the refusal.
+    Unwraps,
+    /// Keeps the refusal, and passes it on, wrapped, once it has done what
+    /// it does meanwhile.
+    PassesOnLater,
+}
+
+/// How `File`'s function fails: the pen broke, or a write was refused.
+#[derive(Debug)]
+enum Filing {
+    PenBroke,
+    Refused(NetError),
+}
+
+impl fmt::Display for Filing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Filing::PenBroke => f.write_str("the pen broke"),
+            Filing::Refused(refusal) => write!(f, "could not file: {refusal}"),
+        }
+    }
+}
+
+impl std::error::Error for Filing {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Filing::PenBroke => None,
+            Filing::Refused(refusal) => Some(refusal),
+        }
+    }
+}
+
+impl From<NetError> for Filing {
+    fn from(refusal: NetError) -> Filing {
+        Filing::Refused(refusal)
+    }
+}
+
+/// `Field` holding an encapsulated unit, `Receipts`, `Elsewhere` and an
+/// empty `Pens`. `File` takes the unit, reaching its port `Orders In`, and,
+/// where `writes`, puts a note into its `Notes`, which is no port, and goes
+/// on; then does as `then` says, its placement function placing the unit
+/// back along `field` and its receipt along `receipt`. `Stray` takes a pen
+/// and puts it into `Elsewhere`, and never fires. `File` has `tries`, the
+/// next at once, runs inline where `inline`, and counts its calls.
+fn filing(
+    writes: bool,
+    then: Then,
+    tries: u32,
+    inline: bool,
+) -> (Net, TransitionId, Arc<std::sync::atomic::AtomicU32>) {
+    filing_with(writes, then, tries, inline, Meanwhile::default())
+}
+
+/// What `File` does after its write, before it ends as it is told, and
+/// the clock and limits it runs on: nothing, on the net's own, unless set.
+#[derive(Default)]
+struct Meanwhile {
+    clock: Option<petritype::Clock>,
+    does: Option<Arc<dyn Fn() + Send + Sync>>,
+    limits: Option<Declare>,
+}
+
+/// What declares more of `File`.
+type Declare = Box<dyn FnOnce(&mut petritype::TransitionBuilder<'_>)>;
+
+/// [`filing`], `File` doing `meanwhile` after its write.
+fn filing_with(
+    writes: bool,
+    then: Then,
+    tries: u32,
+    inline: bool,
+    meanwhile: Meanwhile,
+) -> (Net, TransitionId, Arc<std::sync::atomic::AtomicU32>) {
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counted = Arc::clone(&calls);
+    let mut file = None;
+    let Meanwhile {
+        clock,
+        does,
+        limits,
+    } = meanwhile;
+    let net = field_of(unit(), |b, field| {
+        if let Some(clock) = clock {
+            b.clock(clock);
+        }
+        let receipts = b.place::<u32>("Receipts");
+        let elsewhere = b.place::<u32>("Elsewhere");
+        let pens = b.place::<u32>("Pens");
+        let (back, receipt, stray) = (
+            field.named("field").passing_on("field"),
+            receipts.named("receipt"),
+            elsewhere.named("stray"),
+        );
+        let (to_field, to_receipts, astray) = (back.arc_ref(), receipt.arc_ref(), stray.arc_ref());
+        b.transition(
+            "Stray",
+            (TakeArc::new(pens).named("pen"),),
+            (stray,),
+            |pen: Lent<u32>| (*pen,),
+        );
+        let mut declared = b.transition(
+            "File",
+            (TakeArc::new(field).reaching(["Orders In"]).named("field"),),
+            (back, receipt),
+            (move |unit: Lent<Net>| -> Result<(PassOn<Net>, u32), Filing> {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut kept = None;
+                if writes {
+                    let carried = unit.net();
+                    let put = carried.put(place(&carried, "Notes"), "Forged".to_owned());
+                    match then {
+                        Then::PassesOn => put?,
+                        Then::Unwraps => put.unwrap(),
+                        Then::PassesOnLater => kept = put.err(),
+                        _ => drop(put),
+                    }
+                }
+                if let Some(does) = &does {
+                    does();
+                }
+                match (then, kept) {
+                    (Then::Errs, _) => Err(Filing::PenBroke),
+                    (Then::Panics, _) => panic!("the pen broke"),
+                    (_, Some(refusal)) => Err(Filing::Refused(refusal)),
+                    _ => Ok((unit.pass_on(), 7)),
+                }
+            })
+            .placement_function("file", move |(unit, receipt): (PassOn<Net>, u32)| {
+                let placed = petritype::Placement::new().along(&to_field, unit);
+                match then {
+                    Then::PlacementPanics => panic!("no tray for receipt {receipt}"),
+                    Then::Strays => placed.along(&astray, receipt),
+                    _ => placed.along(&to_receipts, receipt),
+                }
+            }),
+        );
+        if tries > 1 {
+            declared
+                .tries(tries)
+                .wait_between_tries(petritype::Timing::after(std::time::Duration::ZERO));
+        }
+        if inline {
+            declared.inline();
+        }
+        if let Some(limits) = limits {
+            limits(&mut declared);
+        }
+        file = Some(declared.id());
+    });
+    (net, file.expect("File"), calls)
+}
+
+/// What `File` says it did when its placement function sends the receipt
+/// along `stray`.
+fn strays(net: &Net, file: TransitionId) -> String {
+    let elsewhere = net.place_named("Elsewhere").expect("Elsewhere");
+    format!(
+        "transition \"File\" ({file:?}) placed a token along arc \"stray\" into place \
+         \"Elsewhere\" ({elsewhere:?}), which is not one of its output arcs"
+    )
+}
+
+/// What `File` failed with, fired by name and waited for, and what its
+/// `Failed` said; the unit is back in `Field`, and nothing was placed.
+fn file_once(net: &mut Net, file: TransitionId) -> (FiringFailed, String) {
+    net.record_events(true);
+    let failed = failed_with(net.fire_and_wait(file).expect_err("File fails"));
+    let told = net
+        .drain_events()
+        .find_map(|event| match event {
+            Event::Failed { error, .. } => Some(error),
+            _ => None,
+        })
+        .expect("a Failed");
+    assert_eq!(net.count(net.place_named("Field").expect("Field")), 1);
+    for empty in ["Receipts", "Elsewhere"] {
+        assert_eq!(net.count(net.place_named(empty).expect("a place")), 0);
+    }
+    (failed, told)
+}
+
+/// A transition function that goes on after a write refused to it fails
+/// with the refusal, of its kind, whatever came after; what failed after
+/// it, the function itself, its placement function or its result, is kept
+/// beside it and told after it, on a thread and inline alike.
 #[test]
-fn a_body_on_another_thread_is_held_to_the_ports() {
+fn a_failure_after_a_refused_write_is_told_after_the_refusal() {
+    for inline in [false, true] {
+        let stray = {
+            let (net, file, _) = filing(true, Then::Strays, 1, inline);
+            strays(&net, file)
+        };
+        for (then, kind, later) in [
+            (
+                Then::Errs,
+                FailureKind::TransitionFunction,
+                "its transition function failed: the pen broke".to_owned(),
+            ),
+            (
+                Then::Panics,
+                FailureKind::TransitionFunction,
+                "its transition function failed: panicked: the pen broke".to_owned(),
+            ),
+            (
+                Then::PlacementPanics,
+                FailureKind::PlacementFunction,
+                "its placement function failed: panicked: no tray for receipt 7".to_owned(),
+            ),
+            (
+                Then::Strays,
+                FailureKind::Unplaced,
+                format!("its result could not be placed: {stray}"),
+            ),
+        ] {
+            let case = format!("{then:?}, inline {inline}");
+            let (mut net, file, _) = filing(true, then, 1, inline);
+            let (failed, told) = file_once(&mut net, file);
+            assert_eq!(
+                failed.kind,
+                FailureKind::TransitionFunction,
+                "{case}: the refusal's"
+            );
+            assert!(
+                matches!(refusal(&failed), NetError::EncapsulatedNet { place, .. } if place.as_deref() == Some("Notes")),
+                "{case}: {failed}"
+            );
+            let after = failed.later.as_ref().expect("a later failure");
+            assert_eq!(after.kind, kind, "{case}");
+            assert_eq!(after.to_string(), later, "{case}");
+            let both = format!("{}; then {later}", failed.error);
+            assert_eq!(failed.error_text(), both, "{case}");
+            assert_eq!(told, both, "{case}: the Failed says both, in order");
+            assert!(
+                failed.to_string().ends_with(&format!(" failed: {both}")),
+                "{case}: {failed}"
+            );
+        }
+    }
+}
+
+/// The text a caller names nets in gives both failures too, each in its
+/// own words.
+#[test]
+fn a_failure_after_a_refused_write_is_told_after_it_in_the_caller_s_words() {
+    let (mut net, file, _) = filing(true, Then::Errs, 1, false);
+    net.record_events(true);
+    let _ = net.fire_and_wait(file);
+    let told = net
+        .drain_events_naming(|_| "the unit".to_owned())
+        .into_iter()
+        .find_map(|event| match event {
+            Event::Failed { error, .. } => Some(error),
+            _ => None,
+        })
+        .expect("a Failed");
+    assert!(
+        told.starts_with("cannot put a token into \"Notes\" from outside the unit,"),
+        "{told}"
+    );
+    assert!(
+        told.ends_with("; then its transition function failed: the pen broke"),
+        "{told}"
+    );
+}
+
+/// A refused write alone fails the firing as before, with nothing after
+/// it, also where the result could have been placed; and a failure with no
+/// refused write before it is told alone, of its own kind.
+#[test]
+fn a_refused_write_alone_and_a_failure_alone_are_told_alone() {
+    let (mut net, file, _) = filing(true, Then::Files, 1, false);
+    let (failed, told) = file_once(&mut net, file);
+    assert_eq!(failed.kind, FailureKind::TransitionFunction);
+    assert!(failed.later.is_none(), "{failed}");
+    assert_eq!(told, failed.error.to_string());
+    assert!(matches!(refusal(&failed), NetError::EncapsulatedNet { .. }));
+
+    for (then, kind) in [
+        (Then::Errs, FailureKind::TransitionFunction),
+        (Then::Panics, FailureKind::TransitionFunction),
+        (Then::PlacementPanics, FailureKind::PlacementFunction),
+        (Then::Strays, FailureKind::Unplaced),
+    ] {
+        let (mut net, file, _) = filing(false, then, 1, false);
+        let (failed, told) = file_once(&mut net, file);
+        assert_eq!(failed.kind, kind, "{then:?}");
+        assert!(failed.later.is_none(), "{then:?}: {failed}");
+        assert_eq!(told, failed.error.to_string(), "{then:?}");
+        assert_eq!(failed.error_text(), told, "{then:?}");
+    }
+
+    let (mut net, file, _) = filing(false, Then::Files, 1, false);
+    net.fire_and_wait(file).expect("nothing refused: it lands");
+    assert_eq!(net.count(net.place_named("Receipts").expect("Receipts")), 1);
+}
+
+/// A function that passes the refusal on, with `?` or by unwrapping it,
+/// failed once: the firing fails with the refusal alone.
+#[test]
+fn a_function_that_passes_the_refusal_on_fails_with_it_alone() {
+    for then in [Then::PassesOn, Then::Unwraps] {
+        let (mut net, file, _) = filing(true, then, 1, false);
+        let (failed, told) = file_once(&mut net, file);
+        assert_eq!(failed.kind, FailureKind::TransitionFunction, "{then:?}");
+        assert!(
+            matches!(refusal(&failed), NetError::EncapsulatedNet { .. }),
+            "{then:?}"
+        );
+        assert!(failed.later.is_none(), "{then:?}: {failed}");
+        assert_eq!(told, failed.error.to_string(), "{then:?}");
+    }
+}
+
+/// A try that fails so is told with both, and so is the firing when its
+/// last try fails the same way, each of the two failures alone being one a
+/// try is tried again for; nothing either try produced is placed, and the
+/// unit goes back to `Field`.
+#[test]
+fn a_try_that_fails_after_a_refused_write_tells_both() {
+    for (then, after) in [
+        (Then::Errs, "its transition function failed: the pen broke"),
+        (
+            Then::PlacementPanics,
+            "its placement function failed: panicked: no tray for receipt 7",
+        ),
+    ] {
+        let (mut net, file, calls) = filing(true, then, 2, false);
+        net.record_events(true);
+        let failed = failed_with(net.fire_and_wait(file).expect_err("File fails"));
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "{then:?}: both tries ran"
+        );
+        let both = format!("{}; then {after}", failed.error);
+        assert_eq!(failed.error_text(), both, "{then:?}");
+        assert_eq!(failed.kind, FailureKind::TransitionFunction, "{then:?}");
+        let told: Vec<(FailureKind, String)> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::TryFailed { kind, error, .. } | Event::Failed { kind, error, .. } => {
+                    Some((kind, error))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (FailureKind::TransitionFunction, both.clone()),
+                (FailureKind::TransitionFunction, both)
+            ],
+            "{then:?}"
+        );
+        assert_eq!(net.count(net.place_named("Field").expect("Field")), 1);
+        assert_eq!(net.count(net.place_named("Receipts").expect("Receipts")), 0);
+    }
+}
+
+/// Alone, a result that cannot be placed ends the firing whatever tries
+/// remain; told after a refused write, it does the same: one `Failed` at
+/// the first try, no `TryFailed`, the kind and the text as with one try,
+/// on a thread and inline.
+#[test]
+fn a_result_that_cannot_be_placed_after_a_refused_write_ends_the_firing_whatever_tries_remain() {
+    for inline in [false, true] {
+        let (mut net, file, _) = filing(true, Then::Strays, 1, inline);
+        let (once, _) = file_once(&mut net, file);
+        let (mut net, file, calls) = filing(true, Then::Strays, 2, inline);
+        net.record_events(true);
+        let failed = failed_with(net.fire_and_wait(file).expect_err("File fails"));
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "inline {inline}: one try"
+        );
+        let told: Vec<(&str, FailureKind, String)> = net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::TryFailed { kind, error, .. } => Some(("TryFailed", kind, error)),
+                Event::Failed { kind, error, .. } => Some(("Failed", kind, error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [(
+                "Failed",
+                FailureKind::TransitionFunction,
+                failed.error_text()
+            )],
+            "inline {inline}"
+        );
+        assert_eq!(failed.kind, once.kind, "inline {inline}");
+        let (later, alone) = (
+            failed.later.as_ref().expect("the result follows"),
+            once.later.as_ref().expect("the result follows"),
+        );
+        assert_eq!(later.kind, FailureKind::Unplaced, "inline {inline}");
+        assert_eq!(later.to_string(), alone.to_string(), "inline {inline}");
+        assert_eq!(
+            failed.error_text(),
+            format!("{}; then {later}", failed.error),
+            "inline {inline}: as with one try"
+        );
+    }
+}
+
+/// A passed deadline and a cancel each end the firing alone, whatever
+/// tries remain, and so they do with a refused write told after them.
+#[test]
+fn a_refused_write_after_a_deadline_or_a_cancel_ends_the_firing_whatever_tries_remain() {
+    for deadline in [true, false] {
+        let limit = if deadline {
+            Limit::DeadlinePassed
+        } else {
+            Limit::TimedOut
+        };
+        let mut o = overrun(Runs::Thread, limit, Then::Files, 2);
+        let firing = if deadline {
+            o.ended_late(Runs::Thread)
+        } else {
+            let returns = Returns::of(&mut o.net);
+            let firing = o.begun();
+            o.net.cancel_in_flight();
+            o.gate.open();
+            returns.next();
+            o.net.catch_up().unwrap();
+            firing
+        };
+        let kind = if deadline {
+            FailureKind::DeadlinePassed
+        } else {
+            FailureKind::Cancelled
+        };
+        let failed = firing
+            .outcome()
+            .and_then(petritype::Outcome::failure)
+            .expect("failed")
+            .clone();
+        let told: Vec<(FailureKind, String)> = o
+            .told()
+            .into_iter()
+            .map(|(kind, error, _)| (kind, error))
+            .collect();
+        assert_eq!(
+            told,
+            [(kind, refusal_after(&failed))],
+            "deadline {deadline}"
+        );
+        assert!(!firing.is_between_tries(), "deadline {deadline}");
+    }
+}
+
+/// A try fails after a refused write, and its wait between tries then
+/// fails: the wait's error leads, then the try as its `TryFailed` would
+/// have told it, both its failures in order; `later` is the try's first,
+/// the refusal, and its own `later` the failure after it.
+#[test]
+fn a_try_that_failed_twice_is_told_whole_after_the_wait_that_then_failed() {
+    let no_wait = || {
+        petritype::Timing::wait_function(
+            "no_wait",
+            (),
+            |_: std::time::SystemTime, _: u32| -> Option<std::time::SystemTime> {
+                panic!("no wait for you")
+            },
+        )
+    };
+    for (then, after) in [
+        (Then::Errs, "its transition function failed: the pen broke"),
+        (
+            Then::PlacementPanics,
+            "its placement function failed: panicked: no tray for receipt 7",
+        ),
+    ] {
+        let meanwhile = Meanwhile {
+            limits: Some(Box::new(move |file| {
+                file.wait_between_tries(no_wait());
+            })),
+            ..Meanwhile::default()
+        };
+        let (mut net, file, calls) = filing_with(true, then, 2, false, meanwhile);
+        let (failed, told) = file_once(&mut net, file);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "{then:?}"
+        );
+        assert_eq!(failed.kind, FailureKind::NetFunction, "{then:?}");
+        assert!(failed.error.is::<petritype::WaitFailed>(), "{then:?}");
+        let tried = failed.later.as_ref().expect("the try follows the wait");
+        assert_eq!(tried.kind, FailureKind::TransitionFunction, "{then:?}");
+        assert!(
+            matches!(tried.error.downcast_ref::<NetError>(), Some(NetError::EncapsulatedNet { place, .. }) if place.as_deref() == Some("Notes")),
+            "{then:?}: {tried}"
+        );
+        let its_later = tried.later.as_ref().expect("the try's own later failure");
+        assert_eq!(its_later.to_string(), after, "{then:?}");
+        let both = format!(
+            "the wait_between_tries of firing 1 of transition \"File\" panicked: no wait for you; \
+             its try had failed: {}; then {after}",
+            tried.error
+        );
+        assert_eq!(failed.error_text(), both, "{then:?}");
+        assert_eq!(told, both, "{then:?}: the Failed, in the library's words");
+
+        // A caller that names nets its own way reads the try in its words,
+        // as its `TryFailed` would have told it: the refused write's net as
+        // it names it, and the rest in the library's words.
+        let meanwhile = Meanwhile {
+            limits: Some(Box::new(move |file| {
+                file.wait_between_tries(no_wait());
+            })),
+            ..Meanwhile::default()
+        };
+        let (mut net, file, _) = filing_with(true, then, 2, false, meanwhile);
+        net.record_events(true);
+        let unit = unit_id(&net);
+        let failed = failed_with(net.fire_and_wait(file).expect_err("File fails"));
+        let both = failed.error_text();
+        assert!(both.contains("; its try had failed: "), "{then:?}: {both}");
+        let named = net
+            .drain_events_naming(|_| "the unit".to_owned())
+            .into_iter()
+            .find_map(|event| match event {
+                Event::Failed { error, .. } => Some(error),
+                _ => None,
+            })
+            .expect("a Failed");
+        let library = format!("net \"{unit:?}\"");
+        assert!(both.contains(&library), "{then:?}: {both}");
+        assert_eq!(named, both.replace(&library, "the unit"), "{then:?}");
+    }
+}
+
+/// A try fails after a refused write, and then a cancel, or its deadline,
+/// ends the firing between tries: the cancel or the deadline leads, then
+/// the try as its `TryFailed` told it, both its failures in order; `later`
+/// is the try's first, the refusal, and its own `later` the failure after
+/// it. A caller that names nets its own way reads the try in its words, as
+/// its `TryFailed` was written.
+#[test]
+fn a_try_that_failed_twice_is_told_whole_after_a_cancel_or_a_deadline_between_tries() {
+    let nine = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+    for deadline in [false, true] {
+        for (then, after) in [
+            (Then::Errs, "its transition function failed: the pen broke"),
+            (
+                Then::PlacementPanics,
+                "its placement function failed: panicked: no tray for receipt 7",
+            ),
+        ] {
+            let case = format!("{then:?}, deadline {deadline}");
+            let meanwhile = Meanwhile {
+                clock: Some(petritype::Clock::simulated(nine)),
+                limits: Some(Box::new(|file| {
+                    file.wait_between_tries(petritype::Timing::after(
+                        std::time::Duration::from_secs(10),
+                    ))
+                    .net_time_deadline(petritype::Timing::after(std::time::Duration::from_secs(1)));
+                })),
+                ..Meanwhile::default()
+            };
+            let (mut net, file, calls) = filing_with(true, then, 2, false, meanwhile);
+            net.record_events(true);
+            let unit = unit_id(&net);
+            let firing = net.fire(file).unwrap().expect("named");
+            let waited = net.wait(std::slice::from_ref(&firing)).unwrap();
+            assert!(matches!(waited[..], [Waited::BetweenTries(_)]), "{case}");
+            if deadline {
+                net.advance().unwrap();
+                net.catch_up().unwrap();
+            } else {
+                net.cancel(firing.id()).unwrap();
+            }
+            let failed = firing
+                .outcome()
+                .and_then(petritype::Outcome::failure)
+                .expect("failed")
+                .clone();
+            let kind = if deadline {
+                FailureKind::DeadlinePassed
+            } else {
+                FailureKind::Cancelled
+            };
+            assert_eq!(failed.kind, kind, "{case}");
+            let tried = failed.later.as_ref().expect("the try follows");
+            assert_eq!(tried.kind, FailureKind::TransitionFunction, "{case}");
+            assert!(
+                matches!(tried.error.downcast_ref::<NetError>(), Some(NetError::EncapsulatedNet { place, .. }) if place.as_deref() == Some("Notes")),
+                "{case}: {tried}"
+            );
+            let its_later = tried.later.as_ref().expect("the try's own later failure");
+            assert_eq!(its_later.to_string(), after, "{case}");
+            let its_try = format!("{}; then {after}", tried.error);
+            let both = format!("{}; its try had failed: {its_try}", failed.error);
+            assert_eq!(failed.error_text(), both, "{case}");
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "{case}");
+
+            let library = format!("net \"{unit:?}\"");
+            assert!(both.contains(&library), "{case}: {both}");
+            let named: Vec<(&str, String)> = net
+                .drain_events_naming(|_| "the unit".to_owned())
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::TryFailed { error, .. } => Some(("TryFailed", error)),
+                    Event::Failed { error, .. } => Some(("Failed", error)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                named,
+                [
+                    ("TryFailed", its_try.replace(&library, "the unit")),
+                    ("Failed", both.replace(&library, "the unit"))
+                ],
+                "{case}"
+            );
+        }
+    }
+}
+
+/// The id of the unit in `Field`.
+fn unit_id(net: &Net) -> petritype::NetId {
+    let field = net.place_named("Field").expect("Field");
+    let (token, _) = net.tokens(field).next().expect("the unit");
+    net.nested(field, token).expect("its nets")[0].1.id()
+}
+
+/// A try that fails with a refused write tells it on its `TryFailed` in the
+/// words of a caller that names nets its own way, as the firing's `Failed`
+/// does, the net named as the hold recorded it.
+#[test]
+fn a_try_s_refused_write_is_told_in_the_caller_s_words() {
+    let (mut net, file, _) = filing(true, Then::Files, 2, false);
+    net.record_events(true);
+    let unit = unit_id(&net);
+    let _ = net.fire_and_wait(file);
+    let named: Vec<(&str, String)> = net
+        .drain_events_naming(|mention| {
+            assert_eq!(mention.id, Some(unit), "{mention:?}");
+            "the unit".to_owned()
+        })
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::TryFailed { error, .. } => Some(("try_failed", error)),
+            Event::Failed { error, .. } => Some(("failed", error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named.len(), 2, "{named:?}");
+    for (what, error) in &named {
+        assert!(
+            error.starts_with("cannot put a token into \"Notes\" from outside the unit,"),
+            "{what}: {error}"
+        );
+    }
+}
+
+/// An abandoned function that passes on, wrapped, the write refused to it
+/// before it was abandoned tells it with its return, in the words of a
+/// caller that names nets its own way, as the firing's `Failed` told the
+/// refusal: after the limit and after a cancel.
+#[test]
+fn an_abandoned_function_s_refusal_passed_on_is_told_in_the_caller_s_words() {
+    for cancel in [false, true] {
+        let returned = |naming: bool| {
+            let mut o = overrun(Runs::Thread, Limit::TimedOut, Then::PassesOnLater, 1);
+            let unit = unit_id(&o.net);
+            let returns = Returns::of(&mut o.net);
+            o.begun();
+            if cancel {
+                o.net.cancel_in_flight();
+            } else {
+                o.hand.move_on(Limit::TimedOut.past());
+                o.net.catch_up().unwrap();
+            }
+            o.gate.open();
+            returns.next();
+            o.net.catch_up().unwrap();
+            let events: Vec<Event> = if naming {
+                o.net
+                    .drain_events_naming(|mention| {
+                        assert_eq!(mention.id, Some(unit), "{mention:?}");
+                        "the unit".to_owned()
+                    })
+                    .into_iter()
+                    .collect()
+            } else {
+                o.net.drain_events().collect()
+            };
+            let mut told = events.into_iter().filter_map(|event| match event {
+                Event::FunctionReturned { error, .. } => error,
+                _ => None,
+            });
+            (told.next().expect("an error told with the return"), unit)
+        };
+        let (plain, unit) = returned(false);
+        let library = format!("net \"{unit:?}\"");
+        assert!(
+            plain.starts_with("could not file: cannot put a token into \"Notes\" from outside"),
+            "cancel {cancel}: {plain}"
+        );
+        assert!(plain.contains(&library), "cancel {cancel}: {plain}");
+        let (named, _) = returned(true);
+        assert_eq!(
+            named,
+            plain.replace(&library, "the unit"),
+            "cancel {cancel}"
+        );
+    }
+}
+
+// ----- a refused write after the limit or a cancel -------------------------
+
+/// Where `File` runs as it goes past its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Runs {
+    Thread,
+    Inline,
+}
+
+/// What ends `File`'s firing: its real-time limit, five seconds on a
+/// real-time clock, or its net-time deadline, five minutes on a simulated
+/// clock that moves with real time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Limit {
+    TimedOut,
+    DeadlinePassed,
+}
+
+impl Limit {
+    fn kind(self) -> FailureKind {
+        match self {
+            Limit::TimedOut => FailureKind::TimedOut,
+            Limit::DeadlinePassed => FailureKind::DeadlinePassed,
+        }
+    }
+
+    /// How far real time moves to take the firing past it.
+    fn past(self) -> std::time::Duration {
+        std::time::Duration::from_secs(match self {
+            Limit::TimedOut => 6,
+            Limit::DeadlinePassed => 360,
+        })
+    }
+}
+
+/// [`filing`] on a clock read from `hand`, moved by hand, `File` writing its
+/// note, refused, and going on past `limit`. After the write its function,
+/// on a thread, waits at `gate` while the test moves the time on; inline,
+/// it moves the time on itself.
+struct Overrun {
+    net: Net,
+    file: TransitionId,
+    gate: Gate,
+    hand: petritype::ManualTime,
+    limit: Limit,
+}
+
+fn overrun(runs: Runs, limit: Limit, then: Then, tries: u32) -> Overrun {
+    let start = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+    let (gate, hand) = (Gate::new(), petritype::ManualTime::new(start));
+    let (held, moves) = (gate.clone(), hand.clone());
+    let clock = match limit {
+        Limit::TimedOut => petritype::Clock::real(),
+        Limit::DeadlinePassed => petritype::Clock::simulated(start).rate(1.0),
+    };
+    let meanwhile = Meanwhile {
+        clock: Some(clock.source(hand.clone())),
+        does: Some(Arc::new(move || match runs {
+            Runs::Thread => held.pass(),
+            Runs::Inline => moves.move_on(limit.past()),
+        })),
+        limits: Some(Box::new(move |file| {
+            match limit {
+                Limit::TimedOut => file.real_time_limit(std::time::Duration::from_secs(5)),
+                Limit::DeadlinePassed => file
+                    .real_time_limit(std::time::Duration::from_secs(600))
+                    .net_time_deadline(petritype::Timing::after(std::time::Duration::from_secs(
+                        300,
+                    ))),
+            };
+        })),
+    };
+    let (mut net, file, _) = filing_with(true, then, tries, runs == Runs::Inline, meanwhile);
+    net.record_events(true);
+    Overrun {
+        net,
+        file,
+        gate,
+        hand,
+        limit,
+    }
+}
+
+impl Overrun {
+    /// `File` fired and, once its function has begun, held past its
+    /// write.
+    fn begun(&mut self) -> petritype::Firing {
+        let firing = self.net.fire(self.file).unwrap().expect("named");
+        self.gate.arrivals(1);
+        firing
+    }
+
+    /// `File` fired and, once its function has ended past its limit, no
+    /// call on the net having looked meanwhile, landed.
+    fn ended_late(&mut self, runs: Runs) -> petritype::Firing {
+        if runs == Runs::Inline {
+            return self.net.fire(self.file).unwrap().expect("named");
+        }
+        let returns = Returns::of(&mut self.net);
+        let firing = self.begun();
+        self.hand.move_on(self.limit.past());
+        self.gate.open();
+        returns.next();
+        self.net.catch_up().unwrap();
+        firing
+    }
+
+    /// The `TryFailed` and `Failed` events told since, as (kind, error,
+    /// abandoned).
+    fn told(&mut self) -> Vec<(FailureKind, String, bool)> {
+        self.net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::TryFailed {
+                    kind,
+                    error,
+                    abandoned,
+                    ..
+                }
+                | Event::Failed {
+                    kind,
+                    error,
+                    abandoned,
+                    ..
+                } => Some((kind, error, abandoned)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The unit is back in `Field`, and nothing landed.
+    fn as_before(&self) {
+        assert_eq!(
+            self.net
+                .count(self.net.place_named("Field").expect("Field")),
+            1
+        );
+        assert_eq!(
+            self.net
+                .count(self.net.place_named("Receipts").expect("Receipts")),
+            0
+        );
+    }
+}
+
+/// What a firing ended by `failed`'s limit or cancel, its function having
+/// gone on from a refused write, tells: what ended it, then the refused
+/// write, its transition function's.
+fn refusal_after(failed: &FiringFailed) -> String {
+    let later = failed.later.as_ref().expect("the refused write follows");
+    assert_eq!(later.kind, FailureKind::TransitionFunction);
+    assert!(
+        matches!(later.error.downcast_ref::<NetError>(), Some(NetError::EncapsulatedNet { place, .. }) if place.as_deref() == Some("Notes")),
+        "{later}"
+    );
+    format!(
+        "{}; then its transition function failed: {}",
+        failed.error, later.error
+    )
+}
+
+/// Ended past its limit, the firing is told by the limit, then the refused
+/// write; a failure of the function's own after both is told by neither,
+/// but the limit says it failed late, and keeps it as its source.
+#[test]
+fn a_refused_write_is_told_after_the_limit_its_function_then_ran_past() {
+    for runs in [Runs::Thread, Runs::Inline] {
+        for limit in [Limit::TimedOut, Limit::DeadlinePassed] {
+            for (then, late) in [
+                (Then::Files, ": it ended late, and its result is refused"),
+                (Then::Errs, ": it failed late"),
+            ] {
+                let case = format!("{runs:?}, {limit:?}, {then:?}");
+                let mut o = overrun(runs, limit, then, 1);
+                let firing = o.ended_late(runs);
+                let failed = firing
+                    .outcome()
+                    .and_then(petritype::Outcome::failure)
+                    .expect("failed")
+                    .clone();
+                assert_eq!(failed.kind, limit.kind(), "{case}: the limit sets the kind");
+                assert!(failed.error.to_string().ends_with(late), "{case}: {failed}");
+                let own = std::error::Error::source(&*failed.error);
+                if then == Then::Errs {
+                    let own = own.expect("its own failure is the limit's source");
+                    assert!(
+                        matches!(own.downcast_ref::<Filing>(), Some(Filing::PenBroke)),
+                        "{case}: {own}"
+                    );
+                } else {
+                    assert!(own.is_none(), "{case}: it returned well");
+                }
+                let both = refusal_after(&failed);
+                assert_eq!(failed.error_text(), both, "{case}");
+                assert!(!both.contains("the pen broke"), "{case}: {both}");
+                assert_eq!(o.told(), [(limit.kind(), both, false)], "{case}");
+                o.as_before();
+            }
+        }
+    }
+}
+
+/// A try past its limit after a refused write tells both on its
+/// `TryFailed`, and the last on the firing's `Failed`.
+#[test]
+fn a_try_past_its_limit_after_a_refused_write_tells_both() {
+    // The fire makes both tries, the second due as the first failed.
+    let mut o = overrun(Runs::Inline, Limit::TimedOut, Then::Files, 2);
+    let firing = o.net.fire(o.file).unwrap().expect("named");
+    let failed = firing
+        .outcome()
+        .and_then(petritype::Outcome::failure)
+        .expect("failed")
+        .clone();
+    let both = refusal_after(&failed);
+    assert_eq!(
+        o.told(),
+        [
+            (FailureKind::TimedOut, both.clone(), false),
+            (FailureKind::TimedOut, both, false)
+        ]
+    );
+    o.as_before();
+}
+
+/// A call that finds the firing past its limit, or a cancel, while its
+/// function still runs after its refused write, abandons the function and
+/// tells the refused write after the limit or the cancel. The function's
+/// return tells nothing of it.
+#[test]
+fn a_refused_write_is_told_after_the_limit_or_cancel_that_abandons_its_function() {
+    for ending in [Some(Limit::TimedOut), Some(Limit::DeadlinePassed), None] {
+        let case = format!("{ending:?}");
+        let limit = ending.unwrap_or(Limit::TimedOut);
+        let mut o = overrun(Runs::Thread, limit, Then::Files, 1);
+        let returns = Returns::of(&mut o.net);
+        let firing = o.begun();
+        let ended = match ending {
+            Some(limit) => {
+                o.hand.move_on(limit.past());
+                o.net.catch_up().unwrap()
+            }
+            None => o.net.cancel_in_flight(),
+        };
+        assert_eq!(ended, std::slice::from_ref(&firing), "{case}");
+        let failed = firing
+            .outcome()
+            .and_then(petritype::Outcome::failure)
+            .expect("failed")
+            .clone();
+        let kind = ending.map_or(FailureKind::Cancelled, Limit::kind);
+        assert_eq!(failed.kind, kind, "{case}");
+        assert_eq!(o.net.abandoned().len(), 1, "{case}: its function runs on");
+        let both = refusal_after(&failed);
+        assert_eq!(o.told(), [(kind, both, true)], "{case}");
+
+        o.gate.open();
+        returns.next();
+        o.net.catch_up().unwrap();
+        let returned: Vec<Option<String>> = o
+            .net
+            .drain_events()
+            .filter_map(|event| match event {
+                Event::FunctionReturned { error, .. } => Some(error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(returned, [None], "{case}: a good return, told so");
+        o.as_before();
+    }
+}
+
+/// The text a caller names nets in gives the refused write after the
+/// limit, its net known by its id, as the hold recorded it: landed late,
+/// on a thread or inline, or found running and abandoned.
+#[test]
+fn a_refused_write_after_the_limit_is_told_in_the_caller_s_words() {
+    for (runs, found_running) in [
+        (Runs::Thread, false),
+        (Runs::Inline, false),
+        (Runs::Thread, true),
+    ] {
+        let mut o = overrun(runs, Limit::TimedOut, Then::Files, 1);
+        let field = o.net.place_named("Field").expect("Field");
+        let (token, _) = o.net.tokens(field).next().expect("the unit");
+        let unit = o.net.nested(field, token).expect("its nets")[0].1.id();
+        if found_running {
+            o.begun();
+            o.hand.move_on(Limit::TimedOut.past());
+            o.net.catch_up().unwrap();
+            o.gate.open();
+        } else {
+            o.ended_late(runs);
+        }
+        let told = o
+            .net
+            .drain_events_naming(|mention| {
+                if mention.id == Some(unit) {
+                    "the unit".to_owned()
+                } else {
+                    format!("{mention:?}")
+                }
+            })
+            .into_iter()
+            .find_map(|event| match event {
+                Event::Failed { error, .. } => Some(error),
+                _ => None,
+            })
+            .expect("a Failed");
+        assert!(
+            told.contains(
+                "; then its transition function failed: cannot put a token into \"Notes\" from \
+                 outside the unit,"
+            ),
+            "{runs:?}, found running {found_running}: {told}"
+        );
+    }
+}
+
+#[test]
+fn a_transition_function_on_another_thread_is_held_to_the_ports() {
     let mut net = field_of(unit(), |b, field| {
         let arc = TakeArc::new(field).reaching(["Orders In"]).named("field");
         b.transition(
@@ -1093,8 +2151,9 @@ fn the_program_keeps_every_knob_and_firing_by_name_on_a_net_that_marks_no_port()
 
 #[test]
 fn the_program_keeps_the_events_the_net_s_choice_and_its_step() {
-    // On a net no body holds, at the top level and lent from inside an
-    // encapsulated net, which shields it from writes and not from these.
+    // On a net no transition function holds, at the top level and lent from
+    // inside an encapsulated net, which shields it from writes and not from
+    // these.
     for shielded in [false, true] {
         let mut ours = unit_seeded(true, false, 3);
         let mut field = field_of(unit_seeded(true, false, 3), |_, _| {});
@@ -1363,7 +2422,8 @@ fn a_failed_firing_puts_its_token_back_held_by_nothing() {
     assert_eq!(*found.lock().unwrap(), [DROPPED]);
 }
 
-/// A yard whose `Take` crushes the wreck it takes, its body held at `gate`.
+/// A yard whose `Take` crushes the wreck it takes, its transition function
+/// held at `gate`.
 fn held_yard<T: Nested + fmt::Debug>(wreck: T, gate: &Gate) -> Net {
     let held = gate.clone();
     let mut b = NetBuilder::new();
@@ -1385,8 +2445,9 @@ fn held_yard<T: Nested + fmt::Debug>(wreck: T, gate: &Gate) -> Net {
 /// A firing that outlives its net holds the token it took, and when its
 /// result is let go of, its hold on the token's net ends before the token
 /// drops, so the token's `Drop` works its net as the program may: whether
-/// the handle goes first and the body's return lets go of the result, or
-/// the body returns first and the result waits with the handle.
+/// the handle goes first and the transition function's return lets go of
+/// the result, or the function returns first and the result waits with the
+/// handle.
 #[test]
 fn a_firing_that_outlives_its_net_ends_its_hold_before_it_drops_the_token() {
     for handle_first in [false, true] {
@@ -1453,8 +2514,8 @@ fn a_token_its_firing_passes_on_is_not_dropped() {
 // ----- a carried net runs on its own turns -----------------------------------
 
 /// A workshop: `Orders In`, its port, seeded with 1 to 6, `Cut` from there
-/// to `Cut`, and `Sand` from there to `Done`, whose bodies the concurrent
-/// driver runs on threads.
+/// to `Cut`, and `Sand` from there to `Done`, whose functions the
+/// concurrent driver runs on threads.
 fn workshop() -> Net {
     let mut b = NetBuilder::new();
     let orders = b.place::<u32>("Orders In");
@@ -1479,7 +2540,8 @@ fn workshop() -> Net {
 
 /// What a workshop's `Done` holds, in order, once it has run in `mode`,
 /// passed on by a take arc and run on its own turns in the field's run,
-/// since a carried net fires on its own turn, never in a body's.
+/// since a carried net fires on its own turn, never in a transition
+/// function's.
 fn driven(mode: Mode) -> Vec<u32> {
     let mut b = NetBuilder::new();
     let go = b.place::<u32>("Go");
@@ -1519,10 +2581,10 @@ fn a_carried_net_runs_in_either_mode_with_the_same_marking() {
     assert_eq!(driven(Mode::Concurrent), sequential);
 }
 
-// ----- a body puts out a token with a new net for one it took -----------------
+// ----- a transition function puts out a token with a new net for one it took ---
 
 #[test]
-fn a_body_that_puts_out_a_net_it_built_for_one_it_took_has_made_a_new_net() {
+fn a_transition_function_that_puts_out_a_net_it_built_for_one_it_took_has_made_a_new_net() {
     let mut net = field_of(unit(), |b, field| {
         b.transition(
             "Reach",
@@ -1532,7 +2594,7 @@ fn a_body_that_puts_out_a_net_it_built_for_one_it_took_has_made_a_new_net() {
                 let mut fresh = unit();
                 fresh
                     .set_param("speed", Speed(6))
-                    .expect("a net the body built is its own");
+                    .expect("a net the function built is its own");
                 (fresh,)
             },
         );
@@ -1617,7 +2679,7 @@ fn rounds(depot: &Net) -> Vec<NetId> {
 }
 
 #[test]
-fn a_new_net_in_a_token_a_body_puts_out_is_told_as_a_new_net() {
+fn a_new_net_in_a_token_a_transition_function_puts_out_is_told_as_a_new_net() {
     let mut net = depot();
     net.record_events(true);
     let couriers = net.place_named("Couriers").expect("Couriers");
@@ -1697,7 +2759,7 @@ fn a_new_net_in_a_token_a_body_puts_out_is_told_as_a_new_net() {
     assert_eq!(strings(carried, "Ledger"), ["Parcel"]);
 }
 
-// ----- a net a body holds, and the nets inside it ----------------------------
+// ----- a net a transition function holds, and the nets inside it -------------
 
 /// A post: `Inbox`, a port unless `port` is false, and `Ledger`, its own
 /// place, starting with `ledger`; a `Speed` parameter. Declared exposed when
@@ -1738,7 +2800,8 @@ fn put_at(net: &mut Net, place: &str) -> Result<petritype::TokenId, NetError> {
     net.try_put(place, "Letter".to_owned())
 }
 
-/// Puts `"Letter"` at `place` of a net a body took, as the firing lands.
+/// Puts `"Letter"` at `place` of a net a transition function took, as the
+/// firing lands.
 fn put_carried(net: &CarriedNet<'_>, place: &str) -> Result<(), NetError> {
     let place = net.place_ref::<String>(place).expect("a place of strings");
     net.put(place, "Letter".to_owned())
@@ -1784,8 +2847,9 @@ fn why(error: &NetError) -> (EncapsulatedRefusal, Option<String>, String) {
 
 /// An office around `unit`: `Letters` holding one letter, `Posts` holding
 /// the unit (passive), `Done`, and `Use`, which takes the letter and the
-/// unit through a take arc reaching `reach`; the body does `act` to the
-/// unit and passes both on. Declared exposed when `exposed` is.
+/// unit through a take arc reaching `reach`; the transition function does
+/// `act` to the unit and passes both on. Declared exposed when `exposed`
+/// is.
 fn office(unit: Net, reach: &[&str], act: fn(&CarriedNet<'_>), exposed: bool) -> Net {
     let mut b = NetBuilder::new();
     let letters = b.place::<String>("Letters");
@@ -1818,7 +2882,7 @@ fn office(unit: Net, reach: &[&str], act: fn(&CarriedNet<'_>), exposed: bool) ->
 
 /// The refusal the one firing of `net` failed with.
 fn failure(net: &mut Net) -> (EncapsulatedRefusal, Option<String>, String) {
-    let failed = failed_with(net.step_one().expect_err("the body is refused"));
+    let failed = failed_with(net.step_one().expect_err("the function is refused"));
     why(refusal(&failed))
 }
 
@@ -1884,8 +2948,8 @@ fn branch_office(branch: Net, exposed: bool) -> Net {
 }
 
 #[test]
-fn a_body_reads_the_subnet_of_a_net_it_holds_and_the_program_is_shielded_from_it() {
-    // The body reads the subnet, through the loan.
+fn a_function_reads_the_subnet_of_a_net_it_holds_and_the_program_is_shielded_from_it() {
+    // The transition function reads the subnet, through the loan.
     let mut net = office(
         branch_office(post(), false),
         &[],
@@ -1919,74 +2983,275 @@ fn a_body_reads_the_subnet_of_a_net_it_holds_and_the_program_is_shielded_from_it
     assert_eq!(strings(branch, "Inbox"), ["Letter"]);
 }
 
-/// A body's write through a window of a net it holds, the window named in
-/// its arc's reach, lands only where the held net and the subnet behind
-/// the window are both exposed.
+/// A transition function writes through no window of a net it holds,
+/// whatever its arc names and whichever of the held net and the subnet
+/// behind the window are exposed: the subnet is a net inside the one it
+/// holds, named with its port, as through a handle to the port itself. The
+/// firing fails with it though the function lets the refusal go. The
+/// program writes there where every net around is exposed.
 #[test]
-fn a_window_through_a_held_net_reaches_no_encapsulated_subnet() {
-    let write = |unit: &CarriedNet<'_>| {
-        let window = unit
-            .port_ref::<String>(unit.place_named("Branch").unwrap(), "Inbox")
-            .expect("a window");
-        let _ = unit.put(window, "Letter".to_owned());
-    };
-    // An encapsulated held net: the window is no port of it.
-    let mut net = office(branch_office(post(), false), &["Inbox"], write, false);
-    assert_eq!(failure(&mut net).0, EncapsulatedRefusal::NotAPort);
-    // An exposed held net: the window leads into the encapsulated post, a net inside
-    // the one the body holds, named with its port.
-    let branch = post();
-    let branch_name = name(&branch);
-    let mut net = office(branch_office(branch, true), &["Inbox"], write, false);
-    assert_eq!(
-        failure(&mut net),
-        (
-            EncapsulatedRefusal::Deeper,
-            Some("Inbox".to_owned()),
-            branch_name
-        )
-    );
+fn a_window_of_a_held_net_takes_no_write_from_a_transition_function() {
+    fn window(unit: &Net) -> PlaceRef<String> {
+        unit.port_ref::<String>(unit.place_named("Branch").unwrap(), "Inbox")
+            .expect("a window")
+    }
+    let writes: [fn(&CarriedNet<'_>); 2] = [
+        |unit| {
+            let refused = unit.put(window(unit), "Letter".to_owned());
+            assert_eq!(
+                why(&refused.expect_err("deeper")).0,
+                EncapsulatedRefusal::Deeper
+            );
+        },
+        |unit| {
+            let inbox = window(unit);
+            let (letter, _) = unit.tokens(inbox.id()).next().expect("its letter");
+            let refused = unit.remove(inbox, letter);
+            assert_eq!(
+                why(&refused.expect_err("deeper")).0,
+                EncapsulatedRefusal::Deeper
+            );
+        },
+    ];
+    for write in writes {
+        for (held_exposed, subnet_exposed) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let mut post = post_of(true, subnet_exposed, &[]);
+            put_at(&mut post, "Inbox").expect("a port");
+            let post_name = name(&post);
+            let mut net = office(branch_office(post, held_exposed), &["Inbox"], write, false);
+            assert_eq!(
+                failure(&mut net),
+                (
+                    EncapsulatedRefusal::Deeper,
+                    Some("Inbox".to_owned()),
+                    post_name
+                ),
+                "held exposed {held_exposed}, subnet exposed {subnet_exposed}"
+            );
+            let branch = subnet_of(token_net(&net, "Posts"), "Branch");
+            assert_eq!(strings(branch, "Inbox"), ["Letter"], "as it was");
+        }
+    }
     // The program at the same window: refused inside the encapsulated office,
     // landing inside an exposed one.
+    let program = |net: &mut Net| {
+        in_token(net, "Posts", |unit| {
+            unit.try_put(window(unit), "From the program".to_owned())
+        })
+    };
+    let mut net = office(branch_office(post(), true), &["Inbox"], |_| {}, false);
     let office_name = name(&net);
-    let refused = in_token(&mut net, "Posts", |unit| {
-        let window = unit
-            .port_ref::<String>(unit.place_named("Branch").unwrap(), "Inbox")
-            .unwrap();
-        unit.try_put(window, "From the program".to_owned())
-    })
-    .expect_err("shielded");
+    let refused = program(&mut net).expect_err("shielded");
     assert_eq!(
         why(&refused).0,
         EncapsulatedRefusal::Around { net: office_name }
     );
-    let mut net = office(branch_office(post(), true), &["Inbox"], write, true);
-    assert_eq!(
-        failure(&mut net).0,
-        EncapsulatedRefusal::Deeper,
-        "the body as before"
+    let mut net = office(branch_office(post(), true), &["Inbox"], |_| {}, true);
+    program(&mut net).expect("every net around is exposed");
+}
+
+/// A token the firing took is moved through no window of a net it holds
+/// either: the firing fails, and the token is back where it was.
+#[test]
+fn a_window_of_a_held_net_takes_no_token_its_firing_took() {
+    let mut b = NetBuilder::new();
+    let letters = b.place::<String>("Letters");
+    let posts = b.place_nested::<Net>("Posts");
+    b.seed(letters, ["Letter".to_owned()]);
+    b.seed(posts, [branch_office(post_of(true, true, &[]), true)]);
+    b.stepping(posts, Stepping::Passive);
+    b.transition(
+        "Use",
+        (
+            TakeArc::new(letters).named("letter"),
+            TakeArc::new(posts)
+                .reaching([Reach::new("Inbox").passing_on("letter")])
+                .named("post"),
+        ),
+        (posts.named("posts").passing_on("post"),),
+        |letter: Lent<String>, unit: Lent<Net>| {
+            let branch = unit.place_named("Branch").expect("a subnet place");
+            let window = unit.port_ref::<String>(branch, "Inbox").expect("a window");
+            let _ = unit.net().put_lent(window, letter);
+            (unit.pass_on(),)
+        },
     );
-    in_token(&mut net, "Posts", |unit| {
-        let window = unit
-            .port_ref::<String>(unit.place_named("Branch").unwrap(), "Inbox")
-            .unwrap();
-        unit.try_put(window, "From the program".to_owned())
-    })
-    .expect("every net around is exposed");
-    // An exposed subnet of an exposed held net takes the body's write.
-    let mut net = office(
-        branch_office(post_of(true, true, &[]), true),
-        &["Inbox"],
-        write,
-        false,
-    );
-    net.step_one().expect("lands").expect("Use");
+    let mut net = b.build().expect("an office");
+    assert_eq!(failure(&mut net).0, EncapsulatedRefusal::Deeper);
+    assert_eq!(strings(&net, "Letters"), ["Letter"]);
     let branch = subnet_of(token_net(&net, "Posts"), "Branch");
-    assert_eq!(strings(branch, "Inbox"), ["Letter"]);
+    assert_eq!(strings(branch, "Inbox"), Vec::<String>::new());
+}
+
+/// What the return of `Use`'s function tells as its error, the function,
+/// `does`, handed the post in `Posts` and a gate it holds itself at, its
+/// firing cancelled meanwhile: in the library's words, and in those of a
+/// caller that names the post `the post`.
+fn late_error<E: std::error::Error + Send + Sync + 'static>(
+    does: fn(&CarriedNet<'_>, &Gate) -> Result<(), E>,
+) -> (String, String) {
+    let told = |naming: bool| {
+        let post = post_of(true, true, &[]);
+        let post_id = post.id();
+        let gate = Gate::new();
+        let held = gate.clone();
+        let mut b = NetBuilder::new();
+        let posts = b.place_nested::<Net>("Posts");
+        b.seed(posts, [post]);
+        b.transition(
+            "Use",
+            (TakeArc::new(posts).reaching(["Inbox"]).named("post"),),
+            (posts.named("posts").passing_on("post"),),
+            move |post: Lent<Net>| -> Result<(PassOn<Net>,), E> {
+                does(&post.net(), &held)?;
+                Ok((post.pass_on(),))
+            },
+        );
+        let mut net = b.build().expect("an office");
+        net.record_events(true);
+        let returns = Returns::of(&mut net);
+        net.fire(None).expect("it fires").expect("Use");
+        gate.arrivals(1);
+        net.cancel_in_flight();
+        gate.open();
+        returns.next();
+        net.catch_up().expect("it has returned");
+        let events: Vec<Event> = if naming {
+            net.drain_events_naming(|mention| {
+                assert_eq!(mention.id, Some(post_id), "{mention:?}");
+                "the post".to_owned()
+            })
+        } else {
+            net.drain_events().collect()
+        };
+        let error = events.into_iter().find_map(|event| match event {
+            Event::FunctionReturned { error, .. } => error,
+            _ => None,
+        });
+        error
+            .expect("an error told with the return")
+            .replace(&format!("{post_id:?}"), "NetId(the post)")
+    };
+    (told(false), told(true))
+}
+
+/// A write refused to a function once it is abandoned is told with its
+/// return in the words of a caller that names nets its own way, however the
+/// function passes it on: as it is, quoted in an error of its own with
+/// another, or in the panic of an `unwrap`, which quotes its `Debug` form;
+/// and so is one refused before it was abandoned that it unwraps after. So
+/// is any other error of the library's it passes on, as a `Failed`'s is.
+/// Nothing the caller is told spells an id of the library's.
+#[test]
+fn a_write_refused_once_abandoned_is_told_in_the_caller_s_words() {
+    let put = |act: &str| {
+        format!(
+            "cannot put a token into \"{act}\" of the post from a transition function: firing 1 \
+             of transition \"Use\" was cancelled and abandoned, and a write by its transition \
+             function is refused, since what it writes was to land with its firing, which will \
+             not land"
+        )
+    };
+    let unwrapped = "panicked: called `Result::unwrap()` on an `Err` value: ";
+
+    let (plain, named) = late_error::<NetError>(|post, gate| {
+        gate.pass();
+        put_carried(post, "Inbox")
+    });
+    assert!(plain.contains("of net \"NetId("), "{plain}");
+    assert_eq!(named, put("Inbox"));
+
+    let (_, named) = late_error::<std::io::Error>(|post, gate| {
+        gate.pass();
+        let inbox = put_carried(post, "Inbox").expect_err("refused");
+        let ledger = put_carried(post, "Ledger").expect_err("refused");
+        Err(std::io::Error::other(format!("no: {ledger}; {inbox}.")))
+    });
+    assert_eq!(named, format!("no: {}; {}.", put("Ledger"), put("Inbox")));
+
+    let (plain, named) = late_error::<NetError>(|post, gate| {
+        gate.pass();
+        put_carried(post, "Inbox").unwrap();
+        Ok(())
+    });
+    assert!(plain.contains("FiringAbandoned { firing: "), "{plain}");
+    assert_eq!(named, format!("{unwrapped}{}", put("Inbox")));
+
+    let (_, named) = late_error::<NetError>(|post, gate| {
+        let refused = put_carried(post, "Ledger");
+        gate.pass();
+        refused.unwrap();
+        Ok(())
+    });
+    assert!(
+        named.starts_with(&format!(
+            "{unwrapped}cannot put a token into \"Ledger\" of the post from a transition \
+             function: the arc that hands"
+        )),
+        "{named}"
+    );
+
+    let (plain, named) = late_error::<NetError>(|_, gate| {
+        gate.pass();
+        let mut b = NetBuilder::new();
+        let till = b.place::<u32>("Till");
+        b.exposed();
+        b.build().expect("a shop").try_take(till, 1).map(drop)
+    });
+    assert_eq!(plain, "place \"Till\" (PlaceId(0)) holds 0 tokens, not 1");
+    assert_eq!(named, "place \"Till\" holds 0 tokens, not 1");
+}
+
+/// A write through a window once the firing has ended names the subnet
+/// behind it and its port, as one through a handle to the port does.
+#[test]
+fn a_write_through_a_window_once_abandoned_names_the_subnet_and_its_port() {
+    let post = post_of(true, true, &[]);
+    let (post_id, inbox) = (post.id(), post.place_named("Inbox").expect("a port"));
+    let gate = Gate::new();
+    let held = gate.clone();
+    let (told, heard) = std::sync::mpsc::channel();
+    let mut b = NetBuilder::new();
+    let posts = b.place_nested::<Net>("Posts");
+    b.seed(posts, [branch_office(post, true)]);
+    b.transition(
+        "Use",
+        (TakeArc::new(posts).reaching(["Inbox"]).named("post"),),
+        (posts.named("posts").passing_on("post"),),
+        move |unit: Lent<Net>| {
+            held.pass();
+            let branch = unit.place_named("Branch").expect("a subnet place");
+            let window = unit.port_ref::<String>(branch, "Inbox").expect("a window");
+            told.send(unit.net().put(window, "Letter".to_owned()))
+                .expect("heard");
+            (unit.pass_on(),)
+        },
+    );
+    let mut net = b.build().expect("an office");
+    let returns = Returns::of(&mut net);
+    net.fire(None).expect("it fires").expect("Use");
+    gate.arrivals(1);
+    net.cancel_in_flight();
+    gate.open();
+    let refused = heard.recv().expect("told").expect_err("abandoned");
+    let NetError::FiringAbandoned {
+        place,
+        place_name,
+        net: of,
+        ..
+    } = &refused
+    else {
+        panic!("not {refused:?}");
+    };
+    assert_eq!((*of, *place, &**place_name), (post_id, inbox, "Inbox"));
+    returns.next();
+    net.catch_up().expect("it has returned");
 }
 
 #[test]
-fn a_net_that_marks_no_port_takes_no_token_from_a_body_whatever_its_arc_names() {
+fn a_net_that_marks_no_port_takes_no_token_from_a_function_whatever_its_arc_names() {
     let acts: [fn(&CarriedNet<'_>); 2] = [
         |unit| {
             let _ = put_carried(unit, "Inbox");
@@ -2011,12 +3276,12 @@ fn a_net_that_marks_no_port_takes_no_token_from_a_body_whatever_its_arc_names() 
     }
 }
 
-/// An exposed net takes a body's write at any place its arc's reach names,
-/// a port or not, and refuses it at a place the reach does not name, as an
-/// encapsulated net refuses one at a port the reach does not name: the
-/// firing fails, and nothing lands.
+/// An exposed net takes a transition function's write at any place its
+/// arc's reach names, a port or not, and refuses it at a place the reach
+/// does not name, as an encapsulated net refuses one at a port the reach
+/// does not name: the firing fails, and nothing lands.
 #[test]
-fn an_exposed_net_takes_the_body_s_write_at_any_place_its_arc_names_and_nowhere_else() {
+fn an_exposed_net_takes_the_function_s_write_at_any_place_its_arc_names_and_nowhere_else() {
     type Put = fn(&CarriedNet<'_>);
     let cases: [(&str, &str, Put, Put); 2] = [
         (
@@ -2038,7 +3303,11 @@ fn an_exposed_net_takes_the_body_s_write_at_any_place_its_arc_names_and_nowhere_
             let mut net = office(post_of(true, true, &[]), reach, not_named, false);
             let unit_name = name(token_net(&net, "Posts"));
             let failed = failed_with(net.step_one().expect_err("not named"));
-            assert_eq!(failed.kind, FailureKind::Body, "{place}, {reach:?}");
+            assert_eq!(
+                failed.kind,
+                FailureKind::TransitionFunction,
+                "{place}, {reach:?}"
+            );
             assert_eq!(
                 why(refusal(&failed)),
                 (
@@ -2387,10 +3656,11 @@ fn a_net_a_firing_moves_into_another_net_is_judged_by_that_net() {
 }
 
 #[test]
-fn a_body_whose_arc_names_the_port_writes_the_net_it_holds_inside_an_encapsulated_net() {
+fn a_function_whose_arc_names_the_port_writes_the_net_it_holds_inside_an_encapsulated_net() {
     // The office is carried by a token of an encapsulated top, and its `Use` fires
-    // as a deep step of the top: the body is held to its arc's reach, not
-    // to the nets around, while the program is refused at the same port.
+    // as a deep step of the top: the transition function is held to its
+    // arc's reach, not to the nets around, while the program is refused at
+    // the same port.
     let office = office(
         post(),
         &["Inbox"],
@@ -2450,9 +3720,10 @@ fn the_engine_s_own_deposit_into_a_subnet_s_port_lands_in_a_deep_step_too() {
 }
 
 #[test]
-fn a_body_writes_the_ports_of_a_net_it_built_and_inside_it_only_if_it_built_it_exposed() {
+fn a_function_writes_the_ports_of_a_net_it_built_and_inside_it_only_if_it_built_it_exposed() {
     /// A builder: `Orders` holding one order, `Built` (passive), and
-    /// `Build`, whose body builds a sorting office and writes it.
+    /// `Build`, whose transition function builds a sorting office and
+    /// writes it.
     fn builder(exposed: bool, reach: &'static str) -> Net {
         let mut b = NetBuilder::new();
         let orders = b.place::<String>("Orders");
@@ -2509,7 +3780,7 @@ fn a_body_writes_the_ports_of_a_net_it_built_and_inside_it_only_if_it_built_it_e
 }
 
 #[test]
-fn a_body_that_reaches_a_net_by_a_closure_is_outside_the_nets_around_it_as_the_program_is() {
+fn a_function_that_reaches_a_net_by_a_closure_is_outside_the_nets_around_it_as_the_program_is() {
     use std::sync::{Arc, Mutex};
     for exposed in [false, true] {
         let office = Arc::new(Mutex::new(sorting_office(exposed)));
@@ -2547,7 +3818,7 @@ fn a_body_that_reaches_a_net_by_a_closure_is_outside_the_nets_around_it_as_the_p
 }
 
 #[test]
-fn a_new_net_a_body_puts_out_for_one_it_took_is_shielded_as_the_old_one_was() {
+fn a_new_net_a_function_puts_out_for_one_it_took_is_shielded_as_the_old_one_was() {
     let mut b = NetBuilder::new();
     let posts = b.place_nested::<Net>("Posts");
     b.seed(posts, [post()]);
@@ -2642,7 +3913,7 @@ mod imports {
     }
 
     #[test]
-    fn a_body_that_does_not_hold_the_net_is_refused_the_import_as_the_program_is() {
+    fn a_function_that_does_not_hold_the_net_is_refused_the_import_as_the_program_is() {
         use std::sync::{Arc, Mutex};
         let office = Arc::new(Mutex::new(sorting_office(false)));
         let held = Arc::clone(&office);

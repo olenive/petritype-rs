@@ -9,16 +9,17 @@
 //! reservations left says it waits for a launch; and a reset ends a
 //! reservation as a cancelled firing. A reservation of a switched-off
 //! transition is not launched; `cancel` and a press of a cancel control end
-//! one reservation as cancelled. Every body that must still run when the
-//! test looks is held at a gate; none sleeps.
+//! one reservation as cancelled. Every transition function that must still
+//! run when the test looks is held at a gate; none sleeps.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use petritype::control::{Control, ControlKind};
-use petritype::{Lent, Net, NetBuilder, ReadArc, TakeArc};
+use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, TakeArc, Timing};
 use petritype_runner::protocol::Request;
 use petritype_runner::{
-    Host, Hosting, InFlightNow, Input, LoadError, NetEntry, Outgoing, Owner, Params, StatusCell,
+    Host, Hosting, InFlightNow, Input, LoadError, NetEntry, Outgoing, Owner, ParamSpec, Params,
+    StatusCell,
 };
 use serde_json::{Value, json};
 
@@ -29,12 +30,12 @@ mod gate;
 use gate::{Gate, Wakes, settle};
 
 /// `Go` waits for its launch: it takes a car from `Queue` and reads the
-/// `Light`, and its body runs inline, so that it lands within the call that
-/// launches it. `Plain` takes from `Waiting`, its body held at the gate on
-/// a thread of its own. `Slow` waits for its launch too, takes from
-/// `Spare`, and its body runs on a thread, held at the gate. The controls:
-/// `go` launches `Go`, a button; `go_with` launches it with a text; and
-/// `fire_go` fires it.
+/// `Light`, and its transition function runs inline, so that it lands
+/// within the call that launches it. `Plain` takes from `Waiting`, its
+/// function held at the gate on a thread of its own. `Slow` waits for its
+/// launch too, takes from `Spare`, and its function runs on a thread, held
+/// at the gate. The controls: `go` launches `Go`, a button; `go_with`
+/// launches it with a text; and `fire_go` fires it.
 fn crossing(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let queue = b.place::<u32>("Queue");
@@ -177,9 +178,9 @@ fn dock(_: &Params, _: &Gate) -> Result<Net, LoadError> {
 }
 
 /// `Lounge` is a subnet place whose subnet's `Rest`, which waits for its
-/// launch, takes a guest from its `Sofa`, its body on a thread of its own;
-/// the net around has no transition, so an unnamed `fire` takes its turn
-/// inside.
+/// launch, takes a guest from its `Sofa`, its transition function on a
+/// thread of its own; the net around has no transition, so an unnamed
+/// `fire` takes its turn inside.
 fn lounge(_: &Params, _: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let sofa = b.place::<u32>("Sofa");
@@ -200,7 +201,7 @@ fn lounge(_: &Params, _: &Gate) -> Result<Net, LoadError> {
 
 /// `Lounge` as in [`lounge`], beside `Plain`, which takes from the port
 /// `Waiting`, empty until a token is injected, two firings at once, each
-/// body held at the gate on a thread of its own.
+/// transition function held at the gate on a thread of its own.
 fn parlour(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let sofa = b.place::<u32>("Sofa");
@@ -230,7 +231,7 @@ fn parlour(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
-/// What builds a net here, its bodies held at the gate it is handed.
+/// What builds a net here, its functions held at the gate it is handed.
 type Factory = fn(&Params, &Gate) -> Result<Net, LoadError>;
 
 struct H {
@@ -263,12 +264,20 @@ impl H {
         H::loading(name, factory, load, Hosting::Manual)
     }
 
-    /// The net `factory` builds, loaded by the `load` request `load`.
+    /// The net `factory` builds, loaded by the `load` request `load`, whose
+    /// parameters the entry declares.
     fn loading(name: &'static str, factory: Factory, load: Value, hosting: Hosting) -> H {
         let gate = Gate::new();
         let held = gate.clone();
-        let entry =
-            NetEntry::new(name, move |params: &Params| factory(params, &held)).hosting(hosting);
+        let declared = [("depth", "u64"), ("reads", "bool"), ("reserved", "bool")];
+        let entry = declared
+            .into_iter()
+            .filter(|(param, _)| load["params"].get(param).is_some())
+            .fold(
+                NetEntry::new(name, move |params: &Params| factory(params, &held)),
+                |entry, (param, type_name)| entry.param(ParamSpec::new(param, type_name)),
+            )
+            .hosting(hosting);
         let status = StatusCell::default();
         let mut owner = Owner::new(vec![entry], status.clone(), Duration::from_secs(30));
         let wakes = Wakes::of(&mut owner);
@@ -334,24 +343,25 @@ impl H {
         self.result("get_state", json!({}))
     }
 
-    /// Lets the bodies held at the gate go, and feeds the `bodies` returns.
-    fn let_go(&mut self, bodies: usize) -> Vec<Value> {
+    /// Lets the functions held at the gate go, and feeds the `calls`
+    /// returns.
+    fn let_go(&mut self, calls: usize) -> Vec<Value> {
         self.wakes.all_taken();
         self.gate.open();
-        self.land(bodies)
+        self.land(calls)
     }
 
-    /// Lets one body held at the gate, or the next to come, through, and
-    /// feeds its return.
+    /// Lets one transition function held at the gate, or the next to come,
+    /// through, and feeds its return.
     fn let_one(&mut self) -> Vec<Value> {
         self.wakes.all_taken();
         self.gate.let_one();
         self.land(1)
     }
 
-    /// Feeds the next `bodies` returns.
-    fn land(&mut self, bodies: usize) -> Vec<Value> {
-        self.wakes.take(bodies);
+    /// Feeds the next `calls` returns.
+    fn land(&mut self, calls: usize) -> Vec<Value> {
+        self.wakes.take(calls);
         settle(&mut self.owner, &self.wakes, Input::Returned, false)
             .into_iter()
             .filter_map(|outgoing| match outgoing {
@@ -463,7 +473,7 @@ fn the_topology_says_which_transitions_wait_for_their_launch() {
 
 /// A `fire` of a transition that waits for its launch reserves it: told as
 /// `reserved`, shaped as a `launched` with `reserved_at`, raising the
-/// version by one; listed in its transition's state under `reserved`,
+/// stamp by one; listed in its transition's state under `reserved`,
 /// beside `in_flight`, which lists the launched alone; a token it reads
 /// says it holds it; and counted as reserved and not launched, four counts
 /// in the state and the progress alike.
@@ -473,7 +483,7 @@ fn a_reservation_is_told_listed_before_the_firings_in_flight_and_counted() {
     let before = h.state();
     let car = first_token(&before, "Queue");
     let light = first_token(&before, "Light");
-    let version = before["marking_version"].as_u64().unwrap();
+    let stamp = before["marking_stamp"].as_u64().unwrap();
     let lines = h.raw("fire", json!({"transition": "Go"}));
     let reserved = raw_of(&lines, "reserved");
     let at = reserved.find("\"reserved_at\":").expect("a time");
@@ -483,8 +493,8 @@ fn a_reservation_is_told_listed_before_the_firings_in_flight_and_counted() {
     );
     assert!(
         reserved.ends_with(&format!(
-            r#","tokens":[{{"arc":"car","place":"Queue","id":"{car}","does":"take"}},{{"arc":"light","place":"Light","id":"{light}","does":"read"}}],"marking_version":{},"running":false}}}}"#,
-            version + 1
+            r#","tokens":[{{"arc":"car","place":"Queue","id":"{car}","does":"take"}},{{"arc":"light","place":"Light","id":"{light}","does":"read"}}],"marking_stamp":{},"running":false,"running_stamp":0}}}}"#,
+            stamp + 1
         )),
         "{reserved}"
     );
@@ -494,7 +504,7 @@ fn a_reservation_is_told_listed_before_the_firings_in_flight_and_counted() {
     );
 
     let state = timeless(h.state());
-    assert_eq!(state["marking_version"], version + 1);
+    assert_eq!(state["marking_stamp"], stamp + 1);
     assert_eq!(
         state["transitions"]["Go"]["reserved"],
         json!([{"firing": 1, "reserved_at": "<time>", "tokens": [
@@ -536,10 +546,7 @@ fn a_reservation_takes_no_thread_and_its_launch_waits_for_one() {
         json!([{"firing": 1, "transition": "Plain"}])
     );
     let enabled = told(&lines, "enabled");
-    assert!(
-        !enabled.is_empty(),
-        "the capacity in use changed: {lines:?}"
-    );
+    assert!(!enabled.is_empty(), "the threads in use changed: {lines:?}");
     assert!(
         enabled
             .iter()
@@ -581,7 +588,7 @@ fn a_reservation_takes_no_thread_and_its_launch_waits_for_one() {
     assert_eq!(state["transitions"]["Slow"]["reserved"], json!([]));
     assert_eq!(
         state["transitions"]["Slow"]["in_flight"][0]["firing"], 2,
-        "launched, its body held at the gate"
+        "launched, its function held at the gate"
     );
     h.let_one();
 }
@@ -590,18 +597,18 @@ fn a_reservation_takes_no_thread_and_its_launch_waits_for_one() {
 /// too, and its `reserved` says so as a `launched` would, the port beside
 /// its subnet place; the launch, which takes nothing, changes neither.
 #[test]
-fn a_reservation_at_a_port_carries_the_subnet_s_version() {
+fn a_reservation_at_a_port_carries_the_subnet_s_stamp() {
     let mut h = H::with("dock", dock, 4);
     let lines = h.send("fire", json!({"transition": "Unload"}));
     let reserved = told(&lines, "reserved");
     assert_eq!(reserved.len(), 1, "{lines:?}");
     assert_eq!(reserved[0]["tokens"][0]["place"], "Hold");
     assert_eq!(reserved[0]["tokens"][0]["port"], "Bay");
-    assert_eq!(reserved[0]["subnet_marking_versions"], json!({"Hold": 1}));
+    assert_eq!(reserved[0]["subnet_marking_stamps"], json!({"Hold": 1}));
     let lines = h.send("launch", json!({"transition": "Unload"}));
     let launched = told(&lines, "launched");
     assert!(
-        launched[0].get("subnet_marking_versions").is_none(),
+        launched[0].get("subnet_marking_stamps").is_none(),
         "{launched:?}"
     );
 }
@@ -611,14 +618,14 @@ fn a_reservation_at_a_port_carries_the_subnet_s_version() {
 /// `launch` names the transition, for its oldest reservation, and is
 /// answered at launch as a named `fire` is; its `launched` tells no tokens,
 /// since its `reserved` told them, and carries no `launch_value` when none
-/// was handed. An inline body lands within the launch, so its answer
-/// carries its end. The log names what the reservation took.
+/// was handed. An inline transition function lands within the launch, so
+/// its answer carries its end. The log names what the reservation took.
 #[test]
 fn a_launch_is_answered_as_a_named_fire_and_its_launched_tells_no_tokens() {
     let mut h = H::crossing();
     let car = first_token(&h.state(), "Queue");
     h.send("fire", json!({"transition": "Go"}));
-    let version = h.state()["marking_version"].as_u64().unwrap();
+    let stamp = h.state()["marking_stamp"].as_u64().unwrap();
     let lines = h.raw("launch", json!({"transition": "Go"}));
     let launched = raw_of(&lines, "launched");
     let at = launched.find("\"launched_at\":").expect("a time");
@@ -628,10 +635,10 @@ fn a_launch_is_answered_as_a_named_fire_and_its_launched_tells_no_tokens() {
     );
     assert!(
         launched.ends_with(&format!(
-            r#"Z","marking_version":{},"running":false}}}}"#,
-            version + 1
+            r#"Z","marking_stamp":{},"running":false,"running_stamp":0}}}}"#,
+            stamp + 1
         )),
-        "no tokens, no launch_value, the version raised by one: {launched}"
+        "no tokens, no launch_value, the stamp raised by one: {launched}"
     );
     let values: Vec<Value> = lines
         .iter()
@@ -642,7 +649,7 @@ fn a_launch_is_answered_as_a_named_fire_and_its_launched_tells_no_tokens() {
         values.last().unwrap()["result"],
         json!({"firings": [{"firing": 1, "transition": "Go", "status": "landed",
                             "produced": [{"arc": "done", "place": "Done", "id": car, "label": "7"}]}],
-               "marking_version": version + 2, "running": false})
+               "marking_stamp": stamp + 2, "running": false, "running_stamp": 0})
     );
     let log = h.result("get_log", json!({}));
     let entry = &log["entries"][0];
@@ -689,7 +696,7 @@ fn a_launch_value_is_carried_by_the_launched() {
         let lines = h.raw("launch", json!({"firing": firing, "value": value}));
         let launched = raw_of(&lines, "launched");
         assert!(
-            launched.contains(&format!(r#"Z","launch_value":{written},"marking_version""#)),
+            launched.contains(&format!(r#"Z","launch_value":{written},"marking_stamp""#)),
             "{launched}"
         );
     }
@@ -711,7 +718,7 @@ fn a_launch_value_is_carried_by_the_launched() {
 fn a_launch_of_the_wrong_shape_is_invalid_params_and_changes_nothing() {
     let mut h = H::crossing();
     h.send("fire", json!({"transition": "Go"}));
-    let version = h.state()["marking_version"].clone();
+    let stamp = h.state()["marking_stamp"].clone();
     for params in [
         json!({}),
         json!({"transition": "Go", "firing": 1}),
@@ -728,7 +735,7 @@ fn a_launch_of_the_wrong_shape_is_invalid_params_and_changes_nothing() {
         assert_eq!(refused["code"], "invalid_params", "{params}: {refused}");
     }
     let state = h.state();
-    assert_eq!(state["marking_version"], version, "nothing changed");
+    assert_eq!(state["marking_stamp"], stamp, "nothing changed");
     assert_eq!(state["transitions"]["Go"]["reserved"][0]["firing"], 1);
 }
 
@@ -800,7 +807,7 @@ fn a_fire_or_step_answer_lists_its_reservations_apart_and_never_waits_for_them()
     assert_eq!(
         waited,
         json!({"firings": [], "reserved": [{"firing": 1, "transition": "Go"}],
-               "marking_version": 1, "running": false}),
+               "marking_stamp": 1, "running": false, "running_stamp": 0}),
         "answered at once"
     );
 
@@ -809,7 +816,7 @@ fn a_fire_or_step_answer_lists_its_reservations_apart_and_never_waits_for_them()
     assert_eq!(
         unnamed,
         json!({"firings": [], "reserved": [{"firing": 1, "transition": "Go"}],
-               "marking_version": 1, "running": false}),
+               "marking_stamp": 1, "running": false, "running_stamp": 0}),
         "the net's choice, the first declared, reserved"
     );
 
@@ -817,8 +824,8 @@ fn a_fire_or_step_answer_lists_its_reservations_apart_and_never_waits_for_them()
     let plain = h.result("fire", json!({"transition": "Plain"}));
     assert_eq!(
         plain,
-        json!({"firings": [{"firing": 1, "transition": "Plain"}], "marking_version": 1,
-               "running": false}),
+        json!({"firings": [{"firing": 1, "transition": "Plain"}], "marking_stamp": 1,
+               "running": false, "running_stamp": 0}),
         "no reservation, no key"
     );
     h.let_go(1);
@@ -829,7 +836,7 @@ fn a_fire_or_step_answer_lists_its_reservations_apart_and_never_waits_for_them()
         step,
         json!({"firings": [{"firing": 2, "transition": "Plain"}],
                "reserved": [{"firing": 1, "transition": "Go"}, {"firing": 3, "transition": "Slow"}],
-               "marking_version": 3, "running": false})
+               "marking_stamp": 3, "running": false, "running_stamp": 0})
     );
     h.let_go(1);
 }
@@ -880,7 +887,7 @@ fn a_reservation_inside_is_listed_with_its_net_s_address() {
         lines.last().unwrap()["result"],
         json!({"firings": [], "reserved": [{"firing": 1, "transition": "Sit", "path": path,
                                             "nested_id": nested_id}],
-               "marking_version": 0, "running": false})
+               "marking_stamp": 0, "running": false, "running_stamp": 0})
     );
     let inner = h.result("get_state", json!({"nested_id": nested_id}));
     assert_eq!(inner["transitions"]["Sit"]["reserved"][0]["firing"], 1);
@@ -890,7 +897,7 @@ fn a_reservation_inside_is_listed_with_its_net_s_address() {
 // ----- C2 on the wire: a net a reservation holds ------------------------------
 
 /// A net carried by a token a reservation took is held from the
-/// reservation: its state is read by its nested id, at the version it had,
+/// reservation: its state is read by its nested id, at the stamp it had,
 /// and says who holds it, and a change into it is refused naming the
 /// reserved firing as a firing.
 #[test]
@@ -905,7 +912,7 @@ fn a_net_a_reservation_took_is_read_and_held_as_a_firing_holds_it() {
         "inject",
         json!({"place": "In", "token": 3, "nested_id": bay}),
     );
-    assert_eq!(put["marking_version"], 1);
+    assert_eq!(put["marking_stamp"], 1);
     let tow = h.result("fire", json!({"transition": "Tow"}));
     assert_eq!(tow["reserved"][0]["firing"], 1);
     let held = h.result("get_state", json!({"nested_id": bay}));
@@ -914,7 +921,7 @@ fn a_net_a_reservation_took_is_read_and_held_as_a_firing_holds_it() {
         json!([{"firing": 1, "transition": "Tow", "reserved": true}])
     );
     assert_eq!(
-        held["marking_version"], 2,
+        held["marking_stamp"], 2,
         "the runner keeps its record of the net while the reservation holds \
          it, one more for its `held`"
     );
@@ -934,7 +941,7 @@ fn a_net_a_reservation_took_is_read_and_held_as_a_firing_holds_it() {
     let after = h.result("get_state", json!({"nested_id": bay}));
     assert!(after.get("held_by").is_none(), "{after}");
     assert_eq!(
-        after["marking_version"], 4,
+        after["marking_stamp"], 4,
         "one more as the launch drops `reserved`, one more as it lands"
     );
 }
@@ -944,7 +951,7 @@ fn a_net_a_reservation_took_is_read_and_held_as_a_firing_holds_it() {
 /// A launch addressed by a nested id, as an `inject` is, launches the
 /// reservation a deep step made in the net a token carries: its `launched`
 /// and its `landed` are told inside `nested` lines, as an inner firing's
-/// are, and the answer is about that net, as an `inject`'s is: its version,
+/// are, and the answer is about that net, as an `inject`'s is: its stamp,
 /// `path` and `nested_id`, the firing listed with its end, since it lands
 /// within the request.
 #[test]
@@ -979,14 +986,14 @@ fn a_launch_in_a_net_a_token_carries_is_told_and_answered_as_a_firing_inside() {
         (&json!("Sit"), &json!(2), None),
         "{launched}"
     );
-    let version = h.result("get_state", json!({"nested_id": nested_id}))["marking_version"].clone();
+    let stamp = h.result("get_state", json!({"nested_id": nested_id}))["marking_stamp"].clone();
     let answer = lines.last().unwrap()["result"].clone();
     assert_eq!(
         answer,
         json!({"firings": [{"firing": 1, "transition": "Sit", "path": path,
                             "nested_id": nested_id, "status": "landed",
                             "produced": answer["firings"][0]["produced"]}],
-               "marking_version": version, "running": false,
+               "marking_stamp": stamp, "running": false, "running_stamp": 0,
                "path": path, "nested_id": nested_id})
     );
     assert_eq!(answer["firings"][0]["produced"][0]["place"], "Seats");
@@ -998,8 +1005,8 @@ fn a_launch_in_a_net_a_token_carries_is_told_and_answered_as_a_firing_inside() {
 }
 
 /// A launch addressed by a path launches in a subnet too, the firing named
-/// by its id; a body on a thread of its own runs and lands within the
-/// request, its `enabled`s told after its `launched`.
+/// by its id; a transition function on a thread of its own runs and lands
+/// within the request, its `enabled`s told after its `launched`.
 #[test]
 fn a_launch_in_a_subnet_by_its_path_lands_within_the_request() {
     let mut h = H::with("lounge", lounge, 4);
@@ -1020,17 +1027,17 @@ fn a_launch_in_a_subnet_by_its_path_lands_within_the_request() {
     assert_eq!(answer["firings"][0]["transition"], "Rest");
     assert_eq!((&answer["path"], &answer["nested_id"]), (&path, &nested_id));
     let inner = h.result("get_state", json!({"nested_id": nested_id}));
-    assert_eq!(answer["marking_version"], inner["marking_version"]);
+    assert_eq!(answer["marking_stamp"], inner["marking_stamp"]);
     assert_eq!(inner["marking"]["places"]["Rested"]["count"], 1);
     assert_eq!(h.status().in_flight, 0, "nothing is left in flight");
 }
 
 /// A launch in a net inside is held to the threads of the loaded tree, the
-/// bodies anywhere in it counted: with the one thread taken by a body of
-/// the loaded net, it is refused `waiting_for_thread` in the words a named
-/// `fire` refused so is given, and the reservation stands; a launch of
-/// nothing reserved is still `not_reserved`. Once that body has landed, the
-/// launch goes ahead.
+/// calls anywhere in it counted: with the one thread taken by a transition
+/// function of the loaded net, it is refused `waiting_for_thread` in the
+/// words a named `fire` refused so is given, and the reservation stands; a
+/// launch of nothing reserved is still `not_reserved`. Once that function
+/// has landed, the launch goes ahead.
 #[test]
 fn a_launch_inside_waits_for_a_thread_of_the_loaded_tree() {
     let mut h = H::with("parlour", parlour, 1);
@@ -1049,9 +1056,10 @@ fn a_launch_inside_waits_for_a_thread_of_the_loaded_tree() {
     assert_eq!(
         refused,
         json!({"code": "waiting_for_thread",
-               "message": "launching firing 1 is refused: transition \"Rest\" waits for a \
-                           thread: its body does not fit, with a capacity of 1 threads and \
-                           bodies in flight: 1 on a thread of its own"})
+               "message": "launching firing 1 is refused: transition \"Rest\" waits for a thread, \
+                           since 1 of the thread limit of 1 is in use, by functions running on \
+                           threads: 1 on a thread of its own; it may launch once a call's share \
+                           is given back"})
     );
     let after = |error: &Value, transition: &str| -> String {
         let message = error["message"].as_str().expect("words");
@@ -1167,7 +1175,8 @@ fn a_launch_control_s_press_is_answered_as_a_fire_control_s() {
     assert_eq!(
         fired,
         json!({"status": "pressed", "firings": [],
-               "reserved": [{"firing": 1, "transition": "Go"}], "marking_version": 1})
+               "reserved": [{"firing": 1, "transition": "Go"}], "marking_stamp": 1,
+               "running": false, "running_stamp": 0})
     );
     let lines = h.send("press", json!({"control": "go"}));
     assert!(
@@ -1179,7 +1188,7 @@ fn a_launch_control_s_press_is_answered_as_a_fire_control_s() {
         json!({"status": "pressed",
                "firings": [{"firing": 1, "transition": "Go", "status": "landed",
                             "produced": [{"arc": "done", "place": "Done", "id": car, "label": "7"}]}],
-               "marking_version": 3})
+               "marking_stamp": 3, "running": false, "running_stamp": 0})
     );
     h.send("fire", json!({"transition": "Go"}));
     let lines = h.send("press", json!({"control": "go_with", "value": "left"}));
@@ -1212,8 +1221,8 @@ fn the_heartbeat_counts_reservations_apart() {
 // ----- H9: a run with only reservations left ----------------------------------
 
 /// A started net whose turn reserves goes on to its next turn at once, and,
-/// with only reservations left and nothing in flight, stops, saying it
-/// waits for a launch.
+/// with only reservations left and nothing in flight, stops `waiting` for
+/// its launch, naming the firing and its transition.
 #[test]
 fn a_run_with_only_reservations_left_stops_waiting_for_a_launch() {
     let mut h = H::with("lone", lone, 4);
@@ -1221,7 +1230,7 @@ fn a_run_with_only_reservations_left_stops_waiting_for_a_launch() {
     let stopped = raw_of(&lines, "execution_stopped");
     assert_eq!(
         stopped,
-        r#"{"method":"execution_stopped","params":{"reason":"waiting_for_launch","marking_version":1,"running":false}}"#
+        r#"{"method":"execution_stopped","params":{"reason":"waiting","waiting":{"kind":"launch","words":"firing 1 of transition \"Go\" waits for a launch","firing":1,"transition":"Go"},"marking_stamp":1,"running":false,"running_stamp":2}}"#
     );
     let values: Vec<Value> = lines
         .iter()
@@ -1242,6 +1251,226 @@ fn a_continuous_run_with_only_reservations_left_idles() {
     let lines = h.send("launch", json!({"transition": "Go"}));
     assert_eq!(told(&lines, "landed").len(), 1);
     assert_eq!(lines.last().unwrap()["result"]["running"], true);
+}
+
+/// `Hold`, inline, waits for its launch, on `Desk`'s one token; `Ring`,
+/// inline, is timed ten seconds after it is enabled, on `Bell`'s; on
+/// `clock`.
+fn bell_desk(clock: Clock) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    b.clock(clock);
+    let desk = b.place::<u32>("Desk");
+    let bell = b.place::<u32>("Bell");
+    b.seed(desk, [1]);
+    b.seed(bell, [1]);
+    b.transition(
+        "Hold",
+        (TakeArc::new(desk).named("desk"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline()
+    .waits_for_launch();
+    b.transition(
+        "Ring",
+        (TakeArc::new(bell).named("bell"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .inline()
+    .timing(Timing::after(Duration::from_secs(10)));
+    Ok(b.build()?)
+}
+
+/// How a [`beside_a_reservation`] goes: `Hold` reserved by a `fire` first
+/// where `held`, the run given `until` where it is given, on a clock that
+/// moves where `moves`, and the net `"24/7"` where `continuous`.
+#[derive(Debug, Clone, Copy)]
+struct Beside {
+    held: bool,
+    until: Option<&'static str>,
+    moves: bool,
+    continuous: bool,
+}
+
+/// What a started net of [`bell_desk`] tells, in short, going as `beside`
+/// says, its clock's source moved by hand to the instant the runner's timer
+/// is set for, which the words say, while it runs: reservations, launches,
+/// landings, idles and the stop.
+fn beside_a_reservation(beside: Beside) -> Vec<String> {
+    let case = format!("{beside:?}");
+    let Beside {
+        held,
+        until,
+        moves,
+        continuous,
+    } = beside;
+    let hosting = if continuous {
+        Hosting::Continuous
+    } else {
+        Hosting::Manual
+    };
+    // 2027-01-15T08:00:00Z.
+    let hand = ManualTime::new(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000));
+    let source = hand.clone();
+    let mut owner = Owner::new(
+        vec![
+            NetEntry::new("desk", move |_| {
+                bell_desk(Clock::real().source(source.clone()))
+            })
+            .hosting(hosting),
+        ],
+        StatusCell::default(),
+        Duration::from_secs(30),
+    );
+    let wakes = Wakes::of(&mut owner);
+    let send = |owner: &mut Owner, method: &str, params: Value| -> Vec<Value> {
+        let input = Input::Request(Request {
+            id: method.into(),
+            method: method.into(),
+            params,
+        });
+        settle(owner, &wakes, input, false)
+            .into_iter()
+            .filter_map(|outgoing| match outgoing {
+                Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+                Outgoing::Exit => None,
+            })
+            .collect()
+    };
+    // Loaded with no clock, the net goes by the real clock on the source its
+    // own read, moved by hand.
+    let mut load = json!({"net": "desk", "threads": 4});
+    if !moves {
+        load["clock"] = json!({"kind": "simulated", "start": "2027-01-15T08:00:00.000Z"});
+    }
+    let loaded = send(&mut owner, "load", load);
+    assert_eq!(
+        loaded.last().unwrap()["result"]["status"],
+        "loaded",
+        "{case}"
+    );
+    if held {
+        let fired = send(&mut owner, "fire", json!({"transition": "Hold"}));
+        assert_eq!(
+            fired.last().unwrap()["result"]["reserved"][0]["transition"],
+            "Hold",
+            "{case}: {fired:#?}"
+        );
+    }
+    let start = match until {
+        Some(until) => json!({"until": until}),
+        None => json!({}),
+    };
+    let mut told = send(&mut owner, "start", start);
+    let stopped = |told: &[Value]| {
+        told.iter()
+            .any(|line| line["method"] == "execution_stopped")
+    };
+    let mut timer = Vec::new();
+    if !stopped(&told) {
+        let woken = owner.wake_in();
+        timer.push(format!("timer {woken:?}"));
+        if let Some(after) = woken {
+            hand.move_on(after);
+            told.extend(
+                settle(&mut owner, &wakes, Input::Tick, false)
+                    .into_iter()
+                    .filter_map(|outgoing| match outgoing {
+                        Outgoing::Line(line) => Some(serde_json::from_str(&line).unwrap()),
+                        Outgoing::Exit => None,
+                    }),
+            );
+        }
+    }
+    let lines = told.iter().filter_map(|line| {
+        let params = &line["params"];
+        let transition = params["transition"].as_str().unwrap_or_default();
+        match line["method"].as_str()? {
+            method @ ("reserved" | "launched" | "landed") => Some(format!("{method} {transition}")),
+            "idle" => Some("idle".to_owned()),
+            "execution_stopped" => Some(
+                format!(
+                    "stopped {} {}",
+                    params["reason"].as_str().unwrap(),
+                    params["waiting"]["kind"].as_str().unwrap_or("")
+                )
+                .trim_end()
+                .to_owned(),
+            ),
+            _ => None,
+        }
+    });
+    let mut words: Vec<String> = lines.collect();
+    if !timer.is_empty() {
+        let at = words
+            .iter()
+            .position(|word| !word.starts_with("reserved"))
+            .unwrap_or(words.len());
+        words.splice(at..at, timer);
+    }
+    words
+}
+
+/// A started net with a firing reserved, which no run launches, and `Ring`
+/// due later runs on as the library's run does. On a clock that moves it
+/// neither stops nor idles: its timer is set for `Ring`'s instant, where it
+/// fires `Ring`, and only then, nothing more due, does it stop `waiting`
+/// for the launch. On a clock that stands still the library's run
+/// ends at once saying it waits for a launch, and the started net stops
+/// so; given `until`, it moves the clock to `Ring`'s instant, fires it, and
+/// stops at `until`. A `"24/7"` net does not idle until `Ring` has fired.
+/// Whether the program reserved `Hold` or the run did.
+#[test]
+fn a_started_net_beside_a_reservation_runs_on_for_what_is_due_later() {
+    let told = |held, until, moves, continuous| {
+        beside_a_reservation(Beside {
+            held,
+            until,
+            moves,
+            continuous,
+        })
+    };
+    for held in [true, false] {
+        let reserved: &[&str] = if held { &[] } else { &["reserved Hold"] };
+        let expect = |rest: &[&str]| -> Vec<String> {
+            reserved
+                .iter()
+                .chain(rest)
+                .map(|word| (*word).to_owned())
+                .collect()
+        };
+        assert_eq!(
+            told(held, None, true, false),
+            expect(&[
+                "timer Some(10s)",
+                "launched Ring",
+                "landed Ring",
+                "stopped waiting launch"
+            ]),
+            "held {held}, on a clock that moves"
+        );
+        assert_eq!(
+            told(held, None, false, false),
+            expect(&["stopped waiting launch"]),
+            "held {held}, on a clock that stands still"
+        );
+        assert_eq!(
+            told(held, Some("2027-01-15T08:00:20.000Z"), false, false),
+            expect(&["launched Ring", "landed Ring", "stopped until_reached"]),
+            "held {held}, on a clock that stands still, until"
+        );
+        assert_eq!(
+            told(held, None, true, true),
+            expect(&["timer Some(10s)", "launched Ring", "landed Ring", "idle"]),
+            "held {held}, 24/7, on a clock that moves"
+        );
+        assert_eq!(
+            told(held, None, false, true),
+            expect(&["timer None", "idle"]),
+            "held {held}, 24/7, on a clock that stands still"
+        );
+    }
 }
 
 // ----- E: a reset ends a reservation ------------------------------------------
@@ -1285,7 +1514,7 @@ fn a_reset_or_a_load_ends_a_reservation_as_a_cancelled_firing() {
 // ----- a net the host program owns --------------------------------------------
 
 /// A reservation and a launch the host program makes are told as the
-/// owner's are, and a host nobody listens to keeps the same versions and
+/// owner's are, and a host nobody listens to keeps the same stamps and
 /// the same log, whose entry names what the reservation took.
 #[test]
 fn a_host_s_reservation_and_launch_are_told_and_kept_listened_to_or_not() {
@@ -1341,13 +1570,10 @@ fn a_host_s_reservation_and_launch_are_told_and_kept_listened_to_or_not() {
         read(&mut quiet, "get_state"),
     );
     assert_eq!(
-        watched_state["marking_version"], 3,
+        watched_state["marking_stamp"], 3,
         "reserved, launched, landed"
     );
-    assert_eq!(
-        quiet_state["marking_version"],
-        watched_state["marking_version"]
-    );
+    assert_eq!(quiet_state["marking_stamp"], watched_state["marking_stamp"]);
     assert_eq!(
         watched_state["transitions"]["Go"]["counts"],
         json!({"reserved": 1, "launched": 1, "landed": 1, "failed": 0})
@@ -1394,7 +1620,7 @@ fn ferry(_: &Params, _: &Gate) -> Result<Net, LoadError> {
 
 /// `Cellar` holds a bare net whose `Rest`, on a thread of its own, waits for
 /// its launch. `Plain` takes from the port `Waiting`, empty until a token is
-/// injected, its body held at the gate.
+/// injected, its transition function held at the gate.
 fn cellar(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     let sofa = b.place::<u32>("Sofa");
@@ -1545,14 +1771,14 @@ fn a_reservation_inside_is_cancelled_with_no_thread_free() {
 /// A `cancel` by firing id, the transition switched off, or by transition,
 /// fails the reservation as a reset does: the same `failed`, its passenger
 /// back with its id. It is answered as a `launch` is, the firing listed
-/// with its end, and moves the version as the `failed` does.
+/// with its end, and moves the stamp as the `failed` does.
 #[test]
 fn a_cancel_fails_a_reservation_as_a_reset_does_and_is_answered_as_a_launch() {
     let mut h = H::with("ferry", ferry, 4);
     let passenger = first_token(&h.state(), "Quay");
     h.send("fire", json!({"transition": "Board"}));
     h.send("switch_off", json!({"transition": "Board"}));
-    let version = h.state()["marking_version"].clone();
+    let stamp = h.state()["marking_stamp"].clone();
     let lines = h.send("cancel", json!({"firing": 1}));
     let failed = told(&lines, "failed");
     assert_eq!(failed.len(), 1, "{lines:?}");
@@ -1570,9 +1796,9 @@ fn a_cancel_fails_a_reservation_as_a_reset_does_and_is_answered_as_a_launch() {
         answer,
         &json!({"firings": [{"firing": 1, "transition": "Board", "status": "failed",
                              "kind": "cancelled", "error": failed[0]["error"]}],
-                "marking_version": failed[0]["marking_version"], "running": false})
+                "marking_stamp": failed[0]["marking_stamp"], "running": false, "running_stamp": 0})
     );
-    assert_ne!(answer["marking_version"], version);
+    assert_ne!(answer["marking_stamp"], stamp);
     assert_eq!(
         first_token(&h.state(), "Quay"),
         passenger,
@@ -1613,7 +1839,7 @@ fn a_cancel_control_s_press_is_answered_as_a_launch_control_s() {
         json!({"status": "pressed",
                "firings": [{"firing": 1, "transition": "Board", "status": "failed",
                             "kind": "cancelled", "error": failed[0]["error"]}],
-               "marking_version": failed[0]["marking_version"]})
+               "marking_stamp": failed[0]["marking_stamp"], "running": false, "running_stamp": 0})
     );
     h.send("switch_on", json!({"transition": "Board"}));
     let pressed = h.result("press", json!({"control": "hold"}));
@@ -1692,7 +1918,7 @@ fn a_cancel_inside_is_answered_and_refused_as_a_launch_there_is() {
     let inner = h.result("get_state", json!({"nested_id": nested_id}));
     assert_eq!(answer["nested_id"], json!(nested_id), "{answer}");
     assert_eq!(answer["path"], cabin["path"]);
-    assert_eq!(answer["marking_version"], inner["marking_version"]);
+    assert_eq!(answer["marking_stamp"], inner["marking_stamp"]);
     let firing = &answer["firings"][0];
     assert_eq!(
         json!([
@@ -1725,17 +1951,19 @@ fn a_cancel_inside_is_answered_and_refused_as_a_launch_there_is() {
 /// A worker `depth` levels inside the one token of `Dock`, the load
 /// parameter `depth`: each level a net whose port `Seats` holds the next,
 /// and the worker's `Work`, which waits for its launch, moves its one
-/// number from `In` to `Out`, its body inline. `Go`, a port empty at the
-/// start, is read by `Eat`, which takes the carrier and consumes it, and by `Hold`,
-/// which takes the carrier and passes it on to `Yard`, or with `reads`
-/// reads it; with `reserved` `Hold` waits for its launch, and either way
-/// its body waits at the gate.
+/// number from `In` to `Out`, its transition function inline. `Go`, a port
+/// empty at the start, is read by `Eat`, which takes the carrier and
+/// consumes it, and by `Hold`, which takes the carrier and passes it on to
+/// `Yard`, or with `reads` reads it; with `reserved` `Hold` waits for its
+/// launch, and either way its function waits at the gate. The nets around
+/// the worker are exposed, so that a request may write into it.
 fn reserving(params: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let flag = |name: &str| params.get(name).and_then(Value::as_bool).unwrap_or(false);
     let depth = params.get("depth").and_then(Value::as_u64).unwrap_or(0);
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("In");
     let out = b.place::<u32>("Out");
+    b.serializable(inbox);
     b.port(inbox);
     b.port(out);
     b.seed(inbox, [1]);
@@ -1752,6 +1980,7 @@ fn reserving(params: &Params, gate: &Gate) -> Result<Net, LoadError> {
         let mut b = NetBuilder::new();
         let seats = b.place_nested::<Net>("Seats");
         b.port(seats);
+        b.exposed();
         b.seed(seats, [carried]);
         carried = b.build()?;
     }
@@ -1762,6 +1991,7 @@ fn reserving(params: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let gone = b.place::<u32>("Gone");
     b.serializable(go);
     b.port(go);
+    b.exposed();
     b.seed(dock, [carried]);
     b.transition(
         "Eat",
@@ -1825,7 +2055,8 @@ fn worker_ids(h: &mut H, depth: usize) -> Vec<String> {
 
 /// A `fire` of a transition that would consume a carrier whose net has a
 /// firing reserved, at depth 0 and one level deeper, is `carrier_busy`,
-/// naming the reservation; once it is cancelled, the fire launches.
+/// naming the reservation and its net, and the net the token carries where
+/// that is another, by nested id; once it is cancelled, the fire launches.
 #[test]
 fn a_fire_that_would_consume_a_carrier_with_a_reservation_is_carrier_busy() {
     for depth in [0, 1] {
@@ -1837,9 +2068,16 @@ fn a_fire_that_would_consume_a_carrier_with_a_reservation_is_carrier_busy() {
         let refused = h.error("fire", json!({"transition": "Eat"}));
         assert_eq!(refused["code"], "carrier_busy", "depth {depth}: {refused}");
         let message = refused["message"].as_str().unwrap();
+        let worker = format!("the net with nested_id {}", ids.last().unwrap());
+        let net = match depth {
+            0 => worker,
+            _ => format!("{worker}, a net inside the net with nested_id {}", ids[0]),
+        };
         assert!(
-            message.contains("a firing of transition \"Work\" is reserved in net")
-                && message.contains("which a token it would take at place \"Dock\" carries"),
+            message.contains(&format!(
+                "a firing of transition \"Work\" is reserved in {net}, which a token it would \
+                 take at place \"Dock\" carries"
+            )),
             "depth {depth}: {message}"
         );
         h.result(
@@ -2136,14 +2374,14 @@ fn a_reset_and_a_load_tell_the_reservation_inside_a_held_carrier_cancelled() {
 /// A `reset` and a `load` while a firing holds a carrier whose net has a
 /// firing reserved, the holder in flight and its function still running,
 /// taking or reading the carrier: the holder is told `failed`, kind
-/// `cancelled`, and its function is abandoned; the reservation is not told,
-/// since no net changes under a running function, and goes with the old
-/// net. Neither loads into the old net, so neither meets the library's
+/// `cancelled`, and its function is abandoned; then the reservation is told
+/// so too, before `reloaded`, though no net changes under a running
+/// function, since it goes with the old net. Neither loads into the old net, so neither meets the library's
 /// refusal of a load while a firing is reserved inside: each builds the new
 /// net, which has nothing reserved and waits for the function, and the
 /// function's return is told with the old generation.
 #[test]
-fn a_reset_and_a_load_leave_a_reservation_a_running_function_keeps_to_the_old_net() {
+fn a_reset_and_a_load_end_a_reservation_in_a_net_a_running_function_keeps() {
     for method in ["reset", "load"] {
         for reads in [false, true] {
             let case = format!("{method}, reads {reads}");
@@ -2171,16 +2409,11 @@ fn a_reset_and_a_load_leave_a_reservation_a_running_function_keeps_to_the_old_ne
                 .iter()
                 .map(|(method, _)| method.as_str())
                 .collect();
-            let holder = methods.iter().position(|m| *m == "failed");
-            let reloaded = methods.iter().position(|m| *m == "reloaded");
-            assert!(
-                matches!((holder, reloaded), (Some(a), Some(b)) if a < b),
-                "{case}: {methods:?}"
-            );
-            assert!(
-                !methods.iter().any(|m| m.starts_with("nested failed")),
-                "{case}: the reservation is not told: {methods:?}"
-            );
+            let ends: Vec<&str> = methods
+                .into_iter()
+                .filter(|m| m.ends_with("failed") || *m == "reloaded")
+                .collect();
+            assert_eq!(ends, ["failed", "nested failed", "reloaded"], "{case}");
             let failed = told(&lines, "failed");
             assert_eq!(
                 (&failed[0]["transition"], &failed[0]["kind"]),

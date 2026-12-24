@@ -38,10 +38,13 @@
 //! a net with two ports, is handed an order and gives up its shots),
 //! `post-office`, `ballroom` (whose dance takes a lady and a gentleman
 //! from one floor), `kitchen` (whose cook waits for three eggs and no
-//! sign in `Closed`), `depot` (whose parcels are weighed against a
-//! parameter, held while no courier has them, and lifted two at a time by
-//! a filter over all), `crew` (whose search for a binding goes back
-//! over two arcs on one place and past a guard's refusal), `bakery`
+//! sign in `Closed`, whose `Sort Fridge` takes, throws out and reads from
+//! one place, and whose `Line Up` puts two soups and a salad on the
+//! counter in the order its placement function gives), `depot` (whose
+//! parcels are weighed against a parameter, held while no courier has
+//! them, lifted two at a time by a filter over all and picked for a
+//! pallet by a binding function), `crew` (whose search for a binding goes
+//! back over two arcs on one place and past a guard's refusal), `bakery`
 //! (whose transitions are timed, and whose buns proof until a bell lets
 //! them go) and `kiln` (whose pots are loaded, fired, shelved and packed
 //! within their places' limits). This file is the whole of what an author
@@ -53,5 +56,8 @@ use std::process::ExitCode;
 mod nets;
 
 fn main() -> ExitCode {
-    petritype_runner::main(nets::registry())
+    // The executor the async functions run on, threads of its own; the
+    // workshop's `Ship` asks it when its step has returned.
+    let pool = nets::executor::Pool::new(2);
+    petritype_runner::main_with_spawner(nets::registry(&pool.steps()), pool.spawner())
 }

@@ -122,6 +122,7 @@ impl Net {
                 filters: slot.filters.clone(),
                 reaches: slot.reaches.clone(),
                 cancels_reserved: slot.cancels_reserved.clone(),
+                chosen_by_binding_function: slot.chosen_by_binding_function.clone(),
                 params: slot.params.clone(),
                 param_names: slot.param_names.clone(),
                 outputs: slot.outputs.clone(),
@@ -137,8 +138,13 @@ impl Net {
                 counts: slot.counts,
                 group: slot.group,
                 guard: slot.guard.clone(),
+                binding_function: slot.binding_function.clone(),
+                placement_function: slot
+                    .placement_function
+                    .as_ref()
+                    .map(|(name, _)| name.clone()),
                 priority: slot.priority.clone(),
-                inline: slot.inline,
+                runs: slot.runs(),
                 waits_for_launch: slot.waits_for_launch,
                 real_time_limit: slot.limit(),
                 external: slot.external.clone(),
@@ -231,9 +237,9 @@ fn copy_tokens(slot: &PlaceSlot, _place: PlaceId, _name: &str) -> Result<Queue, 
         .tokens)
 }
 
-/// The tokens of one place copied, keeping their ids: cloned, or, for a
-/// nested place, each duplicated, under the templates in scope. `place` and
-/// `name` are what a failed duplicate is reported under.
+/// The tokens of one place copied, keeping their ids and their keys:
+/// cloned, or, for a nested place, each duplicated, under the templates in
+/// scope. `place` and `name` are what a failed duplicate is reported under.
 ///
 /// The place has already been checked for a way to copy it.
 #[cfg(feature = "serde")]
@@ -248,9 +254,10 @@ fn copy_tokens(slot: &PlaceSlot, place: PlaceId, name: &str) -> Result<Queue, Ne
         .duplicate;
     slot.tokens
         .iter()
-        .map(|(token, value)| {
+        .enumerate()
+        .map(|(at, (token, value))| {
             duplicate(&**value)
-                .map(|copy| (*token, copy))
+                .map(|copy| (*token, copy, slot.keys_at(at).cloned()))
                 .map_err(|source| NetError::CannotDuplicate {
                     place,
                     name: name.to_owned(),
@@ -280,6 +287,8 @@ struct SnapshotTransition {
     filters: Vec<Option<crate::filter::Filter>>,
     reaches: Arc<[Vec<crate::reach::Reach>]>,
     cancels_reserved: Vec<bool>,
+    /// Whether its binding function decides each input arc, as on the net.
+    chosen_by_binding_function: Vec<bool>,
     params: Vec<&'static str>,
     param_names: Vec<String>,
     outputs: Vec<PlaceId>,
@@ -293,18 +302,22 @@ struct SnapshotTransition {
     auto_concurrency: u32,
     /// Its batch firing, as on the net.
     batch: Option<crate::transition::Batch>,
-    /// How many of its bodies are counted for each thread of the capacity,
-    /// as on the net.
+    /// How many calls of its transition function count as one thread
+    /// against the thread limit, as on the net.
     per_thread: u32,
     counts: Counts,
     /// The group's position among [`Snapshot::groups`], as on the net.
     group: Option<u32>,
     /// The transition's guard, as on the net.
     guard: Option<crate::guard::GuardInfo>,
+    /// The transition's binding function, as on the net: boxed, as there.
+    binding_function: Option<Box<crate::binding_function::BindingFunction>>,
+    /// The name of its placement function, as on the net.
+    placement_function: Option<String>,
     /// Its priority, as on the net.
     priority: crate::priority::PriorityInfo,
-    /// Whether its body runs inline, as on the net.
-    inline: bool,
+    /// How its function runs, as on the net.
+    runs: crate::transition::Runs,
     /// Whether its firings wait for their launch, as on the net.
     waits_for_launch: bool,
     /// Its real-time limit, as on the net.
@@ -342,7 +355,7 @@ struct SnapshotTransition {
 ///
 /// The obvious design, `snapshot() -> Result<Net, NetError>`, a deep copy
 /// of the net, cannot be built. A transition's guard and priority are boxed
-/// closures, which have no `Clone`, and the body of a firing
+/// closures, which have no `Clone`, and the transition function of a firing
 /// [in flight](Net::in_flight) runs elsewhere, lent the tokens it took,
 /// which a copy could not share. So a snapshot is the net's *state*, not
 /// the net. A what-if copy that can be run is a
@@ -447,6 +460,7 @@ impl Snapshot {
                 filters: &slot.filters,
                 reaches: &slot.reaches,
                 cancels_reserved: &slot.cancels_reserved,
+                chosen_by_binding_function: &slot.chosen_by_binding_function,
                 params: &slot.params,
                 param_names: &slot.param_names,
                 outputs: &slot.outputs,
@@ -462,8 +476,10 @@ impl Snapshot {
                 counts: slot.counts,
                 group: group_name(&self.groups, slot.group),
                 guard: slot.guard.as_ref(),
+                binding_function: slot.binding_function.as_deref(),
+                placement_function: slot.placement_function.as_deref(),
                 priority: &slot.priority,
-                inline: slot.inline,
+                runs: slot.runs,
                 waits_for_launch: slot.waits_for_launch,
                 real_time_limit: slot.real_time_limit,
                 reads_external_state: slot.external.as_ref(),
@@ -742,6 +758,7 @@ impl Clone for Snapshot {
                     filters: slot.filters.clone(),
                     reaches: slot.reaches.clone(),
                     cancels_reserved: slot.cancels_reserved.clone(),
+                    chosen_by_binding_function: slot.chosen_by_binding_function.clone(),
                     params: slot.params.clone(),
                     param_names: slot.param_names.clone(),
                     outputs: slot.outputs.clone(),
@@ -757,8 +774,10 @@ impl Clone for Snapshot {
                     counts: slot.counts,
                     group: slot.group,
                     guard: slot.guard.clone(),
+                    binding_function: slot.binding_function.clone(),
+                    placement_function: slot.placement_function.clone(),
                     priority: slot.priority.clone(),
-                    inline: slot.inline,
+                    runs: slot.runs,
                     waits_for_launch: slot.waits_for_launch,
                     real_time_limit: slot.real_time_limit,
                     external: slot.external.clone(),

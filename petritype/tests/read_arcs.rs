@@ -1,14 +1,14 @@
 //! Integration tests for the read arcs (DESIGN §8.4): `ReadArc`, `ReadArc` with a
-//! filter and `SurveyArc`, which lend the body tokens to look at without taking
-//! or copying them.
+//! filter and `SurveyArc`, which lend the transition function tokens to
+//! look at without taking or copying them.
 //!
 //! What is tested here: each form, and that nothing moves, no id changes and
 //! the firing names a token read as read, never as taken; a place of net-carrying tokens read without
 //! a copy, its nets keeping their ids; an empty place under a survey arc; a
 //! read arc as either arc of a `same_key`; a port; a survey holding the
-//! tokens it was handed while its body runs off the net; a struct of
-//! inputs; the build checks; and the serialised kinds. The compile-time half, that the body cannot change what it is
-//! lent, is in `tests/ui`.
+//! tokens it was handed while its function runs off the net; a struct of
+//! inputs; the build checks; and the serialised kinds. The compile-time
+//! half, that the function cannot change what it is lent, is in `tests/ui`.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -155,7 +155,7 @@ fn a_read_arc_lends_the_front_token_and_nothing_moves() {
         ],
         "the front gauge is named as read, and no other"
     );
-    assert!(!net.is_enabled(look), "no ask left");
+    assert!(!net.transition_status(look).unwrap().enabled, "no ask left");
 }
 
 /// The oldest token the filter accepts, lent where it stands.
@@ -193,11 +193,14 @@ fn a_read_arc_with_a_filter_lends_the_oldest_match() {
 
     net.set_tokens(gauges, [gauge("Oil", 1)]);
     net.put(asks, "Bo".to_owned());
-    assert!(!net.is_enabled(look), "no fuel gauge, no firing");
+    assert!(
+        !net.transition_status(look).unwrap().enabled,
+        "no fuel gauge, no firing"
+    );
 }
 
 /// Every token, oldest first, and an empty place does not hold the
-/// transition back: the body is lent nothing.
+/// transition back: the transition function is lent nothing.
 #[test]
 fn a_survey_arc_lends_every_token_and_fires_on_an_empty_place() {
     let mut p = panel(vec![gauge("Oil", 3), gauge("Fuel", 7)]);
@@ -233,19 +236,19 @@ fn a_survey_arc_lends_every_token_and_fires_on_an_empty_place() {
     net.set_tokens(gauges, []);
     net.put(asks, "Bo".to_owned());
     assert!(
-        net.is_enabled(all),
+        net.transition_status(all).unwrap().enabled,
         "an empty place does not hold a survey arc back"
     );
     net.fire_and_wait(all).unwrap();
     assert_eq!(lines(&net, log), ["[Oil, Fuel]", "[]"]);
 }
 
-/// A survey's body runs while its firing is in flight, as every body does,
-/// on a thread of its own from the launch: the firing holds a share of each
-/// token it was handed until a call lands it, after its body has returned,
-/// and a token that arrives meanwhile is free.
+/// A survey's transition function runs while its firing is in flight, as
+/// every function does, on a thread of its own from the launch: the firing
+/// holds a share of each token it was handed until a call lands it, after
+/// its function has returned, and a token that arrives meanwhile is free.
 #[test]
-fn a_survey_holds_the_tokens_it_was_handed_and_its_body_runs_in_flight() {
+fn a_survey_holds_the_tokens_it_was_handed_and_its_transition_function_runs_in_flight() {
     let (ran, heard) = mpsc::channel::<()>();
     let mut p = panel(vec![gauge("Oil", 3)]);
     let look =
@@ -282,7 +285,7 @@ fn a_survey_holds_the_tokens_it_was_handed_and_its_body_runs_in_flight() {
         .expect("a token that arrived later is free");
     heard
         .recv_timeout(Duration::from_secs(5))
-        .expect("the body runs in flight");
+        .expect("the function runs in flight");
     assert_eq!(net.in_flight(), [look], "nothing has landed it");
     assert!(matches!(
         net.remove(gauges.id(), oil),
@@ -396,7 +399,7 @@ fn a_read_arc_may_be_either_arc_of_a_same_key() {
     net.switch_off(by_ask).unwrap();
     net.switch_on(by_name).unwrap();
     assert!(
-        net.is_enabled(by_name),
+        net.transition_status(by_name).unwrap().enabled,
         "Gas has no gauge, Fuel behind it has"
     );
     net.fire_and_wait(by_name).unwrap();
@@ -450,7 +453,8 @@ fn dial_twin(b: &mut NetBuilder) -> PlaceRef<Gauge> {
     b.place_no_clone::<Gauge>("Spare Dials")
 }
 
-/// A body that takes its inputs as a struct may have read fields.
+/// A transition function that takes its inputs as a struct may have read
+/// fields.
 #[test]
 fn read_arcs_may_fill_the_fields_of_a_struct_of_inputs() {
     #[derive(petritype::Inputs)]
@@ -482,10 +486,11 @@ fn read_arcs_may_fill_the_fields_of_a_struct_of_inputs() {
     assert_eq!(lines(&net, log), ["Ada: Oil +2"]);
 }
 
-/// A read arc shares its place with no other arc of its transition, and a
-/// survey arc gives every token, so `same_key` cannot pair it.
+/// A read and a survey arc may share a place, two survey arcs may not, and
+/// a survey arc gives every token, so `same_key` cannot pair it.
 #[test]
 fn the_build_checks_hold_for_read_arcs() {
+    // A read and a survey share a place; two surveys do not.
     let mut p = panel(vec![]);
     p.b.transition(
         "Twice",
@@ -496,10 +501,21 @@ fn the_build_checks_hold_for_read_arcs() {
         (),
         |_: &Gauge, _: Vec<&Gauge>| {},
     );
+    assert!(p.b.build().is_ok());
+    let mut p = panel(vec![]);
+    p.b.transition(
+        "Twice",
+        (
+            SurveyArc::new(p.gauges).named("gauges"),
+            SurveyArc::new(p.gauges).named("gauges_2"),
+        ),
+        (),
+        |_: Vec<&Gauge>, _: Vec<&Gauge>| {},
+    );
     assert!(matches!(
         p.b.build(),
-        Err(BuildError::ArcCannotSharePlace { place, kind: READ, .. })
-            if place == "Gauges"
+        Err(BuildError::ArcCannotSharePlace { place, kind, .. })
+            if place == "Gauges" && kind.does == Does::Read && matches!(kind.count, Count::All { .. })
     ));
 
     let mut p = panel(vec![]);

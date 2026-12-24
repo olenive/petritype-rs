@@ -208,7 +208,7 @@ fn a_take_reaches_a_net_inside_through_a_scope_at_its_ports() {
 }
 
 /// A net, `Worker`, whose `Work` takes from `In`, holding one token, and
-/// waits for its launch; its body waits at `gate`.
+/// waits for its launch; its transition function waits at `gate`.
 fn worker(gate: &Gate) -> (Net, TransitionId) {
     let held = gate.clone();
     let mut b = NetBuilder::new();
@@ -278,7 +278,8 @@ fn a_busy_carrier_stays_where_it_is() {
             net: String::new(),
         },
     ];
-    // Down two tokens, `Work` reserved, then launched, its body held.
+    // Down two tokens, `Work` reserved, then launched, its transition
+    // function held.
     let inside = |net: &mut Net, act: &mut dyn FnMut(&mut Net) -> Firing| {
         net.nested_scope(dock.id(), token, |nets| {
             nets[0]

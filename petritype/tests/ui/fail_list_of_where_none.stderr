@@ -5,7 +5,7 @@ error[E0277]: only a take or a read arc declares `list_of`
   |                              ^^^^^^^ this arc takes or reads every token
   |
   = help: the trait `petritype::sealed::ListOfOnTakeOrRead` is not implemented for `ResetArc<u32>`
-  = note: `list_of(n)` has a `TakeArc` or a `ReadArc` hand the body a list of `n` tokens; a `ResetArc` or a `SurveyArc` hands every token as a list, and says how many must be there with `.at_least(n)`
+  = note: `list_of(n)` has a `TakeArc` or a `ReadArc` hand the transition function a list of `n` tokens; a `ResetArc` or a `SurveyArc` hands every token as a list, and says how many must be there with `.at_least(n)`
 note: required by a bound in `ResetArc::<T>::list_of`
  --> src/arc.rs
   |
@@ -26,7 +26,7 @@ error[E0277]: only a take or a read arc declares `list_of`
    |                               ^^^^^^^ this arc takes or reads every token
    |
    = help: the trait `petritype::sealed::ListOfOnTakeOrRead` is not implemented for `SurveyArc<u32>`
-   = note: `list_of(n)` has a `TakeArc` or a `ReadArc` hand the body a list of `n` tokens; a `ResetArc` or a `SurveyArc` hands every token as a list, and says how many must be there with `.at_least(n)`
+   = note: `list_of(n)` has a `TakeArc` or a `ReadArc` hand the transition function a list of `n` tokens; a `ResetArc` or a `SurveyArc` hands every token as a list, and says how many must be there with `.at_least(n)`
 note: required by a bound in `SurveyArc::<T>::list_of`
   --> src/arc.rs
    |

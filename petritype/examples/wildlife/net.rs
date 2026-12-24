@@ -41,8 +41,8 @@ use std::error::Error;
 use std::fmt;
 
 use petritype::{
-    BuildError, Distribution, Filter, Guard, KeyValue, Lent, Net, NetBuilder, Parameter, PlaceRef,
-    Priority, TakeArc, TransitionId,
+    BuildError, Filter, Guard, KeyValue, Lent, Net, NetBuilder, Parameter, PlaceRef, Placement,
+    PlacementFunction, Priority, TakeArc, TransitionId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -150,7 +150,7 @@ impl fmt::Display for Habitat {
     }
 }
 
-/// What a body can find wrong.
+/// What a transition function can find wrong.
 #[derive(Debug)]
 pub enum WildlifeError {
     /// A species settling with nowhere to go.
@@ -317,8 +317,8 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
     for habitat in habitats {
         b.port(habitat);
     }
-    b.serializable_param("season", "Autumn".to_owned());
-    b.serializable_param("spread_threshold", 200_u32);
+    b.param("season", "Autumn".to_owned());
+    b.param("spread_threshold", 200_u32);
 
     let [forest, wetland, savanna, reef, tundra] = habitats;
     use {Class::*, Diet::*};
@@ -371,18 +371,29 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
     let migrate_forest = migrate(&mut b, Habitat::Forest, forest, migrating);
     let migrate_tundra = migrate(&mut b, Habitat::Tundra, tundra, migrating);
 
+    // One output arc into each habitat, a species settling along the one
+    // for its destination: the transition function says where it settles,
+    // and the placement function `route_settlement` puts it along that arc.
+    let settling = (
+        forest.named("forest").at_most(1),
+        wetland.named("wetland").at_most(1),
+        savanna.named("savanna").at_most(1),
+        reef.named("reef").at_most(1),
+        tundra.named("tundra").at_most(1),
+    );
+    let settles = [
+        settling.0.arc_ref(),
+        settling.1.arc_ref(),
+        settling.2.arc_ref(),
+        settling.3.arc_ref(),
+        settling.4.arc_ref(),
+    ];
     let settle = b
         .transition(
             "Settle",
             (TakeArc::new(migrating).named("species"),),
-            (
-                forest.named("forest").at_most(1),
-                wetland.named("wetland").at_most(1),
-                savanna.named("savanna").at_most(1),
-                reef.named("reef").at_most(1),
-                tundra.named("tundra").at_most(1),
-            ),
-            move |species: Lent<Species>| -> Result<Distribution, WildlifeError> {
+            settling,
+            (|species: Lent<Species>| -> Result<(Habitat, Species), WildlifeError> {
                 // Settled, it goes nowhere: a new token, built from a copy.
                 let mut settled = (*species).clone();
                 let destination =
@@ -397,8 +408,14 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
                         species: species.name.clone(),
                         habitat: destination,
                     })?;
-                Ok(Distribution::new().to(habitats[habitat as usize], settled))
-            },
+                Ok((habitat, settled))
+            })
+            .placement_function(
+                "route_settlement",
+                move |(habitat, settled): (Habitat, Species)| {
+                    Placement::new().along(&settles[habitat as usize], settled)
+                },
+            ),
         )
         .id();
 

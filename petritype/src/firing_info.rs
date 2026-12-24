@@ -1,5 +1,5 @@
-//! A body that asks for its firing: [`AskFiring`] among a transition's
-//! inputs hands the body a [`FiringInfo`].
+//! A transition function that asks for its firing: [`AskFiring`] among a
+//! transition's inputs hands the function a [`FiringInfo`].
 
 use std::fmt;
 use std::sync::Arc;
@@ -9,17 +9,17 @@ use crate::arc::{InputArc, InputSpec, Reads, owned_token};
 use crate::clock::SystemTime;
 use crate::control::Value;
 use crate::erased::ErasedCursor;
-use crate::firing::BodyWatch;
+use crate::firing::FunctionWatch;
 use crate::ids::FiringId;
 use crate::sealed::ArcSealed;
 use crate::wiring::Extract;
 
-/// One input position of a transition that is not a place: the body is
-/// handed its own firing, as a [`FiringInfo`].
+/// One input position of a transition that is not a place: the transition
+/// function is handed its own firing, as a [`FiringInfo`].
 ///
 /// Written `AskFiring` in an input tuple, beside the arcs and parameters,
 /// or as the input of a field of type `FiringInfo` in a struct of inputs.
-/// A body that does not ask is written without it.
+/// A function that does not ask is written without it.
 ///
 /// ```
 /// use std::time::Duration;
@@ -49,17 +49,18 @@ use crate::wiring::Extract;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AskFiring;
 
-/// A body's own firing: its id, when it was launched, the real time it has
-/// left, whether the engine has abandoned it and the value its launch
-/// handed it, to read; and its [note](FiringInfo::note), to set.
+/// A transition function's own firing: its id, when it was launched, the
+/// real time it has left, whether the engine has abandoned it and the value
+/// its launch handed it, to read; and its [note](FiringInfo::note), to set.
 ///
-/// So a body can give its own calls a shorter timeout than the time it has
-/// left, end itself once abandoned, mark what it does outside the net
-/// with the firing's id, and say what its firing meant. Read live: [`real_time_left`](FiringInfo::real_time_left)
-/// and [`abandoned`](FiringInfo::abandoned) answer as of the call.
+/// So a function can give its own calls a shorter timeout than the time it
+/// has left, end itself once abandoned, mark what it does outside the net
+/// with the firing's id, and say what its firing meant. Read live:
+/// [`real_time_left`](FiringInfo::real_time_left) and
+/// [`abandoned`](FiringInfo::abandoned) answer as of the call.
 #[derive(Clone)]
 pub struct FiringInfo {
-    pub(crate) watch: Arc<BodyWatch>,
+    pub(crate) watch: Arc<FunctionWatch>,
 }
 
 impl FiringInfo {
@@ -75,14 +76,14 @@ impl FiringInfo {
     pub fn launched_at(&self) -> SystemTime {
         self.watch
             .launched_at()
-            .expect("a body is handed its firing once the firing is launched")
+            .expect("a function is handed its firing once the firing is launched")
     }
 
     /// For a firing of a [timed](crate::timing) transition, the due
     /// instant it was chosen for, on its net's clock: before
     /// [`launched_at`](FiringInfo::launched_at) by as much as the firing was
-    /// late, so that a body that must make up missed work can. `None` for
-    /// a firing of an untimed transition.
+    /// late, so that a transition function that must make up missed work
+    /// can. `None` for a firing of an untimed transition.
     pub fn due_at(&self) -> Option<SystemTime> {
         self.watch.due_at()
     }
@@ -105,14 +106,14 @@ impl FiringInfo {
 
     /// Whether the engine has abandoned the firing: it has run out of its
     /// real-time limit or its net's clock reads its deadline, whether or
-    /// not the net has noticed yet, or it was cancelled. An abandoned body
-    /// runs on, but its result and every write it tries into a net are
-    /// refused, so it may as well end.
+    /// not the net has noticed yet, or a cancel of it was asked. An abandoned
+    /// transition function runs on, but its result and every write it tries
+    /// into a net are refused, so it may as well end.
     pub fn abandoned(&self) -> bool {
         self.watch.abandoned()
     }
 
-    /// The value the firing's launch handed its body
+    /// The value the firing's launch handed its transition function
     /// ([`Net::launch`](crate::Net::launch)), for a transition that
     /// [waits for its launch](crate::TransitionBuilder::waits_for_launch):
     /// none, a boolean, a number or a text. [`Value::None`] for a launch
@@ -138,9 +139,9 @@ impl FiringInfo {
     ///
     /// It is data, not control: nothing in a net or the engine reads it,
     /// and it is no part of the marking. A firing that fails, times out or
-    /// is cancelled tells no note, and a note set once the body has
-    /// returned, or once the firing is [abandoned](FiringInfo::abandoned),
-    /// is dropped.
+    /// is cancelled tells no note, and a note set once the transition
+    /// function has returned, or once the firing is
+    /// [abandoned](FiringInfo::abandoned), is dropped.
     ///
     /// ```
     /// use petritype::{AskFiring, FiringInfo, Launch, Lent, NetBuilder, Outcome, TakeArc};
@@ -195,6 +196,15 @@ impl ArcSealed for AskFiring {
 }
 
 impl InputArc for AskFiring {}
+
+/// An async function is handed its firing as a function on a thread is.
+impl crate::sealed::AsyncArcSealed for AskFiring {
+    type Owned = FiringInfo;
+
+    fn extract_owned(inputs: &mut crate::erased::OwnedCursor<'_>) -> FiringInfo {
+        crate::arc::owned_value::<FiringInfo>(inputs.take())
+    }
+}
 
 /// `AskFiring` fills a field of type [`FiringInfo`] in a struct of inputs.
 impl Reads<FiringInfo> for AskFiring {}

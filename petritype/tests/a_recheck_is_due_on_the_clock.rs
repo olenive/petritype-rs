@@ -6,7 +6,9 @@
 //! and it holds `advance` back until the transition is asked again. A run
 //! that ends does not wait for it.
 
-use std::sync::mpsc;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -568,4 +570,182 @@ fn a_moving_clock_advances_past_what_is_due() {
         start() + secs(3_600),
         "late already"
     );
+}
+
+/// The recheck comes due in the round that asked, before the run works out
+/// its wait, as the function asked takes longer than the interval: the run
+/// looks again at once and fires on the yes it is then given, with no other
+/// move of the time to wake it.
+#[test]
+fn a_run_acts_at_once_on_a_recheck_that_comes_due_before_it_waits() {
+    for mode in [Mode::Sequential, Mode::Concurrent] {
+        let hand = ManualTime::new(start());
+        let mut b = NetBuilder::new();
+        b.clock(Clock::real().source(hand.clone()));
+        let lamp = b.place::<u32>("Lamp");
+        let seen = b.place::<u32>("Seen");
+        b.seed(lamp, [1]);
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        b.transition(
+            "Look",
+            (TakeArc::new(lamp).named("lamp"),),
+            (seen.named("lamp").passing_on("lamp"),),
+            |lamp: Lent<u32>| (lamp.pass_on(),),
+        )
+        .inline()
+        .guard(Guard::function("clear", ("lamp",), move |_: &u32| {
+            if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                hand.move_on(secs(6));
+                return false;
+            }
+            true
+        }))
+        .reads_external_state(ExternalState::new().recheck_every(secs(5)));
+        let mut net = b.build().unwrap();
+        let signal = RunSignal::new();
+        let _deadline = Deadline::on(&signal);
+        drivers::run_indefinitely(&mut net, mode, None, &signal, |net| {
+            if net.count(seen.id()) == 1 {
+                signal.stop();
+            }
+        })
+        .unwrap();
+        assert_eq!(net.count(seen.id()), 1, "{mode:?}");
+    }
+}
+
+/// `Look` on a clock that stands still, asked again every ten seconds:
+/// its guard is dark at the first asking and at every other but those
+/// `fails` counts, where it panics. With the net, how many times it was
+/// asked.
+fn lookout_that_fails(fails: fn(u32) -> bool) -> (Net, Arc<AtomicU32>) {
+    let asked = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&asked);
+    let mut b = NetBuilder::new();
+    b.clock(Clock::simulated(start()));
+    let lamp = b.place::<u32>("Lamp");
+    b.seed(lamp, [1]);
+    b.transition(
+        "Look",
+        (TakeArc::new(lamp).named("lamp"),),
+        (),
+        |_: Lent<u32>| {},
+    )
+    .guard(Guard::function("clear", ("lamp",), move |_: &u32| {
+        let asking = count.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(!fails(asking), "no view");
+        false
+    }))
+    .reads_external_state(ExternalState::new().recheck_every(secs(10)));
+    (b.build().unwrap(), asked)
+}
+
+/// An asking that fails ends the recheck that was due and sets none, as
+/// there is no answer to hold for a time: the failure is told as any is,
+/// and the clock, which stands still, may be advanced past it. The next
+/// asking that succeeds sets the next recheck, counted from itself.
+#[test]
+fn an_asking_that_fails_ends_the_recheck() {
+    let (mut net, asked) = lookout_that_fails(|asking| asking == 2 || asking == 3);
+    assert!(net.fire(None).unwrap().is_none(), "asked, and dark");
+    assert_eq!(net.advance().unwrap(), start() + secs(10));
+    assert!(
+        matches!(net.advance(), Err(NetError::DueFirst(_))),
+        "due until it is asked"
+    );
+    let panic = catch_unwind(AssertUnwindSafe(|| net.fire(None)))
+        .expect_err("the guard's failure is told by the call that asked");
+    let said = panic.downcast_ref::<&str>().copied().unwrap_or_default();
+    assert_eq!(said, "no view");
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(net.next_due(), None, "asked, and with no answer to hold");
+    assert!(matches!(net.advance(), Err(NetError::NothingDue)));
+    assert_eq!(net.advance_by(secs(60)).unwrap(), start() + secs(70));
+    let look = net.transition_named("Look").unwrap();
+    assert!(
+        net.transition_status(look).unwrap().enabling_failed,
+        "a reading asks too, and tells the failure"
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    assert_eq!(net.next_due(), None);
+    assert!(net.fire(None).unwrap().is_none(), "asked, and dark again");
+    assert_eq!(net.next_due(), Some(start() + secs(80)));
+}
+
+/// How long until a recheck is itself a reading, which asks first: it is
+/// never unknown for want of asking, where what is next due asks nothing.
+#[test]
+fn how_long_until_a_recheck_asks_first() {
+    let (asked, asks) = mpsc::channel::<()>();
+    let hand = ManualTime::new(start());
+    let net = lookout(Clock::real().source(hand.clone()), secs(10), asked);
+    assert_eq!(net.next_due(), None);
+    assert_eq!(asks.try_iter().count(), 0, "nothing asked");
+    assert_eq!(net.recheck_in(), Some(secs(10)));
+    assert_eq!(asks.try_iter().count(), 1);
+    hand.move_on(secs(4));
+    assert_eq!(net.recheck_in(), Some(secs(10)), "counted from now");
+    assert_eq!(asks.try_iter().count(), 1, "asked again, once");
+    assert_eq!(net.next_due(), Some(start() + secs(14)));
+}
+
+/// A recheck counts for nothing while its transition is switched off: it
+/// is due nowhere, holds the clock back nowhere, and does not hide a
+/// later one of another transition. Switched on, it is due as it was; a
+/// reading made meanwhile asks nothing and ends it.
+#[test]
+fn a_transition_switched_off_has_no_recheck() {
+    for read in [false, true] {
+        let (asked, asks) = mpsc::channel::<()>();
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(start()));
+        watch(&mut b, "Soon", secs(10), asked.clone());
+        watch(&mut b, "Late", secs(20), asked);
+        let mut net = b.build().unwrap();
+        assert!(net.fire(None).unwrap().is_none(), "both asked");
+        assert_eq!(asks.try_iter().count(), 2);
+        let soon = net.transition_named("Soon").unwrap();
+        net.switch_off(soon).unwrap();
+        assert_eq!(net.next_due(), Some(start() + secs(20)), "Late alone");
+        if read {
+            assert!(!net.transition_status(soon).unwrap().enabled);
+        }
+        assert_eq!(net.advance_by(secs(15)).unwrap(), start() + secs(15));
+        assert_eq!(asks.try_iter().count(), 0, "none of these asks");
+        net.switch_on(soon).unwrap();
+        let due = if read { secs(20) } else { secs(10) };
+        assert_eq!(net.next_due(), Some(start() + due), "read: {read}");
+    }
+}
+
+/// Nor has a transition with no room for another firing a recheck: a
+/// firing reserved fills its auto-concurrency, and the clock may pass the
+/// instant it was to be asked again.
+#[test]
+fn a_transition_with_no_room_for_another_firing_has_no_recheck() {
+    for read in [false, true] {
+        let mut b = NetBuilder::new();
+        b.clock(Clock::simulated(start()));
+        let lamp = b.place::<u32>("Lamp");
+        b.seed(lamp, [1, 2]);
+        b.transition(
+            "Look",
+            (TakeArc::new(lamp).named("lamp"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .waits_for_launch()
+        .reads_external_state(ExternalState::new().recheck_every(secs(10)));
+        let mut net = b.build().unwrap();
+        let look = net.transition_named("Look").unwrap();
+        assert!(net.transition_status(look).unwrap().enabled);
+        assert_eq!(net.next_due(), Some(start() + secs(10)));
+        assert!(net.fire(look).unwrap().unwrap().is_reserved());
+        if read {
+            assert_eq!(net.transition_status(look).unwrap().enabling_degree, 0);
+        }
+        assert_eq!(net.next_due(), None, "read: {read}");
+        assert_eq!(net.recheck_in(), None);
+        assert_eq!(net.advance_by(secs(60)).unwrap(), start() + secs(60));
+    }
 }

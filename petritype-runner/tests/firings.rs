@@ -1,10 +1,11 @@
 //! What the shared recordings cannot show exactly, the runner's own (PROTOCOL.md
-//! §6.3): several firings in flight, landing as their bodies return; a request
-//! beside a running net's firing; waiting for a thread; a firing cancelled by
-//! `reset` and by `load`, whose function keeps the new net from launching until
-//! its return is told with its generation; and `threads` at `load`. Every body
-//! that must still run when the test looks is held at a gate, and a return is
-//! awaited through the owner's wake, so that no line depends on timing.
+//! §6.3): several firings in flight, landing as their functions return; a
+//! request beside a running net's firing; waiting for a thread; a firing
+//! cancelled by `reset` and by `load`, whose function keeps the new net
+//! from launching until its return is told with its generation; and
+//! `threads` at `load`. Every transition function that must still run when
+//! the test looks is held at a gate, and a return is awaited through the
+//! owner's wake, so that no line depends on timing.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -12,25 +13,26 @@ use std::time::Duration;
 
 use petritype::control::Control;
 use petritype::{Lent, Net, NetBuilder, Priority, TakeArc};
-use petritype_runner::protocol::Request;
+use petritype_runner::protocol::{Notification, Request, State, ThreadLimit};
 use petritype_runner::{
     InFlightNow, Input, LoadError, NetEntry, Outgoing, Owner, Params, StatusCell,
 };
 use serde_json::{Value, json};
 
-/// How long a test waits for a body to start or to return before it fails.
+/// How long a test waits for a transition function to start or to return
+/// before it fails.
 const PATIENCE: Duration = Duration::from_secs(10);
 
 // ----- a gate ------------------------------------------------------------------
 
-/// The test's side of a gate: it hears each body that reaches the gate, and
-/// lets one through at a time.
+/// The test's side of a gate: it hears each transition function that
+/// reaches the gate, and lets one through at a time.
 struct Gate {
     reached: Receiver<()>,
     open: Sender<()>,
 }
 
-/// The bodies' side of a gate.
+/// The functions' side of a gate.
 #[derive(Clone)]
 struct Held {
     reached: Sender<()>,
@@ -50,7 +52,8 @@ fn gate() -> (Gate, Held) {
 }
 
 impl Held {
-    /// Says the body has started, then waits until the test lets it go.
+    /// Says the transition function has started, then waits until the test
+    /// lets it go.
     fn hold(&self) {
         let _ = self.reached.send(());
         let _ = self.open.lock().unwrap().recv();
@@ -58,16 +61,16 @@ impl Held {
 }
 
 impl Gate {
-    /// Waits until a body has reached the gate.
+    /// Waits until a transition function has reached the gate.
     fn reached(&self) {
         self.reached
             .recv_timeout(PATIENCE)
-            .expect("a body reached the gate");
+            .expect("a function reached the gate");
     }
 
-    /// Lets one body through.
+    /// Lets one transition function through.
     fn open(&self) {
-        self.open.send(()).expect("a body waits at the gate");
+        self.open.send(()).expect("a function waits at the gate");
     }
 }
 
@@ -126,8 +129,8 @@ fn yard(held: Held) -> impl Fn(&Params) -> Result<Net, LoadError> + Send + Sync 
 // ----- the harness -------------------------------------------------------------
 
 /// An owner over one net, `yard` unless a test names another, and the
-/// channel its bodies' returns are told on. Nothing is fed but what a test
-/// feeds.
+/// channel its functions' returns are told on. Nothing is fed but what a
+/// test feeds.
 struct Runner {
     owner: Owner,
     returns: Receiver<()>,
@@ -156,13 +159,13 @@ impl Runner {
         }
     }
 
-    /// A runner with `yard` loaded with a cap of `threads` threads.
+    /// A runner with `yard` loaded with a thread limit of `threads`.
     fn loaded(held: Held, threads: u64) -> Runner {
         Runner::new(held).load("yard", threads)
     }
 
-    /// This runner with the net `name` loaded with a cap of `threads`
-    /// threads.
+    /// This runner with the net `name` loaded with a thread limit of
+    /// `threads`.
     fn load(mut self, name: &str, threads: u64) -> Runner {
         let lines = self.send("load", json!({"net": name, "threads": threads}));
         assert_eq!(
@@ -200,18 +203,19 @@ impl Runner {
         }))
     }
 
-    /// Waits for the next body's return, told by the wake, and feeds it.
+    /// Waits for the next transition function's return, told by the wake,
+    /// and feeds it.
     fn returned(&mut self) -> Vec<Value> {
         self.returned_together(1)
     }
 
-    /// Waits until `bodies` bodies have returned, told by the wake, and
-    /// feeds their returns as one: they land together.
-    fn returned_together(&mut self, bodies: usize) -> Vec<Value> {
-        for _ in 0..bodies {
+    /// Waits until `calls` calls have returned, told by the wake,
+    /// and feeds their returns as one: they land together.
+    fn returned_together(&mut self, calls: usize) -> Vec<Value> {
+        for _ in 0..calls {
             self.returns
                 .recv_timeout(PATIENCE)
-                .expect("a body returned and the wake said so");
+                .expect("a function returned and the wake said so");
         }
         self.feed(Input::Returned)
     }
@@ -246,20 +250,20 @@ fn tags(lines: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// The `capacity` of each `enabled` among `lines`, `null` where one says
-/// nothing of it.
-fn capacities(lines: &[Value]) -> Vec<Value> {
+/// The `threads` of each `enabled` among `lines`, `null` where one says
+/// nothing of them.
+fn threads_told(lines: &[Value]) -> Vec<Value> {
     lines
         .iter()
         .filter(|line| line["method"] == "enabled")
-        .map(|line| line["params"]["capacity"].clone())
+        .map(|line| line["params"]["threads"].clone())
         .collect()
 }
 
 // ----- several firings in flight -----------------------------------------------
 
 #[test]
-fn two_firings_in_flight_land_as_their_bodies_return_each_answered_at_launch() {
+fn two_firings_in_flight_land_as_their_functions_return_each_answered_at_launch() {
     let (gate, held) = gate();
     let mut runner = Runner::loaded(held, 4);
 
@@ -267,25 +271,25 @@ fn two_firings_in_flight_land_as_their_bodies_return_each_answered_at_launch() {
     assert_eq!(tags(&first), ["launched", "enabled", "#2"]);
     assert_eq!(
         runner.answer(&first)["result"],
-        json!({"firings": [{"firing": 1, "transition": "Slow"}], "marking_version": 1,
-               "running": false}),
-        "answered at launch, with no status: its body runs on"
+        json!({"firings": [{"firing": 1, "transition": "Slow"}], "marking_stamp": 1,
+               "running": false, "running_stamp": 0}),
+        "answered at launch, with no status: its function runs on"
     );
     assert_eq!(
-        capacities(&first),
-        [json!({"threads": 4, "in_use": [[1, 1]]})]
+        threads_told(&first),
+        [json!({"limit": 4, "in_use": [[1, 1]]})]
     );
     gate.reached();
 
     let second = runner.send("fire", json!({"transition": "Slow"}));
     assert_eq!(tags(&second), ["launched", "enabled", "#3"]);
     assert_eq!(
-        capacities(&second),
-        [json!({"threads": 4, "in_use": [[1, 2]]})]
+        threads_told(&second),
+        [json!({"limit": 4, "in_use": [[1, 2]]})]
     );
     gate.reached();
     let state = runner.state();
-    assert_eq!(state["capacity"], json!({"threads": 4, "in_use": [[1, 2]]}));
+    assert_eq!(state["threads"], json!({"limit": 4, "in_use": [[1, 2]]}));
     assert_eq!(state["transitions"]["Slow"]["counts"]["launched"], 2);
     {
         let status = runner.status.lock().unwrap();
@@ -304,13 +308,13 @@ fn two_firings_in_flight_land_as_their_bodies_return_each_answered_at_launch() {
     let one = runner.returned();
     assert_eq!(tags(&one), ["landed", "enabled"]);
     assert_eq!(
-        capacities(&one),
-        [json!({"threads": 4, "in_use": [[1, 1]]})]
+        threads_told(&one),
+        [json!({"limit": 4, "in_use": [[1, 1]]})]
     );
     gate.open();
     let other = runner.returned();
     assert_eq!(tags(&other), ["landed", "enabled"]);
-    assert_eq!(capacities(&other), [json!({"threads": 4, "in_use": []})]);
+    assert_eq!(threads_told(&other), [json!({"limit": 4, "in_use": []})]);
     let landed: Vec<u64> = [&one, &other]
         .iter()
         .map(|lines| lines[0]["params"]["firing"].as_u64().unwrap())
@@ -339,7 +343,7 @@ fn a_fire_with_wait_is_answered_once_its_firing_has_ended_and_others_are_served_
     assert_eq!(
         runner.answer(&quick)["result"]["firings"][0]["status"],
         "landed",
-        "an inline body lands within its request"
+        "an inline function lands within its request"
     );
     gate.open();
     let ended = runner.returned();
@@ -408,7 +412,7 @@ fn a_request_beside_a_running_net_s_firing_is_judged_at_once_and_a_refusal_stops
 // ----- waiting for a thread ----------------------------------------------------------
 
 #[test]
-fn a_transition_whose_body_does_not_fit_waits_for_a_thread_and_a_named_fire_of_it_is_refused() {
+fn a_transition_whose_function_does_not_fit_waits_for_a_thread_and_its_named_fire_is_refused() {
     let (gate, held) = gate();
     let mut runner = Runner::loaded(held, 1);
 
@@ -425,7 +429,7 @@ fn a_transition_whose_body_does_not_fit_waits_for_a_thread_and_a_named_fire_of_i
                "waiting_for_thread": true}),
         "one more token, firable, its tokens free, and the one thread in use"
     );
-    assert_eq!(entry["capacity"], json!({"threads": 1, "in_use": [[1, 1]]}));
+    assert_eq!(entry["threads"], json!({"limit": 1, "in_use": [[1, 1]]}));
     assert_eq!(
         runner.state()["transitions"]["Slow"]["waiting_for_thread"],
         true
@@ -441,7 +445,8 @@ fn a_transition_whose_body_does_not_fit_waits_for_a_thread_and_a_named_fire_of_i
             .starts_with("firing \"Slow\" by name is refused: "),
         "{refused:#?}"
     );
-    // A step passes over it, and an inline body needs no thread.
+    // A step passes over it, and an inline transition function needs no
+    // thread.
     let step = runner.send("step", json!({}));
     assert_eq!(
         runner.answer(&step)["result"]["firings"],
@@ -460,9 +465,403 @@ fn a_transition_whose_body_does_not_fit_waits_for_a_thread_and_a_named_fire_of_i
         false
     );
     assert_eq!(
-        entry["params"]["capacity"],
-        json!({"threads": 1, "in_use": []})
+        entry["params"]["threads"],
+        json!({"limit": 1, "in_use": []})
     );
+}
+
+/// Whether the thread starter of each test that has the system refuse a
+/// thread refuses, by the test's own number, so that tests running at once
+/// do not refuse each other's threads.
+static REFUSING: [std::sync::atomic::AtomicBool; 4] =
+    [const { std::sync::atomic::AtomicBool::new(false) }; 4];
+
+/// Has the system refuse threads to the test numbered `AT`, or start them
+/// again.
+fn refuse<const AT: usize>(refusing: bool) {
+    REFUSING[AT].store(refusing, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Starts a thread for a transition function, unless [`REFUSING`] says the
+/// system refuses one to the test numbered `AT`.
+fn refusing_starter<const AT: usize>(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    if REFUSING[AT].load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(std::io::Error::other("no threads here"));
+    }
+    std::thread::spawn(work);
+    Ok(())
+}
+
+/// [`yard`], its threads started by [`refusing_starter`] for the test
+/// numbered 0.
+fn refusing_yard(held: Held) -> impl Fn(&Params) -> Result<Net, LoadError> + Send + Sync + 'static {
+    let yard = yard(held);
+    move |params: &Params| {
+        let mut net = yard(params)?;
+        net.set_thread_starter(refusing_starter::<0>);
+        Ok(net)
+    }
+}
+
+/// `Cook` takes an order from `Orders`, holding 1 and 3, its function held
+/// at `held`; `Wash` takes the dish from `Dishes`, holding 2; both put into
+/// `Done`, each on a thread of its own, started by [`refusing_starter`]
+/// for the test numbered `AT`.
+fn kitchen<const AT: usize>(
+    held: Held,
+) -> impl Fn(&Params) -> Result<Net, LoadError> + Send + Sync + 'static {
+    move |_: &Params| {
+        let held = held.clone();
+        let mut b = NetBuilder::new();
+        let orders = b.place::<u32>("Orders");
+        let dishes = b.place::<u32>("Dishes");
+        let done = b.place::<u32>("Done");
+        b.seed(orders, [1, 3]);
+        b.seed(dishes, [2]);
+        b.transition(
+            "Cook",
+            (TakeArc::new(orders).named("order"),),
+            (done.named("done").passing_on("order"),),
+            move |n: Lent<u32>| {
+                held.hold();
+                (n.pass_on(),)
+            },
+        );
+        b.transition(
+            "Wash",
+            (TakeArc::new(dishes).named("dish"),),
+            (done.named("done").passing_on("dish"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
+        let mut net = b.build()?;
+        net.set_thread_starter(refusing_starter::<AT>);
+        Ok(net)
+    }
+}
+
+/// The `threads` of the loaded net while the system refuses a thread, one
+/// of four in use.
+fn refused_threads() -> Value {
+    json!({"limit": 4, "in_use": [[1, 1]], "refused": true})
+}
+
+/// The one `enabled` among `lines`.
+fn the_enabled(lines: &[Value]) -> &Value {
+    let told: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["method"] == "enabled")
+        .collect();
+    let [enabled] = told[..] else {
+        panic!("one enabled in {lines:#?}")
+    };
+    &enabled["params"]
+}
+
+/// `Cook` counts on a thread. The system refuses `Wash` a thread at a step,
+/// or at an unnamed fire, which launches nothing and tells nothing else:
+/// `enabled` tells `threads` refused, the threads in use as they were, and
+/// `Wash` waiting for a thread, and the state says the same. `Cook`'s
+/// landing ends the refusal: `threads` is told without `refused`, and `Wash`
+/// waits no more (`rules/firing.md` 15).
+#[test]
+fn a_refusal_a_launching_call_meets_is_told_and_ended_by_the_next_landing() {
+    refusal_told_and_ended::<1>("step");
+    refusal_told_and_ended::<2>("fire");
+}
+
+/// [`a_refusal_a_launching_call_meets_is_told_and_ended_by_the_next_landing`]
+/// for `act`, a request with no params, the system refusing threads as the
+/// test numbered `AT`.
+fn refusal_told_and_ended<const AT: usize>(act: &str) {
+    let (gate, held) = gate();
+    let mut runner = Runner::over(NetEntry::new("kitchen", kitchen::<AT>(held))).load("kitchen", 4);
+    let cooking = runner.send("fire", json!({"transition": "Cook"}));
+    assert_eq!(tags(&cooking)[0], "launched", "{act}: {cooking:#?}");
+    gate.reached();
+    refuse::<AT>(true);
+    let lines = runner.send(act, json!({}));
+    refuse::<AT>(false);
+    assert_eq!(tags(&lines), ["enabled", "#3"], "{act}: {lines:#?}");
+    let told = the_enabled(&lines);
+    assert_eq!(told["threads"], refused_threads(), "{act}");
+    assert_eq!(told["transitions"]["Wash"]["waiting_for_thread"], true);
+    assert_eq!(runner.answer(&lines)["result"]["firings"], json!([]));
+    let state = runner.state();
+    assert_eq!(state["threads"], refused_threads(), "{act}");
+    assert_eq!(state["transitions"]["Wash"]["waiting_for_thread"], true);
+
+    gate.open();
+    let landed = runner.returned();
+    assert_eq!(
+        tags(&landed)[..2],
+        ["landed", "enabled"],
+        "{act}: {landed:#?}"
+    );
+    assert_eq!(
+        landed[1]["params"]["threads"],
+        json!({"limit": 4, "in_use": []}),
+        "{act}: the refusal ended, and refused is left out"
+    );
+    assert_eq!(
+        landed[1]["params"]["transitions"]["Wash"]["waiting_for_thread"],
+        false
+    );
+    assert_eq!(runner.state()["threads"], json!({"limit": 4, "in_use": []}));
+}
+
+/// A fire of `Wash` by name that the system refuses a thread while `Cook`
+/// counts is refused `waiting_for_thread`, and the refusal it began is told
+/// first, by `enabled`. While it holds, another fire of `Wash` is refused
+/// with nothing told, since nothing changed. The landing of `Cook`'s second
+/// order ends it, and `Wash` then fires.
+#[test]
+fn a_refusal_met_by_a_fire_by_name_is_told_before_its_waiting_for_thread() {
+    let (gate, held) = gate();
+    let mut runner = Runner::over(NetEntry::new("kitchen", kitchen::<3>(held))).load("kitchen", 4);
+    runner.send("fire", json!({"transition": "Cook"}));
+    gate.reached();
+    gate.open();
+    let landed = runner.returned();
+    assert!(
+        the_enabled(&landed)["threads"].get("refused").is_none(),
+        "{landed:#?}"
+    );
+    runner.send("fire", json!({"transition": "Cook"}));
+    gate.reached();
+    refuse::<3>(true);
+    let lines = runner.send("fire", json!({"transition": "Wash"}));
+    let again = runner.send("fire", json!({"transition": "Wash"}));
+    refuse::<3>(false);
+    assert_eq!(tags(&lines), ["enabled", "#4"], "{lines:#?}");
+    let error = &lines[1]["error"];
+    assert_eq!(error["code"], "waiting_for_thread", "{lines:#?}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("the system refused a thread"),
+        "{error}"
+    );
+    let told = the_enabled(&lines);
+    assert_eq!(told["threads"], refused_threads());
+    assert_eq!(told["transitions"]["Wash"]["waiting_for_thread"], true);
+    assert_eq!(tags(&again), ["#5"], "nothing changed: {again:#?}");
+    assert_eq!(again[0]["error"]["code"], "waiting_for_thread");
+
+    gate.open();
+    let landed = runner.returned();
+    assert_eq!(tags(&landed)[..2], ["landed", "enabled"], "{landed:#?}");
+    assert_eq!(
+        landed[1]["params"]["threads"],
+        json!({"limit": 4, "in_use": []})
+    );
+    let washed = runner.send("fire", json!({"transition": "Wash"}));
+    assert_eq!(tags(&washed)[0], "launched", "{washed:#?}");
+    let landed = runner.returned();
+    assert_eq!(tags(&landed)[0], "landed", "{landed:#?}");
+}
+
+/// A thread the system refused while a call counts holds every launch of
+/// the loaded tree back until a call's share is given back, though the
+/// system would start one meanwhile, and the state says `Slow` waits for a
+/// thread all that time.
+#[test]
+fn a_thread_the_system_refused_is_waited_for_until_a_share_is_given_back() {
+    let (gate, held) = gate();
+    let mut runner = Runner::over(NetEntry::new("yard", refusing_yard(held))).load("yard", 4);
+    runner.send("fire", json!({"transition": "Slow"}));
+    gate.reached();
+    refuse::<0>(true);
+    let refused = runner.send("fire", json!({"transition": "Slow"}));
+    refuse::<0>(false);
+    assert_eq!(tags(&refused), ["enabled", "#3"], "{refused:#?}");
+    assert_eq!(
+        refused[1]["error"]["code"], "waiting_for_thread",
+        "{refused:#?}"
+    );
+
+    assert_eq!(
+        runner.state()["transitions"]["Slow"]["waiting_for_thread"],
+        true,
+        "the refusal stands, with one of four threads in use"
+    );
+    let again = runner.send("fire", json!({"transition": "Slow"}));
+    assert_eq!(
+        again[0]["error"]["code"], "waiting_for_thread",
+        "{again:#?}"
+    );
+
+    gate.open();
+    let landed = runner.returned();
+    assert_eq!(landed[0]["method"], "landed", "{landed:#?}");
+    assert_eq!(
+        runner.state()["transitions"]["Slow"]["waiting_for_thread"],
+        false,
+        "the share Slow gave back lifts the refusal"
+    );
+    let launched = runner.send("fire", json!({"transition": "Slow"}));
+    assert_eq!(launched[0]["method"], "launched", "{launched:#?}");
+    gate.reached();
+    gate.open();
+    runner.returned();
+}
+
+/// What `Slow`'s function fails with: words the net first reads once the
+/// function is marked returned, before its result reaches the net, as it
+/// asks whether the failure passes the function's refused write on. The
+/// first reading waits at `held`, which holds the result on its way.
+struct HeldWords {
+    held: Held,
+    read: std::sync::atomic::AtomicBool,
+}
+
+impl std::fmt::Debug for HeldWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeldWords")
+    }
+}
+
+impl std::fmt::Display for HeldWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.read.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.held.hold();
+        }
+        f.write_str("the kiln cracked")
+    }
+}
+
+impl std::error::Error for HeldWords {}
+
+/// `Slow` takes the unit from `Field`, reaching its port `Orders In`, puts
+/// a note into its `Notes`, which is no port and refuses it, and fails with
+/// [`HeldWords`]; `Own` takes from `OwnIn`, empty at first, into `Out`. Both
+/// run on threads.
+fn filing(held: Held) -> impl Fn(&Params) -> Result<Net, LoadError> + Send + Sync + 'static {
+    move |_: &Params| {
+        let held = held.clone();
+        let mut b = NetBuilder::new();
+        let orders = b.place::<String>("Orders In");
+        b.place::<String>("Notes");
+        b.port(orders);
+        let unit = b.build()?;
+        let mut b = NetBuilder::new();
+        let field = b.place_nested::<Net>("Field");
+        let own_in = b.place::<u32>("OwnIn");
+        let out = b.place::<u32>("Out");
+        b.serializable(own_in);
+        b.port(own_in);
+        b.seed(field, [unit]);
+        b.transition(
+            "Slow",
+            (TakeArc::new(field).reaching(["Orders In"]).named("unit"),),
+            (field.named("back").passing_on("unit"),),
+            move |unit: Lent<Net>| -> Result<(petritype::PassOn<Net>,), HeldWords> {
+                let carried = unit.net();
+                let notes = carried.place_ref::<String>("Notes").expect("Notes");
+                carried
+                    .put(notes, "Forged".to_owned())
+                    .expect_err("Notes is no port");
+                Err(HeldWords {
+                    held: held.clone(),
+                    read: std::sync::atomic::AtomicBool::new(false),
+                })
+            },
+        );
+        b.transition(
+            "Own",
+            (TakeArc::new(own_in).named("from"),),
+            (out.named("to").passing_on("from"),),
+            |n: Lent<u32>| (n.pass_on(),),
+        );
+        Ok(b.build()?)
+    }
+}
+
+/// Whether every `threads` among `lines` is within its thread limit: the
+/// calls at each `per_thread` over it, summed, no more than `limit`.
+fn within_the_limit(lines: &[Value]) -> bool {
+    lines
+        .iter()
+        .filter_map(|line| line["params"].get("threads"))
+        .all(|threads| {
+            let limit = threads["limit"].as_f64().unwrap();
+            let used: f64 = threads["in_use"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|pair| pair[1].as_f64().unwrap() / pair[0].as_f64().unwrap())
+                .sum();
+            used <= limit
+        })
+}
+
+/// With one thread, a function marked returned whose result is still on
+/// its way to the net keeps the thread: `inject` tells `Own` waiting for a
+/// thread, and the `fire` of `Own` that follows is refused so, landing
+/// nothing, where it launched `Own` and told two calls in use. Once the
+/// result has come, `Slow`'s failure is told, the thread is free, and `Own`
+/// launches. No threads in use told are above the thread limit.
+#[test]
+fn a_result_on_its_way_keeps_its_thread_and_what_the_wire_tells_holds() {
+    let (gate, held) = gate();
+    let mut runner = Runner::over(NetEntry::new("filing", filing(held))).load("filing", 1);
+    let mut told = runner.send("fire", json!({"transition": "Slow"}));
+    assert_eq!(told[0]["method"], "launched", "{told:#?}");
+    assert_eq!(
+        threads_told(&told),
+        [json!({"limit": 1, "in_use": [[1, 1]]})],
+        "{told:#?}"
+    );
+    // The function has returned, and its result is held on its way.
+    gate.reached();
+
+    let injected = runner.send("inject", json!({"place": "OwnIn", "token": 1}));
+    let entry = injected
+        .iter()
+        .find(|line| line["method"] == "enabled")
+        .unwrap_or_else(|| panic!("an enabled: {injected:#?}"));
+    assert_eq!(
+        entry["params"]["transitions"]["Own"],
+        json!({"enabling_degree": 1, "waiting_for_free_token": false, "firable": true,
+               "waiting_for_thread": true}),
+        "{injected:#?}"
+    );
+    let refused = runner.send("fire", json!({"transition": "Own"}));
+    assert_eq!(tags(&refused), ["#4"], "{refused:#?}");
+    assert_eq!(refused[0]["error"]["code"], "waiting_for_thread");
+    let state = runner.state();
+    assert_eq!(state["threads"], json!({"limit": 1, "in_use": [[1, 1]]}));
+    assert_eq!(state["transitions"]["Own"]["waiting_for_thread"], true);
+
+    gate.open();
+    let returned = runner.returned();
+    assert_eq!(returned[0]["method"], "failed", "{returned:#?}");
+    assert_eq!(returned[0]["params"]["transition"], "Slow");
+    let entry = returned
+        .iter()
+        .find(|line| line["method"] == "enabled")
+        .unwrap_or_else(|| panic!("an enabled: {returned:#?}"));
+    assert_eq!(
+        entry["params"]["transitions"]["Own"]["waiting_for_thread"],
+        false
+    );
+    assert_eq!(
+        entry["params"]["threads"],
+        json!({"limit": 1, "in_use": []})
+    );
+    let fired = runner.send("fire", json!({"transition": "Own"}));
+    assert_eq!(fired[0]["method"], "launched", "{fired:#?}");
+    assert_eq!(
+        threads_told(&fired),
+        [json!({"limit": 1, "in_use": [[1, 1]]})],
+        "{fired:#?}"
+    );
+    let landed = runner.returned();
+    assert_eq!(landed[0]["method"], "landed", "{landed:#?}");
+    for lines in [injected, refused, returned, fired, landed] {
+        told.extend(lines);
+    }
+    assert!(within_the_limit(&told), "{told:#?}");
 }
 
 // ----- reset and load ------------------------------------------------------------------
@@ -476,11 +875,13 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
     assert_eq!(tags(&waiting), ["launched", "enabled"]);
     gate.reached();
 
+    // The abandoned function keeps its thread until its return is told:
+    // nothing told is changed by the cancel but the firing's end.
     let replaced = runner.send(method, params);
     let expected: &[&str] = if method == "load" {
-        &["load_progress", "failed", "enabled", "#2", "reloaded", "#3"]
+        &["load_progress", "failed", "#2", "reloaded", "#3"]
     } else {
-        &["failed", "enabled", "#2", "reloaded", "#3"]
+        &["failed", "#2", "reloaded", "#3"]
     };
     assert_eq!(tags(&replaced), expected, "{replaced:#?}");
     let failed = replaced
@@ -493,7 +894,6 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
         failed["params"]["put_back"],
         json!([{"arc": "inbox", "place": "Inbox", "id": "0"}])
     );
-    assert_eq!(capacities(&replaced), [json!({"threads": 4, "in_use": []})]);
     let ended = &answer_to(&replaced, 2)["result"];
     assert_eq!(
         ended["firings"][0]["status"], "failed",
@@ -505,6 +905,11 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
     // launches nothing while it runs.
     let state = runner.state();
     assert_eq!(state["generation"], 2);
+    assert_eq!(
+        state["threads"],
+        json!({"limit": 4, "in_use": [[1, 1]]}),
+        "its call counts in the new net until its return is told"
+    );
     let mut abandoned = state["abandoned"].clone();
     let entry = &mut abandoned[0];
     assert!(
@@ -530,7 +935,13 @@ fn a_firing_in_flight_is_cancelled_by(method: &str, params: Value) {
     assert_eq!(
         returned[0]["params"],
         json!({"firing": 1, "transition": "Slow", "generation": 1,
-               "marking_version": returned[0]["params"]["marking_version"], "running": false})
+               "marking_stamp": returned[0]["params"]["marking_stamp"],
+               "running": false, "running_stamp": 0})
+    );
+    assert_eq!(
+        threads_told(&returned),
+        [json!({"limit": 4, "in_use": []})],
+        "{returned:#?}"
     );
     assert_eq!(runner.state()["abandoned"], json!([]));
     let fired = runner.send("fire", json!({"transition": "Quick", "wait": true}));
@@ -554,15 +965,69 @@ fn a_load_cancels_a_firing_in_flight_and_the_new_net_waits_for_its_function() {
 fn a_reset_keeps_the_threads_load_stated() {
     let (_gate, held) = gate();
     let mut runner = Runner::loaded(held, 3);
-    assert_eq!(
-        runner.state()["capacity"],
-        json!({"threads": 3, "in_use": []})
-    );
+    assert_eq!(runner.state()["threads"], json!({"limit": 3, "in_use": []}));
     runner.send("reset", json!({}));
+    assert_eq!(runner.state()["threads"], json!({"limit": 3, "in_use": []}));
+}
+
+/// A state and the loaded net's `enabled` carry the thread limit and the
+/// threads in use as `threads`, `{limit, in_use}`, and nothing named
+/// `capacity`; the reader reads them there, and refuses a state without
+/// `threads`, the old `capacity` in its place included.
+#[test]
+fn a_state_and_an_enabled_carry_threads_with_its_limit_and_no_capacity() {
+    let (gate, held) = gate();
+    let mut runner = Runner::loaded(held, 3);
+
+    let fired = runner.send("fire", json!({"transition": "Slow"}));
+    let enabled = fired
+        .iter()
+        .find(|line| line["method"] == "enabled")
+        .expect("an enabled");
     assert_eq!(
-        runner.state()["capacity"],
-        json!({"threads": 3, "in_use": []})
+        enabled["params"]["threads"],
+        json!({"limit": 3, "in_use": [[1, 1]]})
     );
+    assert!(enabled["params"].get("capacity").is_none(), "{enabled}");
+    let read: Notification = serde_json::from_value(enabled.clone()).expect("an enabled");
+    let Notification::Enabled { threads, .. } = read else {
+        panic!("an enabled: {read:?}")
+    };
+    assert_eq!(
+        threads,
+        Some(ThreadLimit {
+            limit: 3,
+            in_use: vec![(1, 1)],
+            refused: false,
+        })
+    );
+    gate.reached();
+
+    let state = runner.state();
+    assert_eq!(state["threads"], json!({"limit": 3, "in_use": [[1, 1]]}));
+    assert!(state.get("capacity").is_none(), "{state:#}");
+    let read: State = serde_json::from_value(state.clone()).expect("a state");
+    assert_eq!((read.threads.limit, read.threads.in_use), (3, vec![(1, 1)]));
+    let mut lacking = state.clone();
+    let threads = lacking
+        .as_object_mut()
+        .unwrap()
+        .remove("threads")
+        .expect("threads");
+    for state in [lacking.clone(), {
+        let mut old = lacking;
+        old["capacity"] = json!({"threads": threads["limit"], "in_use": threads["in_use"]});
+        old
+    }] {
+        let refusal = serde_json::from_value::<State>(state)
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains("missing field `threads`"), "{refusal}");
+    }
+
+    gate.open();
+    let landed = runner.returned();
+    assert_eq!(threads_told(&landed), [json!({"limit": 3, "in_use": []})]);
 }
 
 // ----- threads at load -------------------------------------------------------------
@@ -586,13 +1051,13 @@ fn threads_at_load_is_a_whole_number_of_one_or_more_and_null_is_the_default() {
     let lines = runner.send("load", json!({"net": "yard", "threads": null}));
     assert_eq!(runner.answer(&lines)["result"]["status"], "loaded");
     assert_eq!(
-        runner.state()["capacity"],
-        json!({"threads": 16, "in_use": []})
+        runner.state()["threads"],
+        json!({"limit": 16, "in_use": []})
     );
 }
 
 /// A `load` that states no `threads` gives 16 on every machine: the
-/// capacity a net of the library has until a call states another.
+/// thread limit a net of the library has until a call states another.
 #[test]
 fn a_load_that_states_no_threads_gives_sixteen() {
     let (_gate, held) = gate();
@@ -600,8 +1065,8 @@ fn a_load_that_states_no_threads_gives_sixteen() {
     let lines = runner.send("load", json!({"net": "yard"}));
     assert_eq!(runner.answer(&lines)["result"]["status"], "loaded");
     assert_eq!(
-        runner.state()["capacity"],
-        json!({"threads": 16, "in_use": []})
+        runner.state()["threads"],
+        json!({"limit": 16, "in_use": []})
     );
     let fresh = NetBuilder::new().build().expect("an empty net");
     assert_eq!(fresh.threads().get(), 16, "the library's default");
@@ -618,8 +1083,8 @@ fn a_press_that_fires_is_answered_at_launch_and_refused_as_a_fire_is() {
     assert_eq!(
         runner.answer(&pressed)["result"],
         json!({"status": "pressed", "firings": [{"firing": 1, "transition": "Slow"}],
-               "marking_version": 1}),
-        "the press's body runs on, beyond the request"
+               "marking_stamp": 1, "running": false, "running_stamp": 0}),
+        "the press's function runs on, beyond the request"
     );
     gate.reached();
     let refused = runner.send("press", json!({"control": "off"}));
@@ -635,12 +1100,12 @@ fn a_press_that_fires_is_answered_at_launch_and_refused_as_a_fire_is() {
 // ----- a failure anywhere in a running net's tree --------------------------------
 
 /// A belfry: `Swing` takes the one bell of `Bell` and puts it back, its
-/// body held at `held`: a run's first turn, in flight while a test sends
-/// its requests. `Crack` takes a shard of `Shards` and fails, inline, and
-/// the control `crack` fires it; `Shatter` takes a pane of `Glass` and
-/// fails on a thread; `Fill` takes an order of `Orders`, waits for its
-/// launch and fails, inline. `Shatter` and `Fill` are switched off, for a
-/// run never to take them. The subnet place `Loft` holds a net whose
+/// transition function held at `held`: a run's first turn, in flight while
+/// a test sends its requests. `Crack` takes a shard of `Shards` and fails,
+/// inline, and the control `crack` fires it; `Shatter` takes a pane of
+/// `Glass` and fails on a thread; `Fill` takes an order of `Orders`, waits
+/// for its launch and fails, inline. `Shatter` and `Fill` are switched off,
+/// for a run never to take them. The subnet place `Loft` holds a net whose
 /// subnet place `Nest` holds a net whose `Hoot` takes a mouse of `Mice`, a
 /// port, empty, and fails, inline: once a mouse is put there, the net's
 /// choice goes to it first. The belfry and `Loft` are exposed, for a host
@@ -723,7 +1188,7 @@ fn belfry(held: Held) -> impl Fn(&Params) -> Result<Net, LoadError> + Send + Syn
     }
 }
 
-/// A body's failure.
+/// A transition function's failure.
 #[derive(Debug)]
 struct Cracked;
 
@@ -953,12 +1418,13 @@ impl std::fmt::Display for Broke {
 impl std::error::Error for Broke {}
 
 /// A forge, as in the Python runner's tests: `Toll` takes the one bell of
-/// `Bells` into `Tolled`, its body held at `held`, failing once let go
-/// when `toll_fails`: a run's first turn, in flight while a test sends its
-/// requests, so that the run launches nothing else and `Strike` is the
-/// host's to fire. `Strike` takes iron of `Iron` into `Struck` on a thread,
-/// failing on a 0 at once, and passing anything else on once let go at
-/// `held`. The forge is exposed, for a host to put iron in.
+/// `Bells` into `Tolled`, its transition function held at `held`, failing
+/// once let go when `toll_fails`: a run's first turn, in flight while a
+/// test sends its requests, so that the run launches nothing else and
+/// `Strike` is the host's to fire. `Strike` takes iron of `Iron` into
+/// `Struck` on a thread, failing on a 0 at once, and passing anything else
+/// on once let go at `held`. The forge is exposed, for a host to put iron
+/// in.
 fn forge(
     held: Held,
     toll_fails: bool,

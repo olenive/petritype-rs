@@ -1,6 +1,6 @@
 //! The example binary as a real process: requests over a pipe, responses in
-//! order, a heartbeat, and a body's `println!` on stderr rather than in the
-//! protocol stream.
+//! order, a heartbeat, and a transition function's `println!` on stderr
+//! rather than in the protocol stream.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -20,7 +20,8 @@ struct Session {
     lines: Receiver<String>,
     seen: Vec<Value>,
     /// Everything the process writes to stderr, read as it comes so that a
-    /// body that prints much never fills the pipe and stalls the process.
+    /// transition function that prints much never fills the pipe and stalls
+    /// the process.
     stderr: Option<thread::JoinHandle<String>>,
 }
 
@@ -34,9 +35,9 @@ impl Session {
         Session::start(binary(), args, "100")
     }
 
-    /// The `slow_bodies` example, its heartbeat every [`HEARTBEAT_MS`].
+    /// The `slow_functions` example, its heartbeat every [`HEARTBEAT_MS`].
     fn slow() -> Session {
-        Session::start(common::example_named("slow_bodies"), &[], HEARTBEAT_MS)
+        Session::start(common::example_named("slow_functions"), &[], HEARTBEAT_MS)
     }
 
     /// The binary with `PETRITYPE_RUNNER_MAX_LINE_BYTES` set to `bytes`.
@@ -148,27 +149,39 @@ impl Session {
     ///
     /// # Panics
     ///
-    /// When none has come after [`PATIENCE`]: the heartbeat keeps lines
-    /// coming, so the wait for each one alone would never give up.
+    /// When only heartbeats have come for [`PATIENCE`], the heartbeat
+    /// keeping lines coming so that the wait for each one alone would never
+    /// give up; or when it has not come after [`RUN_PATIENCE`] in all, other
+    /// lines still coming.
     fn line_where(&mut self, what: &str, wanted: impl Fn(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + PATIENCE;
+        let started = Instant::now();
+        let mut stalls_at = started + PATIENCE;
         loop {
             let value = self.next_line();
             if wanted(&value) {
                 return value;
             }
+            let now = Instant::now();
+            if value["method"] != "heartbeat" {
+                stalls_at = now + PATIENCE;
+            }
             assert!(
-                Instant::now() < deadline,
+                now < stalls_at && now < started + RUN_PATIENCE,
                 "no {what} within the test's patience, the last line {value}"
             );
         }
     }
 }
 
-/// How long a test waits for a line, or for the line it looks for among the
-/// heartbeats, or for the process to close its output, before it gives up:
-/// far longer than any of them takes.
+/// How long a test waits for a line, or for a line other than a heartbeat
+/// while it looks for one, or for the process to close its output, before
+/// it gives up: far longer than any of them takes.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// How long a test waits in all for the line it looks for while other lines
+/// keep coming: far longer than a run of thousands of firings takes on a
+/// loaded machine, and short enough that a run which never ends fails.
+const RUN_PATIENCE: Duration = Duration::from_secs(300);
 
 /// The lines the process writes until it closes its output, which it does
 /// as it exits.
@@ -189,13 +202,14 @@ fn rest(lines: &Receiver<String>) -> Vec<String> {
     }
 }
 
-/// The heartbeat period the tests of a body in flight run with: short
-/// beside [`BODY_MS`], so that every body is beaten through many times.
+/// The heartbeat period the tests of a transition function in flight run
+/// with: short beside [`FUNCTION_MS`], so that every function is beaten
+/// through many times.
 const HEARTBEAT_MS: &str = "20";
 
-/// How long each body of `slow-office` takes in those tests: long beside
-/// the heartbeat, and beside a busy machine's pauses.
-const BODY_MS: u64 = 500;
+/// How long each transition function of `slow-office` takes in those tests:
+/// long beside the heartbeat, and beside a busy machine's pauses.
+const FUNCTION_MS: u64 = 500;
 
 /// The params of every heartbeat among `lines` whose firing in flight
 /// longest is one of `transition`.
@@ -213,21 +227,21 @@ fn nothing_in_flight(params: &Value) -> bool {
     params["in_flight"] == 0 && params.get("longest").is_none()
 }
 
-/// A heartbeat written while a body runs counts its firing and names it as
-/// the one in flight longest: one inside the clerk's net, run inline, with
-/// the net's `path` and `nested_id`, the same two a read of the desk gives,
-/// and one with a read arc in the loaded net, run on a thread of its own,
-/// with neither. Every heartbeat naming a body is
-/// checked, those the writer let out after the body's own lines included,
-/// so none needs to come at a given moment; the bodies are many heartbeats
-/// long, so some come.
+/// A heartbeat written while a transition function runs counts its firing
+/// and names it as the one in flight longest: one inside the clerk's net,
+/// run inline, with the net's `path` and `nested_id`, the same two a read
+/// of the desk gives, and one with a read arc in the loaded net, run on a
+/// thread of its own, with neither. Every heartbeat naming a function is
+/// checked, those the writer let out after the function's own lines
+/// included, so none needs to come at a given moment; the functions are
+/// many heartbeats long, so some come.
 #[test]
-fn a_heartbeat_names_the_body_that_runs_and_the_inner_net_it_runs_in() {
+fn a_heartbeat_names_the_transition_function_that_runs_and_the_inner_net_it_runs_in() {
     let mut s = Session::slow();
     let load = s.call(
         "1",
         "load",
-        json!({"net": "slow-office", "params": {"ms": BODY_MS, "jobs": 1, "tallies": 1},
+        json!({"net": "slow-office", "params": {"ms": FUNCTION_MS, "jobs": 1, "tallies": 1},
                "threads": 4}),
     );
     assert_eq!(load["result"]["status"], "loaded");
@@ -272,18 +286,18 @@ fn a_heartbeat_names_the_body_that_runs_and_the_inner_net_it_runs_in() {
     assert_eq!(shutdown["result"]["status"], "ok");
 }
 
-/// The heartbeat's `running` is true while the first body of a run runs,
-/// which it does inside the `start` that began the run, before `start` is
-/// answered. The heartbeats that come before that answer and name the body
-/// are of the first body alone: the second starts only after the answer
-/// has gone to the writer.
+/// The heartbeat's `running` is true, at its raised `running_stamp`, while
+/// the first transition function of a run runs, which it does inside the
+/// `start` that began the run, before `start` is answered. The heartbeats that come before that answer and
+/// name the function are of the first function alone: the second starts
+/// only after the answer has gone to the writer.
 #[test]
-fn running_is_true_during_the_first_body_of_a_run() {
+fn running_is_true_during_the_first_firing_of_a_run() {
     let mut s = Session::slow();
     s.call(
         "1",
         "load",
-        json!({"net": "slow-office", "params": {"ms": BODY_MS, "jobs": 2, "tallies": 0},
+        json!({"net": "slow-office", "params": {"ms": FUNCTION_MS, "jobs": 2, "tallies": 0},
                "threads": 4}),
     );
     let mark = s.seen.len();
@@ -293,6 +307,7 @@ fn running_is_true_during_the_first_body_of_a_run() {
     assert!(!first.is_empty(), "a heartbeat while the first File ran");
     for params in first {
         assert_eq!(params["running"], true, "{params}");
+        assert_eq!(params["running_stamp"], 1, "{params}");
     }
 
     s.until("execution_stopped");
@@ -300,18 +315,18 @@ fn running_is_true_during_the_first_body_of_a_run() {
     assert_eq!(shutdown["result"]["status"], "ok");
 }
 
-/// A `stop` sent while an inline body of a running net runs is answered
-/// once that body lands, and the net fires nothing more first. The test
-/// sends the `stop` on seeing a heartbeat that names the run's second body,
-/// told apart from the first by its firing's id, so the stop comes in while
-/// that body has most of its time still to run.
+/// A `stop` sent while an inline transition function of a running net runs
+/// is answered once that function lands, and the net fires nothing more
+/// first. The test sends the `stop` on seeing a heartbeat that names the
+/// run's second function, told apart from the first by its firing's id, so
+/// the stop comes in while that function has most of its time still to run.
 #[test]
-fn a_stop_during_an_inline_body_is_answered_after_that_body() {
+fn a_stop_during_an_inline_transition_function_is_answered_after_it() {
     let mut s = Session::slow();
     s.call(
         "1",
         "load",
-        json!({"net": "slow-office", "params": {"ms": BODY_MS, "jobs": 4, "tallies": 0},
+        json!({"net": "slow-office", "params": {"ms": FUNCTION_MS, "jobs": 4, "tallies": 0},
                "threads": 4}),
     );
     let mark = s.seen.len();
@@ -322,8 +337,8 @@ fn a_stop_during_an_inline_body_is_answered_after_that_body() {
         assert_eq!(params["longest"]["firing"], 1, "{params}");
     }
 
-    // The first body's own lines came with `start`'s answer, before any
-    // heartbeat that names the second.
+    // The first transition function's own lines came with `start`'s answer,
+    // before any heartbeat that names the second.
     s.heartbeat_where(|params| {
         params["longest"]["transition"] == "File" && params["longest"]["firing"] == 2
     });
@@ -352,11 +367,11 @@ fn a_stop_during_an_inline_body_is_answered_after_that_body() {
             (&json!("launched"), &json!(2), &json!("File")),
             (&json!("landed"), &json!(2), &json!("File")),
         ],
-        "the second body, and no other, before the stop's answer"
+        "the second function, and no other, before the stop's answer"
     );
 
     // Nothing fires after it either: the run is over, nothing is in flight
-    // to land, and the two bodies are all the log holds.
+    // to land, and the two functions are all the log holds.
     let state = s.call("4", "get_state", json!({}));
     assert_eq!(state["result"]["running"], false);
     let idle = s.heartbeat_where(nothing_in_flight);
@@ -369,7 +384,7 @@ fn a_stop_during_an_inline_body_is_answered_after_that_body() {
 
 #[test]
 fn a_session_over_real_pipes() {
-    let mut s = Session::start(common::example_named("slow_bodies"), &[], "100");
+    let mut s = Session::start(common::example_named("slow_functions"), &[], "100");
 
     let describe = s.call("1", "describe", json!({}));
     assert_eq!(describe["result"]["runtime"], "rust");
@@ -382,8 +397,8 @@ fn a_session_over_real_pipes() {
     );
     assert_eq!(load["result"]["status"], "loaded");
 
-    // With no letters to file, the net's choice is Tally, whose body
-    // prints; the answer comes once it has landed.
+    // With no letters to file, the net's choice is Tally, whose transition
+    // function prints; the answer comes once it has landed.
     let fire = s.call("3", "fire", json!({"wait": true}));
     let fired = &fire["result"]["firings"];
     assert_eq!(fired.as_array().map(Vec::len), Some(1), "{fire}");
@@ -405,7 +420,7 @@ fn a_session_over_real_pipes() {
     // Once nothing runs, a heartbeat names nothing.
     let heartbeat = s.heartbeat_where(nothing_in_flight);
     assert_eq!(heartbeat["abandoned"], 0);
-    assert!(heartbeat["marking_version"].is_u64());
+    assert!(heartbeat["marking_stamp"].is_u64());
     assert_eq!(heartbeat["running"], false);
     let state = s.call("4", "get_state", json!({}));
     assert_eq!(state["result"]["marking"]["places"]["Tallied"]["count"], 1);
@@ -426,7 +441,7 @@ fn a_session_over_real_pipes() {
     let stderr = s.stderr.take().unwrap().join().unwrap();
     assert!(
         stderr.contains("tallying receipt 0"),
-        "the body's println is on stderr: {stderr:?}"
+        "the function's println is on stderr: {stderr:?}"
     );
 
     let methods: Vec<&str> = s
@@ -435,10 +450,11 @@ fn a_session_over_real_pipes() {
         .filter_map(|line| line["method"].as_str())
         .filter(|m| *m != "heartbeat")
         .collect();
-    // Tally reads the stamp and runs off the owner's thread as every body
-    // of the loaded net does: `launched`, then `landed`. Its launch leaves
-    // nothing enabled, and so does its landing, with no receipt left; each
-    // `enabled` tells the thread its body took, then gave back.
+    // Tally reads the stamp and runs off the owner's thread as every
+    // transition function of the loaded net does: `launched`, then
+    // `landed`. Its launch leaves nothing enabled, and so does its landing,
+    // with no receipt left; each `enabled` tells the thread its function
+    // took, then gave back.
     assert_eq!(
         methods,
         [
@@ -450,17 +466,17 @@ fn a_session_over_real_pipes() {
             "enabled"
         ]
     );
-    let capacities: Vec<&Value> = s
+    let threads: Vec<&Value> = s
         .seen
         .iter()
         .filter(|line| line["method"] == "enabled")
-        .map(|line| &line["params"]["capacity"])
+        .map(|line| &line["params"]["threads"])
         .collect();
     assert_eq!(
-        capacities,
+        threads,
         [
-            &json!({"threads": 4, "in_use": [[1, 1]]}),
-            &json!({"threads": 4, "in_use": []})
+            &json!({"limit": 4, "in_use": [[1, 1]]}),
+            &json!({"limit": 4, "in_use": []})
         ]
     );
 }
@@ -574,7 +590,7 @@ fn a_failed_firing_over_real_pipes() {
     let fired = &fire["result"]["firings"][0];
     assert_eq!(fired["transition"], "Glaze");
     assert_eq!(fired["status"], "failed");
-    assert_eq!(fired["kind"], "body");
+    assert_eq!(fired["kind"], "transition_function");
     assert_eq!(fired["error"], "Cracked bowl broke");
     let failed = s.seen[mark..]
         .iter()
@@ -788,14 +804,14 @@ fn a_process_whose_output_nobody_reads_exits_when_its_input_closes() {
     assert!(status.success(), "{status}");
 }
 
-/// Every heartbeat carries the `marking_version` of the lines written
-/// before it, the highest any of them carried, so the versions a host
+/// Every heartbeat carries the `marking_stamp` of the lines written
+/// before it, the highest any of them carried, so the stamps a host
 /// reads never go back and no heartbeat is ahead of a notification. A run
-/// of quick bodies moves the version thousands of times while the
+/// of quick functions moves the stamp thousands of times while the
 /// heartbeat beats every millisecond.
 #[test]
-fn every_heartbeat_carries_the_version_of_the_lines_before_it() {
-    let mut s = Session::start(common::example_named("slow_bodies"), &[], "1");
+fn every_heartbeat_carries_the_stamp_of_the_lines_before_it() {
+    let mut s = Session::start(common::example_named("slow_functions"), &[], "1");
     s.call(
         "1",
         "load",
@@ -808,21 +824,21 @@ fn every_heartbeat_carries_the_version_of_the_lines_before_it() {
     let mut highest = 0;
     let mut beats = 0;
     for line in &s.seen[mark..] {
-        let version = line["params"]["marking_version"]
+        let stamp = line["params"]["marking_stamp"]
             .as_u64()
-            .or_else(|| line["result"]["marking_version"].as_u64());
-        let Some(version) = version else {
+            .or_else(|| line["result"]["marking_stamp"].as_u64());
+        let Some(stamp) = stamp else {
             continue;
         };
         if line["method"] == "heartbeat" {
             beats += 1;
             assert_eq!(
-                version, highest,
+                stamp, highest,
                 "a heartbeat after lines up to {highest}: {line}"
             );
         } else {
-            assert!(version >= highest, "{line}");
-            highest = version;
+            assert!(stamp >= highest, "{line}");
+            highest = stamp;
         }
     }
     assert_eq!(
@@ -844,7 +860,7 @@ fn describe_flag_prints_one_line() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert_eq!(text.lines().count(), 1);
     let describe: Value = serde_json::from_str(text.trim()).unwrap();
-    assert_eq!(describe["protocol_version"], 3);
+    assert_eq!(describe["protocol_version"], 4);
     assert_eq!(describe["nets"][0]["name"], "parcel-distribution");
     assert_eq!(
         describe["nets"][0]["description"],

@@ -5,20 +5,53 @@ beside its firings. Firing it is in `firing.md`.
 
 ## Writes
 
-1. The program may put tokens into a place, take the oldest tokens out
-   of it, remove a token by its id, replace a token, or set all of a
-   place's tokens, where the rules of encapsulated nets allow
+1. The program may put tokens into a place, take its oldest tokens out,
+   remove a token by its id, replace one, or set all of a place's
+   tokens, where the rules of encapsulated nets allow
    (`nets-inside-nets.md`).
 2. A write is checked whole before anything changes: a refused write
    changes nothing.
+
+   A refused write tells every reason that holds as it is asked, each
+   once, and the first leads: the refusal is of its kind, and the others
+   follow as `also`, in the words, the fields and on the wire. The
+   reasons come in this order, from what never changes to what soon
+   does:
+
+   1. the caller may change nothing there, which goes first, or what
+      is named does not exist: told alone;
+   2. what is given cannot stand in the place: each token's type, then
+      each key, then the nets it carries; a parameter's value of
+      another kind, or that is no data;
+   3. the net's definition does not let the write in: a place that is
+      no port, then each encapsulated net around, the nearest first;
+   4. the place as it stands: a token it does not hold, its capacity,
+      counted over every token given, its minimum;
+   5. what a firing holds, each firing a reason of its own: the net,
+      the subnet, the token, or a net a token carries, one that would
+      enter before one that would leave.
+
+   A transition function's write into a net it took goes by the same
+   order (`nets-inside-nets.md` 15).
+
+   A reason leaves out only what it makes meaningless: a token the
+   place does not hold has no reader, and its removal, or a take of
+   more than the place holds, breaks no minimum; a token of another
+   type is told for its type alone, whatever it carries. Where one
+   reason holds many times, each is told in the fields, and the words
+   name the first three and how many more. A refused write asks a
+   designer's function nothing an accepted one would not, and nothing
+   twice.
 3. Each token put in is new, with a new id, the newest of its place. A
    replacement keeps the token's id and its position.
-4. A token taken by a firing cannot be taken out, removed or replaced.
-   Nor can a token a firing reserved or in flight reads, nor one whose
-   net has a firing reserved or in flight, in it or in a net inside it.
+4. These tokens cannot be taken out, removed or replaced:
+   - one a firing reserved, in flight or between tries took or reads;
+   - one whose net has such a firing, in it or in a net inside it;
+   - one an abandoned function keeps.
+
    A set of a place's tokens is refused while any such token is there.
-   Setting a place's tokens leaves out those a firing took from it; if
-   that firing fails they come back beside the new ones.
+   It leaves out those such a firing took from the place; if that firing
+   fails they come back beside the new ones.
 5. A write that would take a place over its capacity, or leave fewer
    tokens than before and fewer than its minimum, is refused
    (`places.md`).
@@ -27,57 +60,130 @@ beside its firings. Firing it is in `firing.md`.
 
 6. A caller may set a net's parameters, each to a value of the kind it
    was declared or built with, and switch its transitions on and off; a
-   switched-off transition is not enabled. A body sets neither. A
-   transition may also be switched off by a failure of its firing
-   (`firing.md` 26).
-7. A net may declare controls. A control's function is handed the
-   value pressed and the net; it reads what it likes, changes nothing,
-   and gives one command or none. The nine commands: put tokens into a
-   place, set all of a place's tokens, remove a token by its id, replace
-   a token, switch a transition on or off, set a parameter, fire a
-   transition, and launch or cancel a reservation, the oldest of a
-   transition or one by its firing's id, or cancel a firing between
-   tries by its id (`firing.md` 24). A command is applied whole or
-   refused whole, as the program's same act is, except that a control is
-   inside its net, so what it writes lands at any place.
+   switched-off transition is not enabled. A transition function sets
+   neither. A transition may also be switched off by a failure of its
+   firing (`firing.md` 28).
+
+   A parameter is data: its value is written into a save and read back
+   as itself, which is checked as it is declared and at every set. A
+   live thing, a connection say, is made by a transition function from
+   details held in parameters. A secret is no parameter's value: a
+   parameter is saved and shown.
+7. A net may declare controls. A control's function is handed the value
+   pressed and the net; it reads what it likes, changes nothing, and
+   gives one command or none. The nine commands:
+   1. put tokens into a place;
+   2. set all of a place's tokens;
+   3. remove a token by its id;
+   4. replace a token;
+   5. switch a transition on or off;
+   6. set a parameter;
+   7. fire a transition;
+   8. launch a reservation, the oldest of a transition or one by its
+      firing's id;
+   9. cancel a reservation, named the same way, or a firing between
+      tries by its id (`firing.md` 26).
+
+   A command is applied whole or refused whole, as the program's same
+   act is, except that a control is inside its net, so what it writes
+   lands at any place, also where a net around it is encapsulated. A
+   control whose function fails applies nothing, and whoever pressed it
+   gets the error. An inline firing that a fire or a launch command
+   makes has landed, or waits between tries, before the next command is
+   applied.
 
 ## Observers
 
 8. An observer attached to a net is called once for every event from
    then on, in order, within the call that makes the change and on its
    thread. What a firing does is told on the thread that lands it, never
-   on its body's. Unless told otherwise it is called for the nets inside
-   too; a net that arrives inside is told as it stands.
-9. An observer that fails never disturbs the change it was told of: the
-   change is made whole and every other observer is called. By default
-   the net then carries on.
+   on its transition function's. Unless told otherwise it is called for
+   the nets inside too; a net that arrives inside is told as it stands.
+
+   An observer changes no net of the tree it is told of: a change made
+   from inside its call, to that net or to any net of its tree, is
+   refused as one made from inside a guard is, and nothing changes. What
+   it starts for later, a task or a command sent to a run, is the
+   program's own.
+9. An observer's failure leaves the change it was told of whole, and
+   every other observer is called. By default the net then carries on.
 
 ## Saving, loading and duplicating
 
 10. A net built from a registered template saves as the template's name,
-    its marking, which transitions are switched on, and each transition's
-    landed and failed counts. A net inside a token or a subnet place is
-    saved within it and restored through its template.
-11. A save holds only landed work: a token a firing reserved or in flight
-    took is written in its place, where it was among the others, and the
-    nets it carries as they were before the body wrote into them. The
-    firing is not saved, so after a restore its tokens are free and its
-    transition may fire again.
+    its marking, its parameters, what it was built with where a
+    parameter has changed since, which transitions are switched on, and
+    each transition's landed and failed counts. A net inside a token or
+    a subnet place is saved within it and restored through its template.
+
+    A net built from a template keeps the value each parameter had as
+    its build returned: what it was built with. Setting a parameter
+    changes its value, never what the net was built with nor its shape;
+    what a template sets on the net it has built is a change made since.
+
+    A saved form says what its net was built with: its `built_with`,
+    every parameter the net declares, or its `params` where it gives
+    none. A net built for a form, by a restore, an inject or for a token
+    that carries it, is built by its template with exactly that, and the
+    parameters the form gives are then set. The net a form ends in,
+    built for it or one that lives, a subnet among them, which the net
+    around it builds, must have been built with what the form says, or
+    the form is one saved from a net built otherwise and is refused. So
+    a net comes back with the shape and the values it had, or not at
+    all: a template that builds otherwise than it is handed, or that
+    works a parameter out as it builds, cannot restore its nets.
+11. A save holds only landed work: a token a firing reserved, in flight
+    or between tries took is written in its place, where it was among
+    the others, and the nets it carries as they were before the firing
+    wrote into them. The firing is not saved, so after a restore its
+    tokens are free and its transition may fire again.
 12. A restored net counts the sum of landed and failed as both reserved
-    and launched. A save holds no note.
+    and launched. Its next firing is numbered one more than that sum
+    over its transitions, each net inside by its own; a firing under way
+    when the save was made was never made, so its number is given again.
+    A net that lives, loaded from a save, numbers its next firing the
+    larger of its own next number and one more than that sum, each
+    subnet the save lists by its own. A save holds no note.
 13. A load replaces the whole marking, a place not listed being emptied,
     each token with a new id, and changes nothing if any of it is
-    refused. It is refused while a firing is reserved or in flight in the
-    net or in any net inside it.
+    refused. It is refused while a firing is reserved, in flight or
+    between tries in the net or in any net inside it. A token an
+    abandoned function keeps holds back a load only of the nets it
+    carries (`nets-inside-nets.md` 20).
+
+    A refused load tells every reason, in the order of rule 2, a
+    subnet's within its outer load, naming its subnet place. What the
+    form names that the net or a subnet lacks, a key that no saved form
+    has among it, what it leaves out, and a form saved from another
+    template or from a net built otherwise, are told alone, all of them
+    at once. A malformed part of
+    the form is of the second step, a subnet that has no saved form of
+    the third. The capacity counts the tokens given alone, and each
+    firing that holds the net or is under way in it is a reason of its
+    own.
+
+    A saved form never takes a value from the template, which may have
+    changed since the save: it gives its marking, every parameter the
+    net declares, the switch of every transition and an entry for every
+    subnet place, which gives its template too; a `built_with` it gives
+    is judged as its parameters are. Any other place it
+    leaves out loads empty, and a transition its counts leave out has
+    counted none. A marking alone gives no parameter and no switch: a
+    subnet place it leaves out has its subnet's places emptied and
+    nothing else changed.
 14. A load restores a marking below a minimum, never over a capacity. A
     load into a net inside an encapsulated net is refused; load the net
     around it as a whole.
 15. A duplicate is what a save and a restore would give, in a new net:
-    the same marking, each token with the id a restore gives it, the same
-    parameters, switches, and landed and failed counts, counting their
-    sum as reserved and launched. The nets inside it are duplicated
-    alike. No observer of the original observes it, it numbers its
-    firings from 1, its round robin and its turns start afresh, its waits
-    start over, and it goes by a copy of the original's clock. A firing
-    reserved or in flight in the original was never made in the
-    duplicate: its tokens are in their places.
+    the same marking, each token with the id a restore gives it, the
+    same parameters and what it was built with, switches, and landed
+    and failed counts, their sum
+    counted as reserved and launched. The nets inside it are duplicated
+    alike. In the duplicate:
+    - no observer of the original observes it;
+    - it numbers its firings on from its landed and failed ones, as a
+      restored net does (rule 12);
+    - its round robin, its turns and its waits start afresh;
+    - it goes by a copy of the original's clock;
+    - a firing reserved, in flight or between tries in the original was
+      never made: its tokens are in their places.

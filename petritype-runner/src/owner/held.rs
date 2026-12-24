@@ -18,6 +18,7 @@ use crate::translate::{self, Names};
 
 use super::address::{Found, Level, descend, locate};
 use super::placed::Placed;
+use super::room::Room;
 use super::{Inner, Loaded, Outgoing, Seat, push};
 
 /// What the lines have told of the nets firings hold directly: each such
@@ -55,6 +56,8 @@ struct Grip {
     reserved: bool,
     /// Whether the firing is between tries.
     between_tries: bool,
+    /// Whether its cancel was asked, the firing not ended.
+    cancel_asked: bool,
     /// When it took its tokens, as the library orders holders.
     since: SystemTime,
     /// A firing of the net around the subnet whose port holds the token,
@@ -136,8 +139,42 @@ impl Loaded {
     /// carry, and says what to tell ([`Moment`]). Anything but a firing's
     /// moment changes nothing. A flat net's firing that reads nothing keeps
     /// nothing. `placed` is what an observer read as the batch's events
-    /// happened: where a firing's end left the nets it lets go of.
+    /// happened: where a firing's end left the nets it lets go of, and which
+    /// of the firings that hold them still have had their cancel asked.
     pub(super) fn hold(
+        &mut self,
+        of: Option<NetId>,
+        path: &[PathStep],
+        event: &Event,
+        placed: &Placed,
+    ) -> Moment {
+        let moment = self.change_holds(of, path, event, placed);
+        let (Event::Landed { firing, .. }
+        | Event::Failed { firing, .. }
+        | Event::TryFailed { firing, .. }
+        | Event::FunctionReturned { firing, .. }) = event
+        else {
+            return moment;
+        };
+        let loaded = self.net.id();
+        let happened = (of.unwrap_or(loaded), *firing, event);
+        for (id, ..) in &moment.nets {
+            for grip in self
+                .holds
+                .nets
+                .get_mut(id)
+                .into_iter()
+                .flat_map(|held| &mut held.grips)
+            {
+                let holder = (grip.by.unwrap_or(loaded), grip.firing);
+                grip.cancel_asked |= placed.asked(happened, holder);
+            }
+        }
+        moment
+    }
+
+    /// [`hold`](Loaded::hold), but for whose cancel was asked.
+    fn change_holds(
         &mut self,
         of: Option<NetId>,
         path: &[PathStep],
@@ -238,6 +275,7 @@ impl Loaded {
                         if grip.by == of && grip.firing == *firing {
                             grip.reserved = false;
                             grip.between_tries = false;
+                            grip.cancel_asked = false;
                             if let Some(since) = since {
                                 grip.since = since;
                             }
@@ -387,6 +425,7 @@ impl Loaded {
                     transition,
                     reserved,
                     between_tries: false,
+                    cancel_asked: false,
                     since,
                     around: found.through.is_some(),
                 };
@@ -549,14 +588,14 @@ impl Loaded {
     }
 
     /// One `held` line per net `moment` names, each `nested` in that net's
-    /// stream and raising its version by one (PROTOCOL.md §7.1), the loaded
-    /// net's version `loaded_version` on the wrapper; each net touched, so
+    /// stream and raising its stamp by one (PROTOCOL.md §7.1), the loaded
+    /// net's stamp `loaded_stamp` on the wrapper; each net touched, so
     /// that its enabled set is compared. A line that tells room is kept in
     /// `unsettled` for [`settle_held`](Loaded::settle_held).
     pub(super) fn tell_held(
         &mut self,
         moment: &Moment,
-        loaded_version: u64,
+        loaded_stamp: u64,
         out: &mut Vec<Outgoing>,
         unsettled: &mut Vec<Unsettled>,
     ) {
@@ -564,7 +603,7 @@ impl Loaded {
         for (id, places, path) in &moment.nets {
             let held_by = self.holders(*id);
             let coming = (!places.is_empty()).then(|| self.coming(*id, places));
-            let Some(version) = self.raise(*id, path) else {
+            let Some(stamp) = self.raise(*id, path) else {
                 continue;
             };
             let line = Notification::Nested {
@@ -573,11 +612,13 @@ impl Loaded {
                 event: Box::new(Notification::Held {
                     held_by,
                     places: coming,
-                    marking_version: version,
-                    running,
+                    marking_stamp: stamp,
+                    running: running.is,
+                    running_stamp: running.stamp,
                 }),
-                marking_version: loaded_version,
-                running,
+                marking_stamp: loaded_stamp,
+                running: running.is,
+                running_stamp: running.stamp,
             };
             if !places.is_empty() {
                 unsettled.push(Unsettled {
@@ -593,27 +634,28 @@ impl Loaded {
     }
 
     /// What [`tell_held`](Loaded::tell_held) keeps of `moment` when nobody
-    /// is listening: each net's version, raised as its line would.
+    /// is listening: each net's stamp, raised as its line would.
     pub(super) fn note_held(&mut self, moment: &Moment) {
         for (id, _, path) in &moment.nets {
             self.raise(*id, path);
         }
     }
 
-    /// Raises the version of the net `id`, told at `path`, and returns it:
+    /// Raises the stamp of the net `id`, told at `path`, and returns it:
     /// its record made silently if it has none, as a request naming it
     /// would.
     fn raise(&mut self, id: NetId, path: &[PathStep]) -> Option<u64> {
         if !self.inner.contains_key(&id) {
             let record = {
                 let net = self.find_inner(id).map(|(_, net)| net);
-                Inner::new(net, path.to_vec(), Some(&self.room), None)
+                let room = Room::of(&self.net);
+                Inner::new(net, path.to_vec(), Some(&room), None)
             };
             self.inner.insert(id, record);
         }
         let record = self.inner.get_mut(&id)?;
-        record.marking_version += 1;
-        Some(record.marking_version)
+        record.marking_stamp += 1;
+        Some(record.marking_stamp)
     }
 
     /// The holders of the net `id` as the lines have told them, named as
@@ -638,6 +680,7 @@ impl Loaded {
                     nested_id: grip.by.map(|by| by.to_string()),
                     reserved: grip.reserved,
                     between_tries: grip.between_tries,
+                    cancel_asked: grip.cancel_asked,
                 }
             })
             .collect()

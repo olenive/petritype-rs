@@ -1,20 +1,21 @@
-//! A body's reach into a net its token carries: an input arc names every
-//! place of the carried nets its body changes, each entry with what the body
-//! puts there in an output arc's words; the build refuses what no firing can
-//! keep to; a body's changes are checked as they are made and as the firing
-//! lands; a firing reserves room in the nets it takes for the most an entry
-//! puts at a place with a capacity, and a token whose net has not the room
-//! is passed over; and a net that arrives where an arc would reach a place
-//! with a capacity with no most is refused, by every path.
+//! A transition function's reach into a net its token carries: an input arc
+//! names every place of the carried nets its function changes, each entry
+//! with what the function puts there in an output arc's words; the build
+//! refuses what no firing can keep to; a function's changes are checked as
+//! they are made and as the firing lands; a firing reserves room in the
+//! nets it takes for the most an entry puts at a place with a capacity, and
+//! a token whose net has not the room is passed over; and a net that
+//! arrives where an arc would reach a place with a capacity with no most is
+//! refused, by every path.
 
 use std::sync::{Arc, Mutex};
 
 use petritype::control::Value;
 use petritype::{
     ArcInfo, AtMost, BuildError, Command, CommandError, EncapsulatedRefusal, Event, FailureKind,
-    Firing, FiringFailed, Launch, LeftBehind, Lent, Limit, Nested, Net, NetBuilder, NetError,
-    NotEnabledReason, Outcome, OutputCount, OutputFault, PassOn, PathStep, PlaceId, PlaceRef,
-    Reach, ReachRefused, ReadArc, Removal, ResetArc, TakeArc, TokenId, TransitionId,
+    Filter, Firing, FiringFailed, Launch, LeftBehind, Lent, Limit, Nested, Net, NetBuilder,
+    NetError, NotEnabledReason, Outcome, OutputCount, OutputFault, PassOn, PathStep, PlaceId,
+    PlaceRef, Reach, ReachRefused, ReadArc, Removal, ResetArc, TakeArc, TokenId, TransitionId,
 };
 
 /// A bus: `Seats` and `Notes`, both ports, and `Spare`, which is not;
@@ -85,8 +86,8 @@ fn reach_refused(failed: &FiringFailed) -> &ReachRefused {
 }
 
 /// A stop: riders in `Queue`, buses in `Stop`, and `Board`, which takes a
-/// rider and a bus that `reach` reaches into, runs `body`, and passes the
-/// bus on to `Gone`.
+/// rider and a bus that `reach` reaches into, runs `function`, and passes
+/// the bus on to `Gone`.
 struct Stop {
     net: Net,
     queue: PlaceRef<String>,
@@ -95,9 +96,9 @@ struct Stop {
     board: TransitionId,
 }
 
-type Body = fn(Lent<String>, Lent<Net>) -> Result<(PassOn<Net>,), NetError>;
+type Function = fn(Lent<String>, Lent<Net>) -> Result<(PassOn<Net>,), NetError>;
 
-fn stop(reach: Vec<Reach>, buses: Vec<Net>, riders: &[&str], body: Body) -> Stop {
+fn stop(reach: Vec<Reach>, buses: Vec<Net>, riders: &[&str], function: Function) -> Stop {
     let mut b = NetBuilder::new();
     let queue = b.place::<String>("Queue");
     let stop = b.place_nested::<Net>("Stop");
@@ -113,7 +114,7 @@ fn stop(reach: Vec<Reach>, buses: Vec<Net>, riders: &[&str], body: Body) -> Stop
                 TakeArc::new(stop).reaching(reach).named("bus"),
             ),
             (gone.named("bus").passing_on("bus"),),
-            body,
+            function,
         )
         .id();
     Stop {
@@ -141,11 +142,11 @@ fn fire(stop: &mut Stop) -> Firing {
 
 // ----- A: what a reach declares ----------------------------------------------------
 
-/// An entry is a name, or a name with what the body puts there in an output
+/// An entry is a name, or a name with what the transition function puts there in an output
 /// arc's words, read as an output arc's count is read, on every reader of
 /// the net's wiring.
 #[test]
-fn a_reach_declares_what_its_body_puts_in_an_output_arc_s_words() {
+fn a_reach_declares_what_its_transition_function_puts_in_an_output_arc_s_words() {
     let net = stop(
         vec![
             Reach::new("Seats").passing_on("rider"),
@@ -324,25 +325,27 @@ fn refusal(reach: Vec<Reach>, bus_count: u32) -> String {
 
 /// Everything an output arc's declaration is refused for, a reach entry is,
 /// but a least alone; a most of 0 too, with what to write instead, for an
-/// entry whose body puts nothing there states its removal alone; and so is
-/// an entry that follows an input arc or passes on where its own arc takes
-/// other than one token, and a place named twice. What it removes is
-/// checked in `a_reach_s_removal_is_refused_at_build_where_no_firing_can_keep_to_it`.
+/// entry whose transition function puts nothing there states its removal
+/// alone; and so is an entry that follows an input arc or passes on where
+/// its own arc takes other than one token, and a place named twice. What it
+/// removes is checked in
+/// `a_reach_s_removal_is_refused_at_build_where_no_firing_can_keep_to_it`.
 #[test]
 fn a_reach_entry_no_firing_can_keep_to_is_refused_at_build() {
     let at = "arc \"bus\" of transition \"Board\" reaches \"Seats\" and";
     let most_of_0 = format!(
-        "{at} declares a most of 0 for what its body puts: an entry whose body puts no token \
-         there states only what it removes, with removes, removes_at_least or removes_at_most"
+        "{at} declares a most of 0 for what the transition function puts: an entry where it puts \
+         no token states only what it removes, with removes, removes_at_least or removes_at_most"
     );
-    let cases: [(Reach, u32, String); 15] = [
+    let cases: [(Reach, u32, String); 17] = [
         (
             Reach::new("Seats").count(0),
             1,
             format!(
-                "{at} declares a count of 0: a count is 1 or more, and a reach that puts no \
-                 token states only what its body removes there, and one that may put no token \
-                 declares a range, at_least(0) with at_most, at_most_any or at_most_as_many_as"
+                "{at} declares a count of 0: a count is 1 or more, and a reach that puts no token \
+                 states only what the transition function removes there, and one that may put no \
+                 token declares a range, at_least(0) with at_most, at_most_any or \
+                 at_most_as_many_as"
             ),
         ),
         (Reach::new("Seats").at_most(0), 1, most_of_0.clone()),
@@ -376,6 +379,14 @@ fn a_reach_entry_no_firing_can_keep_to_is_refused_at_build() {
             format!("{at} declares 3..2, a least above its most: no firing can keep to it"),
         ),
         (
+            Reach::new("Seats").at_least(2).at_most_as_many_as("rider"),
+            1,
+            format!(
+                "{at} declares 2..as many as rider, a least above its most: no firing can keep \
+                 to it"
+            ),
+        ),
+        (
             Reach::new("Seats").as_many_as("nobody"),
             1,
             format!("{at} names \"nobody\", which is no input arc of its transition"),
@@ -401,7 +412,16 @@ fn a_reach_entry_no_firing_can_keep_to_is_refused_at_build() {
             1,
             format!(
                 "{at} passes on rider, which takes 1, and declares 2: it cannot pass on more than \
-                 that arc took"
+                 that arc took. Declare 1 or fewer, or leave the number out to pass on all it took"
+            ),
+        ),
+        (
+            Reach::new("Seats").passing_on("rider").at_least(2),
+            1,
+            format!(
+                "{at} passes on rider, which takes 1, and declares 2..as many as rider: it cannot \
+                 pass on more than that arc took. Declare 1 or fewer, or leave the number out to \
+                 pass on all it took"
             ),
         ),
         (
@@ -437,7 +457,8 @@ fn a_reach_entry_no_firing_can_keep_to_is_refused_at_build() {
     assert_eq!(
         refusal(vec!["Seats".into(), Reach::new("Seats").at_most(2)], 1),
         format!(
-            "{at} names it twice: a reach names each place once, with what the body puts there"
+            "{at} names it twice: a reach names each place once, with what the transition function \
+             puts there"
         )
     );
     // What is allowed: a least alone, a removal alone, a number that follows
@@ -489,13 +510,13 @@ fn a_reach_follows_an_arc_of_a_list_of_1() {
     }
 }
 
-// ----- C: a body's changes are checked ---------------------------------------------
+// ----- C: a transition function's changes are checked ------------------------------
 
-/// In an exposed net as in an encapsulated one, a body puts, removes and
-/// moves a token only at a place its arc reaches; named, a place of an
-/// exposed net takes the change whether a port or not.
+/// In an exposed net as in an encapsulated one, a transition function puts,
+/// removes and moves a token only at a place its arc reaches; named, a
+/// place of an exposed net takes the change whether a port or not.
 #[test]
-fn a_body_changes_only_the_places_its_arc_reaches_in_an_exposed_net_too() {
+fn a_transition_function_changes_only_the_places_its_arc_reaches_in_an_exposed_net_too() {
     fn spare(rider: Lent<String>, bus: Lent<Net>) -> Result<(PassOn<Net>,), NetError> {
         let spare = bus.place_ref::<String>("Spare").expect("spare");
         bus.net().put(spare, format!("note for {}", *rider))?;
@@ -512,21 +533,21 @@ fn a_body_changes_only_the_places_its_arc_reaches_in_an_exposed_net_too() {
         bus.net().put_lent(spare, rider)?;
         Ok((bus.pass_on(),))
     }
-    let bodies: [(Body, &str, &str); 3] = [
+    let functions: [(Function, &str, &str); 3] = [
         (spare, "put a token into", "Spare"),
         (unseat, "remove a token from", "Seats"),
         (move_in, "put a token into", "Spare"),
     ];
-    for (body, act, place) in bodies {
+    for (function, act, place) in functions {
         let mut refused = stop(
             vec!["Notes".into()],
             vec![bus(None, 1, true)],
             &["Ada"],
-            body,
+            function,
         );
         let firing = fire(&mut refused);
         let failed = failure(&firing);
-        assert_eq!(failed.kind, FailureKind::Body);
+        assert_eq!(failed.kind, FailureKind::TransitionFunction);
         match net_error(failed) {
             NetError::EncapsulatedNet {
                 place: Some(named),
@@ -538,9 +559,9 @@ fn a_body_changes_only_the_places_its_arc_reaches_in_an_exposed_net_too() {
         }
         assert!(
             failed.error.to_string().ends_with(&format!(
-                "from a body: the arc that hands the body the net does not name the place in its \
-                 reaching. Name it there, .reaching([\"{place}\"]), beside any place the arc names \
-                 already"
+                "from a transition function: the arc that hands the function the net does not name \
+                 the place in its reaching. Name it there, .reaching([\"{place}\"]), beside any \
+                 place the arc names already"
             )),
             "{}",
             failed.error
@@ -565,13 +586,13 @@ fn a_body_changes_only_the_places_its_arc_reaches_in_an_exposed_net_too() {
             .at_most(1)
             .removes_at_most_any(),
     ];
-    let bodies: [(Body, Vec<Reach>, usize); 3] = [
+    let functions: [(Function, Vec<Reach>, usize); 3] = [
         (spare, named.clone(), 2),
         (unseat, named, 0),
         (move_in, vec![Reach::new("Spare").passing_on("rider")], 2),
     ];
-    for (body, reach, aboard) in bodies {
-        let mut stop = stop(reach, vec![bus(None, 1, true)], &["Ada"], body);
+    for (function, reach, aboard) in functions {
+        let mut stop = stop(reach, vec![bus(None, 1, true)], &["Ada"], function);
         landed(&fire(&mut stop));
         let (token, _) = stop.net.tokens(stop.gone.id()).next().unwrap();
         let bus = inner(&stop.net, stop.gone.id(), token);
@@ -583,7 +604,8 @@ fn a_body_changes_only_the_places_its_arc_reaches_in_an_exposed_net_too() {
 }
 
 /// A put beyond the most its entry declares is refused as it is made, the
-/// body's earlier puts there counted, and fails the firing as the body's.
+/// transition function's earlier puts there counted, and fails the firing
+/// as the function's.
 #[test]
 fn a_put_beyond_the_most_a_reach_declares_is_refused_as_it_is_made() {
     let told: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -618,7 +640,11 @@ fn a_put_beyond_the_most_a_reach_declares_is_refused_as_it_is_made() {
     let mut net = b.build().unwrap();
     let firing = net.fire_with(board, Launch::WAIT).unwrap().unwrap();
     let failed = failure(&firing);
-    assert_eq!(failed.kind, FailureKind::Body, "the body's own refusal");
+    assert_eq!(
+        failed.kind,
+        FailureKind::TransitionFunction,
+        "the function's own refusal"
+    );
     assert!(matches!(
         net_error(failed),
         NetError::BeyondReach { put: 2, .. }
@@ -626,10 +652,10 @@ fn a_put_beyond_the_most_a_reach_declares_is_refused_as_it_is_made() {
     let words = told.lock().unwrap().clone();
     assert_eq!(words.len(), 1, "the third put alone: {words:?}");
     assert!(
-        words[0].starts_with("cannot put a token into \"Notes\" of NetId(")
+        words[0].starts_with("cannot put a token into \"Notes\" of net \"NetId(")
             && words[0].ends_with(
-                "from a body: arc \"bus\" of transition \"Board\" reaches it with at most 2 tokens, \
-                 and the body has put 2 there already"
+                "from a transition function: arc \"bus\" of transition \"Board\" reaches it with \
+                 at most 2 tokens, and the transition function has put 2 there already"
             ),
         "{}",
         words[0]
@@ -659,11 +685,12 @@ impl Nested for Pair {
     }
 }
 
-/// As the firing lands, what the body put into each net taken that has the
-/// place is within what the entry allows: fewer than its least, or other
-/// than its exact count, fails the firing as a result, nothing written.
+/// As the firing lands, what the transition function put into each net
+/// taken that has the place is within what the entry allows: fewer than its
+/// least, or other than its exact count, fails the firing as a result,
+/// nothing written.
 #[test]
-fn a_body_that_puts_fewer_than_a_reach_declares_fails_as_its_firing_lands() {
+fn a_transition_function_that_puts_fewer_than_a_reach_declares_fails_as_its_firing_lands() {
     fn note(_: Lent<String>, bus: Lent<Net>) -> Result<(PassOn<Net>,), NetError> {
         let notes = bus.place_ref::<String>("Notes").expect("notes");
         bus.net().put(notes, "one".to_owned())?;
@@ -673,14 +700,16 @@ fn a_body_that_puts_fewer_than_a_reach_declares_fails_as_its_firing_lands() {
         (
             Reach::new("Notes").count(2),
             "arc \"bus\" of transition \"Board\" reaches \"Notes\" with exactly 2 tokens, and the \
-             body put 1 there: declare the number it puts there on the reach, a count, \
-             as_many_as, or a range from at_least to at_most, at_most_any or at_most_as_many_as",
+             transition function put 1 there: declare the number it puts there on the reach, a \
+             count, as_many_as, or a range from at_least to at_most, at_most_any or \
+             at_most_as_many_as",
         ),
         (
             Reach::new("Notes").at_least(2),
             "arc \"bus\" of transition \"Board\" reaches \"Notes\" with 2 or more tokens, and the \
-             body put 1 there: declare the number it puts there on the reach, a count, \
-             as_many_as, or a range from at_least to at_most, at_most_any or at_most_as_many_as",
+             transition function put 1 there: declare the number it puts there on the reach, a \
+             count, as_many_as, or a range from at_least to at_most, at_most_any or \
+             at_most_as_many_as",
         ),
     ] {
         let mut stop = stop(vec![reach], vec![bus(None, 0, false)], &["Ada"], note);
@@ -750,10 +779,10 @@ fn a_token_moved_in_goes_only_where_the_reach_passes_on_its_arc() {
         bus.net().put(seats, (*rider).clone())?;
         Ok((bus.pass_on(),))
     }
-    for (reach, body, why) in [
+    for (reach, function, why) in [
         (
             Reach::from("Seats"),
-            seat as Body,
+            seat as Function,
             OutputFault::Undeclared {
                 from: "rider".into(),
             },
@@ -766,7 +795,7 @@ fn a_token_moved_in_goes_only_where_the_reach_passes_on_its_arc() {
             },
         ),
     ] {
-        let mut stop = stop(vec![reach], vec![bus(None, 0, false)], &["Ada"], body);
+        let mut stop = stop(vec![reach], vec![bus(None, 0, false)], &["Ada"], function);
         let firing = fire(&mut stop);
         let failed = failure(&firing);
         assert_eq!(failed.kind, FailureKind::Unplaced);
@@ -785,9 +814,9 @@ fn a_token_moved_in_goes_only_where_the_reach_passes_on_its_arc() {
         .unwrap()
         .map(|firing| reach_refused(failure(&firing)).to_string()),
         Some(
-            "arc \"bus\" of transition \"Board\" reaches \"Seats\" with no passing on, and the body \
-             moved in a token rider took: declare passing_on(\"rider\") on the reach, or put a new \
-             token"
+            "arc \"bus\" of transition \"Board\" reaches \"Seats\" with no passing on, and the \
+             transition function moved in a token rider took: declare passing_on(\"rider\") on the \
+             reach, or put a new token"
                 .to_owned()
         )
     );
@@ -968,9 +997,10 @@ fn a_net_a_firing_holds_finds_the_room_it_reserved_taken() {
             Some(taken) => taken.nested().unwrap()[0].1,
             None => inner(net, stop.id(), token),
         };
+        let status = bus.transition_status(squeeze).unwrap();
         (
-            bus.enabling_degree(squeeze),
-            bus.is_enabled(squeeze),
+            status.enabling_degree,
+            status.enabled,
             bus.why_held_back(squeeze),
             bus.holding(seats.id()).coming,
         )
@@ -1006,10 +1036,11 @@ fn a_net_a_firing_holds_finds_the_room_it_reserved_taken() {
     );
 }
 
-/// A reach entry that states a removal alone says the body only removes from
-/// the place: a put there, new or moved in, is refused as it is made,
-/// whatever the place's capacity; it reserves no room, so a full place does
-/// not hold the transition back; and it is a most for a net arriving.
+/// A reach entry that states a removal alone says the transition function
+/// only removes from the place: a put there, new or moved in, is refused as
+/// it is made, whatever the place's capacity; it reserves no room, so a
+/// full place does not hold the transition back; and it is a most for a net
+/// arriving.
 #[test]
 fn a_reach_that_states_a_removal_alone_puts_none_and_reserves_no_room() {
     fn unseat(_: Lent<String>, bus: Lent<Net>) -> Result<(PassOn<Net>,), NetError> {
@@ -1063,7 +1094,7 @@ fn a_reach_that_states_a_removal_alone_puts_none_and_reserves_no_room() {
 
     // The full bus does not hold the transition back, and nothing is
     // reserved in it.
-    assert!(net.is_enabled(board));
+    assert!(net.transition_status(board).unwrap().enabled);
     assert_eq!(net.why_held_back(board), None);
     let token = tokens(&net, at_stop.id())[0];
     let seats = inner(&net, at_stop.id(), token)
@@ -1087,11 +1118,11 @@ fn a_reach_that_states_a_removal_alone_puts_none_and_reserves_no_room() {
 
     // A put, new or moved in, is refused as it is made, nothing written.
     for capacity in [None, Some(2)] {
-        for body in [put_new as Body, seat] {
-            let mut refused = stop(none(), vec![bus(capacity, 1, false)], &["Ada"], body);
+        for function in [put_new as Function, seat] {
+            let mut refused = stop(none(), vec![bus(capacity, 1, false)], &["Ada"], function);
             let firing = fire(&mut refused);
             let failed = failure(&firing);
-            assert_eq!(failed.kind, FailureKind::Body);
+            assert_eq!(failed.kind, FailureKind::TransitionFunction);
             assert!(
                 matches!(
                     net_error(failed),
@@ -1103,8 +1134,9 @@ fn a_reach_that_states_a_removal_alone_puts_none_and_reserves_no_room() {
             );
             assert!(
                 failed.error.to_string().ends_with(
-                    "from a body: arc \"bus\" of transition \"Board\" reaches it stating only a \
-                     removal, so the body may put none there: state what it puts on the reach"
+                    "from a transition function: arc \"bus\" of transition \"Board\" reaches it \
+                     stating only a removal, so the transition function may put none there: state \
+                     what it puts on the reach"
                 ),
                 "{}",
                 failed.error
@@ -1140,7 +1172,7 @@ fn a_token_whose_net_has_not_the_room_is_passed_over() {
         seat,
     );
     let oldest = tokens(&stop.net, stop.stop.id())[0];
-    assert!(stop.net.is_enabled(stop.board));
+    assert!(stop.net.transition_status(stop.board).unwrap().enabled);
     landed(&fire(&mut stop));
     let (gone, _) = stop.net.tokens(stop.gone.id()).next().unwrap();
     assert_eq!(inner(&stop.net, stop.gone.id(), gone).id(), roomy_id);
@@ -1152,7 +1184,7 @@ fn a_token_whose_net_has_not_the_room_is_passed_over() {
     assert_eq!(inner(&stop.net, stop.stop.id(), oldest).id(), full_id);
 
     // Only the full bus is left.
-    assert!(!stop.net.is_enabled(stop.board));
+    assert!(!stop.net.transition_status(stop.board).unwrap().enabled);
     let seats = inner(&stop.net, stop.stop.id(), oldest)
         .place_named("Seats")
         .unwrap();
@@ -1162,6 +1194,7 @@ fn a_token_whose_net_has_not_the_room_is_passed_over() {
         from_name: "Stop".into(),
         token: oldest,
         net: full_id,
+        net_name: format!("{full_id:?}"),
         place: seats,
         name: "Seats".into(),
         room: 0,
@@ -1173,9 +1206,9 @@ fn a_token_whose_net_has_not_the_room_is_passed_over() {
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "transition \"Board\" is not enabled: no room in place \"Seats\" of the net \
-                     that token {} of place \"Stop\" carries: it has room for 0 and the firing \
-                     needs 1",
+                    "transition \"Board\" is not enabled: no room in place \"Seats\" of net \
+                     \"{full_id:?}\", which token {} of place \"Stop\" carries: it has room for 0 \
+                     and the firing needs 1",
                     oldest.get()
                 )
             );
@@ -1194,7 +1227,7 @@ fn a_token_whose_net_has_not_the_room_is_passed_over() {
             nets[0].1.remove(seats, rider).unwrap();
         })
         .unwrap();
-    assert!(stop.net.is_enabled(stop.board));
+    assert!(stop.net.transition_status(stop.board).unwrap().enabled);
     landed(&fire(&mut stop));
 }
 
@@ -1275,7 +1308,7 @@ fn a_take_all_that_a_reach_follows_takes_no_more_than_the_room() {
     // With a least of 3, no bus has the room: not enabled, the oldest's
     // room told.
     let (net, _, stop, _, board) = build(3, entry());
-    assert!(!net.is_enabled(board));
+    assert!(!net.transition_status(board).unwrap().enabled);
     match net.why_held_back(board) {
         Some(NotEnabledReason::NoRoomInCarriedNet {
             token, room, needs, ..
@@ -1293,6 +1326,78 @@ fn a_take_all_that_a_reach_follows_takes_no_more_than_the_room() {
     let (token, _) = net.tokens(gone.id()).next().unwrap();
     assert_eq!(inner(&net, gone.id(), token).id(), second);
     assert_eq!(net.count(queue.id()), 3);
+}
+
+/// A reserved firing of `Hold` reads rider `B`. `Board`'s reset arc, which
+/// the entry's most follows, waits for it, whether `Seats` has a capacity,
+/// which bounds the arc, or none, and takes every rider once the reader is
+/// cancelled.
+#[test]
+fn a_take_all_that_a_reach_follows_waits_while_a_token_it_would_take_is_read() {
+    for capacity in [None, Some(5)] {
+        let case = format!("capacity: {capacity:?}");
+        let mut b = NetBuilder::new();
+        let queue = b.place::<String>("Queue");
+        let stop = b.place_nested::<Net>("Stop");
+        b.exposed();
+        b.seed(queue, ["A", "B", "C"].map(String::from));
+        b.seed(stop, [bus(capacity, 0, false)]);
+        let hold = b
+            .transition(
+                "Hold",
+                (ReadArc::new(queue)
+                    .filter(Filter::function("b", |rider: &String| rider == "B"))
+                    .named("rider"),),
+                (),
+                |_: &String| {},
+            )
+            .waits_for_launch()
+            .id();
+        let board = b
+            .transition(
+                "Board",
+                (
+                    TakeArc::new(stop)
+                        .reaching([Reach::new("Seats").at_most_as_many_as("riders")])
+                        .named("bus"),
+                    ResetArc::new(queue).named("riders"),
+                ),
+                (stop.named("bus").passing_on("bus"),),
+                |bus: Lent<Net>, riders: Vec<Lent<String>>| -> Result<(PassOn<Net>,), NetError> {
+                    let seats = bus.place_ref::<String>("Seats").expect("seats");
+                    for rider in riders {
+                        bus.net().put(seats, (*rider).clone())?;
+                    }
+                    Ok((bus.pass_on(),))
+                },
+            )
+            .id();
+        let mut net = b.build().unwrap();
+        let _reserved = net.fire(hold).unwrap().expect("reserved");
+        let status = net.transition_status(board).unwrap();
+        assert!(status.enabled, "{case}");
+        assert!(status.waiting_for_free_token, "{case}");
+        assert_eq!(status.enabling_degree, 0, "{case}");
+        let refused = net.fire_with(board, Launch::WAIT).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                NetError::TokensBeingRead { reader: Some((reader, _)), takes: true, .. }
+                    if *reader == hold
+            ),
+            "{case}: {refused:?}"
+        );
+        assert_eq!(net.count(queue.id()), 3, "{case}");
+        net.apply(Command::cancel(hold)).unwrap();
+        landed(&net.fire_with(board, Launch::WAIT).unwrap().expect("named"));
+        let (token, _) = net.tokens(stop.id()).next().unwrap();
+        assert_eq!(
+            strings(inner(&net, stop.id(), token), "Seats"),
+            ["A", "B", "C"],
+            "{case}"
+        );
+        assert_eq!(net.count(queue.id()), 0, "{case}");
+    }
 }
 
 // ----- D4, D5: a net arriving where a reach declares no most -------------------------
@@ -1354,6 +1459,7 @@ fn is_no_most(error: &NetError) -> bool {
             arc,
             reached,
             capacity: 4,
+            ..
         } if place == "Stop" && transition == "Board" && arc == "bus" && reached == "Seats"
     )
 }
@@ -1455,11 +1561,11 @@ fn a_net_arriving_where_a_reach_declares_no_most_for_its_capacity_is_refused() {
     net.try_put(stop, with()).unwrap();
 }
 
-/// A net moved or put by a body into a place of a net its token carries is
-/// asked the same of that net's own arcs: as the body puts it, refused as
-/// made; moved in, as the firing lands.
+/// A net moved or put by a transition function into a place of a net its
+/// token carries is asked the same of that net's own arcs, as the function
+/// puts it or moves it in.
 #[test]
-fn a_net_a_body_puts_or_moves_into_a_carried_net_is_asked_the_same() {
+fn a_net_a_transition_function_puts_or_moves_into_a_carried_net_is_asked_the_same() {
     // A ferry, whose own arc reaches its buses' `Seats` with no most.
     let ferry = || {
         let mut b = NetBuilder::new();
@@ -1518,16 +1624,16 @@ fn a_net_a_body_puts_or_moves_into_a_carried_net_is_asked_the_same() {
     let failed = failure(&firing);
     assert_eq!(
         failed.kind,
-        FailureKind::Body,
-        "refused as the body puts it"
+        FailureKind::TransitionFunction,
+        "refused as the function puts it"
     );
     assert!(is_refused(net_error(failed)), "{}", failed.error);
     let firing = net.fire_with(drive, Launch::WAIT).unwrap().unwrap();
     let failed = failure(&firing);
     assert_eq!(
         failed.kind,
-        FailureKind::Unplaced,
-        "refused as the firing lands"
+        FailureKind::TransitionFunction,
+        "refused as the function moves it in"
     );
     assert!(is_refused(net_error(failed)), "{}", failed.error);
     assert_eq!(net.count(road.id()), 1, "the bus is back on the road");
@@ -1630,6 +1736,7 @@ fn refused_by(error: &NetError, transition: &str) -> bool {
             arc,
             reached,
             capacity: 4,
+            ..
         } if place == "Lot" && named == transition && arc == "bus" && reached == "Seats"
     )
 }
@@ -1810,7 +1917,7 @@ fn a_marking_loaded_with_such_a_net_at_a_port_is_refused() {
     let marking = saved.export_marking().unwrap();
     let (mut net, lot) = world(Reach::from("Seats"));
     match net.import_marking(&marking) {
-        Err(CommandError::CannotLoadSubnet { source, .. }) => {
+        Err(CommandError::Net(NetError::CannotLoadSubnet { source, .. })) => {
             match source.downcast_ref::<CommandError>() {
                 Some(CommandError::Net(error)) => assert!(refused_by(error, "Park"), "{error}"),
                 other => panic!("a reach with no most, not {other:?}"),

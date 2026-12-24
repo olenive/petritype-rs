@@ -1,0 +1,4496 @@
+{
+ "net": "kitchen",
+ "params": {},
+ "exchanges": [
+  {
+   "send": {
+    "method": "describe"
+   },
+   "expect": [
+    {
+     "id": "1",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "runtime_version": "<label>",
+      "nets": [
+       {
+        "name": "kitchen",
+        "description": "A kitchen waits for enough eggs, crates and staff, and for fewer urgent orders",
+        "mode": "manual",
+        "params": []
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "load",
+    "params": {
+     "net": "kitchen",
+     "threads": 4
+    }
+   },
+   "expect": [
+    {
+     "method": "load_progress",
+     "params": {
+      "step": "build",
+      "message": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "reloaded",
+     "params": {
+      "generation": 1,
+      "reason": "load",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "2",
+     "result": {
+      "status": "loaded",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "3",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "net": "kitchen",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Closed",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Eggs",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Recipes",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Orders",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "priority",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Scraps",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "kind",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Notices",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Staff",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Log",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Fridge",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "dairy",
+           "kind": "boolean"
+          },
+          {
+           "name": "fresh",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Brigade",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "station",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Hob",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Pass",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 3
+        },
+        {
+         "name": "Checks",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Soups",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Salads",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Counter",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Open",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Cook",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Serve Routine",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Serve Urgent",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Clear Crates",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Compost",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Brief Staff",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sort Fridge",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Cover",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "cook",
+            "key": "station"
+           },
+           {
+            "arc": "partner",
+            "key": "station"
+           }
+          ]
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 3,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Plate Up",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Taste",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Clear Pass",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 1,
+         "batch_at_most": 3
+        },
+        {
+         "name": "Line Up",
+         "detail": "<any>",
+         "placement_function": {
+          "function": "soup_salad_soup"
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "sign",
+         "place": "Closed",
+         "transition": "Open",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "opening",
+         "place": "Log",
+         "transition": "Open",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "eggs",
+         "place": "Eggs",
+         "transition": "Cook",
+         "direction": "in",
+         "does": "take",
+         "list_of": 3
+        },
+        {
+         "name": "recipes",
+         "place": "Recipes",
+         "transition": "Cook",
+         "direction": "in",
+         "does": "read",
+         "list_of": 2
+        },
+        {
+         "name": "closed",
+         "place": "Closed",
+         "transition": "Cook",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1
+        },
+        {
+         "name": "omelette",
+         "place": "Log",
+         "transition": "Cook",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Serve Routine",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "equal",
+          "key": "priority",
+          "value": "routine"
+         }
+        },
+        {
+         "name": "urgent",
+         "place": "Orders",
+         "transition": "Serve Routine",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 2,
+         "filter": {
+          "function": "equal",
+          "key": "priority",
+          "value": "urgent"
+         }
+        },
+        {
+         "name": "meal",
+         "place": "Log",
+         "transition": "Serve Routine",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Serve Urgent",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "equal",
+          "key": "priority",
+          "value": "urgent"
+         }
+        },
+        {
+         "name": "meal",
+         "place": "Log",
+         "transition": "Serve Urgent",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "crates",
+         "place": "Crates",
+         "transition": "Clear Crates",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 2
+        },
+        {
+         "name": "stack",
+         "place": "Log",
+         "transition": "Clear Crates",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "food",
+         "place": "Scraps",
+         "transition": "Compost",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "equal",
+          "key": "kind",
+          "value": "food"
+         }
+        },
+        {
+         "name": "compost",
+         "place": "Log",
+         "transition": "Compost",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "notice",
+         "place": "Notices",
+         "transition": "Brief Staff",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "staff",
+         "place": "Staff",
+         "transition": "Brief Staff",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "briefing",
+         "place": "Log",
+         "transition": "Brief Staff",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "kept",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "equal",
+          "key": "dairy",
+          "value": true
+         }
+        },
+        {
+         "name": "spoiled",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "filter": {
+          "function": "equal",
+          "key": "fresh",
+          "value": false
+         }
+        },
+        {
+         "name": "snack",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "sorted",
+         "place": "Log",
+         "transition": "Sort Fridge",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "cook",
+         "place": "Brigade",
+         "transition": "Cover",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "partner",
+         "place": "Brigade",
+         "transition": "Cover",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "relief",
+         "place": "Log",
+         "transition": "Cover",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "dish",
+         "place": "Hob",
+         "transition": "Plate Up",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "plated",
+         "place": "Pass",
+         "transition": "Plate Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "dish"
+         },
+         "passes_on": "dish"
+        },
+        {
+         "name": "side",
+         "place": "Pass",
+         "transition": "Plate Up",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "check",
+         "place": "Checks",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "first",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "second",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "second_back",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "out",
+         "count": {
+          "as_many_as": "second"
+         },
+         "passes_on": "second"
+        },
+        {
+         "name": "first_back",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "out",
+         "count": {
+          "as_many_as": "first"
+         },
+         "passes_on": "first"
+        },
+        {
+         "name": "note",
+         "place": "Log",
+         "transition": "Taste",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "plates",
+         "place": "Pass",
+         "transition": "Clear Pass",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "left",
+         "place": "Pass",
+         "transition": "Clear Pass",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "served",
+         "place": "Log",
+         "transition": "Clear Pass",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "soups",
+         "place": "Soups",
+         "transition": "Line Up",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "salad",
+         "place": "Salads",
+         "transition": "Line Up",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "soups_out",
+         "place": "Counter",
+         "transition": "Line Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "soups"
+         },
+         "passes_on": "soups"
+        },
+        {
+         "name": "salad_out",
+         "place": "Counter",
+         "transition": "Line Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "salad"
+         },
+         "passes_on": "salad"
+        }
+       ],
+       "tie_break": "first_declared",
+       "selector": "prefer_urgent"
+      },
+      "transitions": {
+       "Open": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Cook": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Serve Routine": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Serve Urgent": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Clear Crates": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Compost": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Brief Staff": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Sort Fridge": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Cover": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Plate Up": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Taste": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Clear Pass": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Line Up": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Closed": {
+         "count": 0,
+         "tokens": []
+        },
+        "Eggs": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:egg>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:egg_eggs>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Recipes": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:basque>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Orders": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:toast>",
+           "label": "<label>",
+           "keys": {
+            "priority": "routine"
+           }
+          },
+          {
+           "id": "<id:soup>",
+           "label": "<label>",
+           "keys": {
+            "priority": "urgent"
+           }
+          }
+         ]
+        },
+        "Crates": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:crate>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Scraps": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wrapper>",
+           "label": "<label>",
+           "keys": {
+            "kind": "plastic"
+           }
+          }
+         ]
+        },
+        "Notices": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:fire_drill>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Staff": {
+         "count": 0,
+         "tokens": []
+        },
+        "Log": {
+         "count": 0,
+         "tokens": []
+        },
+        "Fridge": {
+         "count": 0,
+         "tokens": []
+        },
+        "Brigade": {
+         "count": 0,
+         "tokens": []
+        },
+        "Hob": {
+         "count": 0,
+         "tokens": []
+        },
+        "Pass": {
+         "count": 0,
+         "out": 0,
+         "coming": 0,
+         "tokens": []
+        },
+        "Checks": {
+         "count": 0,
+         "tokens": []
+        },
+        "Soups": {
+         "count": 0,
+         "tokens": []
+        },
+        "Salads": {
+         "count": 0,
+         "tokens": []
+        },
+        "Counter": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
+       "last_progress_at": null
+      },
+      "abandoned": [],
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Brigade",
+     "token": {
+      "name": "Ann",
+      "station": "grill"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Brigade",
+      "id": "<id:ann>",
+      "label": "<label>",
+      "keys": {
+       "station": "grill"
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "4",
+     "result": {
+      "status": "injected",
+      "id": "<id:ann>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Brigade",
+     "token": {
+      "name": "Dot",
+      "station": "pastry"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Brigade",
+      "id": "<id:dot>",
+      "label": "<label>",
+      "keys": {
+       "station": "pastry"
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "5",
+     "result": {
+      "status": "injected",
+      "id": "<id:dot>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Brigade",
+     "token": {
+      "name": "Ben",
+      "station": "grill"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Brigade",
+      "id": "<id:ben>",
+      "label": "<label>",
+      "keys": {
+       "station": "grill"
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Cover": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "6",
+     "result": {
+      "status": "injected",
+      "id": "<id:ben>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Brigade",
+     "token": {
+      "name": "Cy",
+      "station": "grill"
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Brigade",
+      "id": "<id:cy>",
+      "label": "<label>",
+      "keys": {
+       "station": "grill"
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Cover": {
+        "enabling_degree": 2,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "7",
+     "result": {
+      "status": "injected",
+      "id": "<id:cy>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Cover",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 1,
+      "transition": "Cover",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "cook",
+        "place": "Brigade",
+        "id": "<id:ann>",
+        "does": "take"
+       },
+       {
+        "arc": "partner",
+        "place": "Brigade",
+        "id": "<id:ben>",
+        "does": "read"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Cover": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 1,
+      "transition": "Cover",
+      "produced": [
+       {
+        "arc": "relief",
+        "place": "Log",
+        "id": "<id:ben_covers_ann_at_the_grill>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "8",
+     "result": {
+      "firings": [
+       {
+        "firing": 1,
+        "transition": "Cover",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "relief",
+          "place": "Log",
+          "id": "<id:ben_covers_ann_at_the_grill>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Fridge",
+     "token": {
+      "name": "cream",
+      "dairy": true,
+      "fresh": true
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Fridge",
+      "id": "<id:cream>",
+      "label": "<label>",
+      "keys": {
+       "dairy": true,
+       "fresh": true
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "status": "injected",
+      "id": "<id:cream>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Fridge",
+     "token": {
+      "name": "milk",
+      "dairy": true,
+      "fresh": false
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Fridge",
+      "id": "<id:milk>",
+      "label": "<label>",
+      "keys": {
+       "dairy": true,
+       "fresh": false
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort Fridge": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "10",
+     "result": {
+      "status": "injected",
+      "id": "<id:milk>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Fridge",
+     "token": {
+      "name": "plum",
+      "dairy": false,
+      "fresh": false
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Fridge",
+      "id": "<id:plum>",
+      "label": "<label>",
+      "keys": {
+       "dairy": false,
+       "fresh": false
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "11",
+     "result": {
+      "status": "injected",
+      "id": "<id:plum>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Fridge",
+     "token": {
+      "name": "cheese",
+      "dairy": true,
+      "fresh": true
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Fridge",
+      "id": "<id:cheese>",
+      "label": "<label>",
+      "keys": {
+       "dairy": true,
+       "fresh": true
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "12",
+     "result": {
+      "status": "injected",
+      "id": "<id:cheese>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Fridge",
+     "token": {
+      "name": "apple",
+      "dairy": false,
+      "fresh": true
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Fridge",
+      "id": "<id:apple>",
+      "label": "<label>",
+      "keys": {
+       "dairy": false,
+       "fresh": true
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "13",
+     "result": {
+      "status": "injected",
+      "id": "<id:apple>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Sort Fridge",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Sort Fridge",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "kept",
+        "place": "Fridge",
+        "id": "<id:cheese>",
+        "does": "read"
+       },
+       {
+        "arc": "spoiled",
+        "place": "Fridge",
+        "id": "<id:milk>",
+        "does": "take"
+       },
+       {
+        "arc": "spoiled",
+        "place": "Fridge",
+        "id": "<id:plum>",
+        "does": "take"
+       },
+       {
+        "arc": "snack",
+        "place": "Fridge",
+        "id": "<id:cream>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort Fridge": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Sort Fridge",
+      "produced": [
+       {
+        "arc": "sorted",
+        "place": "Log",
+        "id": "<id:ate_cream_threw_out_milk_plum_ke>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort Fridge": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "14",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Sort Fridge",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "sorted",
+          "place": "Log",
+          "id": "<id:ate_cream_threw_out_milk_plum_ke>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Hob",
+     "token": "stew"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Hob",
+      "id": "<id:stew>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Plate Up": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "15",
+     "result": {
+      "status": "injected",
+      "id": "<id:stew>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Plate Up",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 3,
+      "transition": "Plate Up",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "dish",
+        "place": "Hob",
+        "id": "<id:stew>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Pass",
+        "room": 2
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Plate Up": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 3,
+      "transition": "Plate Up",
+      "produced": [
+       {
+        "arc": "plated",
+        "place": "Pass",
+        "id": "<id:stew>",
+        "label": "<label>"
+       },
+       {
+        "arc": "side",
+        "place": "Pass",
+        "id": "<id:bread_for_stew>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Clear Pass": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "16",
+     "result": {
+      "firings": [
+       {
+        "firing": 3,
+        "transition": "Plate Up",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "plated",
+          "place": "Pass",
+          "id": "<id:stew>",
+          "label": "<label>"
+         },
+         {
+          "arc": "side",
+          "place": "Pass",
+          "id": "<id:bread_for_stew>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_place_tokens",
+    "params": {
+     "place": "Pass"
+    }
+   },
+   "expect": [
+    {
+     "id": "17",
+     "result": {
+      "place": "Pass",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "count": 2,
+      "offset": 0,
+      "limit": 200,
+      "tokens": [
+       {
+        "id": "<id:stew>",
+        "label": "<label>"
+       },
+       {
+        "id": "<id:bread_for_stew>",
+        "label": "<label>"
+       }
+      ],
+      "has_more": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Hob",
+     "token": "soup"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Hob",
+      "id": "<id:soup_hob>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Plate Up": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "held_back": {
+         "limit": "room",
+         "arc": "plated",
+         "place": "Pass"
+        }
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "18",
+     "result": {
+      "status": "injected",
+      "id": "<id:soup_hob>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Plate Up",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "id": "19",
+     "error": {
+      "message": "<label>",
+      "code": "not_enabled"
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Checks",
+     "token": "first check"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Checks",
+      "id": "<id:first_check>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Taste": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "20",
+     "result": {
+      "status": "injected",
+      "id": "<id:first_check>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Taste",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 4,
+      "transition": "Taste",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "check",
+        "place": "Checks",
+        "id": "<id:first_check>",
+        "does": "take"
+       },
+       {
+        "arc": "first",
+        "place": "Pass",
+        "id": "<id:stew>",
+        "does": "take"
+       },
+       {
+        "arc": "second",
+        "place": "Pass",
+        "id": "<id:bread_for_stew>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Taste": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Clear Pass": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 4,
+      "transition": "Taste",
+      "produced": [
+       {
+        "arc": "second_back",
+        "place": "Pass",
+        "id": "<id:bread_for_stew>",
+        "label": "<label>"
+       },
+       {
+        "arc": "first_back",
+        "place": "Pass",
+        "id": "<id:stew>",
+        "label": "<label>"
+       },
+       {
+        "arc": "note",
+        "place": "Log",
+        "id": "<id:first_check_stew_and_bread_for_s>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Clear Pass": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "21",
+     "result": {
+      "firings": [
+       {
+        "firing": 4,
+        "transition": "Taste",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "second_back",
+          "place": "Pass",
+          "id": "<id:bread_for_stew>",
+          "label": "<label>"
+         },
+         {
+          "arc": "first_back",
+          "place": "Pass",
+          "id": "<id:stew>",
+          "label": "<label>"
+         },
+         {
+          "arc": "note",
+          "place": "Log",
+          "id": "<id:first_check_stew_and_bread_for_s>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_place_tokens",
+    "params": {
+     "place": "Pass"
+    }
+   },
+   "expect": [
+    {
+     "id": "22",
+     "result": {
+      "place": "Pass",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "count": 2,
+      "offset": 0,
+      "limit": 200,
+      "tokens": [
+       {
+        "id": "<id:stew>",
+        "label": "<label>"
+       },
+       {
+        "id": "<id:bread_for_stew>",
+        "label": "<label>"
+       }
+      ],
+      "has_more": false
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Clear Pass",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 5,
+      "transition": "Clear Pass",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "plates",
+        "place": "Pass",
+        "id": "<id:stew>",
+        "does": "take"
+       },
+       {
+        "arc": "left",
+        "place": "Pass",
+        "id": "<id:bread_for_stew>",
+        "does": "read"
+       }
+      ],
+      "times": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Clear Pass": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 5,
+      "transition": "Clear Pass",
+      "produced": [
+       {
+        "arc": "served",
+        "place": "Log",
+        "id": "<id:stew_served_bread_for_stew_left>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Plate Up": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "23",
+     "result": {
+      "firings": [
+       {
+        "firing": 5,
+        "transition": "Clear Pass",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "served",
+          "place": "Log",
+          "id": "<id:stew_served_bread_for_stew_left>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Plate Up",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 6,
+      "transition": "Plate Up",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "dish",
+        "place": "Hob",
+        "id": "<id:soup_hob>",
+        "does": "take"
+       }
+      ],
+      "room_reserved": [
+       {
+        "place": "Pass",
+        "room": 2
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Plate Up": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 6,
+      "transition": "Plate Up",
+      "produced": [
+       {
+        "arc": "plated",
+        "place": "Pass",
+        "id": "<id:soup_hob>",
+        "label": "<label>"
+       },
+       {
+        "arc": "side",
+        "place": "Pass",
+        "id": "<id:bread_for_soup>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Clear Pass": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "24",
+     "result": {
+      "firings": [
+       {
+        "firing": 6,
+        "transition": "Plate Up",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "plated",
+          "place": "Pass",
+          "id": "<id:soup_hob>",
+          "label": "<label>"
+         },
+         {
+          "arc": "side",
+          "place": "Pass",
+          "id": "<id:bread_for_soup>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Checks",
+     "token": "second check"
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Checks",
+      "id": "<id:second_check>",
+      "label": "<label>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Taste": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "25",
+     "result": {
+      "status": "injected",
+      "id": "<id:second_check>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Taste",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 7,
+      "transition": "Taste",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "check",
+        "place": "Checks",
+        "id": "<id:second_check>",
+        "does": "take"
+       },
+       {
+        "arc": "first",
+        "place": "Pass",
+        "id": "<id:bread_for_stew>",
+        "does": "take"
+       },
+       {
+        "arc": "second",
+        "place": "Pass",
+        "id": "<id:soup_hob>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Taste": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       },
+       "Clear Pass": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 7,
+      "transition": "Taste",
+      "produced": [
+       {
+        "arc": "second_back",
+        "place": "Pass",
+        "id": "<id:soup_hob>",
+        "label": "<label>"
+       },
+       {
+        "arc": "first_back",
+        "place": "Pass",
+        "id": "<id:bread_for_stew>",
+        "label": "<label>"
+       },
+       {
+        "arc": "note",
+        "place": "Log",
+        "id": "<id:second_check_bread_for_stew_and_>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Clear Pass": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "26",
+     "result": {
+      "firings": [
+       {
+        "firing": 7,
+        "transition": "Taste",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "second_back",
+          "place": "Pass",
+          "id": "<id:soup_hob>",
+          "label": "<label>"
+         },
+         {
+          "arc": "first_back",
+          "place": "Pass",
+          "id": "<id:bread_for_stew>",
+          "label": "<label>"
+         },
+         {
+          "arc": "note",
+          "place": "Log",
+          "id": "<id:second_check_bread_for_stew_and_>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Clear Pass",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 8,
+      "transition": "Clear Pass",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "plates",
+        "place": "Pass",
+        "id": "<id:bread_for_stew>",
+        "does": "take"
+       },
+       {
+        "arc": "plates",
+        "place": "Pass",
+        "id": "<id:soup_hob>",
+        "does": "take"
+       },
+       {
+        "arc": "left",
+        "place": "Pass",
+        "id": "<id:bread_for_soup>",
+        "does": "read"
+       }
+      ],
+      "times": 2,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Clear Pass": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 8,
+      "transition": "Clear Pass",
+      "produced": [
+       {
+        "arc": "served",
+        "place": "Log",
+        "id": "<id:bread_for_stew_served_bread_for_>",
+        "label": "<label>"
+       },
+       {
+        "arc": "served",
+        "place": "Log",
+        "id": "<id:soup_served_bread_for_soup_left>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {},
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "27",
+     "result": {
+      "firings": [
+       {
+        "firing": 8,
+        "transition": "Clear Pass",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "served",
+          "place": "Log",
+          "id": "<id:bread_for_stew_served_bread_for_>",
+          "label": "<label>"
+         },
+         {
+          "arc": "served",
+          "place": "Log",
+          "id": "<id:soup_served_bread_for_soup_left>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Fridge",
+     "token": {
+      "name": "ham",
+      "dairy": false,
+      "fresh": false
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Fridge",
+      "id": "<id:ham>",
+      "label": "<label>",
+      "keys": {
+       "dairy": false,
+       "fresh": false
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "28",
+     "result": {
+      "status": "injected",
+      "id": "<id:ham>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Fridge",
+     "token": {
+      "name": "butter",
+      "dairy": true,
+      "fresh": true
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Fridge",
+      "id": "<id:butter>",
+      "label": "<label>",
+      "keys": {
+       "dairy": true,
+       "fresh": true
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "29",
+     "result": {
+      "status": "injected",
+      "id": "<id:butter>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Fridge",
+     "token": {
+      "name": "yoghurt",
+      "dairy": true,
+      "fresh": false
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Fridge",
+      "id": "<id:yoghurt>",
+      "label": "<label>",
+      "keys": {
+       "dairy": true,
+       "fresh": false
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "30",
+     "result": {
+      "status": "injected",
+      "id": "<id:yoghurt>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "inject",
+    "params": {
+     "place": "Fridge",
+     "token": {
+      "name": "fish",
+      "dairy": false,
+      "fresh": false
+     }
+    }
+   },
+   "expect": [
+    {
+     "method": "added",
+     "params": {
+      "place": "Fridge",
+      "id": "<id:fish>",
+      "label": "<label>",
+      "keys": {
+       "dairy": false,
+       "fresh": false
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "31",
+     "result": {
+      "status": "injected",
+      "id": "<id:fish>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "transition": "Sort Fridge",
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 9,
+      "transition": "Sort Fridge",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "kept",
+        "place": "Fridge",
+        "id": "<id:butter>",
+        "does": "read"
+       },
+       {
+        "arc": "spoiled",
+        "place": "Fridge",
+        "id": "<id:ham>",
+        "does": "take"
+       },
+       {
+        "arc": "spoiled",
+        "place": "Fridge",
+        "id": "<id:yoghurt>",
+        "does": "take"
+       },
+       {
+        "arc": "spoiled",
+        "place": "Fridge",
+        "id": "<id:fish>",
+        "does": "take"
+       },
+       {
+        "arc": "snack",
+        "place": "Fridge",
+        "id": "<id:cheese>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort Fridge": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "failed",
+     "params": {
+      "firing": 9,
+      "transition": "Sort Fridge",
+      "kind": "transition_function",
+      "error": "<label>",
+      "put_back": [
+       {
+        "arc": "spoiled",
+        "place": "Fridge",
+        "id": "<id:ham>"
+       },
+       {
+        "arc": "spoiled",
+        "place": "Fridge",
+        "id": "<id:yoghurt>"
+       },
+       {
+        "arc": "spoiled",
+        "place": "Fridge",
+        "id": "<id:fish>"
+       },
+       {
+        "arc": "snack",
+        "place": "Fridge",
+        "id": "<id:cheese>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Sort Fridge": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "32",
+     "result": {
+      "firings": [
+       {
+        "firing": 9,
+        "transition": "Sort Fridge",
+        "status": "failed",
+        "kind": "transition_function",
+        "error": "<label>"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "33",
+     "result": {
+      "protocol_version": 4,
+      "runtime": "<label>",
+      "net": "kitchen",
+      "generation": 1,
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
+      "topology": {
+       "places": [
+        {
+         "name": "Closed",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Eggs",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Recipes",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Orders",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "priority",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Crates",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Scraps",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "kind",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Notices",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Staff",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Log",
+         "type_name": "<label>",
+         "serializable": true
+        },
+        {
+         "name": "Fridge",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "dairy",
+           "kind": "boolean"
+          },
+          {
+           "name": "fresh",
+           "kind": "boolean"
+          }
+         ]
+        },
+        {
+         "name": "Brigade",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "keys": [
+          {
+           "name": "station",
+           "kind": "string"
+          }
+         ]
+        },
+        {
+         "name": "Hob",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Pass",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true,
+         "capacity": 3
+        },
+        {
+         "name": "Checks",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Soups",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Salads",
+         "type_name": "<label>",
+         "serializable": true,
+         "port": true
+        },
+        {
+         "name": "Counter",
+         "type_name": "<label>",
+         "serializable": true
+        }
+       ],
+       "transitions": [
+        {
+         "name": "Open",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Cook",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Serve Routine",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Serve Urgent",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Clear Crates",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Compost",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Brief Staff",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Sort Fridge",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Cover",
+         "detail": "<any>",
+         "guard": {
+          "function": "same_key",
+          "arcs": [
+           {
+            "arc": "cook",
+            "key": "station"
+           },
+           {
+            "arc": "partner",
+            "key": "station"
+           }
+          ]
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 3,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Plate Up",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Taste",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Clear Pass",
+         "detail": "<any>",
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false,
+         "batch_at_least": 1,
+         "batch_at_most": 3
+        },
+        {
+         "name": "Line Up",
+         "detail": "<any>",
+         "placement_function": {
+          "function": "soup_salad_soup"
+         },
+         "runs": "thread",
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        }
+       ],
+       "arcs": [
+        {
+         "name": "sign",
+         "place": "Closed",
+         "transition": "Open",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "opening",
+         "place": "Log",
+         "transition": "Open",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "eggs",
+         "place": "Eggs",
+         "transition": "Cook",
+         "direction": "in",
+         "does": "take",
+         "list_of": 3
+        },
+        {
+         "name": "recipes",
+         "place": "Recipes",
+         "transition": "Cook",
+         "direction": "in",
+         "does": "read",
+         "list_of": 2
+        },
+        {
+         "name": "closed",
+         "place": "Closed",
+         "transition": "Cook",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1
+        },
+        {
+         "name": "omelette",
+         "place": "Log",
+         "transition": "Cook",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Serve Routine",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "equal",
+          "key": "priority",
+          "value": "routine"
+         }
+        },
+        {
+         "name": "urgent",
+         "place": "Orders",
+         "transition": "Serve Routine",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 2,
+         "filter": {
+          "function": "equal",
+          "key": "priority",
+          "value": "urgent"
+         }
+        },
+        {
+         "name": "meal",
+         "place": "Log",
+         "transition": "Serve Routine",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "order",
+         "place": "Orders",
+         "transition": "Serve Urgent",
+         "direction": "in",
+         "does": "take",
+         "filter": {
+          "function": "equal",
+          "key": "priority",
+          "value": "urgent"
+         }
+        },
+        {
+         "name": "meal",
+         "place": "Log",
+         "transition": "Serve Urgent",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "crates",
+         "place": "Crates",
+         "transition": "Clear Crates",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 2
+        },
+        {
+         "name": "stack",
+         "place": "Log",
+         "transition": "Clear Crates",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "food",
+         "place": "Scraps",
+         "transition": "Compost",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "equal",
+          "key": "kind",
+          "value": "food"
+         }
+        },
+        {
+         "name": "compost",
+         "place": "Log",
+         "transition": "Compost",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "notice",
+         "place": "Notices",
+         "transition": "Brief Staff",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "staff",
+         "place": "Staff",
+         "transition": "Brief Staff",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "briefing",
+         "place": "Log",
+         "transition": "Brief Staff",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "kept",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1,
+         "filter": {
+          "function": "equal",
+          "key": "dairy",
+          "value": true
+         }
+        },
+        {
+         "name": "spoiled",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 0,
+         "filter": {
+          "function": "equal",
+          "key": "fresh",
+          "value": false
+         }
+        },
+        {
+         "name": "snack",
+         "place": "Fridge",
+         "transition": "Sort Fridge",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "sorted",
+         "place": "Log",
+         "transition": "Sort Fridge",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "cook",
+         "place": "Brigade",
+         "transition": "Cover",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "partner",
+         "place": "Brigade",
+         "transition": "Cover",
+         "direction": "in",
+         "does": "read"
+        },
+        {
+         "name": "relief",
+         "place": "Log",
+         "transition": "Cover",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "dish",
+         "place": "Hob",
+         "transition": "Plate Up",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "plated",
+         "place": "Pass",
+         "transition": "Plate Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "dish"
+         },
+         "passes_on": "dish"
+        },
+        {
+         "name": "side",
+         "place": "Pass",
+         "transition": "Plate Up",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "check",
+         "place": "Checks",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "first",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "second",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "second_back",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "out",
+         "count": {
+          "as_many_as": "second"
+         },
+         "passes_on": "second"
+        },
+        {
+         "name": "first_back",
+         "place": "Pass",
+         "transition": "Taste",
+         "direction": "out",
+         "count": {
+          "as_many_as": "first"
+         },
+         "passes_on": "first"
+        },
+        {
+         "name": "note",
+         "place": "Log",
+         "transition": "Taste",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "plates",
+         "place": "Pass",
+         "transition": "Clear Pass",
+         "direction": "in",
+         "does": "take",
+         "list_of": 1
+        },
+        {
+         "name": "left",
+         "place": "Pass",
+         "transition": "Clear Pass",
+         "direction": "in",
+         "does": "read",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "served",
+         "place": "Log",
+         "transition": "Clear Pass",
+         "direction": "out",
+         "count": 1
+        },
+        {
+         "name": "soups",
+         "place": "Soups",
+         "transition": "Line Up",
+         "direction": "in",
+         "does": "take",
+         "list_of": 2
+        },
+        {
+         "name": "salad",
+         "place": "Salads",
+         "transition": "Line Up",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "soups_out",
+         "place": "Counter",
+         "transition": "Line Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "soups"
+         },
+         "passes_on": "soups"
+        },
+        {
+         "name": "salad_out",
+         "place": "Counter",
+         "transition": "Line Up",
+         "direction": "out",
+         "count": {
+          "as_many_as": "salad"
+         },
+         "passes_on": "salad"
+        }
+       ],
+       "tie_break": "first_declared",
+       "selector": "prefer_urgent"
+      },
+      "transitions": {
+       "Open": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Cook": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Serve Routine": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Serve Urgent": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Clear Crates": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Compost": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Brief Staff": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Sort Fridge": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 1,
+         "failed": 1
+        },
+        "priority": 0.0
+       },
+       "Cover": {
+        "switched_on": true,
+        "enabled": true,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 1,
+         "launched": 1,
+         "landed": 1,
+         "failed": 0
+        },
+        "priority": 0.0
+       },
+       "Plate Up": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       },
+       "Taste": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       },
+       "Clear Pass": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 2,
+         "launched": 2,
+         "landed": 2,
+         "failed": 0
+        }
+       },
+       "Line Up": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       }
+      },
+      "marking": {
+       "places": {
+        "Closed": {
+         "count": 0,
+         "tokens": []
+        },
+        "Eggs": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:egg>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:egg_eggs>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Recipes": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:basque>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Orders": {
+         "count": 2,
+         "tokens": [
+          {
+           "id": "<id:toast>",
+           "label": "<label>",
+           "keys": {
+            "priority": "routine"
+           }
+          },
+          {
+           "id": "<id:soup>",
+           "label": "<label>",
+           "keys": {
+            "priority": "urgent"
+           }
+          }
+         ]
+        },
+        "Crates": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:crate>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Scraps": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:wrapper>",
+           "label": "<label>",
+           "keys": {
+            "kind": "plastic"
+           }
+          }
+         ]
+        },
+        "Notices": {
+         "count": 1,
+         "tokens": [
+          {
+           "id": "<id:fire_drill>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Staff": {
+         "count": 0,
+         "tokens": []
+        },
+        "Log": {
+         "count": 7,
+         "tokens": [
+          {
+           "id": "<id:ben_covers_ann_at_the_grill>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:ate_cream_threw_out_milk_plum_ke>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:first_check_stew_and_bread_for_s>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:stew_served_bread_for_stew_left>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:second_check_bread_for_stew_and_>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:bread_for_stew_served_bread_for_>",
+           "label": "<label>"
+          },
+          {
+           "id": "<id:soup_served_bread_for_soup_left>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Fridge": {
+         "count": 6,
+         "tokens": [
+          {
+           "id": "<id:cheese>",
+           "label": "<label>",
+           "keys": {
+            "dairy": true,
+            "fresh": true
+           }
+          },
+          {
+           "id": "<id:apple>",
+           "label": "<label>",
+           "keys": {
+            "dairy": false,
+            "fresh": true
+           }
+          },
+          {
+           "id": "<id:ham>",
+           "label": "<label>",
+           "keys": {
+            "dairy": false,
+            "fresh": false
+           }
+          },
+          {
+           "id": "<id:butter>",
+           "label": "<label>",
+           "keys": {
+            "dairy": true,
+            "fresh": true
+           }
+          },
+          {
+           "id": "<id:yoghurt>",
+           "label": "<label>",
+           "keys": {
+            "dairy": true,
+            "fresh": false
+           }
+          },
+          {
+           "id": "<id:fish>",
+           "label": "<label>",
+           "keys": {
+            "dairy": false,
+            "fresh": false
+           }
+          }
+         ]
+        },
+        "Brigade": {
+         "count": 3,
+         "tokens": [
+          {
+           "id": "<id:dot>",
+           "label": "<label>",
+           "keys": {
+            "station": "pastry"
+           }
+          },
+          {
+           "id": "<id:ben>",
+           "label": "<label>",
+           "keys": {
+            "station": "grill"
+           }
+          },
+          {
+           "id": "<id:cy>",
+           "label": "<label>",
+           "keys": {
+            "station": "grill"
+           }
+          }
+         ]
+        },
+        "Hob": {
+         "count": 0,
+         "tokens": []
+        },
+        "Pass": {
+         "count": 1,
+         "out": 0,
+         "coming": 0,
+         "tokens": [
+          {
+           "id": "<id:bread_for_soup>",
+           "label": "<label>"
+          }
+         ]
+        },
+        "Checks": {
+         "count": 0,
+         "tokens": []
+        },
+        "Soups": {
+         "count": 0,
+         "tokens": []
+        },
+        "Salads": {
+         "count": 0,
+         "tokens": []
+        },
+        "Counter": {
+         "count": 0,
+         "tokens": []
+        }
+       }
+      },
+      "progress": {
+       "counts": {
+        "reserved": 9,
+        "launched": 9,
+        "landed": 8,
+        "failed": 1
+       },
+       "last_landed": "Clear Pass",
+       "last_progress_at": "<time>"
+      },
+      "abandoned": [],
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      }
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:ben_covers_ann_at_the_grill>"
+    }
+   },
+   "expect": [
+    {
+     "id": "34",
+     "result": {
+      "id": "<id:ben_covers_ann_at_the_grill>",
+      "place": "Log",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "Ben covers Ann at the grill",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:ate_cream_threw_out_milk_plum_ke>"
+    }
+   },
+   "expect": [
+    {
+     "id": "35",
+     "result": {
+      "id": "<id:ate_cream_threw_out_milk_plum_ke>",
+      "place": "Log",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "ate cream, threw out milk, plum, kept cheese",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:first_check_stew_and_bread_for_s>"
+    }
+   },
+   "expect": [
+    {
+     "id": "36",
+     "result": {
+      "id": "<id:first_check_stew_and_bread_for_s>",
+      "place": "Log",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "first check: stew and bread for stew tasted",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:stew_served_bread_for_stew_left>"
+    }
+   },
+   "expect": [
+    {
+     "id": "37",
+     "result": {
+      "id": "<id:stew_served_bread_for_stew_left>",
+      "place": "Log",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "stew served, bread for stew left",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:bread_for_stew_served_bread_for_>"
+    }
+   },
+   "expect": [
+    {
+     "id": "38",
+     "result": {
+      "id": "<id:bread_for_stew_served_bread_for_>",
+      "place": "Log",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "bread for stew served, bread for soup left",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_token",
+    "params": {
+     "id": "<id:soup_served_bread_for_soup_left>"
+    }
+   },
+   "expect": [
+    {
+     "id": "39",
+     "result": {
+      "id": "<id:soup_served_bread_for_soup_left>",
+      "place": "Log",
+      "type_name": "<label>",
+      "kind": "json",
+      "value": "soup served, bread for soup left",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  }
+ ]
+}

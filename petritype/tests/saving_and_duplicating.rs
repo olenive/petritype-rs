@@ -26,9 +26,10 @@ use support::Waiting;
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 struct Speed(u64);
 
-/// A note on a queue: a parameter that does not cross a wire, which a save leaves
-/// out and a duplicate keeps.
+/// A note on a queue: a parameter its factory does not read from the save,
+/// so the value saved is set over the one built.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Note(String);
 
 /// `Queue`: `Todo -> Work -> Done`, numbers, `speed` from its parameters.
@@ -44,7 +45,7 @@ fn queue(params: &Params) -> Result<Net, Box<dyn std::error::Error + Send + Sync
     b.serializable(todo);
     b.serializable(done);
     b.port(todo);
-    b.serializable_param("speed", Speed(speed));
+    b.param("speed", Speed(speed));
     b.param("note", Note(String::from("as built")));
     // Part of the definition, so a duplicate has it from the factory.
     b.tie_break(TieBreak::LastDeclared);
@@ -206,6 +207,151 @@ fn export_wants_every_place_serializable_and_names_the_first_that_is_not() {
     );
 }
 
+/// A duplicate numbers its firings on from its landed ones
+/// (`rules/from-outside.md` 15), and so does each net inside it, at any
+/// depth, by its own, whatever the templates' factories fired as they built
+/// them: a net a token carries, a subnet, and a subnet of the carried net.
+/// The original goes on as it was.
+#[test]
+fn a_duplicate_numbers_its_firings_on_and_so_does_each_net_inside_it() {
+    /// Adds `Ring`, which passes the one bell back.
+    fn ringing(b: &mut NetBuilder) {
+        let bells = b.place::<u32>("Bells");
+        b.serializable(bells);
+        b.seed(bells, [1]);
+        b.transition(
+            "Ring",
+            (TakeArc::new(bells).named("bell"),),
+            (bells.named("out").passing_on("bell"),),
+            |bell: Lent<u32>| (bell.pass_on(),),
+        )
+        .inline();
+    }
+    /// The next `Ring` of `net`: its firing's id.
+    fn rings(net: &mut Net) -> u64 {
+        let ring = net.transition_named("Ring").expect("declared");
+        let fired = net.fire(ring).expect("it may fire").expect("named");
+        fired.id().get()
+    }
+    /// `net`, once `Ring` has fired twice.
+    fn rung(mut net: Net) -> Net {
+        for _ in 0..2 {
+            rings(&mut net);
+        }
+        net
+    }
+    /// The next `Ring` of `net`, of its subnet, of the net its token
+    /// carries, and of that one's subnet.
+    fn each(net: &mut Net) -> [u64; 4] {
+        let level = net.place_named("Level").expect("a subnet place");
+        let sheds = net.place_named("Sheds").expect("a nested place");
+        let (shed, _) = net.tokens(sheds).next().expect("a shed");
+        let in_level = net.subnet_scope(level, rings).expect("a subnet");
+        let [in_shed, in_its_level] = net
+            .nested_scope(sheds, shed, |nets| {
+                let shed = &mut *nets[0].1;
+                let level = shed.place_named("Level").expect("a subnet place");
+                let own = rings(shed);
+                [own, shed.subnet_scope(level, rings).expect("a subnet")]
+            })
+            .expect("a nested place");
+        [rings(net), in_level, in_shed, in_its_level]
+    }
+    let mut templates = Templates::new();
+    templates.register(
+        "Level",
+        |_: &Params| -> Result<Net, petritype::BuildError> {
+            let mut b = NetBuilder::new();
+            ringing(&mut b);
+            Ok(rung(b.build()?))
+        },
+    );
+    let levels = templates.clone();
+    templates.register(
+        "Shed",
+        move |_: &Params| -> Result<Net, petritype::BuildError> {
+            let mut b = NetBuilder::new();
+            ringing(&mut b);
+            b.subnet_place(
+                "Level",
+                levels.build("Level", &Params::new()).expect("it builds"),
+            );
+            Ok(rung(b.build()?))
+        },
+    );
+    let sheds = templates.clone();
+    templates.register(
+        "Yard",
+        move |_: &Params| -> Result<Net, petritype::BuildError> {
+            let mut b = NetBuilder::new();
+            ringing(&mut b);
+            b.templates(&sheds);
+            let place = b.place_nested::<Net>("Sheds");
+            b.serializable(place);
+            b.seed(
+                place,
+                [sheds.build("Shed", &Params::new()).expect("it builds")],
+            );
+            b.subnet_place(
+                "Level",
+                sheds.build("Level", &Params::new()).expect("it builds"),
+            );
+            Ok(rung(b.build()?))
+        },
+    );
+    let mut net = templates.build("Yard", &Params::new()).expect("it builds");
+    assert_eq!(each(&mut net), [3, 3, 3, 3]);
+    let mut copy = net.duplicate().expect("it duplicates");
+    assert_eq!(copy.next_firing_id().get(), 4);
+    assert_eq!(each(&mut copy), [4, 4, 4, 4]);
+    assert_eq!(each(&mut net), [4, 4, 4, 4], "the original goes on");
+}
+
+/// What serde keeps as text of a saved net that does not load names each
+/// place by its name alone, and a net by none: their ids are of a net that
+/// was not made.
+#[test]
+fn the_text_of_a_saved_net_that_does_not_load_spells_no_id() {
+    let mut templates = Templates::new();
+    templates.register("Shed", |_: &Params| {
+        let mut b = NetBuilder::new();
+        b.place::<u32>("Loft");
+        b.build()
+    });
+    let saved =
+        json!({"template": "Shed", "marking": {"Loft": [1]}, "params": {}, "switched_on": {}});
+    let read = templates.scope(|| serde_json::from_value::<Net>(saved));
+    assert_eq!(
+        read.unwrap_err().to_string(),
+        "template \"Shed\": place \"Loft\" is not marked serializable"
+    );
+    // A template that gives a place a net with a firing reserved, which the
+    // refusal names by its id, no template having built it.
+    templates.register("Yard", |_: &Params| {
+        let mut b = NetBuilder::new();
+        b.transition("Rest", (), (), || ()).waits_for_launch();
+        let mut outer = NetBuilder::new();
+        let level = outer.subnet_place("Level", b.build()?);
+        let mut around = outer.build()?;
+        around
+            .subnet_scope(level.id(), |rests| rests.fire(None).map(drop))
+            .expect("a subnet place")
+            .expect("reserved");
+        let mut b = NetBuilder::new();
+        let sheds = b.place_nested::<Net>("Sheds");
+        b.clock(petritype::Clock::simulated(
+            std::time::SystemTime::UNIX_EPOCH,
+        ));
+        b.seed(sheds, [around]);
+        b.build()
+    });
+    let saved = json!({"template": "Yard", "marking": {}, "params": {}, "switched_on": {}});
+    let read = templates.scope(|| serde_json::from_value::<Net>(saved));
+    let refused = read.unwrap_err().to_string();
+    assert!(refused.contains(" in a net, "), "{refused}");
+    assert!(!refused.contains("Id("), "{refused}");
+}
+
 #[test]
 fn a_missing_place_loads_empty_and_a_rejected_import_changes_nothing() {
     let mut b = NetBuilder::new();
@@ -229,12 +375,12 @@ fn a_missing_place_loads_empty_and_a_rejected_import_changes_nothing() {
     for (marking, check) in [
         (
             json!({"A": [1], "B": [2]}),
-            (|e: &CommandError| matches!(e, CommandError::NoSuchPlaceName { name } if name == "B"))
+            (|e: &CommandError| matches!(e, CommandError::Net(NetError::NoSuchPlaceName { name, .. }) if name == "B"))
                 as fn(&CommandError) -> bool,
         ),
         (
             json!({"A": [1], "C": ["three"]}),
-            |e| matches!(e, CommandError::InvalidToken { name, .. } if name == "C"),
+            |e| matches!(e, CommandError::Net(NetError::InvalidToken { name, .. }) if name == "C"),
         ),
     ] {
         let marking: Marking = serde_json::from_value(marking).unwrap();
@@ -330,7 +476,7 @@ fn the_builder_takes_templates_one_by_one_or_a_registry_at_a_time() {
 // ----- R5: a net as JSON --------------------------------------------------------
 
 #[test]
-fn a_stamped_net_saves_as_template_marking_params_and_switches() {
+fn a_stamped_net_saves_as_template_marking_params_built_with_and_switches() {
     let mut net = queues().build("Queue", &Params::new()).unwrap();
     let todo = net.place_ref::<u64>("Todo").unwrap();
     net.extend(todo, [4, 5]);
@@ -344,12 +490,12 @@ fn a_stamped_net_saves_as_template_marking_params_and_switches() {
         json!({
             "template": "Queue",
             "marking": {"Done": [], "Todo": [4, 5]},
-            "params": {"speed": 2},
+            "params": {"note": "changed", "speed": 2},
+            "built_with": {"note": "as built", "speed": 1},
             "switched_on": {"Work": false},
             "counts": {},
         }),
-        "exactly five keys, counts written when there are none; note does not cross a wire \
-         and is not saved",
+        "every key, counts written when there are none, and every parameter",
     );
 }
 
@@ -398,7 +544,7 @@ fn a_saved_net_is_restored_through_the_registry_in_scope() {
     assert_eq!(
         restored.param::<Speed>("speed"),
         Some(&Speed(5)),
-        "the factory was given 5 and it was set again"
+        "the factory was given 1, and 5 was set"
     );
     assert!(!restored.is_switched_on(restored.transition_named("Work").unwrap()));
     assert_ne!(restored.id(), net.id());
@@ -454,7 +600,11 @@ fn restoring_says_what_is_wrong() {
     );
 
     for (field, value, says) in [
-        ("params", json!({"sped": 3}), r#"no parameter named "sped""#),
+        (
+            "params",
+            json!({"sped": 3}),
+            r#"the net declares no parameter "sped""#,
+        ),
         ("params", json!({"speed": "fast"}), r#"parameter "speed""#),
         (
             "switched_on",
@@ -463,27 +613,28 @@ fn restoring_says_what_is_wrong() {
         ),
         ("marking", json!({"Roof": []}), r#"no place named "Roof""#),
         ("marking", json!({"Todo": ["one"]}), r#"place "Todo""#),
+        (
+            "swiched_on",
+            json!({"Work": false}),
+            r#"a saved net has no key "swiched_on""#,
+        ),
     ] {
+        // Beside what the whole form gives there.
         let mut bad = saved.clone();
-        bad[field] = value;
+        for (name, value) in value.as_object().expect("an object") {
+            bad[field][name] = value.clone();
+        }
         let error = templates.restore(bad).expect_err(says).to_string();
         assert!(
             error.starts_with("template \"Queue\": ") && error.contains(says),
             "{error}"
         );
     }
-
-    // A field this version does not know is ignored, as the protocol reads
-    // every object (PROTOCOL.md §2): a later runtime may add one.
-    let mut extra = saved;
-    extra["template_params"] = json!({});
-    templates
-        .restore(extra)
-        .expect("an unknown field is ignored, not refused");
 }
 
-/// `Counter`: `Todo -> Work -> Done`, and `Bad -> Fail -> Done`, whose body
-/// refuses each token. Work arrives at `Todo` and `Bad`, its ports.
+/// `Counter`: `Todo -> Work -> Done`, and `Bad -> Fail -> Done`, whose
+/// transition function refuses each token. Work arrives at `Todo` and
+/// `Bad`, its ports.
 fn counter() -> Templates {
     #[derive(Debug)]
     struct Refused;
@@ -544,7 +695,7 @@ fn a_save_keeps_landed_and_failed_and_a_restored_or_duplicated_net_has_launched_
     net.put(bad, 9);
     net.fire_and_wait(work).unwrap();
     net.fire_and_wait(work).unwrap();
-    assert!(net.fire_and_wait(fail).is_err(), "the body refuses");
+    assert!(net.fire_and_wait(fail).is_err(), "the function refuses");
     // In flight when saved: a save holds only landed work. Nothing lands
     // until a call on the net.
     let flying = net.fire(work).unwrap().expect("named");
@@ -589,26 +740,21 @@ fn a_save_keeps_landed_and_failed_and_a_restored_or_duplicated_net_has_launched_
     assert_eq!(fresh.counts(), Counts::default());
 
     // A name no transition has, and every malformed entry, are refused.
+    let shape = r#"an object of transition name to {"landed": n, "failed": n}"#;
     for (counts, says) in [
         (
             json!({"Wrok": {"landed": 1, "failed": 0}}),
             r#"no transition named "Wrok""#,
         ),
-        (json!({"Work": {"landed": 1}}), "missing field `failed`"),
-        (
-            json!({"Work": {"landed": -1, "failed": 0}}),
-            "invalid value",
-        ),
-        (
-            json!({"Work": {"landed": "1", "failed": 0}}),
-            "invalid type",
-        ),
+        (json!({"Work": {"landed": 1}}), shape),
+        (json!({"Work": {"landed": -1, "failed": 0}}), shape),
+        (json!({"Work": {"landed": "1", "failed": 0}}), shape),
         (
             json!({"Work": {"landed": 1, "failed": 0, "launched": 1}}),
-            "unknown field `launched`",
+            shape,
         ),
-        (json!({"Work": 3}), "invalid type"),
-        (json!([]), "invalid type"),
+        (json!({"Work": 3}), shape),
+        (json!([]), shape),
     ] {
         let mut bad = saved.clone();
         bad["counts"] = counts.clone();
@@ -627,7 +773,7 @@ fn a_nested_place_saves_and_loads_its_tokens_inner_nets() {
         json!({"Yard": [{
             "name": "Bus 1",
             "cabin": {"template": "Queue", "marking": {"Done": [], "Todo": [1, 2]},
-                      "params": {"speed": 1}, "switched_on": {"Work": true}, "counts": {}},
+                      "params": {"note": "as built", "speed": 1}, "switched_on": {"Work": true}, "counts": {}},
         }]}),
     );
 
@@ -675,7 +821,7 @@ fn a_json_command_rebuilds_a_nested_token_from_the_nets_templates() {
         tokens: vec![json!({
             "name": "Bus 2",
             "cabin": {"template": "Queue", "marking": {"Todo": [9]},
-                      "params": {"speed": 2}, "switched_on": {}},
+                      "params": {"speed": 2, "note": "as built"}, "switched_on": {"Work": true}},
         })],
     })
     .expect("injects");
@@ -703,7 +849,7 @@ fn a_json_command_rebuilds_a_nested_token_from_the_nets_templates() {
         })
         .expect_err("no Queue template here");
     assert!(
-        matches!(&error, CommandError::InvalidToken { .. })
+        matches!(&error, CommandError::Net(NetError::InvalidToken { .. }))
             && error.to_string().contains("no template named \"Queue\""),
         "{error}"
     );
@@ -841,7 +987,7 @@ fn a_duplicate_is_a_new_net_with_the_same_state() {
     assert_eq!(
         duplicate.param::<Note>("note"),
         Some(&Note("kept".into())),
-        "every parameter, whether it crosses a wire or not"
+        "every parameter"
     );
     let work_copy = duplicate.transition_named("Work").unwrap();
     assert!(

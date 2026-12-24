@@ -1,0 +1,1225 @@
+//! What a net waits for, as the wire carries it (PROTOCOL.md §5 `waiting`):
+//! the library's answer, [`petritype::Waiting`], its paths from the loaded
+//! net down, each with the nested id of the net it leads to, instants as
+//! the wire writes them and token ids as strings. Its words name a net as
+//! a request addresses it (PROTOCOL.md §3), where the library's name one
+//! by its template or its id. Where the library cannot name a holder, a
+//! firing of the net around a subnet that holds one of its port's tokens,
+//! the subnet the net asked or one below it, the runner names it from that
+//! net, as a field and in the words; and it finds from the loaded net the
+//! firing that has the thread a net inside waits for, and names the net of
+//! one that holds the net asked, or a net around it, where something is
+//! due, enabled or reserved there.
+
+use petritype::{Net, NetId, PlaceId};
+
+use crate::errors::{Named, WireNet, renamed};
+use crate::protocol::{self, PathStep, WaitingDue, WaitingHolderState, WaitingKind, WaitingUse};
+use crate::time::iso8601;
+use crate::translate;
+
+use super::address::{along, step_into};
+
+/// For a subnet, the net around it and the place that net has for each of
+/// the subnet's ports, as `(port, window)` pairs.
+pub(super) type Around<'a> = Option<(&'a Net, &'a [(PlaceId, PlaceId)])>;
+
+/// The net around a subnet, its place for each of the subnet's ports as
+/// `(port, window)` pairs, and its address from the loaded net.
+type Windowed<'a> = (&'a Net, Vec<(PlaceId, PlaceId)>, Address);
+
+/// The net of a firing that holds the net asked, or a net around it, which
+/// no way down from the net asked leads to: its address from the loaded net,
+/// and its name in the library's words and on the wire.
+pub(super) struct HolderAround {
+    address: Address,
+    named: Named,
+}
+
+impl HolderAround {
+    /// The net `id` of the tree of `outer`, the loaded net, `loaded` its id
+    /// and the name `load` gave it: `None` for one that is not there.
+    pub(super) fn find(outer: &Net, id: NetId, loaded: (NetId, &'static str)) -> Option<Self> {
+        if outer.id() == id {
+            return Some(HolderAround {
+                address: (None, None),
+                named: Named::in_tree(outer, loaded),
+            });
+        }
+        let found = super::address::find_live(outer, id)?;
+        let net = *super::address::along_path(outer, &found.path).last()?;
+        Some(HolderAround {
+            named: Named::in_tree(net, loaded),
+            address: (Some(found.path), Some(id.to_string())),
+        })
+    }
+}
+
+/// `found`, what the net `asked` waits for, as the wire carries it,
+/// `prefix` the path from the loaded net to `asked`, empty for the loaded
+/// net itself, `around` the net around `asked` where it is a subnet, and
+/// `loaded` the loaded net's id and the name `load` gave it.
+pub(super) fn wire(
+    asked: &Net,
+    prefix: &[PathStep],
+    around: Around<'_>,
+    loaded: (NetId, &'static str),
+    found: &petritype::Waiting,
+) -> protocol::Waiting {
+    wire_held(asked, prefix, around, loaded, (found, None))
+}
+
+/// [`wire`], `whose` the net of the firing that holds the net something is
+/// due in, or `asked` itself, where that is around `asked`.
+pub(super) fn wire_held(
+    asked: &Net,
+    prefix: &[PathStep],
+    around: Around<'_>,
+    loaded: (NetId, &'static str),
+    (found, whose): (&petritype::Waiting, Option<&HolderAround>),
+) -> protocol::Waiting {
+    let way = |steps: &[petritype::PathStep]| way(asked, prefix, steps);
+    let named = |net: &Net| Named::in_tree(net, loaded);
+    // The firing that holds a net, which `words` name by its net, and the
+    // words with that net named as a request addresses it.
+    let of_the_net = |held: &petritype::WaitingHolder, words: &str| {
+        let (holder, named) = match whose {
+            Some(HolderAround { address, named }) => {
+                (holder(held, &|_| address.clone()), Some(named))
+            }
+            None => (holder(held, &way), None),
+        };
+        let inside = || named_at(asked, held.path.as_deref()?, loaded);
+        let words = match named.cloned().or_else(inside) {
+            Some(named) => renamed(words, &[("of ", named)]),
+            None => words.to_owned(),
+        };
+        (holder, words)
+    };
+    let (path, nested_id) = way(found.path());
+    let mut said = protocol::Waiting {
+        kind: WaitingKind::Launch,
+        words: found.words().to_owned(),
+        firing: None,
+        transition: None,
+        path,
+        nested_id,
+        at: None,
+        what: None,
+        switched_off: None,
+        clock: None,
+        token: None,
+        token_use: None,
+        holder: None,
+    };
+    match found {
+        petritype::Waiting::Launch(launch) => {
+            said.firing = Some(launch.firing.get());
+            said.transition = Some(launch.name.clone());
+            said.clock = launch.clock.as_ref().map(|clock| {
+                let clock = petritype::Waiting::Clock(clock.clone());
+                Box::new(wire_held(asked, prefix, around, loaded, (&clock, whose)))
+            });
+        }
+        petritype::Waiting::Thread(thread) => {
+            said.kind = WaitingKind::Thread;
+            said.firing = thread.firing.map(|firing| firing.get());
+            said.transition = Some(thread.name.clone());
+            said.holder = Some(holder(&thread.holder, &|_| (None, None)));
+        }
+        petritype::Waiting::Clock(clock) => {
+            said.kind = WaitingKind::Clock;
+            said.firing = clock.what.firing().map(|firing| firing.get());
+            said.transition = Some(clock.name.clone());
+            said.at = Some(iso8601(clock.at));
+            said.what = Some(match clock.what {
+                petritype::DueKind::Recheck => WaitingDue::Recheck,
+                petritype::DueKind::Deadline(_) => WaitingDue::Deadline,
+                petritype::DueKind::Try(_) => WaitingDue::Try,
+                _ => WaitingDue::Fire,
+            });
+            said.switched_off = Some(clock.switched_off);
+            if let Some(held) = &clock.holder {
+                let (holder, words) = of_the_net(held, &said.words);
+                (said.holder, said.words) = (Some(holder), words);
+            }
+        }
+        petritype::Waiting::Switch(switch) => {
+            said.kind = WaitingKind::Switch;
+            said.firing = Some(switch.firing.get());
+            said.transition = Some(switch.name.clone());
+        }
+        petritype::Waiting::FreeToken(free) => {
+            said.kind = WaitingKind::FreeToken;
+            said.transition = Some(free.name.clone());
+            said.token = Some(token(&free.token));
+            said.token_use = Some(match free.token_use {
+                petritype::TokenUse::Read => WaitingUse::Read,
+                petritype::TokenUse::Handed => WaitingUse::Handed,
+                petritype::TokenUse::AtPlace => WaitingUse::AtPlace,
+                _ => WaitingUse::Take,
+            });
+            said.holder = match &free.holder {
+                Some(holder) => {
+                    let nets: Vec<(&str, Named)> = holder_nets(asked, free, holder)
+                        .into_iter()
+                        .map(|(lead, net)| (lead, named(net)))
+                        .collect();
+                    said.words = renamed(&said.words, &nets);
+                    Some(self::holder(holder, &way))
+                }
+                None => around_of(asked, prefix, around, &free.path).and_then(
+                    |(net, windows, address)| {
+                        let holder = around_holder((net, &windows), address, &free.token)?;
+                        let named = named(net);
+                        said.words =
+                            around_words(&said.words, free.token_use, (net, named.wire()), &holder);
+                        Some(holder)
+                    },
+                ),
+            };
+        }
+        petritype::Waiting::Held(held) => {
+            said.kind = WaitingKind::Held;
+            said.token = held.token.as_ref().map(token);
+            if held.token.is_some() {
+                said.holder = Some(holder(&held.holder, &way));
+            } else {
+                // The net asked is itself held, by a firing around it.
+                let (holder, words) = of_the_net(&held.holder, &said.words);
+                (said.holder, said.words) = (Some(holder), words);
+            }
+        }
+        _ => {}
+    }
+    said
+}
+
+/// `said`, what a net inside `outer`, the loaded net, waits for, as [`wire`]
+/// made it: where that is a thread, with the first firing that has one, in
+/// the order the tree is walked from the loaded net down, each net's in the
+/// order launched, its path and nested id, and its net named in the words as
+/// a request addresses it (PROTOCOL.md §5). The library names the same
+/// firing, from a net that no way leads from to it.
+pub(super) fn with_thread_holder(
+    mut said: protocol::Waiting,
+    outer: &Net,
+    loaded: (NetId, &'static str),
+) -> protocol::Waiting {
+    if said.kind != WaitingKind::Thread {
+        return said;
+    }
+    let found = match on_a_thread(outer) {
+        Some(has) => Some((outer, (None, None), has)),
+        None => super::address::find(outer, |net| on_a_thread(net).is_some()).and_then(
+            |(found, net)| {
+                let address = (Some(found.path), Some(found.nested_id.to_string()));
+                Some((net, address, on_a_thread(net)?))
+            },
+        ),
+    };
+    let Some((net, (path, nested_id), (firing, transition, cancel_asked))) = found else {
+        return said;
+    };
+    let whose = format!(
+        "firing {firing} of transition {transition:?} of {}",
+        Named::in_tree(net, loaded).wire()
+    );
+    if let Some((what, rest)) = said.words.split_once(WAITS)
+        && let Some((_, rest)) = rest.split_once(HAS)
+    {
+        said.words = format!("{what}{WAITS}{whose}{HAS}{rest}");
+    }
+    said.holder = Some(protocol::WaitingHolder {
+        firing: Some(firing),
+        transition,
+        path,
+        nested_id,
+        state: WaitingHolderState::InFlight,
+        cancel_asked,
+    });
+    said
+}
+
+/// The net `path` leads down to from `asked`, that net for an empty one, as
+/// the library and the wire name it.
+fn named_at(
+    asked: &Net,
+    path: &[petritype::PathStep],
+    loaded: (NetId, &'static str),
+) -> Option<Named> {
+    let nets = along(asked, path);
+    let net = match path {
+        [] => asked,
+        _ if nets.len() == path.len() => nets.last()?,
+        _ => return None,
+    };
+    Some(Named::in_tree(net, loaded))
+}
+
+/// What the library's words say before the firing that has a thread, and
+/// after its net.
+const WAITS: &str = " waits for a thread: ";
+const HAS: &str = " has one, until it lands";
+
+/// The first firing of `net`'s own in flight on a thread, in the order
+/// launched, by its id and its transition's name, with whether its cancel
+/// was asked.
+fn on_a_thread(net: &Net) -> Option<(u64, String, bool)> {
+    net.firings_in_flight().into_iter().find_map(|each| {
+        let (_, info) = net.transitions().find(|(id, _)| *id == each.transition)?;
+        (info.runs == petritype::Runs::Thread)
+            .then(|| (each.firing.get(), info.name.to_owned(), each.cancel_asked))
+    })
+}
+
+/// A path from the loaded net and the nested id of the net it leads to,
+/// neither for the loaded net.
+pub(super) type Address = (Option<Vec<PathStep>>, Option<String>);
+
+/// A token, by its place, a port's by its pair, and its id as a string.
+fn token(token: &petritype::WaitingToken) -> protocol::WaitingToken {
+    let (place, port) = match &token.subnet {
+        Some(subnet) => (subnet.clone(), Some(token.name.clone())),
+        None => (token.name.clone(), None),
+    };
+    protocol::WaitingToken {
+        place,
+        port,
+        id: token.id.to_string(),
+    }
+}
+
+/// The firing that holds a token, its path by `way`, handed an empty one
+/// where no way down leads to its net.
+fn holder(
+    holder: &petritype::WaitingHolder,
+    way: &dyn Fn(&[petritype::PathStep]) -> Address,
+) -> protocol::WaitingHolder {
+    let (path, nested_id) = way(holder.path.as_deref().unwrap_or_default());
+    protocol::WaitingHolder {
+        firing: Some(holder.firing.get()),
+        transition: holder.name.clone(),
+        path,
+        nested_id,
+        state: match holder.state {
+            petritype::HolderState::Keeps => WaitingHolderState::Keeps,
+            petritype::HolderState::InFlight => WaitingHolderState::InFlight,
+            petritype::HolderState::Reserved => WaitingHolderState::Reserved,
+            petritype::HolderState::BetweenTries => WaitingHolderState::BetweenTries,
+            _ => WaitingHolderState::Reads,
+        },
+        cancel_asked: holder.cancel_asked,
+    }
+}
+
+/// The net around the net that waits for a free token where the library
+/// names no holder, which it cannot see from that net: for a wait in a
+/// subnet below `asked`, the net the wait's `path` leads to less its last
+/// step, a step into a subnet place; for a wait in `asked`, itself a
+/// subnet, `around`. With that net's place for each of the subnet's ports,
+/// as `(port, window)` pairs, and its address from the loaded net, `prefix`
+/// being the path to `asked`. `None` for a wait in a net no window reaches:
+/// a net a token carries, or `asked` with no net around it.
+fn around_of<'a>(
+    asked: &'a Net,
+    prefix: &[PathStep],
+    around: Around<'a>,
+    path: &[petritype::PathStep],
+) -> Option<Windowed<'a>> {
+    match path.split_last() {
+        None => {
+            let (net, windows) = around?;
+            // The subnet's path less its last step, with the nested id of
+            // the net around; neither for the loaded net.
+            let address = match prefix.split_last() {
+                Some((_, above)) if !above.is_empty() => {
+                    (Some(above.to_vec()), Some(net.id().to_string()))
+                }
+                _ => (None, None),
+            };
+            Some((net, windows.to_vec(), address))
+        }
+        Some((petritype::PathStep::Subnet { place: seat }, above)) => {
+            let nets = along(asked, above);
+            if nets.len() != above.len() {
+                return None;
+            }
+            let net = nets.last().copied().unwrap_or(asked);
+            let subnet = net.subnet(*seat)?;
+            let windows = net
+                .places()
+                .filter(|(_, info)| info.port_of == Some(*seat))
+                .filter_map(|(window, info)| Some((subnet.place_named(info.name)?, window)))
+                .collect();
+            Some((net, windows, way(asked, prefix, above)))
+        }
+        Some(_) => None,
+    }
+}
+
+/// The firing of the net around a subnet, `net` with its windows, that
+/// holds `token`, at one of the subnet's ports, which the library asked of
+/// the subnet, or of a net above it, cannot see: the first
+/// [`Net::token_held_by`] names there, the oldest launched, as the Python
+/// library names it. It reads the token while its firing is reserved, in
+/// flight or between tries, and else its abandoned function keeps it. Its
+/// path and nested id are `address`, that of the net around.
+fn around_holder(
+    (net, windows): (&Net, &[(PlaceId, PlaceId)]),
+    (path, nested_id): Address,
+    token: &petritype::WaitingToken,
+) -> Option<protocol::WaitingHolder> {
+    let &(_, window) = windows.iter().find(|&&(port, _)| port == token.place)?;
+    let holder = net
+        .token_held_by(window, token.id)
+        .into_iter()
+        .find(|holder| holder.net == net.id())?;
+    let reads = holder.reserved
+        || holder.between_tries
+        || net
+            .firings_in_flight()
+            .iter()
+            .any(|each| each.firing == holder.firing);
+    let transition = net
+        .transitions()
+        .find(|(id, _)| *id == holder.transition)
+        .map_or_else(
+            || holder.transition.to_string(),
+            |(_, info)| info.name.to_owned(),
+        );
+    Some(protocol::WaitingHolder {
+        firing: Some(holder.firing.get()),
+        transition,
+        path,
+        nested_id,
+        state: if reads {
+            WaitingHolderState::Reads
+        } else {
+            WaitingHolderState::Keeps
+        },
+        cancel_asked: holder.cancel_asked,
+    })
+}
+
+/// What the library's words call a firing of the net around a subnet,
+/// which it cannot see.
+const AROUND: &str = "a firing of a net around this one";
+
+/// How the library's words end why a transition waits for a token a
+/// firing reads.
+const LANDED: &str = "Fire it again once that firing has landed";
+
+/// How they end it for one an abandoned function keeps, which its filter
+/// over all would be handed.
+const RETURNED: &str = "Fire it again once the function has returned";
+
+/// Why a transition that would take a token an abandoned function keeps
+/// waits, in the library's words, which it does not export: a unit test
+/// holds them to the library's.
+const KEPT_WHY: &str = "a firing that ran out of time, passed its deadline or was cancelled \
+                        keeps every token it was handed in use, those put back included, while \
+                        its function, abandoned, has not returned. Make the change once the \
+                        function has returned";
+
+/// The nets the library's words for `free`, a token in use that `holder`
+/// holds, name by the library's name for each, as they name them, each
+/// with the words just before it: where the holder is a firing in flight,
+/// reserved or between tries in a net the token carries, that net, ` in net "NetId(9)"`,
+/// and where it is deeper, the net the token carries,
+/// `, a net inside net "Ship"`; where it reads the token across a port, the
+/// subnet, ` of net "Desk"`. None where the holder is in the net of the
+/// transition that waits, or where no path leads to its net.
+fn holder_nets<'a>(
+    asked: &'a Net,
+    free: &petritype::FreeTokenWaiting,
+    holder: &petritype::WaitingHolder,
+) -> Vec<(&'static str, &'a Net)> {
+    let here = free.path.len();
+    let Some(path) = holder.path.as_deref() else {
+        return Vec::new();
+    };
+    let nets = along(asked, path);
+    if nets.len() != path.len() || nets.len() <= here {
+        return Vec::new();
+    }
+    match holder.state {
+        petritype::HolderState::InFlight
+        | petritype::HolderState::Reserved
+        | petritype::HolderState::BetweenTries => {
+            let busy = nets[nets.len() - 1];
+            // The net the token carries is the one its token's step leads
+            // to, after a step into a subnet where the token is at a port.
+            let carrier = path[here..]
+                .iter()
+                .position(|step| matches!(step, petritype::PathStep::Token { .. }))
+                .map(|at| nets[here + at])
+                .filter(|carrier| carrier.id() != busy.id());
+            std::iter::once(("in ", busy))
+                .chain(carrier.map(|carrier| ("inside ", carrier)))
+                .collect()
+        }
+        _ => vec![("of ", nets[here])],
+    }
+}
+
+/// `words`, the library's for a free token at a port of a subnet that
+/// `holder`, a firing of `net`, the net around, holds, naming that firing
+/// as the library names one it sees across a port, by its transition and
+/// its net, here as the wire names it, `wire` (`firing 1 of transition
+/// "Glance" of net "office"`), as the Python runner does: one that reads
+/// the token reads it until it lands; an abandoned function was handed it
+/// until it returns, and why the transition waits is why it waits for such
+/// a function. Words not of that form are handed back as they are.
+fn around_words(
+    words: &str,
+    token_use: petritype::TokenUse,
+    (net, wire): (&Net, &WireNet),
+    holder: &protocol::WaitingHolder,
+) -> String {
+    let Some(firing) = holder.firing else {
+        return words.to_owned();
+    };
+    let who = format!(
+        "firing {firing} of transition {:?} of {wire}",
+        holder.transition
+    );
+    let abandoned = net
+        .abandoned()
+        .into_iter()
+        .find(|each| each.net == net.id() && each.firing.get() == firing);
+    let Some(abandoned) = abandoned.filter(|_| holder.state == WaitingHolderState::Keeps) else {
+        return words.replacen(AROUND, &who, 1);
+    };
+    let what = match token_use {
+        petritype::TokenUse::Handed => "a token its filter would be handed",
+        _ => "a token it would take",
+    };
+    let reads = format!("{AROUND} reads {what}, until it lands, and ");
+    let Some(start) = words.find(&reads) else {
+        return words.to_owned();
+    };
+    let why = start + reads.len();
+    let Some(landed) = words[why..].find(LANDED).map(|at| why + at) else {
+        return words.to_owned();
+    };
+    let why = match token_use {
+        petritype::TokenUse::Handed => format!("{}{RETURNED}", &words[why..landed]),
+        _ => KEPT_WHY.to_owned(),
+    };
+    let how = match abandoned.kind {
+        petritype::FailureKind::TimedOut => "ran out of time",
+        petritype::FailureKind::DeadlinePassed => "passed its deadline",
+        _ => "was cancelled",
+    };
+    format!(
+        "{}the function of {who}, abandoned when its firing {how}, was handed {what}, until it \
+         returns, and {why}{}",
+        &words[..start],
+        &words[landed + LANDED.len()..]
+    )
+}
+
+/// The path from the loaded net to the net `steps` lead to from `asked`,
+/// `prefix` the path to `asked`, with that net's nested id; neither for the
+/// loaded net. A step through a token a firing took is followed where the
+/// place keeps it. Where a step leads to no net, as no live marking would,
+/// the path stops there and has no nested id.
+pub(super) fn way(asked: &Net, prefix: &[PathStep], steps: &[petritype::PathStep]) -> Address {
+    let mut path = prefix.to_vec();
+    let mut at = Some(asked);
+    for step in steps {
+        let Some(net) = at else {
+            break;
+        };
+        let name = place_name(net, step.place());
+        match step {
+            petritype::PathStep::Token {
+                token, net: named, ..
+            } => path.push(translate::step(&name, *token, named)),
+            petritype::PathStep::Subnet { .. } => path.push(translate::subnet_step(&name)),
+            _ => {}
+        }
+        at = step_into(net, step);
+    }
+    if path.is_empty() {
+        return (None, None);
+    }
+    (Some(path), at.map(|net| net.id().to_string()))
+}
+
+/// The name of `place` in `net`.
+fn place_name(net: &Net, place: PlaceId) -> String {
+    net.places()
+        .find(|(id, _)| *id == place)
+        .map_or_else(|| place.to_string(), |(_, info)| info.name.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::mpsc::{self, Sender};
+
+    use petritype::{ExternalState, Guard, Lent, Net, NetBuilder, PlaceId, ReadArc, TakeArc};
+    use serde_json::{Value, json};
+
+    use super::wire;
+    use crate::protocol::PathStep;
+
+    /// The name `load` gave the loaded net, here.
+    const LOADED: &str = "office";
+
+    /// What the loaded net `net` waits for, on the wire.
+    fn said(net: &Net) -> Value {
+        let found = net.waiting().expect("the net waits");
+        serde_json::to_value(wire(net, &[], None, (net.id(), LOADED), &found)).unwrap()
+    }
+
+    /// A transition function that waits until the test sends, and the
+    /// sender that lets it go.
+    fn held() -> (Sender<()>, impl Fn() + Send + Sync + 'static) {
+        let (go, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        (go, move || {
+            let _ = wait.lock().unwrap().recv();
+        })
+    }
+
+    /// A ship of the net's `Yard`, whose `Inspect` reads its hold and is in
+    /// flight, and `Unload`, which would take it or, where `reads`, read it.
+    fn harbour(reads: bool) -> (Net, Sender<()>) {
+        let (go, wait) = held();
+        let mut ship = NetBuilder::new();
+        let hold = ship.place::<u32>("Hold");
+        ship.seed(hold, [1]);
+        let inspect = ship
+            .transition(
+                "Inspect",
+                (ReadArc::new(hold).named("hold"),),
+                (),
+                move |_: &u32| wait(),
+            )
+            .id();
+        let mut b = NetBuilder::new();
+        let yard = b.place_nested::<Net>("Yard");
+        b.seed(yard, [ship.build().unwrap()]);
+        if reads {
+            b.transition(
+                "Count",
+                (ReadArc::new(yard).named("ship"),),
+                (),
+                |_: &Net| {},
+            );
+        } else {
+            b.transition(
+                "Unload",
+                (TakeArc::new(yard).named("ship"),),
+                (),
+                |_: Lent<Net>| {},
+            );
+        }
+        let mut net = b.build().unwrap();
+        let carrier = net.tokens(yard.id()).next().unwrap().0;
+        net.nested_scope(yard.id(), carrier, |nets| {
+            nets[0].1.fire(inspect).unwrap().expect("named");
+        })
+        .unwrap();
+        (net, go)
+    }
+
+    /// A holder in flight in the net a token carries is told by its path
+    /// from the loaded net and that net's nested id; a token read is told
+    /// so.
+    #[test]
+    fn a_holder_inside_is_told_by_its_path_and_nested_id() {
+        for reads in [false, true] {
+            let (net, go) = harbour(reads);
+            let yard = net.place_named("Yard").unwrap();
+            let carrier = net.tokens(yard).next().unwrap().0;
+            let ship = net.nested(yard, carrier).unwrap()[0].1.id();
+            let waiting = said(&net);
+            assert_eq!(waiting["kind"], "free_token");
+            assert_eq!(waiting["use"], if reads { "read" } else { "take" });
+            assert_eq!(
+                waiting["token"],
+                json!({"place": "Yard", "id": carrier.to_string()})
+            );
+            assert_eq!(
+                waiting["holder"],
+                json!({
+                    "firing": 1,
+                    "transition": "Inspect",
+                    "path": [{"place": "Yard", "token": carrier.to_string(), "net": ""}],
+                    "nested_id": ship.to_string(),
+                    "state": "in_flight",
+                })
+            );
+            go.send(()).unwrap();
+        }
+    }
+
+    /// A token at a port of a subnet place, read in the subnet, is told by
+    /// the port's pair, and its holder by the subnet's path and nested id.
+    #[test]
+    fn a_token_at_a_port_is_told_by_its_pair() {
+        let (go, wait) = held();
+        let mut desk = NetBuilder::new();
+        let inbox = desk.place::<u32>("Inbox");
+        desk.port(inbox);
+        desk.seed(inbox, [1]);
+        let peek = desk
+            .transition(
+                "Peek",
+                (ReadArc::new(inbox).named("inbox"),),
+                (),
+                move |_: &u32| wait(),
+            )
+            .id();
+        let mut b = NetBuilder::new();
+        let desk = b.subnet_place("Desk", desk.build().unwrap());
+        let window = b.port_of::<u32>(desk, "Inbox");
+        b.transition(
+            "Grab",
+            (TakeArc::new(window).named("letter"),),
+            (),
+            |_: Lent<u32>| {},
+        );
+        let mut net = b.build().unwrap();
+        net.subnet_scope(desk.id(), |desk| desk.fire(peek).unwrap().expect("named"))
+            .unwrap();
+        let letter = net.tokens(window.id()).next().unwrap().0;
+        let subnet = net.subnet(desk.id()).unwrap().id();
+        let waiting = said(&net);
+        assert_eq!(
+            waiting["token"],
+            json!({"place": "Desk", "port": "Inbox", "id": letter.to_string()})
+        );
+        assert_eq!(
+            waiting["holder"],
+            json!({
+                "firing": 1,
+                "transition": "Peek",
+                "path": [{"place": "Desk"}],
+                "nested_id": subnet.to_string(),
+                "state": "reads",
+            })
+        );
+        go.send(()).unwrap();
+    }
+
+    /// `Desk`, a subnet whose port `Inbox` holds a letter its `File` would
+    /// take, beside `Glance`, which reads the letter through the port and
+    /// runs `glance`; the place the net has for the port.
+    fn office(glance: impl Fn() + Send + Sync + 'static) -> (NetBuilder, PlaceId, PlaceId) {
+        let mut desk = NetBuilder::new();
+        let inbox = desk.place::<u32>("Inbox");
+        desk.port(inbox);
+        desk.seed(inbox, [1]);
+        desk.transition(
+            "File",
+            (TakeArc::new(inbox).named("letter"),),
+            (),
+            |_: Lent<u32>| {},
+        )
+        .inline();
+        let mut b = NetBuilder::new();
+        let desk = b.subnet_place("Desk", desk.build().unwrap());
+        let window = b.port_of::<u32>(desk, "Inbox");
+        b.transition(
+            "Glance",
+            (ReadArc::new(window).named("letter"),),
+            (),
+            move |_: &u32| glance(),
+        );
+        (b, desk.id(), window.id())
+    }
+
+    /// What the subnet at `seat` of `around` waits for, on the wire, its
+    /// path `prefix`, the holder named from `around`, in the tree of the
+    /// loaded net `loaded`.
+    fn said_inside(
+        around: &Net,
+        seat: PlaceId,
+        window: PlaceId,
+        prefix: &[PathStep],
+        loaded: petritype::NetId,
+    ) -> Value {
+        let desk = around.subnet(seat).unwrap();
+        let windows = [(desk.place_named("Inbox").unwrap(), window)];
+        let found = desk.waiting().expect("File waits for the letter");
+        let around = Some((around, windows.as_slice()));
+        serde_json::to_value(wire(desk, prefix, around, (loaded, LOADED), &found)).unwrap()
+    }
+
+    /// A holder in a net around a subnet, itself a net inside, is told by
+    /// the subnet's path less its last step and that net's nested id, and
+    /// named in the words by its nested id.
+    #[test]
+    fn a_holder_in_the_net_around_a_subnet_is_told_by_that_net_s_path() {
+        let (go, wait) = held();
+        let (floor, seat, window) = office(wait);
+        let floor = floor.build().unwrap();
+        let glance = floor.transition_named("Glance").unwrap();
+        let mut b = NetBuilder::new();
+        let level = b.subnet_place("Floor", floor);
+        let mut net = b.build().unwrap();
+        net.subnet_scope(level.id(), |floor| {
+            floor.fire(glance).unwrap().expect("named")
+        })
+        .unwrap();
+        let floor = net.subnet(level.id()).unwrap();
+        let prefix = [
+            PathStep::Subnet {
+                place: "Floor".to_owned(),
+            },
+            PathStep::Subnet {
+                place: "Desk".to_owned(),
+            },
+        ];
+        let waiting = said_inside(floor, seat, window, &prefix, net.id());
+        assert_eq!(
+            waiting["holder"],
+            json!({
+                "firing": 1,
+                "transition": "Glance",
+                "path": [{"place": "Floor"}],
+                "nested_id": floor.id().to_string(),
+                "state": "reads",
+            })
+        );
+        assert_eq!(
+            waiting["words"],
+            format!(
+                "transition \"File\" waits for a free token: firing 1 of transition \"Glance\" of \
+                 the net with nested_id {} reads a token it would take, until it lands, and a \
+                 firing that takes a token needs it alone, and one being read is held, shared, \
+                 until its firing lands. Fire it again once that firing has landed",
+                floor.id()
+            )
+        );
+        go.send(()).unwrap();
+    }
+
+    /// A token at the port of a subnet below the net asked, that a function
+    /// of the net around that subnet keeps, abandoned as its firing was
+    /// cancelled, is told with that firing as its holder, though the
+    /// library, which finds the wait in the subnet, does not name it: asked
+    /// of the loaded net, around the subnet; and of the loaded net two
+    /// levels up, the function then of the net between, which is asked as
+    /// well. Each words name the firing and its net. A firing in flight
+    /// that reads the token holds the subnet still, so that no net above it
+    /// finds the wait there.
+    #[test]
+    fn a_holder_around_a_subnet_below_the_net_asked_is_told() {
+        let kept = |net: &str, rest: &str| {
+            format!(
+                "transition \"File\" waits for a free token: the function of firing 1 of \
+                 transition \"Glance\" of {net}, abandoned when its firing was cancelled, was \
+                 handed a token it would take, until it returns, and a firing that ran out of \
+                 time, passed its deadline or was cancelled keeps every token it was handed in \
+                 use, those put back included, while its function, abandoned, has not returned. \
+                 Make the change once the function has returned{rest}"
+            )
+        };
+        let in_desk = " (in the net of the subnet place \"Desk\")";
+        // Glance's function: it tells it has begun, and waits to be let go.
+        let begun = || {
+            let (go, wait) = held();
+            let (started, arrived) = mpsc::channel::<()>();
+            let started = Mutex::new(started);
+            let glance = move || {
+                let _ = started.lock().unwrap().send(());
+                wait();
+            };
+            (go, arrived, glance)
+        };
+
+        // The loaded net is the net around the subnet.
+        let (go, arrived, glance) = begun();
+        let (b, seat, _) = office(glance);
+        let mut net = b.build().unwrap();
+        let glance = net.transition_named("Glance").unwrap();
+        net.fire(glance).unwrap().expect("named");
+        arrived.recv().unwrap();
+        net.cancel_in_flight();
+        net.switch_off(glance).unwrap();
+        let desk = net.subnet(seat).unwrap().id();
+        let waiting = said(&net);
+        assert_eq!(
+            (&waiting["kind"], &waiting["path"], &waiting["nested_id"]),
+            (
+                &json!("free_token"),
+                &json!([{"place": "Desk"}]),
+                &json!(desk.to_string())
+            )
+        );
+        assert_eq!(
+            waiting["holder"],
+            json!({"firing": 1, "transition": "Glance", "state": "keeps"})
+        );
+        assert_eq!(waiting["words"], kept("net \"office\"", in_desk));
+        go.send(()).unwrap();
+
+        // The loaded net two levels up.
+        let (go, arrived, glance) = begun();
+        let (floor, _, _) = office(glance);
+        let floor = floor.build().unwrap();
+        let glance = floor.transition_named("Glance").unwrap();
+        let mut b = NetBuilder::new();
+        let level = b.subnet_place("Floor", floor);
+        let mut net = b.build().unwrap();
+        net.subnet_scope(level.id(), |floor| {
+            floor.fire(glance).unwrap().expect("named")
+        })
+        .unwrap();
+        arrived.recv().unwrap();
+        net.cancel_in_flight();
+        net.subnet_scope(level.id(), |floor| floor.switch_off(glance).unwrap())
+            .unwrap();
+        let floor = net.subnet(level.id()).unwrap();
+        let holder = json!({
+            "firing": 1,
+            "transition": "Glance",
+            "path": [{"place": "Floor"}],
+            "nested_id": floor.id().to_string(),
+            "state": "keeps",
+        });
+        let named = format!("the net with nested_id {}", floor.id());
+        let waiting = said(&net);
+        assert_eq!(
+            (&waiting["path"], &waiting["holder"]),
+            (&json!([{"place": "Floor"}, {"place": "Desk"}]), &holder),
+            "asked of the loaded net"
+        );
+        assert_eq!(
+            waiting["words"],
+            kept(
+                &named,
+                &format!("{in_desk} (in the net of the subnet place \"Floor\")")
+            )
+        );
+        let found = floor.waiting().expect("File waits for the letter");
+        let windows: [(PlaceId, PlaceId); 0] = [];
+        let floor_step = PathStep::Subnet {
+            place: "Floor".to_owned(),
+        };
+        let waiting = serde_json::to_value(wire(
+            floor,
+            std::slice::from_ref(&floor_step),
+            Some((&net, windows.as_slice())),
+            (net.id(), LOADED),
+            &found,
+        ))
+        .unwrap();
+        assert_eq!(
+            (&waiting["path"], &waiting["holder"]),
+            (&json!([{"place": "Floor"}, {"place": "Desk"}]), &holder),
+            "asked of the net between"
+        );
+        assert_eq!(waiting["words"], kept(&named, in_desk));
+        go.send(()).unwrap();
+    }
+
+    /// A function of the net around, abandoned as its firing was cancelled,
+    /// that keeps the port's token is told as keeping it, its net, the
+    /// loaded net, named by the name `load` gave it.
+    #[test]
+    fn a_function_abandoned_in_the_net_around_is_told_as_keeping_the_token() {
+        let (go, wait) = held();
+        let (started, arrived) = mpsc::channel::<()>();
+        let started = Mutex::new(started);
+        let (b, seat, window) = office(move || {
+            let _ = started.lock().unwrap().send(());
+            wait();
+        });
+        let mut net = b.build().unwrap();
+        let glance = net.transition_named("Glance").unwrap();
+        net.fire(glance).unwrap().expect("named");
+        arrived.recv().unwrap();
+        net.cancel_in_flight();
+        let prefix = [PathStep::Subnet {
+            place: "Desk".to_owned(),
+        }];
+        let waiting = said_inside(&net, seat, window, &prefix, net.id());
+        assert_eq!(
+            waiting["holder"],
+            json!({"firing": 1, "transition": "Glance", "state": "keeps"})
+        );
+        assert_eq!(
+            waiting["words"],
+            "transition \"File\" waits for a free token: the function of firing 1 of transition \
+             \"Glance\" of net \"office\", abandoned when its firing was cancelled, was handed a \
+             token it would take, until it returns, and a firing that ran out of time, passed its \
+             deadline or was cancelled keeps every token it was handed in use, those put back \
+             included, while its function, abandoned, has not returned. Make the change once the \
+             function has returned"
+        );
+        go.send(()).unwrap();
+    }
+
+    /// How a firing of `Glance` holds the letter `File` waits for, in
+    /// [`desk_and_glance`].
+    #[derive(Debug, Clone, Copy)]
+    enum Holds {
+        /// In flight, reading it.
+        Reads,
+        /// Its function abandoned as its firing was cancelled.
+        Cancelled,
+        /// Its function abandoned at its real-time limit.
+        TimedOut,
+        /// Its function abandoned at its net-time deadline.
+        DeadlinePassed,
+    }
+
+    /// `File`, and `Glance`, which takes a ticket of its own, reads a
+    /// letter, waits until let go and has a real-time limit of a second and
+    /// a net-time deadline of a minute, on a clock that stands still, whose
+    /// real time `hand` moves: in the net around `Desk` where
+    /// `around`, reading the letter through the port, and else in one net.
+    /// `File` takes the letter in `Inbox`, or, where `handed`, its reset
+    /// arc's filter over all would be handed the letter `Glance` reads. The
+    /// net, `Desk` and the place the net has for its port where `around`,
+    /// and what lets `Glance`'s function go.
+    fn desk_and_glance(
+        around: bool,
+        handed: bool,
+        hand: &petritype::ManualTime,
+    ) -> (Net, Option<(PlaceId, PlaceId)>, Sender<()>) {
+        let (go, wait) = held();
+        let (started, arrived) = mpsc::channel::<()>();
+        let started = Mutex::new(started);
+        let file = |b: &mut NetBuilder, inbox: petritype::PlaceRef<u32>| {
+            if handed {
+                b.transition(
+                    "File",
+                    (petritype::ResetArc::new(inbox)
+                        .filter_all("odd", |letters: &[&u32]| {
+                            letters.iter().copied().filter(|n| *n % 2 == 1).collect()
+                        })
+                        .named("rest"),),
+                    (),
+                    |_: Vec<Lent<u32>>| {},
+                );
+            } else {
+                b.transition(
+                    "File",
+                    (TakeArc::new(inbox).named("letter"),),
+                    (),
+                    |_: Lent<u32>| {},
+                );
+            }
+        };
+        let letters: &[u32] = if handed { &[1, 2, 3] } else { &[1] };
+        let mut b = NetBuilder::new();
+        b.clock(petritype::Clock::simulated(std::time::UNIX_EPOCH).source(hand.clone()));
+        let (letter, seat) = if around {
+            let mut desk = NetBuilder::new();
+            let inbox = desk.place::<u32>("Inbox");
+            desk.port(inbox);
+            desk.seed(inbox, letters.iter().copied());
+            file(&mut desk, inbox);
+            let desk = b.subnet_place("Desk", desk.build().unwrap());
+            (b.port_of::<u32>(desk, "Inbox"), Some(desk.id()))
+        } else {
+            let inbox = b.place::<u32>("Inbox");
+            b.seed(inbox, letters.iter().copied());
+            file(&mut b, inbox);
+            (inbox, None)
+        };
+        let tickets = b.place::<()>("Tickets");
+        b.seed(tickets, [()]);
+        b.transition(
+            "Glance",
+            (
+                TakeArc::new(tickets).named("ticket"),
+                ReadArc::new(letter)
+                    .filter(petritype::Filter::function("two", move |n: &u32| {
+                        !handed || *n == 2
+                    }))
+                    .named("letter"),
+            ),
+            (),
+            move |_: Lent<()>, _: &u32| {
+                let _ = started.lock().unwrap().send(());
+                wait();
+            },
+        )
+        .real_time_limit(std::time::Duration::from_secs(1))
+        .net_time_deadline(petritype::Timing::after(std::time::Duration::from_secs(60)));
+        let mut net = b.build().unwrap();
+        let glance = net.transition_named("Glance").unwrap();
+        net.fire(glance).unwrap().expect("named");
+        arrived.recv().unwrap();
+        (net, seat.map(|seat| (seat, letter.id())), go)
+    }
+
+    /// The words the runner gives a holder in the net around a subnet are
+    /// the library's for a holder in the net of the token, the net named
+    /// after its transition, as the library names a holder across a port,
+    /// here the loaded net by its name: for a firing that reads the token,
+    /// and for an abandoned function that keeps it, as it was let go of and
+    /// whatever the transition would do with the token.
+    #[test]
+    fn a_holder_in_the_net_around_is_said_as_the_library_says_one_it_sees() {
+        let cases = [
+            (Holds::Reads, false),
+            (Holds::Cancelled, false),
+            (Holds::Cancelled, true),
+            (Holds::TimedOut, false),
+            (Holds::DeadlinePassed, false),
+        ];
+        for (holds, handed) in cases {
+            let mut words = Vec::new();
+            for around in [true, false] {
+                let hand = petritype::ManualTime::new(std::time::UNIX_EPOCH);
+                let (mut net, seat, go) = desk_and_glance(around, handed, &hand);
+                let glance = net.transition_named("Glance").unwrap();
+                match holds {
+                    Holds::Reads => {}
+                    Holds::Cancelled => {
+                        net.cancel_in_flight();
+                    }
+                    Holds::TimedOut => {
+                        hand.move_on(std::time::Duration::from_secs(2));
+                        net.catch_up().unwrap();
+                    }
+                    Holds::DeadlinePassed => {
+                        net.advance().unwrap();
+                        net.catch_up().unwrap();
+                    }
+                }
+                let kind = match holds {
+                    Holds::Reads => None,
+                    Holds::Cancelled => Some(petritype::FailureKind::Cancelled),
+                    Holds::TimedOut => Some(petritype::FailureKind::TimedOut),
+                    Holds::DeadlinePassed => Some(petritype::FailureKind::DeadlinePassed),
+                };
+                let abandoned: Vec<_> = net.abandoned().iter().map(|each| each.kind).collect();
+                assert_eq!(abandoned, Vec::from_iter(kind), "{holds:?}");
+                if kind.is_some() {
+                    // Its ticket back, so that nothing can launch.
+                    net.switch_off(glance).unwrap();
+                }
+                words.push(match seat {
+                    Some((seat, window)) => {
+                        let prefix = [PathStep::Subnet {
+                            place: "Desk".to_owned(),
+                        }];
+                        let said =
+                            said_inside(&net, seat, window, &prefix, net.id())["words"].clone();
+                        let of = " of net \"office\"";
+                        let said = said.as_str().unwrap();
+                        assert!(said.contains(of), "{holds:?}: {said}");
+                        said.replacen(of, "", 1)
+                    }
+                    None => net.waiting().expect("File waits").words().to_owned(),
+                });
+                go.send(()).unwrap();
+            }
+            assert_eq!(words[0], words[1], "{holds:?}, handed {handed}");
+        }
+    }
+
+    /// What a net inside waits for, asked of that net, runs its path from
+    /// the loaded net: the path to the net asked, then the library's.
+    #[test]
+    fn a_path_runs_from_the_loaded_net() {
+        let mut inner = NetBuilder::new();
+        let sky = inner.place::<u32>("Sky");
+        inner.seed(sky, [1]);
+        inner
+            .transition(
+                "Look",
+                (TakeArc::new(sky).named("sky"),),
+                (),
+                |_: Lent<u32>| {},
+            )
+            .inline()
+            .guard(Guard::function("clear", ("sky",), |_: &u32| false))
+            .reads_external_state(
+                ExternalState::new().recheck_every(std::time::Duration::from_secs(5)),
+            );
+        let mut slow = NetBuilder::new();
+        let tills = slow.place_nested::<Net>("Tills");
+        slow.seed(tills, [inner.build().unwrap()]);
+        let q = slow.place::<u32>("Q");
+        slow.seed(q, [1]);
+        slow.transition("Slow", (TakeArc::new(q).named("q"),), (), |_: Lent<u32>| {})
+            .inline()
+            .timing(petritype::Timing::after(std::time::Duration::from_secs(20)));
+        let mut b = NetBuilder::new();
+        b.clock(petritype::Clock::simulated(
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_893_456_000),
+        ));
+        let desk = b.subnet_place("Desk", slow.build().unwrap());
+        let net = b.build().unwrap();
+        let subnet = net.subnet(desk.id()).unwrap();
+        let till = subnet.tokens(tills.id()).next().unwrap().0;
+        let look = subnet.nested(tills.id(), till).unwrap()[0].1.id();
+        let found = subnet.waiting().expect("Look is asked again");
+        let prefix = [PathStep::Subnet {
+            place: "Desk".to_owned(),
+        }];
+        let waiting =
+            serde_json::to_value(wire(subnet, &prefix, None, (net.id(), LOADED), &found)).unwrap();
+        assert_eq!(waiting["what"], "recheck");
+        assert_eq!(
+            waiting["path"],
+            json!([{"place": "Desk"}, {"place": "Tills", "token": till.to_string(), "net": ""}])
+        );
+        assert_eq!(waiting["nested_id"], look.to_string());
+
+        // A net inside that waits itself: its path is the one to it.
+        let mut slow = NetBuilder::new();
+        let q = slow.place::<u32>("Q");
+        slow.seed(q, [1]);
+        slow.transition("Slow", (TakeArc::new(q).named("q"),), (), |_: Lent<u32>| {})
+            .inline()
+            .timing(petritype::Timing::after(std::time::Duration::from_secs(20)));
+        let mut b = NetBuilder::new();
+        let desk = b.subnet_place("Desk", slow.build().unwrap());
+        let net = b.build().unwrap();
+        let subnet = net.subnet(desk.id()).unwrap();
+        let found = subnet.waiting().expect("Slow is due later");
+        let own =
+            serde_json::to_value(wire(subnet, &prefix, None, (net.id(), LOADED), &found)).unwrap();
+        assert_eq!(own["path"], json!([{"place": "Desk"}]));
+        assert_eq!(own["nested_id"], subnet.id().to_string());
+    }
+
+    /// A function abandoned that keeps a token is told as its holder's
+    /// state.
+    #[test]
+    fn keeps_is_told_by_its_name() {
+        let (go, wait) = held();
+        let (started, arrived) = mpsc::channel::<()>();
+        let started = Mutex::new(started);
+        let mut b = NetBuilder::new();
+        let light = b.place::<u32>("Light");
+        b.seed(light, [1]);
+        let look = b
+            .transition(
+                "Look",
+                (ReadArc::new(light).named("light"),),
+                (),
+                move |_: &u32| {
+                    let _ = started.lock().unwrap().send(());
+                    wait();
+                },
+            )
+            .id();
+        b.transition(
+            "Change",
+            (TakeArc::new(light).named("light"),),
+            (),
+            |_: Lent<u32>| {},
+        );
+        let mut net = b.build().unwrap();
+        net.fire(look).unwrap().expect("named");
+        arrived.recv().unwrap();
+        net.cancel_in_flight();
+        net.switch_off(look).unwrap();
+        assert_eq!(said(&net)["holder"]["state"], "keeps");
+        go.send(()).unwrap();
+    }
+}

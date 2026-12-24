@@ -1,13 +1,13 @@
 //! What an output arc declares: how many tokens one firing produces along
 //! it, and whose. Refused when the net is built where the declaration
-//! cannot be kept to, or the body's type does not fit it; checked again as
-//! each firing lands, a firing that does not keep to it failing with its
-//! tokens put back.
+//! cannot be kept to, or the transition function's type does not fit it;
+//! checked again as each firing lands, a firing that does not keep to it
+//! failing with its tokens put back.
 
 use petritype::{
-    ArcInfo, AtMost, BuildError, Distribution, FailureKind, Inputs, Lent, Nested, Net, NetBuilder,
+    ArcInfo, AtMost, BuildError, CarryOn, FailureKind, Inputs, Lent, Nested, Net, NetBuilder,
     NetError, Out, OutputArc, OutputCount, OutputFault, OutputRefused, Outputs, PassOn, PlaceId,
-    PlaceRef, ReadArc, ResetArc, Routed, TakeArc,
+    PlaceRef, Placement, PlacementFunction, ReadArc, ResetArc, Routed, TakeArc,
 };
 
 mod support;
@@ -15,8 +15,9 @@ use support::Waiting;
 
 // ----- refused when the net is built ------------------------------------------
 
-/// A net of one transition taking one `u32` from `In` as `n`, its body
-/// returning a new token for one output arc declared by `declare`.
+/// A net of one transition taking one `u32` from `In` as `n`, its
+/// transition function returning a new token for one output arc declared by
+/// `declare`.
 fn one_out(declare: impl FnOnce(PlaceRef<u32>) -> OutputArc<u32>) -> Result<Net, BuildError> {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("In");
@@ -175,8 +176,39 @@ fn an_arc_named_must_be_an_input_arc_of_the_transition_that_takes() {
     assert!(named_arcs(|out| out.named("out").at_most_as_many_as("n")).is_ok());
 }
 
+/// A least above a most that follows an arc that takes a number is refused
+/// as one above a most that is a number, since no firing could keep to it.
+#[test]
+fn a_least_above_what_the_arc_its_most_follows_takes_is_refused() {
+    let net = |least: u32| {
+        let mut b = NetBuilder::new();
+        let inbox = b.place::<u32>("In");
+        let out = b.place::<u32>("Out");
+        b.transition(
+            "Copy",
+            (TakeArc::new(inbox).list_of(2).named("letters"),),
+            (out.named("copies")
+                .at_least(least)
+                .at_most_as_many_as("letters"),),
+            |letters: Vec<Lent<u32>>| (letters.iter().map(|each| **each).collect::<Vec<_>>(),),
+        );
+        b.build()
+    };
+    assert!(net(2).is_ok());
+    let refused = net(3).expect_err("no firing could keep to it");
+    assert!(
+        matches!(&refused, BuildError::InvalidOutputCount { arc, .. } if arc == "copies"),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "output arc \"copies\" of transition \"Copy\" declares 3..as many as letters, a least \
+         above its most: no firing can keep to it"
+    );
+}
+
 /// An arc cannot pass on more tokens than its input arc takes, where that
-/// arc takes a number.
+/// arc takes a number: neither its count, its least nor its most is above.
 #[test]
 fn an_arc_passes_on_no_more_than_its_input_arc_takes() {
     let net = |declare: fn(PlaceRef<u32>) -> OutputArc<u32>| {
@@ -191,9 +223,44 @@ fn an_arc_passes_on_no_more_than_its_input_arc_takes() {
         );
         b.build()
     };
-    let why = invalid(net(|out| out.named("out").passing_on("pair").count(3)));
-    assert!(why.starts_with("passes on pair, which takes 2"), "{why}");
-    invalid(net(|out| out.named("out").passing_on("pair").at_most(3)));
+    for (declares, declared) in [
+        (
+            (|out: PlaceRef<u32>| out.named("out").passing_on("pair").count(3))
+                as fn(PlaceRef<u32>) -> OutputArc<u32>,
+            "3",
+        ),
+        (|out| out.named("out").passing_on("pair").at_most(3), "0..3"),
+        (
+            |out| out.named("out").passing_on("pair").at_least(3),
+            "3..as many as pair",
+        ),
+        (
+            |out| {
+                let out = out.named("out").passing_on("pair");
+                out.at_least(3).at_most_as_many_as("pair")
+            },
+            "3..as many as pair",
+        ),
+        (
+            |out| {
+                let out = out.named("out").passing_on("pair");
+                out.at_least(3).at_most_any()
+            },
+            "3..any",
+        ),
+    ] {
+        assert_eq!(
+            invalid(net(declares)),
+            format!(
+                "passes on pair, which takes 2, and declares {declared}: it cannot pass on more \
+                 than that arc took. Declare 2 or fewer, or leave the number out to pass on all \
+                 it took"
+            )
+        );
+    }
+    assert!(net(|out| out.named("out").passing_on("pair").at_least(2)).is_ok());
+    let any = |out: PlaceRef<u32>| out.named("out").passing_on("pair").at_most_any();
+    assert!(net(any).is_ok());
     assert!(net(|out| out.named("out").passing_on("pair").count(2)).is_ok());
     assert!(net(|out| out.named("out").passing_on("pair").at_most(1)).is_ok());
     assert!(net(|out| out.named("out").passing_on("pair")).is_ok());
@@ -260,7 +327,8 @@ fn does_not_fit(result: Result<Net, BuildError>) -> String {
 }
 
 /// A net whose transition takes one token as `n` and every token of
-/// `Rest` as `rest`, its body returning `value` for its one output arc.
+/// `Rest` as `rest`, its transition function returning `value` for its one
+/// output arc.
 macro_rules! fits {
     ($declare:expr, |$n:ident, $rest:ident| $value:expr) => {{
         let mut b = NetBuilder::new();
@@ -285,7 +353,9 @@ macro_rules! fits {
 fn a_type_of_one_token_fits_only_an_arc_of_exactly_one() {
     let why = does_not_fit(fits!(|out| out.named("out").count(2), |n, _rest| *n));
     assert!(
-        why.starts_with("carries exactly 2 tokens, and the body's type gives exactly one token"),
+        why.starts_with(
+            "carries exactly 2 tokens, and the transition function's type gives exactly one token"
+        ),
         "{why}"
     );
     does_not_fit(fits!(|out| out.named("out").at_most(1), |n, _rest| *n));
@@ -312,7 +382,9 @@ fn a_type_of_one_token_fits_only_an_arc_of_exactly_one() {
 fn an_option_fits_only_an_arc_of_none_or_one() {
     let why = does_not_fit(fits!(|out| out.named("out"), |n, _rest| Some(*n)));
     assert!(
-        why.starts_with("carries exactly 1 token, and the body's type gives none or one token"),
+        why.starts_with(
+            "carries exactly 1 token, and the transition function's type gives none or one token"
+        ),
         "{why}"
     );
     does_not_fit(fits!(|out| out.named("out").at_most(2), |n, _rest| Some(
@@ -336,7 +408,9 @@ fn an_option_fits_only_an_arc_of_none_or_one() {
 fn a_vec_fits_any_arc_that_declares_how_many() {
     let why = does_not_fit(fits!(|out| out.named("out"), |n, _rest| vec![*n]));
     assert!(
-        why.starts_with("carries exactly 1 token, and the body's type gives any number of tokens"),
+        why.starts_with(
+            "carries exactly 1 token, and the transition function's type gives any number of tokens"
+        ),
         "{why}"
     );
     assert!(fits!(|out| out.named("out").count(1), |n, _rest| vec![*n]).is_ok());
@@ -354,9 +428,9 @@ fn new_tokens_do_not_fit_an_arc_that_passes_on() {
     let why = does_not_fit(fits!(|out| out.named("out").passing_on("n"), |n, _rest| *n));
     assert!(
         why.ends_with(
-            "the body's type gives new tokens (`T` or `CarryOn<T>`, or an `Option` or a `Vec` \
-             of one): pass on what n took with `Lent::pass_on`, or send new tokens along an arc \
-             that does not pass on"
+            "the transition function's type gives new tokens (`T` or `CarryOn<T>`, or an `Option` \
+             or a `Vec` of one): pass on what n took with `Lent::pass_on`, or send new tokens \
+             along an arc that does not pass on"
         ),
         "{why}"
     );
@@ -374,10 +448,10 @@ fn tokens_passed_on_do_not_fit_an_arc_that_does_not_pass_on() {
     let why = does_not_fit(fits!(|out| out.named("out"), |n, _rest| n.pass_on()));
     assert_eq!(
         why,
-        "is given tokens the body passes on (its type gives `PassOn<T>`, or an `Option` or a \
-         `Vec` of one), and does not declare passing them on: declare it with \
-         passing_on(\"<input arc>\"), naming the input arc that took them, or have the body send \
-         new tokens"
+        "is given tokens the transition function passes on (its type gives `PassOn<T>`, or an \
+         `Option` or a `Vec` of one), and does not declare passing them on: declare it with \
+         passing_on(\"<input arc>\"), naming the input arc that took them, or have the function \
+         send new tokens"
     );
     does_not_fit(fits!(|out| out.named("out").at_most(1), |n, _rest| Some(
         n.pass_on()
@@ -428,7 +502,7 @@ struct Answer {
 /// declares what its arc carries as an unnamed [`OutputArc`].
 #[test]
 fn a_field_declares_its_arc_unnamed_and_is_checked_against_its_type() {
-    let body = |t: Taken<'_>| Answer {
+    let function = |t: Taken<'_>| Answer {
         log: vec![format!("{}", *t.n)],
         maybe: Some(t.n.pass_on()),
     };
@@ -442,7 +516,7 @@ fn a_field_declares_its_arc_unnamed_and_is_checked_against_its_type() {
             n: TakeArc::new(inbox),
         },),
         AnswerArcs { maybe, log },
-        body,
+        function,
     );
     match b.build() {
         Err(BuildError::OutputDoesNotFit { arc, .. }) => assert_eq!(arc, "maybe"),
@@ -463,7 +537,7 @@ fn a_field_declares_its_arc_unnamed_and_is_checked_against_its_type() {
             maybe: OutputArc::new(maybe).passing_on("n").at_least(0),
             log: OutputArc::new(log).count(1),
         },
-        body,
+        function,
     );
     let mut net = b.build().expect("each field declares what it carries");
     let arcs: Vec<_> = net
@@ -513,8 +587,8 @@ fn refused(net: &mut Net, inbox: PlaceId, before: usize, outs: &[PlaceId]) -> Ou
         .clone()
 }
 
-/// A distribution's type tells nothing per arc, so each arc is checked as
-/// its firing lands: two tokens along an arc of one fail it, and none
+/// A placement's type tells nothing per arc, so each arc is checked as its
+/// firing lands: two tokens along an arc of one fail it, and none
 /// along it does too, every way of producing no token counting as 0.
 #[test]
 fn a_firing_that_produces_another_number_than_its_arc_allows_fails() {
@@ -524,17 +598,22 @@ fn a_firing_that_produces_another_number_than_its_arc_allows_fails() {
         let a = b.place::<u32>("A");
         let other = b.place::<u32>("Other");
         b.seed(inbox, [5]);
+        let arcs = (a.named("a"), other.named("other").at_most(1));
+        let (to_a, to_other) = (arcs.0.arc_ref(), arcs.1.arc_ref());
         b.transition(
             "Split",
             (TakeArc::new(inbox).named("n"),),
-            (a.named("a"), other.named("other").at_most(1)),
-            move |n: Lent<u32>| {
+            arcs,
+            (|n: Lent<u32>| *n).placement_function("split", move |n: u32| {
                 if two {
-                    Distribution::new().to(a, *n).to(a, *n + 1).to(other, 0)
+                    Placement::new()
+                        .along(&to_a, n)
+                        .along(&to_a, n + 1)
+                        .along(&to_other, 0)
                 } else {
-                    Distribution::new().to(other, *n)
+                    Placement::new().along(&to_other, n)
                 }
-            },
+            }),
         );
         (b.build().unwrap(), inbox.id(), [a.id(), other.id()])
     };
@@ -619,10 +698,10 @@ enum Answered {
     Nothing,
 }
 
-/// A routed body's count is checked as it lands: a unit variant produces
-/// no token, which an arc of one does not allow.
+/// A routed transition function's count is checked as it lands: a unit
+/// variant produces no token, which an arc of one does not allow.
 #[test]
-fn a_routed_body_that_produces_nothing_along_an_arc_of_one_fails() {
+fn a_routed_transition_function_that_produces_nothing_along_an_arc_of_one_fails() {
     let net = |at_most_one: bool| {
         let mut b = NetBuilder::new();
         let inbox = b.place::<u32>("In");
@@ -647,7 +726,7 @@ fn a_routed_body_that_produces_nothing_along_an_arc_of_one_fails() {
         );
         (
             b.build()
-                .expect("a routed body's count is not told by its type"),
+                .expect("a routed function's count is not told by its type"),
             inbox.id(),
             out.id(),
         )
@@ -727,22 +806,24 @@ fn an_arc_that_passes_on_carries_only_what_its_input_arc_took() {
 }
 
 /// A token is passed on along no arc that does not declare it, whatever
-/// form the body returns it in.
+/// form the transition function returns it in.
 #[test]
 fn a_token_passed_on_along_an_arc_that_does_not_declare_it_fails() {
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("In");
     let out = b.place::<u32>("Out");
     b.seed(inbox, [4]);
+    let to_out = out.named("out");
+    let along = to_out.arc_ref();
     b.transition(
         "Move",
         (TakeArc::new(inbox).named("n"),),
-        (out.named("out"),),
-        move |n: Lent<u32>| Distribution::new().to(out, n.pass_on()),
+        (to_out,),
+        (|n: Lent<u32>| n.pass_on()).placement_function("along_out", move |n: PassOn<u32>| {
+            Placement::new().along(&along, n)
+        }),
     );
-    let mut net = b
-        .build()
-        .expect("a distribution's type tells nothing per arc");
+    let mut net = b.build().expect("a placement's type tells nothing per arc");
     let refusal = refused(&mut net, inbox.id(), 1, &[out.id()]);
     assert_eq!(
         refusal.why,
@@ -781,8 +862,9 @@ fn next(van: &Van) -> Van {
     }
 }
 
-/// A net that takes one van from `Vans` as `van`, its body returning
-/// `value` for its one output arc to `Loaded`, declared by `declare`.
+/// A net that takes one van from `Vans` as `van`, its transition function
+/// returning `value` for its one output arc to `Loaded`, declared by
+/// `declare`.
 macro_rules! load {
     ($declare:expr, |$van:ident| $value:expr) => {{
         let mut b = NetBuilder::new();
@@ -848,7 +930,7 @@ fn a_token_carried_on_is_new_and_goes_along_an_arc_that_does_not_pass_on() {
         other => panic!("expected OutputDoesNotFit, got {:?}", other.map(|_| ())),
     };
     assert!(
-        why.contains("the body's type gives new tokens (`T` or `CarryOn<T>`"),
+        why.contains("the transition function's type gives new tokens (`T` or `CarryOn<T>`"),
         "{why}"
     );
     assert!(matches!(
@@ -867,11 +949,11 @@ fn a_token_carried_on_is_new_and_goes_along_an_arc_that_does_not_pass_on() {
     ));
 }
 
-/// `Out` and a `Distribution` take a token carried on too; their types do
-/// not tell, so the landing finds it new: it lands along an arc that does
-/// not pass on, and fails its firing along one that does.
+/// `Out` and a `Placement` take a token carried on too; their types do not
+/// tell, so the landing finds it new: it lands along an arc that does not
+/// pass on, and fails its firing along one that does.
 #[test]
-fn a_token_carried_on_in_an_out_or_a_distribution_is_new_as_it_lands() {
+fn a_token_carried_on_in_an_out_or_a_placement_is_new_as_it_lands() {
     let (mut net, vans, loaded) = load!(|to| to.named("van").passing_on("van"), |van| {
         let new = next(&van);
         Out::from(van.carry_on(new))
@@ -901,14 +983,18 @@ fn a_token_carried_on_in_an_out_or_a_distribution_is_new_as_it_lands() {
         } else {
             loaded.named("van")
         };
+        let along = arc.arc_ref();
         b.transition(
             "Load",
             (TakeArc::new(vans).named("van"),),
             (arc,),
-            move |van: Lent<Van>| {
+            (|van: Lent<Van>| {
                 let new = next(&van);
-                Distribution::new().to(loaded, van.carry_on(new))
-            },
+                van.carry_on(new)
+            })
+            .placement_function("along_van", move |van: CarryOn<Van>| {
+                Placement::new().along(&along, van)
+            }),
         );
         (b.build().unwrap(), vans.id(), loaded.id())
     };

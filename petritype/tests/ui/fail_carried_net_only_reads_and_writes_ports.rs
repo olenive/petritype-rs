@@ -1,10 +1,11 @@
-//! A body reaches a net a token it took carries through a `CarriedNet`,
-//! which reads as the net does and writes at the ports its arc reaches,
-//! and nothing more: a carried net fires on its own turn, never in a
-//! body's, so firing, stepping, waiting on or catching it up, setting its knobs,
-//! applying a command or a control to it, writing it but through the loan,
-//! and swapping it for another net each need the net itself, and do not
-//! compile. A read arc lends `&Net`, which does none of it either.
+//! A transition function reaches a net a token it took carries through a
+//! `CarriedNet`, which reads as the net does and writes at the ports its
+//! arc reaches, and nothing more: a carried net fires on its own turn,
+//! never in a function's, so firing, stepping, waiting on or catching it
+//! up, setting its knobs, applying a command or a control to it, writing it
+//! but through the loan, and swapping it for another net each need the net
+//! itself, and do not compile. A read arc lends `&Net`, which does none of
+//! it either.
 
 use petritype::{
     Command, Firing, Lent, Net, NetBuilder, PlaceRef, ReadArc, Stepping, TakeArc, TokenId,
@@ -37,6 +38,7 @@ fn knobs(unit: Lent<Net>, transition: TransitionId, place: PlaceRef<Net>) {
     let _ = net.switch_off(transition);
     let _ = net.set_stepping(place.id(), Stepping::Passive);
     let _ = net.drain_events();
+    net.set_thread_limit(std::num::NonZeroUsize::MIN);
 }
 
 fn command(unit: Lent<Net>, command: Command) {

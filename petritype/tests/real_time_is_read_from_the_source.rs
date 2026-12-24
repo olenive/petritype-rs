@@ -1,11 +1,11 @@
 //! Every reading of real time the engine makes for a net goes through the
-//! source of that net's clock: the real-time limit and the time a body has
-//! left of it, the waits of `wait` and of the drivers for a limit, and the
-//! pace of an endless run. With a `ManualTime`, a wait for a time wakes when
-//! the source is moved and sleeps for no real time of its own: a limit of an
-//! hour runs out the moment the test moves the source an hour on. A test
-//! that read the machine's clock instead would wait an hour, and fail after
-//! `PATIENCE`.
+//! source of that net's clock: the real-time limit and the time a
+//! transition function has left of it, the waits of `wait` and of the
+//! drivers for a limit, and the pace of an endless run. With a
+//! `ManualTime`, a wait for a time wakes when the source is moved and
+//! sleeps for no real time of its own: a limit of an hour runs out the
+//! moment the test moves the source an hour on. A test that read the
+//! machine's clock instead would wait an hour, and fail after `PATIENCE`.
 
 use std::sync::mpsc;
 use std::thread;
@@ -31,9 +31,9 @@ fn start() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
 }
 
-/// `Job -Work-> Done`, one job, `Work`'s body waiting at `gate` and handing
-/// its firing out on `told`, limited to an hour; the net's clock reads
-/// `hand`.
+/// `Job -Work-> Done`, one job, `Work`'s transition function waiting at
+/// `gate` and handing its firing out on `told`, limited to an hour; the
+/// net's clock reads `hand`.
 fn workshop(hand: &ManualTime, gate: &Gate, told: mpsc::Sender<FiringInfo>) -> (Net, TransitionId) {
     let mut b = NetBuilder::new();
     b.clock(Clock::real().source(hand.clone()));
@@ -68,9 +68,9 @@ fn a_limit_counts_on_the_source() {
     let firing = net.fire_with(work, ROOM).unwrap().expect("named");
     gate.arrivals(1);
     hand.move_on(HOUR - Duration::from_millis(1));
-    assert!(net.catch_up().is_empty(), "a millisecond left");
+    assert!(net.catch_up().unwrap().is_empty(), "a millisecond left");
     hand.move_on(Duration::from_millis(1));
-    let ended = net.catch_up();
+    let ended = net.catch_up().unwrap();
     assert_eq!(ended.len(), 1);
     assert!(matches!(
         firing.outcome(),
@@ -79,15 +79,15 @@ fn a_limit_counts_on_the_source() {
     gate.open();
 }
 
-/// A body reads the time it has left on the source, and the instant of its
-/// launch on the clock.
+/// A transition function reads the time it has left on the source, and the
+/// instant of its launch on the clock.
 #[test]
-fn a_body_reads_its_time_left_on_the_source() {
+fn a_transition_function_reads_its_time_left_on_the_source() {
     let (hand, gate) = (ManualTime::new(start()), Gate::new());
     let (told, heard) = mpsc::channel();
     let (mut net, work) = workshop(&hand, &gate, told);
     let firing = net.fire_with(work, ROOM).unwrap().expect("named");
-    let info = heard.recv_timeout(PATIENCE).expect("the body starts");
+    let info = heard.recv_timeout(PATIENCE).expect("the function starts");
     assert_eq!(info.real_time_left(), HOUR);
     assert_eq!(Some(info.launched_at()), firing.launched_at());
     assert_eq!(info.launched_at(), start());
@@ -101,8 +101,8 @@ fn a_body_reads_its_time_left_on_the_source() {
     let _ = net.wait(&[firing]);
 }
 
-/// `wait` for a firing whose body is out waits for its limit on the
-/// source: moving the source past it wakes the wait, which fails the
+/// `wait` for a firing whose transition function is out waits for its limit
+/// on the source: moving the source past it wakes the wait, which fails the
 /// firing as timed out.
 #[test]
 fn a_wait_wakes_when_its_source_is_moved() {

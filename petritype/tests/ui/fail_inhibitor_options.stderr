@@ -11,7 +11,7 @@ error[E0277]: only an arc that takes has a reach
    |                                       ^^^^^^^^ this arc does not take
    |
    = help: the trait `petritype::sealed::ReachOnTake` is not implemented for `InhibitorArc<u32>`
-   = note: a reach names the ports a body writes at in the nets of the tokens it took: `TakeArc::new(p).reaching([..])` or `ResetArc::new(p).reaching([..])`; a body that reads a token only reads the net it carries, and an inhibitor arc hands it nothing
+   = note: a reach names the ports a transition function writes at in the nets of the tokens it took: `TakeArc::new(p).reaching([..])` or `ResetArc::new(p).reaching([..])`; a function that reads a token only reads the net it carries, and an inhibitor arc hands it nothing
    = note: to work on a carried net where its token stands, take the token with the reach and pass it on to its own place, `(token.pass_on(),)`: it keeps its id and its position
 note: required by a bound in `InhibitorArc::<T>::reaching`
   --> src/arc.rs

@@ -1,13 +1,14 @@
-//! What a body is handed for a token it takes: a loan, [`Lent`], which it
-//! may pass on along an output arc that declares it, [`PassOn`], or
-//! into a place of a net it reaches ([`CarriedNet::put_lent`]), or carry its
-//! nets on into a new token, [`CarryOn`]; [`Out`] is a token new or passed
-//! on, for a result of one type either way.
+//! What a transition function is handed for a token it takes: a loan,
+//! [`Lent`], which it may pass on along an output arc that declares it,
+//! [`PassOn`], or into a place of a net it reaches
+//! ([`CarriedNet::put_lent`]), or carry its nets on into a new token,
+//! [`CarryOn`]; [`Out`] is a token new or passed on, for a result of one
+//! type either way.
 //!
 //! A taken token stays with the engine until its firing lands: it is out
 //! of its place as arcs, counts and queries see it, and if the firing fails
-//! it is back where it was, with its id. The body is lent it to look at,
-//! and says outright if it sends it on as it is:
+//! it is back where it was, with its id. The function is lent it to look
+//! at, and says outright if it sends it on as it is:
 //!
 //! ```
 //! use petritype::{Launch, Lent, NetBuilder, TakeArc};
@@ -58,19 +59,19 @@ pub struct Ticket {
 }
 
 /// A token a [`TakeArc`](crate::TakeArc) or a [`ResetArc`](crate::ResetArc)
-/// took, lent to the body: what such an arc hands it, one for a take arc and
-/// a list for one that declares a [list](crate::TakeArc::list_of), a list of
-/// 1 included, or for all.
+/// took, lent to the transition function: what such an arc hands it, one
+/// for a take arc and a list for one that declares a
+/// [list](crate::TakeArc::list_of), a list of 1 included, or for all.
 ///
-/// The engine keeps the token while the body runs, so a firing that fails,
-/// by an `Err`, a panic or at landing, leaves it where it was, with its id.
-/// The body reads it through `Deref`, and may not change it: there is no
-/// `&mut T`. It compares as its token does, `colour == "red"` and `count > 3`
-/// without `*`. To send it on as it is, the body passes it on
-/// ([`pass_on`](Lent::pass_on)) in the result of an output arc, or into a
-/// place of a net it reaches ([`CarriedNet::put_lent`]); to send a changed
-/// token, it builds a new one, cloning what it keeps of the old. A loan
-/// neither passed on nor in a failed firing is used up when the firing
+/// The engine keeps the token while the function runs, so a firing that
+/// fails, by an `Err`, a panic or at landing, leaves it where it was, with
+/// its id. The function reads it through `Deref`, and may not change it:
+/// there is no `&mut T`. It compares as its token does, `colour == "red"`
+/// and `count > 3` without `*`. To send it on as it is, the function passes
+/// it on ([`pass_on`](Lent::pass_on)) in the result of an output arc, or
+/// into a place of a net it reaches ([`CarriedNet::put_lent`]); to send a
+/// changed token, it builds a new one, cloning what it keeps of the old. A
+/// loan neither passed on nor in a failed firing is used up when the firing
 /// lands.
 ///
 /// A token type with interior mutability, a lock or an atomic, can still be
@@ -83,7 +84,7 @@ pub struct Ticket {
 /// [`CarriedNet`]. Its own data changes by a new token that carries its nets
 /// on: [`carry_on`](Lent::carry_on).
 ///
-/// The lifetime is the body's call: a loan cannot be kept past it.
+/// The lifetime is the function's call: a loan cannot be kept past it.
 pub struct Lent<'a, T> {
     value: &'a T,
     ticket: Ticket,
@@ -106,7 +107,7 @@ impl<'a, T> Lent<'a, T> {
     /// Passes the token on, as it is, to the output arc whose result this
     /// goes in, which declares [`passing_on`](crate::OutputArc::passing_on)
     /// with the name of the arc that took it: one token, an `Option`, a
-    /// list or a [`Distribution`](crate::Distribution); a list of loans is
+    /// list or a [`Placement`](crate::Placement); a list of loans is
     /// passed on at once by [`PassOnAll`]. The engine moves the token it kept when
     /// the firing lands. Back to the place it was taken from, the token
     /// keeps the position it had there, since it never left; to another
@@ -117,10 +118,7 @@ impl<'a, T> Lent<'a, T> {
     /// A loan is passed on once, which the compiler checks: `pass_on` takes
     /// it by value.
     pub fn pass_on(self) -> PassOn<T> {
-        PassOn {
-            ticket: self.ticket,
-            token: PhantomData,
-        }
+        PassOn::of(self.ticket)
     }
 
     /// The ticket that names the token, for a move into a port.
@@ -141,19 +139,19 @@ impl<T> Deref for Lent<'_, T> {
 /// was taken from keeps them.
 const NOT_CARRIED: &str = "this token's place was not declared with `place_nested`, so the \
                            engine does not lend its nets: declare the place with \
-                           `place_nested` for a body to reach into them";
+                           `place_nested` for a transition function to reach into them";
 
 impl<T: Nested> Lent<'_, T> {
     /// The nets the token carries, under their names, as
     /// [`Nested::nets`] lists them: each to read, and to change at the places
-    /// its arc [reaches](crate::TakeArc::reaching). What a body writes lands
-    /// with its firing.
+    /// its arc [reaches](crate::TakeArc::reaching). What a transition
+    /// function writes lands with its firing.
     ///
     /// # Panics
     ///
     /// For a token taken from a place not declared with
     /// [`place_nested`](crate::NetBuilder::place_nested), whose nets the
-    /// engine does not lend: the body's panic, which fails its firing.
+    /// engine does not lend: the function's panic, which fails its firing.
     pub fn nets(&self) -> Vec<(&str, CarriedNet<'_>)> {
         assert!(self.carried, "{NOT_CARRIED}");
         self.value
@@ -168,8 +166,8 @@ impl<T: Nested> Lent<'_, T> {
     /// stand-in ([`Net::stand_in`]) in the place of each net, to the output
     /// arc whose result this goes in, one that does not
     /// [pass on](crate::OutputArc::passing_on), since the token is new. What
-    /// a body does to change the data of a token that carries nets, which it
-    /// may not change through the loan.
+    /// a transition function does to change the data of a token that
+    /// carries nets, which it may not change through the loan.
     ///
     /// The engine puts the real nets in as the firing lands, once every
     /// output and write of the firing has been checked, and the new token
@@ -219,7 +217,8 @@ impl<T: Nested> Lent<'_, T> {
     ///
     /// As [`nets`](Lent::nets): for a token taken from a place not
     /// declared with [`place_nested`](crate::NetBuilder::place_nested),
-    /// whose data the body changes by building a new token from a copy.
+    /// whose data the transition function changes by building a new token
+    /// from a copy.
     pub fn carry_on(self, token: T) -> CarryOn<T> {
         assert!(self.carried, "{NOT_CARRIED}");
         CarryOn {
@@ -396,6 +395,15 @@ pub struct PassOn<T> {
 }
 
 impl<T> PassOn<T> {
+    /// The token `ticket` names, passed on: what an async function's
+    /// [`Loan`](crate::Loan) gives.
+    pub(crate) fn of(ticket: Ticket) -> PassOn<T> {
+        PassOn {
+            ticket,
+            token: PhantomData,
+        }
+    }
+
     /// The token it names.
     pub(crate) fn ticket(&self) -> Ticket {
         self.ticket
@@ -480,11 +488,12 @@ impl<T> fmt::Debug for CarryOn<T> {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub enum Out<T> {
-    /// A token the body made.
+    /// A token the transition function made.
     New(T),
-    /// A token the body was lent, passed on.
+    /// A token the transition function was lent, passed on.
     PassedOn(PassOn<T>),
-    /// A new token that carries on the nets of a token the body was lent.
+    /// A new token that carries on the nets of a token the transition
+    /// function was lent.
     CarriedOn(CarryOn<T>),
 }
 

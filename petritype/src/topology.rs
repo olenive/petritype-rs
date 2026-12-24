@@ -201,9 +201,9 @@ pub struct TopologyTransition {
     /// it always was.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "no_filters"))]
     pub filters: Vec<Option<Filter>>,
-    /// The places each input arc says its body changes, each with what the
-    /// body puts there: [`TransitionInfo::reaches`]. With `serde`, written
-    /// only when some arc names one.
+    /// The places each input arc says its transition function changes, each
+    /// with what the function puts there: [`TransitionInfo::reaches`]. With
+    /// `serde`, written only when some arc names one.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "no_reaches"))]
     pub reaches: Vec<Vec<crate::reach::Reach>>,
     /// The types of the parameters it asks for, by type name:
@@ -215,7 +215,8 @@ pub struct TopologyTransition {
     /// it always was.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub param_names: Vec<String>,
-    /// Output places, in declaration order: [`TransitionInfo::outputs`].
+    /// The place of each output arc, in declaration order:
+    /// [`TransitionInfo::outputs`].
     pub outputs: Vec<PlaceId>,
     /// The name of each output arc: [`TransitionInfo::output_names`].
     pub output_names: Vec<String>,
@@ -237,6 +238,18 @@ pub struct TopologyTransition {
     /// written only for a transition with one, in the protocol's shape.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub guard: Option<GuardInfo>,
+    /// [`TransitionInfo::placement_function`]: the name of the placement
+    /// function composed after its transition function. With `serde`,
+    /// written only for a transition with one, in the shape of a designer's
+    /// guard: `{"function": "route"}`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            skip_serializing_if = "Option::is_none",
+            serialize_with = "named_function"
+        )
+    )]
+    pub placement_function: Option<String>,
     /// [`TransitionInfo::priority`]. With `serde`, a
     /// number or a function's name, always written.
     pub priority: PriorityInfo,
@@ -250,8 +263,9 @@ pub struct TopologyTransition {
     pub batch: Option<crate::transition::Batch>,
     /// [`TransitionInfo::per_thread`].
     pub per_thread: u32,
-    /// [`TransitionInfo::inline`].
-    pub inline: bool,
+    /// [`TransitionInfo::runs`]. With `serde`, `"thread"`, `"inline"` or
+    /// `"async"`, as the protocol writes it.
+    pub runs: crate::transition::Runs,
     /// [`TransitionInfo::waits_for_launch`].
     pub waits_for_launch: bool,
     /// [`TransitionInfo::real_time_limit`]. With `serde`,
@@ -291,6 +305,21 @@ fn batch<S: serde::Serializer>(
     match batch.at_most {
         Some(most) => map.serialize_entry("batch_at_most", &most)?,
         None => map.serialize_entry("batch_at_most", "any")?,
+    }
+    map.end()
+}
+
+/// A designer's function by its name alone, as the protocol writes a
+/// placement function: `{"function": "route"}`.
+#[cfg(feature = "serde")]
+fn named_function<S: serde::Serializer>(
+    name: &Option<String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(1))?;
+    if let Some(name) = name {
+        map.serialize_entry("function", name)?;
     }
     map.end()
 }
@@ -383,11 +412,12 @@ impl Topology {
                     passes_on: info.passes_on.to_vec(),
                     group: info.group.map(str::to_owned),
                     guard: info.guard.cloned(),
+                    placement_function: info.placement_function.map(str::to_owned),
                     priority: info.priority.clone(),
                     auto_concurrency: info.auto_concurrency,
                     batch: info.batch,
                     per_thread: info.per_thread,
-                    inline: info.inline,
+                    runs: info.runs,
                     waits_for_launch: info.waits_for_launch,
                     real_time_limit: info.real_time_limit,
                     reads_external_state: info.reads_external_state.cloned(),

@@ -23,11 +23,11 @@ use std::num::NonZeroUsize;
 
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{
-    ArcInfo, ArcKind, BuildError, Command, Count, Distribution, Does, Either, Event, FailureKind,
-    Filter, Firing, FiringFailed, FiringId, InputToken, KeyValue, Launch, Lent, Net, NetBuilder,
-    NetError, NetId, Outcome, OutputCount, PathStep, PlaceId, PlaceInfo, PlaceRef, PlacedToken,
-    Query, ReadArc, ResetArc, Routed, Stepping, SubnetRef, SurveyArc, TakeArc, TokenId,
-    TransitionId, Waited,
+    ArcInfo, ArcKind, BuildError, Command, Count, Does, Either, Event, FailureKind, Filter, Firing,
+    FiringFailed, FiringId, InputToken, KeyValue, Launch, Lent, Net, NetBuilder, NetError, NetId,
+    Outcome, OutputCount, PassOn, PathStep, PlaceId, PlaceInfo, PlaceRef, PlacedToken, Placement,
+    PlacementFunction, Query, ReadArc, ResetArc, Routed, Stepping, SubnetRef, SurveyArc, TakeArc,
+    TokenId, TransitionId, Waited,
 };
 
 mod support;
@@ -190,8 +190,8 @@ fn failure(error: NetError) -> FiringFailed {
     }
 }
 
-/// A capacity of two threads, so that a body held at a gate leaves a
-/// thread for another.
+/// A thread limit of two, so that a transition function held at a gate
+/// leaves a thread for another.
 const TWO: Launch = Launch {
     threads: NonZeroUsize::new(2),
     wait: false,
@@ -313,7 +313,9 @@ fn reset_arcs_with_and_without_a_least_take_every_token_of_a_port() {
     );
     let mut net = w.b.build().expect("a world");
     assert!(
-        net.is_enabled(net.transition_named("Evacuate").unwrap()),
+        net.transition_status(net.transition_named("Evacuate").unwrap())
+            .unwrap()
+            .enabled,
         "an empty port holds a reset arc back no more than an empty place"
     );
     fire(&mut net, "Evacuate").expect("everyone out");
@@ -349,7 +351,10 @@ fn a_keyed_take_finds_its_token_in_a_port() {
     assert_eq!(names(&net, w.lobby.id()), ["Ada", "Cy"]);
     fire(&mut net, "Pick a Mage").expect("Cy");
     let pick = net.transition_named("Pick a Mage").unwrap();
-    assert!(!net.is_enabled(pick), "no mage left");
+    assert!(
+        !net.transition_status(pick).unwrap().enabled,
+        "no mage left"
+    );
     same_from_both(&net, w.lobby, w.level, w.inner.0);
 }
 
@@ -478,7 +483,7 @@ fn a_take_and_an_arc_back_change_a_token_in_the_port() {
 }
 
 #[test]
-fn one_body_may_hold_tokens_of_two_ports_and_a_place_of_its_own_at_once() {
+fn one_transition_function_may_hold_tokens_of_two_ports_and_a_place_of_its_own_at_once() {
     let mut w = world(false, &[hero("Ada", "Knight")]);
     w.b.seed(w.door, [hero("Bo", "Mage")]);
     w.b.seed(w.hall, [hero("Cy", "Rogue")]);
@@ -590,27 +595,27 @@ fn every_way_of_choosing_an_output_can_choose_a_port() {
             }
         },
     );
-    let (lobby, hall) = (w.lobby, w.hall);
+    let ports = (
+        w.lobby.named("lobby").passing_on("door").at_least(0),
+        w.hall.named("hall").passing_on("door").at_least(0),
+    );
+    let (lobby, hall) = (ports.0.arc_ref(), ports.1.arc_ref());
     w.b.transition(
-        "By Distribution",
+        "By Placement",
         (TakeArc::new(w.door).named("door"),),
-        (
-            w.lobby.named("lobby").passing_on("door").at_least(0),
-            w.hall.named("hall").passing_on("door").at_least(0),
+        ports,
+        (|h: Lent<Hero>| (h.class == "Rogue", h.pass_on())).placement_function(
+            "by_class",
+            move |(rogue, h): (bool, PassOn<Hero>)| {
+                Placement::new().along(if rogue { &hall } else { &lobby }, h)
+            },
         ),
-        move |h: Lent<Hero>| {
-            if h.class == "Rogue" {
-                Distribution::new().to(hall, h.pass_on())
-            } else {
-                Distribution::new().to(lobby, h.pass_on())
-            }
-        },
     );
     let mut net = w.b.build().expect("a world");
 
     fire(&mut net, "By Position").expect("Ada in");
     fire(&mut net, "By Type").expect("Bo in, by type");
-    fire(&mut net, "By Distribution").expect("Cy to the hall");
+    fire(&mut net, "By Placement").expect("Cy to the hall");
     assert_eq!(names(&net, w.lobby.id()), ["Ada", "Bo"]);
     assert_eq!(names(&net, w.hall.id()), ["Cy"]);
     assert_eq!(net.count(notes.id()), 0);
@@ -874,7 +879,7 @@ fn a_failed_outer_firing_puts_back_what_it_took_from_two_ports() {
     let (lobby, hall) = (ids(&net, w.lobby.id()), ids(&net, w.hall.id()));
     net.drain_events().for_each(drop);
 
-    let failed = fire(&mut net, "Ambush").expect_err("the body fails");
+    let failed = fire(&mut net, "Ambush").expect_err("the function fails");
     assert!(matches!(failed, NetError::FiringFailed(_)));
     assert_eq!(
         ids(&net, w.lobby.id()),
@@ -908,7 +913,7 @@ fn a_failed_outer_firing_puts_back_what_it_took_from_two_ports() {
             Event::Failed {
                 firing: FiringId::new(1),
                 transition: ambush,
-                kind: FailureKind::Body,
+                kind: FailureKind::TransitionFunction,
                 error: "broken".to_owned(),
                 put_back: vec![
                     placed(0, w.lobby.id(), lobby[0]),
@@ -942,7 +947,7 @@ fn a_failed_outer_firing_puts_nothing_into_a_port() {
     let mut net = w.b.build().expect("a world");
     net.record_events(true);
     let before = ids(&net, w.lobby.id());
-    fire(&mut net, "Stumble In").expect_err("the body fails");
+    fire(&mut net, "Stumble In").expect_err("the function fails");
     assert_eq!(ids(&net, w.lobby.id()), before, "nothing delivered");
     assert_eq!(net.count(w.door.id()), 1, "and Bo is back at the door");
     same_from_both(&net, w.lobby, w.level, w.inner.0);
@@ -955,8 +960,8 @@ fn a_failed_outer_firing_puts_nothing_into_a_port() {
 
 // ----- launched and landed in separate calls, and the in-flight rule --------------
 //
-// Each body here that must stay in flight waits at a gate until the test
-// opens it.
+// Each transition function here that must stay in flight waits at a gate
+// until the test opens it.
 
 #[test]
 fn a_firing_in_flight_on_a_port_holds_its_subnet_still() {
@@ -1149,12 +1154,15 @@ fn outer_transitions_read_a_port_right_while_another_is_in_flight_on_it() {
         .expect("named");
     assert_eq!(net.count(w.lobby.id()), 1, "taken at launch");
     same_from_both(&net, w.lobby, w.level, w.inner.0);
-    assert!(net.is_enabled(second), "Bo is still there for the other");
+    assert!(
+        net.transition_status(second).unwrap().enabled,
+        "Bo is still there for the other"
+    );
     let two = net
         .fire_with(second, TWO)
         .expect("Bo goes too")
         .expect("named");
-    assert!(!net.is_enabled(second));
+    assert!(!net.transition_status(second).unwrap().enabled);
     assert_eq!(net.count(w.lobby.id()), 0);
     assert!(landed(&net.wait(&[two]).expect("Bo lands")));
     gate.open();
@@ -1162,8 +1170,8 @@ fn outer_transitions_read_a_port_right_while_another_is_in_flight_on_it() {
     assert_eq!(names(&net, w.gone.id()), ["Bo", "Ada"]);
 }
 
-/// Each body fails once the test opens its gate: both are in flight at
-/// once, and the first fails first.
+/// Each transition function fails once the test opens its gate: both are in
+/// flight at once, and the first fails first.
 #[test]
 fn two_restoring_firings_in_flight_on_one_port_both_put_back() {
     let mut w = world(false, &[hero("Ada", "Knight"), hero("Bo", "Mage")]);
@@ -2163,7 +2171,7 @@ fn a_failure_three_subnets_down_names_every_level() {
             &peeled[..],
             [
                 (launched_in, Event::Launched { .. }),
-                (failed_in, Event::Failed { kind: FailureKind::Body, .. }),
+                (failed_in, Event::Failed { kind: FailureKind::TransitionFunction, .. }),
             ] if *launched_in == ["subnet"; 3] && *failed_in == ["subnet"; 3]
         ),
         "{events:?}"

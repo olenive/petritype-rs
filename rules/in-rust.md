@@ -2,88 +2,223 @@
 
 Rust settles when the program compiles what Python settles as a net is
 built or run: what a list or an absent value means, read from the types
-of an arc and of a body. These rules say which types say what;
-`in-python.md` is its twin.
+of an arc and of a transition function. These rules say which types say
+what; `in-python.md` is its twin.
 
-## What a body is handed
+## What a transition function is handed
 
-1. Each arc that takes or reads fixes its body parameter by its type when
-   the program compiles: a `TakeArc` hands `Lent<T>`; a `TakeArc` with
-   `list_of`, and a `ResetArc`, hand `Vec<Lent<T>>`; a `ReadArc` hands
-   `&T`; a `ReadArc` with `list_of`, and a `SurveyArc`, hand `Vec<&T>`;
-   each list oldest first. A `list_of(1)` hands a list of one. A
-   parameter of another type does not compile, and a closure's parameter
-   types are written out. A `Param<T>` hands `T`, a clone; one of another
-   type than the net's parameter is refused when the net is built.
+1. Each arc that takes or reads fixes the transition function's
+   parameter for it by its type when the program compiles (an async
+   one's as rule 16 says):
+
+   | Arc | Parameter |
+   | --- | --- |
+   | `TakeArc` | `Lent<T>` |
+   | `TakeArc` with `list_of`, `ResetArc` | `Vec<Lent<T>>` |
+   | `ReadArc` | `&T` |
+   | `ReadArc` with `list_of`, `SurveyArc` | `Vec<&T>` |
+
+   Each list is oldest first (in a batch, as `firing.md` 32 says), and a
+   `list_of(1)` hands a list of one. A parameter of another type does
+   not compile, and a closure's parameter types are written out.
+
+   A `Param<T>` hands `T`, a clone; one of another type than the net's
+   parameter is refused when the net is built. A clone that panics as a
+   later try launches fails the firing there, whatever tries remain, of
+   kind `FailureKind::ParameterCopy`, its tokens back.
 2. A `Lent<T>` reads its token through `&T` and compares with `==` and
-   `<` as the token does, though it is not `Ord`; neither gives `&mut T`,
-   and a loan lasts the body's call.
+   `<` as the token does, though it is not `Ord`; neither gives
+   `&mut T`, and a `Lent` lasts the function's call.
 3. At a place of `Vec<U>`, a take that declares no list hands
    `Lent<Vec<U>>` and one with `list_of` hands `Vec<Lent<Vec<U>>>`: the
    arc's type says which, so no value is read two ways.
-4. No arc copies a token: a body borrows each token the engine keeps, so
-   no arc needs a token type to be `Clone`. A body clones what it keeps.
+4. No arc copies a token: a transition function borrows each token the
+   engine keeps, so no arc needs a token type to be `Clone`. It clones
+   what it keeps. The compiler does not refuse changing a lock or an
+   atomic inside a token it borrows; leaving it unchanged is the
+   author's to keep (`firing.md` 11).
 
-## What a body returns
+## What a transition function returns
 
-5. The return type picks the form: a tuple, one position per output arc
-   in order, `(x,)` for one; a struct deriving `Outputs`, a field per arc
-   by name; a type deriving `Routed`, or an `Either`, `Option` or `Vec`
-   of such types, by type; or a `Distribution` of places and tokens. A
-   `Result` of any of them, its error a `std::error::Error`, fails the
-   firing on `Err`, and never routes. With an output distribution
-   function, the form is read from what that function returns. A bare
-   value is no form and does not compile.
+5. The return type picks the form:
+   - by position, a tuple, one position per output arc in order, `(x,)`
+     for one;
+   - by name, a struct deriving `Outputs`, a field per arc;
+   - by type, a type deriving `Routed`, or an `Either`, `Option` or
+     `Vec` of such types.
+
+   A `Result` of any of them, its error a `std::error::Error`, fails the
+   firing on `Err`, and never routes. A bare value is no form and does
+   not compile.
+
+   With a placement function, the transition function may return any
+   type except a `Placement`, which is refused when the net is built.
+   The placement function is handed it and answers a `Placement` of
+   output arcs and tokens, in the order its tokens land, each arc named
+   by a handle taken from it as declared, which carries its place's
+   type.
 6. For an arc to a place of `T`, a position or a field holds `T`,
    `PassOn<T>`, `CarryOn<T>` or `Out<T>` for one token, an `Option` of
    one for none or one, and a `Vec` of one for any number, in order. A
    `CarryOn<T>` is a new token, built around stand-ins, into which the
    engine moves the taken token's nets as the firing lands; it lands
    under a new id, along an arc that does not pass on.
-7. The place's type decides, when the program compiles: `Vec<u32>` is one
-   token at a place of `Vec<u32>` and one per element at a place of
-   `u32`; `Option<u32>` is one token at a place of `Option<u32>`, `None`
-   included, and none or one at a place of `u32`; none or one for a place
-   of `Option<u32>` is an `Option<Option<u32>>`. Several tokens for a
-   place of `Vec<u32>` are a `Vec<Vec<u32>>`, along an arc that declares
-   how many.
+7. The place's type decides, when the program compiles:
+
+   | Place | One token | None or one | Any number, along an arc that declares how many |
+   | --- | --- | --- | --- |
+   | `u32` | `u32` | `Option<u32>` | `Vec<u32>` |
+   | `Vec<u32>` | `Vec<u32>` | `Option<Vec<u32>>` | `Vec<Vec<u32>>` |
+   | `Option<u32>` | `Option<u32>`, `None` included | `Option<Option<u32>>` | `Vec<Option<u32>>` |
+
 8. Refused when the net is built: one token along an arc that is not
-   exactly 1, an `Option` along one that is not 0 to 1, a `Vec` along one
-   that declares nothing, new tokens along an arc that passes on, and
-   `PassOn` along one that does not. Whether an `Out<T>` is new, and how
-   many tokens a routed value or a `Distribution` gives an arc, are
-   checked as the firing lands.
-9. Routing goes by exact type: each payload to the one output place of
-   its type, a payload that is a `Vec` as one token; a `Vec` of routed
-   values is several. Refused when built: a payload type with no output
-   place, two output places of one type, and an output place no payload
-   reaches.
+   exactly 1, an `Option` along one that is not 0 to 1, a `Vec` along
+   one that declares nothing, new tokens along an arc that passes on,
+   and `PassOn` along one that does not. Checked as the firing lands:
+   whether an `Out<T>` is new, how many tokens a routed value or a
+   `Placement` gives an arc, and that a `Placement`'s arcs are the
+   transition's own.
+9. Routing goes by exact type: each payload along the one output arc
+   whose place holds its type, a payload that is a `Vec` as one token; a
+   `Vec` of routed values is several. Refused when the net is built: a
+   payload type no output arc fits, two output arcs that fit one type,
+   and an output arc no payload reaches.
 10. `pass_on` takes the loan by value, so a token is passed on once; a
-    value for two arcs is two values, the body cloning it. Both are
+    value for two arcs is two values, the function cloning it. Both are
     settled when the program compiles.
 
 ## Bounds
 
-11. A token type is `Debug + Clone + Send + Sync + 'static`; a
-    `place_no_clone` drops `Clone`, and a snapshot of its net is then
-    refused when asked; a `place_nested` type implements `Nested` in
-    place of `Clone`. A snapshot is an owned copy of everything a reader
-    of the net can see, its marking, switches, firings in flight,
-    parameters and counts, taken without changing the net. A body is
-    `Fn + Send + Sync + 'static`, so it keeps no state and may run on
-    another thread; a parameter is `Clone + Send + Sync + 'static`. Each
-    bound is settled when the program compiles.
+11. Each bound is settled when the program compiles:
+
+    | Type | Bound |
+    | --- | --- |
+    | A token | `Debug + Clone + Send + Sync + 'static` |
+    | of a `place_no_clone` | without `Clone` |
+    | of a `place_nested` | `Nested` in place of `Clone` |
+    | A parameter | `Clone + Send + Sync + 'static`, and with the `serde` feature `Serialize + DeserializeOwned` |
+    | A transition function | `Fn + Send + Sync + 'static` |
+    | An async one's future | `Send + 'static`, on every target |
+
+    So a transition function may run on another thread. It keeps no
+    state of the net's between firings, since what must be remembered is
+    a token, and it changes what it captured only through a lock or an
+    atomic. An async one's future owns all it uses.
+
+    A snapshot is an owned copy of everything a reader of the net can
+    see, its marking, switches, firings in flight, parameters and
+    counts, taken without changing the net. One of a net with a
+    `place_no_clone`, or, without the `serde` feature, with a
+    `place_nested`, is refused when asked.
 12. With the `serde` feature, a place's tokens are saved only once it is
     marked `serializable`, which needs `Serialize + DeserializeOwned`
     when the program compiles. A save, an export of the marking or a
-    duplicate of a net with a place not so marked is refused when asked,
-    and so is one holding a token whose `Serialize` refuses.
+    duplicate of a net with a place not so marked, or holding a token
+    whose `Serialize` refuses, is refused when asked.
+
+    With the feature a parameter's value is written and read back as
+    `from-outside.md` 6 asks, compared by all that its `Serialize`
+    tells; without it nothing is saved, and nothing is asked.
 
 ## Batch firing
 
-13. On a batch transition (`firing.md` 27) every output position or
-    field of the body is a `Vec`, an arc that declares nothing included.
-    Refused when the net is built: one token or an `Option` along an
-    output arc of a batch transition. `batch_at_most_any` unsets a most.
-    The firing a body asks for has `times`, `None` on any other
-    transition.
+13. On a batch transition (`firing.md` 29) every output position or
+    field of what the transition function returns is a `Vec`, an arc
+    that declares nothing included; one token or an `Option` along an
+    output arc is refused when the net is built. `batch_at_most_any`
+    unsets a most. The firing the function asks for has `times`, `None`
+    on any other transition.
+
+## An async transition function
+
+14. A transition function is async where the builder declares it so,
+    `transition_async`, its closure returning a future (`firing.md` 14).
+15. Its executor is a `Spawner` the program hands the net after it is
+    built, made as one of two kinds: one runs work on threads of its
+    own, the other only on the thread that calls the net. It is held in
+    memory only, as `wake_on_return` is: the outermost net's serves
+    every net in its tree, and a net rebuilt, restored, duplicated or
+    taken out of its tree has none until given one. `wake_on_return` is
+    called at an async function's return as at a thread's.
+16. An async transition function is handed an owned loan of each token
+    it takes or reads, `Loan<T>` or `ReadLoan<T>`, read and compared as
+    a `Lent` is; a list of loans where a function on a thread is handed
+    a list (a list arc, a batch firing); a parameter's clone; and its
+    firing. A loan moved out of the future keeps its token in use until
+    it is dropped, and counts until then as its abandoned function does
+    for `firing.md` 23 and `nets-inside-nets.md` 20: what a cancel asked
+    in that token's net ends once the loan is back.
+17. A stopped async transition function's future is dropped
+    (`firing.md` 18): at once if it is waiting, else as soon as the step
+    it is in returns, the function abandoned until then. None of its
+    code runs after that except its `Drop`, a panic of which is its
+    failure (`firing.md` 19, 20). A task its executor lets go of is
+    judged by the time as it is dropped (`firing.md` 18).
+18. Where the net's executor runs work only on the calling thread, a
+    call that would block on an async function is refused, nothing
+    changed, saying why, since nothing runs the function while that
+    thread waits:
+    - a wait for a firing in flight, for a try not yet launched or for
+      an abandoned function's return, a fire that waits included;
+    - a step that waits, before it launches anything, where any firable
+      transition's function is async, since which of them it would
+      launch is known only once it has launched.
+
+    A call so refused still lands what has returned and launches the
+    tries that are due, as every call does (`firing.md` 2). A run that
+    comes to such a wait ends with that error, its firings in flight
+    left for `catch_up`.
+
+## A net a scope lends
+
+19. A call on a net a scope lends (`nested_scope`, `subnet_scope`)
+    reaches that net and the nets inside it; the nets around it are the
+    scope's until it ends. There a result that has come back around
+    keeps its thread until the scope ends, and a try due around is not
+    launched (`firing.md` 2). A run holds the nets around it so until it
+    ends, so no firing there takes hold of its net while it sleeps
+    (`time.md` 21).
+
+## An abandoned transition function
+
+20. An abandoned transition function (`firing.md` 17) reads the nets of
+    its tree as it was handed them: what it borrows cannot change until
+    it returns, as the compiler holds, except through a lock or an
+    atomic (rule 4).
+
+## A binding function
+
+21. A binding function, `BindingFunction::function(name, asks, gives,
+    f)`, is handed what `asks` names, each parameter's type read when
+    the net is built, as a guard's are:
+
+    | Asked for | Handed |
+    | --- | --- |
+    | a net parameter, or an arc the engine picks that declares no list | `&T` |
+    | an arc the engine picks that declares a list, or a survey arc | `&[&T]` |
+    | an arc it decides | `Candidates<'_, T>`, which derefs to `[&T]`, oldest first, with `.level()`, its place's `Level<i64>` |
+    | an output arc | `&Level<i64>` |
+
+    It answers an `Option` of a tuple in the order of `gives`, for each
+    arc a `Vec<&T>` of its candidates, matched as `filter_all` matches,
+    or `None` where nothing can move; an error (`enabling.md` 19)
+    panics, as a guard that fails does. The standard ones are
+    `BindingFunction::as_much_as_fits(arc)`, with `.least` and `.most`,
+    `::declaration_order(arcs)` and `::even_shares(arcs)`. A refusal
+    when the net is built is `BuildError::BindingFunctionRefused`.
+
+## A refused write
+
+22. A refused write (`from-outside.md` 2) is the `NetError` of the
+    reason that leads; its `also` holds the others, each a `NetError` of
+    its own, in their order. What does not exist is told alone, by a
+    variant with no `also`. No scope lends a net a firing holds (19), so
+    the library tells no other reason of a write into one; the runner
+    reads the net and tells them all.
+
+    A token given as JSON that does not decode is
+    `NetError::InvalidToken`. A refused load is told alike, each reason
+    of a subnet as a `NetError::CannotLoadSubnet` whose source is that
+    reason. The names a load gives that are not there are told by the
+    first of them, whose `also` holds the others; a restore tells every
+    reason in words alone.

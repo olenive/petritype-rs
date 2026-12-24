@@ -3,9 +3,11 @@
 //! Randomized action-sequence (`Vec<Op>`) tests covering:
 //! 1. Concurrent inline and gated threaded firings, reservations (`waits_for_launch`),
 //!    `launch` / `cancel` (by transition and by firing id), `pass_on`, partial/empty/failing
-//!    body outcomes, `catch_up`, `cancel_in_flight` (with abandoned bodies and pending
-//!    returns), `try_put` / `remove`, `set_param`, `switch_on` / `switch_off`, place
-//!    `capacity` & `minimum`, concurrent readers & takers, priorities, and `batch` firings.
+//!    transition function outcomes, `catch_up`, `cancel_in_flight` (with
+//!    abandoned functions and pending returns), `try_put` / `remove`,
+//!    `set_param`, `switch_on` / `switch_off`, place `capacity` &
+//!    `minimum`, concurrent readers & takers, priorities, and `batch`
+//!    firings.
 //! 2. Retries (`tries > 1`), `wait_between_tries` (zero, parameterized, doubling, and
 //!    wait functions), `ManualTime` advances, `set_param` wait reworking & wait failure,
 //!    `switched_off_when_failed`, `net_time_deadline`, and interactions with `catch_up`,
@@ -34,7 +36,7 @@ use petritype::{
 use crate::common::{config, start_time};
 use crate::support::gate::{PATIENCE, Returns};
 
-// ----- shared error type for controlled body failures ------------------------
+// ----- shared error type for controlled transition function failures ---------
 
 #[derive(Debug, Clone)]
 struct PlannedFailure(&'static str);
@@ -49,9 +51,10 @@ impl std::error::Error for PlannedFailure {}
 
 // ----- deterministic gated worker hub with RAII cleanup ----------------------
 
-/// What a gated threaded body does once released by the test harness.
+/// What a gated threaded transition function does once released by the test
+/// harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BodyAction {
+enum FunctionAction {
     Succeed,
     SucceedTwo,
     ReturnEmpty,
@@ -71,13 +74,14 @@ struct HubState {
     arrived: usize,
     active_threads: usize,
     waiting: Vec<WaitingTicket>,
-    released: BTreeMap<u64, BodyAction>,
+    released: BTreeMap<u64, FunctionAction>,
     shutdown: bool,
 }
 
-/// Coordinates threaded transition bodies deterministically using a `Condvar`,
-/// with no wall-clock sleeps. Wrapped by [`GateGuard`] so that every waiting
-/// thread is always released and drained even on `prop_assert!` failure or panic.
+/// Coordinates threaded transition functions deterministically using a
+/// `Condvar`, with no wall-clock sleeps. Wrapped by [`GateGuard`] so that
+/// every waiting thread is always released and drained even on
+/// `prop_assert!` failure or panic.
 #[derive(Default)]
 struct GateHub {
     state: Mutex<HubState>,
@@ -105,16 +109,16 @@ impl GateHub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Called by a threaded body on entry. Parks until the test explicitly
-    /// releases this ticket or shuts down the hub.
-    fn park(self: &Arc<Self>, firing: FiringId) -> BodyAction {
+    /// Called by a threaded transition function on entry. Parks until the
+    /// test explicitly releases this ticket or shuts down the hub.
+    fn park(self: &Arc<Self>, firing: FiringId) -> FunctionAction {
         let mut s = self.lock();
         s.active_threads += 1;
         let _exit = ThreadExitGuard {
             hub: Arc::clone(self),
         };
         if s.shutdown {
-            return BodyAction::Fail;
+            return FunctionAction::Fail;
         }
         let ticket = s.next_ticket;
         s.next_ticket += 1;
@@ -132,10 +136,11 @@ impl GateHub {
             !waited.timed_out(),
             "GateHub ticket {ticket} never released"
         );
-        s.released.remove(&ticket).unwrap_or(BodyAction::Fail)
+        s.released.remove(&ticket).unwrap_or(FunctionAction::Fail)
     }
 
-    /// Blocks until at least `expected` bodies have entered [`Self::park`].
+    /// Blocks until at least `expected` functions have entered
+    /// [`Self::park`].
     fn wait_arrived(&self, expected: usize) {
         let s = self.lock();
         let (s, waited) = self
@@ -146,7 +151,7 @@ impl GateHub {
         drop(s);
         assert!(
             !waited.timed_out(),
-            "expected {expected} threaded bodies to arrive at GateHub, got {got}"
+            "expected {expected} threaded functions to arrive at GateHub, got {got}"
         );
     }
 
@@ -155,7 +160,7 @@ impl GateHub {
     fn release_matching(
         &self,
         slot: usize,
-        action: BodyAction,
+        action: FunctionAction,
         mut filter: impl FnMut(FiringId) -> bool,
     ) -> Option<FiringId> {
         let mut s = self.lock();
@@ -178,7 +183,7 @@ impl GateHub {
     /// Releases every waiting ticket matching `filter`, returning how many were released.
     fn release_all_matching(
         &self,
-        action: BodyAction,
+        action: FunctionAction,
         mut filter: impl FnMut(FiringId) -> bool,
     ) -> usize {
         let mut s = self.lock();
@@ -199,18 +204,20 @@ impl GateHub {
         released_count
     }
 
-    /// Returns whether `firing` currently has a body parked at the gate.
+    /// Returns whether `firing` currently has a transition function parked
+    /// at the gate.
     fn is_parked(&self, firing: FiringId) -> bool {
         self.lock().waiting.iter().any(|w| w.firing == firing)
     }
 
     /// Releases every currently waiting ticket and marks shutdown, waiting for
-    /// all active body closures to exit so no worker thread is leaked.
+    /// all active transition function closures to exit so no worker thread
+    /// is leaked.
     fn shutdown_and_drain(&self) {
         let mut s = self.lock();
         s.shutdown = true;
         for entry in std::mem::take(&mut s.waiting) {
-            s.released.insert(entry.ticket, BodyAction::Fail);
+            s.released.insert(entry.ticket, FunctionAction::Fail);
         }
         self.changed.notify_all();
         let _ = self
@@ -291,14 +298,16 @@ struct Audit {
     initial_counts: BTreeMap<TransitionId, Counts>,
     max_firing_id: u64,
     firings: BTreeMap<u64, FiringRecord>,
-    /// Active firing ids (`u64`) that currently have an abandoned body running (multi-count
-    /// because retries could abandon a try body, then later cancel/timeout again).
-    abandoned_bodies: BTreeMap<u64, usize>,
+    /// Active firing ids (`u64`) that currently have an abandoned
+    /// transition function running (multi-count because retries could
+    /// abandon a try function, then later cancel/timeout again).
+    abandoned_functions: BTreeMap<u64, usize>,
     /// Tokens currently live (in a place or taken by an active firing).
     live_tokens: BTreeMap<TokenId, TokenLoc>,
     /// Handles handed back by `fire`/`step`/`launch`, checked on every step.
     handles: BTreeMap<u64, Firing>,
-    /// Total threaded body invocations expected to arrive at `GateHub`.
+    /// Total threaded transition function invocations expected to arrive at
+    /// `GateHub`.
     expected_arrivals: usize,
 }
 
@@ -333,7 +342,7 @@ impl Audit {
         for (tid, info) in net.transitions() {
             all_transitions.push(tid);
             initial_counts.insert(tid, net.transition_counts(tid));
-            if info.inline {
+            if info.runs == petritype::Runs::Inline {
                 inline_transitions.insert(tid);
             }
         }
@@ -345,7 +354,7 @@ impl Audit {
             initial_counts,
             max_firing_id: 0,
             firings: BTreeMap::new(),
-            abandoned_bodies: BTreeMap::new(),
+            abandoned_functions: BTreeMap::new(),
             live_tokens,
             handles: BTreeMap::new(),
             expected_arrivals: 0,
@@ -363,9 +372,9 @@ impl Audit {
     }
 
     /// Processes all events emitted since the last check, waits for any newly
-    /// launched threaded bodies to reach `hub` (if provided), validates any
-    /// `ended_returns` from `catch_up` / `cancel_in_flight`, and asserts all
-    /// post-step invariants.
+    /// launched threaded functions to reach `hub` (if provided), validates
+    /// any `ended_returns` from `catch_up` / `cancel_in_flight`, and
+    /// asserts all post-step invariants.
     fn check(
         &mut self,
         net: &mut Net,
@@ -375,7 +384,8 @@ impl Audit {
     ) -> Result<(), TestCaseError> {
         let events: Vec<Event> = net.drain_events().collect();
 
-        // Track which firings ended during this step, and which threaded bodies launched.
+        // Track which firings ended during this step, and which threaded
+        // functions launched.
         let mut ended_this_step: BTreeSet<u64> = BTreeSet::new();
         let mut threaded_launched_this_step: Vec<u64> = Vec::new();
         let mut failed_this_step: BTreeSet<u64> = BTreeSet::new();
@@ -535,7 +545,7 @@ impl Audit {
                         try_number: *try_number,
                     };
                     if *abandoned {
-                        *self.abandoned_bodies.entry(fid).or_insert(0) += 1;
+                        *self.abandoned_functions.entry(fid).or_insert(0) += 1;
                     }
                 }
                 Event::TryLaunched {
@@ -696,7 +706,7 @@ impl Audit {
                     );
                     failed_this_step.insert(fid);
                     if *abandoned {
-                        *self.abandoned_bodies.entry(fid).or_insert(0) += 1;
+                        *self.abandoned_functions.entry(fid).or_insert(0) += 1;
                     }
 
                     // Release read shares held by this firing.
@@ -739,14 +749,14 @@ impl Audit {
                 }
                 Event::FunctionReturned { firing, .. } => {
                     let fid = firing.get();
-                    let count = self.abandoned_bodies.get_mut(&fid).ok_or_else(|| {
+                    let count = self.abandoned_functions.get_mut(&fid).ok_or_else(|| {
                         TestCaseError::fail(format!(
                             "{step_label}: FunctionReturned for non-abandoned firing {firing:?}"
                         ))
                     })?;
                     *count -= 1;
                     if *count == 0 {
-                        self.abandoned_bodies.remove(&fid);
+                        self.abandoned_functions.remove(&fid);
                     }
                 }
                 Event::Switched { .. }
@@ -761,8 +771,9 @@ impl Audit {
             }
         }
 
-        // Wait for any newly spawned threaded bodies (that did not fail before spawning)
-        // to arrive at the gate so thread state is deterministic before the next step.
+        // Wait for any newly spawned threaded functions (that did not fail
+        // before spawning) to arrive at the gate so thread state is
+        // deterministic before the next step.
         if let Some(hub) = hub {
             let mut newly_spawned = 0usize;
             for fid in threaded_launched_this_step {
@@ -805,14 +816,12 @@ impl Audit {
         // 1. Trigger kept-answer checks on read queries.
         let _ = net.enabled();
         let _ = net.firable();
-        let _ = net.standing();
+        let _ = net.transition_statuses();
         let _ = net.next_due();
         let _ = net.threads_in_use();
         for &tid in &self.all_transitions {
-            let _ = net.enabling_degree(tid);
-            let _ = net.outranked_by(tid);
+            let _ = net.transition_status(tid);
             let _ = net.why_held_back(tid);
-            let _ = net.is_waiting_for_free_token(tid);
             let _ = net.is_waiting_for_thread(tid);
         }
 
@@ -914,7 +923,7 @@ impl Audit {
             step_label
         );
 
-        let expected_abandoned_total: usize = self.abandoned_bodies.values().sum();
+        let expected_abandoned_total: usize = self.abandoned_functions.values().sum();
         prop_assert_eq!(
             abandoned.len(),
             expected_abandoned_total,
@@ -1120,7 +1129,7 @@ impl Audit {
                     for h in holders {
                         if !readers.contains(&h) {
                             prop_assert!(
-                                self.abandoned_bodies.contains_key(&h),
+                                self.abandoned_functions.contains_key(&h),
                                 "{}: unexpected non-abandoned holder {} on InPlace token {:?}",
                                 step_label,
                                 h,
@@ -1399,7 +1408,7 @@ enum CoreOp {
     },
     ReleaseActiveGate {
         slot: usize,
-        action: BodyAction,
+        action: FunctionAction,
         catch_up_after: bool,
     },
     ReleaseAbandoned {
@@ -1428,13 +1437,13 @@ enum CoreOp {
     CheckSnapshot,
 }
 
-fn arb_body_action() -> impl Strategy<Value = BodyAction> {
+fn arb_function_action() -> impl Strategy<Value = FunctionAction> {
     prop_oneof![
-        3 => Just(BodyAction::Succeed),
-        2 => Just(BodyAction::SucceedTwo),
-        2 => Just(BodyAction::ReturnEmpty),
-        2 => Just(BodyAction::Fail),
-        1 => Just(BodyAction::OutputFault),
+        3 => Just(FunctionAction::Succeed),
+        2 => Just(FunctionAction::SucceedTwo),
+        2 => Just(FunctionAction::ReturnEmpty),
+        2 => Just(FunctionAction::Fail),
+        1 => Just(FunctionAction::OutputFault),
     ]
 }
 
@@ -1461,7 +1470,7 @@ fn arb_core_op() -> impl Strategy<Value = CoreOp> {
             .prop_map(|(slot, val_kind, threads)| CoreOp::LaunchReservedById { slot, val_kind, threads }),
         2 => Just(CoreOp::CancelReservedByTransition),
         2 => (0usize..4).prop_map(|slot| CoreOp::CancelReservedById { slot }),
-        6 => (0usize..4, arb_body_action(), any::<bool>())
+        6 => (0usize..4, arb_function_action(), any::<bool>())
             .prop_map(|(slot, action, catch_up_after)| CoreOp::ReleaseActiveGate {
                 slot,
                 action,
@@ -1569,8 +1578,8 @@ fn build_core_fixture(
         .priority(1.0)
         .id();
 
-    // T1: Threaded gated body with 0..=2 outputs into capped Staging, reading Shared,
-    // dynamic priority driven by `prio_boost`.
+    // T1: Threaded gated transition function with 0..=2 outputs into capped
+    // Staging, reading Shared, dynamic priority driven by `prio_boost`.
     let h1 = Arc::clone(&hub);
     let t_threaded_gate = b
         .transition(
@@ -1586,11 +1595,11 @@ fn build_core_fixture(
                   info: petritype::FiringInfo|
                   -> Result<(Vec<u32>,), PlannedFailure> {
                 match h1.park(info.id()) {
-                    BodyAction::Succeed => Ok((vec![*tok + *shared],)),
-                    BodyAction::SucceedTwo => Ok((vec![*tok, *tok + 1],)),
-                    BodyAction::ReturnEmpty => Ok((Vec::new(),)),
-                    BodyAction::Fail => Err(PlannedFailure("threaded gate fail")),
-                    BodyAction::OutputFault => Ok((vec![*tok, *tok + 1, *tok + 2],)),
+                    FunctionAction::Succeed => Ok((vec![*tok + *shared],)),
+                    FunctionAction::SucceedTwo => Ok((vec![*tok, *tok + 1],)),
+                    FunctionAction::ReturnEmpty => Ok((Vec::new(),)),
+                    FunctionAction::Fail => Err(PlannedFailure("threaded gate fail")),
+                    FunctionAction::OutputFault => Ok((vec![*tok, *tok + 1, *tok + 2],)),
                 }
             },
         )
@@ -1628,10 +1637,10 @@ fn build_core_fixture(
                     _ => 0,
                 };
                 match h2.park(info.id()) {
-                    BodyAction::Succeed => Ok((Some(tok.pass_on()), Some(boost + extra))),
-                    BodyAction::SucceedTwo => Ok((None, Some(*tok + boost + extra))),
-                    BodyAction::ReturnEmpty => Ok((None, None)),
-                    BodyAction::Fail | BodyAction::OutputFault => {
+                    FunctionAction::Succeed => Ok((Some(tok.pass_on()), Some(boost + extra))),
+                    FunctionAction::SucceedTwo => Ok((None, Some(*tok + boost + extra))),
+                    FunctionAction::ReturnEmpty => Ok((None, None)),
+                    FunctionAction::Fail | FunctionAction::OutputFault => {
                         Err(PlannedFailure("reserved fail"))
                     }
                 }
@@ -1659,9 +1668,9 @@ fn build_core_fixture(
                   -> Result<(Option<u32>,), PlannedFailure> {
                 let sum: u32 = all_shared.iter().map(|v| **v).sum();
                 match h3.park(info.id()) {
-                    BodyAction::Succeed | BodyAction::SucceedTwo => Ok((Some(*tok + sum),)),
-                    BodyAction::ReturnEmpty => Ok((None,)),
-                    BodyAction::Fail | BodyAction::OutputFault => {
+                    FunctionAction::Succeed | FunctionAction::SucceedTwo => Ok((Some(*tok + sum),)),
+                    FunctionAction::ReturnEmpty => Ok((None,)),
+                    FunctionAction::Fail | FunctionAction::OutputFault => {
                         Err(PlannedFailure("survey fail"))
                     }
                 }
@@ -1703,7 +1712,7 @@ fn build_core_fixture(
                   -> Result<(Vec<PassOn<u32>>,), PlannedFailure> {
                 assert_eq!(info.times(), Some(items.len() as u32));
                 match h5.park(info.id()) {
-                    BodyAction::Fail => Err(PlannedFailure("batch fail")),
+                    FunctionAction::Fail => Err(PlannedFailure("batch fail")),
                     _ => Ok((items.into_iter().map(Lent::pass_on).collect(),)),
                 }
             },
@@ -1859,25 +1868,25 @@ proptest! {
                     {
                         returns.next();
                         if catch_up_after {
-                            ended_returns = Some(net.catch_up());
+                            ended_returns = Some(net.catch_up().unwrap());
                         }
                     }
                 }
                 CoreOp::ReleaseAbandoned { catch_up_after } => {
                     let abandoned_ids: BTreeSet<u64> =
                         net.abandoned().into_iter().map(|a| a.firing.get()).collect();
-                    let released = hub.release_all_matching(BodyAction::Succeed, |fid| {
+                    let released = hub.release_all_matching(FunctionAction::Succeed, |fid| {
                         abandoned_ids.contains(&fid.get())
                     });
                     if released > 0 {
                         returns.take(released);
                         if catch_up_after {
-                            ended_returns = Some(net.catch_up());
+                            ended_returns = Some(net.catch_up().unwrap());
                         }
                     }
                 }
                 CoreOp::CatchUp => {
-                    ended_returns = Some(net.catch_up());
+                    ended_returns = Some(net.catch_up().unwrap());
                 }
                 CoreOp::CancelInFlight => {
                     let ended = net.cancel_in_flight();
@@ -1891,8 +1900,9 @@ proptest! {
                     ended_returns = Some(ended);
                 }
                 CoreOp::WaitSafe { slot } => {
-                    // Pick a handle whose body is NOT currently parked at GateHub
-                    // (reserved, already-ended, or already-returned) so wait never blocks on a gate.
+                    // Pick a handle whose transition function is NOT
+                    // currently parked at GateHub (reserved, already-ended,
+                    // or already-returned) so wait never blocks on a gate.
                     let candidates: Vec<Firing> = audit
                         .handles
                         .values()
@@ -1970,15 +1980,16 @@ proptest! {
             audit.check(&mut net, Some(&hub), ended_returns.as_deref(), &label)?;
         }
 
-        // Clean teardown: release any remaining parked bodies, wait for their returns,
-        // cancel everything, and audit the final quiescent state.
-        let released = hub.release_all_matching(BodyAction::Succeed, |_| true);
+        // Clean teardown: release any remaining parked functions, wait for
+        // their returns, cancel everything, and audit the final quiescent
+        // state.
+        let released = hub.release_all_matching(FunctionAction::Succeed, |_| true);
         if released > 0 {
             returns.take(released);
         }
         let final_ended = net.cancel_in_flight();
         audit.check(&mut net, Some(&hub), Some(&final_ended), "teardown cancel")?;
-        let final_catch = net.catch_up();
+        let final_catch = net.catch_up().unwrap();
         audit.check(&mut net, Some(&hub), Some(&final_catch), "teardown catch_up")?;
         prop_assert!(net.abandoned().is_empty());
         prop_assert_eq!(net.in_flight_summary().in_flight, 0);
@@ -2183,9 +2194,9 @@ fn build_tries_fixture(orders_seed: &[u32], hold_seed: &[u32]) -> TriesFixture {
                   info: petritype::FiringInfo|
                   -> Result<(Vec<u32>,), PlannedFailure> {
                 match h2.park(info.id()) {
-                    BodyAction::Fail => Err(PlannedFailure("threaded try fail")),
-                    BodyAction::OutputFault => Ok((vec![*held, *held + 1],)),
-                    BodyAction::ReturnEmpty => Ok((Vec::new(),)),
+                    FunctionAction::Fail => Err(PlannedFailure("threaded try fail")),
+                    FunctionAction::OutputFault => Ok((vec![*held, *held + 1],)),
+                    FunctionAction::ReturnEmpty => Ok((Vec::new(),)),
                     _ => Ok((vec![*held],)),
                 }
             },
@@ -2375,9 +2386,9 @@ proptest! {
                         .map(|f| f.firing.get())
                         .collect();
                     let action = match outcome % 5 {
-                        0 | 1 => BodyAction::Succeed,
-                        2 | 3 => BodyAction::Fail,
-                        _ => BodyAction::OutputFault,
+                        0 | 1 => FunctionAction::Succeed,
+                        2 | 3 => FunctionAction::Fail,
+                        _ => FunctionAction::OutputFault,
                     };
                     if hub
                         .release_matching(slot, action, |fid| active_ids.contains(&fid.get()))
@@ -2385,20 +2396,20 @@ proptest! {
                     {
                         returns.next();
                         if catch_up_after {
-                            ended_returns = Some(net.catch_up());
+                            ended_returns = Some(net.catch_up().unwrap());
                         }
                     }
                 }
                 TriesOp::ReleaseAbandoned { catch_up_after } => {
                     let abandoned_ids: BTreeSet<u64> =
                         net.abandoned().into_iter().map(|a| a.firing.get()).collect();
-                    let released = hub.release_all_matching(BodyAction::Fail, |fid| {
+                    let released = hub.release_all_matching(FunctionAction::Fail, |fid| {
                         abandoned_ids.contains(&fid.get())
                     });
                     if released > 0 {
                         returns.take(released);
                         if catch_up_after {
-                            ended_returns = Some(net.catch_up());
+                            ended_returns = Some(net.catch_up().unwrap());
                         }
                     }
                 }
@@ -2412,7 +2423,7 @@ proptest! {
                     hand.move_on(Duration::from_secs(secs));
                 }
                 TriesOp::CatchUp => {
-                    ended_returns = Some(net.catch_up());
+                    ended_returns = Some(net.catch_up().unwrap());
                 }
                 TriesOp::CancelInFlight => {
                     let ended = net.cancel_in_flight();
@@ -2425,7 +2436,8 @@ proptest! {
                 }
                 TriesOp::WaitSafe { slot } => {
                     // Safe to wait on reserved, between-tries (still clock), or ended handles
-                    // when no abandoned function holds them up and their body isn't parked.
+                    // when no abandoned function holds them up and their
+                    // transition function isn't parked.
                     let candidates: Vec<Firing> = audit
                         .handles
                         .values()
@@ -2454,7 +2466,7 @@ proptest! {
                         PauseChoice::Zero => Duration::ZERO,
                         PauseChoice::OneSec => Duration::from_secs(1),
                         PauseChoice::FiveSecs => Duration::from_secs(5),
-                        PauseChoice::OverflowMax => Duration::MAX,
+                        PauseChoice::OverflowMax => Duration::from_secs(1 << 63),
                     };
                     net.set_param("pause_secs", dur).unwrap();
                 }
@@ -2486,13 +2498,13 @@ proptest! {
         }
 
         // Clean teardown.
-        let released = hub.release_all_matching(BodyAction::Fail, |_| true);
+        let released = hub.release_all_matching(FunctionAction::Fail, |_| true);
         if released > 0 {
             returns.take(released);
         }
         let final_ended = net.cancel_in_flight();
         audit.check(&mut net, Some(&hub), Some(&final_ended), "tries teardown cancel")?;
-        let final_catch = net.catch_up();
+        let final_catch = net.catch_up().unwrap();
         audit.check(&mut net, Some(&hub), Some(&final_catch), "tries teardown catch_up")?;
         prop_assert!(net.abandoned().is_empty());
     }
@@ -2565,8 +2577,8 @@ mod serde_roundtrip {
         b.minimum(a, 1);
         b.capacity(bp, 5);
 
-        b.serializable_param("scale", scale);
-        b.serializable_param("allow", allow);
+        b.param("scale", scale);
+        b.param("allow", allow);
 
         // T0: MoveAB (inline, uses `scale`)
         b.transition(
@@ -2757,8 +2769,8 @@ mod serde_roundtrip {
                 name
             );
             prop_assert_eq!(
-                a.enabling_degree(ta),
-                b.enabling_degree(tb),
+                a.transition_status(ta).unwrap().enabling_degree,
+                b.transition_status(tb).unwrap().enabling_degree,
                 "{}: enabling_degree({}) mismatch",
                 label,
                 name

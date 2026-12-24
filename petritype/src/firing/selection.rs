@@ -6,18 +6,18 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::deep::{Busy, FiringInside};
 use crate::error::{
-    NetError, NotEnabledReason, Outranked, PathStep, SelectionFailed, SelectionFault,
+    NetError, NotEnabledReason, Outranked, PathStep, SelectionFailed, SelectionFault, TokenUse,
 };
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
-use crate::kept::{Answer, Part};
+use crate::kept::{Answer, Part, Wait};
 use crate::limits::{Unfit, held_back};
 use crate::net::{Net, slot_of};
 use crate::param::param_slot;
-use crate::place::is_read;
+use crate::place::{PlaceSlot, is_read};
 use crate::priority::Offered;
 use crate::sealed::GuardInput;
 use crate::search::{Found, search_without_limits};
-use crate::transition::TransitionSlot;
+use crate::transition::{TransitionSlot, UnderWay};
 use crate::waits::Gate;
 
 use super::in_flight::Outranker;
@@ -81,35 +81,152 @@ pub enum TieBreak {
     RoundRobin,
 }
 
-/// Where one transition stands for its net's choice, as
-/// [`Net::standing`] tells it to a reader.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Where one transition stands with respect to firing, as
+/// [`Net::transition_statuses`] and [`Net::transition_status`] tell it to a
+/// reader: everything about it, worked out once. A guard, filter, key,
+/// binding or priority function that panics is caught there and told
+/// ([`enabling_failed`](TransitionStatus::enabling_failed),
+/// [`binding_failed`](TransitionStatus::binding_failed),
+/// [`priority_failed`](TransitionStatus::priority_failed)), never let go
+/// on.
+///
+/// ```
+/// use petritype::{Lent, NetBuilder, ReadArc, TakeArc};
+///
+/// let mut b = NetBuilder::new();
+/// let light = b.place::<u32>("Light");
+/// let looks = b.place::<()>("Looks");
+/// b.seed(light, [1]);
+/// b.seed(looks, [()]);
+/// let look = b.transition("Look", (TakeArc::new(looks).named("look"), ReadArc::new(light).named("light")), (), |_: Lent<()>, _: &u32| {}).id();
+/// let change = b.transition("Change", (TakeArc::new(light).named("light"),), (), |_: Lent<u32>| {}).id();
+/// let mut net = b.build()?;
+///
+/// let reading = net.fire(look)?.expect("named");
+/// let status = net.transition_status(change).expect("a transition of the net");
+/// assert!(status.enabled && status.waiting_for_free_token);
+/// assert_eq!(status.enabling_degree, 0);
+/// net.wait(&[reading])?;
+/// let status = net.transition_status(change).expect("a transition of the net");
+/// assert!(!status.waiting_for_free_token);
+/// assert_eq!(status.enabling_degree, 1);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct Standing {
+pub struct TransitionStatus {
+    /// Whether it is enabled, by the rules in [`Net::enabled`]; false for
+    /// one whose guard, filters or key functions panicked before a binding
+    /// was found ([`enabling_failed`](TransitionStatus::enabling_failed)).
+    pub enabled: bool,
+    /// Its enabling degree: how many more of its firings could start now,
+    /// 0 where it is not enabled. The search for a binding a launch makes,
+    /// oldest tokens first, made again with the tokens each binding found
+    /// would take set aside, until none is left or its
+    /// [auto-concurrency](crate::TransitionBuilder::auto_concurrency) less
+    /// the firings in flight is reached; a transition that
+    /// [fires in batches](crate::TransitionBuilder::batch) counts batch
+    /// firings. Only tokens free now count: a token a firing in flight
+    /// reads, or an abandoned function still holds, is passed over by an
+    /// arc that takes, and one whose carried net has a firing in flight by
+    /// an arc that takes or reads. A guard, filter, key or binding function
+    /// that panics as a later firing is searched for stops the count there:
+    /// the firings counted before it, 1 or more, told
+    /// [`enabling_failed`](TransitionStatus::enabling_failed) or
+    /// [`binding_failed`](TransitionStatus::binding_failed).
+    pub enabling_degree: u32,
+    /// Whether it is enabled with an enabling degree of 0, waiting for a
+    /// free token: every binding it has fits only tokens in use, as above,
+    /// or, for an arc that takes, does not pass on every token it takes and
+    /// does not [cancel what is reserved](crate::TakeArc::cancels_reserved),
+    /// one whose carried net has a firing reserved. It can launch once such
+    /// a firing lands, a reservation is cancelled, or such a function
+    /// returns.
+    pub waiting_for_free_token: bool,
+    /// What a place's limit alone holds it back by, for a transition that
+    /// is not enabled: a limit's reason, never one for its switch, its
+    /// auto-concurrency or a shortage of tokens, which
+    /// [`Net::why_held_back`] gives too.
+    pub held_back: Option<NotEnabledReason>,
     /// The priority of the binding a launch would take, the oldest, or of
     /// a transition that waits for a free token the oldest counting the
-    /// tokens in use; `None` for a transition with no binding, and in this
-    /// reading for one whose priority or guard failed.
+    /// tokens in use; `None` for a transition with no binding, and for one
+    /// whose guard or priority failed.
     pub priority: Option<f64>,
     /// Whether it is firable: enabled, and no transition of higher priority
     /// in its net firable or with a firing in flight.
     pub firable: bool,
-    /// What holds it back by priority, for a transition that is enabled,
-    /// not firable and below a firable transition or a firing in flight, a
-    /// timed one not yet due included ([`Net::outranked_by`]).
+    /// What holds it back by priority, as the
+    /// [`Outranked`](crate::Outranked) refusal names it, for a transition
+    /// that is enabled, not firable and below a firable transition or a
+    /// firing in flight, a timed one not yet due, or whose timing failed,
+    /// included.
     pub outranked_by: Option<Outranker>,
-    /// Whether its priority function failed ([`Net::priority_failed`]).
+    /// Whether its guard or one of its filters panicked as its enabling was
+    /// worked out: as its bindings were searched for, its enabling degree
+    /// counted, or what a place's limit holds it back by looked for. Where
+    /// no binding was found before the panic, the transition is told not
+    /// enabled, at degree 0, not firable, with no priority, holding nothing
+    /// back and held back by nothing, and nothing else is told of it; where
+    /// the panic stopped the count of its enabling degree, it is told
+    /// enabled, its degree the firings counted before the panic, and as for
+    /// its binding in all else, firable, holding lower ones back and held
+    /// back (`rules/enabling.md` 7). A key function that panics as the
+    /// search reads a token's key is told so too.
+    pub enabling_failed: bool,
+    /// Whether its [binding function](crate::binding_function) failed as
+    /// its enabling was worked out: it panicked, or answered a token it was
+    /// not handed or one token twice. Such a transition is told as one whose
+    /// guard failed is, at whichever stage, but with this in place of
+    /// [`enabling_failed`](TransitionStatus::enabling_failed).
+    pub binding_failed: bool,
+    /// Whether its priority function failed, asked of the binding a launch
+    /// would take: it answered what is not a finite number, or panicked.
+    /// Such a transition is not firable, holds nothing back and is
+    /// outranked by nothing.
     pub priority_failed: bool,
-    /// For a [timed](crate::timing) transition that is enabled, since when
-    /// ([`Net::enabled_since`]).
+    /// For a [timed](crate::timing) transition that is enabled, since when:
+    /// the clock's reading when it was noted enabled, or when it was last
+    /// chosen to fire while it stayed enabled.
     pub enabled_since: Option<crate::SystemTime>,
-    /// For a timed transition that is enabled, when it is due
-    /// ([`Net::due`]): it is not firable before.
+    /// For a timed transition that is enabled, when it is due: its timing's
+    /// answer for its start. It is firable from then, priority allowing.
     pub due: Option<crate::SystemTime>,
-    /// Whether its timing failed ([`Net::timing_failed`]): it is then not
-    /// firable, as with a priority function that failed.
+    /// Whether its timing failed: it is enabled, and its timing function
+    /// failed, or a parameter its standard timing reads holds a value it
+    /// cannot use. It is then not firable and holds nothing back, and tells
+    /// its priority and what outranks it.
     pub timing_failed: bool,
 }
+
+impl TransitionStatus {
+    /// The status of a transition whose guard, one of its filters or, where
+    /// `binding`, its binding function failed as its enabling was worked
+    /// out: that alone is told.
+    fn failed_enabling(binding: bool) -> TransitionStatus {
+        TransitionStatus {
+            enabled: false,
+            enabling_degree: 0,
+            waiting_for_free_token: false,
+            held_back: None,
+            priority: None,
+            firable: false,
+            outranked_by: None,
+            enabling_failed: !binding,
+            binding_failed: binding,
+            priority_failed: false,
+            enabled_since: None,
+            due: None,
+            timing_failed: false,
+        }
+    }
+}
+
+/// Whether a transition is enabled, its enabling degree, what a place's
+/// limit holds it back by, and, where a designer's function stopped the
+/// count of its enabling degree, whether it was its binding function, as
+/// its status tells them.
+type Described = (bool, u32, Option<NotEnabledReason>, Option<bool>);
 
 /// One transition as the choice sees it.
 #[derive(Debug, Clone, Copy)]
@@ -221,8 +338,8 @@ impl Net {
     /// A token a firing in flight reads, or one whose carried net has a
     /// firing in flight, is in its place and counts here, though a launch
     /// passes it over: a transition that fits only such tokens is enabled
-    /// with an [enabling degree](Net::enabling_degree) of 0 and cannot
-    /// launch, and [`waiting`](Net::waiting) says why. One that can launch
+    /// with an [enabling degree](TransitionStatus::enabling_degree) of 0 and
+    /// cannot launch, and [`waiting`](Net::waiting) says why. One that can launch
     /// is enabled, also where only the tokens free to it let its guard
     /// pass.
     ///
@@ -232,9 +349,11 @@ impl Net {
     /// paired with no other choose through the key index alone when the
     /// transition has no designer's guard, as cheaply as one lookup.
     ///
-    /// The list is recomputed by a linear scan over the transitions each time
-    /// it is asked for, so it is always current and never has to be
-    /// invalidated. Filters and guards run during the scan.
+    /// Read from what the net keeps of each transition, worked out again
+    /// only where a change could reach it, and for a transition that reads
+    /// external state in each piece of work: the list is always current.
+    /// Filters and guards run as an answer is worked out, each asked once
+    /// of the same tokens.
     ///
     /// ```
     /// # use petritype::{Lent, NetBuilder, TakeArc};
@@ -253,34 +372,20 @@ impl Net {
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
     pub fn enabled(&self) -> Vec<TransitionId> {
-        self.begin_need();
+        let _work = self.begin_need();
         (0..self.transitions.len())
             .filter(|&index| self.kept_enabled(index))
             .map(|index| TransitionId::of(self.id, index))
             .collect()
     }
 
-    /// Whether this one transition could fire right now, by the rules in
-    /// [`enabled`](Net::enabled). An unknown id is not enabled.
-    ///
-    /// Not to be confused with [`is_switched_on`](Net::is_switched_on), which is the
-    /// on/off switch alone.
-    pub fn is_enabled(&self, transition: TransitionId) -> bool {
-        if transition.0 as usize >= self.transitions.len() {
-            return false;
-        }
-        self.begin_need();
-        self.kept_enabled(transition.0 as usize)
-    }
-
-    /// Why this transition is not [enabled](Net::is_enabled): the reason a
-    /// [`fire`](Net::fire) of it would give in its
+    /// Why this transition is not [enabled](TransitionStatus::enabled): the
+    /// reason a [`fire`](Net::fire) of it would give in its
     /// [`NetError::NotEnabled`], switched off, its auto-concurrency
     /// reached, no binding, or a place's limit, the place named; `None`
     /// for an enabled transition, and for an unknown id. It changes
-    /// nothing, and asks the guards no more than [`is_enabled`](Net::is_enabled)
-    /// and the refusal would: what a viewer shows beside a transition that
-    /// is held back.
+    /// nothing, and asks the guards no more than the refusal would: what a
+    /// viewer shows beside a transition that is held back.
     ///
     /// ```
     /// use petritype::{Lent, NetBuilder, NotEnabledReason, TakeArc};
@@ -302,7 +407,12 @@ impl Net {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn why_held_back(&self, transition: TransitionId) -> Option<NotEnabledReason> {
-        if transition.0 as usize >= self.transitions.len() || self.is_enabled(transition) {
+        let index = transition.0 as usize;
+        if index >= self.transitions.len() {
+            return None;
+        }
+        let _work = self.begin_need();
+        if self.kept_enabled(index) {
             return None;
         }
         match self.not_enabled(transition) {
@@ -317,11 +427,11 @@ impl Net {
     /// A firing is in flight from its launch until a call of the net lands
     /// it or fails it ([`wait`](Net::wait), [`catch_up`](Net::catch_up),
     /// the next [`fire`](Net::fire) or [`step`](Net::step), or a run): this
-    /// read, like every read, still lists a firing whose body has returned
-    /// or whose time is up. A transition is in flight until its last firing
-    /// in flight lands or fails. The list is what a visualiser highlights,
-    /// and what a driver waits on before it decides that a net is
-    /// quiescent: nothing is enabled and nothing is airborne.
+    /// read, like every read, still lists a firing whose transition
+    /// function has returned or whose time is up. A transition is in flight
+    /// until its last firing in flight lands or fails. The list is what a
+    /// visualiser highlights, and what a driver waits on before it decides
+    /// that a net is quiescent: nothing is enabled and nothing is airborne.
     pub fn in_flight(&self) -> Vec<TransitionId> {
         self.transitions
             .iter()
@@ -334,8 +444,8 @@ impl Net {
     /// Whether a firing of this one transition is in flight, launched: a
     /// reserved one is not. An unknown id is not in flight.
     ///
-    /// A transition with as many firings in flight or reserved as its
-    /// [auto-concurrency](crate::TransitionBuilder::auto_concurrency) is
+    /// A transition with as many firings reserved, in flight or between
+    /// tries as its [auto-concurrency](crate::TransitionBuilder::auto_concurrency) is
     /// never [enabled](Net::enabled), whatever its places hold and whatever
     /// its switch says; how many it has is its
     /// [counts](Net::transition_counts)' [`unended`](crate::Counts::unended).
@@ -343,88 +453,6 @@ impl Net {
         self.transitions
             .get(transition.0 as usize)
             .is_some_and(|slot| slot.in_flight())
-    }
-
-    /// The enabling degree of this transition: how many more of its
-    /// firings could start now. 0 for a transition that
-    /// is not [enabled](Net::enabled), and for an unknown id.
-    ///
-    /// It counts what launches would start: the search for a binding that
-    /// a launch makes, oldest tokens first, made again with the tokens each
-    /// binding found would take set aside, until no binding is left or the
-    /// [auto-concurrency](crate::TransitionBuilder::auto_concurrency) less
-    /// the firings in flight is reached. Only tokens free now count: a
-    /// token a firing in flight reads, or that an abandoned function was
-    /// handed and still holds, is passed over by an arc that takes, and one
-    /// whose carried net has a firing in flight by an arc that takes or
-    /// reads. So a transition whose arcs only such tokens satisfy is
-    /// enabled with degree 0
-    /// ([`is_waiting_for_free_token`](Net::is_waiting_for_free_token)).
-    /// At an auto-concurrency of 1 the degree is one search, the one
-    /// whether it can launch. A transition that
-    /// [fires in batches](crate::TransitionBuilder::batch) counts batch
-    /// firings, each with every token its times take set aside.
-    ///
-    /// ```
-    /// # use petritype::{Lent, NetBuilder, TakeArc};
-    /// let mut b = NetBuilder::new();
-    /// let pairs = b.place::<u32>("Socks");
-    /// let washed = b.place::<(u32, u32)>("Washed");
-    /// b.seed(pairs, [1, 2, 3, 4, 5]);
-    /// let wash = b
-    ///     .transition("Wash", (TakeArc::new(pairs).list_of(2).named("pair"),), (washed.named("washed"),), |pair: Vec<Lent<u32>>| ((*pair[0], *pair[1]),))
-    ///     .auto_concurrency(3)
-    ///     .id();
-    /// let net = b.build()?;
-    /// assert_eq!(net.enabling_degree(wash), 2, "five socks make two pairs");
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn enabling_degree(&self, transition: TransitionId) -> u32 {
-        if transition.0 as usize >= self.transitions.len() {
-            return 0;
-        }
-        self.begin_need();
-        self.kept_degree(transition.0 as usize)
-    }
-
-    /// Whether this transition is enabled with an
-    /// [enabling degree](Net::enabling_degree) of 0, waiting for a free
-    /// token: every binding it has fits only tokens in use, one that an arc
-    /// of it would take while a firing in flight reads it or an abandoned
-    /// function still holds it, one whose carried net has a firing in
-    /// flight, or one whose carried net has a firing reserved, for an arc
-    /// that takes, does not pass on every token it takes and does not
-    /// [cancel what is reserved](crate::TakeArc::cancels_reserved). It can launch
-    /// once such a firing lands, a reservation is cancelled, or such a
-    /// function returns. False for an unknown id.
-    ///
-    /// ```
-    /// use petritype::{Lent, NetBuilder, ReadArc, TakeArc};
-    ///
-    /// let mut b = NetBuilder::new();
-    /// let light = b.place::<u32>("Light");
-    /// let looks = b.place::<()>("Looks");
-    /// b.seed(light, [1]);
-    /// b.seed(looks, [()]);
-    /// let look = b.transition("Look", (TakeArc::new(looks).named("look"), ReadArc::new(light).named("light")), (), |_: Lent<()>, _: &u32| {}).id();
-    /// let change = b.transition("Change", (TakeArc::new(light).named("light"),), (), |_: Lent<u32>| {}).id();
-    /// let mut net = b.build()?;
-    ///
-    /// let reading = net.fire(look)?.expect("named");
-    /// assert!(net.is_enabled(change) && net.is_waiting_for_free_token(change));
-    /// assert_eq!(net.enabling_degree(change), 0);
-    /// net.wait(&[reading])?;
-    /// assert!(!net.is_waiting_for_free_token(change));
-    /// assert_eq!(net.enabling_degree(change), 1);
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    pub fn is_waiting_for_free_token(&self, transition: TransitionId) -> bool {
-        let index = transition.0 as usize;
-        if index >= self.transitions.len() {
-            return false;
-        }
-        self.begin_need();
-        self.kept_degree(index) == 0 && self.kept_enabled(index)
     }
 
     /// Whether the transition at `index` is enabled, from what the net
@@ -467,10 +495,14 @@ impl Net {
     }
 
     /// The enabling degree of the transition at `index`, from what the net
-    /// keeps.
-    pub(crate) fn kept_degree(&self, index: usize) -> u32 {
+    /// keeps, and, where a designer's function stopped its count, whether
+    /// it was its binding function ([`Stopped`](crate::kept::Stopped)).
+    pub(crate) fn kept_degree(&self, index: usize) -> (u32, Option<bool>) {
         self.answer(index, Part::Degree, |answer| {
-            answer.degree.expect("the degree was worked out")
+            (
+                answer.degree.expect("the degree was worked out"),
+                answer.stopped_by_binding(),
+            )
         })
         .expect("the degree asks no priority")
     }
@@ -500,11 +532,11 @@ impl Net {
 
     /// The priority of this transition now: that of the binding a launch
     /// would take, the oldest, or, for a transition that
-    /// [waits for a free token](Net::is_waiting_for_free_token), of the
-    /// oldest binding counting the tokens in use, the one that makes it
-    /// enabled. `Ok(None)` for a transition with no binding, one
-    /// that is not [enabled](Net::enabled), and for an unknown id: it has
-    /// no priority and holds nothing back.
+    /// [waits for a free token](TransitionStatus::waiting_for_free_token),
+    /// of the oldest binding counting the tokens in use, the one that makes
+    /// it enabled. `Ok(None)` for a transition with no binding, one that is
+    /// not [enabled](Net::enabled), and for an unknown id: it has no
+    /// priority and holds nothing back.
     ///
     /// ```
     /// use petritype::{Launch, Lent, NetBuilder, Priority, TakeArc};
@@ -535,38 +567,27 @@ impl Net {
         if transition.0 as usize >= self.transitions.len() {
             return Ok(None);
         }
-        self.begin_need();
+        let _work = self.begin_need();
         Ok(self.kept_ranked(transition.0 as usize)?.priority)
     }
 
-    /// Whether this transition is firable: it is [enabled](Net::enabled),
-    /// and no transition of higher [priority](crate::priority) in this
-    /// net is firable or has a firing in flight, whose priority is the
-    /// one worked out at its launch. A transition that waits for a free
-    /// token is firable too, and holds lower ones back, though it cannot
-    /// launch until a token is free. False for an unknown id.
+    /// Every firable transition, in declaration order: each
+    /// [enabled](Net::enabled) with no transition of higher
+    /// [priority](crate::priority) in this net firable or with a firing in
+    /// flight, whose priority is the one worked out at its launch. A
+    /// transition that waits for a free token is firable too, and holds
+    /// lower ones back, though it cannot launch until a token is free. They
+    /// share one priority. One transition's is its
+    /// [status](Net::transition_status)'s `firable`.
     ///
     /// # Errors
     ///
     /// [`SelectionFailed`] for the first enabled transition, in declaration
-    /// order, whose priority function answers what is not a finite number:
-    /// which transitions are firable needs every priority.
-    pub fn is_firable(&self, transition: TransitionId) -> Result<bool, SelectionFailed> {
-        if transition.0 as usize >= self.transitions.len() {
-            return Ok(false);
-        }
-        self.begin_need();
-        Ok(self.ranking()?.is_firable(transition.0 as usize))
-    }
-
-    /// Every firable transition, in declaration order, as
-    /// [`is_firable`](Net::is_firable) says. They share one priority.
-    ///
-    /// # Errors
-    ///
-    /// As [`is_firable`](Net::is_firable).
+    /// order, whose priority function answers what is not a finite number,
+    /// or whose timing failed: which transitions are firable needs every
+    /// priority. A [status](Net::transition_status) reads on.
     pub fn firable(&self) -> Result<Vec<TransitionId>, SelectionFailed> {
-        self.begin_need();
+        let _work = self.begin_need();
         Ok(self
             .ranking()?
             .firable()
@@ -579,45 +600,266 @@ impl Net {
     /// such as a viewer or a runner tells it: its priority and whether
     /// it is firable.
     ///
-    /// Where [`is_firable`](Net::is_firable) fails, this reads on: a
-    /// transition whose priority function answers what is not a finite
-    /// number, or whose guard, filters or priority function panic, is told
-    /// with no priority and not firable, and holds nothing back in this
-    /// reading, as a guard that says no would. The panic is caught here
-    /// and goes no further.
+    /// Where [`firable`](Net::firable) fails, this reads on, and no
+    /// designer's function that fails makes it fail: a transition whose
+    /// guard or filters panic, at any stage of the working-out, is told
+    /// [`enabling_failed`](TransitionStatus::enabling_failed), not enabled
+    /// where no binding was found before the panic; one whose priority
+    /// function answers what is not a finite number, or panics,
+    /// [`priority_failed`](TransitionStatus::priority_failed); one whose
+    /// timing failed, `timing_failed`. Each of those is told not firable,
+    /// and holds nothing back in this reading. The panic is caught here and
+    /// goes no further: it is kept for the piece of work, so that a choice
+    /// in it fails with the same words without asking again. One that
+    /// stopped the count of an enabling degree, a binding found, is told
+    /// beside the transition enabled for that binding, which a choice takes
+    /// asking nothing.
     ///
-    /// Each also says what outranks it ([`Net::outranked_by`]) and whether
-    /// its priority function failed ([`Net::priority_failed`]), from the
-    /// same answers.
-    pub fn standing(&self) -> Vec<Standing> {
-        self.begin_need();
+    /// Each also says whether it is enabled, its enabling degree, whether
+    /// it waits for a free token, what a place's limit holds it back by,
+    /// what outranks it, whether its priority function failed and a timed
+    /// one's wait, from the same answers: one piece of work, in which each
+    /// designer's function is asked once of the same tokens.
+    /// [`transition_status`](Net::transition_status) gives one transition's.
+    pub fn transition_statuses(&self) -> Vec<TransitionStatus> {
+        let _work = self.begin_need();
         let now = self.timed_now();
         let stood: Vec<(Ranked, Option<f64>, bool, bool)> = (0..self.transitions.len())
-            .map(|index| self.stands(index, now))
+            .map(|index| self.stands(index, now, false))
             .collect();
-        let ranking = self.ranked_all(stood.iter().map(|each| each.0).collect());
+        let described: Vec<(Option<Described>, Option<Wait>)> = (0..self.transitions.len())
+            .map(|index| (self.described(index), self.wait_of(index)))
+            .collect();
+        // One whose search for a binding failed has none, and holds nothing
+        // back; one whose enabling degree's count failed holds back as its
+        // binding does.
+        let ranking = self.ranked_all(stood.iter().map(|stood| stood.0).collect());
         let outranker = self.outranker(&ranking);
-        (0..ranking.each.len())
-            .map(|index| {
-                let (_, priority, priority_failed, timing_failed) = stood[index];
-                // By the priority it is told, so that a timed transition not
-                // yet due is held back as it will be once due.
-                let outranked = !ranking.is_firable(index)
-                    && priority
-                        .zip(ranking.top)
-                        .is_some_and(|(own, top)| own < top);
-                let wait = self.wait_of(index);
-                Standing {
-                    priority,
-                    firable: ranking.is_firable(index),
-                    outranked_by: outranker.filter(|_| outranked),
-                    priority_failed,
-                    enabled_since: wait.map(|wait| wait.start),
-                    due: wait.and_then(|wait| wait.due?.ok()),
-                    timing_failed,
-                }
-            })
+        stood
+            .into_iter()
+            .zip(described)
+            .enumerate()
+            .map(
+                |(index, ((_, priority, priority_failed, timing_failed), described))| {
+                    let (Some((enabled, enabling_degree, held_back, stopped)), wait) = described
+                    else {
+                        return TransitionStatus::failed_enabling(self.binding_failed(index));
+                    };
+                    // By the priority it is told, so that a timed transition not
+                    // yet due is held back as it will be once due, and one whose
+                    // timing failed as it will be once that answers.
+                    let outranked = !ranking.is_firable(index)
+                        && priority
+                            .zip(ranking.top)
+                            .is_some_and(|(own, top)| own < top);
+                    TransitionStatus {
+                        enabled,
+                        enabling_degree,
+                        waiting_for_free_token: enabled && enabling_degree == 0,
+                        held_back,
+                        priority,
+                        firable: ranking.is_firable(index),
+                        outranked_by: outranker.filter(|_| outranked),
+                        enabling_failed: stopped == Some(false),
+                        binding_failed: stopped == Some(true),
+                        priority_failed,
+                        enabled_since: wait.map(|wait| wait.start),
+                        due: wait.and_then(|wait| wait.due?.ok()),
+                        timing_failed,
+                    }
+                },
+            )
             .collect()
+    }
+
+    /// The status of one transition now: its entry in
+    /// [`transition_statuses`](Net::transition_statuses), worked out in a
+    /// piece of work of its own, in which its own designer's functions are
+    /// asked once and a panic among them is caught and told as there.
+    /// `None` for an unknown id.
+    ///
+    /// Whether it is firable, and what outranks it, turn on the rest of the
+    /// net, so of the other transitions it asks only those whose priority
+    /// could be above its own: none where it has no priority, being not
+    /// enabled or its guard, filters or priority having failed;
+    /// else each whose priority is a function, then of those that declare a
+    /// higher number, highest first, each until the highest firable one is
+    /// known. Of those it asks for a binding and its priority, never its
+    /// enabling degree, which holds nothing back, and of the
+    /// [timed](crate::timing) ones that read external state it notes only
+    /// those it asks.
+    ///
+    /// ```
+    /// use petritype::{Lent, NetBuilder, TakeArc};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let jobs = b.place::<u32>("Jobs");
+    /// b.seed(jobs, [1]);
+    /// let low = b.transition("Low", (TakeArc::new(jobs).named("job"),), (), |_: Lent<u32>| ()).id();
+    /// let high = b
+    ///     .transition("High", (TakeArc::new(jobs).named("job"),), (), |_: Lent<u32>| ())
+    ///     .priority(1.0)
+    ///     .id();
+    /// let net = b.build()?;
+    ///
+    /// let status = net.transition_status(low).expect("a transition of the net");
+    /// assert!(status.enabled && !status.firable);
+    /// assert_eq!(status.outranked_by.map(|by| by.transition), Some(high));
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
+    pub fn transition_status(&self, transition: TransitionId) -> Option<TransitionStatus> {
+        let index = transition.0 as usize;
+        if index >= self.transitions.len() {
+            return None;
+        }
+        let _work = self.begin_need();
+        let now = self.timed_now();
+        let (ranked, priority, priority_failed, timing_failed) = self.stands(index, now, true);
+        let Some((enabled, enabling_degree, held_back, stopped)) = self.described(index) else {
+            // Noted as any reading notes it, though no wait is told.
+            self.wait_alone(index);
+            return Some(TransitionStatus::failed_enabling(
+                self.binding_failed(index),
+            ));
+        };
+        let (firable, outranked_by) = match priority {
+            None => (false, None),
+            Some(own) => {
+                // Each timed one that reads external state is noted alone
+                // ([`wait_alone`](Net::wait_alone)).
+                let Ok(mut each) = self.ranked_above(index, own, |other| {
+                    Ok::<_, std::convert::Infallible>(self.stands(other, now, true).0)
+                });
+                each[index] = ranked;
+                let ranking = self.ranked_all(each);
+                // As in the listing, by the priority it is told.
+                let outranked =
+                    !ranking.is_firable(index) && ranking.top.is_some_and(|top| own < top);
+                (
+                    ranking.is_firable(index),
+                    self.outranker(&ranking).filter(|_| outranked),
+                )
+            }
+        };
+        let wait = self.wait_alone(index);
+        Some(TransitionStatus {
+            enabled,
+            enabling_degree,
+            waiting_for_free_token: enabled && enabling_degree == 0,
+            held_back,
+            priority,
+            firable,
+            outranked_by,
+            enabling_failed: stopped == Some(false),
+            binding_failed: stopped == Some(true),
+            priority_failed,
+            enabled_since: wait.map(|wait| wait.start),
+            due: wait.and_then(|wait| wait.due?.ok()),
+            timing_failed,
+        })
+    }
+
+    /// Whether the transition at `index` is firable and able to launch as
+    /// far as its tokens go: asked first, and of the others only those whose
+    /// priority could be above its own ([`ranked_above`](Net::ranked_above)),
+    /// none where it could not launch anyway.
+    ///
+    /// # Errors
+    ///
+    /// A priority that is not finite or a timing that failed, of a
+    /// transition asked.
+    pub(super) fn may_launch_now(&self, index: usize) -> Result<bool, SelectionFailed> {
+        let now = self.timed_now();
+        let ranked = self.ranked_gated(index, now, true)?;
+        let Some(own) = ranked.priority.filter(|_| ranked.launch) else {
+            return Ok(false);
+        };
+        let mut each =
+            self.ranked_above(index, own, |other| self.ranked_gated(other, now, true))?;
+        each[index] = ranked;
+        Ok(self.ranked_all(each).is_firable(index))
+    }
+
+    /// Every transition as the choice sees it, each asked by `ask`, but for
+    /// the transitions that cannot hold the one at `index`, of priority
+    /// `own`, back, nor change what outranks it, which are left unasked with
+    /// no binding, that one among them: what the status of one transition,
+    /// whether it waits for a thread and a fire by name ask of the others.
+    /// Asked: each whose priority is a function; then, of those that declare
+    /// a number above `own`, highest first and in declaration order among
+    /// equals, each until one at or above it is known, but one with a
+    /// transition asked before it in declaration order at that height. None
+    /// is asked its enabling degree, which holds nothing back.
+    ///
+    /// # Errors
+    ///
+    /// The first that `ask` answers.
+    fn ranked_above<E>(
+        &self,
+        index: usize,
+        own: f64,
+        mut ask: impl FnMut(usize) -> Result<Ranked, E>,
+    ) -> Result<Vec<Ranked>, E> {
+        let mut each = vec![Ranked::NONE; self.transitions.len()];
+        let mut declared: Vec<(f64, usize)> = Vec::new();
+        for (other, slot) in self.transitions.iter().enumerate() {
+            if other == index {
+                continue;
+            }
+            match slot.priority.number() {
+                None => each[other] = ask(other)?,
+                Some(number) if number > own => declared.push((number, other)),
+                Some(_) => {}
+            }
+        }
+        // Highest first: the sort is stable, so equals keep declaration order.
+        declared.sort_by(|one, other| other.0.total_cmp(&one.0));
+        let flights = self.flights_top();
+        for (number, other) in declared {
+            let level = each
+                .iter()
+                .filter_map(|ranked| ranked.priority)
+                .chain(flights)
+                .reduce(f64::max);
+            if let Some(level) = level {
+                if number < level {
+                    break;
+                }
+                if number == level
+                    && each[..other]
+                        .iter()
+                        .any(|ranked| ranked.priority == Some(level))
+                {
+                    continue;
+                }
+            }
+            each[other] = ask(other)?;
+        }
+        Ok(each)
+    }
+
+    /// Whether the transition at `index` is enabled, its enabling degree,
+    /// what a place's limit holds it back by, and whether a designer's
+    /// function stopped the count of its degree, from what the net keeps,
+    /// each worked out here if not yet; `None` where a guard, filter, key or
+    /// binding function panicked as its bindings or what a place's limit
+    /// holds it back by were worked out, now or earlier in the piece of
+    /// work, the panic caught here.
+    fn described(&self, index: usize) -> Option<Described> {
+        catch_unwind(AssertUnwindSafe(|| {
+            let enabled = self.kept_enabled(index);
+            let (degree, stopped) = self.kept_degree(index);
+            let held_back = if enabled {
+                None
+            } else {
+                self.answer(index, Part::HeldBack, |answer| {
+                    answer.held_back.clone().flatten().map(|reason| *reason)
+                })
+                .expect("what holds it back asks no priority")
+            };
+            (enabled, degree, held_back, stopped)
+        }))
+        .ok()
     }
 
     /// The transition at `index` as the choice sees it, from what the net
@@ -627,12 +869,14 @@ impl Net {
     /// no priority, the panic caught here.
     ///
     /// With it, the priority a reader is told, which a timed transition not
-    /// yet due has though it holds nothing back, and whether its timing
-    /// failed, which leaves it with no priority in the choice too.
+    /// yet due has, and one whose timing failed, though each holds nothing
+    /// back; and whether its timing failed. Where `alone`, its wait is read
+    /// as [`wait_alone`](Net::wait_alone) reads it.
     fn stands(
         &self,
         index: usize,
         now: Option<crate::SystemTime>,
+        alone: bool,
     ) -> (Ranked, Option<f64>, bool, bool) {
         let enabled = catch_unwind(AssertUnwindSafe(|| {
             self.answer(index, Part::Bindings, crate::kept::Answer::enabled)
@@ -644,7 +888,14 @@ impl Net {
             Ok(Ok(ranked)) => ranked,
             _ => return (Ranked::NONE, None, true, false),
         };
-        match now.map(|now| self.gate(index, now)) {
+        let gate = |now| {
+            if alone {
+                self.gate_alone(index, now)
+            } else {
+                self.gate(index, now)
+            }
+        };
+        match now.map(gate) {
             None | Some(Gate::Untimed) => (ranked, ranked.priority, false, false),
             Some(Gate::Due(due)) => (
                 Ranked {
@@ -658,7 +909,7 @@ impl Net {
             Some(Gate::Later(_) | Gate::NotEnabled) => {
                 (Ranked::NONE, ranked.priority, false, false)
             }
-            Some(Gate::Failed) => (Ranked::NONE, None, false, true),
+            Some(Gate::Failed) => (Ranked::NONE, ranked.priority, false, true),
         }
     }
 
@@ -683,7 +934,19 @@ impl Net {
     ///
     /// The first priority, in declaration order, that is not finite.
     pub(crate) fn ranking(&self) -> Result<Ranking, SelectionFailed> {
-        let now = self.timed_now();
+        self.ranking_at(self.timed_now())
+    }
+
+    /// [`ranking`](Net::ranking), what is due judged by `now`, the
+    /// [`timed_now`](Net::timed_now) its caller read and judges by as well.
+    ///
+    /// # Errors
+    ///
+    /// As `ranking`'s.
+    pub(crate) fn ranking_at(
+        &self,
+        now: Option<crate::SystemTime>,
+    ) -> Result<Ranking, SelectionFailed> {
         let each = (0..self.transitions.len())
             .map(|index| self.ranked_in_time(index, now))
             .collect::<Result<Vec<Ranked>, SelectionFailed>>()?;
@@ -704,21 +967,40 @@ impl Net {
         index: usize,
         now: Option<crate::SystemTime>,
     ) -> Result<Ranked, SelectionFailed> {
+        self.ranked_gated(index, now, false)
+    }
+
+    /// [`ranked_in_time`](Net::ranked_in_time), where `alone` its wait read
+    /// as [`wait_alone`](Net::wait_alone) reads it, each other timed
+    /// transition that reads external state left to be noted when next
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// As `ranked_in_time`'s.
+    fn ranked_gated(
+        &self,
+        index: usize,
+        now: Option<crate::SystemTime>,
+        alone: bool,
+    ) -> Result<Ranked, SelectionFailed> {
         let ranked = self.kept_ranked(index)?;
         let Some(now) = now.filter(|_| ranked.priority.is_some()) else {
             return Ok(ranked);
         };
-        match self.gate(index, now) {
+        let gate = if alone {
+            self.gate_alone(index, now)
+        } else {
+            self.gate(index, now)
+        };
+        match gate {
             Gate::Untimed => Ok(ranked),
             Gate::Due(due) => Ok(Ranked {
                 due: Some(due),
                 ..ranked
             }),
             Gate::Later(_) | Gate::NotEnabled => Ok(Ranked::NONE),
-            Gate::Failed => Err(SelectionFailed::new(SelectionFault::TimingFailed {
-                transition: TransitionId::of(self.id, index),
-                name: self.transitions[index].name.clone(),
-            })),
+            Gate::Failed => Err(self.timing_failed(index)),
         }
     }
 
@@ -726,18 +1008,27 @@ impl Net {
     /// flight. A reserved firing holds nothing back until its launch, nor
     /// one between tries until its next.
     fn ranked_all(&self, each: Vec<Ranked>) -> Ranking {
-        let flights = self.transitions.iter().flat_map(|slot| {
-            slot.flights
-                .iter()
-                .filter(|flight| !flight.is_waiting())
-                .map(|flight| flight.priority)
-        });
         let top = each
             .iter()
             .filter_map(|ranked| ranked.priority)
-            .chain(flights)
+            .chain(self.flights_top())
             .reduce(f64::max);
         Ranking { each, top }
+    }
+
+    /// The highest priority of a firing in flight, `None` with none. A
+    /// reserved firing holds nothing back until its launch, nor one between
+    /// tries until its next.
+    fn flights_top(&self) -> Option<f64> {
+        self.transitions
+            .iter()
+            .flat_map(|slot| {
+                slot.flights
+                    .iter()
+                    .filter(|flight| !flight.is_waiting())
+                    .map(|flight| flight.priority)
+            })
+            .reduce(f64::max)
     }
 
     /// The transition at `index` as the choice sees it, from what the net
@@ -756,12 +1047,19 @@ impl Net {
     /// priority its firing keeps, or the refusal. Not enabled, then not
     /// due ([`NotDue`](crate::NotDue)), then [outranked](Outranked), then
     /// unable to launch for tokens in use.
+    ///
+    /// It asks the transition named, and of the others only those whose
+    /// priority could be above its own ([`ranked_above`](Net::ranked_above)),
+    /// as the status of one transition does, so that a designer's function
+    /// that fails elsewhere ends it only where it could outrank the one
+    /// named; of the [timed](crate::timing) ones that read external state
+    /// it notes only those it asks.
     pub(crate) fn may_launch(&self, transition: TransitionId) -> Result<f64, NetError> {
         let index = transition.0 as usize;
         if !self.knows(transition) {
             return Err(NetError::UnknownTransition { transition });
         }
-        self.begin_need();
+        let _work = self.begin_need();
         let not_enabled = || self.not_enabled(transition);
         if let Some(priority) = self.uniform_priority() {
             if !self.kept_enabled(index) {
@@ -772,11 +1070,11 @@ impl Net {
             }
             return Ok(priority);
         }
-        let ranking = self.ranking()?;
-        let ranked = ranking.each[index];
+        let now = self.timed_now();
+        let ranked = self.ranked_gated(index, now, true)?;
         let Some(priority) = ranked.priority else {
-            if let Some(now) = self.timed_now()
-                && let Gate::Later(due) = self.gate(index, now)
+            if let Some(now) = now
+                && let Gate::Later(due) = self.gate_alone(index, now)
             {
                 return Err(NetError::NotDue(crate::error::NotDue {
                     net: self.id,
@@ -788,6 +1086,10 @@ impl Net {
             }
             return Err(not_enabled());
         };
+        let mut each =
+            self.ranked_above(index, priority, |other| self.ranked_gated(other, now, true))?;
+        each[index] = ranked;
+        let ranking = self.ranked_all(each);
         if !ranking.is_firable(index) {
             return Err(NetError::Outranked(self.outranked(transition, &ranking)));
         }
@@ -851,16 +1153,18 @@ impl Net {
     /// a reset, a read or a survey alike, whose nets have a firing in
     /// flight, at any depth, the nets of every token its oldest binding
     /// counting tokens in use would take or read (for a survey, every token
-    /// it would read). The concurrent driver launches nothing new in them,
-    /// at any depth; an outranked transition holds nothing. A transition for
-    /// which `held` is true, one that held before and was not offered to the
-    /// selector at this choice, holds on while it still waits: for a thread,
-    /// its tokens free (`can_start` false), or, on an arc that takes, for a
-    /// token that a launched firing reads or an abandoned function keeps
+    /// it would read), and of every token a reset arc's filter over all
+    /// would be handed, busy or free ([`looked_at`]). The concurrent driver
+    /// launches nothing new in them, at any depth; an outranked transition
+    /// holds nothing. A transition for which `held` is true, one that held
+    /// before and was not offered to the selector at this choice, holds on
+    /// while it still waits: for a thread, its tokens free (`can_start`
+    /// false), or, on an arc that takes, for one of those tokens that a
+    /// launched firing reads or an abandoned function keeps
     /// ([`kept_past_reservations`](Net::kept_past_reservations)). So a hold
     /// ends once the transition has been offered, is no longer firable, or
-    /// waits only for firings reserved. Nothing is held where the choice
-    /// could not be made. Each net comes with the transition that holds it.
+    /// waits only for firings reserved or between tries. Nothing is held
+    /// where the choice could not be made. Each net comes with the transition that holds it.
     pub(crate) fn holding_nets(
         &self,
         held: impl Fn(TransitionId) -> bool,
@@ -888,24 +1192,24 @@ impl Net {
             let Some(binding) = self.kept_enabling(index) else {
                 continue;
             };
-            let chosen = || {
+            let looked = || {
                 slot.inputs
                     .iter()
-                    .zip(&binding)
-                    .filter(|((_, kind), _)| !kind.inhibits())
-                    .filter_map(|(&(place, kind), chosen)| {
+                    .enumerate()
+                    .filter(|(_, (_, kind))| !kind.inhibits())
+                    .filter_map(|(arc, &(place, kind))| {
                         let holder = slot_of(&self.places, place)?;
-                        Some((place, kind, holder, chosen.positions()))
+                        Some((place, kind, holder, looked_at(slot, &binding, arc, holder)))
                     })
             };
             let waits =
-                free || chosen().any(|(_, _, holder, positions)| {
+                free || looked().any(|(_, _, holder, positions)| {
                     holder.meta.nested.is_some()
                         && positions
                             .into_iter()
                             .any(|at| Busy::nets().holds(holder, at))
                 }) || before
-                    && chosen().any(|(place, kind, holder, positions)| {
+                    && looked().any(|(place, kind, holder, positions)| {
                         kind.consumes()
                             && positions.into_iter().any(|at| {
                                 holder.tokens.get(at).is_some_and(|(token, value)| {
@@ -916,7 +1220,7 @@ impl Net {
             if !waits {
                 continue;
             }
-            for (_, _, holder, positions) in chosen() {
+            for (_, _, holder, positions) in looked() {
                 let Some(nested) = holder.meta.nested else {
                     continue;
                 };
@@ -936,103 +1240,169 @@ impl Net {
     }
 
     /// Why a transition that is enabled cannot launch now, naming the first
-    /// firing that holds a token of its binding, arcs in declaration order:
-    /// one that reads a token an arc of it would take
-    /// ([`NetError::TokensBeingRead`]), or one in the net a token it would
-    /// take or read carries ([`NetError::CarrierBusy`]): in flight, or else,
-    /// for an arc that takes and does not pass on every token it takes,
-    /// reserved.
+    /// firing that holds a token of its binding, arcs in declaration order,
+    /// each arc's tokens oldest first: one that reads a token an arc of it
+    /// would take ([`NetError::TokensBeingRead`]), or one in the net a token
+    /// it would take or read carries ([`NetError::CarrierBusy`]): in flight,
+    /// or else, for an arc that takes and does not pass on every token it
+    /// takes, reserved or between tries. A reset arc whose filter is handed the tokens is
+    /// judged by every token the arcs of a number on its place leave, those
+    /// it would take first. Where none of those is in use, as where a filter
+    /// over all answers otherwise once a busy carrier is left out, the
+    /// first token at one of its places whose nets have such a firing;
+    /// where none is, which no state reaches, it is told as not enabled.
     pub(crate) fn cannot_launch(&self, transition: TransitionId) -> NetError {
-        let slot = &self.transitions[transition.0 as usize];
-        let name = slot.name.clone();
-        let found = self.kept_enabling(transition.0 as usize);
-        let held = found.and_then(|found| {
-            slot.inputs
-                .iter()
-                .zip(&found)
-                .enumerate()
-                .filter(|(_, ((_, kind), _))| !kind.inhibits())
-                .find_map(|(arc, (&(place, kind), chosen))| {
-                    let holder = slot_of(&self.places, place)?;
-                    // An arc that takes waits for a reservation too, unless
-                    // it is whole or cancels what is reserved.
-                    let through = slot.whole.get(arc).copied().unwrap_or(false)
-                        || slot.cancels_reserved.get(arc).copied().unwrap_or(false);
-                    let over_reserved = kind.consumes() && !through;
-                    chosen
-                        .positions()
-                        .into_iter()
-                        .filter_map(|at| holder.tokens.get(at))
-                        .find_map(|(token, value)| {
-                            if kind.consumes() && is_read(value) {
-                                return Some(Held::Read(place, *token));
-                            }
-                            let nested = holder.meta.nested?;
-                            let nets = (nested.nets)(&**value);
-                            let in_flight = nets.iter().find_map(|(net, inner)| {
-                                Some((*net, *inner, inner.first_in_flight_deep()?, false))
-                            });
-                            let reserved_inside = || {
-                                nets.iter().find_map(|(net, inner)| {
-                                    Some((*net, *inner, inner.first_reserved_deep()?, true))
-                                })
-                            };
-                            let busy =
-                                in_flight.or_else(|| over_reserved.then(reserved_inside).flatten());
-                            let (net, carrier, mut inside, reserved) = busy?;
-                            let step = PathStep::Token {
-                                place,
-                                token: *token,
-                                net: net.to_owned(),
-                            };
-                            inside.path.insert(0, step);
-                            Some(Held::Inside {
-                                inside,
-                                reserved,
-                                place,
-                                carrier: carrier.display_name(),
-                                takes: kind.consumes(),
-                            })
-                        })
-                })
-        });
-        match held {
-            Some(Held::Read(place, token)) => {
-                let (reader, path) = self.reader_of(place, token);
+        let name = self.transitions[transition.0 as usize].name.clone();
+        match self.token_in_use(transition) {
+            Some(Held::Read(place, token, takes)) => {
+                // A firing that reads it, or whose abandoned function keeps
+                // it, here or, at a port, in the subnet.
+                let found = self.token_holder(place, token);
+                let path = found
+                    .as_ref()
+                    .and_then(|found| found.holder.path.clone())
+                    .unwrap_or_default();
                 NetError::TokensBeingRead {
                     transition,
                     name,
-                    reader,
+                    reader: found
+                        .as_ref()
+                        .map(|found| (found.holder.transition, found.holder.name.as_str().into())),
+                    firing: found.as_ref().map(|found| found.holder.firing),
+                    abandoned: found.as_ref().and_then(|found| found.abandoned),
                     names: self.way_names(&path),
                     path,
+                    takes,
                 }
             }
             Some(Held::Inside {
                 inside,
-                reserved,
                 place,
                 carrier,
-                takes,
+                carrier_id,
+                token_use,
             }) => NetError::CarrierBusy {
                 transition,
                 name,
-                names: Box::new(crate::error::CarrierNames {
-                    place: self.place_name(place),
-                    net: inside.net_name,
+                names: Box::new(crate::error::CarrierNames::new(
+                    self.place_name(place),
+                    (inside.net, inside.net_name),
                     // Named where the firing is in a net inside it.
-                    carrier: (inside.path.len() > 1).then_some(carrier),
-                }),
+                    (inside.path.len() > 1).then_some((carrier_id, carrier)),
+                )),
                 net: inside.net,
                 busy: inside.transition,
                 busy_name: inside.name,
                 path: inside.path,
-                takes,
-                reserved,
+                token_use,
+                reserved: inside.under_way == UnderWay::Reserved,
+                between_tries: inside.under_way == UnderWay::BetweenTries,
             },
-            // Nothing of its binding is held, so a guard answered otherwise
-            // when it was asked again.
+            // Nothing at its places is in use. No state reaches this: one
+            // working-out finds a transition enabled and unable to launch
+            // only where a token it could use is in use.
             None => self.not_enabled(transition),
         }
+    }
+
+    /// The first token of `transition`'s binding a launch passes over for
+    /// a firing that holds it, as [`cannot_launch`](Net::cannot_launch)
+    /// names it, and why: a token being read, with whether the transition
+    /// would take it, or one whose nets have a firing in flight, reserved or
+    /// between tries; `None` where no token at its places is in use.
+    pub(crate) fn token_in_use(&self, transition: TransitionId) -> Option<Held> {
+        let slot = &self.transitions[transition.0 as usize];
+        let found = self.kept_enabling(transition.0 as usize);
+        // Each arc that takes or reads, in declaration order, with its place.
+        let arcs = || {
+            slot.inputs
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, kind))| !kind.inhibits())
+                .filter_map(|(arc, &(place, _))| Some((arc, slot_of(&self.places, place)?)))
+        };
+        found.as_ref().and_then(|found| {
+            arcs()
+                .find_map(|(arc, holder)| {
+                    let taken = found[arc].positions();
+                    // Its filter over all is handed no token in use, so it
+                    // cannot say it would not take one.
+                    let handed: Vec<usize> = looked_at(slot, found, arc, holder)
+                        .into_iter()
+                        .filter(|at| !taken.contains(at))
+                        .collect();
+                    let tokens = taken
+                        .iter()
+                        .map(|&at| (at, Role::Chosen))
+                        .chain(handed.into_iter().map(|at| (at, Role::Handed)));
+                    self.first_token_in_use(slot, arc, holder, tokens)
+                })
+                .or_else(|| {
+                    arcs().find_map(|(arc, holder)| {
+                        let tokens = (0..holder.tokens.len()).map(|at| (at, Role::AtPlace));
+                        self.first_token_in_use(slot, arc, holder, tokens)
+                    })
+                })
+        })
+    }
+
+    /// The first of `tokens`, positions in `holder`, the place of the input
+    /// arc at `arc` of `slot`, each with what it is to the transition, that
+    /// is in use to that arc ([`cannot_launch`](Net::cannot_launch)): being read,
+    /// to an arc that takes a token of its binding or one its filter would
+    /// be handed; carrying a net with a firing in flight, at any depth; or,
+    /// to an arc that takes and neither passes on every token it takes nor
+    /// cancels what is reserved, one with a firing reserved or between tries.
+    fn first_token_in_use(
+        &self,
+        slot: &TransitionSlot,
+        arc: usize,
+        holder: &PlaceSlot,
+        tokens: impl IntoIterator<Item = (usize, Role)>,
+    ) -> Option<Held> {
+        let (place, kind) = slot.inputs[arc];
+        // An arc that takes waits for a reservation too, unless it is whole
+        // or cancels what is reserved.
+        let through = slot.whole.get(arc).copied().unwrap_or(false)
+            || slot.cancels_reserved.get(arc).copied().unwrap_or(false);
+        let over_reserved = kind.consumes() && !through;
+        tokens
+            .into_iter()
+            .filter_map(|(at, role)| Some((holder.tokens.get(at)?, role)))
+            .find_map(|((token, value), role)| {
+                if kind.consumes() && role != Role::AtPlace && is_read(value) {
+                    return Some(Held::Read(place, *token, role == Role::Chosen));
+                }
+                let nested = holder.meta.nested?;
+                let nets = (nested.nets)(&**value);
+                let in_flight = nets
+                    .iter()
+                    .find_map(|(net, inner)| Some((*net, *inner, inner.first_in_flight_deep()?)));
+                let waiting_inside = || {
+                    nets.iter()
+                        .find_map(|(net, inner)| Some((*net, *inner, inner.first_waiting_deep()?)))
+                };
+                let busy = in_flight.or_else(|| over_reserved.then(waiting_inside).flatten());
+                let (net, carrier, mut inside) = busy?;
+                let step = PathStep::Token {
+                    place,
+                    token: *token,
+                    net: net.to_owned(),
+                };
+                inside.path.insert(0, step);
+                Some(Held::Inside {
+                    inside,
+                    place,
+                    carrier: carrier.display_name(),
+                    carrier_id: carrier.id(),
+                    token_use: match role {
+                        Role::Chosen if kind.consumes() => TokenUse::Take,
+                        Role::Chosen => TokenUse::Read,
+                        Role::Handed => TokenUse::Handed,
+                        Role::AtPlace => TokenUse::AtPlace,
+                    },
+                })
+            })
     }
 
     /// The refusal of `transition`, which is not enabled, with why: the
@@ -1047,8 +1417,11 @@ impl Net {
                 auto_concurrency: slot.auto_concurrency,
             }
         } else {
-            self.held_back_by_limits(slot)
-                .unwrap_or(NotEnabledReason::NoBinding)
+            self.answer(transition.0 as usize, Part::HeldBack, |answer| {
+                answer.held_back.clone().flatten().map(|reason| *reason)
+            })
+            .expect("what holds it back asks no priority")
+            .unwrap_or(NotEnabledReason::NoBinding)
         };
         NetError::NotEnabled {
             transition,
@@ -1059,22 +1432,22 @@ impl Net {
 
     /// The place's limit that holds `slot` back, where a binding would fire
     /// were no limit looked at; `None` where a shortage of tokens holds it
-    /// back, or nothing does.
-    fn held_back_by_limits(&self, slot: &TransitionSlot) -> Option<NotEnabledReason> {
+    /// back, or nothing does. A stage of its working-out, which asks
+    /// nothing `notes` hold.
+    pub(crate) fn held_back_by_limits(
+        &self,
+        slot: &TransitionSlot,
+        notes: &std::cell::RefCell<crate::search::Notes>,
+    ) -> Option<NotEnabledReason> {
         if !slot.limited {
             return None;
         }
-        let found = search_without_limits(
-            &self.places,
-            &self.params,
-            &self.index,
-            slot,
-            Busy::enabling(),
-        )?;
+        let found = search_without_limits(self, slot, Busy::enabling(), notes)?;
         let input = |arc: usize| slot.input_names[arc].clone();
         Some(
             match held_back(
                 &self.places,
+                &self.params,
                 slot,
                 &found,
                 &self.held_room(),
@@ -1121,6 +1494,14 @@ impl Net {
                     from_name: self.place_name(from),
                     token,
                     net,
+                    net_name: self
+                        .nested(from, token)
+                        .and_then(|nets| {
+                            nets.into_iter()
+                                .find(|(_, inner)| inner.id() == net)
+                                .map(|(_, inner)| inner.display_name())
+                        })
+                        .unwrap_or_else(|| format!("{net:?}")),
                     place,
                     name,
                     room,
@@ -1130,13 +1511,47 @@ impl Net {
         )
     }
 
+    /// Of this net's own [timed](crate::timing) transitions enabled and due
+    /// at `at`, the index of the one its choice comes to first once the
+    /// clock reads `at`: of those of the highest priority, in declaration
+    /// order, the tie-break's ([`TieBreak`]). A selector is not asked.
+    /// `None` where none is due then.
+    pub(crate) fn timed_first_at(&self, at: crate::SystemTime) -> Option<usize> {
+        let now = self.timed_now()?;
+        let due: Vec<(usize, Option<f64>)> = (0..self.transitions.len())
+            .filter(|&index| {
+                // Due already where the clock has moved on since `at` was read.
+                matches!(self.gate(index, now), Gate::Later(due) | Gate::Due(due) if due == at)
+            })
+            .map(|index| {
+                let priority = self
+                    .kept_ranked(index)
+                    .ok()
+                    .and_then(|ranked| ranked.priority);
+                (index, priority)
+            })
+            .collect();
+        let top = due
+            .iter()
+            .filter_map(|&(_, priority)| priority)
+            .reduce(f64::max);
+        let offered: Vec<TransitionId> = due
+            .iter()
+            .filter(|&&(_, priority)| priority == top)
+            .map(|&(index, _)| TransitionId::new(index as u32))
+            .collect();
+        let first = *offered.first()?;
+        Some(tie_broken(self, first, &offered).0 as usize)
+    }
+
     // ----- selection ------------------------------------------------------
 
     /// The net's own choice of one firing, taken to be fired: among the
-    /// firable transitions that can launch now and whose body `can_start`,
-    /// which share one priority, the selector's answer, or the tie-break's,
-    /// which moves the [round robin](TieBreak::RoundRobin)'s cursor. With
-    /// the choice, what was offered, in declaration order, for the hold
+    /// firable transitions that can launch now and whose transition
+    /// function `can_start`, which share one priority, the selector's
+    /// answer, or the tie-break's, which moves the [round
+    /// robin](TieBreak::RoundRobin)'s cursor. With the choice, what was
+    /// offered, in declaration order, for the hold
     /// ([`set_holds`](Net::set_holds)). `Ok(None)` when nothing is offered,
     /// with what was, none.
     ///
@@ -1169,7 +1584,7 @@ impl Net {
     /// it starts: the firable transitions, which share one priority, in
     /// declaration order, and that priority. `None` when none is firable.
     pub(crate) fn step_members(&self) -> Result<Option<(Vec<TransitionId>, f64)>, SelectionFailed> {
-        self.begin_need();
+        let _work = self.begin_need();
         if let Some(priority) = self.uniform_priority() {
             let members = self.launchable();
             return Ok((!members.is_empty()).then_some((members, priority)));
@@ -1246,7 +1661,7 @@ impl Net {
     }
 
     /// The net's own choice now, without taking it: what an unnamed
-    /// [`fire`](Net::fire) would launch here, with the capacity left out.
+    /// [`fire`](Net::fire) would launch here, with the thread limit left out.
     /// Nothing moves, not even the round robin's cursor.
     #[cfg_attr(
         not(test),
@@ -1258,13 +1673,13 @@ impl Net {
     }
 
     /// What the choice is offered now: the firable transitions that can
-    /// launch and whose body `can_start`, in declaration order, and the
-    /// priority they share.
+    /// launch and whose transition function `can_start`, in declaration
+    /// order, and the priority they share.
     fn offer(
         &self,
         can_start: &dyn Fn(&Net, TransitionId) -> bool,
     ) -> Result<(Vec<TransitionId>, f64), SelectionFailed> {
-        self.begin_need();
+        let _work = self.begin_need();
         let (offered, priority) = match self.uniform_priority() {
             Some(priority) => (self.launchable(), priority),
             None => {
@@ -1282,7 +1697,8 @@ impl Net {
         Ok((offered, priority))
     }
 
-    /// The choice itself, written once: the selector, or the tie-break,
+    /// The choice itself, written once: the selector, asked once of the same
+    /// transitions and parameters within a piece of work, or the tie-break,
     /// over the transitions offered, and the check that the answer is one
     /// of them.
     fn select_from(
@@ -1295,6 +1711,49 @@ impl Net {
         let Some(selector) = &self.selector else {
             return Ok(Some(tie_broken(self, first, offered)));
         };
+        let answer = self.kept.shared_answers.once(
+            selector.id(),
+            self.clock.works_under_way().as_ref(),
+            || {
+                let params = selector
+                    .asks()
+                    .iter()
+                    .cloned()
+                    .map(crate::shared_answers::Part::Param);
+                let offered = crate::shared_answers::Part::Offered(offered.to_vec());
+                (std::iter::once(offered).chain(params).collect(), Vec::new())
+            },
+            || self.ask_selector(selector, offered),
+        );
+        let named = || {
+            offered
+                .iter()
+                .map(|&transition| (transition, self.transition_name(transition)))
+                .collect()
+        };
+        match answer {
+            Some(chosen) if offered.contains(&chosen) => Ok(Some(chosen)),
+            Some(chosen) => Err(SelectionFailed::new(SelectionFault::NotOffered {
+                chosen,
+                name: self
+                    .transitions
+                    .get(chosen.0 as usize)
+                    .map(|slot| slot.name.clone()),
+                offered: named(),
+            })),
+            None => Err(SelectionFailed::new(SelectionFault::Declined {
+                offered: named(),
+            })),
+        }
+    }
+
+    /// What `selector` answers, handed the transitions offered and the
+    /// parameters it asks for.
+    fn ask_selector(
+        &self,
+        selector: &crate::priority::Selector,
+        offered: &[TransitionId],
+    ) -> Option<TransitionId> {
         let listed: Vec<Offered<'_>> = offered
             .iter()
             .map(|&transition| Offered {
@@ -1313,40 +1772,74 @@ impl Net {
                 )
             })
             .collect();
-        let named = || {
-            offered
-                .iter()
-                .map(|&transition| (transition, self.transition_name(transition)))
-                .collect()
-        };
-        match selector.choose(&listed, &inputs) {
-            Some(chosen) if offered.contains(&chosen) => Ok(Some(chosen)),
-            Some(chosen) => Err(SelectionFailed::new(SelectionFault::NotOffered {
-                chosen,
-                name: self
-                    .transitions
-                    .get(chosen.0 as usize)
-                    .map(|slot| slot.name.clone()),
-                offered: named(),
-            })),
-            None => Err(SelectionFailed::new(SelectionFault::Declined {
-                offered: named(),
-            })),
-        }
+        selector.choose(&listed, &inputs)
     }
 }
 
-/// What holds a token of a binding: a firing that reads it, or a firing in
-/// flight, or reserved, in a net it carries, with the place, the name of the
-/// net the token carries, and whether the arc takes it.
-enum Held {
-    Read(PlaceId, TokenId),
+/// The tokens of `holder`, the place of the input arc at `arc` of `slot`,
+/// by position, oldest first, whose use bears on that arc in the binding
+/// `found`: those it chose; or, for a reset arc whose filter is handed the
+/// tokens ([`FilterOverAll`](crate::filter::FilterOverAll)), which cannot be
+/// asked of a token it is not handed, every token the arcs of a number on
+/// its place leave, a survey arc there reading only what it leaves.
+fn looked_at(slot: &TransitionSlot, found: &Found, arc: usize, holder: &PlaceSlot) -> Vec<usize> {
+    let (place, kind) = slot.inputs[arc];
+    let over_all = kind.takes_every()
+        && slot.filters[arc]
+            .as_ref()
+            .is_some_and(|filter| filter.over_all().is_some());
+    if !over_all {
+        return found[arc].positions();
+    }
+    let others: Vec<usize> = slot
+        .inputs
+        .iter()
+        .zip(found)
+        .enumerate()
+        .filter(|&(other, ((at, kind), _))| {
+            other != arc && *at == place && !matches!(kind.count, crate::arc::Count::All { .. })
+        })
+        .flat_map(|(_, (_, chosen))| chosen.positions())
+        .collect();
+    (0..holder.tokens.len())
+        .filter(|at| !others.contains(at))
+        .collect()
+}
+
+/// What a token a transition cannot launch for is to it: one its binding
+/// chose, one its reset arc's filter over all would be handed, or another
+/// at one of its places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Chosen,
+    Handed,
+    AtPlace,
+}
+
+/// What holds a token a transition cannot launch for: a firing that reads
+/// it, with whether the arc would take it rather than hand it its filter,
+/// or a firing in flight, reserved or between tries in a net it carries, with the place,
+/// the name of the net the token carries and what the transition would do
+/// with it.
+/// A token a launch passes over for a firing that holds it
+/// ([`Net::token_in_use`]).
+pub(crate) enum Held {
+    /// The token of this place, read by a firing, which the transition
+    /// would take (`true`) or its filter over all be handed (`false`).
+    Read(PlaceId, TokenId, bool),
+    /// A token whose nets have a firing in flight, reserved or between tries.
     Inside {
+        /// That firing, and the way down to its net from the transition's,
+        /// the token's step first.
         inside: FiringInside,
-        reserved: bool,
+        /// The token's place, as the transition names it.
         place: PlaceId,
+        /// The name of the net the token carries.
         carrier: String,
-        takes: bool,
+        /// Its id.
+        carrier_id: NetId,
+        /// What the transition would do with the token.
+        token_use: TokenUse,
     },
 }
 
@@ -1567,7 +2060,11 @@ mod tests {
         let none = |_: TransitionId| false;
         let every = |_: TransitionId| true;
 
-        assert!(net.is_waiting_for_free_token(unload));
+        assert!(
+            net.transition_status(unload)
+                .unwrap()
+                .waiting_for_free_token
+        );
         assert_eq!(
             net.holding_nets(none, every),
             [],
@@ -1583,7 +2080,7 @@ mod tests {
         );
         net.switch_off(unload).unwrap();
         net.switch_on(watch).unwrap();
-        assert!(net.is_waiting_for_free_token(watch));
+        assert!(net.transition_status(watch).unwrap().waiting_for_free_token);
         assert_eq!(
             net.holding_nets(none, every),
             [(watch, ship_id)],
@@ -1591,7 +2088,7 @@ mod tests {
         );
         net.switch_off(watch).unwrap();
         net.switch_on(count).unwrap();
-        assert!(net.is_waiting_for_free_token(count));
+        assert!(net.transition_status(count).unwrap().waiting_for_free_token);
         assert_eq!(
             net.holding_nets(none, every),
             [(count, ship_id)],
@@ -1618,7 +2115,11 @@ mod tests {
             )
             .id();
         let net = b.build().expect("a harbour at rest");
-        assert!(!net.is_waiting_for_free_token(unload));
+        assert!(
+            !net.transition_status(unload)
+                .unwrap()
+                .waiting_for_free_token
+        );
         assert_eq!(
             net.holding_nets(none, every),
             [],
@@ -1695,7 +2196,10 @@ mod tests {
                 net.cancel_in_flight();
                 assert_eq!(net.abandoned().len(), 1, "{reader:?}");
             }
-            assert!(net.is_waiting_for_free_token(eat), "{reader:?}");
+            assert!(
+                net.transition_status(eat).unwrap().waiting_for_free_token,
+                "{reader:?}"
+            );
             let before = |transition: TransitionId| transition == eat;
             let expected = if reader == Reader::Reserved {
                 vec![]
@@ -1713,6 +2217,81 @@ mod tests {
             }
             drop(firing);
         }
+    }
+
+    /// The refusal for a token an abandoned function keeps names that
+    /// firing by its number, why its function was abandoned, and why the
+    /// transition waits, as what the net waits for does: `Look`, cancelled,
+    /// keeps the token `Change` would take, until its function returns. A
+    /// named fire meets the abandoned function first.
+    #[test]
+    fn a_refusal_for_a_token_an_abandoned_function_keeps_says_so() {
+        use std::sync::{Arc, Barrier};
+
+        use crate::event::FailureKind;
+        use crate::{Launch, ReadArc};
+
+        let (started, gate) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        let (starts, held) = (Arc::clone(&started), Arc::clone(&gate));
+        let mut b = NetBuilder::new();
+        let bay = b.place::<u32>("Bay");
+        b.seed(bay, [1]);
+        let change = b
+            .transition(
+                "Change",
+                (TakeArc::new(bay).named("n"),),
+                (),
+                |_: Lent<u32>| (),
+            )
+            .id();
+        let look = b
+            .transition(
+                "Look",
+                (ReadArc::new(bay).named("n"),),
+                (),
+                move |_: &u32| {
+                    starts.wait();
+                    held.wait();
+                },
+            )
+            .id();
+        let mut net = b.build().expect("a bay");
+        let firing = net.fire_with(look, Launch::default()).unwrap().unwrap();
+        started.wait();
+        net.cancel_in_flight();
+        assert_eq!(net.abandoned().len(), 1);
+
+        let refused = net.cannot_launch(change);
+        assert!(
+            matches!(
+                &refused,
+                NetError::TokensBeingRead {
+                    reader: Some((reader, _)),
+                    firing: Some(id),
+                    abandoned: Some(FailureKind::Cancelled),
+                    takes: true,
+                    ..
+                } if *reader == look && *id == firing.id()
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "transition \"Change\" waits for a free token: the function of firing {} of \
+                 transition \"Look\", abandoned when its firing was cancelled, was handed a \
+                 token it would take, until it returns, and a firing that ran out of time, \
+                 passed its deadline or was cancelled keeps every token it was handed in use, \
+                 those put back included, while its function, abandoned, has not returned. \
+                 Make the change once the function has returned",
+                firing.id()
+            )
+        );
+        assert!(matches!(
+            net.fire(change),
+            Err(NetError::FunctionStillRunning(_))
+        ));
+        gate.wait();
     }
 
     /// [`Net::select`] asks the net's selector, so a rule that no caller

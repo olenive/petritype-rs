@@ -2,13 +2,13 @@
 //! possible: [`Templates`], `Serialize` and `Deserialize` for [`Net`], and
 //! [`Net::duplicate`] (DESIGN §6.6, `serde` feature).
 //!
-//! A `Net` cannot be written out whole: its bodies, guards and priorities
-//! are closures. What can be written is which function built it and what
-//! has happened to it since (the marking, the parameters, the switches),
-//! and that is enough to get it back, by calling the function again and
-//! putting the rest in. A *template* is such a function registered under a
-//! name, and a net built through one is *stamped* with it, so the net knows
-//! how to be rebuilt without a registry in hand.
+//! A `Net` cannot be written out whole: its transition functions, guards
+//! and priorities are closures. What can be written is which function built
+//! it and what has happened to it since (the marking, the parameters, the
+//! switches), and that is enough to get it back, by calling the function
+//! again and putting the rest in. A *template* is such a function
+//! registered under a name, and a net built through one is *stamped* with
+//! it, so the net knows how to be rebuilt without a registry in hand.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -18,12 +18,16 @@ use std::sync::Arc;
 
 use serde::de::Error as _;
 use serde::ser::Error as _;
+use serde_json::{Map, Value};
 
-use crate::command::JsonCommand;
-use crate::error::{CommandError, NetError, TemplateError};
+use crate::error::{NetError, TemplateError};
+use crate::ids::FiringId;
+use crate::load::{BUILT_WITH, Form};
 use crate::marking::Marking;
 use crate::net::Net;
-use crate::param::param_slot_index;
+use crate::param::{ParamSlot, param_slot, param_slot_index};
+use crate::place::ErasedToken;
+use crate::said::{words_of_a_load, words_without_ids};
 use crate::transition::Counts;
 
 /// What a template's factory is given: parameters by name, as JSON.
@@ -45,11 +49,12 @@ type BoxedError = Box<dyn Error + Send + Sync>;
 ///
 /// A template is how a net that lives inside a token is saved and restored,
 /// and how it is copied: a [`Net`] cannot be cloned or written out whole,
-/// because its bodies are closures, but the function that built it can be
-/// called again. A net built with [`build`](Templates::build) is *stamped*:
-/// it remembers the template's name, the [`Params`] it was given and the
-/// factory itself, so that [`Net::duplicate`] and `Serialize` need no registry.
-/// Restoring does, since a saved net is only text, and finds one through
+/// because its transition functions are closures, but the function that
+/// built it can be called again. A net built with
+/// [`build`](Templates::build) is *stamped*: it remembers the template's
+/// name, the [`Params`] it was given and the factory itself, so that
+/// [`Net::duplicate`] and `Serialize` need no registry. Restoring does,
+/// since a saved net is only text, and finds one through
 /// [`scope`](Templates::scope).
 ///
 /// ```
@@ -111,12 +116,13 @@ impl Templates {
     /// [`NetBuilder::build`](crate::NetBuilder::build), a `String`, a type
     /// of the author's own.
     ///
-    /// When a saved net is restored, its factory is given the net's saved
-    /// parameters (those given with
-    /// [`serializable_param`](crate::NetBuilder::serializable_param), by
-    /// name), and each is then set again over what the factory built, so a
-    /// value changed at run time wins. A factory therefore reads what it
-    /// needs from its net's own saved parameters, with a default for each.
+    /// When a net is built again, from a save or as a duplicate, its factory
+    /// is given the values the net's parameters had as it was built
+    /// ([`Net::param_built_with`]), by name, and the present ones are then
+    /// set over what it built. A factory therefore reads what it needs from
+    /// its net's own parameters, with a default for each, and builds the net
+    /// with the values it is handed: one that builds it with another value
+    /// of a parameter is refused ([`NetError::BuiltOtherwise`]).
     pub fn register<F, E>(&mut self, name: impl Into<String>, factory: F) -> &mut Self
     where
         F: Fn(&Params) -> Result<Net, E> + Send + Sync + 'static,
@@ -192,29 +198,32 @@ impl Templates {
     }
 
     /// A net from its saved JSON (`Net`'s `Serialize` form,
-    /// `{"template", "marking", "params", "switched_on", "counts"}`),
-    /// rebuilt from this registry: [`scope`](Templates::scope) around
+    /// `{"template", "marking", "params", "built_with"?, "switched_on",
+    /// "counts"}`), rebuilt from this registry: [`scope`](Templates::scope) around
     /// `serde_json::from_value`.
     ///
-    /// The net is rebuilt by its template's factory, given the saved
-    /// parameters; then its marking is imported, every saved parameter set,
+    /// The net is rebuilt by its template's factory, given what it was built
+    /// with, the saved `built_with` or, without one, the saved parameters,
+    /// and must have been built with exactly that;
+    /// then its marking is imported, every saved parameter set,
     /// every saved switch thrown and every saved count given back, each
     /// transition's launched the sum of its landed and failed. A subnet the
     /// factory builds is filled from its entry in the marking, checked
-    /// against the template that built it ([`Net::import_marking`]). Its
+    /// against the template that built it and what it was built with
+    /// ([`Net::import_marking`]). Its
     /// log is empty and its change counters are at zero, as a freshly built
     /// net's are, and so are every subnet's: restoring is setup, and what
     /// the factory fired is not counted. Its tokens have fresh ids, and it
-    /// is a new net, with a new [`NetId`](crate::NetId), whose first firing
-    /// is [`FiringId::new(1)`](crate::FiringId::new).
+    /// is a new net, with a new [`NetId`](crate::NetId). Its next firing is
+    /// numbered one more than the landed and failed firings the save counts,
+    /// and so in each net inside it by its own ([`FiringId`]).
     ///
     /// # Errors
     ///
-    /// A serde error for a value of the wrong shape (a count that is not
-    /// `{"landed": n, "failed": n}` among them), an unknown template, a
-    /// factory that failed, a place or a transition or a parameter the
-    /// rebuilt net does not have, or a token or a parameter value that does
-    /// not decode, each saying which.
+    /// A serde error for a value that names no template, an unknown template
+    /// or a factory that failed; and for a form the net does not take, which
+    /// tells every reason, as a refused [`Net::import_marking`] does, in
+    /// words alone.
     pub fn restore(&self, value: serde_json::Value) -> Result<Net, serde_json::Error> {
         self.scope(|| serde_json::from_value(value))
     }
@@ -318,33 +327,20 @@ struct Saved<'a> {
     template: &'a str,
     marking: Marking,
     params: Params,
+    /// Where a parameter is another than it was built with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    built_with: Option<Params>,
     switched_on: BTreeMap<&'a str, bool>,
     counts: BTreeMap<&'a str, SavedCounts>,
 }
 
 /// A transition's landed and failed firings as a save writes them: what a
 /// save holds of its [`Counts`](crate::Counts), since a save holds only
-/// landed work. Both are required, and nothing else is taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SavedCounts {
-    pub(crate) landed: u64,
-    pub(crate) failed: u64,
-}
-
-/// A net as it is read back, before anything is built: a saved net, or a
-/// subnet's entry in a saved marking, which goes into the subnet already
-/// there ([`Net::import_marking`]).
-#[derive(serde::Deserialize)]
-pub(crate) struct Loaded {
-    pub(crate) template: String,
-    pub(crate) marking: Marking,
-    #[serde(default)]
-    pub(crate) params: Params,
-    #[serde(default)]
-    pub(crate) switched_on: BTreeMap<String, bool>,
-    #[serde(default)]
-    pub(crate) counts: BTreeMap<String, SavedCounts>,
+/// landed work.
+#[derive(serde::Serialize)]
+struct SavedCounts {
+    landed: u64,
+    failed: u64,
 }
 
 impl Net {
@@ -360,6 +356,47 @@ impl Net {
     /// the outer net's own factory does when it is a template too.
     pub fn template(&self) -> Option<&str> {
         self.stamp.as_ref().map(|stamp| stamp.name.as_str())
+    }
+
+    /// The value the parameter `name` had as this net was built, or `None`
+    /// for a net no template built and where [`param`](Net::param) gives
+    /// none: a name the net has no parameter by, or one of another type than
+    /// `T`.
+    ///
+    /// A net built from a template keeps what it was built with, whatever
+    /// its parameters are [set](Net::set_param) to later, since its places
+    /// and transitions may follow a parameter. Whatever builds the net again,
+    /// a [duplicate](Net::duplicate) or a [restore](Templates::restore),
+    /// hands the template these values and then sets the present ones, so
+    /// that the net comes back with its shape and its values.
+    ///
+    /// ```
+    /// use petritype::{NetBuilder, Params, Templates};
+    ///
+    /// let mut templates = Templates::new();
+    /// templates.register("Rack", |params: &Params| {
+    ///     let pumps = params.get("pumps").and_then(|pumps| pumps.as_u64()).unwrap_or(2);
+    ///     let mut b = NetBuilder::new();
+    ///     b.param("pumps", pumps);
+    ///     for number in 1..=pumps {
+    ///         let water = b.place::<f64>(format!("Pump {number}"));
+    ///         b.serializable(water);
+    ///     }
+    ///     b.build()
+    /// });
+    /// let mut rack = templates.build("Rack", &Params::new())?;
+    /// rack.set_param("pumps", 3_u64)?;
+    ///
+    /// let copy = rack.duplicate()?;
+    /// assert_eq!(copy.places().count(), 2, "the shape it had");
+    /// assert_eq!(copy.param::<u64>("pumps"), Some(&3));
+    /// assert_eq!(copy.param_built_with::<u64>("pumps"), Some(&2));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn param_built_with<T: 'static>(&self, name: &str) -> Option<&T> {
+        self.stamp.as_ref()?;
+        let slot = param_slot(&self.params, name)?;
+        slot.built_with.downcast_ref::<T>()
     }
 
     /// The registry this net decodes its nested tokens with, as given to
@@ -383,14 +420,15 @@ impl Net {
     /// A copy of this net: built again by the template that built it, then
     /// given this net's marking, parameters, switches and counts.
     ///
-    /// A `Net` cannot be cloned (its bodies are closures, and an airborne
-    /// body is not even in it), but the factory that built it can be called
-    /// again, and the rest is data. The factory is given the [`Params`] it
-    /// was given first, with every wire parameter's current value over
-    /// them. Then the marking goes across as
+    /// A `Net` cannot be cloned (its transition functions are closures, and
+    /// an airborne transition function is not even in it), but the factory
+    /// that built it can be called again, and the rest is data. The factory
+    /// is given the [`Params`] it was given first, with the value every
+    /// parameter had as this net was built over them
+    /// ([`param_built_with`](Net::param_built_with)), so that the copy has
+    /// this net's shape. Then the marking goes across as
     /// [`export_marking`](Net::export_marking) writes it, every parameter
-    /// value is cloned across (all of them, not only the ones with wire
-    /// names: a duplicate never leaves the process), and every switch, each
+    /// value is cloned across, and every switch, each
     /// transition's landed and failed [counts](Net::counts), its launched
     /// their sum as for a save, the [label limit](Net::label_limit) and
     /// every nested place's [stepping rule](Net::set_stepping) are copied.
@@ -414,14 +452,16 @@ impl Net {
     /// a template, as a saved one must.
     ///
     /// The copy is a new net: a new [`NetId`](crate::NetId), fresh token
-    /// ids, an empty log, its change counters at zero and its firing ids
-    /// from 1, at every level. Changing one changes nothing in the other. A
-    /// firing reserved or in flight here, its body still running included,
-    /// was never made there: its tokens are in their places, a token that
-    /// carries nets with its nets as they were before the body wrote into
-    /// them. It is what [`Nested::duplicate`](crate::Nested::duplicate) is
-    /// for a `Net`, and what a token type's own `duplicate` calls for each
-    /// net it owns.
+    /// ids, an empty log and its change counters at zero, at every level. Its
+    /// next firing is numbered one more than the landed and failed firings
+    /// its counts record, and so in each net inside it by its own
+    /// ([`FiringId`]). Changing one changes nothing in the other. A
+    /// firing reserved or in flight here, its transition function still
+    /// running included, was never made there: its tokens are in their
+    /// places, a token that carries nets with its nets as they were before
+    /// the transition function wrote into them. It is what
+    /// [`Nested::duplicate`](crate::Nested::duplicate) is for a `Net`, and
+    /// what a token type's own `duplicate` calls for each net it owns.
     ///
     /// ```
     /// use petritype::{NetBuilder, Params, Templates};
@@ -450,8 +490,9 @@ impl Net {
     ///
     /// [`NetError::NoTemplate`] for a net no template built; whatever
     /// [`export_marking`](Net::export_marking) refuses; and
-    /// [`NetError::RebuildFailed`] if the factory fails this time or its net
-    /// does not take the marking back.
+    /// [`NetError::RebuildFailed`] if the factory fails this time, builds a
+    /// net with another value of a parameter than this one was built with, or
+    /// its net does not take the marking back.
     pub fn duplicate(&self) -> Result<Net, NetError> {
         let stamp = self.stamp.as_ref().ok_or(NetError::NoTemplate)?;
         let marking = self.export_marking()?;
@@ -460,14 +501,24 @@ impl Net {
             source,
         };
 
+        let built_with = self.wire_params(|slot| &slot.built_with);
         let mut given = stamp.params.clone();
-        given.extend(self.wire_params().map_err(|error| rebuild(error.into()))?);
+        given.extend(built_with.map_err(|error| rebuild(error.into()))?);
         let mut duplicate = build_stamped(&stamp.name, &stamp.factory, &given).map_err(rebuild)?;
+        // As a restore of a save holds it.
+        let otherwise = duplicate.built_with_another(|slot| {
+            let own = param_slot(&self.params, &slot.name)?;
+            (own.type_id == slot.type_id).then(|| ErasedToken::clone(&own.built_with))
+        });
+        if let Some(otherwise) = otherwise {
+            return Err(rebuild(otherwise.into()));
+        }
         duplicate.clear_counts();
         duplicate
             .import_marking(&marking)
             .map_err(|error| rebuild(error.into()))?;
         duplicate.copy_settings(self);
+        duplicate.number_firings_by_its_counts();
         // A clock of its own, a copy of the one the net goes by, which the
         // nets inside the duplicate go by.
         duplicate.clock.take_copy_of(&self.clock);
@@ -492,6 +543,9 @@ impl Net {
                 && self.params[index].type_id == slot.type_id
             {
                 self.params[index].set(slot.clone_value());
+                if !slot.was_changed() {
+                    self.params[index].take_as_built();
+                }
             }
         }
         for slot in &original.transitions {
@@ -526,14 +580,15 @@ impl Net {
         self.mark_all();
     }
 
-    /// The current value of every parameter that crosses a wire, by its
-    /// name.
-    fn wire_params(&self) -> Result<Params, serde_json::Error> {
+    /// The `value` of every parameter, by its name: the present one or the
+    /// one the net was built with.
+    fn wire_params(
+        &self,
+        value: impl Fn(&ParamSlot) -> &ErasedToken,
+    ) -> Result<Params, serde_json::Error> {
         let mut params = Params::new();
         for slot in &self.params {
-            if let Some(to_json) = slot.to_json {
-                params.insert(slot.name.clone(), to_json(&*slot.value)?);
-            }
+            params.insert(slot.name.clone(), (slot.form.to_json)(&**value(slot))?);
         }
         Ok(params)
     }
@@ -552,6 +607,50 @@ impl Net {
         }
     }
 
+    /// Takes the parameters of a net just restored from `form` as what it was
+    /// built with, where the form says no other
+    /// ([`take_as_built`](ParamSlot::take_as_built)), and so in every subnet
+    /// by its own entry.
+    fn take_params_as_built(&mut self, form: &Map<String, Value>) {
+        if !form.contains_key(BUILT_WITH) {
+            self.params.iter_mut().for_each(ParamSlot::take_as_built);
+        }
+        for slot in &mut self.places {
+            let Some(subnet) = slot.subnet.as_deref_mut() else {
+                continue;
+            };
+            let entry = form.get("marking").and_then(|m| m.get(&slot.meta.name));
+            if let Some(entry) = entry.and_then(|e| e.get(0)).and_then(Value::as_object) {
+                subnet.net.take_params_as_built(entry);
+            }
+        }
+    }
+
+    /// Numbers the next firing chosen here one more than the landed and
+    /// failed firings its counts record, summed over its transitions, and so
+    /// in every subnet, at any depth, by its own counts; a net a token
+    /// carries was numbered as it was restored itself. What a factory fired
+    /// as it built the net is counted only where the counts, given back by
+    /// now, record it. Nothing is in flight in a net just made.
+    fn number_firings_by_its_counts(&mut self) {
+        self.next_firing = self.after_its_counts();
+        for slot in &mut self.places {
+            if let Some(subnet) = slot.subnet.as_deref_mut() {
+                subnet.net.number_firings_by_its_counts();
+            }
+        }
+    }
+
+    /// One more than the landed and failed firings this net's counts record,
+    /// summed over its transitions.
+    pub(crate) fn after_its_counts(&self) -> FiringId {
+        let ended = self.transitions.iter().fold(0_u64, |sum, slot| {
+            sum.saturating_add(slot.counts.landed)
+                .saturating_add(slot.counts.failed)
+        });
+        FiringId::new(ended.saturating_add(1))
+    }
+
     /// Every count at zero, here and in every subnet: what a factory fired
     /// as it built a net that is restored or duplicated is setup, and is not
     /// counted.
@@ -566,42 +665,6 @@ impl Net {
         }
     }
 
-    /// Each transition's counts given back from a save, `saved` by
-    /// transition name: those it does not name at zero, and each one's
-    /// launched the sum of its landed and failed. A name no transition of
-    /// this net has is refused, and nothing is set.
-    fn load_counts(&mut self, saved: &BTreeMap<String, SavedCounts>) -> Result<(), CommandError> {
-        let counts = self.decode_counts(saved)?;
-        self.set_counts(&counts);
-        Ok(())
-    }
-
-    /// Each transition's counts from a save, by id, every transition of
-    /// this net once, in declaration order; or
-    /// [`CommandError::NoSuchTransitionName`] for the first name, in name
-    /// order, that no transition has.
-    pub(crate) fn decode_counts(
-        &self,
-        saved: &BTreeMap<String, SavedCounts>,
-    ) -> Result<Vec<Counts>, CommandError> {
-        let mut counts = vec![Counts::default(); self.transitions.len()];
-        for (name, entry) in saved {
-            let transition = self
-                .transition_named(name)
-                .ok_or_else(|| CommandError::NoSuchTransitionName { name: name.clone() })?;
-            counts[transition.0 as usize] = landed_counts(entry.landed, entry.failed);
-        }
-        Ok(counts)
-    }
-
-    /// Sets every transition's counts, in declaration order, from what
-    /// [`decode_counts`](Net::decode_counts) made.
-    pub(crate) fn set_counts(&mut self, counts: &[Counts]) {
-        for (slot, counts) in self.transitions.iter_mut().zip(counts) {
-            slot.counts = *counts;
-        }
-    }
-
     /// This net in its saved form, as a JSON value, or why it has none: a
     /// subnet's entry in the marking of the net around it
     /// ([`export_marking`](Net::export_marking)).
@@ -612,10 +675,13 @@ impl Net {
     /// What `Serialize` writes, or why it cannot.
     fn saved(&self) -> Result<Saved<'_>, BoxedError> {
         let stamp = self.stamp.as_ref().ok_or(NetError::NoTemplate)?;
+        let changed = self.params.iter().any(ParamSlot::was_changed);
+        let built_with = changed.then(|| self.wire_params(|slot| &slot.built_with));
         Ok(Saved {
             template: &stamp.name,
             marking: self.export_marking()?,
-            params: self.wire_params()?,
+            params: self.wire_params(|slot| &slot.value)?,
+            built_with: built_with.transpose()?,
             switched_on: self
                 .transitions
                 .iter()
@@ -641,7 +707,7 @@ impl Net {
 
 /// The counts of a transition with `landed` firings landed and `failed`
 /// failed and none in flight: what a save or a duplicate gives back.
-fn landed_counts(landed: u64, failed: u64) -> Counts {
+pub(crate) fn landed_counts(landed: u64, failed: u64) -> Counts {
     Counts {
         reserved: landed.saturating_add(failed),
         launched: landed.saturating_add(failed),
@@ -651,14 +717,14 @@ fn landed_counts(landed: u64, failed: u64) -> Counts {
 }
 
 /// A net in its saved form: `{"template": .., "marking": {..}, "params":
-/// {..}, "switched_on": {..}, "counts": {..}}` (PROTOCOL.md §12.5 on the
-/// wire).
+/// {..}, "built_with": {..}, "switched_on": {..}, "counts": {..}}`
+/// (PROTOCOL.md §12.5 on the wire).
 ///
 /// `template` is the name of the template that built it; `marking` is
-/// [`Net::export_marking`]; `params` the current value of every parameter
-/// given with
-/// [`serializable_param`](crate::NetBuilder::serializable_param), by name
-/// (any other parameter is not saved); `switched_on` every transition's
+/// [`Net::export_marking`]; `params` the current value of every parameter,
+/// by name; `built_with` the value each had as the net was built, every
+/// one, and written only where one differs from the present
+/// ([`Net::param_built_with`]); `switched_on` every transition's
 /// switch, by name; and `counts` the landed and failed firings of every
 /// transition with either above zero, `{"Sit": {"landed": 2, "failed": 0}}`,
 /// and `{}` for none: a save holds only landed work, so what is in flight is
@@ -685,44 +751,45 @@ impl serde::Serialize for Net {
 /// [scope](Templates::scope); see [`Templates::restore`] for what it does
 /// and in what order.
 ///
-/// The saved `params` are handed to the factory and then set on what it
-/// built through the JSON parameter route, so an unknown name or a value of
-/// the wrong shape is an error, as it is for a `set_param` command. An
-/// `switched_on` or `counts` entry that names no transition of the rebuilt
-/// net is an error too, and so is a count that is not `{"landed": n,
-/// "failed": n}`. `template` and `marking` are required; `params`,
-/// `switched_on` and `counts` may be left out, as empty, which loads every
-/// count at zero. A key other than the five of the saved form is ignored.
+/// The saved `built_with`, or `params` where there is none, is handed to the
+/// factory, whose net must have been built with exactly that
+/// ([`NetError::BuiltOtherwise`]), and `params` then set on what it built.
+/// A form that does not load is an error that tells every reason, as
+/// a refused [`Net::import_marking`] does: an unknown name, or a value of the
+/// wrong shape, among them. Nothing is taken from the template, which may have
+/// changed since the save: a form gives every key but `built_with` and
+/// `counts`, every parameter, in `built_with` too where it gives that, every transition's switch and an entry for every subnet place, or
+/// is refused with all it leaves out ([`NetError::IncompleteSave`]). Any other
+/// place left out of `marking` loads empty, and a transition left out of
+/// `counts` has none. A key other than those six is refused.
 impl<'de> serde::Deserialize<'de> for Net {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Net, D::Error> {
-        let loaded = Loaded::deserialize(deserializer)?;
-        let factory = in_scope(&loaded.template).map_err(D::Error::custom)?;
-        let template = loaded.template.clone();
-        loaded
-            .restore(&factory)
-            .map_err(|error| D::Error::custom(format!("template {template:?}: {error}")))
+        let form = Map::<String, Value>::deserialize(deserializer)?;
+        let Some(template) = form.get("template").and_then(Value::as_str) else {
+            return Err(D::Error::custom(
+                "a saved net names the template that rebuilds it",
+            ));
+        };
+        let factory = in_scope(template).map_err(D::Error::custom)?;
+        restored(template, &factory, &form)
+            .map_err(|why| D::Error::custom(format!("template {template:?}: {why}")))
     }
 }
 
-impl Loaded {
-    /// Builds the net and puts back what was saved: the marking, then the
-    /// parameters, then the switches, then the counts.
-    fn restore(self, factory: &Factory) -> Result<Net, BoxedError> {
-        let mut net = build_stamped(&self.template, factory, &self.params)?;
-        net.clear_counts();
-        net.import_marking(&self.marking)?;
-        for (param, value) in self.params {
-            net.apply_json(JsonCommand::SetParam { param, value })?;
-        }
-        for (name, switched_on) in self.switched_on {
-            let transition = net
-                .transition_named(&name)
-                .ok_or_else(|| format!("no transition named {name:?}"))?;
-            net.transitions[transition.0 as usize].switched_on = switched_on;
-        }
-        net.mark_all();
-        net.load_counts(&self.counts)?;
-        net.forget_setup();
-        Ok(net)
-    }
+/// A net built by `factory` and given back what `form` saved of it, or why
+/// it is not, in words.
+fn restored(template: &str, factory: &Factory, form: &Map<String, Value>) -> Result<Net, String> {
+    let built_with = form.get(BUILT_WITH).or_else(|| form.get("params"));
+    let given = built_with.and_then(Value::as_object).cloned();
+    let mut net = build_stamped(template, factory, &given.unwrap_or_default())
+        .map_err(|error| words_without_ids(&*error))?;
+    net.clear_counts();
+    let decoded = net
+        .judge_load(&Form::of_saved(form))
+        .map_err(|reasons| words_of_a_load(&reasons))?;
+    net.load_form(decoded);
+    net.take_params_as_built(form);
+    net.number_firings_by_its_counts();
+    net.forget_setup();
+    Ok(net)
 }

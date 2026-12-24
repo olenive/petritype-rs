@@ -7,7 +7,8 @@
 //! write changes nothing; a load is refused while the firing is in flight.
 //!
 //! Real time is a `ManualTime` the test moves, and the net's clock follows
-//! it, so nothing sleeps; a gate holds each body until the test opens it.
+//! it, so nothing sleeps; a gate holds each transition function until the
+//! test opens it.
 
 use std::time::{Duration, SystemTime};
 
@@ -20,7 +21,8 @@ use petritype::{
 mod support;
 use support::gate::Gate;
 
-/// A launch that hands a body to a thread and does not wait for it.
+/// A launch that hands a transition function to a thread and does not wait
+/// for it.
 const ROOM: Launch = Launch {
     threads: std::num::NonZeroUsize::new(4),
     wait: false,
@@ -34,7 +36,7 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// Which limit `Cook` runs past: its real-time limit of five seconds, or its
+/// Which limit `Cook` runs out of: its real-time limit of five seconds, or its
 /// deadline five seconds after its launch on the net's clock, under a
 /// real-time limit of a minute.
 #[derive(Clone, Copy, Debug)]
@@ -68,12 +70,12 @@ struct Kitchen {
 }
 
 /// The kitchen, `Orders` holding `orders` and at most `capacity`, its
-/// clock following `hand`; `Cook` runs past `limit`, its body held at
-/// `gate`. A parameter `burners`, a control `order` that puts a 9 into
-/// `Orders`, a control `look` whose function gives no command and is
-/// refused unless it finds a firing in flight, and, with `inside`, a nested place `Desks` and a subnet place
-/// `Room`. Every place is serializable, for a load, where the crate has
-/// serde.
+/// clock following `hand`; `Cook` runs out of `limit`, its transition
+/// function held at `gate`. A parameter `burners`, a control `order` that
+/// puts a 9 into `Orders`, a control `look` whose function gives no command
+/// and is refused unless it finds a firing in flight, and, with `inside`, a
+/// nested place `Desks` and a subnet place `Room`. Every place is
+/// serializable, for a load, where the crate has serde.
 fn kitchen(limit: Limit, orders: &[u32], capacity: u32, inside: bool) -> Kitchen {
     let hand = ManualTime::new(start());
     let gate = Gate::new();
@@ -136,9 +138,9 @@ fn kitchen(limit: Limit, orders: &[u32], capacity: u32, inside: bool) -> Kitchen
     }
 }
 
-/// [`kitchen`] with `Cook` launched on the oldest order, its body started
-/// and held, and six seconds moved on: past the limit `limit` names, and
-/// before any other. What the launch logged is drained.
+/// [`kitchen`] with `Cook` launched on the oldest order, its transition
+/// function started and held, and six seconds moved on: past the limit
+/// `limit` names, and before any other. What the launch logged is drained.
 fn overdue(limit: Limit, orders: &[u32], capacity: u32, inside: bool) -> (Kitchen, Firing) {
     let mut k = kitchen(limit, orders, capacity, inside);
     k.net.record_events(true);
@@ -231,7 +233,7 @@ fn the_kitchen_of_the_rule() {
             ));
         }),
         ("catch_up", |k, firing| {
-            assert_eq!(k.net.catch_up(), std::slice::from_ref(firing));
+            assert_eq!(k.net.catch_up().unwrap(), std::slice::from_ref(firing));
         }),
         ("fire", |k, _| {
             assert!(matches!(
@@ -398,7 +400,7 @@ fn no_write_notices_a_firing_out_of_time() {
             assert_eq!(values(&k.net, k.orders), *after, "{name}, {limit:?}");
             still_in_flight(&mut k, &firing, name);
 
-            assert_eq!(k.net.catch_up(), std::slice::from_ref(&firing));
+            assert_eq!(k.net.catch_up().unwrap(), std::slice::from_ref(&firing));
             failed_past(&k, &firing, limit, name);
             let events: Vec<Event> = k.net.drain_events().collect();
             assert_eq!(failures(&events), [limit.kind()], "{name}");
@@ -478,7 +480,7 @@ fn no_setting_notices_a_firing_out_of_time() {
             let (mut k, firing) = overdue(limit, &[1], 10, false);
             set(&mut k);
             still_in_flight(&mut k, &firing, name);
-            k.net.catch_up();
+            k.net.catch_up().unwrap();
             failed_past(&k, &firing, limit, name);
             k.gate.open();
         }
@@ -506,7 +508,7 @@ fn a_lend_notices_nothing() {
             })
             .expect("lends");
         still_in_flight(&mut k, &firing, "subnet_scope");
-        k.net.catch_up();
+        k.net.catch_up().unwrap();
         failed_past(&k, &firing, limit, "catch_up");
         k.gate.open();
     }

@@ -74,24 +74,31 @@ fn an_inhibitor_arc_enables_only_while_its_place_holds_fewer_than_its_count() {
     // The default count, 1: only while the place holds none.
     let (mut net, inbox, alarms, t) = guarded(None);
     net.put(inbox, 1);
-    assert!(net.is_enabled(t), "no alarm");
+    assert!(net.transition_status(t).unwrap().enabled, "no alarm");
     net.put(alarms, 9);
-    assert!(!net.is_enabled(t), "exactly one: not fewer than 1");
+    assert!(
+        !net.transition_status(t).unwrap().enabled,
+        "exactly one: not fewer than 1"
+    );
     net.put(alarms, 9);
-    assert!(!net.is_enabled(t), "more than one");
+    assert!(!net.transition_status(t).unwrap().enabled, "more than one");
 
     // A count of 3: fewer than 3.
     let (mut net, inbox, alarms, t) = guarded(Some(3));
     net.put(inbox, 1);
     for held in 0..5 {
-        assert_eq!(net.is_enabled(t), held < 3, "{held} alarms");
+        assert_eq!(
+            net.transition_status(t).unwrap().enabled,
+            held < 3,
+            "{held} alarms"
+        );
         assert_eq!(net.enabled().contains(&t), held < 3, "{held} alarms");
         net.put(alarms, held);
     }
 }
 
 #[test]
-fn an_inhibitor_arc_hands_the_body_nothing_and_takes_nothing() {
+fn an_inhibitor_arc_hands_the_transition_function_nothing_and_takes_nothing() {
     let (mut net, inbox, alarms, t) = guarded(Some(2));
     net.record_events(true);
     net.put(alarms, 7);
@@ -144,9 +151,15 @@ fn an_inhibitor_arc_counts_only_the_tokens_its_filter_accepts() {
     let mut net = b.build().unwrap();
     net.put(orders, (1, false));
     net.put(orders, (2, false));
-    assert!(net.is_enabled(routine), "routine orders only");
+    assert!(
+        net.transition_status(routine).unwrap().enabled,
+        "routine orders only"
+    );
     net.put(orders, (3, true));
-    assert!(!net.is_enabled(routine), "an urgent order waits");
+    assert!(
+        !net.transition_status(routine).unwrap().enabled,
+        "an urgent order waits"
+    );
     let (urgent_one, _) = net.tokens(orders.id()).nth(2).unwrap();
     net.remove(orders.id(), urgent_one).unwrap();
     assert_eq!(net.step_one().unwrap(), Some(routine));
@@ -183,12 +196,18 @@ fn an_inhibitor_arc_counts_a_token_its_own_transition_would_take_or_read() {
             .id()
         };
         let mut net = b.build().unwrap();
-        assert!(!net.is_enabled(t), "read {read}: nothing to take or read");
+        assert!(
+            !net.transition_status(t).unwrap().enabled,
+            "read {read}: nothing to take or read"
+        );
         net.put(p, 1);
-        assert!(net.is_enabled(t), "read {read}: one, fewer than two");
+        assert!(
+            net.transition_status(t).unwrap().enabled,
+            "read {read}: one, fewer than two"
+        );
         net.put(p, 2);
         assert!(
-            !net.is_enabled(t),
+            !net.transition_status(t).unwrap().enabled,
             "read {read}: two, the one it would use counted"
         );
     }
@@ -223,16 +242,22 @@ fn a_token_out_with_a_firing_is_not_counted() {
     let mut net = b.build().unwrap();
     net.put(p, 1);
     net.put(go, 2);
-    assert!(!net.is_enabled(watch), "P holds a token");
+    assert!(
+        !net.transition_status(watch).unwrap().enabled,
+        "P holds a token"
+    );
     let firing = net.fire(take).unwrap().expect("named");
-    assert!(net.is_enabled(watch), "the token is out with its firing");
+    assert!(
+        net.transition_status(watch).unwrap().enabled,
+        "the token is out with its firing"
+    );
     let outcomes = net.wait(&[firing]).unwrap();
     assert!(outcomes[0].landed(), "{outcomes:?}");
-    assert!(net.is_enabled(watch));
+    assert!(net.transition_status(watch).unwrap().enabled);
 }
 
 #[test]
-fn an_inhibitor_arc_is_listed_and_named_after_the_body_inputs() {
+fn an_inhibitor_arc_is_listed_and_named_after_the_transition_function_inputs() {
     let mut b = NetBuilder::new();
     let (orders, done) = order_places(&mut b);
     let alarms = b.place::<u32>("Alarms");
@@ -345,7 +370,10 @@ fn an_inhibitor_arc_on_a_port_counts_the_port() {
     assert_eq!(net.step_one().unwrap(), Some(t));
     assert_eq!(net.step_one().unwrap(), Some(t));
     assert_eq!(net.count(lobby.id()), 2);
-    assert!(!net.is_enabled(t), "the lobby is full");
+    assert!(
+        !net.transition_status(t).unwrap().enabled,
+        "the lobby is full"
+    );
 }
 
 /// An inhibitor arc holds nothing and writes nothing, so a firing in flight
@@ -499,8 +527,8 @@ fn an_inhibitor_arc_follows_the_rules_of_every_input_arc() {
             }),
         }
     );
-    // It hands the body no token, so no arc is paired with it, on either
-    // side.
+    // It hands the transition function no token, so no arc is paired with
+    // it, on either side.
     let mut b = NetBuilder::new();
     let (orders, done) = order_places(&mut b);
     let flags = b.place::<bool>("Flags");
@@ -564,7 +592,7 @@ fn an_inhibitor_arc_beside_a_wiring() {
     let info = net.transitions().next().unwrap().1;
     assert_eq!(info.input_names, ["orders", "rates", "calm"]);
     net.put(alarms, 1);
-    assert!(!net.is_enabled(t));
+    assert!(!net.transition_status(t).unwrap().enabled);
     let (alarm, _) = net.tokens(alarms.id()).next().unwrap();
     net.remove(alarms.id(), alarm).unwrap();
     assert_eq!(net.step_one().unwrap(), Some(t));
@@ -594,11 +622,14 @@ fn a_weighted_take_takes_its_count_of_the_oldest_tokens_oldest_first() {
     let mut net = b.build().unwrap();
     net.record_events(true);
     net.extend(p, [5, 6]);
-    assert!(!net.is_enabled(t), "two, fewer than three");
+    assert!(
+        !net.transition_status(t).unwrap().enabled,
+        "two, fewer than three"
+    );
     net.put(p, 7);
-    assert!(net.is_enabled(t), "exactly three");
+    assert!(net.transition_status(t).unwrap().enabled, "exactly three");
     net.put(p, 8);
-    assert!(net.is_enabled(t), "more than three");
+    assert!(net.transition_status(t).unwrap().enabled, "more than three");
     let ids: Vec<_> = net.tokens(p.id()).map(|(id, _)| id).collect();
     net.drain_events().for_each(drop);
     assert_eq!(net.step_one().unwrap(), Some(t));
@@ -636,7 +667,10 @@ fn a_weighted_take_with_a_filter_takes_the_oldest_it_accepts() {
         .id();
     let mut net = b.build().unwrap();
     net.extend(orders, [(1, true), (2, false), (3, false)]);
-    assert!(!net.is_enabled(t), "one urgent order");
+    assert!(
+        !net.transition_status(t).unwrap().enabled,
+        "one urgent order"
+    );
     net.extend(orders, [(4, true), (5, true)]);
     assert_eq!(net.step_one().unwrap(), Some(t));
     assert_eq!(values(&net, done), [1, 4]);
@@ -668,7 +702,10 @@ fn a_weighted_read_lends_its_count_of_the_oldest_tokens_and_moves_none() {
     let mut net = b.build().unwrap();
     net.extend(go, [0, 0]);
     net.put(p, 1);
-    assert!(!net.is_enabled(t), "one, fewer than two");
+    assert!(
+        !net.transition_status(t).unwrap().enabled,
+        "one, fewer than two"
+    );
     net.extend(p, [2, 3]);
     assert_eq!(net.step_one().unwrap(), Some(t));
     assert_eq!(values(&net, out), [12]);
@@ -719,7 +756,10 @@ fn weighted_takes_on_one_place_each_take_the_oldest_left() {
         .id();
     let mut net = b.build().unwrap();
     net.extend(p, [1, 2, 3, 4, 5]);
-    assert!(!net.is_enabled(t), "five, fewer than six");
+    assert!(
+        !net.transition_status(t).unwrap().enabled,
+        "five, fewer than six"
+    );
     net.extend(p, [6, 7]);
     assert_eq!(net.step_one().unwrap(), Some(t));
     assert_eq!(values(&net, out), [123_456]);
@@ -895,14 +935,14 @@ fn a_list_of_1_on_a_take_or_a_read_arc_fires_as_the_arc_without_one() {
     }
     assert_eq!(values(&counted, out), [31, 32]);
     assert_eq!(values(&counted, q), [30, 40], "read, not moved");
-    assert!(!counted.is_enabled(t), "P is empty");
+    assert!(!counted.transition_status(t).unwrap().enabled, "P is empty");
 }
 
 /// A guard and a priority that ask for an arc of a list of 1 are handed a
-/// slice of its one token, as the body is handed a list; asking for the
-/// token alone is refused when the net is built.
+/// slice of its one token, as the transition function is handed a list;
+/// asking for the token alone is refused when the net is built.
 #[test]
-fn a_list_of_1_hands_a_guard_and_a_priority_a_slice_as_it_hands_the_body_a_list() {
+fn a_list_of_1_hands_a_guard_and_a_priority_a_slice_as_it_hands_the_function_a_list() {
     let built = |guard: Guard| {
         let mut b = NetBuilder::new();
         let p = b.place::<u32>("P");
@@ -1009,25 +1049,37 @@ fn same_key_refuses_a_list_of_1() {
     );
 }
 
+/// A read arc with a list shares its place with a take: the read has the two
+/// oldest tokens, and the take the next, which alone leaves.
 #[test]
-fn a_read_arc_with_a_list_shares_its_place_with_no_arc_but_an_inhibitor() {
+fn a_read_arc_with_a_list_shares_its_place_with_a_take() {
     let mut b = NetBuilder::new();
     let p = b.place::<u32>("P");
-    b.transition(
-        "T",
-        (
-            ReadArc::new(p).list_of(2).named("a"),
-            TakeArc::new(p).named("b"),
-        ),
-        (),
-        |_: Vec<&u32>, _: Lent<u32>| {},
+    let out = b.place::<(Vec<u32>, u32)>("Out");
+    b.seed(p, [1, 2, 3]);
+    let t = b
+        .transition(
+            "T",
+            (
+                ReadArc::new(p).list_of(2).named("a"),
+                TakeArc::new(p).named("b"),
+            ),
+            (out.named("out"),),
+            |a: Vec<&u32>, b: Lent<u32>| ((a.into_iter().copied().collect(), *b),),
+        )
+        .id();
+    let mut net = b.build().unwrap();
+    net.fire_and_wait(t).unwrap();
+    let (_, made) = net.tokens(out.id()).next().unwrap();
+    assert_eq!(
+        made.downcast_ref::<(Vec<u32>, u32)>(),
+        Some(&(vec![1, 2], 3))
     );
-    let error = b.build().unwrap_err();
-    assert!(
-        matches!(&error, BuildError::ArcCannotSharePlace { kind, .. }
-            if kind.does == Does::Read && kind.count == Count::Number(2)),
-        "{error:?}"
-    );
+    let left: Vec<u32> = net
+        .tokens(p.id())
+        .map(|(_, value)| *value.downcast_ref::<u32>().unwrap())
+        .collect();
+    assert_eq!(left, [1, 2], "the read tokens stay");
 }
 
 // ----- leasts and filters on reset and survey arcs --------------------------------
@@ -1048,7 +1100,10 @@ fn a_reset_arc_with_a_least_waits_for_that_many() {
         .id();
     let mut net = b.build().unwrap();
     net.extend(p, [1, 2]);
-    assert!(!net.is_enabled(t), "two, fewer than three");
+    assert!(
+        !net.transition_status(t).unwrap().enabled,
+        "two, fewer than three"
+    );
     net.extend(p, [3, 4]);
     assert_eq!(net.step_one().unwrap(), Some(t));
     assert_eq!(values(&net, out), [1, 2, 3, 4], "every token, not three");
@@ -1073,7 +1128,10 @@ fn a_reset_arc_with_a_filter_takes_every_token_it_accepts_and_leaves_the_rest() 
         .id();
     let mut net = b.build().unwrap();
     net.extend(orders, [(1, true), (2, false), (3, false)]);
-    assert!(!net.is_enabled(t), "one urgent order, fewer than two");
+    assert!(
+        !net.transition_status(t).unwrap().enabled,
+        "one urgent order, fewer than two"
+    );
     net.extend(orders, [(4, true), (5, false), (6, true)]);
     let kept: Vec<_> = net
         .tokens(orders.id())
@@ -1109,7 +1167,10 @@ fn a_survey_arc_with_a_least_and_a_filter_lends_every_token_it_accepts() {
     let mut net = b.build().unwrap();
     net.extend(go, [0, 0]);
     net.extend(orders, [(1, true), (2, false)]);
-    assert!(!net.is_enabled(t), "one urgent order, fewer than two");
+    assert!(
+        !net.transition_status(t).unwrap().enabled,
+        "one urgent order, fewer than two"
+    );
     net.put(orders, (4, true));
     assert_eq!(net.step_one().unwrap(), Some(t));
     assert_eq!(values(&net, done), [5]);

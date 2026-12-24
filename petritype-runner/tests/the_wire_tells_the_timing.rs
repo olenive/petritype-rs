@@ -6,14 +6,16 @@
 //! deadline; the refusal `not_due`; and a run that goes `until` an
 //! instant, stops for the clock, or wakes at the next due instant. No test
 //! sleeps: clocks stand still, or follow a `ManualTime` the test moves by
-//! hand, and gates hold bodies open.
+//! hand, and gates hold functions open.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use petritype::control::Control;
 use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, Parameter, TakeArc, Timing};
 use petritype_runner::protocol::Request;
-use petritype_runner::{Hosting, Input, LoadError, NetEntry, Outgoing, Owner, Params, StatusCell};
+use petritype_runner::{
+    Hosting, Input, LoadError, NetEntry, Outgoing, Owner, ParamSpec, Params, StatusCell,
+};
 use serde_json::{Value, json};
 
 #[path = "common/gate.rs"]
@@ -48,6 +50,11 @@ fn still() -> Value {
     json!({"kind": "simulated", "start": START})
 }
 
+/// The load parameter an oven's factory reads.
+fn proof() -> ParamSpec {
+    ParamSpec::new("proof", "Duration")
+}
+
 /// `Dough [1] -Bake-> Bread`, `Bake` inline and timed `after <proof>`, the
 /// parameter `proof` a length that may cross the wire, 300 seconds unless
 /// `load` gives one; `Bake` has the fire control `bake`. On `source`, when
@@ -68,7 +75,7 @@ fn oven(params: &Params, source: Option<&ManualTime>) -> Result<Net, LoadError> 
         b.clock(Clock::real().source(source.clone()));
     }
     b.exposed();
-    b.serializable_param("proof", given.proof);
+    b.param("proof", given.proof);
     let dough = b.place::<u32>("Dough");
     let bread = b.place::<u32>("Bread");
     b.seed(dough, [1]);
@@ -86,9 +93,9 @@ fn oven(params: &Params, source: Option<&ManualTime>) -> Result<Net, LoadError> 
     Ok(b.build()?)
 }
 
-/// `Tray [1] -Glaze-> Tray`: `Glaze`'s body waits at `gate` on a thread of
-/// its own, and each of its firings must land within ten seconds of its
-/// launch on the net's clock. On `source`, when given.
+/// `Tray [1] -Glaze-> Tray`: `Glaze`'s transition function waits at `gate`
+/// on a thread of its own, and each of its firings must land within ten
+/// seconds of its launch on the net's clock. On `source`, when given.
 fn glazier(gate: &Gate, source: Option<&ManualTime>) -> Result<Net, LoadError> {
     let mut b = NetBuilder::new();
     if let Some(source) = source {
@@ -127,13 +134,33 @@ fn ticker(_: &Params) -> Result<Net, LoadError> {
     Ok(b.build()?)
 }
 
+/// `In [1] -Work-> Out`: `Work`'s net-time deadline is its launch, and it
+/// waits for its launch where `waits`.
+fn at_the_launch(waits: bool) -> Result<Net, LoadError> {
+    let mut b = NetBuilder::new();
+    let inbox = b.place::<u32>("In");
+    let out = b.place::<u32>("Out");
+    b.seed(inbox, [1]);
+    let mut work = b.transition(
+        "Work",
+        (TakeArc::new(inbox).named("x"),),
+        (out.named("y").passing_on("x"),),
+        |n: Lent<u32>| (n.pass_on(),),
+    );
+    work.net_time_deadline(Timing::after(Duration::ZERO));
+    if waits {
+        work.waits_for_launch();
+    }
+    Ok(b.build()?)
+}
+
 struct H {
     owner: Owner,
     wakes: Wakes,
     next: u64,
-    /// Whether the owner's wakes are followed, a body's return awaited and
-    /// a limit's tick fed; off where a clock follows a `ManualTime`, whose
-    /// wakes are the test's to bring.
+    /// Whether the owner's wakes are followed, a transition function's
+    /// return awaited and a limit's tick fed; off where a clock follows a
+    /// `ManualTime`, whose wakes are the test's to bring.
     follow: bool,
 }
 
@@ -151,8 +178,9 @@ impl H {
 
     fn bakery() -> H {
         H::over(vec![
-            NetEntry::new("oven", |params: &Params| oven(params, None)),
+            NetEntry::new("oven", |params: &Params| oven(params, None)).param(proof()),
             NetEntry::new("oven-24/7", |params: &Params| oven(params, None))
+                .param(proof())
                 .hosting(Hosting::Continuous),
             NetEntry::new("ticker", ticker),
         ])
@@ -242,24 +270,24 @@ fn the_topology_tells_each_timing_and_deadline_as_declared() {
             "Bake", "Restock", "Open", "Light", "Sweep", "Glaze", "Count",
         ];
         let places: Vec<_> = names.iter().map(|name| place(&mut b, name)).collect();
-        let body = |_: Lent<u32>| {};
+        let function = |_: Lent<u32>| {};
         let arc = |at: usize| (TakeArc::new(places[at]).named("in"),);
-        b.transition("Bake", arc(0), (), body)
+        b.transition("Bake", arc(0), (), function)
             .timing(Timing::after(Parameter::named("proof")));
-        b.transition("Restock", arc(1), (), body)
+        b.transition("Restock", arc(1), (), function)
             .timing(Timing::every(secs(60)).anchor(start() + secs(7)));
-        b.transition("Open", arc(2), (), body)
+        b.transition("Open", arc(2), (), function)
             .timing(Timing::daily_at("08:00", "+01:00"));
-        b.transition("Light", arc(3), (), body)
+        b.transition("Light", arc(3), (), function)
             .timing(Timing::function("first_light", (), |at: SystemTime| {
                 at.checked_add(secs(5))
             }));
-        b.transition("Sweep", arc(4), (), body)
+        b.transition("Sweep", arc(4), (), function)
             .timing(Timing::every(secs(1_800)))
             .net_time_deadline(Timing::daily_at("18:00:30", "-05:30"));
-        b.transition("Glaze", arc(5), (), body)
+        b.transition("Glaze", arc(5), (), function)
             .net_time_deadline(Timing::after(Duration::from_millis(1_500)));
-        b.transition("Count", arc(6), (), body);
+        b.transition("Count", arc(6), (), function);
         Ok(b.build()?)
     });
     let mut h = H::over(vec![entry]);
@@ -411,7 +439,7 @@ fn an_advance_that_brings_a_transition_due_is_told_by_its_enabled() {
     assert_eq!(
         first(&lines, "clock"),
         &json!({"now": at(300), "rate": 0, "next_due": at(300),
-                "marking_version": 0, "running": false})
+                "marking_stamp": 0, "running": false, "running_stamp": 0})
     );
     assert_eq!(
         first(&lines, "enabled")["transitions"],
@@ -424,7 +452,8 @@ fn an_advance_that_brings_a_transition_due_is_told_by_its_enabled() {
         let mut b = NetBuilder::new();
         b.subnet_place("Annex", oven(params, None)?);
         Ok(b.build()?)
-    });
+    })
+    .param(proof());
     let mut inside = H::over(vec![annexed]);
     inside.load("annexed", still());
     let lines = inside.send("advance", json!({}));
@@ -542,7 +571,10 @@ fn a_firing_past_its_deadline_fails_deadline_passed() {
         at(10),
         "the deadline is due"
     );
-    assert_eq!(h.result("advance", json!({})), json!({"now": at(10)}));
+    assert_eq!(
+        h.result("advance", json!({})),
+        json!({"now": at(10), "running": false, "running_stamp": 0})
+    );
     let lines = h.raw(Input::Tick);
     let failed = first(&lines, "failed");
     assert_eq!(
@@ -573,6 +605,52 @@ fn a_firing_past_its_deadline_fails_deadline_passed() {
     let lines = h.raw(Input::Returned);
     assert_eq!(first(&lines, "function_returned")["firing"], 1);
     assert_eq!(h.state()["abandoned"], json!([]));
+}
+
+/// A firing whose deadline was its launch is told in one sentence however
+/// it launched, by `fire`, `step`, the `launch` of a reservation and the
+/// run a `start` began: on its `failed`, nothing abandoned, and as the run
+/// stops on it.
+#[test]
+fn a_deadline_at_the_launch_is_told_in_one_sentence_whatever_launched_it() {
+    let said = format!(
+        "firing 1 of transition \"Work\" had not landed by its net-time deadline, {START}: its \
+         deadline was its launch, so its transition function never started"
+    );
+    for method in ["fire", "step", "launch", "start"] {
+        let waits = method == "launch";
+        let entry = NetEntry::new("at-the-launch", move |_: &Params| at_the_launch(waits));
+        let mut h = H::over(vec![entry]);
+        h.load("at-the-launch", still());
+        let lines = if waits {
+            let fired = h.send("fire", json!({}));
+            assert!(
+                methods(&fired).contains(&"reserved".to_owned()),
+                "reserved, not launched: {fired:#?}"
+            );
+            h.send("launch", json!({"transition": "Work"}))
+        } else {
+            h.send(method, json!({}))
+        };
+        let failed = first(&lines, "failed");
+        assert_eq!(
+            (&failed["kind"], failed.get("abandoned"), &failed["error"]),
+            (&json!("deadline_passed"), None, &json!(said)),
+            "{method}"
+        );
+        if method == "start" {
+            let stopped = first(&lines, "execution_stopped");
+            assert_eq!(
+                (
+                    &stopped["reason"],
+                    &stopped["error_type"],
+                    &stopped["message"]
+                ),
+                (&json!("transition_failed"), &json!("error"), &json!(said)),
+                "{method}"
+            );
+        }
+    }
 }
 
 // ----- C: requests -------------------------------------------------------------
@@ -606,7 +684,7 @@ fn a_transition_not_yet_due_is_refused_not_due() {
         Ok(b.build()?)
     });
     let mut h = H::over(vec![
-        NetEntry::new("oven", |params: &Params| oven(params, None)),
+        NetEntry::new("oven", |params: &Params| oven(params, None)).param(proof()),
         entry,
     ]);
     h.load("oven", still());
@@ -632,32 +710,37 @@ fn a_transition_not_yet_due_is_refused_not_due() {
     // Held back by a firable transition of higher priority, and not due:
     // not due comes first.
     h.load("counter", still());
-    let before = h.state()["marking_version"].clone();
+    let before = h.state()["marking_stamp"].clone();
     assert_eq!(
         h.error("fire", json!({"transition": "Bake"}))["code"],
         "not_due"
     );
-    assert_eq!(h.state()["marking_version"], before, "nothing changed");
+    assert_eq!(h.state()["marking_stamp"], before, "nothing changed");
 }
 
 /// On a clock that stands still, `advance` is refused `due_first` past a
 /// timed transition's due instant, and past a firing's deadline, each named
-/// with its net and the instant.
+/// with its net, the loaded net by the name `load` gave it, and the instant.
 #[test]
 fn advance_is_refused_due_first_by_a_timed_transition_and_by_a_deadline() {
     let gate = Gate::new();
     let held = gate.clone();
     let mut h = H::over(vec![
-        NetEntry::new("oven", |params: &Params| oven(params, None)),
+        NetEntry::new("oven", |params: &Params| oven(params, None)).param(proof()),
         NetEntry::new("glazier", move |_: &Params| glazier(&held, None)),
     ]);
     h.load("oven", still());
     let error = h.error("advance", json!({"to": at(301)}));
     let message = error["message"].as_str().unwrap();
     assert_eq!(error["code"], "due_first");
-    assert!(
-        message.contains("\"Bake\"") && message.contains(&at(300)),
-        "{message}"
+    assert_eq!(
+        message,
+        format!(
+            "the clock stands still, and transition \"Bake\" of net \"oven\" is due to fire at \
+             {}, before the instant asked: advance to that first, and it happens when its net \
+             next chooses",
+            at(300)
+        )
     );
     h.load("glazier", still());
     h.send("fire", json!({"transition": "Glaze"}));
@@ -665,9 +748,14 @@ fn advance_is_refused_due_first_by_a_timed_transition_and_by_a_deadline() {
     let error = h.error("advance", json!({"by": 11}));
     let message = error["message"].as_str().unwrap();
     assert_eq!(error["code"], "due_first");
-    assert!(
-        message.contains("net_time_deadline") && message.contains(&at(10)),
-        "{message}"
+    assert_eq!(
+        message,
+        format!(
+            "the clock stands still, and firing 1 of transition \"Glaze\" of net \"glazier\" \
+             reaches its net_time_deadline at {}, before the instant asked: advance to that \
+             first, and it ends when its net next lands or fails it",
+            at(10)
+        )
     );
     gate.open();
 }
@@ -678,19 +766,22 @@ fn advance_is_refused_due_first_by_a_timed_transition_and_by_a_deadline() {
 /// still refused `due_first`.
 #[test]
 fn zero_advance_succeeds_over_the_wire_when_what_is_due_lies_before_now() {
-    let mut h = H::over(vec![NetEntry::new("oven", |params: &Params| {
-        oven(params, None)
-    })]);
+    let mut h = H::over(vec![
+        NetEntry::new("oven", |params: &Params| oven(params, None)).param(proof()),
+    ]);
     h.load("oven", still());
-    assert_eq!(h.result("advance", json!({})), json!({"now": at(300)}));
+    assert_eq!(
+        h.result("advance", json!({})),
+        json!({"now": at(300), "running": false, "running_stamp": 0})
+    );
     h.result("set_param", json!({"param": "proof", "value": 0}));
     assert_eq!(
         h.result("advance", json!({"by": 0})),
-        json!({"now": at(300)})
+        json!({"now": at(300), "running": false, "running_stamp": 0})
     );
     assert_eq!(
         h.result("advance", json!({"to": at(300)})),
-        json!({"now": at(300)})
+        json!({"now": at(300), "running": false, "running_stamp": 0})
     );
     assert_eq!(h.error("advance", json!({}))["code"], "due_first");
     assert_eq!(
@@ -733,6 +824,94 @@ fn a_timing_that_fails_is_told_as_a_failing_priority() {
     let lines = h.send("start", json!({}));
     let stopped = first(&lines, "execution_stopped");
     assert_eq!(stopped["reason"], "transition_failed", "{lines:#?}");
+}
+
+/// A timing whose function panics is told with the panic's words, of the
+/// loaded net or one inside, as a panicking guard is: in the answer to a
+/// `fire` and in the stop of a run.
+#[test]
+fn a_timing_that_panics_is_told_with_the_panic_s_words() {
+    fn oven() -> NetBuilder {
+        let mut b = NetBuilder::new();
+        b.transition("Bake", (), (), || ())
+            .inline()
+            .timing(Timing::function(
+                "sundial",
+                (),
+                |_: SystemTime| -> Option<SystemTime> { panic!("no sun") },
+            ));
+        b
+    }
+    for inside in [false, true] {
+        let entry = NetEntry::new("bakery", move |_: &Params| {
+            if !inside {
+                return Ok(oven().build()?);
+            }
+            let mut b = NetBuilder::new();
+            b.subnet_place("Oven", oven().build()?);
+            Ok(b.build()?)
+        });
+        let mut h = H::over(vec![entry]);
+        h.load("bakery", still());
+        let net = if inside {
+            let id = &h.state()["marking"]["places"]["Oven"]["subnet"]["nested_id"];
+            let id = id.as_str().expect("its nested id").to_owned();
+            format!(" inside the net with nested_id {id}")
+        } else {
+            String::new()
+        };
+        let words = format!("the timing of transition \"Bake\"{net} panicked: no sun");
+        let refused = h.error("fire", json!({}));
+        assert_eq!(refused["code"], "net_function_failed");
+        let message = refused["message"].as_str().expect("words");
+        assert!(message.ends_with(&words), "{message}");
+        let lines = h.send("start", json!({}));
+        let stopped = first(&lines, "execution_stopped");
+        let message = stopped["message"].as_str().expect("words");
+        assert!(message.ends_with(&words), "{message}");
+    }
+}
+
+/// A transition whose timing failed tells its priority, and what outranks
+/// it, as the Python runner writes them (PROTOCOL.md §5.2): in a state and
+/// in an `enabled`.
+#[test]
+fn a_transition_whose_timing_failed_tells_its_priority_and_what_outranks_it() {
+    let entry = NetEntry::new("bakery", |_: &Params| {
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let coal = b.place::<u32>("Coal");
+        b.serializable(coal);
+        b.transition("Bake", (), (), || ())
+            .inline()
+            .timing(Timing::function("never", (), |_: SystemTime| None))
+            .priority(1.0);
+        b.transition(
+            "Stoke",
+            (TakeArc::new(coal).named("coal"),),
+            (),
+            |_: Lent<u32>| (),
+        )
+        .inline()
+        .priority(2.0);
+        Ok(b.build()?)
+    });
+    let mut h = H::over(vec![entry]);
+    h.load("bakery", still());
+    let zeros = json!({"reserved": 0, "launched": 0, "landed": 0, "failed": 0});
+    let mut bake = json!({
+        "switched_on": true, "enabled": true, "enabling_degree": 1,
+        "waiting_for_free_token": false, "firable": false, "waiting_for_thread": false,
+        "reserved": [], "in_flight": [], "between_tries": [], "counts": zeros,
+        "priority": 1.0, "enabled_since": START, "timing_failed": true,
+    });
+    assert_eq!(h.state()["transitions"]["Bake"], bake);
+    let lines = h.send("inject", json!({"place": "Coal", "token": 1}));
+    let by = json!({"transition": "Stoke", "priority": 2.0});
+    bake["outranked_by"] = by.clone();
+    assert_eq!(h.state()["transitions"]["Bake"], bake);
+    let enabled = first(&lines, "enabled");
+    assert_eq!(enabled["transitions"]["Bake"]["outranked_by"], by);
 }
 
 /// An instant after the last a clock keeps, 9999-12-31T23:59:59.999Z, is
@@ -831,7 +1010,10 @@ fn start_checks_its_until_before_a_function_still_running() {
     h.load("glazier", still());
     h.send("fire", json!({"transition": "Glaze"}));
     gate.arrivals(1);
-    assert_eq!(h.result("advance", json!({})), json!({"now": at(10)}));
+    assert_eq!(
+        h.result("advance", json!({})),
+        json!({"now": at(10), "running": false, "running_stamp": 0})
+    );
     let lines = h.raw(Input::Tick);
     assert_eq!(first(&lines, "failed")["abandoned"], true, "{lines:#?}");
     for until in [
@@ -875,35 +1057,44 @@ fn start_checks_its_until_before_a_function_still_running() {
         "{lines:#?}"
     );
     let lines = h.send("start", json!({}));
+    let stopped = &lines.last().unwrap()["params"];
     assert_eq!(
-        lines.last().unwrap()["params"]["reason"],
-        "waiting_for_clock",
+        (&stopped["reason"], &stopped["waiting"]["kind"]),
+        (&json!("waiting"), &json!("clock")),
         "no `until` is left from the run before: {lines:#?}"
     );
     assert_eq!(h.state()["clock"]["now"], at(15));
 }
 
 /// A run on a clock that stands still, with nothing to launch, nothing in
-/// flight and the net waiting for the clock, stops `waiting_for_clock`,
+/// flight and the net waiting for the clock, stops `waiting` for it,
 /// carrying what is next due; a `"24/7"` net idles instead, its `idle`
-/// carrying it, and an `advance` wakes it. A launch waited for is told
-/// before the clock.
+/// carrying both, and an `advance` wakes it. A launch waited for is told
+/// before the clock, the clock beside it.
 #[test]
 fn a_run_on_a_still_clock_stops_or_idles_waiting_for_the_clock() {
     let mut h = H::bakery();
     h.load("oven", still());
     let lines = h.send("start", json!({}));
+    let bake = json!({
+        "kind": "clock",
+        "words": format!("waits for the clock: transition \"Bake\" is due to fire at {}", at(300)),
+        "transition": "Bake",
+        "at": at(300),
+        "what": "fire",
+        "switched_off": false,
+    });
     assert_eq!(
         first(&lines, "execution_stopped"),
-        &json!({"reason": "waiting_for_clock", "next_due": at(300),
-                "marking_version": 0, "running": false})
+        &json!({"reason": "waiting", "next_due": at(300), "waiting": bake,
+                "marking_stamp": 0, "running": false, "running_stamp": 2})
     );
     h.load("oven-24/7", still());
     let lines = h.send("start", json!({}));
     assert_eq!(
         first(&lines, "idle"),
-        &json!({"idle_since": START, "next_due": at(300),
-                "marking_version": 0, "running": true})
+        &json!({"idle_since": START, "next_due": at(300), "waiting": bake,
+                "marking_stamp": 0, "running": true, "running_stamp": 3})
     );
     let lines = h.send("advance", json!({}));
     assert_eq!(
@@ -942,17 +1133,58 @@ fn a_run_on_a_still_clock_stops_or_idles_waiting_for_the_clock() {
     let mut h = H::over(vec![entry]);
     h.load("both", still());
     let lines = h.send("start", json!({}));
+    let stopped = first(&lines, "execution_stopped");
     assert_eq!(
-        first(&lines, "execution_stopped")["reason"],
-        "waiting_for_launch"
+        (
+            &stopped["reason"],
+            &stopped["waiting"]["kind"],
+            &stopped["waiting"]["transition"],
+            &stopped["waiting"]["clock"]["transition"]
+        ),
+        (
+            &json!("waiting"),
+            &json!("launch"),
+            &json!("Proof"),
+            &json!("Bake")
+        )
     );
+    assert!(stopped.get("next_due").is_none(), "{stopped}");
+}
+
+/// A firing's net-time deadline wakes the runner whether or not its net
+/// runs, as its real-time limit does (PROTOCOL.md §6.3): on a clock that
+/// moves, `Glaze`, fired by name and held open, fails once the clock reads
+/// its deadline, ten seconds on, well before its limit.
+#[test]
+fn a_firing_s_deadline_wakes_the_runner_whether_or_not_its_net_runs() {
+    let hand = ManualTime::new(start());
+    let gate = Gate::new();
+    let (held, glazing) = (gate.clone(), hand.clone());
+    let mut h = H::over(vec![NetEntry::new("glazier", move |_: &Params| {
+        glazier(&held, Some(&glazing))
+    })]);
+    h.load(
+        "glazier",
+        json!({"kind": "simulated", "start": START, "rate": 1}),
+    );
+    let lines = h.send("fire", json!({"transition": "Glaze"}));
+    assert_eq!(first(&lines, "launched")["transition"], "Glaze");
+    gate.arrivals(1);
+    assert_eq!(h.owner.wake_in(), Some(secs(10)), "not running");
+    hand.move_on(secs(10));
+    let lines = h.raw(Input::Tick);
+    assert_eq!(first(&lines, "failed")["kind"], "deadline_passed");
+    gate.open();
+    h.wakes.take(1);
+    h.raw(Input::Returned);
 }
 
 /// On a clock that moves, a run does not stop or idle while the net waits
 /// for the clock: the runner's one timer is set for the next due instant
 /// and, when it goes off, the run fires. A firing's deadline wakes it too.
-/// Not running, the runner sets no timer for them. With `until`, the run
-/// stops once the clock reads it, `until_reached`, a `"24/7"` net's too.
+/// Not running, the runner sets no timer for the next due instant. With
+/// `until`, the run stops once the clock reads it, `until_reached`, a
+/// `"24/7"` net's too.
 #[test]
 fn a_run_on_a_moving_clock_wakes_at_the_next_due_instant() {
     let hand = ManualTime::new(start());
@@ -960,7 +1192,7 @@ fn a_run_on_a_moving_clock_wakes_at_the_next_due_instant() {
     let (on, held, glazing) = (hand.clone(), gate.clone(), hand.clone());
     let moving = json!({"kind": "simulated", "start": START, "rate": 1});
     let mut h = H::over(vec![
-        NetEntry::new("oven", move |params: &Params| oven(params, Some(&on))),
+        NetEntry::new("oven", move |params: &Params| oven(params, Some(&on))).param(proof()),
         NetEntry::new("glazier", move |_: &Params| glazier(&held, Some(&glazing)))
             .hosting(Hosting::Continuous),
     ]);

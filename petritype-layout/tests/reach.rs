@@ -34,7 +34,10 @@ fn conformance() -> Vec<(&'static str, Net)> {
         ("levels", nets::levels(&none)),
         ("exposed-levels", nets::exposed_levels(&none)),
         ("groups", nets::groups::groups(&none)),
-        ("workshop", nets::workshop::workshop(&none)),
+        (
+            "workshop",
+            nets::workshop::workshop(&none, &nets::executor::Steps::default()),
+        ),
         ("cellar", nets::cellar::cellar(&none)),
         ("harbour", nets::harbour::harbour(&none)),
         ("odd-names", nets::odd_names::odd_names(&none)),
@@ -461,7 +464,11 @@ fn without_reaches() -> Vec<(String, Vec<f32>)> {
 
 /// What [`without_reaches`] gave at 7d78590, the commit before reach
 /// cells came to the layout: for each layout, how many numbers and their
-/// [`digest`].
+/// [`digest`]. The workshop's three are its own since it gained `Sent` and
+/// `Ship` (2026-12-18), the kitchen's since it gained `Line Up`
+/// (2026-12-19), and the depot's since it gained `pick`, `scan`,
+/// `consolidate` and `send_back` (2026-12-22), each as its Python twin did:
+/// nets without a reach still.
 const BEFORE: [(&str, usize, u64); 59] = [
     ("parcel-distribution, down", 105, 0xcf9f940e3fa818a4),
     ("parcel-distribution, right", 105, 0x771ba967458564d9),
@@ -505,9 +512,9 @@ const BEFORE: [(&str, usize, u64); 59] = [
     ("groups, down, labels not fitted", 109, 0x99e151c3d9facfb1),
     ("groups, down, closed", 93, 0x067a823389634db3),
     ("groups, right, closed", 93, 0x0bd0f6be7305c228),
-    ("workshop, down", 195, 0x03857c44ad14544c),
-    ("workshop, right", 195, 0x7e20ed259f5c6f66),
-    ("workshop, down, labels not fitted", 195, 0x03857c44ad14544c),
+    ("workshop, down", 219, 0x10731fd947e75c0b),
+    ("workshop, right", 219, 0xa3d517a25156a5ce),
+    ("workshop, down, labels not fitted", 219, 0x10731fd947e75c0b),
     ("cellar, down", 87, 0xf7913ccde9f256df),
     ("cellar, right", 87, 0x238a1b8eac046aad),
     ("cellar, down, labels not fitted", 87, 0xf7913ccde9f256df),
@@ -530,18 +537,18 @@ const BEFORE: [(&str, usize, u64); 59] = [
     ("ballroom, down", 67, 0x22f991cd7976d2e2),
     ("ballroom, right", 67, 0x2952b8cabb6742d0),
     ("ballroom, down, labels not fitted", 67, 0x22f991cd7976d2e2),
-    ("kitchen, down", 201, 0xa8dc4944435a8984),
-    ("kitchen, right", 201, 0xde13dd8d414d7252),
-    ("kitchen, down, labels not fitted", 201, 0xa8dc4944435a8984),
-    ("depot, down", 187, 0x36804889edec8d24),
-    ("depot, right", 187, 0x9c6800e68b2fad63),
-    ("depot, down, labels not fitted", 187, 0x36804889edec8d24),
+    ("kitchen, down", 375, 0x14d02f661558e9f2),
+    ("kitchen, right", 375, 0xefa6050da690ea92),
+    ("kitchen, down, labels not fitted", 375, 0x14d02f661558e9f2),
+    ("depot, down", 339, 0x328438ffbd52f518),
+    ("depot, right", 339, 0xa921746a565f7e83),
+    ("depot, down, labels not fitted", 339, 0x4df7708b5f311c56),
     ("crew, down", 81, 0xf451c6f5ffa61370),
     ("crew, right", 81, 0x24d79e9f087c5c80),
     ("crew, down, labels not fitted", 81, 0xf451c6f5ffa61370),
-    ("bakery, down", 209, 0x8c3948a3e7aa5664),
-    ("bakery, right", 209, 0x9db5227b7c3ddc66),
-    ("bakery, down, labels not fitted", 209, 0x8c3948a3e7aa5664),
+    ("bakery, down", 247, 0xa1a9df197c3154b3),
+    ("bakery, right", 247, 0xed1b7172b60fe51d),
+    ("bakery, down, labels not fitted", 247, 0xa1a9df197c3154b3),
 ];
 
 #[test]

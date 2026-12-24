@@ -9,8 +9,9 @@ use serde_json::Value;
 
 use crate::protocol::{NetDescription, ParamDescription};
 
-/// A net's load parameters: the JSON object `load {params}` carried, with the
-/// declared defaults filled in for keys it left out.
+/// A net's load parameters: the JSON object `load {params}` carried, every
+/// key of it one the entry declares ([`NetEntry::param`]), with the declared
+/// defaults filled in for keys it left out.
 pub type Params = serde_json::Map<String, Value>;
 
 /// What builds a net from its load parameters.
@@ -242,8 +243,11 @@ impl NetEntry {
         self
     }
 
-    /// Declares one load parameter. Defaults are filled in before the
-    /// factory runs, and a missing required parameter is `invalid_params`.
+    /// Declares one load parameter: every one the factory reads, since a
+    /// `load` that gives one the entry does not declare is `invalid_params`,
+    /// naming it, and the factory is not called. Defaults are filled in
+    /// before the factory runs, and a missing required parameter is
+    /// `invalid_params`.
     pub fn param(mut self, param: ParamSpec) -> Self {
         self.params.push(param);
         self
@@ -275,8 +279,20 @@ impl NetEntry {
     ///
     /// # Errors
     ///
-    /// The message for `invalid_params` when a required parameter is missing.
+    /// The message for `invalid_params` when `given` has parameters the
+    /// entry does not declare, naming each, or a required one is missing.
     pub(crate) fn complete(&self, mut given: Params) -> Result<Params, String> {
+        let declared = |name: &str| self.params.iter().any(|spec| spec.name == name);
+        let mut unknown: Vec<&String> = given.keys().filter(|name| !declared(name)).collect();
+        if !unknown.is_empty() {
+            unknown.sort_unstable();
+            let unknown: Vec<String> = unknown.iter().map(|name| format!("{name:?}")).collect();
+            return Err(format!(
+                "net {:?} has no parameter {}",
+                self.name,
+                unknown.join(", ")
+            ));
+        }
         for spec in &self.params {
             if given.contains_key(spec.name) {
                 continue;
@@ -328,10 +344,38 @@ mod tests {
             .param(ParamSpec::new("b", "u32").required())
             .param(ParamSpec::new("c", "u32"));
         let mut given = Params::new();
-        assert!(entry.complete(given.clone()).is_err());
+        assert_eq!(
+            entry.complete(given.clone()),
+            Err("missing required parameter \"b\"".to_owned())
+        );
         given.insert("b".into(), json!(5));
         let full = entry.complete(given).unwrap();
         assert_eq!(Value::Object(full), json!({"a": 1, "b": 5}));
+    }
+
+    /// Each is named, before a required one that is missing is.
+    #[test]
+    fn parameters_the_entry_does_not_declare_are_refused_by_name() {
+        let entry = NetEntry::new("yard", empty)
+            .param(ParamSpec::new("speed", "u32").default(1))
+            .param(ParamSpec::new("size", "u32").required());
+        let given = |names: &[&str]| -> Params {
+            let pairs = names.iter().map(|name| ((*name).to_owned(), json!(3)));
+            pairs.collect()
+        };
+        for (names, said) in [
+            (
+                &["size", "spped"][..],
+                r#"net "yard" has no parameter "spped""#,
+            ),
+            (
+                &["spped", "syze"],
+                r#"net "yard" has no parameter "spped", "syze""#,
+            ),
+        ] {
+            assert_eq!(entry.complete(given(names)), Err(said.to_owned()));
+        }
+        assert!(entry.complete(given(&["size", "speed"])).is_ok());
     }
 
     #[test]

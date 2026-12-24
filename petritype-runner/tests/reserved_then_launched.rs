@@ -18,7 +18,8 @@ use petritype::control::{Control, ControlKind};
 use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, ReadArc, TakeArc, Timing};
 use petritype_runner::protocol::Request;
 use petritype_runner::{
-    Host, Hosting, InFlightNow, Input, LoadError, NetEntry, Outgoing, Owner, Params, StatusCell,
+    Host, Hosting, InFlightNow, Input, LoadError, NetEntry, Outgoing, Owner, ParamSpec, Params,
+    StatusCell,
 };
 use serde_json::{Value, json};
 
@@ -263,12 +264,20 @@ impl H {
         H::loading(name, factory, load, Hosting::Manual)
     }
 
-    /// The net `factory` builds, loaded by the `load` request `load`.
+    /// The net `factory` builds, loaded by the `load` request `load`, whose
+    /// parameters the entry declares.
     fn loading(name: &'static str, factory: Factory, load: Value, hosting: Hosting) -> H {
         let gate = Gate::new();
         let held = gate.clone();
-        let entry =
-            NetEntry::new(name, move |params: &Params| factory(params, &held)).hosting(hosting);
+        let declared = [("depth", "u64"), ("reads", "bool"), ("reserved", "bool")];
+        let entry = declared
+            .into_iter()
+            .filter(|(param, _)| load["params"].get(param).is_some())
+            .fold(
+                NetEntry::new(name, move |params: &Params| factory(params, &held)),
+                |entry, (param, type_name)| entry.param(ParamSpec::new(param, type_name)),
+            )
+            .hosting(hosting);
         let status = StatusCell::default();
         let mut owner = Owner::new(vec![entry], status.clone(), Duration::from_secs(30));
         let wakes = Wakes::of(&mut owner);

@@ -11,7 +11,7 @@ use std::time::Duration;
 use petritype::control::Control;
 use petritype::{Command, Launch, Lent, Net, NetBuilder, Outcome, Stepping, TakeArc, Templates};
 use petritype_runner::protocol::Request;
-use petritype_runner::{Host, Input, LoadError, NetEntry, Outgoing, Owner, Params};
+use petritype_runner::{Host, Input, LoadError, NetEntry, Outgoing, Owner, ParamSpec, Params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -598,7 +598,7 @@ fn everything() -> Vec<NetEntry> {
     let mut entries = levels();
     entries.extend([
         NetEntry::new("keyed-world", keyed_world),
-        NetEntry::new("tower", tower),
+        NetEntry::new("tower", tower).param(ParamSpec::new("room", "String")),
         NetEntry::new("harbour", harbour),
         NetEntry::new("yard", yard),
         NetEntry::new("unstamped", unstamped),

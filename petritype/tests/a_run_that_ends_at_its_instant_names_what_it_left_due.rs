@@ -333,6 +333,9 @@ fn a_run_waiting_for_a_return_wakes_at_until() {
             let mut net = placed(b, Where::Own, moving(&hand));
             let one = net.transition_named("Brief").unwrap();
             net.fire(one).unwrap();
+            // Begun before its limit passes: one never begun returns at
+            // once, before the test listens for it.
+            brief.arrivals(1);
             abandoned(&mut net, Where::Own, due, &hand, &gate);
             assert_eq!(net.abandoned().len(), 2, "{case}");
 

@@ -13,7 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use petritype::control::Control;
 use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, Parameter, TakeArc, Timing};
 use petritype_runner::protocol::Request;
-use petritype_runner::{Hosting, Input, LoadError, NetEntry, Outgoing, Owner, Params, StatusCell};
+use petritype_runner::{
+    Hosting, Input, LoadError, NetEntry, Outgoing, Owner, ParamSpec, Params, StatusCell,
+};
 use serde_json::{Value, json};
 
 #[path = "common/gate.rs"]
@@ -46,6 +48,11 @@ fn at(seconds: u64) -> String {
 /// A clock that stands still at the start.
 fn still() -> Value {
     json!({"kind": "simulated", "start": START})
+}
+
+/// The load parameter an oven's factory reads.
+fn proof() -> ParamSpec {
+    ParamSpec::new("proof", "Duration")
 }
 
 /// `Dough [1] -Bake-> Bread`, `Bake` inline and timed `after <proof>`, the
@@ -171,8 +178,9 @@ impl H {
 
     fn bakery() -> H {
         H::over(vec![
-            NetEntry::new("oven", |params: &Params| oven(params, None)),
+            NetEntry::new("oven", |params: &Params| oven(params, None)).param(proof()),
             NetEntry::new("oven-24/7", |params: &Params| oven(params, None))
+                .param(proof())
                 .hosting(Hosting::Continuous),
             NetEntry::new("ticker", ticker),
         ])
@@ -444,7 +452,8 @@ fn an_advance_that_brings_a_transition_due_is_told_by_its_enabled() {
         let mut b = NetBuilder::new();
         b.subnet_place("Annex", oven(params, None)?);
         Ok(b.build()?)
-    });
+    })
+    .param(proof());
     let mut inside = H::over(vec![annexed]);
     inside.load("annexed", still());
     let lines = inside.send("advance", json!({}));
@@ -675,7 +684,7 @@ fn a_transition_not_yet_due_is_refused_not_due() {
         Ok(b.build()?)
     });
     let mut h = H::over(vec![
-        NetEntry::new("oven", |params: &Params| oven(params, None)),
+        NetEntry::new("oven", |params: &Params| oven(params, None)).param(proof()),
         entry,
     ]);
     h.load("oven", still());
@@ -717,7 +726,7 @@ fn advance_is_refused_due_first_by_a_timed_transition_and_by_a_deadline() {
     let gate = Gate::new();
     let held = gate.clone();
     let mut h = H::over(vec![
-        NetEntry::new("oven", |params: &Params| oven(params, None)),
+        NetEntry::new("oven", |params: &Params| oven(params, None)).param(proof()),
         NetEntry::new("glazier", move |_: &Params| glazier(&held, None)),
     ]);
     h.load("oven", still());
@@ -757,9 +766,9 @@ fn advance_is_refused_due_first_by_a_timed_transition_and_by_a_deadline() {
 /// still refused `due_first`.
 #[test]
 fn zero_advance_succeeds_over_the_wire_when_what_is_due_lies_before_now() {
-    let mut h = H::over(vec![NetEntry::new("oven", |params: &Params| {
-        oven(params, None)
-    })]);
+    let mut h = H::over(vec![
+        NetEntry::new("oven", |params: &Params| oven(params, None)).param(proof()),
+    ]);
     h.load("oven", still());
     assert_eq!(
         h.result("advance", json!({})),
@@ -1183,7 +1192,7 @@ fn a_run_on_a_moving_clock_wakes_at_the_next_due_instant() {
     let (on, held, glazing) = (hand.clone(), gate.clone(), hand.clone());
     let moving = json!({"kind": "simulated", "start": START, "rate": 1});
     let mut h = H::over(vec![
-        NetEntry::new("oven", move |params: &Params| oven(params, Some(&on))),
+        NetEntry::new("oven", move |params: &Params| oven(params, Some(&on))).param(proof()),
         NetEntry::new("glazier", move |_: &Params| glazier(&held, Some(&glazing)))
             .hosting(Hosting::Continuous),
     ]);

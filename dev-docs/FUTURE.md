@@ -131,3 +131,9 @@ freely; an entry moves out when it is designed.
   shown, so it holds none, and today a program hands a secret to a function
   through what the function captures. Not designed: where such a value
   lives, and how a restored net is given it again.
+- **A simulated clock that declares its step** (decided 2026-12-24, not
+  built). Every instant is a whole millisecond of a calendar date today.
+  A simulated clock would say what one step is, a femtosecond or a year,
+  and tell its instants as a count of whole steps from its start; the
+  real clock keeps milliseconds and dates. Instants stay whole numbers,
+  so firings due at one instant stay in one order in every library.

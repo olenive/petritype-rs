@@ -190,7 +190,6 @@ impl NetBuilder {
                     let given = FunctionUse::FilterOf {
                         transition: slot.name.clone(),
                         arc: arc.clone(),
-                        over_all: function.2,
                     };
                     found.push((name, given, Designed::Filter(function)));
                 }

@@ -1311,8 +1311,6 @@ pub enum FunctionUse {
         transition: String,
         /// The input arc, by its name.
         arc: String,
-        /// Whether it is a filter over all the tokens rather than of one.
-        over_all: bool,
     },
     /// A transition's guard, or one within its
     /// [`all_of`](crate::Guard::all_of).
@@ -1364,7 +1362,6 @@ impl FunctionUse {
     /// and a wait between tries are timings.
     pub(crate) fn kind(&self) -> &'static str {
         match self {
-            FunctionUse::FilterOf { over_all, .. } if *over_all => "filter over all",
             FunctionUse::FilterOf { .. } => "filter",
             FunctionUse::GuardOf { .. } => "guard",
             FunctionUse::PriorityOf { .. } => "priority",

@@ -883,8 +883,7 @@ fn a_name_given_twice_is_refused_with_where_and_why() {
         *first,
         FunctionUse::FilterOf {
             transition: "Load".into(),
-            arc: "parcel".into(),
-            over_all: false
+            arc: "parcel".into()
         }
     );
     assert_eq!(

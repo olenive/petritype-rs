@@ -120,6 +120,35 @@ fn a_filter_that_panics_for_a_token_not_come_to_hides_no_binding() {
     );
 }
 
+/// An arc that takes two asks only as far as its next pair needs: `a` has
+/// 1 and 2, and would panic for 3 and 4.
+#[test]
+fn nor_where_the_arc_that_would_panic_takes_several() {
+    let record = Record::default();
+    let mut b = NetBuilder::new();
+    let p = place(&mut b, "P", &[1, 2, 3, 4]);
+    let note = record.clone();
+    let first_two = record.filter("a", |token| (token < 3).then_some(true));
+    b.transition(
+        "T",
+        (
+            TakeArc::new(p).list_of(2).filter(first_two).named("a"),
+            TakeArc::new(p).named("b"),
+            TakeArc::new(p)
+                .filter(record.filter("c", |token| Some(token < 4)))
+                .named("c"),
+        ),
+        (),
+        move |a: Vec<Lent<u32>>, b: Lent<u32>, c: Lent<u32>| {
+            note.note(format!("a={:?} b={b} c={c}", values(&a)));
+        },
+    )
+    .inline();
+    let (bound, asked) = fires(&mut built(b), &record);
+    assert_eq!(bound.as_deref(), Some("a=[1, 2] b=4 c=3"));
+    assert!(!asked.contains(&"a(3)".to_owned()), "{asked:?}");
+}
+
 /// The arc that finds too few may take or read all: `c` has only the token
 /// `b` leaves it, 3, which it refuses, until `b` takes 3 in place of 2.
 #[test]

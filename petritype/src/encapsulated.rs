@@ -22,7 +22,9 @@
 //!      function at a net no arc handed it, writes an encapsulated net at
 //!      its ports only and an exposed one anywhere, unless the net is
 //!      *shielded*: lent by [`Net::nested_scope`] or [`Net::subnet_scope`]
-//!      from inside an encapsulated net, at any depth, when nothing lands.
+//!      from inside an encapsulated net, at any depth, when nothing lands;
+//!   4. whoever writes, a control's command too, changes no port of a
+//!      subnet that a firing of the net holds at its ports.
 //!
 //!   The net's own moves go round the check by internal paths: its seeds,
 //!   a firing's outputs, a failed firing's restore, an import, a duplicate,
@@ -569,6 +571,18 @@ struct Refused {
     ids: RefusedNets,
 }
 
+impl Refused {
+    /// The refusal of `act`, what the write was.
+    fn refusal(self, act: &'static str) -> NetError {
+        NetError::EncapsulatedNet {
+            net: self.net,
+            place: Some(self.place),
+            act,
+            why: self.why,
+        }
+    }
+}
+
 impl Net {
     /// Whether this net's definition declared it exposed, with
     /// [`NetBuilder::exposed`](crate::NetBuilder::exposed): anyone outside it may
@@ -786,11 +800,11 @@ impl Net {
     }
 
     /// The token check, as the module comment orders it:
-    /// [`NetError::SubnetHeld`] for a write at a port of a subnet that a firing
-    /// of this net holds at its ports ([`Net::subnet_held_by`]), a control's
-    /// command included; then [`NetError::EncapsulatedNet`] for a write from
-    /// outside at a place of this net that the rule refuses, `act` saying
-    /// what the write was ("put a token into").
+    /// [`NetError::EncapsulatedNet`] for a write from outside at a place of
+    /// this net that the rule refuses, `act` saying what the write was
+    /// ("put a token into"); then [`NetError::SubnetHeld`] for a write at a
+    /// port of a subnet that a firing of this net holds at its ports
+    /// ([`Net::subnet_held_by`]), a control's command included.
     ///
     /// A place this net does not have passes, so that the caller's own
     /// check reports it as it always has.
@@ -798,71 +812,99 @@ impl Net {
         let Some(slot) = self.places.get(place.0 as usize) else {
             return Ok(());
         };
+        if !self.inside {
+            let refused = match self.live_mark() {
+                Some(_) if self.is_encapsulated() && !slot.meta.port => {
+                    Some(self.not_let_in(slot, EncapsulatedRefusal::NotAPort, None))
+                }
+                Some(mark) => {
+                    let named = mark
+                        .hold
+                        .upgrade()
+                        .is_some_and(|hold| hold.reaches(mark.arc, &slot.meta.name));
+                    (!named).then(|| self.not_let_in(slot, EncapsulatedRefusal::Undeclared, None))
+                }
+                None => self.closed_to_the_outside(slot, self.live_shield().as_deref()),
+            };
+            if let Some(refused) = refused {
+                return Err(self.refuse(refused.ids, refused.refusal(act)));
+            }
+        }
         // A subnet a firing of this net holds at its ports takes nothing
         // from outside, at a port included, a control's command too, until
-        // that firing ends.
+        // that firing ends. After the rule, which does not change as a
+        // firing ends.
         if let Some(window) = slot.meta.window
             && let Some(transition) = self.subnet_held_by(window.subnet)
         {
             return Err(self.held_at_port(window.subnet, transition));
         }
-        if self.inside {
-            return Ok(());
+        Ok(())
+    }
+
+    /// The rule of encapsulated nets at `slot` for whoever is outside this
+    /// net, `around` the nearest encapsulated net around it.
+    fn closed_to_the_outside(&self, slot: &PlaceSlot, around: Option<&Shield>) -> Option<Refused> {
+        if self.is_encapsulated() && !slot.meta.port {
+            return Some(self.not_let_in(slot, EncapsulatedRefusal::NotAPort, None));
         }
-        let here = |why| Refused {
+        around.map(|around| {
+            let net = around.name.clone();
+            self.not_let_in(slot, EncapsulatedRefusal::Around { net }, Some(around.id))
+        })
+    }
+
+    fn not_let_in(
+        &self,
+        slot: &PlaceSlot,
+        why: EncapsulatedRefusal,
+        around: Option<NetId>,
+    ) -> Refused {
+        Refused {
             net: self.display_name(),
             place: slot.meta.name.clone(),
             why,
             ids: RefusedNets {
                 net: self.id,
-                around: None,
+                around,
             },
-        };
-        let refused = match (self.live_mark(), self.is_encapsulated()) {
-            (Some(_), true) if !slot.meta.port => Some(here(EncapsulatedRefusal::NotAPort)),
-            (Some(mark), _) => {
-                let named = mark
-                    .hold
-                    .upgrade()
-                    .is_some_and(|hold| hold.reaches(mark.arc, &slot.meta.name));
-                (!named).then(|| here(EncapsulatedRefusal::Undeclared))
-            }
-            (None, true) if !slot.meta.port => Some(here(EncapsulatedRefusal::NotAPort)),
-            (None, _) => self.around(slot),
-        };
-        match refused {
-            None => Ok(()),
-            Some(Refused {
-                net,
-                place,
-                why,
-                ids,
-            }) => Err(self.refuse(
-                ids,
-                NetError::EncapsulatedNet {
-                    net,
-                    place: Some(place),
-                    act,
-                    why,
-                },
-            )),
         }
     }
 
-    /// The shield's refusal at `slot`, while a scope lends this net from
-    /// inside an encapsulated one.
-    fn around(&self, slot: &PlaceSlot) -> Option<Refused> {
-        self.live_shield().map(|around| Refused {
-            net: self.display_name(),
-            place: slot.meta.name.clone(),
-            why: EncapsulatedRefusal::Around {
-                net: around.name.clone(),
-            },
-            ids: RefusedNets {
-                net: self.id,
-                around: Some(around.id),
-            },
-        })
+    /// What refuses `tokens` put into `place` from outside this net, a net a
+    /// firing holds, before that hold is asked about: their types, their
+    /// keys, each asked once, their nets, and the rule of encapsulated nets,
+    /// `around` the nearest encapsulated net around this one, in the order
+    /// [`Command::Extend`](crate::Command::Extend) meets them. Nothing is
+    /// changed, and nothing is told to the firing.
+    ///
+    /// Hidden: for the runner crate. No scope lends a net a firing holds
+    /// (`rules/in-rust.md` 19), so no write of the library's reaches one,
+    /// and an `inject` into one is refused for its own faults first
+    /// (PROTOCOL.md §12.3).
+    ///
+    /// # Errors
+    ///
+    /// As [`apply`](Net::apply) refuses the command, but for what the place
+    /// has room for.
+    #[doc(hidden)]
+    pub fn refuse_into_held(
+        &self,
+        place: PlaceId,
+        tokens: Vec<Box<dyn std::any::Any + Send + Sync>>,
+        around: Option<&Net>,
+    ) -> Result<(), NetError> {
+        let tokens = crate::place::store_all(tokens);
+        self.check_tokens(place, tokens, crate::command::ERASED)?;
+        let around = around.map(|net| Shield {
+            name: net.display_name(),
+            id: net.id,
+        });
+        let slot = &self.places[place.0 as usize];
+        match self.closed_to_the_outside(slot, around.as_ref()) {
+            Some(refused) => Err(refused.refusal(ADD)),
+            None => Ok(()),
+        }
     }
 
     /// The room the firing whose transition function holds this net

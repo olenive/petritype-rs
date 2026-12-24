@@ -417,7 +417,7 @@ fn garage(_: &Params, gate: &Gate) -> Result<Net, LoadError> {
 /// `held_by_firing`, naming each firing that holds it, oldest first, and
 /// nothing changes: by its nested id, or by a path through the token both
 /// firings of `Watch` read; and by its nested id into the bay `Tow` took,
-/// whose path names no net. It is refused before its place is looked for.
+/// whose path names no net. A place the net does not have is told first.
 /// A read and `set_filter` are served there, and a method that takes no
 /// address refuses one first. Once the firings land, the inject is made.
 #[test]
@@ -456,9 +456,9 @@ fn a_change_into_a_net_a_firing_holds_is_refused_naming_the_firings() {
         "a path through a token read names the net"
     );
     assert_eq!(
-        refused(&mut h, ("nested_id", &tower["nested_id"]), "Nowhere"),
-        watched,
-        "refused before its place is looked for"
+        refused(&mut h, ("nested_id", &tower["nested_id"]), "Nowhere")["code"],
+        "unknown_place",
+        "a fault of its own is told before who holds the net"
     );
     assert_eq!(
         refused(&mut h, ("nested_id", &street["nested_id"]), "In"),

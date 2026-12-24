@@ -697,8 +697,24 @@ impl Owner {
     /// §12.3). A net a firing holds, a subnet held at one of its ports and
     /// the nets inside it included, is served to a read and a `set_filter`
     /// alone: any other method is refused with `held_by_firing`, right
-    /// after the address is resolved, and nothing changes.
+    /// after the address is resolved, and nothing changes. An `inject` is
+    /// refused so only once its other faults are looked for
+    /// ([`target_and_hold`](Owner::target_and_hold)).
     pub(super) fn target(&mut self, args: &Args, method: Method) -> Result<Target, RpcError> {
+        match self.target_and_hold(args, method)? {
+            (_, Some(refused)) => Err(refused),
+            (target, None) => Ok(target),
+        }
+    }
+
+    /// [`target`](Owner::target), with the refusal `held_by_firing` that a
+    /// firing which holds the net it names gives `method`, for a caller
+    /// that has other refusals to look for first.
+    pub(super) fn target_and_hold(
+        &mut self,
+        args: &Args,
+        method: Method,
+    ) -> Result<(Target, Option<RpcError>), RpcError> {
         let loaded = self.loaded_mut();
         let target = loaded.resolve(args)?;
         if let Target::Inner(found) = &target {
@@ -707,11 +723,11 @@ impl Owner {
                     .held_refusal(method.act(), found)
                     .or_else(|| loaded.port_held_refusal(method.act(), found))
             {
-                return Err(refused);
+                return Ok((target, Some(refused)));
             }
             loaded.know(found);
         }
-        Ok(target)
+        Ok((target, None))
     }
 }
 

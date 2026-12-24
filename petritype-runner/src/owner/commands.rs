@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::control::Pressed;
 use petritype::{
-    Clock, Command, CommandError, Event, JsonCommand, Net, NetError, NetId, PressError,
+    Clock, Command, CommandError, Event, JsonCommand, Net, NetError, NetId, PlaceId, PressError,
 };
 use serde_json::{Value, json};
 
@@ -57,7 +57,26 @@ impl Owner {
             applied: true,
             ..RpcError::new(ErrorCode::Internal, "the token was added without an event")
         };
-        match self.target(args, super::dispatch::Method::Inject)? {
+        let (target, held) = self.target_and_hold(args, super::dispatch::Method::Inject)?;
+        match target {
+            // A net a firing holds: refused for that only where nothing
+            // else is wrong with the inject (PROTOCOL.md §12.3).
+            Target::Inner(found) if held.is_some() => {
+                let judged = catch_unwind(AssertUnwindSafe(|| {
+                    let (net, around) = self.loaded_ref().with_around(&found.levels)?;
+                    Some(refuse_into_held(
+                        net,
+                        around,
+                        &place,
+                        port.as_deref(),
+                        token,
+                    ))
+                }));
+                if let Some(Err(refused)) = self.injected(judged, Some(found.nested_id), out)? {
+                    return Err(self.not_put(refused, &found.levels));
+                }
+                return Err(held.expect("held, as just matched"));
+            }
             Target::Outer => {
                 let net = &mut self.loaded_mut().net;
                 let put = catch_unwind(AssertUnwindSafe(|| {
@@ -724,28 +743,58 @@ enum NotPut {
 }
 
 /// Appends one token, as JSON, to `place` of `net`, or to the port `port`
-/// of its subnet place `place` (PROTOCOL.md §6.4, §12.7). A port's token is
-/// decoded as the subnet's port decodes it and put into the place `net`
-/// has for the port, so that `net` tells of it, under the subnet's id.
+/// of its subnet place `place` (PROTOCOL.md §6.4, §12.7), so that `net`
+/// tells of it, a port's under the subnet's id.
 fn put_json(net: &mut Net, place: &str, port: Option<&str>, token: Value) -> Result<(), NotPut> {
+    let (place, tokens) = decoded(net, place, port, token)?;
+    let net_id = net.id();
+    net.apply(Command::Extend {
+        place,
+        tokens,
+        net: Some(net_id),
+    })
+    .map(drop)
+    .map_err(NotPut::Core)
+}
+
+/// What refuses the put of [`put_json`] into `net`, which a firing holds, so
+/// that no scope lends it, `around` the nearest encapsulated net around it:
+/// every refusal of an inject that comes before `held_by_firing`
+/// (PROTOCOL.md §12.3). Nothing is put.
+fn refuse_into_held(
+    net: &Net,
+    around: Option<&Net>,
+    place: &str,
+    port: Option<&str>,
+    token: Value,
+) -> Result<(), NotPut> {
+    let (place, tokens) = decoded(net, place, port, token)?;
+    net.refuse_into_held(place, tokens, around)
+        .map_err(|refused| NotPut::Core(CommandError::Net(refused)))
+}
+
+/// The place an inject names, `place` of `net` or the place `net` has for
+/// the port `port` of its subnet place `place`, and `token` decoded for it,
+/// a port's as the subnet's port decodes it.
+#[allow(clippy::type_complexity)]
+fn decoded(
+    net: &Net,
+    place: &str,
+    port: Option<&str>,
+    token: Value,
+) -> Result<(PlaceId, Vec<Box<dyn std::any::Any + Send + Sync>>), NotPut> {
     let id = resolve_place(net, place, port).map_err(NotPut::Answer)?;
-    let Some(port) = port else {
-        return net
-            .apply_json(JsonCommand::Extend {
-                place: place.to_owned(),
-                tokens: vec![token],
-            })
-            .map(drop)
-            .map_err(NotPut::Core);
+    let (holder, place) = match port {
+        None => (net, place),
+        Some(port) => {
+            let subnet = net.place_named(place).and_then(|place| net.subnet(place));
+            (subnet.expect("resolve_place found the subnet place"), port)
+        }
     };
-    let subnet = net
-        .place_named(place)
-        .and_then(|subnet| net.subnet(subnet))
-        .expect("resolve_place found the subnet place");
     let decoded = Command::from_json(
-        subnet,
+        holder,
         JsonCommand::Extend {
-            place: port.to_owned(),
+            place: place.to_owned(),
             tokens: vec![token],
         },
     )
@@ -753,12 +802,5 @@ fn put_json(net: &mut Net, place: &str, port: Option<&str>, token: Value) -> Res
     let Command::Extend { tokens, .. } = decoded else {
         unreachable!("an extend decodes to an extend")
     };
-    let net_id = net.id();
-    net.apply(Command::Extend {
-        place: id,
-        tokens,
-        net: Some(net_id),
-    })
-    .map(drop)
-    .map_err(NotPut::Core)
+    Ok((id, tokens))
 }

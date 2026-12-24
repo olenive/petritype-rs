@@ -1946,13 +1946,15 @@ fn a_cancel_inside_is_answered_and_refused_as_a_launch_there_is() {
 /// empty at the start, is read by `Eat`, which takes the carrier and
 /// consumes it, and by `Hold`, which takes the carrier and passes it on to
 /// `Yard`, or with `reads` reads it; with `reserved` `Hold` waits for its
-/// launch, and either way its function waits at the gate.
+/// launch, and either way its function waits at the gate. The nets around
+/// the worker are exposed, so that a request may write into it.
 fn reserving(params: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let flag = |name: &str| params.get(name).and_then(Value::as_bool).unwrap_or(false);
     let depth = params.get("depth").and_then(Value::as_u64).unwrap_or(0);
     let mut b = NetBuilder::new();
     let inbox = b.place::<u32>("In");
     let out = b.place::<u32>("Out");
+    b.serializable(inbox);
     b.port(inbox);
     b.port(out);
     b.seed(inbox, [1]);
@@ -1969,6 +1971,7 @@ fn reserving(params: &Params, gate: &Gate) -> Result<Net, LoadError> {
         let mut b = NetBuilder::new();
         let seats = b.place_nested::<Net>("Seats");
         b.port(seats);
+        b.exposed();
         b.seed(seats, [carried]);
         carried = b.build()?;
     }
@@ -1979,6 +1982,7 @@ fn reserving(params: &Params, gate: &Gate) -> Result<Net, LoadError> {
     let gone = b.place::<u32>("Gone");
     b.serializable(go);
     b.port(go);
+    b.exposed();
     b.seed(dock, [carried]);
     b.transition(
         "Eat",

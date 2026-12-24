@@ -130,10 +130,12 @@ fn busy_field(_: &Params, gate: &Gate, _: &ManualTime) -> Result<Net, LoadError>
     field_with(gate, None, unit_templates(2, true))
 }
 
-/// A bare net with one place, `Tools`.
+/// A bare net with one place, `Tools`, a port.
 fn shed() -> Net {
     let mut b = NetBuilder::new();
     let tools = b.place::<u32>("Tools");
+    b.port(tools);
+    b.serializable(tools);
     b.seed(tools, [1]);
     b.build().expect("a shed")
 }

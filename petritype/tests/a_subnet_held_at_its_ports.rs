@@ -35,7 +35,14 @@ fn level() -> Net {
 /// The world: `Door`, holding 7, and `Enter`, which moves it into the
 /// level's lobby: reserved, or in flight with its transition function held
 /// at `gate`. The control `add` puts 9 into the lobby.
+///
+/// Declared exposed.
 fn world(reserved: bool, gate: &Gate) -> (Net, SubnetRef, TransitionId) {
+    world_of(reserved, gate, true)
+}
+
+/// [`world`], declared exposed or not.
+fn world_of(reserved: bool, gate: &Gate, exposed: bool) -> (Net, SubnetRef, TransitionId) {
     let mut b = NetBuilder::new();
     let door = b.place::<u32>("Door");
     b.seed(door, [7]);
@@ -56,7 +63,9 @@ fn world(reserved: bool, gate: &Gate) -> (Net, SubnetRef, TransitionId) {
     }
     let enter = enter.id();
     b.control(Control::inject("add", "Add", lobby, |_, _| 9));
-    b.exposed();
+    if exposed {
+        b.exposed();
+    }
     (b.build().unwrap(), level_1, enter)
 }
 
@@ -204,5 +213,40 @@ fn a_take_at_a_port_waits_for_a_firing_of_the_subnet_that_reads_the_token() {
         );
         net.fire_with(leave, Launch::WAIT).unwrap().expect("named");
         assert_eq!(net.count(out.id()), 1, "{case}: taken");
+    }
+}
+
+/// A write from outside an encapsulated net at the port of its subnet, held
+/// there, is refused by the rule of encapsulated nets, which holds whether
+/// or not the firing ends, and not by the hold; a control's command, inside
+/// its net, by the hold.
+#[test]
+fn a_write_the_rule_refuses_is_not_said_to_wait_for_the_firing() {
+    for reserved in [true, false] {
+        let gate = Gate::new();
+        let (mut net, level_1, enter) = world_of(reserved, &gate, false);
+        let lobby = net.port_ref::<u32>(level_1.id(), "Lobby").unwrap();
+        let token = net.tokens(lobby.id()).next().expect("a token").0;
+        net.fire(enter).unwrap().expect("named");
+        let refusals = [
+            net.try_put(lobby, 8).map(drop),
+            net.try_extend(lobby, [8]).map(drop),
+            net.try_set_tokens(lobby, [8]),
+            net.try_take(lobby, 1).map(drop),
+            net.remove(lobby.id(), token),
+            net.replace(lobby, token, 8),
+        ];
+        for refused in refusals {
+            assert!(
+                matches!(refused, Err(NetError::EncapsulatedNet { .. })),
+                "reserved {reserved}: {refused:?}"
+            );
+        }
+        let pressed = net.press("add", Value::None);
+        assert!(
+            matches!(pressed, Err(PressError::Write(NetError::SubnetHeld { .. }))),
+            "reserved {reserved}: {pressed:?}"
+        );
+        gate.open();
     }
 }

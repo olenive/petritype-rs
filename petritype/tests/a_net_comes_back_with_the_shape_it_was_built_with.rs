@@ -337,9 +337,10 @@ fn a_form_whose_built_with_does_not_fit_is_refused_with_every_reason() {
              {of_u64}invalid type: string \"two\", expected u64"
         )
     );
+    // Given all the same: `params`, of another value here, do not stand in.
     for given in [Value::Null, json!([2])] {
         assert_eq!(
-            refused(&form(2, 2, Some(given))),
+            refused(&form(3, 2, Some(given))),
             format!("{head}built_with must be an object")
         );
     }

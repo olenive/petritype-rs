@@ -4,13 +4,15 @@
 
 1. A net is made of places, transitions and the arcs between them.
    These, its limits, its keys and its ports are fixed once it is built.
-   Its marking is the tokens in its places.
-2. Within one net no two of the places it declares share a name, nor two
-   transitions, parameters or controls, nor two keys of one place, nor
-   two input arcs or two output arcs of one transition. None of these
-   has the empty name, nor does a group, a template or a designer's
-   function of a kind rule 13 lists. No name and no parameter's value
-   holds half a character, which could not be written as UTF-8.
+   Its marking is the tokens in its places and the numbers in its
+   quantitative places.
+2. Within one net no two of the places it declares, quantitative places
+   among them, share a name, nor two transitions, parameters or
+   controls, nor two keys of one place, nor two input arcs or two output
+   arcs of one transition. None of these has the empty name, nor does a
+   group, a template or a designer's function of a kind rule 13 lists.
+   No name and no parameter's value holds half a character, which could
+   not be written as UTF-8.
 3. A net may carry named parameters. Its guards, priorities, selector,
    timings, deadlines, waits between tries, binding functions and
    transition functions are handed the ones they name, and a standard
@@ -26,7 +28,9 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
 
 ## Places and tokens
 
-5. A place accepts only tokens of the one type declared with it.
+5. A place of tokens accepts only tokens of the one type declared with
+   it. A quantitative place holds a number and no tokens
+   (`quantitative-places.md`).
 6. A place is a bag: for an arc of a number, the order of its tokens has
    no say in whether a transition is enabled. It keeps them in order of
    arrival, and where several tokens would do, the engine takes the

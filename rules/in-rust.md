@@ -222,3 +222,12 @@ what; `in-python.md` is its twin.
     reason. The names a load gives that are not there are told by the
     first of them, whose `also` holds the others; a restore tells every
     reason in words alone.
+23. A quantitative place is `NetBuilder::quantitative_place::<Q>(name)`,
+    `Q` an `i64` or an `f64`; `seed_amount` gives its initial number,
+    and `capacity` and `minimum` take numbers of `Q`. Its handle,
+    `QuantityRef<Q>`, is no `PlaceRef`: an act on tokens there does not
+    compile, and one that names the place by its id or by a string is
+    refused, `NetError::QuantitativePlace`. A read by an id that answers
+    no error finds no token there. `Net::level` reads a level, of a
+    place in a subnet in that subnet (`Net::subnet`). `Level::new` takes
+    `reading` as its eighth figure.

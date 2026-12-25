@@ -16,6 +16,8 @@ tests are the source of truth.
 - `firing.md`: fire, step and run, the life of a firing, threads, tasks
   and the real-time limit, failure, tries and batch firing.
 - `places.md`: a place's capacity and minimum.
+- `quantitative-places.md`: a place that holds one number in place of
+  tokens; so far the place itself.
 - `nets-inside-nets.md`: tokens that carry nets, subnet places, ports,
   encapsulated and exposed nets, a transition function's reach, turns.
 - `time.md`: the clock, timed transitions, deadlines and waits.

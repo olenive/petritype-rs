@@ -147,7 +147,9 @@ and nothing for the default.
       takes) reserve there included; 0 at a place without a capacity;
     - `minimum`, and `available`, the tokens present above it;
     - `capacity`, and `room`, the capacity less `amount`, `out` and
-      `coming`, both none where no capacity is declared.
+      `coming`, both none where no capacity is declared;
+    - `reading`, none: at a quantitative place it is the most being
+      read there (`quantitative-places.md` 6).
 
     So the function may send to the place `room` and as many more as it
     takes from there itself. An earlier firing in the enabling degree

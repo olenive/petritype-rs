@@ -263,7 +263,8 @@ library reads each, and when it checks; `in-rust.md` is its twin.
       nothing.
 25. It is handed, for each arc it decides, a `Candidates`: a sequence
     that cannot be changed of the tokens themselves, as a guard is
-    handed them, oldest first, with `.level`, a frozen `Level`. It
+    handed them, oldest first, with `.level`, a frozen `Level`, which
+    is `Level[int]`. It
     answers `None` where nothing can move, or a `dict` by arc name: for
     each arc it decides a list of the tokens the arc takes, `[]` for
     none, each known by identity among those it was handed, as a filter
@@ -318,3 +319,15 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     `ValueError`; an error's text may hold one, which the wire writes as
     `\ud83d`. A run's `drain_inbox` applies its commands and lands
     nothing.
+30. A quantitative place is `QuantitativePlace(name, kind, amount)`,
+    `kind` the word `"whole"` or `"real"`: a whole number is an `int`
+    and never a `bool`, a real a `float`, for which an `int` serves
+    where a float holds it exactly. `NestedNets.level` reads its level:
+    a `Level[int]`, which plain `Level` is too, or a `Level[float]` at
+    a real place. A level made by hand with figures of the other kind
+    is refused, and so is a net whose binding function asks for a
+    `Level[float]` of a place of tokens. An act on tokens at a
+    quantitative place raises `QuantitativePlaceError`. What is not
+    built yet (`quantitative-places.md` 10) raises
+    `NotImplementedError`, or `ValueError` for an arc as the net is
+    built.

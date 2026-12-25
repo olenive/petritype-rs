@@ -1,5 +1,8 @@
 # Places
 
+These rules are of places of tokens. A quantitative place's own are in
+`quantitative-places.md`.
+
 ## Capacity and minimum
 
 1. A place may declare a capacity, the most tokens it may hold, 1 or

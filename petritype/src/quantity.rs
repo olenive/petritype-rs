@@ -262,6 +262,15 @@ pub(crate) enum QuantityContradiction<Q> {
     MinimumAboveCapacity { minimum: Q, capacity: Q },
     /// A place's initial number is above its capacity.
     NumberAboveCapacity { number: Q, capacity: Q },
+    /// A place's tolerance is 0 or below.
+    ToleranceNotAboveZero { tolerance: Q },
+    /// A place's tolerance is not less than half of its capacity less its
+    /// minimum.
+    ToleranceTooLarge {
+        tolerance: Q,
+        capacity: Q,
+        minimum: Q,
+    },
     /// "As much as fits" is given no arc that names its amount.
     NoArc,
     /// The least of "as much as fits" is below 0.
@@ -293,6 +302,21 @@ impl<Q: Quantity> fmt::Display for QuantityContradiction<Q> {
                 "the initial number {} is above the capacity {}",
                 number.text(),
                 capacity.text()
+            ),
+            Self::ToleranceNotAboveZero { tolerance } => {
+                write!(f, "the tolerance is {}: it is above 0", tolerance.text())
+            }
+            Self::ToleranceTooLarge {
+                tolerance,
+                capacity,
+                minimum,
+            } => write!(
+                f,
+                "the tolerance {} is not less than half the difference between the capacity {} \
+                 and the minimum {}, so that one number could be within it of both limits",
+                tolerance.text(),
+                capacity.text(),
+                minimum.text()
             ),
             Self::NoArc => f.write_str("as much as fits is given no arc that names its amount"),
             Self::LeastBelowZero { least } => write!(
@@ -333,37 +357,66 @@ pub(crate) fn settled_number<Q: Quantity>(
         .ok_or(QuantityContradiction::NotFinite { what, value })
 }
 
+/// Why `tolerance` is none that a place with these limits may declare,
+/// `None` where it is one: a finite number above 0, and, where a capacity is
+/// declared, less than half of the capacity less the minimum, so that no
+/// number is within it of both limits. Twice the tolerance, one addition, is
+/// compared with their difference, one subtraction, and either may be an
+/// infinity.
+pub(crate) fn tolerance_contradiction<Q: Quantity>(
+    tolerance: Q,
+    minimum: Q,
+    capacity: Option<Q>,
+) -> Option<QuantityContradiction<Q>> {
+    if let Err(not_finite) = settled_number(tolerance, "the tolerance") {
+        return Some(not_finite);
+    }
+    if tolerance <= Q::ZERO {
+        return Some(QuantityContradiction::ToleranceNotAboveZero { tolerance });
+    }
+    let capacity = capacity?;
+    let twice = tolerance.reckoned() + tolerance.reckoned();
+    (twice >= capacity.reckoned() - minimum.reckoned()).then_some(
+        QuantityContradiction::ToleranceTooLarge {
+            tolerance,
+            capacity,
+            minimum,
+        },
+    )
+}
+
 // ----- a place's declaration ------------------------------------------------------
 
 /// What bounds the number of a quantitative place, as the place declares it:
 /// its minimum, which may be below 0, and its capacity, `None` where it
 /// declares none. The minimum is no more than the capacity, which may then
-/// be 0 or below.
+/// be 0 or below. The numbers declared are compared with each other exactly.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct QuantityLimits<Q> {
     minimum: Q,
     capacity: Option<Q>,
+    /// How far apart two amounts there may be and still be the same amount
+    /// ([`tolerance_contradiction`]), `None` where the place declares none.
+    /// Only a real place declares one
+    /// ([`declare_tolerance`](Self::declare_tolerance)).
+    tolerance: Option<Q>,
+}
+
+impl QuantityLimits<f64> {
+    pub(crate) fn declare_tolerance(&mut self, tolerance: f64) {
+        self.tolerance = Some(tolerance);
+    }
 }
 
 impl<Q: Quantity> QuantityLimits<Q> {
-    /// The limits a place declares, or the first contradiction among them.
-    pub(crate) fn new(minimum: Q, capacity: Option<Q>) -> Result<Self, QuantityContradiction<Q>> {
-        let minimum = settled_number(minimum, "the minimum")?;
-        let capacity = capacity
-            .map(|capacity| settled_number(capacity, "the capacity"))
-            .transpose()?;
-        match capacity {
-            Some(capacity) if minimum > capacity => {
-                Err(QuantityContradiction::MinimumAboveCapacity { minimum, capacity })
-            }
-            _ => Ok(Self { minimum, capacity }),
-        }
-    }
-
-    /// Limits as they are being declared, not judged yet
-    /// ([`contradictions`](Self::contradictions)).
+    /// Limits as they are being declared, with no tolerance and not judged
+    /// yet ([`contradictions`](Self::contradictions)).
     pub(crate) fn declared(minimum: Q, capacity: Option<Q>) -> Self {
-        Self { minimum, capacity }
+        Self {
+            minimum,
+            capacity,
+            tolerance: None,
+        }
     }
 
     pub(crate) fn declare_minimum(&mut self, minimum: Q) {
@@ -377,13 +430,40 @@ impl<Q: Quantity> QuantityLimits<Q> {
     /// These limits as a place keeps them, or the first contradiction among
     /// them.
     pub(crate) fn settled(&self) -> Result<Self, QuantityContradiction<Q>> {
-        Self::new(self.minimum, self.capacity)
+        let (minimum, capacity) = self.settled_bounds()?;
+        let tolerance = self.tolerance;
+        match tolerance.and_then(|tolerance| tolerance_contradiction(tolerance, minimum, capacity))
+        {
+            Some(found) => Err(found),
+            None => Ok(Self {
+                minimum,
+                capacity,
+                tolerance,
+            }),
+        }
+    }
+
+    /// The minimum and the capacity as a place keeps them, or the first
+    /// contradiction between them.
+    fn settled_bounds(&self) -> Result<(Q, Option<Q>), QuantityContradiction<Q>> {
+        let minimum = settled_number(self.minimum, "the minimum")?;
+        let capacity = self
+            .capacity
+            .map(|capacity| settled_number(capacity, "the capacity"))
+            .transpose()?;
+        match capacity {
+            Some(capacity) if minimum > capacity => {
+                Err(QuantityContradiction::MinimumAboveCapacity { minimum, capacity })
+            }
+            _ => Ok((minimum, capacity)),
+        }
     }
 
     /// Everything that contradicts itself in what a place declares, none for
     /// one that may be built: its minimum and its capacity, or else the one
-    /// above the other, and then `number`, its initial number. A figure that
-    /// is not finite is compared with no other.
+    /// above the other; its tolerance; and then `number`, its initial number.
+    /// A figure that is not finite is compared with no other, and the
+    /// tolerance only with limits that agree with each other.
     pub(crate) fn contradictions(&self, number: Q) -> Vec<QuantityContradiction<Q>> {
         let capacity = self
             .capacity
@@ -393,7 +473,12 @@ impl<Q: Quantity> QuantityLimits<Q> {
         found.extend(settled_number(self.minimum, "the minimum").err());
         found.extend(capacity.and_then(Result::err));
         if found.is_empty() {
-            found.extend(self.settled().err());
+            found.extend(self.settled_bounds().err());
+        }
+        if let Some(tolerance) = self.tolerance {
+            let limits_agree = found.is_empty();
+            let capacity = self.capacity.filter(|_| limits_agree);
+            found.extend(tolerance_contradiction(tolerance, self.minimum, capacity));
         }
         found.extend(Self::declared(self.minimum, finite).initial(number).err());
         found
@@ -723,7 +808,11 @@ impl<Q: Quantity> QuantityStanding<Q> {
     /// its end. They are not checked again as a hand-made level's are: every
     /// place whose firings fitted has figures that check accepts.
     pub(crate) fn level(&self) -> Level<Q> {
-        let QuantityLimits { minimum, capacity } = self.limits;
+        let QuantityLimits {
+            minimum,
+            capacity,
+            tolerance,
+        } = self.limits;
         Level {
             amount: Q::within(self.amount),
             out: Q::within(self.out),
@@ -733,6 +822,7 @@ impl<Q: Quantity> QuantityStanding<Q> {
             available: self.available(),
             room: capacity.map(|_| self.room()),
             reading: self.reading,
+            tolerance,
         }
     }
 }
@@ -983,7 +1073,8 @@ mod tests {
     const LARGEST: f64 = f64::MAX;
 
     fn limits<Q: Quantity>(minimum: Q, capacity: Option<Q>) -> QuantityLimits<Q> {
-        QuantityLimits::new(minimum, capacity).expect("limits a place may have")
+        let declared = QuantityLimits::declared(minimum, capacity);
+        declared.settled().expect("limits a place may have")
     }
 
     // ----- the numbers and a place's declaration -----
@@ -1073,12 +1164,14 @@ mod tests {
             assert_eq!((place.minimum, place.capacity), (minimum, capacity));
         }
         let refused = |minimum, capacity| {
-            QuantityLimits::new(minimum, capacity)
+            QuantityLimits::declared(minimum, capacity)
+                .settled()
                 .unwrap_err()
                 .to_string()
         };
+        let whole = QuantityLimits::declared(0, Some(-18));
         assert_eq!(
-            QuantityLimits::new(0, Some(-18)).unwrap_err().to_string(),
+            whole.settled().unwrap_err().to_string(),
             "the minimum 0 is above the capacity -18"
         );
         assert_eq!(
@@ -1197,6 +1290,7 @@ mod tests {
                 available: 3,
                 room: Some(7),
                 reading: Some(4),
+                tolerance: None,
             }
         );
         assert_eq!(
@@ -1210,6 +1304,7 @@ mod tests {
                 available: 1.5,
                 room: None,
                 reading: None,
+                tolerance: None,
             },
             "without a capacity nothing is coming and no room is told"
         );
@@ -1275,6 +1370,7 @@ mod tests {
                 available: 3,
                 room: Some(5),
                 reading: Some(1),
+                tolerance: None,
             }
         );
         let beside = standing(place, 6, &[read(4)]).as_own_arcs_leave(None, None, Some(3));
@@ -2124,7 +2220,8 @@ mod vectors {
         }
 
         fn limits<Q: Written>(&mut self) -> QuantityLimits<Q> {
-            QuantityLimits::new(self.number("minimum"), self.some("capacity"))
+            QuantityLimits::declared(self.number("minimum"), self.some("capacity"))
+                .settled()
                 .expect("limits a place may have")
         }
 
@@ -2228,8 +2325,8 @@ mod vectors {
             "declaration" => {
                 let amount = case.number("amount");
                 let limits =
-                    QuantityLimits::<Q>::new(case.number("minimum"), case.some("capacity"));
-                json!(limits.is_ok_and(|limits| limits.initial(amount).is_ok()))
+                    QuantityLimits::<Q>::declared(case.number("minimum"), case.some("capacity"));
+                json!(limits.contradictions(amount).is_empty())
             }
             "text" => json!(case.number::<Q>("number").text()),
             "total" => Q::total_written(total(case.list("amounts", Q::read))),
@@ -2514,7 +2611,8 @@ mod properties {
             |(mut numbers, bounded)| {
                 numbers.sort_by(|first, second| first.partial_cmp(second).unwrap());
                 let [minimum, number, capacity] = numbers;
-                let limits = QuantityLimits::new(minimum, bounded.then_some(capacity)).unwrap();
+                let limits = QuantityLimits::declared(minimum, bounded.then_some(capacity));
+                let limits = limits.settled().unwrap();
                 (limits, number)
             },
         )

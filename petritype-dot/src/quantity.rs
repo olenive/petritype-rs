@@ -162,7 +162,7 @@ mod tests {
         let room = capacity.map(|capacity| capacity.saturating_sub(amount).max(0));
         let available = available.unwrap_or(i64::MAX);
         AnyLevel::Whole(level(Level::new(
-            amount, 0, 0, minimum, capacity, available, room, None,
+            amount, 0, 0, minimum, capacity, available, room, None, None,
         )))
     }
 
@@ -170,7 +170,7 @@ mod tests {
         let available = (amount - minimum).clamp(0.0, f64::MAX);
         let room = capacity.map(|capacity| (capacity - amount).clamp(0.0, f64::MAX));
         AnyLevel::Real(level(Level::new(
-            amount, 0.0, 0.0, minimum, capacity, available, room, None,
+            amount, 0.0, 0.0, minimum, capacity, available, room, None, None,
         )))
     }
 
@@ -317,13 +317,14 @@ mod tests {
             1.25,
             Some(2.0),
             None,
+            None,
         ));
         let water = AnyLevel::Real(water);
         assert_eq!(last(water), "1.25 here, 0.5 out, 0.25 coming");
         assert_eq!(fill(&water), part("0.312"), "what is present fills it");
-        let some_out = Level::new(1.25, 0.5, 0.0, 0.0, Some(4.0), 1.25, Some(2.25), None);
+        let some_out = Level::new(1.25, 0.5, 0.0, 0.0, Some(4.0), 1.25, Some(2.25), None, None);
         assert_eq!(last(AnyLevel::Real(level(some_out))), "1.25 here, 0.5 out");
-        let stock = Level::new(3, 2, 0, 0, None, 3, None, None);
+        let stock = Level::new(3, 2, 0, 0, None, 3, None, None, None);
         assert_eq!(last(AnyLevel::Whole(level(stock))), "3");
     }
 

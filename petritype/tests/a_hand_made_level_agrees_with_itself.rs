@@ -30,6 +30,7 @@ macro_rules! level_of {
                     self.available,
                     self.room,
                     self.reading,
+                    None,
                 )
             }
 
@@ -83,7 +84,7 @@ fn what_is_present_the_minimum_and_the_capacity_may_be_below_0() {
 
 #[test]
 fn a_capacity_of_0_is_a_capacity() {
-    let closed = Level::new(0, 0, 0, 0, Some(0), 0, Some(0), None).expect("a closed place");
+    let closed = Level::new(0, 0, 0, 0, Some(0), 0, Some(0), None, None).expect("a closed place");
     assert_eq!(closed.room, Some(0));
 }
 
@@ -251,7 +252,8 @@ fn what_is_read_leaves_less_available_where_it_is_above_the_minimum() {
 
 #[test]
 fn nothing_read_and_0_read_differ_at_a_minimum_below_0() {
-    let balance = |available, reading| Level::new(100, 0, 0, -500, None, available, None, reading);
+    let balance =
+        |available, reading| Level::new(100, 0, 0, -500, None, available, None, reading, None);
     assert!(balance(600, None).is_ok());
     assert!(balance(100, Some(0)).is_ok());
     let said = |available, reading| balance(available, reading).unwrap_err().to_string();
@@ -285,14 +287,26 @@ fn the_room_of_a_level_in_reals_is_reckoned_in_its_stated_order() {
 fn what_is_present_and_out_may_pass_the_capacity_in_reals_as_rounding_makes_it() {
     let left = 0.9 - 0.3;
     assert!(left + 0.3 > 0.9);
-    assert!(Level::new(left, 0.3, 0.0, 0.0, Some(0.9), left, Some(0.0), None).is_ok());
+    assert!(Level::new(left, 0.3, 0.0, 0.0, Some(0.9), left, Some(0.0), None, None).is_ok());
 }
 
 /// What firings took of a place that may go far below 0 can pass the range,
 /// and is handed as its end, while the room is reckoned with all of it.
 #[test]
 fn a_count_handed_as_the_end_of_the_range_may_leave_less_room_than_it_shows() {
-    let with_out = |out| Level::new(i64::MIN, out, 0, i64::MIN, Some(i64::MAX), 0, Some(5), None);
+    let with_out = |out| {
+        Level::new(
+            i64::MIN,
+            out,
+            0,
+            i64::MIN,
+            Some(i64::MAX),
+            0,
+            Some(5),
+            None,
+            None,
+        )
+    };
     assert!(with_out(i64::MAX).is_ok());
     let refused = with_out(i64::MAX - 1).unwrap_err();
     assert!(refused.to_string().contains("has a room of"), "{refused}");

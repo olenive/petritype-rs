@@ -57,8 +57,9 @@ pub(crate) enum HeldFrom {
 /// What a quantitative place declares and keeps.
 #[derive(Debug)]
 pub struct QuantityPlace<Q> {
-    /// Its minimum and its capacity, as they are declared until the net is
-    /// built, which refuses those that contradict themselves.
+    /// Its minimum, its capacity and its tolerance, as they are declared
+    /// until the net is built, which refuses those that contradict
+    /// themselves.
     limits: QuantityLimits<Q>,
     /// Its number: landed work, which writes leave. What firings took stays
     /// in it until they land.
@@ -192,6 +193,11 @@ pub(crate) fn declare_minimum(slot: &mut PlaceSlot, minimum: impl LimitNumber) {
         Limit::Whole(minimum) => quantity_in(slot).limits.declare_minimum(minimum),
         Limit::Real(minimum) => quantity_in(slot).limits.declare_minimum(minimum),
     }
+}
+
+/// Declares `tolerance` as the tolerance of the real place in `slot`.
+pub(crate) fn declare_tolerance(slot: &mut PlaceSlot, tolerance: f64) {
+    quantity_in(slot).limits.declare_tolerance(tolerance);
 }
 
 /// The place in `slot`, one of `Q`, of which a [`QuantityRef<Q>`] was given

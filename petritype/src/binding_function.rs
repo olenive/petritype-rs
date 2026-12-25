@@ -159,7 +159,10 @@ use crate::filter::{FunctionId, Parameter};
 use crate::ids::PlaceId;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
-use crate::quantity::{Quantity, above, larger, room};
+use crate::quantity::{
+    Quantity, QuantityContradiction, above, larger, room, tolerance_contradiction,
+};
+use crate::quantity_place::QuantityKind;
 use crate::sealed::{
     BindingAnswer, BindingArg, BindingArgs, BindingCall, BindingFnSealed, BindingGive,
     BindingHanded, BindingInput, ErasedBinding, ErasedBindingFn, GivesNames, Handed,
@@ -208,6 +211,11 @@ pub struct Level<Q> {
     /// always at a place of tokens, whose tokens in use are left out one by
     /// one.
     pub reading: Option<Q>,
+    /// How far apart two amounts may be there and still be the same amount
+    /// ([`NetBuilder::tolerance`](crate::NetBuilder::tolerance)), `None`
+    /// where the place declares none, and always in whole numbers. The other
+    /// figures are the exact ones, not widened by it.
+    pub tolerance: Option<Q>,
 }
 
 impl<Q: Quantity> Level<Q> {
@@ -219,16 +227,17 @@ impl<Q: Quantity> Level<Q> {
     /// use petritype::{Level, LevelRefusal};
     ///
     /// // 3 present and 1 coming under a capacity of 5, of which 1 must stay.
-    /// let shelf = Level::new(3, 0, 1, 1, Some(5), 2, Some(1), None)?;
+    /// let shelf = Level::new(3, 0, 1, 1, Some(5), 2, Some(1), None, None)?;
     /// assert_eq!((shelf.available, shelf.room), (2, Some(1)));
     /// // A place without a capacity.
-    /// let floor = Level::new(3, 0, 0, 0, None, 3, None, None)?;
+    /// let floor = Level::new(3, 0, 0, 0, None, 3, None, None, None)?;
     /// assert_eq!(floor.room, None);
     /// // A place that holds a real number, 1.25 of it being read.
-    /// let water = Level::new(1.5, 0.0, 0.0, 0.5, Some(2.0), 0.25, Some(0.5), Some(1.25));
+    /// let (reading, tolerance) = (Some(1.25), None);
+    /// let water = Level::new(1.5, 0.0, 0.0, 0.5, Some(2.0), 0.25, Some(0.5), reading, tolerance);
     /// assert_eq!(water.expect("its figures agree").available, 0.25);
     ///
-    /// let refused = Level::new(3, 0, 1, 1, Some(5), 3, Some(1), None).unwrap_err();
+    /// let refused = Level::new(3, 0, 1, 1, Some(5), 3, Some(1), None, None).unwrap_err();
     /// assert!(matches!(refused, LevelRefusal::AvailableDiffers { expected: 2, .. }));
     /// # Ok::<(), LevelRefusal>(())
     /// ```
@@ -236,10 +245,11 @@ impl<Q: Quantity> Level<Q> {
     /// # Errors
     ///
     /// [`LevelRefusal`] for figures that contradict each other, naming the
-    /// first that does: a figure that is not finite, or below 0 where it may
-    /// not be; a capacity below the minimum; more present than the capacity,
-    /// or, in whole numbers, more present and out; anything coming without a
-    /// capacity; `available` other than what is present above the larger of
+    /// first that does: a tolerance in whole numbers; a figure that is not
+    /// finite, or below 0 where it may not be; a capacity below the minimum;
+    /// more present than the capacity, or, in whole numbers, more present and
+    /// out; anything coming without a capacity; a tolerance of 0, or one no
+    /// place could declare with these limits; `available` other than what is present above the larger of
     /// the minimum and `reading`, 0 where that is less; and `room` other than
     /// the capacity less what is present, out and coming, 0 where that is
     /// less, and `None` without a capacity.
@@ -259,6 +269,7 @@ impl<Q: Quantity> Level<Q> {
         available: Q,
         room: Option<Q>,
         reading: Option<Q>,
+        tolerance: Option<Q>,
     ) -> Result<Level<Q>, LevelRefusal<Q>> {
         let level = Level {
             amount,
@@ -269,6 +280,7 @@ impl<Q: Quantity> Level<Q> {
             available,
             room,
             reading,
+            tolerance,
         };
         match level.contradiction() {
             Some(refusal) => Err(refusal),
@@ -288,7 +300,11 @@ impl<Q: Quantity> Level<Q> {
             available,
             room,
             reading,
+            tolerance,
         } = self;
+        if let Some(tolerance) = tolerance.filter(|_| Q::KIND == QuantityKind::Whole) {
+            return Some(LevelRefusal::ToleranceInWholeNumbers { tolerance });
+        }
         let no_figure = [
             ("amount", Some(amount), true),
             ("out", Some(out), false),
@@ -298,6 +314,7 @@ impl<Q: Quantity> Level<Q> {
             ("available", Some(available), false),
             ("room", room, false),
             ("reading", reading, false),
+            ("tolerance", tolerance, false),
         ]
         .into_iter()
         .find_map(|(figure, value, may_be_below_0)| {
@@ -331,6 +348,23 @@ impl<Q: Quantity> Level<Q> {
                 return Some(LevelRefusal::ComingWithoutCapacity { coming });
             }
             _ => {}
+        }
+        match tolerance.and_then(|tolerance| tolerance_contradiction(tolerance, minimum, capacity))
+        {
+            None => {}
+            Some(QuantityContradiction::ToleranceTooLarge {
+                tolerance,
+                capacity,
+                minimum,
+            }) => {
+                return Some(LevelRefusal::ToleranceTooLarge {
+                    tolerance,
+                    capacity,
+                    minimum,
+                });
+            }
+            // Finite and not below 0, as every figure here is: so 0.
+            Some(_) => return Some(LevelRefusal::ToleranceOfZero),
         }
         let expected = available_of(amount, minimum, reading);
         if available != expected {
@@ -408,13 +442,13 @@ impl<'a, T> Candidates<'a, T> {
     ///
     /// // Four boxes in a place without a capacity, and a shelf for 5 that
     /// // holds 3: amount, out, coming, minimum, capacity, available, room,
-    /// // reading.
-    /// let floor = Level::new(4, 0, 0, 0, None, 4, None, None)?;
-    /// let shelf = Level::new(3, 0, 0, 0, Some(5), 3, Some(2), None)?;
+    /// // reading, tolerance.
+    /// let floor = Level::new(4, 0, 0, 0, None, 4, None, None, None)?;
+    /// let shelf = Level::new(3, 0, 0, 0, Some(5), 3, Some(2), None, None)?;
     /// let boxes = Candidates::new(&[&3, &9, &4, &9], &floor);
     /// assert_eq!(fill(boxes, &shelf), Some((vec![&9, &9],)));
     ///
-    /// let full = Level::new(5, 0, 0, 0, Some(5), 5, Some(0), None)?;
+    /// let full = Level::new(5, 0, 0, 0, Some(5), 5, Some(0), None, None)?;
     /// assert_eq!(fill(boxes, &full), None, "nothing can move");
     /// # Ok::<(), petritype::LevelRefusal>(())
     /// ```
@@ -1798,6 +1832,7 @@ mod tests {
         available: 3,
         room: Some(1),
         reading: None,
+        tolerance: None,
     };
 
     #[test]

@@ -25,8 +25,9 @@ fn heaviest_that_fit<'a>(
 /// it, and what the net handed is a level the constructor makes.
 #[test]
 fn a_binding_function_answers_hand_built_values_as_it_does_a_net() {
-    let shelf = Level::new(4, 0, 0, 1, None, 3, None, None).expect("a shelf that keeps 1");
-    let van = Level::new(1, 0, 0, 0, Some(3), 1, Some(2), None).expect("a van with room for 2");
+    let shelf = Level::new(4, 0, 0, 1, None, 3, None, None, None).expect("a shelf that keeps 1");
+    let van =
+        Level::new(1, 0, 0, 0, Some(3), 1, Some(2), None, None).expect("a van with room for 2");
     let tokens = [3, 9, 4, 8];
     let handed: Vec<&u32> = tokens.iter().collect();
     let parcels = Candidates::new(&handed, &shelf);
@@ -36,7 +37,7 @@ fn a_binding_function_answers_hand_built_values_as_it_does_a_net() {
         "the tokens themselves"
     );
     assert_eq!(heaviest_that_fit(parcels, &van), Some((vec![&9, &8],)));
-    let full = Level::new(3, 0, 0, 0, Some(3), 3, Some(0), None).expect("a full van");
+    let full = Level::new(3, 0, 0, 0, Some(3), 3, Some(0), None, None).expect("a full van");
     assert_eq!(heaviest_that_fit(parcels, &full), None);
 
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -202,7 +203,7 @@ fn a_level_whose_figures_contradict_each_other_is_refused() {
     for (figures, expected, words) in cases {
         let (amount, out, coming, minimum, capacity, available, room) = figures;
         let refused = Level::new(
-            amount, out, coming, minimum, capacity, available, room, None,
+            amount, out, coming, minimum, capacity, available, room, None, None,
         )
         .expect_err("contradicts itself");
         assert_eq!(refused, expected, "{figures:?}");
@@ -225,7 +226,7 @@ fn a_place_s_figures_make_one_level() {
                     .flat_map(|available| maybe().map(move |room| (available, room)))
                     .filter(|&(available, room)| {
                         Level::new(
-                            amount, out, coming, minimum, capacity, available, room, None,
+                            amount, out, coming, minimum, capacity, available, room, None, None,
                         )
                         .is_ok()
                     })

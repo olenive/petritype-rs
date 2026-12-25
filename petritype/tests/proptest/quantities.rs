@@ -28,6 +28,7 @@ macro_rules! by_hand {
             level.available,
             level.room,
             level.reading,
+            level.tolerance,
         )
     }};
 }
@@ -56,6 +57,15 @@ fn declared<Q>(
         Err(petritype::BuildError::QuantitativePlaceRefused { reasons, .. }) => Err(reasons.len()),
         Err(other) => panic!("another refusal: {other}"),
     }
+}
+
+/// Whether a real place of these limits, `None` where they do not agree with
+/// each other, refuses `tolerance`.
+fn refuses_tolerance(tolerance: f64, limits: Option<(f64, Option<f64>)>) -> bool {
+    let apart = limits.and_then(|(minimum, capacity)| Some(capacity? - minimum));
+    !tolerance.is_finite()
+        || tolerance <= 0.0
+        || apart.is_some_and(|apart| 2.0 * tolerance >= apart)
 }
 
 /// How many reasons refuse a place of these figures, `finite` telling
@@ -168,6 +178,7 @@ proptest! {
     #[test]
     fn a_place_is_built_where_its_reals_agree(
         minimum in real(), capacity in prop::option::of(real()), number in real(),
+        tolerance in prop::option::of(real()),
     ) {
         let built = declared(|b| {
             let place = b.quantitative_place("Water");
@@ -175,16 +186,23 @@ proptest! {
             if let Some(capacity) = capacity {
                 b.capacity(place, capacity);
             }
+            if let Some(tolerance) = tolerance {
+                b.tolerance(place, tolerance);
+            }
             b.seed_amount(place, number);
             place
         });
-        let expected = reasons(minimum, capacity, number, f64::is_finite);
+        let agree = reasons(minimum, capacity, f64::MIN, f64::is_finite) == 0;
+        let refused = tolerance
+            .is_some_and(|tolerance| refuses_tolerance(tolerance, agree.then_some((minimum, capacity))));
+        let expected = reasons(minimum, capacity, number, f64::is_finite) + usize::from(refused);
         match built {
             Err(refused) => prop_assert_eq!(refused, expected),
             Ok((net, place)) => {
                 prop_assert_eq!(expected, 0);
                 let level = net.level(place);
                 prop_assert_eq!((level.minimum, level.capacity, level.amount), (minimum, capacity, number));
+                prop_assert_eq!(level.tolerance, tolerance);
                 prop_assert_eq!(by_hand!(level), Ok::<_, LevelRefusal<f64>>(level));
             }
         }

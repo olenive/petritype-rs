@@ -325,7 +325,11 @@ impl NetBuilder {
     /// It holds 0 unless [`seed_amount`](NetBuilder::seed_amount) gives it
     /// another number. A [`capacity`](NetBuilder::capacity) and a
     /// [`minimum`](NetBuilder::minimum) may bound it, numbers of its own
-    /// type, either of which may be below 0. It may be a
+    /// type, either of which may be below 0. One of reals may declare a
+    /// [`tolerance`](NetBuilder::tolerance), and without one every comparison
+    /// there is exact: 0.1 + 0.2 does not fit where 0.3 does. Money, and
+    /// anything counted, belong in whole units, cents or millilitres, at a
+    /// place of `i64`, which is always exact. It may be a
     /// [`port`](NetBuilder::port) and in a [group](NetBuilder::in_group). It
     /// has no token type, keys, style or stepping rule, and its name is
     /// unique among the net's places of every kind. [`Net::level`] reads it.
@@ -356,8 +360,8 @@ impl NetBuilder {
     /// [`BuildError::QuantitativePlaceRefused`] from
     /// [`build`](NetBuilder::build) for a declaration that contradicts
     /// itself, telling every reason: a minimum or a capacity that is not
-    /// finite, or a minimum above the capacity; an initial number that is not
-    /// finite or is above the capacity, which 0 is where the capacity is
+    /// finite, or a minimum above the capacity; a tolerance that no such
+    /// place may have; an initial number that is not finite or is above the capacity, which 0 is where the capacity is
     /// below 0; and an empty name. The call itself is infallible, as the
     /// per-place options are.
     pub fn quantitative_place<Q: Quantity>(&mut self, name: impl Into<String>) -> QuantityRef<Q> {
@@ -864,6 +868,55 @@ impl NetBuilder {
     pub fn minimum<H: PlaceHandle>(&mut self, place: H, minimum: H::Number) {
         if let Some(index) = self.limited_place(place, "minimum") {
             quantity_place::declare_minimum(&mut self.places[index], minimum);
+        }
+    }
+
+    /// Declares the tolerance of a
+    /// [quantitative place](NetBuilder::quantitative_place) of reals, in the
+    /// place's own unit: two amounts no more than it apart are then the same
+    /// amount there. None unless declared, and every comparison is then
+    /// exact. A second call replaces the first.
+    ///
+    /// A tolerance is for what is measured. With one the place's number may
+    /// be off by up to the tolerance for each firing, since a firing may be
+    /// handed 0.1 where 0.09999999999999998 stood, so the quantity is
+    /// conserved only to within it. No sum is rounded, but for one that ends
+    /// at the place's number: within the tolerance of the minimum or the
+    /// capacity, it lands at that limit. An amount no more than the tolerance
+    /// is nothing there, and is refused where it is added, removed or
+    /// declared on an arc: declare one well below the smallest amount that
+    /// moves. Only the place's own minimum, capacity and initial number are
+    /// compared with each other exactly.
+    ///
+    /// A place of whole numbers has none, so one does not compile there.
+    ///
+    /// ```
+    /// use petritype::NetBuilder;
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let syrup = b.quantitative_place::<f64>("Syrup");
+    /// b.seed_amount(syrup, 0.7);
+    /// b.tolerance(syrup, 0.000_001);
+    /// let net = b.build()?;
+    /// assert_eq!(net.level(syrup).tolerance, Some(0.000_001));
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::QuantitativePlaceRefused`] from
+    /// [`build`](NetBuilder::build) for one that is not finite, is 0 or
+    /// below, or is not less than half of the capacity less the minimum,
+    /// where a capacity is declared, since one number could then be within it
+    /// of both. The call itself is infallible, as the other per-place options
+    /// are.
+    ///
+    /// # Panics
+    ///
+    /// If `place` came from a different builder.
+    pub fn tolerance(&mut self, place: QuantityRef<f64>, tolerance: f64) {
+        if let Some(index) = self.limited_place(place, "tolerance") {
+            quantity_place::declare_tolerance(&mut self.places[index], tolerance);
         }
     }
 

@@ -189,7 +189,7 @@ pub enum BuildError {
     /// What a [quantitative place](crate::NetBuilder::quantitative_place)
     /// declares contradicts itself. Reported for the first such place in
     /// declaration order, with every reason: of its minimum, its capacity,
-    /// its initial number and its name, in that order.
+    /// its tolerance, its initial number and its name, in that order.
     #[error("quantitative place {place:?}: {}", reasons.join(ALSO))]
     QuantitativePlaceRefused {
         /// The place.
@@ -1627,6 +1627,12 @@ pub enum GuardRefusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LevelRefusal<Q = i64> {
+    /// A level in whole numbers has a tolerance, which only one in reals may
+    /// have.
+    ToleranceInWholeNumbers {
+        /// The tolerance given.
+        tolerance: Q,
+    },
     /// A figure is an infinity or not a number.
     NotFinite {
         /// Which, by its field's name.
@@ -1671,6 +1677,18 @@ pub enum LevelRefusal<Q = i64> {
         /// What was given as coming.
         coming: Q,
     },
+    /// The tolerance is 0, where a place declares one above 0 or none.
+    ToleranceOfZero,
+    /// The tolerance is not less than half of the capacity less the minimum,
+    /// so that one number could be within it of both.
+    ToleranceTooLarge {
+        /// The tolerance given.
+        tolerance: Q,
+        /// The capacity.
+        capacity: Q,
+        /// The minimum.
+        minimum: Q,
+    },
     /// What is available is not what is present above the larger of the
     /// minimum and what is being read.
     AvailableDiffers {
@@ -1699,6 +1717,11 @@ pub enum LevelRefusal<Q = i64> {
 impl<Q: Quantity> fmt::Display for LevelRefusal<Q> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            LevelRefusal::ToleranceInWholeNumbers { tolerance } => write!(
+                f,
+                "a level in whole numbers has a tolerance of {}: only one in reals may have one",
+                tolerance.text()
+            ),
             LevelRefusal::NotFinite { figure, value } => write!(
                 f,
                 "a level says that {}",
@@ -1742,6 +1765,24 @@ impl<Q: Quantity> fmt::Display for LevelRefusal<Q> {
                 f,
                 "a level without a capacity has {} coming: room is reserved under a capacity alone",
                 coming.text()
+            ),
+            LevelRefusal::ToleranceOfZero => write!(
+                f,
+                "a level says that {}",
+                QuantityContradiction::ToleranceNotAboveZero { tolerance: Q::ZERO }
+            ),
+            LevelRefusal::ToleranceTooLarge {
+                tolerance,
+                capacity,
+                minimum,
+            } => write!(
+                f,
+                "a level says that {}",
+                QuantityContradiction::ToleranceTooLarge {
+                    tolerance,
+                    capacity,
+                    minimum
+                }
             ),
             LevelRefusal::AvailableDiffers {
                 available,
@@ -1802,6 +1843,7 @@ fn figure_words(figure: &str) -> &'static str {
         "capacity" => "the capacity",
         "available" => "what is available",
         "room" => "the room",
+        "tolerance" => "the tolerance",
         _ => "what is being read",
     }
 }

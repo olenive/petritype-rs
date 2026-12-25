@@ -977,7 +977,8 @@ pub(crate) fn held_back(
 /// place with a capacity the room the transition's output arcs of a fixed
 /// number reserve there is coming too ([`fixed_mosts`]); at one without,
 /// nothing is. `out` counts what firings reserved, in flight or between
-/// tries took from the place. No figure is below 0, and `reading` is none.
+/// tries took from the place. No figure is below 0, and `reading` and
+/// `tolerance` are none.
 pub(crate) fn level(
     places: &[PlaceSlot],
     transition: &TransitionSlot,
@@ -996,6 +997,7 @@ pub(crate) fn level(
             available: 0,
             room: None,
             reading: None,
+            tolerance: None,
         };
     };
     let whole = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
@@ -1028,6 +1030,8 @@ pub(crate) fn level(
         room: room_of(amount, out, coming, capacity),
         // The candidates beside it leave out the tokens in use.
         reading: None,
+        // Whole numbers of tokens are compared exactly.
+        tolerance: None,
     };
     // What `Level::new` refuses is no level a place has.
     debug_assert_eq!(level.contradiction(), None, "{level:?}");

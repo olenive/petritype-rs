@@ -152,3 +152,10 @@ freely; an entry moves out when it is designed.
   call a button makes: one speeds up the net's normal order, the other steps
   in. A parameter on the net by which a step takes the net's own turn waits
   for a use that the calls cannot express.
+- **A level for every function at a token place** (decided for
+  quantitative places 2026-12-25, not built for tokens). At a
+  quantitative place every designer function that names an arc is handed
+  the arc's number with the level of its place, so a guard or a priority
+  function can judge how full a place is. At a token place only the
+  binding function is handed a level. Token places should follow, in all
+  three libraries, so that the two kinds of place agree.

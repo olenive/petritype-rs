@@ -1121,6 +1121,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
+        "stepping": {},
         "counts": {}
        }
       },
@@ -5366,6 +5367,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
+        "stepping": {},
         "counts": {
          "Sit": {
           "landed": 2,
@@ -5740,6 +5742,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
+        "stepping": {},
         "counts": {
          "Sit": {
           "landed": 2,
@@ -13898,7 +13901,8 @@
         ]
        },
        "params": {},
-       "switched_on": {}
+       "switched_on": {},
+       "stepping": {}
       }
      }
     }
@@ -13973,7 +13977,8 @@
         "Sit": true,
         "Go To Door": true,
         "Close Doors": true
-       }
+       },
+       "stepping": {}
       }
      }
     }
@@ -14016,7 +14021,8 @@
         "Go To Door": true,
         "Close Doors": true,
         "Clear Announcement": true
-       }
+       },
+       "stepping": {}
       }
      }
     }
@@ -14087,6 +14093,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
+        "stepping": {},
         "counts": {}
        }
       },
@@ -14676,6 +14683,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
+        "stepping": {},
         "counts": {
          "Close Doors": {
           "landed": 1,

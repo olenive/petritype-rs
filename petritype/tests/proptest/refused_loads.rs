@@ -7,11 +7,11 @@
 //! nets around it, or rest in a token of one, each exposed or not. Firings
 //! that wait for their launch go on in each net and in a net a token of each
 //! carries. What is given names what is not there or not, was saved from
-//! another template or not, leaves out a name or a key it must give or not,
-//! is no list where it must be one, and holds
-//! tokens of another type, with a key that cannot be read or whose net an
-//! arc could reserve no room in, parameters of another kind or that are no
-//! data, and counts and switches that are malformed. The reckoning is told
+//! another template or not, leaves out a name, a rule or a key it must give
+//! or not, is no list where it must be one, and holds tokens of another
+//! type, with a key that cannot be read or whose net an arc could reserve
+//! no room in, parameters of another kind or that are no data, and counts,
+//! switches and stepping rules that are malformed. The reckoning is told
 //! what was drawn, reads no refusal of the library's, and writes down each
 //! reason as the rule words it. The library must tell the same ones, in the
 //! same order, change nothing, and ask the key function of each number that
@@ -82,15 +82,17 @@ pub enum Entry {
 }
 
 /// What a form leaves out that it must give, beside its `Rate` and its
-/// `Entry`: the switch of `Tip`, or a key whole.
+/// `Entry`: the switch of `Tip`, the stepping rule of `Bins`, or a key whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LeftOut {
     Nothing,
     Switch,
+    Rule,
     Template,
     Marking,
     Params,
     Switches,
+    Stepping,
 }
 
 impl LeftOut {
@@ -98,11 +100,12 @@ impl LeftOut {
     /// its template to build a net at all, so the outermost form gives one.
     fn key(self, depth: usize) -> Option<&'static str> {
         match self {
-            LeftOut::Nothing | LeftOut::Switch => None,
+            LeftOut::Nothing | LeftOut::Switch | LeftOut::Rule => None,
             LeftOut::Template => (depth > 0).then_some("template"),
             LeftOut::Marking => Some("marking"),
             LeftOut::Params => Some("params"),
             LeftOut::Switches => Some("switched_on"),
+            LeftOut::Stepping => Some("stepping"),
         }
     }
 }
@@ -117,9 +120,12 @@ pub struct Side {
     pub rate: Rate,
     pub built_with: BuiltWith,
     pub switches: bool,
+    /// Whether the rule it gives `Bins` is one.
+    pub stepping: bool,
     pub counts: bool,
     /// Whether a place, a parameter and a transition are named that are not
-    /// there, and a key that no saved form has.
+    /// there, a stepping rule of a place that has none, and a key that no saved
+    /// form has.
     pub absent: bool,
     pub left_out: LeftOut,
     /// The bins given: whether each is tight.
@@ -344,6 +350,7 @@ impl Scene {
                 let name = if *tight { "Tight Bin" } else { "Plain Bin" };
                 json!({
                     "template": name, "marking": {}, "params": {}, "switched_on": {"Work": true},
+                    "stepping": {},
                 })
             })
             .collect();
@@ -383,9 +390,14 @@ impl Scene {
             "switched_on": {
                 "Wait": if side.switches { json!(true) } else { json!("no") }, "Tip": true,
             },
+            "stepping": {"Bins": if side.stepping { "outer_first" } else { "sideways" }},
             "counts": {"Wait": if side.counts { json!({"landed": 1, "failed": 0}) } else { json!(1) }},
         });
+        if depth < 2 {
+            form["stepping"]["Inside"] = json!("take_turns");
+        }
         if side.absent {
+            form["stepping"]["Turns"] = json!("passive");
             form["params"]["colour"] = json!(1);
             form["switched_on"]["Fly"] = json!(true);
             form["counts"]["Fly"] = json!({});
@@ -407,6 +419,9 @@ impl Scene {
         };
         if side.left_out == LeftOut::Switch {
             left_out(&mut form["switched_on"], "Tip");
+        }
+        if side.left_out == LeftOut::Rule {
+            left_out(&mut form["stepping"], "Bins");
         }
         if let Some(key) = side.left_out.key(depth) {
             left_out(&mut form, key);
@@ -455,6 +470,9 @@ impl Scene {
                 }
                 // Its counts name the transition too.
                 add(depth, "absent transition");
+                if side.left_out != LeftOut::Stepping {
+                    add(depth, "absent stepping");
+                }
             }
             if !(form(depth) && side.left_out == LeftOut::Marking) {
                 add(depth, "absent place");
@@ -481,6 +499,9 @@ impl Scene {
             }
             if matches!(side.left_out, LeftOut::Switch | LeftOut::Switches) {
                 add(depth, "left out switched_on");
+            }
+            if matches!(side.left_out, LeftOut::Rule | LeftOut::Stepping) {
+                add(depth, "left out stepping");
             }
             let unmarked = side.inside == Entry::LeftOut || side.left_out == LeftOut::Marking;
             if depth < 2 && side.saved && unmarked {
@@ -538,6 +559,9 @@ impl Scene {
         for &(depth, side) in given.iter().filter(|(depth, _)| form(*depth)) {
             if !side.switches {
                 add(depth, "switches");
+            }
+            if !side.stepping && side.left_out != LeftOut::Rule {
+                add(depth, "stepping");
             }
             if !side.counts {
                 add(depth, "counts");
@@ -612,6 +636,7 @@ impl Scene {
             | "kind built_with"
             | "no data built_with" => side.built_with = BuiltWith::Fits,
             "switches" => side.switches = true,
+            "stepping" => side.stepping = true,
             "counts" => side.counts = true,
             "unsaved" => side.saved = true,
             "full" => side.capacity = None,
@@ -686,7 +711,7 @@ fn standing(net: &Net) -> String {
     let mut seen = String::new();
     for (place, info) in net.places() {
         let ids: Vec<_> = net.tokens(place).map(|(id, _)| id).collect();
-        seen += &format!("{} {ids:?};", info.name);
+        seen += &format!("{} {ids:?} {:?};", info.name, info.stepping);
         if let Some(subnet) = net.subnet(place) {
             seen += &standing(subnet);
         }
@@ -750,6 +775,7 @@ fn net_reason(reason: &NetError, around: &mut usize) -> Reason {
         NetError::IncompleteSave { part, .. } => return (0, format!("left out {part}")),
         NetError::BuiltOtherwise { params, .. } if params == &["rate"] => "built otherwise",
         NetError::NoSuchPlaceName { .. } => "absent place",
+        NetError::NoSteppingRule { .. } => "absent stepping",
         NetError::InvalidToken { .. } => "token",
         NetError::KeyRefused { .. } => "key",
         NetError::ReachWithoutMost { .. } => "net",
@@ -882,16 +908,19 @@ fn said(words: &str) -> Vec<Reason> {
                 () if has("cannot be saved") => "no data",
                 () if has("value does not parse") => "kind",
                 () if has("switched_on must") => "switches",
+                () if has("stepping must") => "stepping",
                 () if has("counts must") => "counts",
                 () if has("no saved form") => "unsaved",
                 () if has("has a capacity of 1 ") || has("has a capacity of 2 ") => "full",
                 () if has("the saved net leaves out") => "left out keys",
                 () if has("the saved net gives no parameter") => "left out params",
                 () if has("the saved net gives no switch") => "left out switched_on",
+                () if has("the saved net gives no stepping rule") => "left out stepping",
                 () if has("the saved net gives no entry") => "left out marking",
                 () if has("a saved net has no key") => "absent key",
                 () if has("the net declares no parameter") => "absent parameter",
                 () if has("no transition named") => "absent transition",
+                () if has("the net has no stepping rule for") => "absent stepping",
                 () if has("no place named") => "absent place",
                 () if has("the saved net is a") => "template",
                 () if has("transition \"Work\"") => "carried",
@@ -954,6 +983,7 @@ pub fn scene() -> impl Strategy<Value = Scene> {
     let left_out = prop_oneof![
         30 => Just(LeftOut::Nothing), 1 => Just(LeftOut::Switch), 1 => Just(LeftOut::Template),
         1 => Just(LeftOut::Marking), 1 => Just(LeftOut::Params), 1 => Just(LeftOut::Switches),
+        1 => Just(LeftOut::Rule), 1 => Just(LeftOut::Stepping),
     ];
     let entry = prop_oneof![
         1 => Just(Entry::LeftOut), 6 => Just(Entry::Form),
@@ -962,7 +992,7 @@ pub fn scene() -> impl Strategy<Value = Scene> {
     let side = (
         (prop::collection::vec(number, 0..4), often()),
         prop::option::of(1..3_u32),
-        (rate, built_with, often(), often()),
+        (rate, built_with, often(), often(), often()),
         (prop::bool::weighted(0.08), left_out),
         prop::collection::vec(prop::bool::weighted(0.4), 0..3),
         (0..3_u64, 0..3_u64),
@@ -970,7 +1000,7 @@ pub fn scene() -> impl Strategy<Value = Scene> {
     )
         .prop_map(
             |((tokens, list), capacity, given, alone, bins, waits, inside)| {
-                let (rate, built_with, switches, counts) = given;
+                let (rate, built_with, switches, stepping, counts) = given;
                 Side {
                     tokens,
                     list,
@@ -978,6 +1008,7 @@ pub fn scene() -> impl Strategy<Value = Scene> {
                     rate,
                     built_with,
                     switches,
+                    stepping,
                     counts,
                     absent: alone.0,
                     left_out: alone.1,

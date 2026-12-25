@@ -78,7 +78,8 @@
         "Go To Door From Standing": true,
         "Close Doors": true,
         "Clear Announcement": true
-       }
+       },
+       "stepping": {}
       }
      }
     }
@@ -157,6 +158,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
+        "stepping": {},
         "counts": {}
        }
       },
@@ -217,7 +219,8 @@
         "Go To Door From Standing": true,
         "Close Doors": true,
         "Clear Announcement": true
-       }
+       },
+       "stepping": {}
       }
      }
     }
@@ -268,7 +271,8 @@
         "Go To Door From Standing": true,
         "Close Doors": true,
         "Clear Announcement": true
-       }
+       },
+       "stepping": {}
       }
      }
     }
@@ -318,7 +322,8 @@
         "Go To Door From Standing": true,
         "Close Doors": true,
         "Clear Announcement": true
-       }
+       },
+       "stepping": {}
       }
      }
     }
@@ -364,7 +369,8 @@
         "Go To Door From Standing": true,
         "Close Doors": true,
         "Clear Announcement": true
-       }
+       },
+       "stepping": {}
       }
      }
     }
@@ -439,6 +445,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
+        "stepping": {},
         "counts": {}
        }
       },
@@ -493,7 +500,8 @@
         "Go To Door": true,
         "Close Doors": true,
         "Clear Announcement": true
-       }
+       },
+       "stepping": {}
       }
      }
     }
@@ -540,7 +548,8 @@
         "Go To Door": true,
         "Close Doors": true,
         "Clear Announcement": true
-       }
+       },
+       "stepping": {}
       }
      }
     }
@@ -615,6 +624,7 @@
          "Close Doors": true,
          "Clear Announcement": true
         },
+        "stepping": {},
         "counts": {}
        }
       },

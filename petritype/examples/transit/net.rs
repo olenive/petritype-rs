@@ -135,9 +135,8 @@ impl Kind {
 /// A vehicle token: what the city knows about it, and the net inside it.
 ///
 /// Its JSON form is `{"name", "kind", "destination", "cabin"}`, the cabin
-/// in the saved form of a [`Net`] (`{"template", "marking", "params",
-/// "switched_on"}`), which is how a saved city carries what is inside its
-/// vehicles.
+/// in the saved form of a [`Net`] (PROTOCOL.md §12.5), which is how a saved
+/// city carries what is inside its vehicles.
 #[derive(Serialize, Deserialize)]
 pub struct Vehicle {
     pub name: String,

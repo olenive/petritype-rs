@@ -691,7 +691,8 @@ fn a_write_over_a_capacity_is_place_full_after_every_other_refusal() {
 #[test]
 fn a_net_whose_reach_has_no_most_is_refused_on_arrival_as_an_invalid_token() {
     let mut h = H::loaded("bare-field", bare_field);
-    let unit = json!({"template": "Unit", "marking": {}, "params": {}, "switched_on": {}});
+    let unit =
+        json!({"template": "Unit", "marking": {}, "params": {}, "switched_on": {}, "stepping": {}});
     let refused = h.error("inject", json!({"place": "Field", "token": unit}));
     assert_eq!(refused["code"], "invalid_token", "{refused}");
     assert!(

@@ -239,7 +239,8 @@ mod with_serde {
             templates.build("", &Params::new()),
             Err(TemplateError::EmptyName)
         ));
-        let saved = json!({"template": "", "marking": {}, "params": {}, "switched_on": {}});
+        let saved =
+            json!({"template": "", "marking": {}, "params": {}, "switched_on": {}, "stepping": {}});
         let restored = templates.restore(saved);
         assert!(restored.is_err(), "no net is rebuilt under the empty name");
     }

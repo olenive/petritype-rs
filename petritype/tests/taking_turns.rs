@@ -10,8 +10,8 @@
 
 use petritype::drivers::{self, DriverError, Limits, Mode, RunSignal};
 use petritype::{
-    Firing, Lent, Nested, Net, NetBuilder, NetId, Offered, Outcome, PlaceRef, Selector, Stepping,
-    TakeArc, TieBreak, TransitionId,
+    Firing, Launch, Lent, Nested, Net, NetBuilder, NetId, Offered, Outcome, PlaceRef, Selector,
+    Stepping, TakeArc, TieBreak, TransitionId,
 };
 
 mod support;
@@ -281,8 +281,8 @@ mod saved {
             .expect("restores");
         assert_eq!(
             restored.stepping(desk),
-            Some(Stepping::TakeTurns),
-            "the factory's rule: a rule is not saved"
+            Some(Stepping::Passive),
+            "a rule is saved"
         );
 
         // A reset is a rebuild, and a rebuilt net has no cursor either.
@@ -427,6 +427,33 @@ fn take_turns_gives_the_inner_net_its_turn() {
         panic!("one worker")
     };
     assert_eq!(deep_order(&mut c.net, 2), [Some(worker), None]);
+}
+
+/// Only a fire that names no transition takes turns: a step, and a fire that
+/// names one, fire the net's own and leave whose turn it is as it was.
+#[test]
+fn a_step_and_a_named_fire_are_no_turn() {
+    for named in [false, true] {
+        let mut c = carousel(Stepping::TakeTurns, &[5]);
+        let [worker] = desk_ids(&c)[..] else {
+            panic!("one worker")
+        };
+        let spin = c.net.transition_named("Spin").expect("declared");
+        let its_own = |net: &mut Net| {
+            let fired = match named {
+                true => net.fire_with(spin, Launch::WAIT).map(Vec::from_iter),
+                false => net.step_with(Launch::WAIT),
+            };
+            let fired = fired.expect("nothing refused");
+            let ids: Vec<TransitionId> = fired.iter().map(Firing::transition).collect();
+            assert_eq!(ids, [spin], "named {named}");
+        };
+        assert_eq!(deep_order(&mut c.net, 1), [None]);
+        its_own(&mut c.net);
+        assert_eq!(deep_order(&mut c.net, 1), [Some(worker)], "named {named}");
+        its_own(&mut c.net);
+        assert_eq!(deep_order(&mut c.net, 1), [None], "named {named}");
+    }
 }
 
 #[test]

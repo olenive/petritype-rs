@@ -1104,7 +1104,7 @@
   },
   {
    "send": {
-    "method": "fire",
+    "method": "step",
     "params": {
      "wait": true
     }
@@ -1206,6 +1206,122 @@
           "arc": "job",
           "place": "Outbox",
           "id": "<id:n0>",
+          "label": "<label>"
+         }
+        ]
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
+   },
+   "expect": [
+    {
+     "method": "launched",
+     "params": {
+      "firing": 2,
+      "transition": "Forward",
+      "launched_at": "<time>",
+      "tokens": [
+       {
+        "arc": "job",
+        "place": "Inbox",
+        "id": "<id:n1>",
+        "does": "take"
+       }
+      ],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": [
+        [
+         1,
+         1
+        ]
+       ]
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "landed",
+     "params": {
+      "firing": 2,
+      "transition": "Forward",
+      "produced": [
+       {
+        "arc": "job",
+        "place": "Outbox",
+        "id": "<id:n1>",
+        "label": "<label>"
+       }
+      ],
+      "duration_ms": "<ms>",
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "method": "enabled",
+     "params": {
+      "transitions": {
+       "Forward": {
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false
+       }
+      },
+      "threads": {
+       "limit": 4,
+       "in_use": []
+      },
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    },
+    {
+     "id": "9",
+     "result": {
+      "firings": [
+       {
+        "firing": 2,
+        "transition": "Forward",
+        "status": "landed",
+        "produced": [
+         {
+          "arc": "job",
+          "place": "Outbox",
+          "id": "<id:n1>",
           "label": "<label>"
          }
         ]
@@ -1392,7 +1508,7 @@
      }
     },
     {
-     "id": "9",
+     "id": "10",
      "result": {
       "firings": [
        {
@@ -1435,14 +1551,14 @@
     {
      "method": "launched",
      "params": {
-      "firing": 2,
+      "firing": 3,
       "transition": "Forward",
       "launched_at": "<time>",
       "tokens": [
        {
         "arc": "job",
         "place": "Inbox",
-        "id": "<id:n1>",
+        "id": "<id:n2>",
         "does": "take"
        }
       ],
@@ -1479,13 +1595,13 @@
     {
      "method": "landed",
      "params": {
-      "firing": 2,
+      "firing": 3,
       "transition": "Forward",
       "produced": [
        {
         "arc": "job",
         "place": "Outbox",
-        "id": "<id:n1>",
+        "id": "<id:n2>",
         "label": "<label>"
        }
       ],
@@ -1498,14 +1614,7 @@
     {
      "method": "enabled",
      "params": {
-      "transitions": {
-       "Forward": {
-        "enabling_degree": 1,
-        "waiting_for_free_token": false,
-        "firable": true,
-        "waiting_for_thread": false
-       }
-      },
+      "transitions": {},
       "threads": {
        "limit": 4,
        "in_use": []
@@ -1516,18 +1625,18 @@
      }
     },
     {
-     "id": "10",
+     "id": "11",
      "result": {
       "firings": [
        {
-        "firing": 2,
+        "firing": 3,
         "transition": "Forward",
         "status": "landed",
         "produced": [
          {
           "arc": "job",
           "place": "Outbox",
-          "id": "<id:n1>",
+          "id": "<id:n2>",
           "label": "<label>"
          }
         ]
@@ -1682,7 +1791,7 @@
      }
     },
     {
-     "id": "11",
+     "id": "12",
      "result": {
       "firings": [
        {
@@ -1702,115 +1811,6 @@
           "arc": "job",
           "place": "Done",
           "id": "<id:ring_todo_todo>",
-          "label": "<label>"
-         }
-        ]
-       }
-      ],
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    }
-   ]
-  },
-  {
-   "send": {
-    "method": "fire",
-    "params": {
-     "wait": true
-    }
-   },
-   "expect": [
-    {
-     "method": "launched",
-     "params": {
-      "firing": 3,
-      "transition": "Forward",
-      "launched_at": "<time>",
-      "tokens": [
-       {
-        "arc": "job",
-        "place": "Inbox",
-        "id": "<id:n2>",
-        "does": "take"
-       }
-      ],
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {
-       "Forward": {
-        "enabling_degree": 0,
-        "waiting_for_free_token": false,
-        "firable": false,
-        "waiting_for_thread": false
-       }
-      },
-      "threads": {
-       "limit": 4,
-       "in_use": [
-        [
-         1,
-         1
-        ]
-       ]
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "landed",
-     "params": {
-      "firing": 3,
-      "transition": "Forward",
-      "produced": [
-       {
-        "arc": "job",
-        "place": "Outbox",
-        "id": "<id:n2>",
-        "label": "<label>"
-       }
-      ],
-      "duration_ms": "<ms>",
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "method": "enabled",
-     "params": {
-      "transitions": {},
-      "threads": {
-       "limit": 4,
-       "in_use": []
-      },
-      "marking_stamp": "<stamp>",
-      "running": false,
-      "running_stamp": 0
-     }
-    },
-    {
-     "id": "12",
-     "result": {
-      "firings": [
-       {
-        "firing": 3,
-        "transition": "Forward",
-        "status": "landed",
-        "produced": [
-         {
-          "arc": "job",
-          "place": "Outbox",
-          "id": "<id:n2>",
           "label": "<label>"
          }
         ]
@@ -1852,7 +1852,7 @@
          {
           "arc": "job",
           "place": "Todo",
-          "id": "<id:late_todo>",
+          "id": "<id:worker_todo>",
           "does": "take"
          }
         ],
@@ -1936,7 +1936,7 @@
          {
           "arc": "job",
           "place": "Done",
-          "id": "<id:late_todo>",
+          "id": "<id:worker_todo>",
           "label": "<label>"
          }
         ],
@@ -1984,7 +1984,7 @@
          {
           "arc": "job",
           "place": "Done",
-          "id": "<id:late_todo>",
+          "id": "<id:worker_todo>",
           "label": "<label>"
          }
         ]
@@ -2018,11 +2018,30 @@
   },
   {
    "send": {
-    "method": "get_state"
+    "method": "fire",
+    "params": {
+     "wait": true
+    }
    },
    "expect": [
     {
      "id": "15",
+     "result": {
+      "firings": [],
+      "marking_stamp": "<stamp>",
+      "running": false,
+      "running_stamp": 0
+     }
+    }
+   ]
+  },
+  {
+   "send": {
+    "method": "get_state"
+   },
+   "expect": [
+    {
+     "id": "16",
      "result": {
       "protocol_version": 4,
       "runtime": "<label>",
@@ -2290,7 +2309,7 @@
      }
     },
     {
-     "id": "16",
+     "id": "17",
      "result": {
       "status": "reset",
       "generation": 2,
@@ -2307,7 +2326,7 @@
    },
    "expect": [
     {
-     "id": "17",
+     "id": "18",
      "result": {
       "status": "started",
       "marking_stamp": "<stamp>",

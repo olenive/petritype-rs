@@ -320,8 +320,7 @@ fn the_text_of_a_saved_net_that_does_not_load_spells_no_id() {
         b.place::<u32>("Loft");
         b.build()
     });
-    let saved =
-        json!({"template": "Shed", "marking": {"Loft": [1]}, "params": {}, "switched_on": {}});
+    let saved = json!({"template": "Shed", "marking": {"Loft": [1]}, "params": {}, "switched_on": {}, "stepping": {}});
     let read = templates.scope(|| serde_json::from_value::<Net>(saved));
     assert_eq!(
         read.unwrap_err().to_string(),
@@ -347,7 +346,8 @@ fn the_text_of_a_saved_net_that_does_not_load_spells_no_id() {
         b.seed(sheds, [around]);
         b.build()
     });
-    let saved = json!({"template": "Yard", "marking": {}, "params": {}, "switched_on": {}});
+    let saved =
+        json!({"template": "Yard", "marking": {}, "params": {}, "switched_on": {}, "stepping": {}});
     let read = templates.scope(|| serde_json::from_value::<Net>(saved));
     let refused = read.unwrap_err().to_string();
     assert!(refused.contains(" in a net, "), "{refused}");
@@ -495,6 +495,7 @@ fn a_stamped_net_saves_as_template_marking_params_built_with_and_switches() {
             "params": {"note": "changed", "speed": 2},
             "built_with": {"note": "as built", "speed": 1},
             "switched_on": {"Work": false},
+            "stepping": {},
             "counts": {},
         }),
         "every key, counts written when there are none, and every parameter",
@@ -775,7 +776,8 @@ fn a_nested_place_saves_and_loads_its_tokens_inner_nets() {
         json!({"Yard": [{
             "name": "Bus 1",
             "cabin": {"template": "Queue", "marking": {"Done": [], "Todo": [1, 2]},
-                      "params": {"note": "as built", "speed": 1}, "switched_on": {"Work": true}, "counts": {}},
+                      "params": {"note": "as built", "speed": 1}, "switched_on": {"Work": true}, "stepping": {},
+                      "counts": {}},
         }]}),
     );
 
@@ -823,7 +825,8 @@ fn a_json_command_rebuilds_a_nested_token_from_the_nets_templates() {
         tokens: vec![json!({
             "name": "Bus 2",
             "cabin": {"template": "Queue", "marking": {"Todo": [9]},
-                      "params": {"speed": 2, "note": "as built"}, "switched_on": {"Work": true}},
+                      "params": {"speed": 2, "note": "as built"}, "switched_on": {"Work": true},
+                      "stepping": {}},
         })],
     })
     .expect("injects");

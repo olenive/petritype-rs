@@ -211,7 +211,8 @@ The arc that takes the token is drawn as any arc.
     around it that fails does not end the run.
 23. Each place that holds nets, and each subnet place, has a stepping
     rule, which the program may change while the net lives, as it may
-    set a parameter there (`from-outside.md` 6):
+    set a parameter there (`from-outside.md` 6), and which a save keeps
+    (`from-outside.md` 10):
 
     | Stepping rule | Who fires when |
     | --- | --- |
@@ -229,4 +230,5 @@ The arc that takes the token is drawn as any arc.
     order a token gives its nets, and a net inside whose turn comes does
     the same within itself. A net of a take-turns place whose turn fires
     has had its turn whatever comes of the firing, what no firing
-    catches (`in-python.md` 22) included.
+    catches (`in-python.md` 22) included. A step the program asks for,
+    and a fire that names its transition, take no turn.

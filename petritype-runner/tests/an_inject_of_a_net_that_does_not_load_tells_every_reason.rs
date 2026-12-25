@@ -83,13 +83,14 @@ fn ship(token: Value) -> Vec<String> {
 fn what_the_net_leaves_out_is_told_alone() {
     assert_eq!(
         crate_of_pots(json!({"template": "crate", "marking": {"Slots": [7]}})),
-        ["\"crate\": the saved net leaves out \"params\", \"switched_on\""]
+        ["\"crate\": the saved net leaves out \"params\", \"switched_on\", \"stepping\""]
     );
     assert_eq!(
-        ship(json!({"template": "Ship", "params": {}, "switched_on": {}})),
+        ship(json!({"template": "Ship", "params": {}, "switched_on": {}, "stepping": {}})),
         [
             "\"Ship\": the saved net leaves out \"marking\"",
             "the saved net gives no switch for transition \"Stow\"",
+            "the saved net gives no stepping rule for place \"Hold\"",
             "the saved net gives no entry for subnet place \"Hold\"",
         ]
     );
@@ -97,12 +98,12 @@ fn what_the_net_leaves_out_is_told_alone() {
         ship(json!({
             "template": "Ship",
             "marking": {"Deck": [1], "Attic": [], "Hold": [{"switched_on": {"Settle": 1}}]},
-            "params": {}, "switched_on": {"Stow": true},
+            "params": {}, "switched_on": {"Stow": true}, "stepping": {"Hold": "inner_first"},
         })),
         [
             "\"Ship\": no place named \"Attic\"",
             "in subnet place \"Hold\": the saved net leaves out \"template\", \"marking\", \
-             \"params\"",
+             \"params\", \"stepping\"",
         ]
     );
 }
@@ -122,7 +123,7 @@ fn each_token_that_does_not_decode_and_then_the_capacity() {
         &crate_of_pots(json!({
             "template": "crate",
             "marking": {"Slots": [pot("a"), {"id": 7}, pot("b"), "x"]},
-            "params": {}, "switched_on": {},
+            "params": {}, "switched_on": {}, "stepping": {},
             "counts": [],
         })),
         &[
@@ -144,10 +145,12 @@ fn a_subnet_s_reasons_each_in_its_turn() {
                 "marking": {"Hatch": [2], "Bay": 3},
                 "params": {},
                 "switched_on": {"Settle": "no"},
+                "stepping": {},
                 "counts": {"Settle": {"landed": -1, "failed": 0}},
             }]},
             "params": {},
             "switched_on": {"Stow": 1},
+            "stepping": {"Hold": "sideways"},
             "counts": {"Stow": 1},
         })),
         &[
@@ -155,6 +158,8 @@ fn a_subnet_s_reasons_each_in_its_turn() {
             "in subnet place \"Hold\": place \"Hatch\": token does not parse as ",
             "in subnet place \"Hold\": the tokens of \"Bay\" must be a list, not a number",
             "switched_on must be an object of transition name to boolean, not 1 for \"Stow\"",
+            "stepping must be an object of place name to \"inner_first\", \"take_turns\", \
+             \"outer_first\" or \"passive\", not \"sideways\" for \"Hold\"",
             "counts must be an object of transition name to ",
             "in subnet place \"Hold\": switched_on must be ",
             "in subnet place \"Hold\": counts must be ",
@@ -169,11 +174,13 @@ fn the_names_that_are_not_there_are_told_alone() {
             "template": "crate",
             "marking": {"Slots": [7, 7, 7], "Loft": [], "Attic": []},
             "params": {"heat": 1}, "switched_on": {"Fly": 1}, "swiched_on": {},
+            "stepping": {"Slots": "passive"},
         })),
         [
             "\"crate\": a saved net has no key \"swiched_on\"",
             "the net declares no parameter \"heat\"",
             "no transition named \"Fly\"",
+            "the net has no stepping rule for place \"Slots\"",
             "no place named \"Attic\"",
             "no place named \"Loft\"",
         ]
@@ -183,9 +190,9 @@ fn the_names_that_are_not_there_are_told_alone() {
             "template": "Ship",
             "marking": {"Deck": [1], "Attic": [], "Hold": [{
                 "template": "Ship", "marking": {"Roof": []}, "params": {}, "switched_on": {},
-                "lamps": 1,
+                "stepping": {}, "lamps": 1,
             }]},
-            "params": {}, "switched_on": {"Stow": true},
+            "params": {}, "switched_on": {"Stow": true}, "stepping": {"Hold": "inner_first"},
         })),
         [
             "\"Ship\": in subnet place \"Hold\": the saved net is a \"Ship\", this net a \"Hold\"",

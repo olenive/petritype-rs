@@ -2880,7 +2880,8 @@ fn nested_places_say_so_and_their_tokens_list_their_nets() {
     assert_eq!(
         token["value"],
         json!({"name": "T1", "bin": {"template": "Bin", "marking": {"In": [1, 2], "Out": []},
-               "params": {"lid": false}, "switched_on": {"Move": true}, "counts": {}}}),
+               "params": {"lid": false}, "switched_on": {"Move": true}, "stepping": {},
+               "counts": {}}}),
         "the saved form of PROTOCOL.md §12.5"
     );
     assert!(token.get("path").is_none() && token.get("nested_id").is_none());
@@ -3856,7 +3857,8 @@ fn an_injected_tokens_inner_nets_are_known_from_the_inject_on() {
     h.send("fire", json!({"wait": true}));
     h.send("fire", json!({"wait": true}));
     let truck = json!({"name": "T2", "bin": {"template": "Bin", "marking": {"In": [9]},
-                                            "params": {"lid": false}, "switched_on": {"Move": true}}});
+                                            "params": {"lid": false}, "switched_on": {"Move": true},
+                                            "stepping": {}}});
     let lines = h.send("inject", json!({"place": "Gate", "token": truck}));
     assert_eq!(
         tags(&lines),

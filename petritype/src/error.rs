@@ -3015,8 +3015,8 @@ pub enum NetError {
     #[error("{}", refusal_words(self))]
     MalformedSave {
         /// The part: the place whose entry it is, or else `"template"`,
-        /// `"marking"`, `"params"`, `"built_with"`, `"switched_on"` or
-        /// `"counts"`, or the key that no saved form has.
+        /// `"marking"`, `"params"`, `"built_with"`, `"switched_on"`,
+        /// `"stepping"` or `"counts"`, or the key that no saved form has.
         what: String,
         /// What it must be, and is not, in words.
         why: String,
@@ -3037,6 +3037,21 @@ pub enum NetError {
         /// [`Net::import_marking`](crate::Net::import_marking).
         also: Box<Vec<NetError>>,
     },
+    /// A saved form gives a stepping rule to a place that has none
+    /// ([`Net::import_marking`](crate::Net::import_marking)): the net has no
+    /// such place, or it holds no nets. Told alone, with whatever else is
+    /// not there, one of these for each name. For a place that holds no nets,
+    /// [`NotNested`](NetError::NotNested) is the same refusal of
+    /// [`Net::set_stepping`](crate::Net::set_stepping).
+    #[cfg(feature = "serde")]
+    #[error("{}", refusal_words(self))]
+    NoSteppingRule {
+        /// The name given a rule.
+        name: String,
+        /// The other reasons the load is refused for, in their order: see
+        /// [`Net::import_marking`](crate::Net::import_marking).
+        also: Box<Vec<NetError>>,
+    },
     /// A saved form does not give all that one gives: nothing is taken from
     /// the template, which may have changed since the save
     /// ([`Net::import_marking`](crate::Net::import_marking)). Told alone,
@@ -3047,7 +3062,8 @@ pub enum NetError {
     IncompleteSave {
         /// What the `missing` are: `"keys"` of the form, or else, under one
         /// of its keys, the parameters of `"params"` or `"built_with"`, the
-        /// transitions of `"switched_on"` or the subnet places of `"marking"`.
+        /// transitions of `"switched_on"`, the places that hold nets of
+        /// `"stepping"` or the subnet places of `"marking"`.
         part: &'static str,
         /// Every name left out, in the order declared; the message says the
         /// first three, and every key.
@@ -8312,6 +8328,10 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             vec![Piece::text(format!("no place named {name:?}"))]
         }
         #[cfg(feature = "serde")]
+        NetError::NoSteppingRule { name, .. } => vec![Piece::text(format!(
+            "the net has no stepping rule for place {name:?}"
+        ))],
+        #[cfg(feature = "serde")]
         NetError::IncompleteSave { part, missing, .. } => {
             vec![Piece::text(left_out_words(part, missing))]
         }
@@ -8632,6 +8652,7 @@ impl NetError {
             | NetError::IncompleteSave { also, .. }
             | NetError::BuiltOtherwise { also, .. }
             | NetError::NoSuchPlaceName { also, .. }
+            | NetError::NoSteppingRule { also, .. }
             | NetError::SubnetNotSaved { also, .. }
             | NetError::CannotSaveSubnet { also, .. }
             | NetError::NotSerializable { also, .. }
@@ -8671,6 +8692,7 @@ impl NetError {
             | NetError::IncompleteSave { also, .. }
             | NetError::BuiltOtherwise { also, .. }
             | NetError::NoSuchPlaceName { also, .. }
+            | NetError::NoSteppingRule { also, .. }
             | NetError::SubnetNotSaved { also, .. }
             | NetError::CannotSaveSubnet { also, .. }
             | NetError::NotSerializable { also, .. }
@@ -8723,6 +8745,7 @@ impl NetError {
                 };
             }
             NetError::NoSuchPlaceName { .. }
+            | NetError::NoSteppingRule { .. }
             | NetError::IncompleteSave { .. }
             | NetError::BuiltOtherwise { .. } => return ReasonKind(KindOf::Absent),
             // A key that no saved form has is a name that is not there.
@@ -8730,7 +8753,7 @@ impl NetError {
                 return ReasonKind(KindOf::Absent);
             }
             NetError::MalformedSave { what, .. } => {
-                let part = ["params", "built_with", "switched_on", "counts"]
+                let part = ["params", "built_with", "switched_on", "stepping", "counts"]
                     .into_iter()
                     .find(|part| part == what);
                 return ReasonKind(KindOf::Part(part.unwrap_or("")));
@@ -8769,6 +8792,7 @@ fn left_out_words(part: &str, missing: &[String]) -> String {
         "keys" => ("leaves out", missing.len()),
         "params" | "built_with" => ("gives no parameter", SAID_OF_A_KIND),
         "switched_on" => ("gives no switch for transition", SAID_OF_A_KIND),
+        "stepping" => ("gives no stepping rule for place", SAID_OF_A_KIND),
         _ => ("gives no entry for subnet place", SAID_OF_A_KIND),
     };
     format!(

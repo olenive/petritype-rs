@@ -24,6 +24,7 @@ use crate::error::{NetError, TemplateError};
 use crate::ids::FiringId;
 use crate::load::{BUILT_WITH, Form};
 use crate::marking::Marking;
+use crate::nested::Stepping;
 use crate::net::Net;
 use crate::param::{ParamSlot, param_slot, param_slot_index};
 use crate::place::ErasedToken;
@@ -197,16 +198,17 @@ impl Templates {
         f()
     }
 
-    /// A net from its saved JSON (`Net`'s `Serialize` form,
-    /// `{"template", "marking", "params", "built_with"?, "switched_on",
-    /// "counts"}`), rebuilt from this registry: [`scope`](Templates::scope) around
-    /// `serde_json::from_value`.
+    /// A net from its saved JSON (`Net`'s `Serialize` form, `{"template",
+    /// "marking", "params", "built_with"?, "switched_on", "stepping",
+    /// "counts"}`), rebuilt from this registry: [`scope`](Templates::scope)
+    /// around `serde_json::from_value`.
     ///
     /// The net is rebuilt by its template's factory, given what it was built
     /// with, the saved `built_with` or, without one, the saved parameters,
     /// and must have been built with exactly that;
     /// then its marking is imported, every saved parameter set,
-    /// every saved switch thrown and every saved count given back, each
+    /// every saved switch thrown, every saved stepping rule set and every
+    /// saved count given back, each
     /// transition's launched the sum of its landed and failed. A subnet the
     /// factory builds is filled from its entry in the marking, checked
     /// against the template that built it and what it was built with
@@ -331,7 +333,18 @@ struct Saved<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     built_with: Option<Params>,
     switched_on: BTreeMap<&'a str, bool>,
+    /// Of each place that holds nets, in the order declared.
+    #[serde(serialize_with = "in_order")]
+    stepping: Vec<(&'a str, Stepping)>,
     counts: BTreeMap<&'a str, SavedCounts>,
+}
+
+/// Writes `entries` as an object, in the order they are in.
+fn in_order<S: serde::Serializer>(
+    entries: &[(&str, Stepping)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(entries.iter().copied())
 }
 
 /// A transition's landed and failed firings as a save writes them: what a
@@ -687,6 +700,12 @@ impl Net {
                 .iter()
                 .map(|slot| (slot.name.as_str(), slot.switched_on))
                 .collect(),
+            stepping: self
+                .places
+                .iter()
+                .filter(|slot| slot.meta.holds_nets())
+                .map(|slot| (slot.meta.name.as_str(), slot.meta.stepping))
+                .collect(),
             // Landed work alone: a firing in flight is saved as not
             // launched, its tokens in their places.
             counts: self
@@ -717,18 +736,24 @@ pub(crate) fn landed_counts(landed: u64, failed: u64) -> Counts {
 }
 
 /// A net in its saved form: `{"template": .., "marking": {..}, "params":
-/// {..}, "built_with": {..}, "switched_on": {..}, "counts": {..}}`
+/// {..}, "built_with": {..}, "switched_on": {..}, "stepping": {..},
+/// "counts": {..}}`
 /// (PROTOCOL.md §12.5 on the wire).
 ///
 /// `template` is the name of the template that built it; `marking` is
 /// [`Net::export_marking`]; `params` the current value of every parameter,
 /// by name; `built_with` the value each had as the net was built, every
 /// one, and written only where one differs from the present
-/// ([`Net::param_built_with`]); `switched_on` every transition's
-/// switch, by name; and `counts` the landed and failed firings of every
-/// transition with either above zero, `{"Sit": {"landed": 2, "failed": 0}}`,
-/// and `{}` for none: a save holds only landed work, so what is in flight is
-/// not in it. Places, parameters and transitions print in name order.
+/// ([`Net::param_built_with`]); `switched_on` every transition's switch, by
+/// name; `stepping` the [`Stepping`] rule of every place that holds nets, a
+/// subnet place among them, by name, and `{}` for none; and `counts` the
+/// landed and failed firings of every transition with either above zero,
+/// `{"Sit": {"landed": 2, "failed": 0}}`, and `{}` for none: a save holds
+/// only landed work, so what is in flight is not in it. Places, parameters
+/// and transitions print in name order, and the stepping rules in the order
+/// their places are declared; in a JSON value, as of a subnet or from
+/// [`Net::to_json`], all print in the order `serde_json` keeps, by name
+/// unless its `preserve_order` is on.
 ///
 /// It is an error, not a quiet loss, to serialise a net that could not be
 /// restored: one that no template built ([`NetError::NoTemplate`]), one with
@@ -751,17 +776,19 @@ impl serde::Serialize for Net {
 /// [scope](Templates::scope); see [`Templates::restore`] for what it does
 /// and in what order.
 ///
-/// The saved `built_with`, or `params` where there is none, is handed to the
-/// factory, whose net must have been built with exactly that
+/// The saved `built_with`, or `params` where there is none, is handed to
+/// the factory, whose net must have been built with exactly that
 /// ([`NetError::BuiltOtherwise`]), and `params` then set on what it built.
-/// A form that does not load is an error that tells every reason, as
-/// a refused [`Net::import_marking`] does: an unknown name, or a value of the
-/// wrong shape, among them. Nothing is taken from the template, which may have
-/// changed since the save: a form gives every key but `built_with` and
-/// `counts`, every parameter, in `built_with` too where it gives that, every transition's switch and an entry for every subnet place, or
-/// is refused with all it leaves out ([`NetError::IncompleteSave`]). Any other
-/// place left out of `marking` loads empty, and a transition left out of
-/// `counts` has none. A key other than those six is refused.
+/// A form that does not load is an error that tells every reason, as a
+/// refused [`Net::import_marking`] does: an unknown name, or a value of the
+/// wrong shape, among them. Nothing is taken from the template, which may
+/// have changed since the save: a form gives every key but `built_with` and
+/// `counts`, every parameter, in `built_with` too where it gives that,
+/// every transition's switch, the stepping rule of every place that holds
+/// nets and an entry for every subnet place, or is refused with all it
+/// leaves out ([`NetError::IncompleteSave`]). Any other place left out of
+/// `marking` loads empty, and a transition left out of `counts` has none. A
+/// key other than those seven is refused.
 impl<'de> serde::Deserialize<'de> for Net {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Net, D::Error> {
         let form = Map::<String, Value>::deserialize(deserializer)?;

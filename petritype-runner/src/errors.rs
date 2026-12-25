@@ -1111,6 +1111,7 @@ mod tests {
     fn a_nested_token_the_core_refuses_is_invalid_token() {
         let whole = json!({
             "template": "Box", "marking": {"Items": [1]}, "params": {"size": 1}, "switched_on": {},
+            "stepping": {},
         });
         assert!(inject_net(whole.clone()).is_ok());
         for (key, value, why) in [
@@ -1136,6 +1137,11 @@ mod tests {
                 "switched_on",
                 json!({"Pack": true}),
                 "an unknown inner transition",
+            ),
+            (
+                "stepping",
+                json!({"Items": "passive"}),
+                "a stepping rule of a place that holds no nets",
             ),
         ] {
             let mut saved = whole.clone();

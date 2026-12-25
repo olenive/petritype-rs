@@ -3203,7 +3203,7 @@ mod nested_serde {
             // Save, restore, duplicate, and export/import marking.
             let saved = original.to_json().expect("to_json");
             let mut restored = templates.restore(saved).expect("restore");
-            restored.set_stepping(station, rule).expect("restore stepping");
+            prop_assert_eq!(restored.stepping(station), Some(rule));
             enable_checks_deep(&mut restored);
 
             let mut duplicated = original.duplicate().expect("duplicate");

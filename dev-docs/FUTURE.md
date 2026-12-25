@@ -146,3 +146,9 @@ freely; an entry moves out when it is designed.
   flow through a net. Allowing it would need a design for the order in
   which other observers hear events, for a write made in the middle of
   another write, and for what a call made from an observer returns.
+- **A step that takes the net's turn.** Among nets that take turns a `step`
+  is no turn, as a fire that names a transition is none; only a fire that
+  names none takes turns (decided 2026-12-25). So a designer chooses by the
+  call a button makes: one speeds up the net's normal order, the other steps
+  in. A parameter on the net by which a step takes the net's own turn waits
+  for a use that the calls cannot express.

@@ -58,7 +58,7 @@ fn a_subnet_s_entry_leaves_the_round_robin_where_it_was() {
         "Level",
         vec![json!({
             "template": "Level", "marking": {"Bells": [2]}, "params": {},
-            "switched_on": {"A": true, "B": false}, "counts": {"A": {"landed": 5, "failed": 1}},
+            "switched_on": {"A": true, "B": false}, "stepping": {}, "counts": {"A": {"landed": 5, "failed": 1}},
         })],
     );
     net.import_marking(&marking).expect("it loads");

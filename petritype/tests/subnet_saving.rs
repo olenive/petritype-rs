@@ -273,6 +273,7 @@ fn a_subnet_place_is_saved_as_a_list_of_one_and_a_port_once() {
             "marking": {"Arena": [], "Exit Hall": [], "Lobby": lobby},
             "params": {"depth": depth, "toll": 0},
             "switched_on": {"Out": true, "Walk": true},
+            "stepping": {},
             "counts": {},
         }])
     };
@@ -295,6 +296,7 @@ fn a_subnet_place_is_saved_as_a_list_of_one_and_a_port_once() {
             "marking": marking,
             "params": {"levels": 2},
             "switched_on": {"Into Level 1": true, "Into Level 2": true, "Leave": true},
+            "stepping": {"Level 1": "inner_first", "Level 2": "inner_first"},
             "counts": {"Into Level 1": {"landed": 1, "failed": 0}},
         }),
         "the net's own counts; its subnets' are in their entries"
@@ -703,7 +705,7 @@ fn a_tree_of_subnets_saves_restores_duplicates_and_snapshots_at_every_depth() {
     assert_eq!(
         saved["marking"]["Floor"][0]["marking"]["Room"][0],
         json!({"template": "Room", "marking": {"Den": [], "Seat": [{"name": "Ada", "xp": 0}]},
-               "params": {}, "switched_on": {"Sit": true},
+               "params": {}, "switched_on": {"Sit": true}, "stepping": {},
                "counts": {"Sit": {"landed": 1, "failed": 0}}}),
         "a subnet's own firing, counted in the subnet"
     );
@@ -1006,15 +1008,16 @@ fn a_net_without_subnet_places_saves_to_the_bytes_it_always_did() {
         concat!(
             r#"{"template":"Depot","marking":{"Depot":[{"counts":{},"#,
             r#""marking":{"Door":[],"Seats":["Ada"]},"#,
-            r#""params":{"stopped":true},"switched_on":{"Stand":true},"template":"Cabin"}],"#,
-            r#""Queue":[1,2]},"params":{},"switched_on":{"Serve":false},"counts":{}}"#
+            r#""params":{"stopped":true},"stepping":{},"switched_on":{"Stand":true},"template":"Cabin"}],"#,
+            r#""Queue":[1,2]},"params":{},"switched_on":{"Serve":false},"#,
+            r#""stepping":{"Depot":"passive"},"counts":{}}"#
         )
     );
     assert_eq!(
         serde_json::to_string(&net.export_marking().unwrap()).unwrap(),
         concat!(
             r#"{"Depot":[{"counts":{},"marking":{"Door":[],"Seats":["Ada"]},"#,
-            r#""params":{"stopped":true},"switched_on":{"Stand":true},"template":"Cabin"}],"#,
+            r#""params":{"stopped":true},"stepping":{},"switched_on":{"Stand":true},"template":"Cabin"}],"#,
             r#""Queue":[1,2]}"#
         )
     );

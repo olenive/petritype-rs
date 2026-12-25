@@ -769,10 +769,10 @@ and driven nets and one rotation in place of the four rules.
 
 **Saving and duplicating** (`serde`). The saved form of a net is
 `{"template", "marking", "params", "built_with"?, "switched_on",
-"counts"}` (PROTOCOL.md §12.5): the template that built it, its marking,
-every parameter, the value each had as the net was built where one has
-changed since, every transition's switch, and the landed and failed
-counts. A template is a factory of the runner's shape registered
+"stepping", "counts"}` (PROTOCOL.md §12.5): the template that built it, its
+marking, every parameter, the value each had as the net was built where one
+has changed since, every transition's switch, the stepping rule of every
+place that holds nets, and the landed and failed counts. A template is a factory of the runner's shape registered
 by name; a net built through it is stamped with its name, its `Params` and
 an `Arc` of the factory, so that saving and `duplicate` need no registry.
 Serialising a net that could not be restored is an error, not a quiet
@@ -1707,8 +1707,8 @@ addressed as any other; progress is per net.
 
 #### 19.3.16 The stepping rule on the wire, 2026-11-21
 
-Every place that holds nets carries its `stepping`; nothing on the wire
-sets one.
+Every place that holds nets carries its `stepping`; no request changes one,
+and a net injected has the rules its saved form gives.
 
 #### 19.3.17 Subnet places on the wire, 2026-11-21
 

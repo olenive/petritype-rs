@@ -461,7 +461,8 @@ fn a_template_whose_factory_quotes_an_error_names_the_net() {
         b.serializable(sheds);
         Ok(b.build()?)
     });
-    let shed = json!({"template": "Shed", "marking": {}, "params": {}, "switched_on": {}});
+    let shed =
+        json!({"template": "Shed", "marking": {}, "params": {}, "switched_on": {}, "stepping": {}});
     let params = json!({"place": "Sheds", "token": shed});
     let refused = h.send("inject", params).pop().unwrap();
     let message = refused["error"]["message"].as_str().expect("a refusal");

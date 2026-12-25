@@ -112,8 +112,9 @@ beside its firings. Firing it is in `firing.md`.
 
 10. A net built from a registered template saves as the template's name,
     its marking, its parameters, what it was built with where a
-    parameter has changed since, which transitions are switched on, and
-    each transition's landed and failed counts. A net inside a token or
+    parameter has changed since, which transitions are switched on, the
+    stepping rule of each subnet place and each place that holds nets,
+    and each transition's landed and failed counts. A net inside a token or
     a subnet place is saved within it and restored through its template.
 
     A net built from a template keeps the value each parameter had as
@@ -164,20 +165,21 @@ beside its firings. Firing it is in `firing.md`.
 
     A saved form never takes a value from the template, which may have
     changed since the save: it gives its marking, every parameter the
-    net declares, the switch of every transition and an entry for every
-    subnet place, which gives its template too; a `built_with` it gives
-    is judged as its parameters are. Any other place it
-    leaves out loads empty, and a transition its counts leave out has
-    counted none. A marking alone gives no parameter and no switch: a
-    subnet place it leaves out has its subnet's places emptied and
-    nothing else changed.
+    net declares, the switch of every transition, the stepping rule of
+    every place that has one and an entry for every subnet place, which
+    gives its template too; a `built_with` it gives is judged as its
+    parameters are. Any other place it leaves out loads empty, and a
+    transition its counts leave out has counted none. A marking alone
+    gives no parameter, no switch and no stepping rule: a subnet place
+    it leaves out has its subnet's places emptied and nothing else
+    changed.
 14. A load restores a marking below a minimum, never over a capacity. A
     load into a net inside an encapsulated net is refused; load the net
     around it as a whole.
 15. A duplicate is what a save and a restore would give, in a new net:
     the same marking, each token with the id a restore gives it, the
-    same parameters and what it was built with, switches, and landed
-    and failed counts, their sum
+    same parameters and what it was built with, switches, stepping
+    rules, and landed and failed counts, their sum
     counted as reserved and launched. The nets inside it are duplicated
     alike. In the duplicate:
     - no observer of the original observes it;

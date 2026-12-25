@@ -425,8 +425,8 @@ pub(crate) enum DeepStep {
 /// The rule is part of the net's definition: set with
 /// [`NetBuilder::stepping`](crate::NetBuilder::stepping), changed with
 /// [`Net::set_stepping`], read with [`Net::stepping`] and
-/// [`PlaceInfo::stepping`](crate::PlaceInfo::stepping). A duplicate copies it and
-/// a saved net does not carry it. [`Net::is_quiescent_deep`] depends only on
+/// [`PlaceInfo::stepping`](crate::PlaceInfo::stepping). A save keeps it, a load
+/// sets it and a duplicate copies it. [`Net::is_quiescent_deep`] depends only on
 /// which places are passive. The sequential driver
 /// ([`drivers`](crate::drivers)) and the protocol runner step in the same
 /// order. The concurrent driver keeps each rule's meaning and lets the nets

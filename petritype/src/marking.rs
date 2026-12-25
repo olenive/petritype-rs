@@ -28,15 +28,16 @@ use crate::place::{ErasedToken, PlaceSlot, Taken};
 /// A [subnet place](crate::NetBuilder::subnet_place)'s entry is a list of
 /// one: its subnet in the subnet's saved form (`Net`'s `Serialize`,
 /// `{"template", "marking", "params", "built_with"?, "switched_on",
-/// "counts"}`), whose `marking` is this form again. A port's tokens are written once, in its
-/// subnet's marking, so the net around the subnet has no entry of its own
-/// for a port:
+/// "stepping", "counts"}`), whose `marking` is this form again. A port's
+/// tokens are written once, in its subnet's marking, so the net around the
+/// subnet has no entry of its own for a port:
 ///
 /// ```json
 /// {"Door": ["Ada"],
 ///  "Level 3": [{"template": "Level",
 ///               "marking": {"Arena": [], "Exit Hall": [], "Lobby": ["Bram"]},
-///               "params": {}, "switched_on": {"Walk": true}, "counts": {}}]}
+///               "params": {}, "switched_on": {"Walk": true}, "stepping": {},
+///               "counts": {}}]}
 /// ```
 ///
 /// It is plain data (`Clone`, `PartialEq`, `Serialize`, `Deserialize`,
@@ -201,7 +202,7 @@ impl Net {
     /// marking does not mention loads empty. Every token gets a **fresh
     /// id**: ids are not part of a marking, and this net's next ids are the
     /// ones it hands out. (A variant that keeps ids could follow.) Switches,
-    /// parameters, the in-flight set and the counters other than
+    /// parameters, stepping rules, the in-flight set and the counters other than
     /// [`state_counter`](Net::state_counter) are left as they are.
     ///
     /// It notices nothing of the net's firings: one whose time is up is in
@@ -214,21 +215,21 @@ impl Net {
     /// the templates that built them; what they logged while being rebuilt
     /// is setup, and dropped, as for a seed.
     ///
-    /// A [subnet place](crate::NetBuilder::subnet_place)'s entry, a list of
-    /// one subnet in its saved form, goes into the subnet this net already
-    /// holds, which keeps its id: the saved subnet must have been saved from
-    /// the template that built this one, and from a net built with what this
-    /// one was ([`param_built_with`](Net::param_built_with)), as its
-    /// `built_with` says or, without one, its `params`,
-    /// and its marking is imported into
-    /// it by these same rules, its saved parameters set, its saved switches
-    /// thrown and its saved counts given back, each transition's launched
-    /// the sum of its landed and failed and every count it does not save at
-    /// zero; its next firing is numbered the larger of its own next number
-    /// and one more than the landed and failed firings those counts record
-    /// ([`FiringId`](crate::FiringId)). A subnet place the marking does not
-    /// mention has its subnet's marking loaded empty, its parameters,
-    /// switches and counts, and its next number, as they were. A port's tokens come in with its subnet's marking.
+    /// A [subnet place](crate::NetBuilder::subnet_place)'s entry, a list of one
+    /// subnet in its saved form, goes into the subnet this net already holds,
+    /// which keeps its id: the saved subnet must have been saved from the
+    /// template that built this one, and from a net built with what this one
+    /// was ([`param_built_with`](Net::param_built_with)), as its `built_with`
+    /// says or, without one, its `params`, and its marking is imported into it
+    /// by these same rules, its saved parameters and stepping rules set, its
+    /// saved switches thrown and its saved counts given back, each transition's
+    /// launched the sum of its landed and failed and every count it does not
+    /// save at zero; its next firing is numbered the larger of its own next
+    /// number and one more than the landed and failed firings those counts
+    /// record ([`FiringId`](crate::FiringId)). A subnet place the marking does
+    /// not mention has its subnet's marking loaded empty, its parameters,
+    /// switches, stepping rules and counts, and its next number, as they were.
+    /// A port's tokens come in with its subnet's marking.
     ///
     /// # Events
     ///
@@ -236,7 +237,7 @@ impl Net {
     /// [`Event::Resynced`] and no [`Removed`](Event::Removed) or
     /// [`Added`](Event::Added), and `state_counter` moves by one. A view
     /// that sees it re-reads the marking. Each subnet logs its own
-    /// `Resynced`, for its marking, parameters and switches, which comes
+    /// `Resynced`, for all its form sets, which comes
     /// out here first, lifted as an [`Event::Subnet`].
     ///
     /// ```
@@ -284,8 +285,8 @@ impl Net {
     ///    ([`NetError::InvalidToken`]) and each part of a saved form that
     ///    is not of its shape ([`NetError::MalformedSave`]); then each key
     ///    that cannot be read; then what the nets the tokens carry are
-    ///    refused for; then a subnet's parameters, and its switches and
-    ///    counts;
+    ///    refused for; then a subnet's parameters, and its switches, stepping
+    ///    rules and counts;
     /// 2. the net's definition: a subnet place whose subnet no template
     ///    built, whether or not the marking mentions it
     ///    ([`NetError::SubnetNotSaved`]); then each encapsulated net around,
@@ -359,8 +360,8 @@ impl Net {
     }
 
     /// [`load_marking`](Net::load_marking) but its `Resynced`: the tokens,
-    /// and each subnet's marking, parameters and switches, one change of
-    /// the subnet.
+    /// and each subnet's form ([`load_form`](Net::load_form)), one change
+    /// of the subnet.
     fn load_tokens(&mut self, decoded: Decoded) {
         // Everything decoded: only now does anything change. The tokens
         // going out are dropped without a word, nested ones included: the
@@ -407,8 +408,8 @@ impl Net {
         self.share_clock_within();
     }
 
-    /// Puts in a form decoded for this net, one change: its marking, and,
-    /// where they are, its parameters, switches and counts, which its
+    /// Puts in a form decoded for this net, one change: its marking, and, where
+    /// they are, its parameters, switches, stepping rules and counts, which its
     /// [`Event::Resynced`] tells with it.
     pub(crate) fn load_form(&mut self, decoded: DecodedForm) {
         self.one_change(|net| {
@@ -418,6 +419,9 @@ impl Net {
             }
             for (transition, switched_on) in decoded.switched_on {
                 net.transitions[transition.0 as usize].switched_on = switched_on;
+            }
+            for (place, stepping) in decoded.stepping {
+                net.places[place].meta.stepping = stepping;
             }
             net.mark_all();
             if let Some(counts) = decoded.counts {

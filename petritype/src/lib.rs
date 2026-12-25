@@ -535,7 +535,7 @@
 //!   whole marking with one, emitting a single [`Event::Resynced`]. A
 //!   `Templates` registry builds nets by name and stamps them, so that a
 //!   `Net` is itself `Serialize` (`{"template", "marking", "params",
-//!   "built_with"?, "switched_on", "counts"}`) and `Deserialize`, rebuilt from the registry
+//!   "built_with"?, "switched_on", "stepping", "counts"}`) and `Deserialize`, rebuilt from the registry
 //!   in `Templates::scope`, and `Net::duplicate` copies one: which is how a token
 //!   that carries a net is saved, loaded, and snapshotted
 //!   ([`Nested`] gains `duplicate`). [`KeyValue`] becomes `Serialize` and

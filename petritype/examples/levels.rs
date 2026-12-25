@@ -646,6 +646,7 @@ mod tests {
                 "marking": {"Arena": [], "Exit Hall": [], "Lobby": lobby},
                 "params": {"reward": reward},
                 "switched_on": {"Fight": true, "Walk In": true, "Win": true},
+                "stepping": {},
                 "counts": {},
             }])
         };

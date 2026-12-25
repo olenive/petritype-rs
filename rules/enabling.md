@@ -150,6 +150,8 @@ and nothing for the default.
       `coming`, both none where no capacity is declared;
     - `reading`, none: at a quantitative place it is the most being
       read there (`quantitative-places.md` 6).
+    - `tolerance`, none: at a real quantitative place it is the one the
+      place declares (`quantitative-places.md` 7).
 
     So the function may send to the place `room` and as many more as it
     takes from there itself. An earlier firing in the enabling degree

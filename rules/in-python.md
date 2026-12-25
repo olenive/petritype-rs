@@ -322,12 +322,15 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 30. A quantitative place is `QuantitativePlace(name, kind, amount)`,
     `kind` the word `"whole"` or `"real"`: a whole number is an `int`
     and never a `bool`, a real a `float`, for which an `int` serves
-    where a float holds it exactly. `NestedNets.level` reads its level:
+    where a float holds it exactly. `tolerance=0.01`, by keyword, is a
+    real place's alone, and `Level.tolerance` has it; how close rounding
+    leaves two numbers is `math.isclose` with its own default.
+    `NestedNets.level` reads its level:
     a `Level[int]`, which plain `Level` is too, or a `Level[float]` at
     a real place. A level made by hand with figures of the other kind
     is refused, and so is a net whose binding function asks for a
     `Level[float]` of a place of tokens. An act on tokens at a
     quantitative place raises `QuantitativePlaceError`. What is not
-    built yet (`quantitative-places.md` 10) raises
+    built yet (`quantitative-places.md` 15) raises
     `NotImplementedError`, or `ValueError` for an arc as the net is
     built.

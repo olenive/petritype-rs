@@ -4,8 +4,8 @@
 use petritype::{AnyLevel, Level, text_of_a_real};
 
 /// What a quantitative place's label says under its name, a line each: its
-/// kind, `whole` or `real`; with `limits`, `capacity 2.0` and `keeps 0.5`,
-/// each only where declared; and with `number`, the number present, or, at a
+/// kind, `whole` or `real`; with `limits`, `capacity 2.0`, `keeps 0.5` and
+/// `tolerance 1e-06`, each only where declared; and with `number`, the number present, or, at a
 /// place with a capacity where firings hold some out or have room coming,
 /// `1.2 here, 0.5 out, 0.3 coming`, a part that is 0 left out.
 pub(crate) fn lines(level: &AnyLevel, limits: bool, number: bool) -> Vec<String> {
@@ -29,6 +29,9 @@ fn lines_of<Q: Copy + PartialEq>(
         }
         if level.minimum != zero {
             lines.push(format!("keeps {}", text(level.minimum)));
+        }
+        if let Some(tolerance) = level.tolerance {
+            lines.push(format!("tolerance {}", text(tolerance)));
         }
     }
     if number {

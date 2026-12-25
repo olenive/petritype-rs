@@ -37,6 +37,9 @@ fn it_is_a_circle_that_says_its_kind_its_limits_and_its_number() {
         b.capacity(account, 0);
         b.minimum(account, -500);
         b.quantitative_place::<i64>("A \"tall\" one");
+        let syrup = b.quantitative_place("Syrup");
+        b.seed_amount(syrup, 0.7);
+        b.tolerance(syrup, 0.000_001);
     });
     let source = dot(&net);
     assert_eq!(
@@ -52,6 +55,26 @@ fn it_is_a_circle_that_says_its_kind_its_limits_and_its_number() {
         r#"p2 [shape=circle, style=filled, fillcolor="deepskyblue;0.96:white", gradientangle=90, color=black, penwidth=1, label="Account\nwhole\ncapacity 0\nkeeps -500\n-20"];"#
     );
     assert!(source.contains(r#"label="A \"tall\" one\nwhole\n0""#));
+    assert!(source.contains(r#"label="Syrup\nreal\ntolerance 1e-06\n0.7""#));
+}
+
+#[test]
+fn its_tolerance_is_a_line_after_what_it_keeps() {
+    let net = net(|b| {
+        let water = water(b);
+        b.tolerance(water, 0.01);
+    });
+    assert!(
+        dot(&net).contains(r#"label="Water\nreal\ncapacity 2.0\nkeeps 0.5\ntolerance 0.01\n1.2""#)
+    );
+    let style = Style {
+        show_tokens: false,
+        ..Style::default()
+    };
+    let without_tokens = dot_with(&net, &style);
+    assert!(
+        without_tokens.contains(r#"label="Water\nreal\ncapacity 2.0\nkeeps 0.5\ntolerance 0.01""#)
+    );
 }
 
 #[test]
@@ -86,6 +109,7 @@ fn a_drawing_without_tokens_leaves_the_number_out() {
 fn a_port_s_cell_on_a_subnet_place_shows_its_kind_and_number() {
     let cellar = net(|b| {
         let keg = water(b);
+        b.tolerance(keg, 0.01);
         b.port(keg);
         let orders = b.place::<String>("Orders");
         b.seed(orders, ["ale".to_owned()]);

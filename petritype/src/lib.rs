@@ -313,8 +313,10 @@
 //! - A quantitative place, declared with
 //!   [`NetBuilder::quantitative_place`], holds one number in place of
 //!   tokens, an `i64` or an `f64`: its [`QuantityRef`] is no [`PlaceRef`],
-//!   so no arc or call of tokens takes it, and [`Net::level`] reads it. No
-//!   arc stands on one yet, and a net that holds one is not copied, saved,
+//!   so no arc or call of tokens takes it, and [`Net::level`] reads it. One
+//!   of `f64` may declare a [`tolerance`](NetBuilder::tolerance), how far
+//!   apart two amounts there may be and still be the same amount. No arc
+//!   stands on one yet, and a net that holds one is not copied, saved,
 //!   loaded or served by the runner.
 //! - [`Net::snapshot`] is the net's state, owned and independent: the
 //!   marking, the switches, the in-flight set, the parameters and the

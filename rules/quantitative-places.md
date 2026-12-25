@@ -67,11 +67,16 @@ they are built.
 
 Drawn: `tolerance 0.01`, a line among the place's limits.
 
-12. A level made by hand is refused unless its figures agree. One kind
-    of level serves both kinds of place, so a hand-made level is not
-    held to what only a token place requires: a capacity of 1 or more,
-    and no figure below 0. In reals what is present and out may add up
-    to a step more than the capacity.
+12. A level made by hand states what is present, and whatever else it
+    needs: a figure left out is as at a place that declares nothing and
+    that no firing touches, and `available` and `room` are then worked
+    out (rule 6). It is refused unless its figures agree, telling every
+    reason. A figure refused for itself judges no other, and a reason
+    that follows from one told is left out. One kind of level serves
+    both kinds of place, so a hand-made level is not held to what only
+    a token place requires: a capacity of 1 or more, and no figure
+    below 0. In reals what is present and out may add up to a step more
+    than the capacity.
 13. Read from outside, a level counts no transition's arcs. A port has
     one level, whichever net asks.
 14. An act on tokens at a quantitative place is refused,

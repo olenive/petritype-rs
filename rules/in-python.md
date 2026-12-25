@@ -327,8 +327,11 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     leaves two numbers is `math.isclose` with its own default.
     `NestedNets.level` reads its level:
     a `Level[int]`, which plain `Level` is too, or a `Level[float]` at
-    a real place. A level made by hand with figures of the other kind
-    is refused, and so is a net whose binding function asks for a
+    a real place. A level made by hand requires `amount` alone, the
+    others by keyword, `room=None` being one left out. It is refused
+    with one `ValidationError`, its reasons joined by `; also, `, what
+    pydantic itself refuses told before them. Figures of the other kind
+    are refused, and so is a net whose binding function asks for a
     `Level[float]` of a place of tokens. An act on tokens at a
     quantitative place raises `QuantitativePlaceError`. What is not
     built yet (`quantitative-places.md` 15) raises

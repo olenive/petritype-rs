@@ -231,7 +231,9 @@ what; `in-python.md` is its twin.
     compile, and one that names the place by its id or by a string is
     refused, `NetError::QuantitativePlace`. A read by an id that answers
     no error finds no token there. `Net::level` reads a level, of a
-    place in a subnet in that subnet (`Net::subnet`). `Level::new` takes
-    `reading` as its eighth figure and `tolerance` as its ninth, each
-    `None` at a place of tokens. How close rounding leaves two numbers
+    place in a subnet in that subnet (`Net::subnet`). A level is made
+    by hand in named steps, `Level::of(amount)`, one for each other
+    figure and `build` at the end. `tolerance` is a step of a level of
+    `f64` alone. `build` answers every `LevelRefusal`, in order, in one
+    `LevelRefused`. How close rounding leaves two numbers
     (`quantitative-places.md` 11) is a part of 1e-09 of the larger.

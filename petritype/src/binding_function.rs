@@ -62,7 +62,7 @@
 //! fire, a step or a run panics with it, as with a guard's.
 //!
 //! A test asks a designer's of values made by hand, without a net:
-//! [`Candidates::new`] and [`Level::new`].
+//! [`Candidates::new`] and [`Level::of`].
 //!
 //! Three standard binding functions decide arcs of all alone, and the
 //! engine works their answers out, which always fit: each chooses among
@@ -162,7 +162,6 @@ use crate::place::PlaceSlot;
 use crate::quantity::{
     Quantity, QuantityContradiction, above, larger, room, tolerance_contradiction,
 };
-use crate::quantity_place::QuantityKind;
 use crate::sealed::{
     BindingAnswer, BindingArg, BindingArgs, BindingCall, BindingFnSealed, BindingGive,
     BindingHanded, BindingInput, ErasedBinding, ErasedBindingFn, GivesNames, Handed,
@@ -219,72 +218,45 @@ pub struct Level<Q> {
 }
 
 impl<Q: Quantity> Level<Q> {
-    /// The level of a place with these figures, each as its field of that
-    /// name says: what a test hands a binding function without a net
-    /// ([`Candidates::new`]).
+    /// Begins a level of `amount` present, made by hand: what a test hands a
+    /// binding function without a net ([`Candidates::new`]). Each other
+    /// figure is a step named as its field is, and
+    /// [`build`](LevelBuilder::build) checks them all.
+    ///
+    /// A syrup tank that holds 1.5 litres of at most 2.0, keeps 0.5 and has a
+    /// tolerance of 0.01:
     ///
     /// ```
     /// use petritype::{Level, LevelRefusal};
     ///
-    /// // 3 present and 1 coming under a capacity of 5, of which 1 must stay.
-    /// let shelf = Level::new(3, 0, 1, 1, Some(5), 2, Some(1), None, None)?;
-    /// assert_eq!((shelf.available, shelf.room), (2, Some(1)));
-    /// // A place without a capacity.
-    /// let floor = Level::new(3, 0, 0, 0, None, 3, None, None, None)?;
-    /// assert_eq!(floor.room, None);
-    /// // A place that holds a real number, 1.25 of it being read.
-    /// let (reading, tolerance) = (Some(1.25), None);
-    /// let water = Level::new(1.5, 0.0, 0.0, 0.5, Some(2.0), 0.25, Some(0.5), reading, tolerance);
-    /// assert_eq!(water.expect("its figures agree").available, 0.25);
+    /// let syrup = Level::of(1.5).capacity(2.0).minimum(0.5).tolerance(0.01).build();
+    /// let syrup = syrup.expect("its figures agree");
+    /// assert_eq!((syrup.available, syrup.room), (1.0, Some(0.5)));
     ///
-    /// let refused = Level::new(3, 0, 1, 1, Some(5), 3, Some(1), None, None).unwrap_err();
-    /// assert!(matches!(refused, LevelRefusal::AvailableDiffers { expected: 2, .. }));
+    /// // In whole numbers, as at a place of tokens, 1 more coming.
+    /// let shelf = Level::of(3).coming(1).minimum(1).capacity(5).build()?;
+    /// assert_eq!((shelf.available, shelf.room), (2, Some(1)));
+    /// // A place that declares nothing.
+    /// assert_eq!(Level::of(3).build()?.room, None);
+    ///
+    /// let refused = Level::of(6).capacity(5).build().unwrap_err();
+    /// assert!(matches!(refused, LevelRefusal::PresentOverCapacity { .. }));
     /// # Ok::<(), LevelRefusal>(())
     /// ```
-    ///
-    /// # Errors
-    ///
-    /// [`LevelRefusal`] for figures that contradict each other, naming the
-    /// first that does: a tolerance in whole numbers; a figure that is not
-    /// finite, or below 0 where it may not be; a capacity below the minimum;
-    /// more present than the capacity, or, in whole numbers, more present and
-    /// out; anything coming without a capacity; a tolerance of 0, or one no
-    /// place could declare with these limits; `available` other than what is present above the larger of
-    /// the minimum and `reading`, 0 where that is less; and `room` other than
-    /// the capacity less what is present, out and coming, 0 where that is
-    /// less, and `None` without a capacity.
-    ///
-    /// In reals what is present and out may add up to a rounding step past
-    /// the capacity, so that sum is not judged.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one for each figure, in their order"
-    )]
-    pub fn new(
-        amount: Q,
-        out: Q,
-        coming: Q,
-        minimum: Q,
-        capacity: Option<Q>,
-        available: Q,
-        room: Option<Q>,
-        reading: Option<Q>,
-        tolerance: Option<Q>,
-    ) -> Result<Level<Q>, LevelRefusal<Q>> {
-        let level = Level {
-            amount,
-            out,
-            coming,
-            minimum,
-            capacity,
-            available,
-            room,
-            reading,
-            tolerance,
-        };
-        match level.contradiction() {
-            Some(refusal) => Err(refusal),
-            None => Ok(level),
+    pub fn of(amount: Q) -> LevelBuilder<Q> {
+        LevelBuilder {
+            stated: Level {
+                amount,
+                out: Q::ZERO,
+                coming: Q::ZERO,
+                minimum: Q::ZERO,
+                capacity: None,
+                available: Q::ZERO,
+                room: None,
+                reading: None,
+                tolerance: None,
+            },
+            stated_available: None,
         }
     }
 
@@ -302,9 +274,6 @@ impl<Q: Quantity> Level<Q> {
             reading,
             tolerance,
         } = self;
-        if let Some(tolerance) = tolerance.filter(|_| Q::KIND == QuantityKind::Whole) {
-            return Some(LevelRefusal::ToleranceInWholeNumbers { tolerance });
-        }
         let no_figure = [
             ("amount", Some(amount), true),
             ("out", Some(out), false),
@@ -388,6 +357,129 @@ impl<Q: Quantity> Level<Q> {
     }
 }
 
+/// A [`Level`] being made by hand, begun by [`Level::of`]: a step for each
+/// figure, in any order, and [`build`](LevelBuilder::build) at the end. A
+/// figure stated twice is the last one stated.
+#[derive(Debug, Clone, Copy)]
+#[must_use = "a level is made by `build`"]
+pub struct LevelBuilder<Q> {
+    // No field has a step's name, or the compiler would answer a tolerance in
+    // whole numbers with the private field and not with the step of reals.
+    /// The figures stated, a room of `None` being left out; what is available
+    /// is not read here.
+    stated: Level<Q>,
+    /// What is available, `None` where it is left out.
+    stated_available: Option<Q>,
+}
+
+impl<Q: Quantity> LevelBuilder<Q> {
+    /// [`Level::out`], what firings took from the place: 0 where left out.
+    pub fn out(mut self, out: Q) -> Self {
+        self.stated.out = out;
+        self
+    }
+
+    /// [`Level::coming`], the room firings reserved there: 0 where left out.
+    pub fn coming(mut self, coming: Q) -> Self {
+        self.stated.coming = coming;
+        self
+    }
+
+    /// [`Level::minimum`]: 0 where left out, as at a place that declares
+    /// none.
+    pub fn minimum(mut self, minimum: Q) -> Self {
+        self.stated.minimum = minimum;
+        self
+    }
+
+    /// [`Level::capacity`]: none where left out, as at a place that declares
+    /// none.
+    pub fn capacity(mut self, capacity: Q) -> Self {
+        self.stated.capacity = Some(capacity);
+        self
+    }
+
+    /// [`Level::available`], worked out from the other figures where left
+    /// out: what is present above the larger of the minimum and what is being
+    /// read, 0 where that is below 0. One stated must be that.
+    pub fn available(mut self, available: Q) -> Self {
+        self.stated_available = Some(available);
+        self
+    }
+
+    /// [`Level::room`], worked out from the other figures where left out: the
+    /// capacity less what is present, out and coming, in that order, 0 where
+    /// that is below 0, and none without a capacity. One stated must be that,
+    /// or may be less where what is out or coming is `i64::MAX`, which stands
+    /// for all that is past it.
+    pub fn room(mut self, room: Q) -> Self {
+        self.stated.room = Some(room);
+        self
+    }
+
+    /// [`Level::reading`], the most that is being read there: none where left
+    /// out.
+    pub fn reading(mut self, reading: Q) -> Self {
+        self.stated.reading = Some(reading);
+        self
+    }
+
+    /// The level of these figures.
+    ///
+    /// ```
+    /// use petritype::{Level, LevelRefusal};
+    ///
+    /// // 3 present, of which 1 must stay, leave 2 available.
+    /// let refused = Level::of(3).minimum(1).available(3).build().unwrap_err();
+    /// assert!(matches!(refused, LevelRefusal::AvailableDiffers { expected: 2, .. }));
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`LevelRefusal`] for figures that contradict each other, naming the
+    /// first that does: a figure that is not finite, or below 0 where it may
+    /// not be; a capacity below the minimum; more present than the capacity,
+    /// or, in whole numbers, more present and out; anything coming without a
+    /// capacity; a tolerance of 0, or one no place could declare with these
+    /// limits; and an [`available`](LevelBuilder::available) or a
+    /// [`room`](LevelBuilder::room) stated that is not what the other figures
+    /// leave. One worked out is never refused.
+    ///
+    /// In reals what is present and out may add up to a rounding step past
+    /// the capacity, so that sum is not judged.
+    pub fn build(self) -> Result<Level<Q>, LevelRefusal<Q>> {
+        let Level {
+            amount,
+            out,
+            coming,
+            minimum,
+            capacity,
+            room,
+            reading,
+            ..
+        } = self.stated;
+        let available = self.stated_available;
+        let level = Level {
+            available: available.unwrap_or_else(|| available_of(amount, minimum, reading)),
+            room: room.or_else(|| room_of(amount, out, coming, capacity)),
+            ..self.stated
+        };
+        match level.contradiction() {
+            Some(refusal) => Err(refusal),
+            None => Ok(level),
+        }
+    }
+}
+
+impl LevelBuilder<f64> {
+    /// [`Level::tolerance`]: none where left out, as at a place that declares
+    /// none. Only a level in reals has one.
+    pub fn tolerance(mut self, tolerance: f64) -> Self {
+        self.stated.tolerance = Some(tolerance);
+        self
+    }
+}
+
 /// What is present above the larger of the minimum and what is being read.
 pub(crate) fn available_of<Q: Quantity>(amount: Q, minimum: Q, reading: Option<Q>) -> Q {
     above(
@@ -441,14 +533,13 @@ impl<'a, T> Candidates<'a, T> {
     /// }
     ///
     /// // Four boxes in a place without a capacity, and a shelf for 5 that
-    /// // holds 3: amount, out, coming, minimum, capacity, available, room,
-    /// // reading, tolerance.
-    /// let floor = Level::new(4, 0, 0, 0, None, 4, None, None, None)?;
-    /// let shelf = Level::new(3, 0, 0, 0, Some(5), 3, Some(2), None, None)?;
+    /// // holds 3.
+    /// let floor = Level::of(4).build()?;
+    /// let shelf = Level::of(3).capacity(5).build()?;
     /// let boxes = Candidates::new(&[&3, &9, &4, &9], &floor);
     /// assert_eq!(fill(boxes, &shelf), Some((vec![&9, &9],)));
     ///
-    /// let full = Level::new(5, 0, 0, 0, Some(5), 5, Some(0), None, None)?;
+    /// let full = Level::of(5).capacity(5).build()?;
     /// assert_eq!(fill(boxes, &full), None, "nothing can move");
     /// # Ok::<(), petritype::LevelRefusal>(())
     /// ```
@@ -2043,6 +2134,38 @@ mod tests {
             order.standard.as_ref().map(|standard| &standard.arcs[..]),
             Some(&["b".to_owned(), "a".to_owned()][..]),
             "as named"
+        );
+    }
+
+    /// The steps leave out a room rather than state that there is none, so
+    /// this contradiction is made of a level's figures here.
+    #[test]
+    fn a_level_with_a_capacity_and_no_room_contradicts_itself() {
+        let said = |of: Option<String>| of.expect("a contradiction");
+        let shelf = Level::of(3).capacity(5).build().expect("a shelf");
+        let refusal = Level {
+            room: None,
+            ..shelf
+        }
+        .contradiction();
+        assert_eq!(
+            refusal,
+            Some(LevelRefusal::RoomDiffers {
+                room: None,
+                expected: Some(2),
+            })
+        );
+        assert_eq!(
+            said(refusal.map(|refusal| refusal.to_string())),
+            "a level has a room of 2, its capacity less what is present, out and coming, not none"
+        );
+        let keg = Level::of(1.5).out(0.5).coming(0.25).minimum(0.5);
+        let keg = keg.capacity(4.0).build().expect("a keg");
+        let refusal = Level { room: None, ..keg }.contradiction();
+        assert_eq!(
+            said(refusal.map(|refusal| refusal.to_string())),
+            "a level has a room of 1.75, its capacity less what is present, out and coming, not \
+             none"
         );
     }
 

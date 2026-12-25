@@ -644,6 +644,7 @@ pub use arc::{
 };
 pub use binding_function::{
     AsMuchAsFits, BindingBound, BindingFn, BindingFunction, BindingFunctionInfo, Candidates, Level,
+    LevelBuilder,
 };
 pub use builder::NetBuilder;
 pub use carried::CarriedNet;

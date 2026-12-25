@@ -1,5 +1,6 @@
 //! Quantitative places: which declarations a net is built with, against a
-//! plain reckoning, and that the level of each is one `Level::new` accepts;
+//! plain reckoning, and that the level of each is one a designer can make by
+//! hand, whose `available` and `room` are worked out where they are left out;
 //! and that an act on tokens at one is refused, whatever it is given, and
 //! changes nothing.
 
@@ -15,22 +16,47 @@ use petritype::{
 
 use crate::common::seeded;
 
-/// The level of the figures `level` has, made by hand.
+/// `level`, with each step of `figure` given its figure, where it has one.
+macro_rules! steps {
+    ($level:expr $(, $figure:ident: $value:expr)* $(,)?) => {{
+        let mut level = $level;
+        $(if let Some(figure) = $value {
+            level = level.$figure(figure);
+        })*
+        level
+    }};
+}
+
+/// The figures `level` has, made by hand but for the tolerance: with what is
+/// available and the room left out, and with both stated.
 macro_rules! by_hand {
     ($level:expr) => {{
         let level = $level;
-        Level::new(
-            level.amount,
-            level.out,
-            level.coming,
-            level.minimum,
-            level.capacity,
-            level.available,
-            level.room,
-            level.reading,
-            level.tolerance,
-        )
+        let left_out = steps!(
+            Level::of(level.amount).out(level.out).coming(level.coming).minimum(level.minimum),
+            capacity: level.capacity,
+            reading: level.reading,
+        );
+        let stated = steps!(left_out.available(level.available), room: level.room);
+        [left_out, stated]
     }};
+}
+
+/// Whether a refusal is of what is available or of the room.
+fn is_of_a_figure_left_out<Q: PartialEq>(refused: &LevelRefusal<Q>) -> bool {
+    matches!(
+        refused,
+        LevelRefusal::AvailableDiffers { .. }
+            | LevelRefusal::RoomDiffers { .. }
+            | LevelRefusal::NotFinite {
+                figure: "available" | "room",
+                ..
+            }
+            | LevelRefusal::BelowZero {
+                figure: "available" | "room",
+                ..
+            }
+    )
 }
 
 fn whole() -> impl Strategy<Value = i64> {
@@ -43,6 +69,19 @@ fn real() -> impl Strategy<Value = f64> {
         1 => proptest::num::f64::ANY,
         1 => Just(f64::MIN),
         1 => Just(f64::MAX),
+    ]
+}
+
+/// A whole number that is mostly 0 or a little more, as what is out is.
+fn a_few_whole() -> impl Strategy<Value = i64> {
+    prop_oneof![6 => 0_i64..=9, 1 => Just(i64::MAX), 1 => whole()]
+}
+
+/// The like of reals.
+fn a_few_real() -> impl Strategy<Value = f64> {
+    prop_oneof![
+        6 => (0_i32..=30).prop_map(|tenths| f64::from(tenths) / 10.0),
+        1 => real(),
     ]
 }
 
@@ -170,7 +209,9 @@ proptest! {
                 prop_assert_eq!(expected, 0);
                 let level = net.level(place);
                 prop_assert_eq!((level.minimum, level.capacity, level.amount), (minimum, capacity, number));
-                prop_assert_eq!(by_hand!(level), Ok::<_, LevelRefusal>(level));
+                for made in by_hand!(level) {
+                    prop_assert_eq!(made.build(), Ok(level));
+                }
             }
         }
     }
@@ -203,7 +244,71 @@ proptest! {
                 let level = net.level(place);
                 prop_assert_eq!((level.minimum, level.capacity, level.amount), (minimum, capacity, number));
                 prop_assert_eq!(level.tolerance, tolerance);
-                prop_assert_eq!(by_hand!(level), Ok::<_, LevelRefusal<f64>>(level));
+                for made in by_hand!(level) {
+                    let made = steps!(made, tolerance: tolerance);
+                    prop_assert_eq!(made.build(), Ok(level));
+                }
+            }
+        }
+    }
+
+    /// Whatever figures are given, what is worked out from them is what the
+    /// same level states, and is never what a level is refused for.
+    #[test]
+    fn a_level_of_whole_numbers_works_out_what_is_left_out(
+        (amount, minimum) in (whole(), whole()),
+        (out, coming) in (a_few_whole(), a_few_whole()),
+        capacity in prop::option::of(prop_oneof![9_i64..=40, whole()]),
+        reading in prop::option::of(a_few_whole()),
+    ) {
+        let made = steps!(
+            Level::of(amount).out(out).coming(coming).minimum(minimum),
+            capacity: capacity,
+            reading: reading,
+        );
+        match made.build() {
+            Err(refused) => prop_assert!(!is_of_a_figure_left_out(&refused), "{refused}"),
+            Ok(level) => {
+                let within = |figure: i128| figure.clamp(0, i128::from(i64::MAX)) as i64;
+                let floor = reading.map_or(minimum, |reading| reading.max(minimum));
+                prop_assert_eq!(level.available, within(i128::from(amount) - i128::from(floor)));
+                let room = capacity.map(|capacity| {
+                    let gone = [amount, out, coming].map(i128::from).iter().sum::<i128>();
+                    within(i128::from(capacity) - gone)
+                });
+                prop_assert_eq!(level.room, room);
+                prop_assert_eq!(steps!(made.available(level.available), room: room).build(), Ok(level));
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_of_reals_works_out_what_is_left_out(
+        (amount, minimum) in (real(), real()),
+        (out, coming) in (a_few_real(), a_few_real()),
+        capacity in prop::option::of(prop_oneof![
+            (30_i32..=120).prop_map(|tenths| f64::from(tenths) / 10.0),
+            real(),
+        ]),
+        reading in prop::option::of(a_few_real()),
+        tolerance in prop::option::weighted(0.2, real()),
+    ) {
+        let made = steps!(
+            Level::of(amount).out(out).coming(coming).minimum(minimum),
+            capacity: capacity,
+            reading: reading,
+            tolerance: tolerance,
+        );
+        match made.build() {
+            Err(refused) => prop_assert!(!is_of_a_figure_left_out(&refused), "{refused}"),
+            Ok(level) => {
+                let within = |figure: f64| figure.clamp(f64::MIN, f64::MAX);
+                let floor = reading.map_or(minimum, |reading| reading.max(minimum));
+                prop_assert_eq!(level.available, within(amount - floor).max(0.0));
+                let room = capacity
+                    .map(|capacity| within(within(within(capacity - amount) - out) - coming).max(0.0));
+                prop_assert_eq!(level.room, room);
+                prop_assert_eq!(steps!(made.available(level.available), room: room).build(), Ok(level));
             }
         }
     }

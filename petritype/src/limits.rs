@@ -1033,7 +1033,7 @@ pub(crate) fn level(
         // Whole numbers of tokens are compared exactly.
         tolerance: None,
     };
-    // What `Level::new` refuses is no level a place has.
+    // What `LevelBuilder::build` refuses is no level a place has.
     debug_assert_eq!(level.contradiction(), None, "{level:?}");
     level
 }

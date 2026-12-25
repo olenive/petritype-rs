@@ -1,0 +1,28 @@
+error[E0599]: no method named `tolerance` found for struct `LevelBuilder<i64>` in the current scope
+ --> tests/ui/fail_tolerance_on_a_level_in_whole_numbers.rs:7:30
+  |
+7 |     let _ = Level::of(3_i64).tolerance(1).build();
+  |                              ^^^^^^^^^ method not found in `LevelBuilder<i64>`
+  |
+  = note: the method was found for `LevelBuilder<f64>`
+
+error[E0308]: mismatched types
+ --> tests/ui/fail_tolerance_on_a_level_in_whole_numbers.rs:9:38
+  |
+9 |     let _ = Level::of(1.5).tolerance(1_i64).build();
+  |                            --------- ^^^^^ expected `f64`, found `i64`
+  |                            |
+  |                            arguments to this method are incorrect
+  |
+note: method defined here
+ --> src/binding_function.rs
+  |
+  | impl LevelBuilder<f64> {
+...
+  |     pub fn tolerance(mut self, tolerance: f64) -> Self {
+  |            ^^^^^^^^^
+help: change the type of the numeric literal from `i64` to `f64`
+  |
+9 -     let _ = Level::of(1.5).tolerance(1_i64).build();
+9 +     let _ = Level::of(1.5).tolerance(1_f64).build();
+  |

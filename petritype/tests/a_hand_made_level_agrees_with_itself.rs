@@ -4,7 +4,7 @@
 
 use petritype::{Level, LevelRefusal};
 
-/// The figures of a level, in the order `Level::new` takes them.
+/// The figures of a level, each stated: one that is `None` is left out.
 #[derive(Clone, Copy)]
 struct Figures<Q> {
     amount: Q,
@@ -21,17 +21,21 @@ macro_rules! level_of {
     ($q:ty) => {
         impl Figures<$q> {
             fn level(self) -> Result<Level<$q>, LevelRefusal<$q>> {
-                Level::new(
-                    self.amount,
-                    self.out,
-                    self.coming,
-                    self.minimum,
-                    self.capacity,
-                    self.available,
-                    self.room,
-                    self.reading,
-                    None,
-                )
+                let mut level = Level::of(self.amount)
+                    .out(self.out)
+                    .coming(self.coming)
+                    .minimum(self.minimum)
+                    .available(self.available);
+                if let Some(capacity) = self.capacity {
+                    level = level.capacity(capacity);
+                }
+                if let Some(room) = self.room {
+                    level = level.room(room);
+                }
+                if let Some(reading) = self.reading {
+                    level = level.reading(reading);
+                }
+                level.build()
             }
 
             fn refusal(self) -> String {
@@ -84,7 +88,11 @@ fn what_is_present_the_minimum_and_the_capacity_may_be_below_0() {
 
 #[test]
 fn a_capacity_of_0_is_a_capacity() {
-    let closed = Level::new(0, 0, 0, 0, Some(0), 0, Some(0), None, None).expect("a closed place");
+    let closed = Level::of(0)
+        .capacity(0)
+        .room(0)
+        .build()
+        .expect("a closed place");
     assert_eq!(closed.room, Some(0));
 }
 
@@ -207,11 +215,6 @@ fn figures_that_contradict_each_other_are_refused_naming_the_first() {
              1.5",
         ),
         (
-            Figures { room: None, ..KEG },
-            "a level has a room of 1.75, its capacity less what is present, out and coming, not \
-             none",
-        ),
-        (
             Figures {
                 capacity: None,
                 coming: 0.0,
@@ -252,8 +255,12 @@ fn what_is_read_leaves_less_available_where_it_is_above_the_minimum() {
 
 #[test]
 fn nothing_read_and_0_read_differ_at_a_minimum_below_0() {
-    let balance =
-        |available, reading| Level::new(100, 0, 0, -500, None, available, None, reading, None);
+    let balance = |available, reading: Option<i64>| {
+        let level = Level::of(100).minimum(-500).available(available);
+        reading
+            .map_or(level, |reading| level.reading(reading))
+            .build()
+    };
     assert!(balance(600, None).is_ok());
     assert!(balance(100, Some(0)).is_ok());
     let said = |available, reading| balance(available, reading).unwrap_err().to_string();
@@ -287,7 +294,8 @@ fn the_room_of_a_level_in_reals_is_reckoned_in_its_stated_order() {
 fn what_is_present_and_out_may_pass_the_capacity_in_reals_as_rounding_makes_it() {
     let left = 0.9 - 0.3;
     assert!(left + 0.3 > 0.9);
-    assert!(Level::new(left, 0.3, 0.0, 0.0, Some(0.9), left, Some(0.0), None, None).is_ok());
+    let level = Level::of(left).out(0.3).capacity(0.9).room(0.0).build();
+    assert!(level.is_ok());
 }
 
 /// What firings took of a place that may go far below 0 can pass the range,
@@ -295,17 +303,12 @@ fn what_is_present_and_out_may_pass_the_capacity_in_reals_as_rounding_makes_it()
 #[test]
 fn a_count_handed_as_the_end_of_the_range_may_leave_less_room_than_it_shows() {
     let with_out = |out| {
-        Level::new(
-            i64::MIN,
-            out,
-            0,
-            i64::MIN,
-            Some(i64::MAX),
-            0,
-            Some(5),
-            None,
-            None,
-        )
+        Level::of(i64::MIN)
+            .out(out)
+            .minimum(i64::MIN)
+            .capacity(i64::MAX)
+            .room(5)
+            .build()
     };
     assert!(with_out(i64::MAX).is_ok());
     let refused = with_out(i64::MAX - 1).unwrap_err();

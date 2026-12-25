@@ -269,7 +269,7 @@ assert_eq!(net.count(levels.id()), 3); // after 5, 10 and 15 minutes
 not hold and no transition declares. `net.set_clock(..)` gives a built net another clock, and `next_due` tells the next
 instant anything is due. Real time, for real-time limits too, comes from the clock's source,
 `Clock::real().source(time)`: a `ManualTime` moves only by the test's `move_on`. A binding function is tested by calling
-it with `Candidates::new(..)`, its `Level::new(..)` made by hand.
+it with `Candidates::new(..)`, its level made by hand, `Level::of(3).capacity(5).build()`.
 
 ## Observing a net
 

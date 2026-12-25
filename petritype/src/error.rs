@@ -1619,20 +1619,14 @@ pub enum GuardRefusal {
     },
 }
 
-/// Why [`Level::new`](crate::Level::new) refuses the figures of a level:
-/// the first that contradicts the others, no place's level holding both. A
-/// level the engine hands a function is never refused so.
+/// Why [`LevelBuilder::build`](crate::LevelBuilder::build) refuses a level:
+/// the first of its figures that contradicts the others, no place's level
+/// holding both. A level the engine hands a function is never refused so.
 ///
 /// `#[non_exhaustive]`: match with a `_` arm.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LevelRefusal<Q = i64> {
-    /// A level in whole numbers has a tolerance, which only one in reals may
-    /// have.
-    ToleranceInWholeNumbers {
-        /// The tolerance given.
-        tolerance: Q,
-    },
     /// A figure is an infinity or not a number.
     NotFinite {
         /// Which, by its field's name.
@@ -1704,10 +1698,9 @@ pub enum LevelRefusal<Q = i64> {
         expected: Q,
     },
     /// The room is not the capacity less what is present, out and coming,
-    /// nor 0 where those are more: `None` with a capacity, or a number
-    /// without one, among them.
+    /// nor 0 where those are more: any number without a capacity, among them.
     RoomDiffers {
-        /// The room given.
+        /// The room stated: `Some`, one left out being worked out.
         room: Option<Q>,
         /// The room the other figures leave.
         expected: Option<Q>,
@@ -1717,11 +1710,6 @@ pub enum LevelRefusal<Q = i64> {
 impl<Q: Quantity> fmt::Display for LevelRefusal<Q> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
-            LevelRefusal::ToleranceInWholeNumbers { tolerance } => write!(
-                f,
-                "a level in whole numbers has a tolerance of {}: only one in reals may have one",
-                tolerance.text()
-            ),
             LevelRefusal::NotFinite { figure, value } => write!(
                 f,
                 "a level says that {}",

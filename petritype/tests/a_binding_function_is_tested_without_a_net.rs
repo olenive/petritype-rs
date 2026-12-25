@@ -1,6 +1,6 @@
 //! A designer tests a binding function without a net, as in the Python
-//! library: `Candidates::new(tokens, level)` and `Level::new` with the
-//! seven figures of a level make what the engine would hand it. A level
+//! library: `Candidates::new(tokens, level)` and `Level::of` with the
+//! figures of a level make what the engine would hand it. A level
 //! whose figures contradict each other, which no place has, is refused,
 //! naming what contradicts what.
 
@@ -22,12 +22,17 @@ fn heaviest_that_fit<'a>(
 }
 
 /// The function answers hand-built values as it answers what a net hands
-/// it, and what the net handed is a level the constructor makes.
+/// it, and what the net handed is the level the steps make.
 #[test]
 fn a_binding_function_answers_hand_built_values_as_it_does_a_net() {
-    let shelf = Level::new(4, 0, 0, 1, None, 3, None, None, None).expect("a shelf that keeps 1");
-    let van =
-        Level::new(1, 0, 0, 0, Some(3), 1, Some(2), None, None).expect("a van with room for 2");
+    let shelf = Level::of(4)
+        .minimum(1)
+        .build()
+        .expect("a shelf that keeps 1");
+    let van = Level::of(1)
+        .capacity(3)
+        .build()
+        .expect("a van with room for 2");
     let tokens = [3, 9, 4, 8];
     let handed: Vec<&u32> = tokens.iter().collect();
     let parcels = Candidates::new(&handed, &shelf);
@@ -37,7 +42,7 @@ fn a_binding_function_answers_hand_built_values_as_it_does_a_net() {
         "the tokens themselves"
     );
     assert_eq!(heaviest_that_fit(parcels, &van), Some((vec![&9, &8],)));
-    let full = Level::new(3, 0, 0, 0, Some(3), 3, Some(0), None, None).expect("a full van");
+    let full = Level::of(3).capacity(3).build().expect("a full van");
     assert_eq!(heaviest_that_fit(parcels, &full), None);
 
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -82,13 +87,33 @@ fn a_binding_function_answers_hand_built_values_as_it_does_a_net() {
     assert_eq!(seen.lock().unwrap()[0], (shelf, van));
 }
 
+/// A level of what is present, out and coming, its minimum and its capacity,
+/// with what is available and the room as stated, `None` being left out.
+fn level(
+    (amount, out, coming, minimum, capacity, available, room): Figures,
+) -> Result<Level<i64>, LevelRefusal> {
+    let mut level = Level::of(amount)
+        .out(out)
+        .coming(coming)
+        .minimum(minimum)
+        .available(available);
+    if let Some(capacity) = capacity {
+        level = level.capacity(capacity);
+    }
+    if let Some(room) = room {
+        level = level.room(room);
+    }
+    level.build()
+}
+
+type Figures = (i64, i64, i64, i64, Option<i64>, i64, Option<i64>);
+
 /// Each contradiction, by what it names, and in words.
 #[test]
 fn a_level_whose_figures_contradict_each_other_is_refused() {
-    type Figures = (i64, i64, i64, i64, Option<i64>, i64, Option<i64>);
     use LevelRefusal as R;
     let below = |figure, value| R::BelowZero { figure, value };
-    let cases: [(Figures, LevelRefusal, &str); 16] = [
+    let cases: [(Figures, LevelRefusal, &str); 15] = [
         (
             (3, 0, 1, 5, Some(5), -2, Some(1)),
             below("available", -2),
@@ -176,14 +201,6 @@ fn a_level_whose_figures_contradict_each_other_is_refused() {
             "",
         ),
         (
-            (3, 0, 0, 0, Some(5), 3, None),
-            R::RoomDiffers {
-                room: None,
-                expected: Some(2),
-            },
-            "a level has a room of 2, its capacity less what is present, out and coming, not none",
-        ),
-        (
             (3, 0, 0, 0, None, 3, Some(2)),
             R::RoomDiffers {
                 room: Some(2),
@@ -201,11 +218,7 @@ fn a_level_whose_figures_contradict_each_other_is_refused() {
         ),
     ];
     for (figures, expected, words) in cases {
-        let (amount, out, coming, minimum, capacity, available, room) = figures;
-        let refused = Level::new(
-            amount, out, coming, minimum, capacity, available, room, None, None,
-        )
-        .expect_err("contradicts itself");
+        let refused = level(figures).expect_err("contradicts itself");
         assert_eq!(refused, expected, "{figures:?}");
         if !words.is_empty() {
             assert_eq!(refused.to_string(), words);
@@ -214,7 +227,8 @@ fn a_level_whose_figures_contradict_each_other_is_refused() {
 }
 
 /// Of a place's own figures, each lawful set makes one level: with what is
-/// present above the minimum available, and the room its capacity leaves.
+/// present above the minimum available, and the room its capacity leaves,
+/// stated or left out.
 #[test]
 fn a_place_s_figures_make_one_level() {
     let few = || 0..=4_i64;
@@ -222,15 +236,16 @@ fn a_place_s_figures_make_one_level() {
     for (amount, out) in few().flat_map(|amount| few().map(move |out| (amount, out))) {
         for (coming, minimum) in few().flat_map(|coming| few().map(move |least| (coming, least))) {
             for capacity in maybe() {
-                let made: Vec<(i64, Option<i64>)> = few()
+                let mut made: Vec<(i64, Option<i64>)> = few()
                     .flat_map(|available| maybe().map(move |room| (available, room)))
-                    .filter(|&(available, room)| {
-                        Level::new(
-                            amount, out, coming, minimum, capacity, available, room, None, None,
-                        )
-                        .is_ok()
+                    .filter_map(|(available, room)| {
+                        level((amount, out, coming, minimum, capacity, available, room)).ok()
                     })
+                    .map(|level| (level.available, level.room))
                     .collect();
+                // The room its capacity leaves is made twice: left out and stated.
+                assert!(capacity.is_none() || made.is_empty() || made.len() == 2);
+                made.dedup();
                 let lawful = capacity.map_or(coming == 0, |capacity| {
                     capacity >= minimum && capacity >= amount + out
                 });

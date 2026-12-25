@@ -69,18 +69,15 @@ fn tavern() -> Tavern {
 
 /// What a level of these figures is, those of a place with nothing out.
 fn resting(amount: f64, minimum: f64, capacity: Option<f64>) -> Level<f64> {
-    Level::new(
-        amount,
-        0.0,
-        0.0,
-        minimum,
-        capacity,
-        (amount - minimum).max(0.0),
-        capacity.map(|capacity| capacity - amount),
-        None,
-        None,
-    )
-    .expect("a level a place has")
+    let level = Level::of(amount)
+        .minimum(minimum)
+        .available((amount - minimum).max(0.0));
+    capacity
+        .map_or(level, |capacity| {
+            level.capacity(capacity).room(capacity - amount)
+        })
+        .build()
+        .expect("a level a place has")
 }
 
 #[test]
@@ -115,7 +112,7 @@ fn the_net_runs_as_it_would_without_them() {
 #[test]
 fn a_level_is_read_by_the_place_s_handle() {
     let Tavern { net, till, .. } = tavern();
-    let expected = Level::new(20, 0, 0, 0, None, 20, None, None, None).expect("a till");
+    let expected = Level::of(20).available(20).build().expect("a till");
     assert_eq!(net.level(till), expected);
     let Cellar { net, keg, spilt } = cellar();
     assert_eq!(net.level(keg), resting(1.5, 0.5, Some(2.0)));

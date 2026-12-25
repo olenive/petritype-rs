@@ -161,20 +161,15 @@ mod tests {
 
     /// The level of a place at rest that holds `amount`.
     fn whole(amount: i64, minimum: i64, capacity: Option<i64>) -> AnyLevel {
-        let available = i64::try_from((i128::from(amount) - i128::from(minimum)).max(0));
-        let room = capacity.map(|capacity| capacity.saturating_sub(amount).max(0));
-        let available = available.unwrap_or(i64::MAX);
-        AnyLevel::Whole(level(Level::new(
-            amount, 0, 0, minimum, capacity, available, room, None, None,
-        )))
+        let place = Level::of(amount).minimum(minimum);
+        let place = capacity.map_or(place, |capacity| place.capacity(capacity));
+        AnyLevel::Whole(level(place.build()))
     }
 
     fn real(amount: f64, minimum: f64, capacity: Option<f64>) -> AnyLevel {
-        let available = (amount - minimum).clamp(0.0, f64::MAX);
-        let room = capacity.map(|capacity| (capacity - amount).clamp(0.0, f64::MAX));
-        AnyLevel::Real(level(Level::new(
-            amount, 0.0, 0.0, minimum, capacity, available, room, None, None,
-        )))
+        let place = Level::of(amount).minimum(minimum);
+        let place = capacity.map_or(place, |capacity| place.capacity(capacity));
+        AnyLevel::Real(level(place.build()))
     }
 
     fn part(part: &str) -> String {
@@ -311,23 +306,13 @@ mod tests {
     #[test]
     fn what_is_out_and_coming_is_told_at_a_capacity_alone() {
         let last = |level: AnyLevel| lines(&level, true, true).pop().expect("a line");
-        let water = level(Level::new(
-            1.25,
-            0.5,
-            0.25,
-            0.0,
-            Some(4.0),
-            1.25,
-            Some(2.0),
-            None,
-            None,
-        ));
-        let water = AnyLevel::Real(water);
+        let some_out = Level::of(1.25).out(0.5).capacity(4.0);
+        let water = AnyLevel::Real(level(some_out.coming(0.25).build()));
         assert_eq!(last(water), "1.25 here, 0.5 out, 0.25 coming");
         assert_eq!(fill(&water), part("0.312"), "what is present fills it");
-        let some_out = Level::new(1.25, 0.5, 0.0, 0.0, Some(4.0), 1.25, Some(2.25), None, None);
-        assert_eq!(last(AnyLevel::Real(level(some_out))), "1.25 here, 0.5 out");
-        let stock = Level::new(3, 2, 0, 0, None, 3, None, None, None);
+        let some_out = AnyLevel::Real(level(some_out.build()));
+        assert_eq!(last(some_out), "1.25 here, 0.5 out");
+        let stock = Level::of(3).out(2).build();
         assert_eq!(last(AnyLevel::Whole(level(stock))), "3");
     }
 

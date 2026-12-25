@@ -3,7 +3,7 @@
 //! has, and what is available and the room are worked out from the others
 //! (`Level::of`).
 
-use petritype::{Level, LevelRefusal, NetBuilder};
+use petritype::{Level, LevelRefused, NetBuilder};
 
 #[test]
 fn a_syrup_tank_is_the_level_of_a_place_that_declares_as_much() {
@@ -63,7 +63,7 @@ fn a_figure_stated_twice_is_the_last_as_a_place_s_limit_is() {
 #[test]
 fn what_is_available_is_worked_out_from_what_is_read_too() {
     let balance = Level::of(100).minimum(-500);
-    let available = |made: Result<Level<i64>, LevelRefusal>| made.expect("a balance").available;
+    let available = |made: Result<Level<i64>, LevelRefused>| made.expect("a balance").available;
     assert_eq!(available(balance.build()), 600);
     assert_eq!(available(balance.reading(0).build()), 100);
     assert_eq!(available(balance.reading(130).build()), 0);
@@ -119,6 +119,8 @@ fn a_figure_worked_out_is_never_what_a_level_is_refused_for() {
         (tank.out(-3.0), "what is out is -3.0"),
     ] {
         let refused = made.build().expect_err("no place has it").to_string();
-        assert!(refused.contains(words), "{refused}");
+        let whole = format!("a level says that {words}");
+        assert!(refused.starts_with(&whole), "{refused}");
+        assert!(!refused.contains("; also, "), "{refused}");
     }
 }

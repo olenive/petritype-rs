@@ -1568,7 +1568,7 @@ mod tests {
         let place = limits(i64::MIN, Some(i64::MAX));
         let there = level(place, i64::MAX, &[take(i64::MAX), take(5)]);
         assert_eq!((there.amount, there.out), (-5, i64::MAX));
-        assert_eq!(there.contradiction(), None);
+        assert_eq!(there.contradictions(), []);
     }
 
     #[test]
@@ -3094,6 +3094,7 @@ mod vectors {
     use serde_json::{Map, Value, json};
 
     use super::*;
+    use crate::binding_function::LevelBuilder;
 
     /// A number as the file writes it.
     trait Written: Quantity {
@@ -3108,6 +3109,9 @@ mod vectors {
         /// `limits` with the tolerance `value` declared, `None` where the
         /// type admits none.
         fn tolerant(limits: QuantityLimits<Self>, value: Value) -> Option<QuantityLimits<Self>>;
+        /// `made` with the tolerance `value` stated, for which only a level
+        /// in reals has a step.
+        fn stating_tolerance(made: LevelBuilder<Self>, value: Value) -> LevelBuilder<Self>;
     }
 
     impl Written for i64 {
@@ -3142,6 +3146,10 @@ mod vectors {
         fn tolerant(_: QuantityLimits<Self>, value: Value) -> Option<QuantityLimits<Self>> {
             assert!(value.is_i64() || f64::read(value).is_finite());
             None
+        }
+
+        fn stating_tolerance(_: LevelBuilder<Self>, value: Value) -> LevelBuilder<Self> {
+            panic!("a tolerance of {value} in whole numbers, which does not compile")
         }
     }
 
@@ -3190,6 +3198,10 @@ mod vectors {
         ) -> Option<QuantityLimits<Self>> {
             limits.declare_tolerance(f64::read(value));
             Some(limits)
+        }
+
+        fn stating_tolerance(made: LevelBuilder<Self>, value: Value) -> LevelBuilder<Self> {
+            made.tolerance(f64::read(value))
         }
     }
 
@@ -3383,6 +3395,37 @@ mod vectors {
         told
     }
 
+    /// A level made by hand of the `figures` stated and no others: the level,
+    /// or every reason it is refused for, in words.
+    fn by_hand<Q: Written>(figures: Value) -> Value {
+        let mut figures = Fields::of(figures);
+        let mut made = Level::of(figures.number::<Q>("amount"));
+        for (figure, value) in std::mem::take(&mut figures.0) {
+            made = match figure.as_str() {
+                "out" => made.out(Q::read(value)),
+                "coming" => made.coming(Q::read(value)),
+                "minimum" => made.minimum(Q::read(value)),
+                "capacity" => made.capacity(Q::read(value)),
+                "available" => made.available(Q::read(value)),
+                "room" => made.room(Q::read(value)),
+                "reading" => made.reading(Q::read(value)),
+                "tolerance" => Q::stating_tolerance(made, value),
+                _ => panic!("no figure of a level: {figure}"),
+            };
+        }
+        match made.build() {
+            Ok(made) => {
+                let mut told = level(made);
+                told["tolerance"] = some_written(made.tolerance);
+                json!({"level": told, "refused": []})
+            }
+            Err(refused) => {
+                let words = refused.reasons.iter().map(ToString::to_string);
+                json!({"level": null, "refused": words.collect::<Vec<_>>()})
+            }
+        }
+    }
+
     /// An amount a firing moves, of a place of either kind.
     fn moved(value: Value) -> AmountMoved {
         let mut fields = Fields::of(value);
@@ -3437,6 +3480,7 @@ mod vectors {
                 own.end();
                 level(left.level())
             }
+            "level_by_hand" => by_hand::<Q>(case.take("figures")),
             "take" => {
                 let standing = case.place::<Q>().standing();
                 held_back(standing.judge_take(case.number("asked"), case.some("own_read")))
@@ -3600,6 +3644,7 @@ mod vectors {
             ("inhibitor", 9, 31),
             ("land", 7, 84),
             ("level", 18, 41),
+            ("level_by_hand", 55, 46),
             ("moves_nothing", 3, 18),
             ("number", 7, 11),
             ("put", 8, 37),
@@ -3618,7 +3663,7 @@ mod vectors {
                 .map(|(kind, count)| ((question.to_owned(), kind.to_owned()), count))
         });
         assert_eq!(replayed, expected.collect());
-        assert_eq!(replayed.values().sum::<usize>(), 859);
+        assert_eq!(replayed.values().sum::<usize>(), 960);
     }
 }
 
@@ -3978,7 +4023,7 @@ mod properties {
                                 && read.is_none_or(|read| standing.judge_read(read).is_none());
                             if fits {
                                 let left = standing.as_own_arcs_leave(take, put, read);
-                                prop_assert_eq!(left.level().contradiction(), None);
+                                prop_assert_eq!(left.level().contradictions(), []);
                                 firings.push((QuantityHold::of_firing(take, put, read), put));
                             }
                         }
@@ -4036,7 +4081,7 @@ mod properties {
                     prop_assert_eq!(exact(number), kept);
                     let held: Vec<_> = firings.iter().map(|&(hold, _)| hold).collect();
                     let level = QuantityStanding::new(limits, number, &held).level();
-                    prop_assert_eq!(level.contradiction(), None);
+                    prop_assert_eq!(level.contradictions(), []);
                 }
                 Ok(())
             });

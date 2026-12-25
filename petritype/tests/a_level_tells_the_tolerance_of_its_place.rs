@@ -2,10 +2,10 @@
 //! widen, so that a designer's function may judge as the engine does
 //! (`Level::tolerance`).
 
-use petritype::{Level, LevelRefusal, NetBuilder};
+use petritype::{Level, LevelRefused, NetBuilder};
 
 /// A level of 1.5 present, 0.5 out and 0.25 coming, from 0.5 to 4.0.
-fn keg(tolerance: Option<f64>) -> Result<Level<f64>, LevelRefusal<f64>> {
+fn keg(tolerance: Option<f64>) -> Result<Level<f64>, LevelRefused<f64>> {
     let keg = Level::of(1.5)
         .out(0.5)
         .coming(0.25)
@@ -77,8 +77,13 @@ fn it_is_looked_at_after_what_is_coming_and_before_what_is_available() {
             .minimum(0.5)
             .available(available)
             .tolerance(0.0);
-        level.build().expect_err("two contradictions").to_string()
+        level.build().expect_err("its contradictions").to_string()
     };
-    assert!(said(0.25, 1.0).contains("0.25 coming"));
-    assert!(said(0.0, 9.0).contains("the tolerance is 0.0"));
+    let coming = "a level without a capacity has 0.25 coming: room is reserved under a capacity \
+                  alone";
+    let tolerance = "a level says that the tolerance is 0.0: it is above 0";
+    let available = "a level of 1.5 present and minimum 0.5 has 1.0 available, what is present \
+                     above its minimum, not 9.0";
+    assert_eq!(said(0.25, 1.0), format!("{coming}; also, {tolerance}"));
+    assert_eq!(said(0.0, 9.0), format!("{tolerance}; also, {available}"));
 }

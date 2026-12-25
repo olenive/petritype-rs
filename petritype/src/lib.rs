@@ -660,10 +660,10 @@ pub use error::{
     BindingFunctionRefusal, BuildError, CarrierNames, CommandError, ControlError, DeadlineFailed,
     DeadlinePassed, DueFirst, EncapsulatedRefusal, FilterRefusal, FiringFailed, FunctionRefusal,
     FunctionStillRunning, FunctionUse, GuardRefusal, KeyFault, KeyRefused, LaterFailure,
-    LevelRefusal, Named, NetError, NetHeld, NoSpawner, NotDue, NotEnabledReason, NotReserved,
-    OutputFault, OutputRefused, Outranked, Panicked, PassOnFault, PassOnRefused, PathStep,
-    PressError, ReachRefused, SelectionFailed, SelectionFault, ThreadUnavailable, TimedOut,
-    TokenUse, WaitFailed, WaitWouldBlock, WaitingForThread,
+    LevelRefusal, LevelRefused, Named, NetError, NetHeld, NoSpawner, NotDue, NotEnabledReason,
+    NotReserved, OutputFault, OutputRefused, Outranked, Panicked, PassOnFault, PassOnRefused,
+    PathStep, PressError, ReachRefused, SelectionFailed, SelectionFault, ThreadUnavailable,
+    TimedOut, TokenUse, WaitFailed, WaitWouldBlock, WaitingForThread,
 };
 #[cfg(feature = "serde")]
 pub use error::{NoJsonForm, TemplateError};

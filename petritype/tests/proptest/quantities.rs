@@ -85,6 +85,216 @@ fn a_few_real() -> impl Strategy<Value = f64> {
     ]
 }
 
+/// The figures a level is made of by hand, `None` for one left out.
+#[derive(Debug, Clone, Copy)]
+struct Stated<Q> {
+    amount: Q,
+    out: Q,
+    coming: Q,
+    minimum: Q,
+    capacity: Option<Q>,
+    available: Option<Q>,
+    room: Option<Q>,
+    reading: Option<Q>,
+    tolerance: Option<Q>,
+}
+
+/// The arithmetic of one kind of number, written out plainly.
+trait Plain: Copy + PartialOrd + Default {
+    fn finite(self) -> bool;
+    /// `top` less each of `gone` in turn, within the range, 0 where that is
+    /// below 0.
+    fn less(top: Self, gone: &[Self]) -> Self;
+    /// Whether two add up to more than `most`, where sums are exact.
+    fn add_up_past(first: Self, second: Self, most: Self) -> bool;
+    /// Whether it is the end of the range, which stands for more.
+    fn stands_for_more(self) -> bool;
+    /// Whether twice it is less than `high` less `low`.
+    fn fits_twice(self, low: Self, high: Self) -> bool;
+}
+
+impl Plain for i64 {
+    fn finite(self) -> bool {
+        true
+    }
+
+    fn less(top: i64, gone: &[i64]) -> i64 {
+        let left = i128::from(top) - gone.iter().copied().map(i128::from).sum::<i128>();
+        left.clamp(0, i128::from(i64::MAX)) as i64
+    }
+
+    fn add_up_past(first: i64, second: i64, most: i64) -> bool {
+        i128::from(first) + i128::from(second) > i128::from(most)
+    }
+
+    fn stands_for_more(self) -> bool {
+        self == i64::MAX
+    }
+
+    fn fits_twice(self, _: i64, _: i64) -> bool {
+        unreachable!("no tolerance in whole numbers")
+    }
+}
+
+impl Plain for f64 {
+    fn finite(self) -> bool {
+        self.is_finite()
+    }
+
+    fn less(top: f64, gone: &[f64]) -> f64 {
+        let step = |left: f64, gone: &f64| (left - gone).clamp(f64::MIN, f64::MAX);
+        gone.iter().fold(top, step).max(0.0)
+    }
+
+    fn add_up_past(_: f64, _: f64, _: f64) -> bool {
+        false
+    }
+
+    fn stands_for_more(self) -> bool {
+        false
+    }
+
+    fn fits_twice(self, low: f64, high: f64) -> bool {
+        self + self < high - low
+    }
+}
+
+/// Every reason to refuse a level of these figures: those of each alone, and
+/// then each check with the figures it reads, none of which is refused.
+fn reasons_of<Q: Plain>(stated: Stated<Q>) -> Vec<LevelRefusal<Q>> {
+    let zero = Q::default();
+    let Stated {
+        amount,
+        out,
+        coming,
+        minimum,
+        capacity,
+        available,
+        room,
+        reading,
+        tolerance,
+    } = stated;
+    let alone = [
+        ("amount", Some(amount), true),
+        ("out", Some(out), false),
+        ("coming", Some(coming), false),
+        ("minimum", Some(minimum), true),
+        ("capacity", capacity, true),
+        ("available", available, false),
+        ("room", room, false),
+        ("reading", reading, false),
+        ("tolerance", tolerance, false),
+    ];
+    let mut refused = Vec::new();
+    let mut found = Vec::new();
+    for (figure, value, below_0) in alone {
+        let Some(value) = value else { continue };
+        if !value.finite() {
+            found.push(LevelRefusal::NotFinite { figure, value });
+        } else if value < zero && !below_0 {
+            found.push(LevelRefusal::BelowZero { figure, value });
+        } else {
+            continue;
+        }
+        refused.push(figure);
+    }
+    let crossed = capacity.is_some_and(|capacity| capacity < minimum);
+    let over = capacity.is_some_and(|capacity| amount > capacity);
+    let floor = reading.map_or(minimum, |read| if read > minimum { read } else { minimum });
+    let leaves = Q::less(amount, &[floor]);
+    let room_left = capacity.map(|capacity| Q::less(capacity, &[amount, out, coming]));
+    let more = out.stands_for_more() || coming.stands_for_more();
+    let checks: [(&[&str], Option<LevelRefusal<Q>>); 9] = [
+        (
+            &["minimum", "capacity"],
+            capacity
+                .filter(|_| crossed)
+                .map(|capacity| LevelRefusal::InvalidCapacity { capacity, minimum }),
+        ),
+        (
+            &["amount", "capacity"],
+            capacity
+                .filter(|_| over)
+                .map(|capacity| LevelRefusal::PresentOverCapacity { amount, capacity }),
+        ),
+        (
+            &["amount", "out", "capacity"],
+            capacity
+                .filter(|&capacity| !over && Q::add_up_past(amount, out, capacity))
+                .map(|capacity| LevelRefusal::OverCapacity {
+                    amount,
+                    out,
+                    capacity,
+                }),
+        ),
+        (
+            &["coming", "capacity"],
+            (capacity.is_none() && coming > zero)
+                .then_some(LevelRefusal::ComingWithoutCapacity { coming }),
+        ),
+        (
+            &["tolerance"],
+            (tolerance == Some(zero)).then_some(LevelRefusal::ToleranceOfZero),
+        ),
+        (
+            &["tolerance", "minimum", "capacity"],
+            tolerance
+                .zip(capacity)
+                .filter(|&(tolerance, capacity)| {
+                    !crossed && tolerance > zero && !tolerance.fits_twice(minimum, capacity)
+                })
+                .map(|(tolerance, capacity)| LevelRefusal::ToleranceTooLarge {
+                    tolerance,
+                    capacity,
+                    minimum,
+                }),
+        ),
+        (
+            &["available", "amount", "minimum", "reading"],
+            available
+                .filter(|&available| available != leaves)
+                .map(|available| LevelRefusal::AvailableDiffers {
+                    available,
+                    amount,
+                    minimum,
+                    reading,
+                    expected: leaves,
+                }),
+        ),
+        (
+            &["room", "capacity"],
+            room.filter(|_| capacity.is_none())
+                .map(|_| LevelRefusal::RoomDiffers {
+                    room,
+                    expected: None,
+                }),
+        ),
+        (
+            &["room", "amount", "out", "coming", "capacity"],
+            room.zip(room_left)
+                .filter(|&(room, left)| if more { room > left } else { room != left })
+                .map(|_| LevelRefusal::RoomDiffers {
+                    room,
+                    expected: room_left,
+                }),
+        ),
+    ];
+    let told = checks
+        .into_iter()
+        .filter(|(reads, _)| !reads.iter().any(|figure| refused.contains(figure)))
+        .filter_map(|(_, reason)| reason);
+    found.extend(told);
+    found
+}
+
+/// Each reason in words, in which one that is not a number is itself.
+fn in_words<Q>(reasons: &[LevelRefusal<Q>]) -> Vec<String>
+where
+    LevelRefusal<Q>: std::fmt::Display,
+{
+    reasons.iter().map(ToString::to_string).collect()
+}
+
 /// A net with one place of these figures, or how many reasons refuse it.
 fn declared<Q>(
     place: impl FnOnce(&mut NetBuilder) -> QuantityRef<Q>,
@@ -267,7 +477,10 @@ proptest! {
             reading: reading,
         );
         match made.build() {
-            Err(refused) => prop_assert!(!is_of_a_figure_left_out(&refused), "{refused}"),
+            Err(refused) => {
+                let blamed = refused.reasons.iter().any(is_of_a_figure_left_out);
+                prop_assert!(!blamed, "{refused}");
+            }
             Ok(level) => {
                 let within = |figure: i128| figure.clamp(0, i128::from(i64::MAX)) as i64;
                 let floor = reading.map_or(minimum, |reading| reading.max(minimum));
@@ -300,7 +513,10 @@ proptest! {
             tolerance: tolerance,
         );
         match made.build() {
-            Err(refused) => prop_assert!(!is_of_a_figure_left_out(&refused), "{refused}"),
+            Err(refused) => {
+                let blamed = refused.reasons.iter().any(is_of_a_figure_left_out);
+                prop_assert!(!blamed, "{refused}");
+            }
             Ok(level) => {
                 let within = |figure: f64| figure.clamp(f64::MIN, f64::MAX);
                 let floor = reading.map_or(minimum, |reading| reading.max(minimum));
@@ -311,6 +527,55 @@ proptest! {
                 prop_assert_eq!(steps!(made.available(level.available), room: room).build(), Ok(level));
             }
         }
+    }
+
+    /// Every reason a level is refused for, in order, against a plain
+    /// reckoning.
+    #[test]
+    fn every_contradiction_of_a_level_of_whole_numbers_is_told(
+        (amount, minimum) in (whole(), whole()), (out, coming) in (a_few_whole(), a_few_whole()),
+        capacity in prop::option::of(prop_oneof![0_i64..=12, whole()]),
+        (available, room, reading) in (
+            prop::option::of(a_few_whole()),
+            prop::option::of(a_few_whole()),
+            prop::option::of(a_few_whole()),
+        ),
+    ) {
+        let tolerance = None;
+        let stated = Stated { amount, out, coming, minimum, capacity, available, room, reading, tolerance };
+        let made = steps!(
+            Level::of(amount).out(out).coming(coming).minimum(minimum),
+            capacity: capacity,
+            available: available,
+            room: room,
+            reading: reading,
+        );
+        let told = made.build().map_or_else(|refused| refused.reasons, |_| Vec::new());
+        prop_assert_eq!(in_words(&told), in_words(&reasons_of(stated)));
+    }
+
+    #[test]
+    fn every_contradiction_of_a_level_of_reals_is_told(
+        (amount, minimum) in (real(), real()), (out, coming) in (a_few_real(), a_few_real()),
+        capacity in prop::option::of(real()),
+        (available, room, reading, tolerance) in (
+            prop::option::of(a_few_real()),
+            prop::option::of(a_few_real()),
+            prop::option::of(a_few_real()),
+            prop::option::of(a_few_real()),
+        ),
+    ) {
+        let stated = Stated { amount, out, coming, minimum, capacity, available, room, reading, tolerance };
+        let made = steps!(
+            Level::of(amount).out(out).coming(coming).minimum(minimum),
+            capacity: capacity,
+            available: available,
+            room: room,
+            reading: reading,
+            tolerance: tolerance,
+        );
+        let told = made.build().map_or_else(|refused| refused.reasons, |_| Vec::new());
+        prop_assert_eq!(in_words(&told), in_words(&reasons_of(stated)));
     }
 
     #[test]

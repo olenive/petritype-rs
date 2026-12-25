@@ -1619,9 +1619,32 @@ pub enum GuardRefusal {
     },
 }
 
-/// Why [`LevelBuilder::build`](crate::LevelBuilder::build) refuses a level:
-/// the first of its figures that contradicts the others, no place's level
-/// holding both. A level the engine hands a function is never refused so.
+/// What [`LevelBuilder::build`](crate::LevelBuilder::build) answers for
+/// figures that contradict each other, which no place's level has: every
+/// reason, in the order `build` tells them. A level the engine hands a
+/// function is never refused so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LevelRefused<Q = i64> {
+    /// Each reason, one at least.
+    pub reasons: Vec<LevelRefusal<Q>>,
+}
+
+impl<Q: Quantity> fmt::Display for LevelRefused<Q> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (at, reason) in self.reasons.iter().enumerate() {
+            if at > 0 {
+                f.write_str(ALSO)?;
+            }
+            write!(f, "{reason}")?;
+        }
+        Ok(())
+    }
+}
+
+impl<Q: Quantity> std::error::Error for LevelRefused<Q> {}
+
+/// One reason a level made by hand is refused for ([`LevelRefused`]).
 ///
 /// `#[non_exhaustive]`: match with a `_` arm.
 #[derive(Debug, Clone, PartialEq, Eq)]

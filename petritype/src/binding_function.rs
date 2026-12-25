@@ -154,7 +154,7 @@ use std::sync::Arc;
 
 use crate::arc::Count;
 use crate::arity::for_each_arity;
-use crate::error::{BindingFunctionRefusal, LevelRefusal};
+use crate::error::{BindingFunctionRefusal, LevelRefusal, LevelRefused};
 use crate::filter::{FunctionId, Parameter};
 use crate::ids::PlaceId;
 use crate::param::{ParamSlot, param_slot};
@@ -227,7 +227,7 @@ impl<Q: Quantity> Level<Q> {
     /// tolerance of 0.01:
     ///
     /// ```
-    /// use petritype::{Level, LevelRefusal};
+    /// use petritype::{Level, LevelRefusal, LevelRefused};
     ///
     /// let syrup = Level::of(1.5).capacity(2.0).minimum(0.5).tolerance(0.01).build();
     /// let syrup = syrup.expect("its figures agree");
@@ -240,8 +240,8 @@ impl<Q: Quantity> Level<Q> {
     /// assert_eq!(Level::of(3).build()?.room, None);
     ///
     /// let refused = Level::of(6).capacity(5).build().unwrap_err();
-    /// assert!(matches!(refused, LevelRefusal::PresentOverCapacity { .. }));
-    /// # Ok::<(), LevelRefusal>(())
+    /// assert!(matches!(refused.reasons[..], [LevelRefusal::PresentOverCapacity { .. }]));
+    /// # Ok::<(), LevelRefused>(())
     /// ```
     pub fn of(amount: Q) -> LevelBuilder<Q> {
         LevelBuilder {
@@ -260,100 +260,144 @@ impl<Q: Quantity> Level<Q> {
         }
     }
 
-    /// The first of its figures that contradicts the others: `None` for a
-    /// level a place could have.
-    pub(crate) fn contradiction(&self) -> Option<LevelRefusal<Q>> {
-        let &Level {
-            amount,
-            out,
-            coming,
-            minimum,
-            capacity,
-            available,
-            room,
-            reading,
-            tolerance,
-        } = self;
-        let no_figure = [
-            ("amount", Some(amount), true),
-            ("out", Some(out), false),
-            ("coming", Some(coming), false),
-            ("minimum", Some(minimum), true),
-            ("capacity", capacity, true),
-            ("available", Some(available), false),
-            ("room", room, false),
-            ("reading", reading, false),
-            ("tolerance", tolerance, false),
-        ]
-        .into_iter()
-        .find_map(|(figure, value, may_be_below_0)| {
-            let value = value?;
-            if value.settled().is_none() {
-                return Some(LevelRefusal::NotFinite { figure, value });
+    /// Everything that contradicts itself among its figures, none for a level
+    /// a place could have: first each figure refused for itself, in their
+    /// order, then what the others contradict.
+    ///
+    /// A figure refused for itself judges no other; one that only disagrees
+    /// with another does. A reason that follows from one told is left out:
+    /// that present and out are over a capacity what is present alone is
+    /// over, and that a tolerance does not fit between limits that contradict
+    /// each other.
+    pub(crate) fn contradictions(&self) -> Vec<LevelRefusal<Q>> {
+        let mut found = Vec::new();
+        // Each figure is `None` from here on where it is refused for itself,
+        // and one a level may lack is `Some(None)` where it lacks it.
+        let amount = fit_to_judge(&mut found, "amount", self.amount, true);
+        let out = fit_to_judge(&mut found, "out", self.out, false);
+        let coming = fit_to_judge(&mut found, "coming", self.coming, false);
+        let minimum = fit_to_judge(&mut found, "minimum", self.minimum, true);
+        let capacity = any_fit_to_judge(&mut found, "capacity", self.capacity, true);
+        let available = fit_to_judge(&mut found, "available", self.available, false);
+        let room = any_fit_to_judge(&mut found, "room", self.room, false);
+        let reading = any_fit_to_judge(&mut found, "reading", self.reading, false);
+        let tolerance = any_fit_to_judge(&mut found, "tolerance", self.tolerance, false);
+
+        let mut limits = None;
+        if let (Some(minimum), Some(Some(capacity))) = (minimum, capacity) {
+            if capacity < minimum {
+                found.push(LevelRefusal::InvalidCapacity { capacity, minimum });
+            } else {
+                limits = Some((minimum, capacity));
             }
-            (value < Q::ZERO && !may_be_below_0)
-                .then_some(LevelRefusal::BelowZero { figure, value })
-        });
-        if no_figure.is_some() {
-            return no_figure;
         }
-        match capacity {
-            Some(capacity) if capacity < minimum => {
-                return Some(LevelRefusal::InvalidCapacity { capacity, minimum });
-            }
-            Some(capacity) if amount > capacity => {
-                return Some(LevelRefusal::PresentOverCapacity { amount, capacity });
-            }
-            Some(capacity)
-                if Q::ADDS_EXACTLY && amount.reckoned() + out.reckoned() > capacity.reckoned() =>
+        if let (Some(amount), Some(Some(capacity))) = (amount, capacity) {
+            if amount > capacity {
+                found.push(LevelRefusal::PresentOverCapacity { amount, capacity });
+            } else if let Some(out) = out
+                && Q::ADDS_EXACTLY
+                && amount.reckoned() + out.reckoned() > capacity.reckoned()
             {
-                return Some(LevelRefusal::OverCapacity {
+                found.push(LevelRefusal::OverCapacity {
                     amount,
                     out,
                     capacity,
                 });
             }
-            None if coming > Q::ZERO => {
-                return Some(LevelRefusal::ComingWithoutCapacity { coming });
-            }
-            _ => {}
         }
-        match tolerance.and_then(|tolerance| tolerance_contradiction(tolerance, minimum, capacity))
+        if let (Some(coming), Some(None)) = (coming, capacity)
+            && coming > Q::ZERO
         {
-            None => {}
-            Some(QuantityContradiction::ToleranceTooLarge {
-                tolerance,
-                capacity,
-                minimum,
-            }) => {
-                return Some(LevelRefusal::ToleranceTooLarge {
+            found.push(LevelRefusal::ComingWithoutCapacity { coming });
+        }
+        if let Some(Some(tolerance)) = tolerance {
+            let (minimum, capacity) = limits.unzip();
+            let minimum = minimum.unwrap_or(Q::ZERO); // read beside a capacity alone
+            match tolerance_contradiction(tolerance, minimum, capacity) {
+                None => {}
+                Some(QuantityContradiction::ToleranceTooLarge {
                     tolerance,
                     capacity,
                     minimum,
+                }) => found.push(LevelRefusal::ToleranceTooLarge {
+                    tolerance,
+                    capacity,
+                    minimum,
+                }),
+                // Finite and not below 0, as every figure here is: so 0.
+                Some(_) => found.push(LevelRefusal::ToleranceOfZero),
+            }
+        }
+        if let (Some(available), Some(amount), Some(minimum), Some(reading)) =
+            (available, amount, minimum, reading)
+        {
+            let expected = available_of(amount, minimum, reading);
+            if available != expected {
+                found.push(LevelRefusal::AvailableDiffers {
+                    available,
+                    amount,
+                    minimum,
+                    reading,
+                    expected,
                 });
             }
-            // Finite and not below 0, as every figure here is: so 0.
-            Some(_) => return Some(LevelRefusal::ToleranceOfZero),
         }
-        let expected = available_of(amount, minimum, reading);
-        if available != expected {
-            return Some(LevelRefusal::AvailableDiffers {
-                available,
-                amount,
-                minimum,
-                reading,
-                expected,
-            });
+        match (room, capacity) {
+            (Some(Some(room)), Some(None)) => found.push(LevelRefusal::RoomDiffers {
+                room: Some(room),
+                expected: None,
+            }),
+            (Some(room), Some(Some(capacity))) => {
+                if let (Some(amount), Some(out), Some(coming)) = (amount, out, coming) {
+                    let expected = room_of(amount, out, coming, Some(capacity));
+                    // What is out or coming is handed as the end of the range
+                    // where it is more, and the room is then less than these
+                    // figures leave.
+                    let more = Q::ADDS_EXACTLY && (out == Q::HIGHEST || coming == Q::HIGHEST);
+                    let agrees = match (room, expected) {
+                        (Some(room), Some(expected)) if more => room <= expected,
+                        (room, expected) => room == expected,
+                    };
+                    if !agrees {
+                        found.push(LevelRefusal::RoomDiffers { room, expected });
+                    }
+                }
+            }
+            _ => {}
         }
-        let expected = room_of(amount, out, coming, capacity);
-        // What is out or coming is handed as the end of the range where it
-        // is more, and the room is then less than these figures leave.
-        let more = Q::ADDS_EXACTLY && (out == Q::HIGHEST || coming == Q::HIGHEST);
-        let agrees = match (room, expected) {
-            (Some(room), Some(expected)) if more => room <= expected,
-            (room, expected) => room == expected,
-        };
-        (!agrees).then_some(LevelRefusal::RoomDiffers { room, expected })
+        found
+    }
+}
+
+/// `value`, for others to be judged by; `None`, and why among those `found`,
+/// where it is no `figure` of a level whatever the others are.
+fn fit_to_judge<Q: Quantity>(
+    found: &mut Vec<LevelRefusal<Q>>,
+    figure: &'static str,
+    value: Q,
+    may_be_below_0: bool,
+) -> Option<Q> {
+    if value.settled().is_none() {
+        found.push(LevelRefusal::NotFinite { figure, value });
+        return None;
+    }
+    if value < Q::ZERO && !may_be_below_0 {
+        found.push(LevelRefusal::BelowZero { figure, value });
+        return None;
+    }
+    Some(value)
+}
+
+/// [`fit_to_judge`] of a figure a level may lack, `Some(None)` where it does.
+fn any_fit_to_judge<Q: Quantity>(
+    found: &mut Vec<LevelRefusal<Q>>,
+    figure: &'static str,
+    value: Option<Q>,
+    may_be_below_0: bool,
+) -> Option<Option<Q>> {
+    match value {
+        None => Some(None),
+        Some(value) => fit_to_judge(found, figure, value, may_be_below_0).map(Some),
     }
 }
 
@@ -429,25 +473,35 @@ impl<Q: Quantity> LevelBuilder<Q> {
     /// ```
     /// use petritype::{Level, LevelRefusal};
     ///
-    /// // 3 present, of which 1 must stay, leave 2 available.
-    /// let refused = Level::of(3).minimum(1).available(3).build().unwrap_err();
-    /// assert!(matches!(refused, LevelRefusal::AvailableDiffers { expected: 2, .. }));
+    /// // 6 present are too many, and leave 5 available above the 1 that stays.
+    /// let refused = Level::of(6).capacity(4).minimum(1).available(6).build().unwrap_err();
+    /// assert!(matches!(
+    ///     refused.reasons[..],
+    ///     [
+    ///         LevelRefusal::PresentOverCapacity { .. },
+    ///         LevelRefusal::AvailableDiffers { expected: 5, .. },
+    ///     ]
+    /// ));
     /// ```
     ///
     /// # Errors
     ///
-    /// [`LevelRefusal`] for figures that contradict each other, naming the
-    /// first that does: a figure that is not finite, or below 0 where it may
-    /// not be; a capacity below the minimum; more present than the capacity,
-    /// or, in whole numbers, more present and out; anything coming without a
-    /// capacity; a tolerance of 0, or one no place could declare with these
-    /// limits; and an [`available`](LevelBuilder::available) or a
-    /// [`room`](LevelBuilder::room) stated that is not what the other figures
-    /// leave. One worked out is never refused.
+    /// [`LevelRefused`] for figures that contradict each other, telling every
+    /// reason, in this order: each figure that is not finite, or below 0
+    /// where it may not be; a capacity below the minimum; more present than
+    /// the capacity, or else, in whole numbers, more present and out;
+    /// anything coming without a capacity; a tolerance of 0, or one no place
+    /// could declare with these limits; and an
+    /// [`available`](LevelBuilder::available) and a
+    /// [`room`](LevelBuilder::room) stated that are not what the other
+    /// figures leave. One worked out is never refused.
+    ///
+    /// A figure refused for itself, as one below 0 is, judges no other. A
+    /// tolerance is not judged by limits that contradict each other.
     ///
     /// In reals what is present and out may add up to a rounding step past
     /// the capacity, so that sum is not judged.
-    pub fn build(self) -> Result<Level<Q>, LevelRefusal<Q>> {
+    pub fn build(self) -> Result<Level<Q>, LevelRefused<Q>> {
         let Level {
             amount,
             out,
@@ -458,15 +512,21 @@ impl<Q: Quantity> LevelBuilder<Q> {
             reading,
             ..
         } = self.stated;
-        let available = self.stated_available;
+        // One worked out from a figure that is no number would be none either,
+        // and refused beside it: 0 stands for it, which then judges nothing.
+        let worked_out = |figure: Q| figure.settled().map_or(Q::ZERO, |_| figure);
         let level = Level {
-            available: available.unwrap_or_else(|| available_of(amount, minimum, reading)),
-            room: room.or_else(|| room_of(amount, out, coming, capacity)),
+            available: self
+                .stated_available
+                .unwrap_or_else(|| worked_out(available_of(amount, minimum, reading))),
+            room: room.or_else(|| room_of(amount, out, coming, capacity).map(worked_out)),
             ..self.stated
         };
-        match level.contradiction() {
-            Some(refusal) => Err(refusal),
-            None => Ok(level),
+        let reasons = level.contradictions();
+        if reasons.is_empty() {
+            Ok(level)
+        } else {
+            Err(LevelRefused { reasons })
         }
     }
 }
@@ -541,7 +601,7 @@ impl<'a, T> Candidates<'a, T> {
     ///
     /// let full = Level::of(5).capacity(5).build()?;
     /// assert_eq!(fill(boxes, &full), None, "nothing can move");
-    /// # Ok::<(), petritype::LevelRefusal>(())
+    /// # Ok::<(), petritype::LevelRefused>(())
     /// ```
     pub fn new(tokens: &'a [&'a T], level: &'a Level<i64>) -> Candidates<'a, T> {
         Candidates { tokens, level }
@@ -2141,29 +2201,28 @@ mod tests {
     /// this contradiction is made of a level's figures here.
     #[test]
     fn a_level_with_a_capacity_and_no_room_contradicts_itself() {
-        let said = |of: Option<String>| of.expect("a contradiction");
         let shelf = Level::of(3).capacity(5).build().expect("a shelf");
         let refusal = Level {
             room: None,
             ..shelf
         }
-        .contradiction();
+        .contradictions();
         assert_eq!(
             refusal,
-            Some(LevelRefusal::RoomDiffers {
+            [LevelRefusal::RoomDiffers {
                 room: None,
                 expected: Some(2),
-            })
+            }]
         );
         assert_eq!(
-            said(refusal.map(|refusal| refusal.to_string())),
+            LevelRefused { reasons: refusal }.to_string(),
             "a level has a room of 2, its capacity less what is present, out and coming, not none"
         );
         let keg = Level::of(1.5).out(0.5).coming(0.25).minimum(0.5);
         let keg = keg.capacity(4.0).build().expect("a keg");
-        let refusal = Level { room: None, ..keg }.contradiction();
+        let refusal = Level { room: None, ..keg }.contradictions();
         assert_eq!(
-            said(refusal.map(|refusal| refusal.to_string())),
+            LevelRefused { reasons: refusal }.to_string(),
             "a level has a room of 1.75, its capacity less what is present, out and coming, not \
              none"
         );

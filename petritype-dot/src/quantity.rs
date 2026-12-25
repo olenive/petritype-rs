@@ -152,9 +152,9 @@ fn sum(first: f64, second: f64) -> (f64, f64) {
 mod tests {
     use super::*;
 
-    fn level<Q>(level: Result<Level<Q>, petritype::LevelRefusal<Q>>) -> Level<Q>
+    fn level<Q>(level: Result<Level<Q>, petritype::LevelRefused<Q>>) -> Level<Q>
     where
-        petritype::LevelRefusal<Q>: std::fmt::Debug,
+        petritype::LevelRefused<Q>: std::fmt::Debug,
     {
         level.expect("a level a place has")
     }

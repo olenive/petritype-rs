@@ -1034,7 +1034,7 @@ pub(crate) fn level(
         tolerance: None,
     };
     // What `LevelBuilder::build` refuses is no level a place has.
-    debug_assert_eq!(level.contradiction(), None, "{level:?}");
+    debug_assert_eq!(level.contradictions(), [], "{level:?}");
     level
 }
 

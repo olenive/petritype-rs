@@ -6,7 +6,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use petritype::{BindingFunction, Candidates, Lent, Level, LevelRefusal, NetBuilder, ResetArc};
+use petritype::{
+    BindingFunction, Candidates, Lent, Level, LevelRefusal, LevelRefused, NetBuilder, ResetArc,
+};
 
 /// As many parcels as the van has room for, the heaviest first, leaving
 /// the shelf's own minimum.
@@ -91,7 +93,7 @@ fn a_binding_function_answers_hand_built_values_as_it_does_a_net() {
 /// with what is available and the room as stated, `None` being left out.
 fn level(
     (amount, out, coming, minimum, capacity, available, room): Figures,
-) -> Result<Level<i64>, LevelRefusal> {
+) -> Result<Level<i64>, LevelRefused> {
     let mut level = Level::of(amount)
         .out(out)
         .coming(coming)
@@ -219,7 +221,7 @@ fn a_level_whose_figures_contradict_each_other_is_refused() {
     ];
     for (figures, expected, words) in cases {
         let refused = level(figures).expect_err("contradicts itself");
-        assert_eq!(refused, expected, "{figures:?}");
+        assert_eq!(refused.reasons, [expected], "{figures:?}");
         if !words.is_empty() {
             assert_eq!(refused.to_string(), words);
         }

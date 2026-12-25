@@ -2,7 +2,7 @@
 //! figures are whole numbers or reals and agree with one another as those of
 //! a place do, a token place's or a quantitative place's (`Level`).
 
-use petritype::{Level, LevelRefusal};
+use petritype::{Level, LevelRefused};
 
 /// The figures of a level, each stated: one that is `None` is left out.
 #[derive(Clone, Copy)]
@@ -20,7 +20,7 @@ struct Figures<Q> {
 macro_rules! level_of {
     ($q:ty) => {
         impl Figures<$q> {
-            fn level(self) -> Result<Level<$q>, LevelRefusal<$q>> {
+            fn level(self) -> Result<Level<$q>, LevelRefused<$q>> {
                 let mut level = Level::of(self.amount)
                     .out(self.out)
                     .coming(self.coming)
@@ -167,28 +167,45 @@ fn the_figures_are_looked_at_in_their_order() {
         reading: Some(f64::NAN),
         ..KEG
     };
-    assert!(both.refusal().contains("what is out is -1.0"));
+    let below_0 = "only what is present, the minimum and the capacity may be below 0";
+    assert_eq!(
+        both.refusal(),
+        format!(
+            "a level says that what is out is -1.0: {below_0}; also, a level says that what is \
+             being read is nan: a real number is finite"
+        )
+    );
     let turned = Figures {
         out: f64::NAN,
         reading: Some(-1.0),
         ..KEG
     };
-    assert!(turned.refusal().contains("what is out is nan"));
+    assert_eq!(
+        turned.refusal(),
+        format!(
+            "a level says that what is out is nan: a real number is finite; also, a level says \
+             that what is being read is -1.0: {below_0}"
+        )
+    );
 }
 
 #[test]
-fn figures_that_contradict_each_other_are_refused_naming_the_first() {
+fn figures_that_contradict_each_other_are_refused_for_every_reason() {
     for (figures, words) in [
         (
             Figures {
                 minimum: 5.0,
                 ..KEG
             },
-            "a level of capacity 4.0 and minimum 5.0: no minimum is above the capacity",
+            "a level of capacity 4.0 and minimum 5.0: no minimum is above the capacity; also, a \
+             level of 1.5 present and minimum 5.0 has 0.0 available, what is present above its \
+             minimum, not 1.0",
         ),
         (
             Figures { amount: 4.5, ..KEG },
-            "a level of 4.5 present is over its capacity of 4.0",
+            "a level of 4.5 present is over its capacity of 4.0; also, a level of 4.5 present and \
+             minimum 0.5 has 4.0 available, what is present above its minimum, not 1.0; also, a \
+             level has a room of 0.0, its capacity less what is present, out and coming, not 1.75",
         ),
         (
             Figures {
@@ -232,7 +249,8 @@ fn figures_that_contradict_each_other_are_refused_naming_the_first() {
         }
         .refusal(),
         "a level of -20 present and 11 out is over its capacity of -10: a place holds both within \
-         it"
+         it; also, a level has a room of 0, its capacity less what is present, out and coming, not \
+         6"
     );
 }
 

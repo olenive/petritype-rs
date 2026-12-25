@@ -4058,4 +4058,287 @@ mod properties {
             },
         );
     }
+
+    // ----- a tolerance -----
+
+    /// A tolerance of one of a few sizes.
+    fn tolerance() -> impl Strategy<Value = f64> {
+        prop::sample::select(vec![1e-9, 1e-6, 0.001, 0.01, 0.25])
+    }
+
+    /// `real` moved by `steps` numbers, up or, below 0, down.
+    fn stepped(real: f64, steps: i32) -> f64 {
+        (0..steps.unsigned_abs()).fold(real, |real, _| {
+            if steps > 0 {
+                real.next_up()
+            } else {
+                real.next_down()
+            }
+        })
+    }
+
+    /// `real`, 0 or more, as whole numbers, with nothing rounded: the power
+    /// of two and the 64 binary digits, the first of them 1, that make it up.
+    /// The larger of two reals has the larger pair, and twice a real has the
+    /// next power.
+    fn exact(real: f64) -> (i32, u64) {
+        assert!(real >= 0.0 && real.is_finite());
+        let bits = real.to_bits();
+        let (power, digits) = ((bits >> 52) as i32, bits & ((1 << 52) - 1));
+        let (power, digits) = match (power, digits) {
+            (0, 0) => return (i32::MIN, 0),
+            (0, digits) => (1, digits),
+            (power, digits) => (power, digits | 1 << 52),
+        };
+        let before = digits.leading_zeros();
+        (power - before as i32, digits << before)
+    }
+
+    fn with_tolerance(limits: QuantityLimits<f64>, tolerance: f64) -> QuantityLimits<f64> {
+        let mut declared = limits;
+        declared.declare_tolerance(tolerance);
+        declared.settled().expect("limits a place may have")
+    }
+
+    /// A real place with room for its tolerance many times over, and a number
+    /// it may keep.
+    fn tolerant_place() -> impl Strategy<Value = (QuantityLimits<f64>, f64)> {
+        let height = prop_oneof![(20_i32..=300).prop_map(|n| f64::from(n) / 10.0), 2.0..1e6];
+        (f64::near(), height, 0.0..=1.0, any::<bool>(), tolerance()).prop_map(
+            |(minimum, height, part, bounded, tolerance)| {
+                let capacity = minimum + height;
+                let number = f64::clamp(minimum + height * part, minimum, capacity);
+                let limits = QuantityLimits::declared(minimum, bounded.then_some(capacity));
+                (with_tolerance(limits, tolerance), number)
+            },
+        )
+    }
+
+    /// Of the largest tolerances the limits allow and the first they do not,
+    /// and the numbers about half way between them.
+    #[test]
+    fn no_number_is_within_a_tolerance_of_both_limits() {
+        let real = || prop_oneof![f64::near(), f64::wide()];
+        let height = prop_oneof![f64::near(), f64::wide(), Just(5e-324), Just(1e-323)];
+        let drawn = (real(), height.prop_map(f64::abs), -4_i32..=2, -4_i32..=4);
+        hold(drawn, |(minimum, height, more, aside)| {
+            let capacity = (minimum + height).min(f64::MAX);
+            let apart = capacity - minimum;
+            let tolerance = stepped((apart / 2.0).min(f64::MAX), more).min(f64::MAX);
+            let mut limits = QuantityLimits::declared(minimum, Some(capacity));
+            limits.declare_tolerance(tolerance);
+            let fits = limits.settled().is_ok();
+            if apart.is_finite() && tolerance > 0.0 {
+                let (power, digits) = exact(tolerance);
+                prop_assert_eq!(fits, (power + 1, digits) < exact(apart));
+            }
+            if fits {
+                let middle = stepped(minimum / 2.0 + capacity / 2.0, aside);
+                let near = [minimum, capacity].map(|limit| limits.same(middle, limit));
+                prop_assert_ne!(near, [true, true]);
+            }
+            prop_assert!(!fits || tolerance > 0.0);
+            Ok(())
+        });
+    }
+
+    /// And then for that alone, whatever stands at the place; so is a fixed
+    /// amount of an arc, and a firing of such an amount moves nothing.
+    #[test]
+    fn an_amount_is_refused_as_nothing_up_to_the_tolerance_and_never_above_it() {
+        let amount = f64::amount().prop_map(|amount| amount.min(2.0)).boxed();
+        let part = prop::sample::select(vec![0.5, 1.0, 1.0, 1.0, 2.0]);
+        let drawn = (tolerant_place(), holds(amount), part, -3_i32..=3);
+        hold(drawn, |((limits, number), holds, part, steps)| {
+            let tolerance = limits.tolerance.expect("one");
+            let amount = stepped(part * tolerance, steps);
+            let nothing = exact(amount) <= exact(tolerance);
+            let plain = QuantityLimits::declared(limits.minimum, limits.capacity);
+            let told = |limits: QuantityLimits<f64>| {
+                let writes = [
+                    limits.added(number, &holds, amount),
+                    limits.removed(number, &holds, amount),
+                ];
+                writes.map(|outcome| -> Vec<_> {
+                    let refused = outcome.err().unwrap_or_default();
+                    refused.iter().map(|refused| refused.reason).collect()
+                })
+            };
+            for reasons in told(limits) {
+                let alone = reasons == [QuantityRefusalReason::WithinTolerance];
+                let among = reasons.contains(&QuantityRefusalReason::WithinTolerance);
+                prop_assert_eq!((alone, among), (nothing, nothing));
+            }
+            for reasons in told(plain) {
+                prop_assert!(!reasons.contains(&QuantityRefusalReason::WithinTolerance));
+            }
+            let refused = fixed_amount_contradiction("Syrup", &limits, amount);
+            prop_assert_eq!(refused.is_some(), nothing);
+            let moved = [amount, 0.0].map(|amount| AmountMoved::Real(limits, amount));
+            prop_assert_eq!(moves_nothing(moved), nothing);
+            Ok(())
+        });
+    }
+
+    /// With none every answer is the exact comparison's, and with one only
+    /// what is asked within it of a figure is judged otherwise.
+    #[test]
+    fn an_amount_is_judged_otherwise_only_within_the_tolerance_of_its_figure() {
+        let amount = f64::amount().prop_map(|amount| amount.min(2.0)).boxed();
+        let near = (
+            0_usize..3,
+            prop::sample::select(vec![-1.0, 0.0, 1.0]),
+            -2_i32..=2,
+        );
+        let drawn = (tolerant_place(), holds(amount.clone()), near, some(amount));
+        hold(
+            drawn,
+            |((limits, number), holds, (at, sign, steps), read)| {
+                let plain = QuantityLimits::declared(limits.minimum, limits.capacity);
+                let tolerance = limits.tolerance.expect("one");
+                let there = QuantityStanding::new(limits, number, &holds);
+                let exactly = QuantityStanding::new(plain, number, &holds);
+                let figure = [there.amount, there.available(), there.room()][at];
+                let asked = stepped(figure + sign * tolerance, steps).abs().min(1e300);
+                let judged = |there: QuantityStanding<f64>| {
+                    let mut reasons = there.judge_take(asked, read);
+                    reasons.extend(there.judge_put(asked, None));
+                    reasons.extend(there.judge_read(asked));
+                    reasons.extend(there.judge_survey(Some(asked), None, read));
+                    reasons
+                };
+                let (lenient, exact) = (judged(there), judged(exactly));
+                let expected: Vec<_> = exact
+                    .iter()
+                    .filter(|reason| reason.asked - reason.had > tolerance)
+                    .map(|reason| QuantityHeldBack {
+                        rounding: false,
+                        ..*reason
+                    })
+                    .collect();
+                prop_assert_eq!(lenient, expected);
+                prop_assert!(exact.iter().all(|reason| reason.asked > reason.had));
+                let inhibits = there.judge_inhibitor(asked).is_some();
+                prop_assert_eq!(inhibits, there.judge_read(asked).is_none());
+                Ok(())
+            },
+        );
+    }
+
+    /// A story of acts at one place, each amount more than the tolerance and
+    /// up to the tolerance more or less than a part of what fits. The number
+    /// is within the limits after each, not just short of one where it moved,
+    /// and no further from the plain sum than the tolerance for each act and
+    /// what rounding explains.
+    #[test]
+    fn the_number_at_rest_is_never_past_a_limit_nor_just_short_of_one() {
+        let part = prop::sample::select(vec![0.25, 0.5, 1.0, 1.0]);
+        let more = prop::sample::select(vec![-0.5, 0.0, 0.5, 1.0]);
+        let act = (0_u8..7, (part, more), any::<prop::sample::Index>());
+        let acts = proptest::collection::vec(act, 1..17);
+        hold((tolerant_place(), acts), |((limits, first), acts)| {
+            let tolerance = limits.tolerance.expect("one");
+            let near = |figure: f64, (part, more)| {
+                f64::clamp(figure * part + tolerance * more, 2.0 * tolerance, 1e7)
+            };
+            let (mut number, mut plain, mut moves) = (first, first, 0.0);
+            let ends = [limits.minimum, limits.capacity.unwrap_or(0.0), first];
+            let mut largest = ends.map(f64::abs).into_iter().fold(0.0, f64::max);
+            let mut firings: Vec<(QuantityHold<f64>, Option<f64>)> = Vec::new();
+            for (act, of, which) in acts {
+                let held: Vec<_> = firings.iter().map(|&(hold, _)| hold).collect();
+                let standing = QuantityStanding::new(limits, number, &held);
+                let before = number;
+                let mut moved = |after: f64, by: f64, amount: f64| {
+                    number = after;
+                    plain += by;
+                    moves += 1.0;
+                    largest = largest.max(amount);
+                };
+                match act {
+                    0..=2 => {
+                        let take = (act != 1).then(|| near(standing.available(), of));
+                        let left = standing.as_own_arcs_leave(take, None, None);
+                        let put = (act != 0).then(|| near(left.room(), of));
+                        if take.is_none_or(|take| standing.judge_take(take, None).is_empty())
+                            && put.is_none_or(|put| left.judge_put(put, None).is_none())
+                        {
+                            firings.push((QuantityHold::of_firing(take, put, None), put));
+                        }
+                    }
+                    3 | 4 if !firings.is_empty() => {
+                        let (hold, put) = firings.remove(which.index(held.len()));
+                        if act == 3 {
+                            let gave = put.unwrap_or(0.0);
+                            let after = limits.landed(before, &hold, put);
+                            moved(after, gave - hold.take, gave.max(hold.take));
+                        } else {
+                            prop_assert_eq!(limits.failed(before, &hold), before);
+                        }
+                    }
+                    5 => {
+                        let amount = near(standing.room(), of);
+                        if let Ok(after) = limits.added(before, &held, amount) {
+                            moved(after, amount, amount);
+                        }
+                    }
+                    6 => {
+                        let amount = near(standing.available(), of);
+                        if let Ok(after) = limits.removed(before, &held, amount) {
+                            moved(after, -amount, amount);
+                        }
+                    }
+                    _ => {}
+                }
+                prop_assert!(number >= limits.minimum && number <= limits.top());
+                if number != before {
+                    for limit in [Some(limits.minimum), limits.capacity]
+                        .into_iter()
+                        .flatten()
+                    {
+                        prop_assert!(number == limit || !limits.same(number, limit), "{number}");
+                    }
+                }
+                let step = largest.next_up() - largest;
+                let strays = moves * (tolerance + 64.0 * step);
+                prop_assert!((number - plain).abs() <= strays, "{number} and {plain}");
+            }
+            Ok(())
+        });
+    }
+
+    /// The most times fits and one more does not, and no more are answered
+    /// than are asked for.
+    #[test]
+    fn the_times_of_a_batch_are_the_most_that_fit() {
+        let one = prop_oneof![(1_i32..=50).prop_map(|n| f64::from(n) / 10.0), 0.01..100.0];
+        let drawn = (tolerant_place(), one, any::<bool>());
+        hold(drawn, |((limits, number), one, takes)| {
+            if limits.capacity.is_none() && !takes {
+                return Ok(());
+            }
+            let standing = QuantityStanding::new(limits, number, &[]);
+            let place = BatchAmountsAt {
+                standing,
+                take: takes.then_some(one),
+                put: (!takes).then_some(one),
+                read: None,
+                at_least: None,
+            };
+            let most = |limit| most_times(limit, |times| place.fits(times));
+            let times = most(1_000_000_000_000);
+            prop_assert!((times == 0 || place.fits(times)) && !place.fits(times + 1));
+            prop_assert_eq!(most(times.min(3)), times.min(3));
+            let bound = if takes {
+                standing.available()
+            } else {
+                standing.room()
+            };
+            let bound = bound + limits.tolerance.expect("one");
+            let step = 4.0 * ((bound + one).next_up() - (bound + one));
+            prop_assert!(times as f64 * one <= bound + step);
+            prop_assert!((times + 1) as f64 * one > bound - step);
+            Ok(())
+        });
+    }
 }

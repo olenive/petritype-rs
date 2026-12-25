@@ -39,13 +39,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
     /// The order's number, which its savings name.
-    pub number: u32,
+    pub number: i64,
     /// What was bought.
     pub basket: String,
     /// The price of the basket, in pence.
-    pub subtotal: u64,
+    pub subtotal: i64,
     /// The shipping charge, in pence.
-    pub shipping: u64,
+    pub shipping: i64,
 }
 
 /// A promotion: a percentage off, an amount off, or free shipping, for
@@ -57,13 +57,13 @@ pub struct Promotion {
     pub name: String,
     /// The percentage taken off the subtotal.
     #[serde(default)]
-    pub percent_off: u64,
+    pub percent_off: i64,
     /// The amount taken off, in pence.
     #[serde(default)]
-    pub amount_off: u64,
+    pub amount_off: i64,
     /// The subtotal an order needs before the promotion applies, in pence.
     #[serde(default)]
-    pub minimum: u64,
+    pub minimum: i64,
     /// Whether it takes the shipping charge off.
     #[serde(default)]
     pub free_shipping: bool,
@@ -73,13 +73,14 @@ impl Promotion {
     /// What this promotion takes off `order`, in pence: nothing below its
     /// minimum; the shipping for free shipping; otherwise its percentage of
     /// the subtotal, rounded down, and its amount.
-    pub fn saving(&self, order: &Order) -> u64 {
+    pub fn saving(&self, order: &Order) -> i64 {
         if order.subtotal < self.minimum {
             0
         } else if self.free_shipping {
             order.shipping
         } else {
-            (order.subtotal.saturating_mul(self.percent_off) / 100).saturating_add(self.amount_off)
+            let percentage = order.subtotal.saturating_mul(self.percent_off);
+            percentage.div_euclid(100).saturating_add(self.amount_off)
         }
     }
 }
@@ -88,11 +89,11 @@ impl Promotion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Saving {
     /// The order's number.
-    pub order: u32,
+    pub order: i64,
     /// The promotion's name.
     pub promotion: String,
     /// How much it took off, in pence.
-    pub amount: u64,
+    pub amount: i64,
 }
 
 /// An order priced: the order, what each promotion that applied took off,
@@ -101,7 +102,7 @@ pub struct Saving {
 pub struct Receipt {
     pub order: Order,
     pub savings: Vec<Saving>,
-    pub total: u64,
+    pub total: i64,
 }
 
 /// What pricing an order is handed.
@@ -142,8 +143,14 @@ pub fn price_order(p: Pricing<'_>) -> Priced {
             })
         })
         .collect();
-    let saved = savings.iter().map(|saving| saving.amount).sum::<u64>();
-    let total = (order.subtotal + order.shipping).saturating_sub(saved);
+    let saved = savings
+        .iter()
+        .fold(0_i64, |saved, saving| saved.saturating_add(saving.amount));
+    let total = order
+        .subtotal
+        .saturating_add(order.shipping)
+        .saturating_sub(saved)
+        .max(0);
     Priced {
         priced: Receipt {
             order,

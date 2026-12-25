@@ -529,7 +529,7 @@ fn a_subnet_no_template_built_runs_and_its_net_cannot_be_saved_or_duplicated() {
 
     let error = net.export_marking().unwrap_err();
     assert!(
-        matches!(&error, NetError::CannotSaveSubnet { place, name, source }
+        matches!(&error, NetError::CannotSaveSubnet { place, name, source, .. }
             if *place == level_3 && name == "Level 3"
                 && matches!(source.downcast_ref::<NetError>(), Some(NetError::NoTemplate))),
         "{error}"

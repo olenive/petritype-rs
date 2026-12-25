@@ -2093,3 +2093,27 @@ fn a_try_a_request_inside_launches_wakes_the_runner_when_its_function_returns() 
         );
     }
 }
+
+/// A `fire`, a `launch` or a `cancel` that names a transition the net does
+/// not have is refused after what every such call does first
+/// (`rules/firing.md` 2): `Charge`'s try, due, launches and lands, and what
+/// that changed is told, before the refusal.
+#[test]
+fn a_request_naming_no_transition_launches_the_try_due_before_it_is_refused() {
+    for method in ["fire", "launch", "cancel"] {
+        let mut h = H::loading("till");
+        h.send("fire", json!({"transition": "Charge", "wait": true}));
+        h.send("advance", json!({}));
+        let lines = h.send(method, json!({"transition": "Nowhere"}));
+        let told = H::methods(&lines);
+        assert_eq!(
+            told[..3],
+            ["try_launched", "enabled", "unknown_transition"],
+            "{method}: {told:?}"
+        );
+        assert_eq!(lines[0]["params"]["transition"], "Charge");
+        // With nothing due it tells nothing beside.
+        let again = h.send(method, json!({"transition": "Nowhere"}));
+        assert_eq!(H::methods(&again), ["unknown_transition"], "{method}");
+    }
+}

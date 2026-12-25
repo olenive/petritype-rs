@@ -14,7 +14,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use petritype::{
-    Clock, Guard, Lent, ManualTime, Net, NetBuilder, SystemTime, TakeArc, Timing, TransitionBuilder,
+    Clock, Guard, Lent, ManualTime, Net, NetBuilder, PlaceRef, SystemTime, TakeArc, Timing,
+    TransitionBuilder,
 };
 use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner};
@@ -50,14 +51,14 @@ fn open(b: &mut NetBuilder, lids: u32, plan: &[bool], gate: Option<&Gate>, tries
     open_taking(b, lids, plan, (gate, None), tries);
 }
 
-/// [`open`], each lid that opens moving `hand` on by a minute.
+/// [`open`], each lid that opens moving `hand` on by a minute: `Opened`.
 fn open_taking(
     b: &mut NetBuilder,
     lids: u32,
     plan: &[bool],
     (gate, hand): (Option<&Gate>, Option<&ManualTime>),
     tries: u32,
-) {
+) -> PlaceRef<u32> {
     let waiting = b.place::<u32>("Lids");
     let opened = b.place::<u32>("Opened");
     b.serializable(waiting);
@@ -87,6 +88,7 @@ fn open_taking(
     if gate.is_none() {
         open.inline();
     }
+    opened
 }
 
 /// Adds `Paints [1] -Mix-> Mixed`, as `open` does `Open`, and with what
@@ -132,6 +134,18 @@ fn build(name: &str, gate: &Gate, hand: &ManualTime) -> Result<Net, LoadError> {
         "inline" => {
             open(&mut b, 1, &[false], None, 3);
             mix(&mut b, None, |_| {});
+        }
+        "packed" => {
+            let opened = open_taking(&mut b, 1, &[false], (None, None), 3);
+            let packed = b.place::<u32>("Packed");
+            b.serializable(packed);
+            b.transition(
+                "Pack",
+                (TakeArc::new(opened).named("lid"),),
+                (packed.named("packed"),),
+                |lid: Lent<u32>| (*lid,),
+            )
+            .inline();
         }
         "the last try fails" => {
             open(&mut b, 1, &[false, false], None, 2);
@@ -374,6 +388,30 @@ fn a_turn_that_leaves_every_entry_as_it_was_tells_none() {
         expected.push("stopped no_enabled_transitions");
         assert_eq!(told, expected, "the clock moves: {moves}");
     }
+}
+
+/// The turn that follows a run's own advance is a turn like any other, and
+/// so is the one that follows a turn that ended within its call: `Open`'s try,
+/// come due, lands, `Pack` takes what it opened, and nothing is told of what
+/// lay between.
+#[test]
+fn a_run_s_next_turn_tells_none_of_what_lay_between_its_try_and_its_firing() {
+    let mut run = Run::of("packed", false);
+    let until = json!({"until": "2027-01-15T08:00:01.000Z"});
+    let told = said(&run.send("start", until));
+    assert_eq!(told, ["answer", "launched", "try_failed", "enabled Open 0"]);
+    let mut told = Vec::new();
+    while run.owner.wants_tick() {
+        told.push(said(&lines(run.owner.handle(Input::Tick))));
+    }
+    assert_eq!(
+        told,
+        [
+            vec!["clock"],
+            vec!["try_launched", "landed", "launched", "landed"],
+            vec!["stopped until_reached"],
+        ]
+    );
 }
 
 /// A turn whose try fails for good ends there: what that changed is told

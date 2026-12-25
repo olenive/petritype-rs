@@ -1,7 +1,7 @@
 # Where the two libraries differ
 
 Each row was checked by running both libraries, the last time on
-2026-12-24. Where a rule or `PROTOCOL.md` decides, the row names the
+2026-12-25. Where a rule or `PROTOCOL.md` decides, the row names the
 library in the wrong; any other difference stays out of the rules until
 the two agree or it is decided as one of language. Remove a row when it
 is settled.
@@ -59,7 +59,8 @@ repository is Rust's.
 | The `duration_ms` a log entry gives a firing that failed after a later try (2026-12-23) | From its first launch, the waits between its tries counted. | From its last try's launch. | Silent: PROTOCOL.md §8 says it only of a firing that landed. |
 | How long until something is asked again (`recheck_in`, 2026-12-23) | The time left on the net's clock, of what reads external state alone. A guard that fails is passed over. | Real time: the time left divided by the rate, `None` on a clock that stands still; a timed transition counts too. A guard's panic goes on (`petritype/tests/where_the_two_libraries_differ.rs`). | Silent. Open. |
 | Who hears of a command refused as a run goes on (2026-12-24) | The net's observers: the run's inbox tells it as `CommandRefused`. | The program alone: a run has no inbox, so its `each_round` gets the refusal (`petritype/tests/commands.rs`). | `in-python.md` 27. Open. |
-| A request whose text holds half a character, `"\ud83d"` (2026-12-24) | Answered by its `id`: `invalid_token` for a token, `invalid_params` for another value. | The line is no JSON to the reader: `invalid_params` with the `id` `""`, `not a JSON line: …`. | A difference of language: a Rust `String` cannot hold it. |
+| A request that holds half a character, `"\ud83d"`, nests past 128 levels or holds a number out of range, `1e999` (2026-12-25) | What reads the value answers: `invalid_token` for a token, `invalid_params` for another value. | `invalid_params` for the whole request, by its `id`: `a request that cannot be read: …`. | A difference of language: a Rust `String` holds no half character, and `serde_json::Value` neither of the others. |
+| A whole number in a conformance net (2026-12-25) | Any. | An `i64`; a sum in `shop` past it is held at the largest. | A difference of language. TypeScript keeps within 2^53 - 1. |
 
 ## Sentences
 
@@ -87,6 +88,7 @@ level.
 | A port of a subnet place in a refused write (2026-12-24) | `port 'Lobby' of subnet place 'Level' has a capacity of 1 …`. | `place "Lobby" has a capacity of 1 …`. | None. |
 | A key that cannot be read, as a write is refused (2026-12-24) | `key 'title' of a token in 'Reference' cannot be read: its function raised ValueError: …`. | `place "Reference" refuses a token whose key "title" cannot be read: its key function panicked: …`. | None. |
 | The subnet a firing holds still, as a write is refused (2026-12-24) | `the subnet of 'Room' is held still while 'Enter', … has a firing reserved` where it leads, `while firing 2 of transition 'Enter', … is reserved` where it follows another reason. | `the subnet of place "Room" is held still while firing 2 of transition "Enter", … is reserved` in both, on the wire too (`petritype-runner/tests/subnets.rs`). | None: Python is to be brought to the same words. |
+| A refused save (2026-12-25) | `in subnet place 'Yard': …`; `subnet place 'Shed' holds a net built without a template, so …`. | `place "Depot": token 1 cannot be serialised: …`; `place "Yard" holds a subnet that cannot be saved: …`. | None. |
 | What a saved form names or gives that does not fit (2026-12-24) | One reason for all of a kind: `the net has no transition 'Fly', 'Swim'`; `parameter 'pumps' is a whole number, and was given a string: …`. | One for each: `no transition named "Fly"`; `parameter "pumps": value does not parse as u64: …`. | serde's words, for a value; none for the names. |
 | A result an output arc does not allow, and most refusals when a net is built (2026-12-23) | `output arc 'soups_out' to 'Counter' declares as many as soups, 2 here for each firing, and this firing produced 1 along it: …`. | `output arc "soups_out" of transition "Line Up" carries as many tokens as soups took, … and the firing produced 1: …`. | None. |
 | A request's params, a filter or a control's value not of the shape asked (2026-12-23) | Mostly with the value given: `'by' is a number of seconds, 0 or more, not 'x'`. | Mostly what is asked alone: `"by" is a number of seconds, 0 or more`. | None. |

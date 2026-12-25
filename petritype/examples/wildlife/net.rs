@@ -89,14 +89,14 @@ pub struct Species {
     pub name: String,
     pub class: Class,
     pub diet: Diet,
-    pub population: u32,
+    pub population: i64,
     #[serde(default)]
     pub destination: Option<String>,
 }
 
 impl Species {
     /// A species settled where it is, going nowhere.
-    pub fn new(name: &str, class: Class, diet: Diet, population: u32) -> Species {
+    pub fn new(name: &str, class: Class, diet: Diet, population: i64) -> Species {
         Species {
             name: name.to_owned(),
             class,
@@ -210,7 +210,7 @@ pub fn birds() -> Filter {
 }
 
 /// The savanna's birds while there are more than the net parameter
-/// `spread_threshold` (`200`): a `u32`, since a filter compares a key only
+/// `spread_threshold` (`200`): an `i64`, since a filter compares a key only
 /// with a parameter of a key type.
 pub fn birds_above_threshold() -> Filter {
     Filter::all_of([
@@ -246,8 +246,8 @@ pub fn autumn(season: &String) -> bool {
 /// parameter `spread_threshold`: 1, above the others' 0, while they are more
 /// than ten times the threshold, else 0. So lowering the threshold holds
 /// the rest of the net back.
-pub fn crowding(species: &Species, spread_threshold: &u32) -> f64 {
-    if u64::from(species.population) > 10 * u64::from(*spread_threshold) {
+pub fn crowding(species: &Species, spread_threshold: &i64) -> f64 {
+    if i128::from(species.population) > 10 * i128::from(*spread_threshold) {
         1.0
     } else {
         0.0
@@ -295,7 +295,7 @@ fn decline(
         (place.named("species"),),
         |species: Lent<Species>| {
             (Species {
-                population: species.population / 2,
+                population: species.population.div_euclid(2),
                 ..(*species).clone()
             },)
         },
@@ -318,7 +318,7 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
         b.port(habitat);
     }
     b.param("season", "Autumn".to_owned());
-    b.param("spread_threshold", 200_u32);
+    b.param("spread_threshold", 200_i64);
 
     let [forest, wetland, savanna, reef, tundra] = habitats;
     use {Class::*, Diet::*};
@@ -432,7 +432,7 @@ pub fn build_wildlife() -> Result<Wildlife, BuildError> {
                 .named("species"),),
             (wetland.named("wetland"), savanna.named("species")),
             |species: Lent<Species>| {
-                let kept = species.population / 2;
+                let kept = species.population.div_euclid(2);
                 let moved = species.population - kept;
                 let with = |population| Species {
                     population,

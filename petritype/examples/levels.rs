@@ -180,7 +180,7 @@ mod tests {
     // ----- the stated run ---------------------------------------------------------
 
     /// A hero as the stated run writes it: name, xp, fought.
-    type Written = (&'static str, u32, bool);
+    type Written = (&'static str, i64, bool);
 
     const ADA: Written = ("Ada", 0, false);
     const BRAM: Written = ("Bram", 0, false);
@@ -640,7 +640,7 @@ mod tests {
         let mut world = world();
         fire_choice(&mut world).expect("Ada enters");
         let hero = |name: &str| json!({"name": name, "xp": 0, "fought": false});
-        let level = |lobby: Vec<serde_json::Value>, reward: u32| {
+        let level = |lobby: Vec<serde_json::Value>, reward: i64| {
             json!([{
                 "template": "Level",
                 "marking": {"Arena": [], "Exit Hall": [], "Lobby": lobby},
@@ -677,7 +677,7 @@ mod tests {
         let level_2 = subnet(&saved, "Level 2");
         let rebuilt = templates().restore(level_2.to_json().unwrap()).unwrap();
         assert_eq!(rebuilt.template(), Some(LEVEL));
-        assert_eq!(rebuilt.param::<u32>("reward"), Some(&2));
+        assert_eq!(rebuilt.param::<i64>("reward"), Some(&2));
         assert_eq!(
             rebuilt.export_marking().unwrap(),
             level_2.export_marking().unwrap()
@@ -687,7 +687,7 @@ mod tests {
         loaded
             .import_marking(&saved.export_marking().unwrap())
             .unwrap();
-        assert_eq!(subnet(&loaded, "Level 2").param::<u32>("reward"), Some(&2));
+        assert_eq!(subnet(&loaded, "Level 2").param::<i64>("reward"), Some(&2));
         let rest = journey(&mut loaded);
         assert_eq!([first, rest].concat(), journey(&mut straight));
         assert_eq!(

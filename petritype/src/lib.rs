@@ -610,6 +610,8 @@ mod shared_answers;
 mod shares;
 mod sharing;
 mod snapshot;
+#[cfg(feature = "serde")]
+mod strict;
 pub mod style;
 mod summary;
 #[cfg(feature = "serde")]
@@ -690,6 +692,9 @@ pub use said::NetMention;
 #[doc(hidden)]
 pub use said::for_a_reader;
 pub use snapshot::Snapshot;
+#[cfg(feature = "serde")]
+#[doc(hidden)]
+pub use strict::strictly_from_value;
 pub use summary::{InFlightSummary, LongestFiring};
 #[cfg(feature = "serde")]
 pub use template::{Params, Templates};

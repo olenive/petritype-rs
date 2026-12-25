@@ -2940,11 +2940,12 @@ pub enum NetError {
     /// ([`NoTemplate`](NetError::NoTemplate)): such a subnet runs, but
     /// nothing knows how to build it again. A subnet of the subnet that
     /// cannot be saved is this error again in `source`, so the message
-    /// names every level.
+    /// names every level. The reasons `source` tells beside its own are the
+    /// subnet's.
     #[cfg(feature = "serde")]
-    #[error("place {name:?} ({place:?}) holds a subnet that cannot be saved: {source}")]
+    #[error("{}", refusal_words(self))]
     CannotSaveSubnet {
-        /// The subnet place, the first such one in id order.
+        /// The subnet place.
         place: PlaceId,
         /// The place's name, for the message; the id is the field to match
         /// on.
@@ -2952,6 +2953,9 @@ pub enum NetError {
         /// Why the subnet has no saved form.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
+        /// The other reasons the save is refused for, in their order: see
+        /// [`Net::export_marking`](crate::Net::export_marking).
+        also: Box<Vec<NetError>>,
     },
     /// A token given as JSON, by a command or a load, did not parse as the
     /// place's type.
@@ -3089,24 +3093,25 @@ pub enum NetError {
     /// [`serializable`](crate::NetBuilder::serializable).
     ///
     /// A marking is every place's tokens as JSON, and such a place has no
-    /// encoder, so half a marking is all there could be. Every place is
-    /// checked before anything is written; this names the first offender in
-    /// id order. [`CommandError::NotSerializable`] is the same refusal on the
-    /// way in.
+    /// encoder, so half a marking is all there could be.
+    /// [`CommandError::NotSerializable`] is the same refusal on the way in.
     #[cfg(feature = "serde")]
-    #[error("place {name:?} ({place:?}) is not marked serializable")]
+    #[error("{}", refusal_words(self))]
     NotSerializable {
         /// The place with no encoder.
         place: PlaceId,
         /// The place's name, for the message; the id is the field to match
         /// on.
         name: String,
+        /// The other reasons the save is refused for, in their order: see
+        /// [`Net::export_marking`](crate::Net::export_marking).
+        also: Box<Vec<NetError>>,
     },
     /// A token's own `Serialize` refused, on the way to a marking: most
     /// often a token holding a [`Net`](crate::Net) that no template built,
     /// which cannot be saved because it could not be restored.
     #[cfg(feature = "serde")]
-    #[error("place {name:?} ({place:?}): token {token:?} cannot be serialised: {source}")]
+    #[error("{}", refusal_words(self))]
     CannotSerialize {
         /// The place holding the token.
         place: PlaceId,
@@ -3117,6 +3122,9 @@ pub enum NetError {
         /// What its `Serialize` said.
         #[source]
         source: serde_json::Error,
+        /// The other reasons the save is refused for, in their order: see
+        /// [`Net::export_marking`](crate::Net::export_marking).
+        also: Box<Vec<NetError>>,
     },
     /// [`Net::duplicate`](crate::Net::duplicate) was asked of a net that no template
     /// built: there is no factory to build the copy with. Build the net
@@ -7975,6 +7983,13 @@ fn wording<'a>(given: Option<(&'a str, &'a str)>, own: &'a str) -> Wording<'a> {
 /// beside others.
 pub(crate) fn refusal_pieces(error: &NetError) -> Option<(Vec<Piece>, Vec<RefusalNet<'_>>)> {
     let also = error.also_list()?;
+    #[cfg(feature = "serde")]
+    if error.reasons().any(|each| each.of_its_subnet().is_some()) {
+        let mut reasons = Vec::new();
+        save_reasons(error, &[], &mut reasons);
+        let kinds: Vec<ReasonKind> = reasons.iter().map(|(kind, _)| *kind).collect();
+        return Some(joined(&kinds, |at| (reasons[at].1.clone(), Vec::new())));
+    }
     if also.is_empty() {
         return Some((refusal_alone(error), refusal_nets(error)));
     }
@@ -7987,6 +8002,35 @@ pub(crate) fn refusal_pieces(error: &NetError) -> Option<(Vec<Piece>, Vec<Refusa
         };
         (pieces, refusal_nets(reasons[at]))
     }))
+}
+
+/// Adds to `found` every reason `error` tells for a refused save, a subnet's
+/// among them, in their order: each its kind and its pieces, after `within`,
+/// those that name the subnet places it is met in. The reasons of a save
+/// name no net.
+#[cfg(feature = "serde")]
+fn save_reasons(error: &NetError, within: &[Piece], found: &mut Vec<(ReasonKind, Vec<Piece>)>) {
+    for reason in error.reasons() {
+        match reason.of_its_subnet() {
+            Some((name, place, inner)) => {
+                let within = [within, &cannot_save_subnet_pieces(name, place)].concat();
+                save_reasons(inner, &within, found);
+            }
+            None => found.push((
+                reason.reason_kind(),
+                [within, &refusal_alone(reason)].concat(),
+            )),
+        }
+    }
+}
+
+/// What a reason met in the subnet of `place` begins with, where it refuses
+/// a save.
+#[cfg(feature = "serde")]
+fn cannot_save_subnet_pieces(name: &str, place: PlaceId) -> Vec<Piece> {
+    let mut pieces = Vec::from(place_pieces(name, place));
+    pieces.push(Piece::text(" holds a subnet that cannot be saved: "));
+    pieces
 }
 
 /// The pieces of reasons told together, of these `kinds` in their order,
@@ -8285,6 +8329,42 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             ));
             pieces
         }
+        #[cfg(feature = "serde")]
+        NetError::CannotSaveSubnet {
+            place,
+            name,
+            source,
+            ..
+        } => {
+            let mut pieces = cannot_save_subnet_pieces(name, *place);
+            // The subnet's own refusal, with every other it tells; the
+            // reasons of a save name no net.
+            let own = source.downcast_ref::<NetError>().and_then(refusal_pieces);
+            pieces.extend(match own {
+                Some((own, _)) => own,
+                None => vec![Piece::text(source.to_string())],
+            });
+            pieces
+        }
+        #[cfg(feature = "serde")]
+        NetError::NotSerializable { place, name, .. } => {
+            at_place(name, *place, " is not marked serializable".to_owned())
+        }
+        #[cfg(feature = "serde")]
+        NetError::CannotSerialize {
+            place,
+            name,
+            token,
+            source,
+            ..
+        } => {
+            let mut pieces = at_place(name, *place, ": token ".to_owned());
+            pieces.extend([
+                Piece::ids(format!("{token:?}"), token.to_string()),
+                Piece::text(format!(" cannot be serialised: {source}")),
+            ]);
+            pieces
+        }
         other => unreachable!("no write is refused so beside others: {other}"),
     }
 }
@@ -8552,7 +8632,10 @@ impl NetError {
             | NetError::IncompleteSave { also, .. }
             | NetError::BuiltOtherwise { also, .. }
             | NetError::NoSuchPlaceName { also, .. }
-            | NetError::SubnetNotSaved { also, .. } => Some(also),
+            | NetError::SubnetNotSaved { also, .. }
+            | NetError::CannotSaveSubnet { also, .. }
+            | NetError::NotSerializable { also, .. }
+            | NetError::CannotSerialize { also, .. } => Some(also),
             _ => None,
         }
     }
@@ -8588,7 +8671,10 @@ impl NetError {
             | NetError::IncompleteSave { also, .. }
             | NetError::BuiltOtherwise { also, .. }
             | NetError::NoSuchPlaceName { also, .. }
-            | NetError::SubnetNotSaved { also, .. } => **also = reasons.collect(),
+            | NetError::SubnetNotSaved { also, .. }
+            | NetError::CannotSaveSubnet { also, .. }
+            | NetError::NotSerializable { also, .. }
+            | NetError::CannotSerialize { also, .. } => **also = reasons.collect(),
             other => debug_assert!(
                 reasons.next().is_none(),
                 "told alone, whatever else holds: {other}"
@@ -8604,6 +8690,23 @@ impl NetError {
     #[doc(hidden)]
     pub fn reasons(&self) -> impl Iterator<Item = &NetError> {
         std::iter::once(self).chain(self.also_list().into_iter().flatten())
+    }
+
+    /// The place, by its name and its id, and the reasons of its subnet,
+    /// where this refuses a save for what the subnet's own save tells.
+    #[cfg(feature = "serde")]
+    fn of_its_subnet(&self) -> Option<(&str, PlaceId, &NetError)> {
+        let NetError::CannotSaveSubnet {
+            place,
+            name,
+            source,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let inner = source.downcast_ref::<NetError>()?;
+        inner.also_list().map(|_| (&**name, *place, inner))
     }
 
     /// What kind of reason this is among those of one write, for

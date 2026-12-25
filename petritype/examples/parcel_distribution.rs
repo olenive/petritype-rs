@@ -33,7 +33,7 @@ use petritype::{Event, Net, PlaceRef};
 use net::{Parcel, ParcelDistribution, build_parcel_distribution};
 
 /// The parcel ids held by a place, oldest first.
-fn ids(net: &Net, place: PlaceRef<Parcel>) -> Vec<u32> {
+fn ids(net: &Net, place: PlaceRef<Parcel>) -> Vec<i64> {
     net.tokens(place.id())
         .filter_map(|(token, _)| net.token::<Parcel>(place.id(), token))
         .map(|parcel| parcel.id)
@@ -43,7 +43,7 @@ fn ids(net: &Net, place: PlaceRef<Parcel>) -> Vec<u32> {
 /// Each truck that went, in the order they went, and the parcel ids it
 /// carried, read off the event log: what its firing produced in
 /// `Dispatched`, where the parcels still are. Drains the log.
-fn trucks(centre: &mut ParcelDistribution) -> Vec<(&'static str, Vec<u32>)> {
+fn trucks(centre: &mut ParcelDistribution) -> Vec<(&'static str, Vec<i64>)> {
     let events: Vec<Event> = centre.net.drain_events().collect();
     let dispatched = centre.dispatched.id();
     events
@@ -292,7 +292,7 @@ mod tests {
                 ("Dispatch Last Truck", vec![4]),
             ]
         );
-        let deferred: Vec<u32> = centre
+        let deferred: Vec<i64> = centre
             .net
             .tokens(centre.dispatched.id())
             .filter_map(|(token, _)| centre.net.token::<Parcel>(centre.dispatched.id(), token))

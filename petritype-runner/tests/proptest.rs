@@ -1306,6 +1306,12 @@ impl WorkbenchHarness {
                     ),
                 };
                 let resp = self.send(method, params)?;
+                // A call that names no transition of the net is one on it all
+                // the same, and catches it up first (`rules/firing.md` 2).
+                if expected_code == "unknown_transition" {
+                    let caught = self.shadow.catch_up();
+                    prop_assert!(caught.is_ok(), "{}: catching up: {:?}", ctx, caught);
+                }
                 prop_assert_eq!(
                     resp["error"]["code"].as_str(),
                     Some(expected_code),

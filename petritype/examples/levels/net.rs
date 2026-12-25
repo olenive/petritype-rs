@@ -52,7 +52,7 @@ pub struct Hero {
     /// Who.
     pub name: String,
     /// The experience gained so far.
-    pub xp: u32,
+    pub xp: i64,
     /// Whether they have fought in the level they are in.
     pub fought: bool,
 }
@@ -80,7 +80,7 @@ pub fn climb(hero: &Hero) -> Hero {
 
 /// `Fight`: the hero gains the level's `reward`, its net parameter, and has
 /// fought: a new hero.
-pub fn fight(hero: &Hero, reward: u32) -> Hero {
+pub fn fight(hero: &Hero, reward: i64) -> Hero {
     Hero {
         xp: hero.xp + reward,
         fought: true,
@@ -106,7 +106,7 @@ pub fn has_fought(hero: &Hero) -> bool {
 ///
 /// A `reward` that is not a whole number.
 pub fn level(params: &Params) -> Result<Net, BoxedError> {
-    let reward: u32 = match params.get("reward") {
+    let reward: i64 = match params.get("reward") {
         Some(reward) => serde_json::from_value(reward.clone())?,
         None => 1,
     };
@@ -132,10 +132,10 @@ pub fn level(params: &Params) -> Result<Net, BoxedError> {
             TakeArc::new(arena)
                 .filter(Filter::function("has_not_fought", has_not_fought))
                 .named("hero"),
-            Param::<u32>::named("reward"),
+            Param::<i64>::named("reward"),
         ),
         (arena.named("hero"),),
-        |hero: Lent<Hero>, reward: u32| (fight(&hero, reward),),
+        |hero: Lent<Hero>, reward: i64| (fight(&hero, reward),),
     );
     b.transition(
         "Win",
@@ -166,7 +166,7 @@ pub fn templates() -> Templates {
 /// A level that did not build.
 pub fn levels_builder() -> Result<NetBuilder, BoxedError> {
     let templates = templates();
-    let level = |reward: u32| -> Result<Net, BoxedError> {
+    let level = |reward: i64| -> Result<Net, BoxedError> {
         let mut params = Params::new();
         params.insert("reward".into(), reward.into());
         Ok(templates.build(LEVEL, &params)?)

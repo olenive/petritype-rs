@@ -154,16 +154,9 @@ impl Owner {
         let fired = match optional_string(args, "transition")? {
             Some(name) => {
                 let act = format!("firing {name:?} by name");
-                let transition = self
-                    .loaded_ref()
-                    .net
-                    .transition_named(name)
-                    .ok_or_else(|| {
-                        RpcError::new(
-                            ErrorCode::UnknownTransition,
-                            format!("{act} is refused: the net has no transition {name:?}"),
-                        )
-                    })?;
+                let Some(transition) = self.loaded_ref().net.transition_named(name) else {
+                    return Err(self.names_no_transition(&act, name, out));
+                };
                 let called = self.call(out, |net| net.fire_with(transition, LAUNCH));
                 self.launched(&act, called)?
             }
@@ -212,7 +205,7 @@ impl Owner {
         let wait = flag(args, "wait")?;
         let value = translate::launch_value(optional(args, "value"))
             .map_err(|message| RpcError::new(ErrorCode::InvalidParams, message))?;
-        let (reservation, found, act) = self.reservation_named(args, Method::Launch)?;
+        let (reservation, found, act) = self.reservation_named(args, Method::Launch, out)?;
         let Some(found) = found else {
             let called = self.call(out, |net| net.launch_with(reservation, value, LAUNCH));
             let fired = self.launched(&act, called)?;
@@ -243,7 +236,7 @@ impl Owner {
         args: &Args,
         out: &mut Vec<Outgoing>,
     ) -> Result<(), RpcError> {
-        let (reservation, found, act) = self.reservation_named(args, Method::Cancel)?;
+        let (reservation, found, act) = self.reservation_named(args, Method::Cancel, out)?;
         let Some(found) = found else {
             let called = self.call_with(out, true, |net| net.cancel(reservation));
             let cancelled = self.launched(&act, called)?;
@@ -276,11 +269,14 @@ impl Owner {
     /// `firing`, or `invalid_params`; an address that names no live net is
     /// refused as an `inject`'s is, and `held_by_firing` while a firing
     /// holds that net; a transition that net does not have is
-    /// `unknown_transition`. A firing named is looked for by the library.
+    /// `unknown_transition`, once the call has done what every one does
+    /// first ([`names_no_transition`](Owner::names_no_transition)). A firing
+    /// named is looked for by the library.
     fn reservation_named(
         &mut self,
         args: &Args,
         method: Method,
+        out: &mut Vec<Outgoing>,
     ) -> Result<(Reservation, Option<Found>, String), RpcError> {
         let verb = if method == Method::Cancel {
             "cancelling"
@@ -315,12 +311,9 @@ impl Owner {
         let (reservation, act) = match (named, number) {
             (Some(name), _) => {
                 let act = format!("{verb} {name:?}");
-                let transition = net.transition_named(name).ok_or_else(|| {
-                    RpcError::new(
-                        ErrorCode::UnknownTransition,
-                        format!("{act} is refused: the net has no transition {name:?}"),
-                    )
-                })?;
+                let Some(transition) = net.transition_named(name) else {
+                    return Err(self.names_no_transition(&act, name, out));
+                };
                 (Reservation::Oldest(transition), act)
             }
             (None, Some(number)) => (
@@ -580,6 +573,23 @@ impl Owner {
         }
         let launches = self.tell_part(None, None, ended, out);
         self.launched(act, (caught, Done::found(launches)))
+    }
+
+    /// The refusal of `act`, a `fire`, `launch` or `cancel` naming a
+    /// transition its net does not have, `name`. It is met after what every
+    /// such call does first, as the library's calls meet it: what has
+    /// returned lands and the tries due launch, in every net of the loaded
+    /// tree (`rules/firing.md` 2), and what they changed is told. An error
+    /// met there is the answer in its place.
+    fn names_no_transition(&mut self, act: &str, name: &str, out: &mut Vec<Outgoing>) -> RpcError {
+        let called = self.call(out, |net| net.catch_up_deep().map(drop));
+        match self.launched(act, called) {
+            Err(refused) => refused,
+            Ok(()) => RpcError::new(
+                ErrorCode::UnknownTransition,
+                format!("{act} is refused: the net has no transition {name:?}"),
+            ),
+        }
     }
 
     /// Calls the loaded net with `call`, a call that may launch, and tells

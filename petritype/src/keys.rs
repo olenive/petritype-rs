@@ -839,7 +839,7 @@ impl Net {
         };
         filter
             .refusal(false)
-            .and_then(|()| filter.refusal_on(&slot.meta, &self.params, false))
+            .and_then(|()| filter.refusal_on(&slot.meta, &self.params))
             .map_err(|refusal| NetError::FilterRefused(Box::new(refusal)))?;
         Ok(
             crate::index::first_match(&self.places, &self.params, &self.index, place, filter)
@@ -917,9 +917,9 @@ fn value_at(slot: &PlaceSlot, at: usize, position: usize) -> Option<KeyValue> {
 /// [`NetError::NoSuchPlace`] for the first place it names that is not
 /// there; then [`NetError::FilterRefused`] for what its filter is refused
 /// whatever place it is asked of, and then for what it is refused on the
-/// first place, in place order, that it covers, each part of the filter
-/// checked only on a place that declares its key: a key no covered place
-/// declares is no error, and matches nothing.
+/// first place, in place order, that it covers and that declares every key
+/// it names: any other contributes nothing and judges none of it, so that a
+/// key no covered place declares is no error, and matches nothing.
 pub(crate) fn check_query(
     places: &[impl Borrow<PlaceSlot>],
     params: &[ParamSlot],
@@ -938,9 +938,9 @@ pub(crate) fn check_query(
         .map_err(|refusal| NetError::FilterRefused(Box::new(refusal)))?;
     for (index, slot) in places.iter().enumerate() {
         let meta = &slot.borrow().meta;
-        if query.covers(PlaceId(index as u32), &meta.name) {
+        if query.covers(PlaceId(index as u32), &meta.name) && filter.takes_part(meta) {
             filter
-                .refusal_on(meta, params, true)
+                .refusal_on(meta, params)
                 .map_err(|refusal| NetError::FilterRefused(Box::new(refusal)))?;
         }
     }

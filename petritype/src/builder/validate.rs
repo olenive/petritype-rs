@@ -464,7 +464,7 @@ impl NetBuilder {
                 filter
                     .refusal(alone)
                     .and_then(|()| {
-                        filter.refusal_on(&self.places[place.0 as usize].meta, &self.params, false)
+                        filter.refusal_on(&self.places[place.0 as usize].meta, &self.params)
                     })
                     .map_err(refused)?;
             }

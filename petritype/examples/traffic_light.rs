@@ -1100,8 +1100,8 @@ mod tests {
     /// it: `Change`, which would take it, is refused, and the light stays.
     /// `release` launches the reservation with the reason chosen, which
     /// `Hold`'s transition function notes, in `Holds` and as its firing's
-    /// note; a launch with no value notes the hold alone, with no firing's
-    /// note, and a release with nothing reserved is refused.
+    /// note; a launch with no value, or one that is no text, notes the hold
+    /// alone, with no firing's note, and a release with nothing reserved is refused.
     #[test]
     fn a_hold_keeps_the_light_until_its_release_launches_it() {
         let mut light = build_traffic_light().expect("the net builds");
@@ -1142,18 +1142,26 @@ mod tests {
             Err(PressError::Launch(_))
         ));
 
-        light.net.fire(light.hold).unwrap().expect("named");
-        let firing = light
-            .net
-            .launch_with(light.hold, Value::None, Launch::WAIT)
-            .unwrap();
-        assert!(
-            matches!(firing.outcome(), Some(Outcome::Landed { note: None, .. })),
-            "no reason, no note"
-        );
+        // Only a text is a reason.
+        for value in [Value::None, Value::Number(7.0), Value::Bool(true)] {
+            light.net.fire(light.hold).unwrap().expect("named");
+            let firing = light
+                .net
+                .launch_with(light.hold, value, Launch::WAIT)
+                .unwrap();
+            assert!(
+                matches!(firing.outcome(), Some(Outcome::Landed { note: None, .. })),
+                "no reason, no note"
+            );
+        }
         assert_eq!(
             strings(&light.net, light.holds),
-            ["held at red for the ambulance", "held at red"]
+            [
+                "held at red for the ambulance",
+                "held at red",
+                "held at red",
+                "held at red"
+            ]
         );
         assert_eq!(fire_choice(&mut light.net).unwrap(), Some(light.change));
     }

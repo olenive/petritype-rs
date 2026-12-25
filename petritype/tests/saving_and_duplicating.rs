@@ -189,7 +189,7 @@ fn a_marking_has_a_small_api_of_its_own() {
 }
 
 #[test]
-fn export_wants_every_place_serializable_and_names_the_first_that_is_not() {
+fn export_wants_every_place_serializable_and_names_each_that_is_not() {
     let mut b = NetBuilder::new();
     let marked = b.place::<u32>("Marked");
     b.serializable(marked);
@@ -198,12 +198,14 @@ fn export_wants_every_place_serializable_and_names_the_first_that_is_not() {
     let net = b.build().unwrap();
     let error = net.export_marking().expect_err("Plain has no encoder");
     assert!(
-        matches!(&error, NetError::NotSerializable { name, .. } if name == "Plain"),
+        matches!(&error, NetError::NotSerializable { name, also, .. }
+            if name == "Plain" && also.len() == 1),
         "{error:?}"
     );
     assert_eq!(
         error.to_string(),
-        "place \"Plain\" (PlaceId(1)) is not marked serializable"
+        "place \"Plain\" (PlaceId(1)) is not marked serializable; also, place \"Also Plain\" \
+         (PlaceId(2)) is not marked serializable"
     );
 }
 

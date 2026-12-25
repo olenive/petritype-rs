@@ -42,7 +42,7 @@ use std::time::Duration;
 use petritype::{FiringId, InputToken, Net, NetId, PlaceId, SystemTime, Topology};
 
 use crate::errors::{CoreError, code_of, outside_words};
-use crate::projection::Projection;
+use crate::projection::{LeftOut, Projection};
 use crate::protocol::{
     self, Describe, ErrorCode, LogEntry, Notification, PathStep, Request, Response,
 };
@@ -406,6 +406,9 @@ struct Loaded {
     /// while `set_filter` has set one. A generation's own: `load` and
     /// `reset` clear it.
     projection: Option<Projection>,
+    /// What the lines of the outer net's firings under way left out, which
+    /// their `failed`s leave out too, whatever filter is set by then.
+    left_out: LeftOut,
     /// The loaded net's subnet places (PROTOCOL.md §12.7).
     seats: Vec<Seat>,
     /// The loaded net's places that hold nets ([`holding`]): empty for a
@@ -498,6 +501,8 @@ struct Inner {
     /// The connection's projection of this net, while `set_filter` named it
     /// and set one (PROTOCOL.md §13.4); it goes with the record.
     projection: Option<Projection>,
+    /// As [`Loaded`]'s, of this net's firings.
+    left_out: LeftOut,
     /// Its subnet places, empty while `topology` is `None`.
     seats: Vec<Seat>,
     /// Its places that hold nets ([`holding`]), empty while `topology` is
@@ -527,6 +532,7 @@ impl Inner {
             template: None,
             last_path: path,
             projection: None,
+            left_out: LeftOut::new(),
             seats: Vec::new(),
             holding: Vec::new(),
             around,
@@ -1001,12 +1007,17 @@ impl Owner {
     /// no net is loaded it tells none.
     pub fn handle(&mut self, input: Input) -> Vec<Outgoing> {
         let mut out = Vec::new();
+        // The tick a running net asked for is its next turn and no wake: the
+        // turn itself launches the tries due, and tells what they change with
+        // what its own firing does (PROTOCOL.md §7.2).
+        let next_turn = matches!(input, Input::Tick) && self.wants_tick();
         self.poke = false;
         self.look_at_until();
         // What has returned lands first, whatever the input: a wake whose
         // own input is still on its way is heard here, and a run stops on a
         // firing that failed in it before a request is served.
-        if self.returned.swap(false, Ordering::AcqRel) || matches!(input, Input::Tick) {
+        if self.returned.swap(false, Ordering::AcqRel) || matches!(input, Input::Tick) && !next_turn
+        {
             self.catch_up(&mut out);
             self.stop_if_failed(&mut out);
         }

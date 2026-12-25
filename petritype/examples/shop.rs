@@ -73,7 +73,7 @@ fn promotions() -> [Promotion; 3] {
 
 /// Order `number` of `basket`, priced as the shop prices its baskets, with
 /// the shop's shipping charge.
-fn order(number: u32, basket: &str) -> Order {
+fn order(number: i64, basket: &str) -> Order {
     let subtotal = match basket {
         "Tea for two" => 1200,
         "Teapot" => 2800,
@@ -95,7 +95,7 @@ fn values<T: Clone + 'static>(net: &Net, place: PlaceRef<T>) -> Vec<T> {
 }
 
 /// Whole pence as pounds: `1250` is `£12.50`.
-fn money(pence: u64) -> String {
+fn money(pence: i64) -> String {
     format!("£{}.{:02}", pence / 100, pence % 100)
 }
 
@@ -196,7 +196,7 @@ mod tests {
         count: Count::One,
     };
 
-    fn saving(order: u32, promotion: &str, amount: u64) -> Saving {
+    fn saving(order: i64, promotion: &str, amount: i64) -> Saving {
         Saving {
             order,
             promotion: promotion.to_owned(),

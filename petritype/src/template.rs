@@ -489,7 +489,7 @@ impl Net {
     /// # Errors
     ///
     /// [`NetError::NoTemplate`] for a net no template built; whatever
-    /// [`export_marking`](Net::export_marking) refuses; and
+    /// [`export_marking`](Net::export_marking) refuses, every reason told; and
     /// [`NetError::RebuildFailed`] if the factory fails this time, builds a
     /// net with another value of a parameter than this one was built with, or
     /// its net does not take the marking back.

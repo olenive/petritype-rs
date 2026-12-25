@@ -112,14 +112,15 @@ impl Net {
     /// and the priority the step launches at. The driver refuses a run
     /// while a function the engine abandoned runs before it launches, so
     /// this does not ask again, and the step chose among what was firable
-    /// when it started, so this does not ask whether it is outranked.
+    /// when it started, so this does not ask whether it is outranked. It ends
+    /// no firing: the call has done so before the step, and what runs out of
+    /// time since fails only after the step's last launch.
     pub(crate) fn launch_on(
         &mut self,
         transition: TransitionId,
         seat: Seat,
         priority: f64,
     ) -> Result<Launched, NetError> {
-        self.sweep_firings();
         let index = transition.0 as usize;
         if !self.knows(transition) {
             return Err(NetError::UnknownTransition { transition });
@@ -141,7 +142,6 @@ impl Net {
         transition: TransitionId,
         priority: f64,
     ) -> Result<Firing, NetError> {
-        self.sweep_firings();
         let _work = self.begin_need();
         let index = transition.0 as usize;
         if !self.kept_enabled(index) {

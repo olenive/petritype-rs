@@ -238,12 +238,12 @@ pub const BOW_AND_STERN: &[&str] = &["Bow", "Stern"];
 
 /// Inner parameter `seats`: how many seats there are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatCount(pub usize);
+pub struct SeatCount(pub i64);
 
 /// Inner parameter `capacity`: how many passengers fit aboard, door
 /// included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Capacity(pub usize);
+pub struct Capacity(pub i64);
 
 /// The three templates, `Cabin`, `Deck` and `Pod`: what builds a cabin
 /// again from a saved vehicle.
@@ -285,15 +285,12 @@ fn tie_break_name(tie_break: TieBreak) -> &'static str {
 
 /// A whole number from a template's parameters, or its default when the
 /// parameter is not given.
-fn number(params: &Params, name: &str, default: usize) -> Result<usize, String> {
+fn number(params: &Params, name: &str, default: i64) -> Result<i64, String> {
     match params.get(name) {
         None => Ok(default),
-        Some(value) => value
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(|| {
-                format!("template parameter {name:?} must be a whole number, not {value}")
-            }),
+        Some(value) => value.as_i64().ok_or_else(|| {
+            format!("template parameter {name:?} must be a whole number, not {value}")
+        }),
     }
 }
 
@@ -356,7 +353,7 @@ impl Control {
 
 /// The parameters of a template, each saved under its wire name: `seats`
 /// where the template has seats, and `capacity`.
-fn parameters(b: &mut NetBuilder, seats: Option<usize>, capacity: usize) {
+fn parameters(b: &mut NetBuilder, seats: Option<i64>, capacity: i64) {
     if let Some(seats) = seats {
         b.param("seats", SeatCount(seats));
     }
@@ -365,12 +362,12 @@ fn parameters(b: &mut NetBuilder, seats: Option<usize>, capacity: usize) {
 
 /// `Sit`'s guard: fewer are seated than the cabin has seats.
 fn seat_free(seated: &[&String], seats: &SeatCount) -> bool {
-    seated.len() < seats.0
+    (seated.len() as i64) < seats.0
 }
 
 /// `Stand`'s guard: every seat is taken.
 fn seats_full(seated: &[&String], seats: &SeatCount) -> bool {
-    seated.len() >= seats.0
+    seated.len() as i64 >= seats.0
 }
 
 /// `Sit` or `Stand`, at the cabin's `Door`: a passenger from the door,
@@ -569,12 +566,13 @@ pub const CONTROL_PLACES: [&str; 3] = ["Announcements", "Doors Open", "Doors Clo
 
 /// How many passengers are aboard: every token in every place but
 /// [`CONTROL_PLACES`], whatever the template.
-pub fn aboard(cabin: &Net) -> usize {
-    cabin
+pub fn aboard(cabin: &Net) -> i64 {
+    let tokens: usize = cabin
         .places()
         .filter(|(_, info)| !CONTROL_PLACES.contains(&info.name))
         .map(|(_, info)| info.count)
-        .sum()
+        .sum();
+    tokens as i64
 }
 
 /// Whether a place of a cabin, named as the city's guards name it, holds a

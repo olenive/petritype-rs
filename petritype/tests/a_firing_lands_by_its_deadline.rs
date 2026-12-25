@@ -807,6 +807,75 @@ fn a_deadline_the_clock_reads_at_the_launch_fails_the_firing_at_once() {
     }
 }
 
+/// A step launches every firing that can start as it starts, and ends one of
+/// its own only after its last launch: `Proof`, whose deadline is its launch,
+/// has not failed when `Ring` launches, so its token is not back for the step
+/// to launch it again. Each launches once, by a `step` and in each round of a
+/// run, whatever thread they run on.
+#[test]
+fn a_step_fails_a_firing_out_of_time_only_after_its_last_launch() {
+    for inline in [false, true] {
+        for run in [None, Some(Mode::Sequential), Some(Mode::Concurrent)] {
+            let case = format!("inline {inline}, run {run:?}");
+            let mut b = still();
+            let tray = b.place::<u32>("Tray");
+            let bell = b.place::<u32>("Bell");
+            b.seed(tray, [1]);
+            b.seed(bell, [2]);
+            let mut proof = b.transition(
+                "Proof",
+                (TakeArc::new(tray).named("bun"),),
+                (),
+                |_: Lent<u32>| {},
+            );
+            proof.net_time_deadline(Timing::after(Duration::ZERO));
+            if inline {
+                proof.inline();
+            }
+            b.transition(
+                "Ring",
+                (TakeArc::new(bell).named("ding"),),
+                (),
+                |_: Lent<u32>| {},
+            )
+            .inline();
+            let mut net = b.build().unwrap();
+            net.record_events(true);
+            match run {
+                None => {
+                    let firings = net.step_with(ROOM).unwrap();
+                    assert_eq!(firings.len(), 2, "{case}");
+                }
+                Some(mode) => {
+                    drivers::run(&mut net, mode, Limits::default())
+                        .expect_err("a firing out of time ends the run");
+                }
+            }
+            let mut launched = Vec::new();
+            let mut ended = Vec::new();
+            for event in net.drain_events() {
+                match event {
+                    Event::Launched { firing, .. } => {
+                        assert!(ended.is_empty(), "{case}: {firing} launches after an end");
+                        launched.push(firing);
+                    }
+                    Event::Landed { firing, .. } | Event::Failed { firing, .. } => {
+                        ended.push(firing);
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                launched.len(),
+                if run == Some(Mode::Sequential) { 1 } else { 2 },
+                "{case}"
+            );
+            assert_eq!(launched, ended, "{case}: each ends once, in launch order");
+            assert_eq!(count(&net, "Tray"), 1, "{case}: its token is back");
+        }
+    }
+}
+
 /// Both limits apply to a firing that has both, and the one the net first
 /// finds passed ends it, the kind saying which: each way round, the net
 /// looking between. Where one look finds both passed, the real-time limit

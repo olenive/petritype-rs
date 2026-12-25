@@ -231,7 +231,7 @@ impl NetEntry {
         F: Fn(P) -> Result<Net, LoadError> + Send + Sync + 'static,
     {
         NetEntry::new(name, move |params: &Params| {
-            let decoded = serde_json::from_value::<P>(Value::Object(params.clone()))
+            let decoded = petritype::strictly_from_value::<P>(Value::Object(params.clone()))
                 .map_err(|error| LoadError::InvalidParams(error.to_string()))?;
             factory(decoded)
         })

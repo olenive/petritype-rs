@@ -837,3 +837,30 @@ fn glaze_one_glazes_the_oldest_pot_not_glazed_in_place() {
         "nothing"
     );
 }
+
+/// A `failed` lists what its firing's `reserved` listed of the tokens it put
+/// back (PROTOCOL.md §13.4), whatever filter the connection has set since:
+/// one that hides the place they go back to, or, for a reservation made
+/// under it, one that shows it.
+#[test]
+fn a_cancelled_reservation_puts_back_what_it_listed_whatever_filter_was_set_since() {
+    let ids = |told: &Value| -> Vec<Value> {
+        let listed = told.as_array().expect("a list");
+        listed.iter().map(|token| token["id"].clone()).collect()
+    };
+    let mut h = H::loaded();
+    h.greenware(2);
+    let load = json!({"transition": "Load"});
+    let listed = ids(&told(&h.send("fire", load.clone()), "reserved")[0]["tokens"]);
+    assert_eq!(listed.len(), 2);
+    h.result("set_filter", json!({"places": ["Sold"]}));
+    let cancelled = h.send("cancel", load.clone());
+    assert_eq!(ids(&told(&cancelled, "failed")[0]["put_back"]), listed);
+
+    h.result("set_filter", json!({"places": ["Sold"]}));
+    let unlisted = h.send("fire", load.clone());
+    assert_eq!(told(&unlisted, "reserved")[0]["tokens"], json!([]));
+    h.result("set_filter", json!({"places": ["Greenware"]}));
+    let cancelled = h.send("cancel", load);
+    assert_eq!(told(&cancelled, "failed")[0]["put_back"], json!([]));
+}

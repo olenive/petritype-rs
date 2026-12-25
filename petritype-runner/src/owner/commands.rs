@@ -709,6 +709,7 @@ impl Owner {
             inner: HashMap::new(),
             touched: Vec::new(),
             projection: None,
+            left_out: Default::default(),
             placed,
         };
         loaded.know_all();

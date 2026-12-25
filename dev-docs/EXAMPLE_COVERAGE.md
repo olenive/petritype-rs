@@ -228,8 +228,8 @@ nets that each show several mechanics, without losing any mechanic. So:
 |---|---|---|---|---|
 | A token that carries a net | stepping-rules [10], harbour [14], roll-call [17], trays [18], post-office [19], transit [05] | transit | transit, two-branch (`Yard`), slow-office | *transit*, *harbour*, *trays*, *post-office*, ~transit |
 | A token of the designer's type with a net in it | transit [05] | transit | transit | |
-| Templates registered by name | stepping-rules, levels, roll-call, trays, post-office, transit | transit, levels | transit, levels | |
-| Net stamped with a template name, not registered | groups, workshop, cellar, harbour, odd-names | | | |
+| Templates registered by name | stepping-rules, levels, harbour, roll-call, trays, post-office, transit, kiln | transit, levels | transit, levels | |
+| Net stamped with a template name, not registered | groups, workshop, cellar, odd-names | | | |
 | One template, instances with different parameters | levels [09] | levels | levels | |
 | A net instance injected as JSON (its template's saved form) | transit [05] | | | |
 | Save and restore in mid-run | | | levels, transit | |

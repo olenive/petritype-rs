@@ -485,6 +485,34 @@ fn a_place_without_keys_is_kept_by_a_query_without_a_filter_alone() {
     assert_eq!(all.len(), 5, "a query without a filter keeps every token");
 }
 
+/// A place judges a filter only where it declares every key the filter
+/// names, whichever part of an `all_of` names one it lacks: no place
+/// declares `wings`, so none refuses `class` compared with a number beside
+/// it, and nothing matches. Alone, or beside a key `Forest` declares, that
+/// comparison is refused as before.
+#[test]
+fn a_filter_naming_a_key_no_place_declares_is_refused_by_none() {
+    let Habitats { net, .. } = habitats();
+    let of_another_kind = || Filter::equal("class", 1);
+    let beside_a_key_no_place_has = Query::from(Filter::all_of([
+        of_another_kind(),
+        Filter::present("wings"),
+    ]));
+    assert_eq!(net.query_ids(&beside_a_key_no_place_has).unwrap(), []);
+    net.check_query(&beside_a_key_no_place_has).unwrap();
+    let snapshot = net.snapshot().unwrap();
+    assert_eq!(snapshot.query_ids(&beside_a_key_no_place_has).unwrap(), []);
+
+    let beside_a_key_it_has = Filter::all_of([of_another_kind(), Filter::present("legs")]);
+    for filter in [of_another_kind(), beside_a_key_it_has] {
+        assert!(matches!(
+            refusal(net.check_query(&filter.into()).unwrap_err()),
+            FilterRefusal::ValueOfAnotherKind { place, key, .. }
+                if place == "Forest" && key == "class"
+        ));
+    }
+}
+
 #[test]
 fn a_query_names_its_places_or_fails() {
     let Depot { net, inbox, .. } = depot();

@@ -152,6 +152,34 @@ fn lift_takes_the_two_heaviest_ties_to_the_older_handed_on_oldest_first() {
     assert!(!enabled(&net, "lift"), "at least one");
 }
 
+/// A weight of `-0.0` is one of `0.0`, so `lift` and `pick` take the two
+/// oldest of three such parcels.
+#[test]
+fn two_forms_of_a_zero_weight_are_one_weight() {
+    let weightless = || [("a", -0.0), ("b", 0.0), ("c", 0.0)].map(|(id, w)| parcel(id, w, 1, None));
+    let mut net = depot();
+    net.set_param("limit", -5.0_f64).expect("a limit");
+    let dock = place(&net, "Dock");
+    net.extend(dock, weightless());
+    for _ in 0..3 {
+        fire(&mut net, "weigh_heavy");
+    }
+    fire(&mut net, "lift");
+    assert_eq!(ids(&net, "Crane"), ["a", "b"]);
+
+    let mut net = depot();
+    let (shelf, pallets) = (place(&net, "Shelf"), net.place_ref("Pallets").unwrap());
+    net.extend(shelf, weightless());
+    let pallet = Pallet {
+        id: "A".to_owned(),
+        zone: 1,
+        carries: 1.0,
+    };
+    net.put(pallets, pallet);
+    fire(&mut net, "pick");
+    assert_eq!(ids(&net, "Picked"), ["a", "b"]);
+}
+
 /// `load_van` takes every light parcel for the home zone once there are
 /// two, and leaves the others.
 #[test]

@@ -640,16 +640,7 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         | NetError::NotNested { place, name }
         | NetError::NotSubnet { place, name } => plain(error, &[beside(name, place)]),
         #[cfg(feature = "serde")]
-        NetError::CannotSaveSubnet { place, name, .. }
-        | NetError::NotSerializable { place, name } => plain(error, &[beside(name, place)]),
-        #[cfg(feature = "serde")]
-        NetError::CannotSerialize {
-            place,
-            name,
-            token: id,
-            ..
-        }
-        | NetError::CannotDuplicate {
+        NetError::CannotDuplicate {
             place,
             name,
             token: id,
@@ -1578,6 +1569,7 @@ mod tests {
                         name: shelf(),
                         token: one,
                         source,
+                        also: Box::default(),
                     }),
                     "place \"Shelf\": token 7 cannot be serialised: expected value at line 1 \
                      column 1",

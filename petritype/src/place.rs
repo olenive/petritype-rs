@@ -866,13 +866,13 @@ pub(crate) fn json_of(
     })
 }
 
-/// `from_json_of::<T>` parses a token from JSON, erasing it again.
+/// `from_json_of::<T>` parses a token from JSON, strictly, erasing it again.
 #[cfg(feature = "serde")]
 pub(crate) fn from_json_of<T>(value: serde_json::Value) -> Result<BoxedToken, serde_json::Error>
 where
     T: serde::de::DeserializeOwned + Send + Sync + 'static,
 {
-    serde_json::from_value::<T>(value).map(|value| Box::new(value) as BoxedToken)
+    crate::strict::strictly_from_value::<T>(value).map(|value| Box::new(value) as BoxedToken)
 }
 
 #[cfg(test)]

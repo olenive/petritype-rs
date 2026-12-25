@@ -232,7 +232,7 @@ pub mod stepping_rules {
     use petritype_runner::LoadError;
 
     /// The parameters that build a worker with `jobs` jobs.
-    fn jobs(jobs: u32) -> Params {
+    fn jobs(jobs: i64) -> Params {
         let mut params = Params::new();
         params.insert("jobs".into(), jobs.into());
         params
@@ -245,11 +245,11 @@ pub mod stepping_rules {
     fn worker(params: &Params) -> Result<Net, petritype::BuildError> {
         let jobs = params
             .get("jobs")
-            .and_then(serde_json::Value::as_u64)
-            .map_or(0, |jobs| u32::try_from(jobs).unwrap_or(u32::MAX));
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0);
         let mut b = NetBuilder::new();
-        let todo = b.place::<u32>("Todo");
-        let done = b.place::<u32>("Done");
+        let todo = b.place::<i64>("Todo");
+        let done = b.place::<i64>("Done");
         b.serializable(todo);
         b.serializable(done);
         b.seed(todo, 0..jobs);
@@ -257,31 +257,33 @@ pub mod stepping_rules {
             "Work",
             (TakeArc::new(todo).named("job"),),
             (done.named("job").passing_on("job"),),
-            |job: Lent<u32>| (job.pass_on(),),
+            |job: Lent<i64>| (job.pass_on(),),
         );
         b.build()
     }
 
     /// The template `Team`: `Todo -Plan-> Done` as a worker's, holding `0`,
     /// and `Helpers`, a place of nets that takes turns with the team,
-    /// holding one worker with two jobs.
-    fn team(workers: &Templates) -> Result<Net, Box<dyn Error + Send + Sync>> {
+    /// holding one worker with two jobs. The net knows both templates, as
+    /// the net around it does.
+    fn team(_: &Params) -> Result<Net, Box<dyn Error + Send + Sync>> {
+        let templates = templates();
         let mut b = NetBuilder::new();
-        b.templates(workers);
-        let todo = b.place::<u32>("Todo");
-        let done = b.place::<u32>("Done");
+        b.templates(&templates);
+        let todo = b.place::<i64>("Todo");
+        let done = b.place::<i64>("Done");
         let helpers = b.place_nested::<Net>("Helpers");
         b.serializable(todo);
         b.serializable(done);
         b.serializable(helpers);
         b.stepping(helpers, Stepping::TakeTurns);
         b.seed(todo, [0]);
-        b.seed(helpers, [workers.build("Worker", &jobs(2))?]);
+        b.seed(helpers, [templates.build("Worker", &jobs(2))?]);
         b.transition(
             "Plan",
             (TakeArc::new(todo).named("job"),),
             (done.named("job").passing_on("job"),),
-            |job: Lent<u32>| (job.pass_on(),),
+            |job: Lent<i64>| (job.pass_on(),),
         );
         Ok(b.build()?)
     }
@@ -289,10 +291,8 @@ pub mod stepping_rules {
     /// `Worker` and `Team`, each under its name, which every place of nets
     /// here is built and restored from.
     pub fn templates() -> Templates {
-        let mut workers = Templates::new();
-        workers.register("Worker", worker);
-        let mut templates = workers.clone();
-        templates.register("Team", move |_: &Params| team(&workers));
+        let mut templates = Templates::new();
+        templates.register("Worker", worker).register("Team", team);
         templates
     }
 
@@ -314,8 +314,8 @@ pub mod stepping_rules {
         let ring = b.place_nested::<Net>("Ring");
         let early = b.place_nested::<Net>("Early");
         let shelf = b.place_nested::<Net>("Shelf");
-        let inbox = b.place::<u32>("Inbox");
-        let outbox = b.place::<u32>("Outbox");
+        let inbox = b.place::<i64>("Inbox");
+        let outbox = b.place::<i64>("Outbox");
         for (place, rule) in [
             (late, Stepping::OuterFirst),
             (ring, Stepping::TakeTurns),
@@ -336,7 +336,7 @@ pub mod stepping_rules {
             "Forward",
             (TakeArc::new(inbox).named("job"),),
             (outbox.named("job").passing_on("job"),),
-            |job: Lent<u32>| (job.pass_on(),),
+            |job: Lent<i64>| (job.pass_on(),),
         );
         Ok(b.build()?)
     }
@@ -465,7 +465,6 @@ pub mod groups {
             .build("Box", &Params::new())
             .map_err(|error| LoadError::Other(error.to_string()))?;
         let mut b = NetBuilder::new();
-        b.templates(&templates);
         let sorting = b.group("Sorting");
         let packing = b.group("Packing");
         let inbox = b.place::<String>("Inbox");
@@ -720,7 +719,6 @@ pub mod workshop {
             .map_err(|error| LoadError::Other(error.to_string()))?;
         let source = ManualTime::new(opening());
         let mut b = NetBuilder::new();
-        b.templates(&templates);
         b.clock(Clock::real().source(source.clone()));
         let bench = b.place::<String>("Bench");
         let kiln_place = b.subnet_place("Kiln", the_kiln);
@@ -910,7 +908,6 @@ pub mod cellar {
             .build("Cellar", &Params::new())
             .map_err(|error| LoadError::Other(error.to_string()))?;
         let mut b = NetBuilder::new();
-        b.templates(&templates);
         let table = b.place::<Bottle>("Table");
         let cellar_place = b.subnet_place("Cellar", the_cellar);
         b.serializable(table);
@@ -1143,7 +1140,6 @@ pub mod odd_names {
             .build(TEMPLATE, &Params::new())
             .map_err(|error| LoadError::Other(error.to_string()))?;
         let mut b = NetBuilder::new();
-        b.templates(&templates);
         let inbox = b.place::<String>(INBOX);
         let cabinet_place = b.subnet_place(CABINET, the_cabinet);
         b.serializable(inbox);
@@ -2327,12 +2323,19 @@ pub mod depot {
         pub carries: f64,
     }
 
+    /// The order that puts the heavier of two parcels first and has two of one
+    /// weight equal, so that a stable sort keeps the older first. Zero has two
+    /// forms, `0.0` and `-0.0`, which are one weight: adding `0.0` makes both
+    /// the first.
+    fn heavier_first(a: &Parcel, b: &Parcel) -> std::cmp::Ordering {
+        (b.weight + 0.0).total_cmp(&(a.weight + 0.0))
+    }
+
     /// The two heaviest parcels handed, or every one if there are fewer,
     /// ties going to the older: a filter over all the tokens.
     pub fn two_heaviest<'a>(parcels: &[&'a Parcel]) -> Vec<&'a Parcel> {
         let mut heaviest = parcels.to_vec();
-        // A stable sort keeps the older of two of one weight first.
-        heaviest.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        heaviest.sort_by(|a, b| heavier_first(a, b));
         heaviest.truncate(2);
         heaviest
     }
@@ -2368,8 +2371,7 @@ pub mod depot {
         if ours.len() < 2 {
             return None;
         }
-        // A stable sort keeps the older of two of one weight first.
-        ours.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        ours.sort_by(|a, b| heavier_first(a, b));
         ours.truncate(2);
         Some((ours,))
     }

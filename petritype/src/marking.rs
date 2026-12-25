@@ -136,70 +136,61 @@ impl Net {
     ///
     /// # Errors
     ///
-    /// [`NetError::NotSerializable`] naming the first place, in
-    /// id order, that was not marked, and [`NetError::CannotSaveSubnet`] for
-    /// the first subnet place whose subnet no template built (every place is
-    /// checked for these before any token is encoded);
-    /// [`NetError::CannotSerialize`] for a token whose own `Serialize`
+    /// Every reason that holds is told, in the order of the places and, in
+    /// each, of its tokens, the first leading and the others its `also`:
+    /// [`NetError::NotSerializable`] for a place that was not marked;
+    /// [`NetError::CannotSerialize`] for each token whose own `Serialize`
     /// refused, such as one holding a net that no template built; and
-    /// `CannotSaveSubnet` again for a subnet whose own save refused,
-    /// carrying why.
+    /// [`NetError::CannotSaveSubnet`] for a subnet place whose subnet no
+    /// template built, or whose own save refused, carrying why with every
+    /// reason of the subnet's.
     pub fn export_marking(&self) -> Result<Marking, NetError> {
-        let mut encoders = Vec::with_capacity(self.places.len());
-        for (index, slot) in self.places.iter().enumerate() {
-            // A port's tokens are written once, in its subnet's marking, and
-            // a subnet place's entry is its subnet's saved form.
-            if slot.meta.window.is_some() {
-                encoders.push(None);
-                continue;
-            }
-            if let Some(subnet) = &slot.subnet {
-                if subnet.net.template().is_none() {
-                    return Err(NetError::CannotSaveSubnet {
-                        place: PlaceId(index as u32),
-                        name: slot.meta.name.clone(),
-                        source: Box::new(NetError::NoTemplate),
-                    });
-                }
-                encoders.push(None);
-                continue;
-            }
-            let to_json = slot.meta.to_json.ok_or_else(|| NetError::NotSerializable {
-                place: PlaceId(index as u32),
-                name: slot.meta.name.clone(),
-            })?;
-            encoders.push(Some(to_json));
-        }
         let mut marking = Marking::new();
-        for (index, (slot, to_json)) in self.places.iter().zip(encoders).enumerate() {
-            if let Some(subnet) = &slot.subnet {
-                let saved =
-                    subnet
-                        .net
-                        .saved_value()
-                        .map_err(|source| NetError::CannotSaveSubnet {
-                            place: PlaceId(index as u32),
-                            name: slot.meta.name.clone(),
-                            source,
-                        })?;
-                marking.insert(slot.meta.name.clone(), vec![saved]);
+        let mut refused = Vec::new();
+        for (index, slot) in self.places.iter().enumerate() {
+            // A port's tokens are written once, in its subnet's marking.
+            if slot.meta.window.is_some() {
                 continue;
             }
-            let Some(to_json) = to_json else {
+            let (place, name) = (PlaceId(index as u32), &slot.meta.name);
+            if let Some(subnet) = &slot.subnet {
+                match subnet.net.saved_value() {
+                    Ok(saved) => {
+                        marking.insert(name.clone(), vec![saved]);
+                    }
+                    Err(source) => refused.push(NetError::CannotSaveSubnet {
+                        place,
+                        name: name.clone(),
+                        source,
+                        also: Box::default(),
+                    }),
+                }
+                continue;
+            }
+            let Some(to_json) = slot.meta.to_json else {
+                refused.push(NetError::NotSerializable {
+                    place,
+                    name: name.clone(),
+                    also: Box::default(),
+                });
                 continue;
             };
-            let tokens = landed(slot)
-                .map(|(token, value)| {
-                    to_json(&**value).map_err(|source| NetError::CannotSerialize {
-                        place: PlaceId(index as u32),
-                        name: slot.meta.name.clone(),
+            let mut tokens = Vec::new();
+            for (token, value) in landed(slot) {
+                match to_json(&**value) {
+                    Ok(json) => tokens.push(json),
+                    Err(source) => refused.push(NetError::CannotSerialize {
+                        place,
+                        name: name.clone(),
                         token,
                         source,
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            marking.insert(slot.meta.name.clone(), tokens);
+                        also: Box::default(),
+                    }),
+                }
+            }
+            marking.insert(name.clone(), tokens);
         }
+        NetError::first_of(refused)?;
         Ok(marking)
     }
 

@@ -403,12 +403,12 @@ mod tests {
             net.param::<String>("season").map(String::as_str),
             Some("Autumn")
         );
-        assert_eq!(net.param::<u32>("spread_threshold"), Some(&200));
+        assert_eq!(net.param::<i64>("spread_threshold"), Some(&200));
         assert_eq!(
             net.params().collect::<Vec<_>>(),
             [
                 ("season", std::any::type_name::<String>()),
-                ("spread_threshold", std::any::type_name::<u32>()),
+                ("spread_threshold", std::any::type_name::<i64>()),
             ],
             "two parameters, under their wire names"
         );
@@ -422,7 +422,7 @@ mod tests {
                 json.expect("an animal has a JSON form")
             })
             .collect();
-        let seed = |name: &str, class: &str, diet: &str, population: u32| {
+        let seed = |name: &str, class: &str, diet: &str, population: i64| {
             json!({"name": name, "class": class, "diet": diet,
                    "population": population, "destination": null})
         };
@@ -630,7 +630,7 @@ mod tests {
             ),
             "Wetland: Egret; Savanna: Egret"
         );
-        let populations: Vec<u32> = wildlife
+        let populations: Vec<i64> = wildlife
             .net
             .query(&Query::from(Filter::equal("species", "Egret")))
             .unwrap()
@@ -705,7 +705,7 @@ mod tests {
 
         fire_and_land(&mut wildlife.net, wildlife.spread).unwrap();
         fire_and_land(&mut wildlife.net, wildlife.spread).unwrap();
-        let egrets: Vec<u32> = wildlife
+        let egrets: Vec<i64> = wildlife
             .net
             .query(&Query::from(Filter::equal("species", "Egret")))
             .unwrap()
@@ -727,7 +727,7 @@ mod tests {
         );
         wildlife
             .net
-            .set_param("spread_threshold", 100_u32)
+            .set_param("spread_threshold", 100_i64)
             .expect("a parameter of the net");
         assert!(
             wildlife
@@ -770,7 +770,7 @@ mod tests {
                 .firable
         );
 
-        net.set_param("spread_threshold", 100_u32)
+        net.set_param("spread_threshold", 100_i64)
             .expect("a parameter of the net");
         assert_eq!(
             net.priority_of(wildlife.spread).unwrap(),
@@ -1094,7 +1094,7 @@ mod tests {
         let (deer, _) = wildlife.net.tokens(forest.id()).last().unwrap();
         assert_eq!(species(&wildlife.net, forest.id(), deer).population, 150);
         let after = wildlife.net.keys(forest.id(), deer).unwrap();
-        assert_eq!(after.get("population"), Some(&KeyValue::from(150_u32)));
+        assert_eq!(after.get("population"), Some(&KeyValue::from(150_i64)));
         for key in ["species", "class", "diet"] {
             assert_eq!(after.get(key), before.get(key), "{key} is unchanged");
         }

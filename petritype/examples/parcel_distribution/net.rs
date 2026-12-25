@@ -44,9 +44,9 @@ use serde::{Deserialize, Serialize};
 /// defaults to 0 there, and so here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Parcel {
-    pub id: u32,
+    pub id: i64,
     #[serde(default)]
-    pub deferrals: u32,
+    pub deferrals: i64,
 }
 
 /// The net, its places, and the two transitions that dispatch.

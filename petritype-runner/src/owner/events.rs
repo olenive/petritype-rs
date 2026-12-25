@@ -523,16 +523,16 @@ fn removed_line(
 /// reserved, of `firing` names, as the connection is told of them, through
 /// the projections `lens` holds (PROTOCOL.md §13.4): each
 /// token taken that the connection was shown, which moves out of its view,
-/// kept for a failure of that firing that puts it back; and each token read
-/// that it was shown, which stays where it is. Every one where no
-/// projection covers its place.
+/// one left out noted for a failure of that firing that puts it back; and
+/// each token read that it was shown, which stays where it is. Every one
+/// where no projection covers its place.
 fn launched_tokens(lens: &mut Lens, firing: FiringId, tokens: &[InputToken]) -> Vec<InputToken> {
     tokens
         .iter()
         .copied()
         .filter(|token| match token.does {
             Does::Read => lens.shows(token.place, token.id),
-            _ => !lens.took(firing, &[(token.place, token.id)]).is_empty(),
+            _ => lens.took(firing, token.place, token.id),
         })
         .collect()
 }
@@ -552,16 +552,6 @@ fn landed_tokens(
         .iter()
         .filter(|(token, _, kept)| lens.arrived(net, token.place, token.id, *kept))
         .map(|(token, ..)| *token)
-        .collect()
-}
-
-/// The tokens a `failed` names: of those it took and put back, the ones the
-/// connection was shown, shown again.
-fn put_back_tokens(lens: &mut Lens, put_back: &[PlacedToken]) -> Vec<PlacedToken> {
-    put_back
-        .iter()
-        .copied()
-        .filter(|token| !lens.failed(&[(token.place, token.id)]).is_empty())
         .collect()
 }
 
@@ -722,7 +712,7 @@ impl Telling<'_> {
                 transition: names.transition(*transition),
                 kind: wire_kind(*kind),
                 error: error.clone(),
-                put_back: names.put_back(*transition, &put_back_tokens(lens, put_back)),
+                put_back: names.put_back(*transition, &lens.failed(*firing, put_back)),
                 abandoned: *abandoned,
                 subnet_marking_stamps: None,
                 outer_marking_stamp: None,
@@ -865,14 +855,25 @@ impl Loaded {
     /// The projections one event of the net `of` (the loaded net for
     /// `None`) goes through, taken out of their records: the net's own, and
     /// each of its subnets', for the places it has for their ports
-    /// (PROTOCOL.md §12.7). [`restore`](Loaded::restore) puts them back.
+    /// (PROTOCOL.md §12.7), with what the lines of its firings under way
+    /// left out. [`restore`](Loaded::restore) puts them back.
     pub(super) fn lens(&mut self, of: Option<NetId>) -> Lens {
-        let net = of.unwrap_or_else(|| self.net.id());
-        let (own, seats) = match of {
-            None => (self.projection.take(), self.seats.clone()),
-            Some(id) => self.inner.get_mut(&id).map_or((None, Vec::new()), |inner| {
-                (inner.projection.take(), inner.seats.clone())
-            }),
+        let (own, left_out, seats) = match of {
+            None => (
+                self.projection.take(),
+                std::mem::take(&mut self.left_out),
+                self.seats.clone(),
+            ),
+            Some(id) => self
+                .inner
+                .get_mut(&id)
+                .map_or_else(Default::default, |inner| {
+                    (
+                        inner.projection.take(),
+                        std::mem::take(&mut inner.left_out),
+                        inner.seats.clone(),
+                    )
+                }),
         };
         let subnets = seats
             .into_iter()
@@ -886,16 +887,24 @@ impl Loaded {
                 windows: seat.windows,
             })
             .collect();
-        Lens { net, own, subnets }
+        Lens {
+            left_out,
+            own,
+            subnets,
+        }
     }
 
-    /// Puts back the projections [`lens`](Loaded::lens) took.
+    /// Puts back what [`lens`](Loaded::lens) took.
     pub(super) fn restore(&mut self, of: Option<NetId>, lens: Lens) {
         match of {
-            None => self.projection = lens.own,
+            None => {
+                self.projection = lens.own;
+                self.left_out = lens.left_out;
+            }
             Some(id) => {
                 if let Some(inner) = self.inner.get_mut(&id) {
                     inner.projection = lens.own;
+                    inner.left_out = lens.left_out;
                 }
             }
         }

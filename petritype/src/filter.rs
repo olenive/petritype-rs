@@ -742,15 +742,13 @@ impl Filter {
     /// does not have, one of another type than a key type and one of
     /// another kind, and a designer's filter of another type of token.
     ///
-    /// In a query (`in_query`) a place is asked only what it can answer: a
-    /// part of the filter that names a key the place does not declare, or
-    /// a designer's filter of another type of token, is passed over, since
-    /// such a place contributes nothing ([`takes_part`](Filter::takes_part)).
+    /// A query asks it only of a place that takes part in it
+    /// ([`takes_part`](Filter::takes_part)): any other contributes nothing,
+    /// and judges no part of the filter.
     pub(crate) fn refusal_on(
         &self,
         meta: &PlaceMeta,
         params: &[ParamSlot],
-        in_query: bool,
     ) -> Result<(), FilterRefusal> {
         let place = || meta.name.clone();
         let mut refused = Ok(());
@@ -770,7 +768,6 @@ impl Filter {
                 };
                 if let Some((name, type_id, expected)) = function
                     && type_id != meta.type_id
-                    && !in_query
                 {
                     return Err(FilterRefusal::FunctionOfAnotherType {
                         name: name.to_owned(),
@@ -787,9 +784,6 @@ impl Filter {
                     _ => return Ok(()),
                 };
                 let Some(info) = meta.keys.as_ref().and_then(|keys| keys.info(key)) else {
-                    if in_query {
-                        return Ok(());
-                    }
                     return Err(FilterRefusal::KeyNotDeclared {
                         place: place(),
                         key: key.to_owned(),

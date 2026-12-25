@@ -1,5 +1,6 @@
 //! Framing: the request and response lines, and the error codes.
 
+use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -41,9 +42,20 @@ impl Request {
     /// [`Malformed`] for a line that is not a JSON object, or whose `id` or
     /// `method` is missing or not a string.
     pub fn parse(line: &str) -> Result<Request, Malformed> {
-        let value: Value = serde_json::from_str(line).map_err(|error| Malformed {
-            id: String::new(),
-            message: format!("not a JSON line: {error}"),
+        let value: Value = serde_json::from_str(line).map_err(|error| {
+            // JSON may say what no `Value` holds: a list too many deep, a
+            // number out of range, half a character. The line still has its
+            // `id`.
+            match serde_json::from_str(line) {
+                Ok(IdAlone(id)) => Malformed {
+                    id,
+                    message: format!("a request that cannot be read: {error}"),
+                },
+                Err(_) => Malformed {
+                    id: String::new(),
+                    message: format!("not a JSON line: {error}"),
+                },
+            }
         })?;
         let Value::Object(mut object) = value else {
             return Err(Malformed {
@@ -74,6 +86,39 @@ impl Request {
             Some(params) => params,
         };
         Ok(Request { id, method, params })
+    }
+}
+
+/// The `id` of a line that is a JSON object, `""` where it has none, and
+/// nothing else of it: what it holds beside is passed over, whatever its
+/// depth, its numbers and its text.
+struct IdAlone(String);
+
+impl<'de> Deserialize<'de> for IdAlone {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<IdAlone, D::Error> {
+        struct Line;
+
+        impl<'de> Visitor<'de> for Line {
+            type Value = IdAlone;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut line: A) -> Result<IdAlone, A::Error> {
+                let mut id = String::new();
+                while let Some(key) = line.next_key::<String>()? {
+                    if key == "id" {
+                        id = line.next_value()?;
+                    } else {
+                        line.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(IdAlone(id))
+            }
+        }
+
+        deserializer.deserialize_map(Line)
     }
 }
 
@@ -397,6 +442,22 @@ mod tests {
     fn a_malformed_line_keeps_the_id_it_could_read() {
         assert_eq!(Request::parse("nonsense").unwrap_err().id, "");
         assert_eq!(Request::parse("[1]").unwrap_err().id, "");
+        // JSON that a `Value` cannot hold.
+        let deep = format!("{}{}", "[".repeat(127), "]".repeat(127));
+        for params in [r#"{"by":1e999}"#, r#"{"id":"\ud83d"}"#, &deep] {
+            let line =
+                |end: &str| format!(r#"{{"id":"a","method":"advance","params":{params}{end}"#);
+            let refused = Request::parse(&line("}")).unwrap_err();
+            assert_eq!(refused.id, "a", "{}", refused.message);
+            assert!(
+                refused
+                    .message
+                    .starts_with("a request that cannot be read: ")
+            );
+            let refused = Request::parse(&line("")).unwrap_err();
+            assert_eq!(refused.id, "", "cut short, it is no JSON");
+            assert!(refused.message.starts_with("not a JSON line: "));
+        }
         assert_eq!(
             Request::parse(r#"{"id":3,"method":"x"}"#).unwrap_err().id,
             ""

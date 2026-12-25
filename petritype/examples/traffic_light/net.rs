@@ -204,21 +204,16 @@ pub fn change(light: Lent<'_, Colour>) -> (Colour,) {
 
 /// `Hold`'s transition function, run when its launch lets the light go: the
 /// hold noted, for `Holds`, with the reason the launch handed it, `"held at
-/// red for the parade"`, or `"held at red"` for none; and for a reason, the
-/// firing's note, `"held for the parade"`.
+/// red for the parade"`, and for a reason the firing's note, `"held for the
+/// parade"`. Only a text is a reason: for anything else, or nothing, it is
+/// `"held at red"`, with no note.
 pub fn hold(light: &Colour, firing: FiringInfo) -> (String,) {
-    let reason = match firing.launch_value() {
-        Value::Text(reason) => Some(reason.clone()),
-        Value::Bool(reason) => Some(reason.to_string()),
-        Value::Number(reason) => Some(reason.to_string()),
-        _ => None,
-    };
-    match reason {
-        Some(reason) => {
+    match firing.launch_value() {
+        Value::Text(reason) => {
             firing.note(&format!("held for the {reason}"));
             (format!("held at {light} for the {reason}"),)
         }
-        None => (format!("held at {light}"),),
+        _ => (format!("held at {light}"),),
     }
 }
 

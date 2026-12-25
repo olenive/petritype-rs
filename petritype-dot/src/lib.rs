@@ -29,6 +29,7 @@
 //! | element | drawn as |
 //! |---|---|
 //! | place | `shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1`; the label is the place name; then its limits, each on a line of its own where declared, `capacity 5` for its [capacity](petritype::NetBuilder::capacity) and `keeps 2` for its [minimum](petritype::NetBuilder::minimum); then, for a place with a capacity that has tokens out with a firing or room reserved for tokens coming ([`Net::holding`]), one line `3 here, 1 out, 1 coming`, a part that is 0 left out; then one line per token |
+//! | [quantitative place](petritype::NetBuilder::quantitative_place) | `shape=circle`; the label is the place name, `whole` or `real`, `capacity 2.0` and `keeps 0.5` where declared, and its number, or `1.2 here, 0.5 out, 0.3 coming` where it has a capacity and firings hold some; where it has a capacity it fills from its minimum to it, `fillcolor="deepskyblue;0.35:white", gradientangle=90`, and is white where it has none |
 //! | transition | `shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1`; straight under its name `×3`, its [auto-concurrency](petritype::TransitionBuilder::auto_concurrency), when it is above 1; then its [batch firing](petritype::TransitionBuilder::batch), `batch`, or with a bound `batch 5..any`, `batch 1..10` or `batch 5..10`; then `10 per thread`, how many calls of its transition function [count as one thread](petritype::TransitionBuilder::per_thread) against the thread limit, when it is not 1; then its [priority](petritype::priority) in words, `priority 5` for a number other than 0 and `priority urgency` for a function named `urgency`; then its [binding function](petritype::binding_function), `binding heaviest_two` for a designer's named `heaviest_two`, `binding declaration order`, `binding even shares`, or `binding parcels as much as fits, at least 1, up to <load>`, each bound where given and a net parameter in angle brackets; then its [guard](petritype::Guard) as one bracketed line, as coloured Petri nets draw one, never cut short: `[parcel.zone = van.zone and fits]`, a `same_key` as `arc.key = arc.key`, a designer's guard by its name, `all_of` joined by `and` with an inner one in round brackets; then `placement route` for a transition with a [placement function](petritype::PlacementFunction) named `route`; then `reads external state` for a transition that [declares](petritype::TransitionBuilder::reads_external_state) one of its functions reads what the net does not hold, with `: the clock` when it says what and `, rechecked every 1s` when it says how often; then its [timing](petritype::timing) as it writes itself, `after 30s`, `every 5min`, `every 1min from 2027-01-15T00:00:07.000Z`, `daily at 08:00 +01:00`, a designer's function by its name and a parameter in angle brackets, `after <wait>`; then its [net-time deadline](petritype::TransitionBuilder::net_time_deadline) as `lands by` and the same words, `lands by after 5min`, `lands by daily at 17:00 +00:00`, `lands by <name>` for a designer's function; then, for a transition of more than 1 [try](petritype::TransitionBuilder::tries), `tries 3,` and its [wait between tries](petritype::TransitionBuilder::wait_between_tries): `at once` for a wait of 0, `waits 30s`, `waits 1s doubling`, `waits until every 5min`, `waits until daily at 08:00 +01:00`, `waits` and a designer's function by its name; then `switched off when failed` for a transition [so declared](petritype::TransitionBuilder::switched_off_when_failed); then `waits for launch` for a transition whose firings [wait for their launch](petritype::TransitionBuilder::waits_for_launch); a last line `<paused>` or `<lower, upper>` names the net [parameters](petritype::Param) its transition function is handed, in the function's order, so square brackets mean its guard alone. A `tooltip` has a line for each row the box has, in its order, starting with what the row shows: `Cook: the transition's name`, `×3: auto-concurrency, up to 3 firings reserved, in flight or between tries at once`, `batch 5..10: batch firing: each firing does the transition as many times as fit, from 5 to 10, as one firing`, `10 per thread: 10 calls of its transition function count as one thread against the thread limit, each running on a thread of its own`, `priority 5: holds back transitions of lower priority in this net`, `binding heaviest_two: binding function, which says what a firing takes from each arc marked chosen`, `[open]: guard, which must pass for the transition to be enabled`, `placement route: placement function, which says along which output arc each token goes and in what order they land`, `reads external state: the clock: its guard, a filter, its priority or its binding function reads what the net does not hold, so the net asks again rather than keeping the answer`, `after 30s: timing: due then, counted from the instant it became enabled, and firable no sooner`, `lands by after 5min: net-time deadline: each firing must have landed by then, counted from its launch, or it fails`, `tries 3, waits 1s doubling: tries: a firing's function is started up to 3 times, each try after one that failed or ran out of its real-time limit once the wait is over`, `switched off when failed: a firing that fails, a cancel excepted, switches the transition off`, `waits for launch: a firing chosen is reserved, its tokens taken, and its transition function runs once it is launched`, `<rush>: parameters the transition function reads`. A length, a recheck's interval as a timing's, is written by [`Timing::length_words`](petritype::Timing::length_words): `2h`, `5min`, `90s`, `1500ms`, `0.5ms`, `0s` |
 //! | transition, in flight | `fillcolor=gold, color=darkorange, penwidth=2` (this one is *working*) |
 //! | transition, a firing reserved and none in flight | `fillcolor=lightgoldenrod1`: it waits for someone to [launch](petritype::Net::launch) it and is not working; a highlight outlines it as any other |
@@ -167,11 +168,13 @@ use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 
 use petritype::{
-    ArcInfo, ArcKind, AtMost, Batch, BindingBound, BindingFunction, BindingFunctionInfo, Count,
-    Does, Event, ExternalState, Filter, GuardInfo, Holding, Net, OutputCount, PlaceId, PlaceInfo,
-    PriorityInfo, Reach, Removal, Snapshot, TieBreak, Timing, TokenId, TransitionId,
+    AnyLevel, ArcInfo, ArcKind, AtMost, Batch, BindingBound, BindingFunction, BindingFunctionInfo,
+    Count, Does, Event, ExternalState, Filter, GuardInfo, Holding, Net, OutputCount, PlaceId,
+    PlaceInfo, PriorityInfo, Reach, Removal, Snapshot, TieBreak, Timing, TokenId, TransitionId,
     TransitionInfo,
 };
+
+mod quantity;
 
 /// Anything the renderer can draw: a live [`Net`] or an owned [`Snapshot`].
 ///
@@ -257,6 +260,14 @@ pub trait DotSource {
         let _ = place;
         None
     }
+
+    /// The level of a quantitative place, `None` for any other place, and by
+    /// default.
+    #[doc(hidden)]
+    fn quantity(&self, place: PlaceId) -> Option<AnyLevel> {
+        let _ = place;
+        None
+    }
 }
 
 impl DotSource for Net {
@@ -298,6 +309,10 @@ impl DotSource for Net {
 
     fn holding(&self, place: PlaceId) -> Option<Holding> {
         Some(Net::holding(self, place))
+    }
+
+    fn quantity(&self, place: PlaceId) -> Option<AnyLevel> {
+        Net::any_level(self, place)
     }
 }
 
@@ -860,7 +875,8 @@ fn caption(tie_break: TieBreak, selector: Option<&str>) -> Option<String> {
 /// One place's node statement, `p<index> [...];`: an oval with its name and
 /// tokens; a place that holds nets with a cell for each place of theirs
 /// that a reach of its arcs names (`reached`), a box with rounded corners;
-/// or a subnet place's box with a cell per port.
+/// a circle for a quantitative place; or a subnet place's box with a cell per
+/// port.
 fn place_node(
     source: &impl DotSource,
     style: &Style,
@@ -885,7 +901,7 @@ fn place_node(
         return format!(
             "p{index} [shape=Mrecord, style=filled, fillcolor=lightskyblue, \
              color={colour}, penwidth={penwidth}, label=\"{}\"];",
-            subnet_label(style, info.name, &ports),
+            subnet_label(source, style, info.name, &ports),
         );
     }
     let (colour, penwidth) = if style.highlights_place(id) {
@@ -905,6 +921,18 @@ fn place_node(
     } else {
         "filled"
     };
+    // A quantitative place: a circle that fills as a level where it declares
+    // a capacity.
+    if let Some(level) = source.quantity(id) {
+        let mut label = vec![info.name.to_owned()];
+        label.extend(quantity::lines(&level, true, style.show_tokens));
+        return format!(
+            "p{index} [shape=circle, style={node_style}, {}, color={colour}, penwidth={penwidth}, \
+             label=\"{}\"];",
+            quantity::fill(&level),
+            escape(&label.join("\n")),
+        );
+    }
     // A place that holds nets, with a cell for each place of theirs its arcs
     // reach, at which the arrows of what a transition function puts and
     // removes end.
@@ -1139,11 +1167,13 @@ fn holding_line(holding: Holding) -> Option<String> {
 /// A closed subnet place's label, for `shape=Mrecord` (a box with rounded
 /// corners): the place's name as the title, then one cell per port, in the
 /// subnet's order, with the port's name and, unless the style hides tokens,
-/// its count. The cells are named `port0`, `port1`, ... by position, and an
+/// its count; a quantitative port with its kind and its number alone. The
+/// cells are named `port0`, `port1`, ... by position, and an
 /// arc on a port ends at its cell through that name. Every field is escaped
 /// for a record ([`record_text`]), so the result goes between the quotes as
 /// it is.
 fn subnet_label(
+    source: &impl DotSource,
     style: &Style,
     name: &str,
     ports: &[(PlaceId, PlaceInfo<'_>, &[String])],
@@ -1151,15 +1181,18 @@ fn subnet_label(
     let cells: Vec<String> = ports
         .iter()
         .enumerate()
-        .map(|(position, (_, port, reached))| {
+        .map(|(position, (id, port, reached))| {
             let mut text = port.name.to_owned();
-            for line in limit_lines(port) {
+            let lines = match source.quantity(*id) {
+                Some(level) => quantity::lines(&level, false, style.show_tokens),
+                None => {
+                    let count = style.show_tokens.then(|| port.count.to_string());
+                    limit_lines(port).into_iter().chain(count).collect()
+                }
+            };
+            for line in lines {
                 text.push('\n');
                 text.push_str(&line);
-            }
-            if style.show_tokens {
-                text.push('\n');
-                text.push_str(&port.count.to_string());
             }
             let cell = format!("<port{position}> {}", record_text(&text));
             if reached.is_empty() {

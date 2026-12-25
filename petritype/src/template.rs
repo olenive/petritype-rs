@@ -20,7 +20,7 @@ use serde::de::Error as _;
 use serde::ser::Error as _;
 use serde_json::{Map, Value};
 
-use crate::error::{NetError, TemplateError};
+use crate::error::{CommandError, NetError, TemplateError};
 use crate::ids::FiringId;
 use crate::load::{BUILT_WITH, Form};
 use crate::marking::Marking;
@@ -527,16 +527,21 @@ impl Net {
             return Err(rebuild(otherwise.into()));
         }
         duplicate.clear_counts();
-        duplicate
-            .import_marking(&marking)
-            .map_err(|error| rebuild(error.into()))?;
-        duplicate.copy_settings(self);
-        duplicate.number_firings_by_its_counts();
-        // A clock of its own, a copy of the one the net goes by, which the
-        // nets inside the duplicate go by.
-        duplicate.clock.take_copy_of(&self.clock);
-        // What it waits for starts over on that clock.
-        duplicate.restart_waits();
+        let decoded = duplicate
+            .judge_load(&Form::of_marking(&marking))
+            .map_err(|reasons| rebuild(CommandError::first_of_a_load(reasons).into()))?;
+        duplicate.load(decoded, |duplicate| {
+            duplicate.copy_settings(self);
+            duplicate.number_firings_by_its_counts();
+            // A clock of its own, a copy of the one the net goes by, which
+            // the nets inside the duplicate go by.
+            duplicate.clock.take_copy_of(&self.clock);
+            duplicate.share_clock_in_subnets();
+            // What it waits for starts over on that clock.
+            duplicate.restart_waits();
+            duplicate.forget_setup();
+        });
+        // Nor does its record hold that it was loaded.
         duplicate.forget_setup();
         Ok(duplicate)
     }
@@ -814,9 +819,12 @@ fn restored(template: &str, factory: &Factory, form: &Map<String, Value>) -> Res
     let decoded = net
         .judge_load(&Form::of_saved(form))
         .map_err(|reasons| words_of_a_load(&reasons))?;
-    net.load_form(decoded);
-    net.take_params_as_built(form);
-    net.number_firings_by_its_counts();
+    net.load(decoded, |net| {
+        net.take_params_as_built(form);
+        net.number_firings_by_its_counts();
+        net.forget_setup();
+    });
+    // Nor does its record hold that it was loaded.
     net.forget_setup();
     Ok(net)
 }

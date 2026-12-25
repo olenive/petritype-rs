@@ -643,14 +643,15 @@ impl Queue {
         })
     }
 
-    /// Empties the queue: the start of an import. Arrivals go on from where
-    /// they were.
+    /// Empties the queue, as a load does, and hands out the tokens that were
+    /// there. Arrivals go on from where they were.
     #[cfg(feature = "serde")]
-    pub(crate) fn clear(&mut self) {
-        self.tokens.clear();
+    pub(crate) fn take_all(&mut self) -> impl Iterator<Item = ErasedToken> + use<> {
         self.keys.clear();
         self.stale.clear();
         self.arrivals.clear();
+        let tokens = std::mem::take(&mut self.tokens);
+        tokens.into_iter().map(|(_, value)| value)
     }
 
     /// What is kept beside the token at `at` of its keys; `None` for no such

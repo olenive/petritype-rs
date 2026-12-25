@@ -814,9 +814,7 @@ impl Net {
     /// [`emit`](Net::emit), with what a failure's error said beside its
     /// event.
     pub(crate) fn emit_said(&mut self, make: impl FnOnce() -> Logged) {
-        self.state_counter += 1;
-        self.observation.unlifted += 1;
-        self.keys_due.changed_here();
+        self.count_change();
         // An event outside a change of several is a whole change: what holds
         // after it is noted of its timed transitions before anyone hears of
         // it. Within one, nothing is noted until it is whole.
@@ -827,10 +825,27 @@ impl Net {
         }
     }
 
+    /// Counts a change of this net's own.
+    pub(crate) fn count_change(&mut self) {
+        self.state_counter += 1;
+        self.observation.unlifted += 1;
+        self.keys_due.changed_here();
+    }
+
+    /// Counts here the changes the net one step inside this one that `level`
+    /// leads to made, `lifted`, each one a change, and keeps the keys left to
+    /// work out there for the call here ([`join_due`](Net::join_due)).
+    pub(crate) fn count_lifted(&mut self, lifted: &mut Lifted, level: &Level) {
+        self.join_due(level, lifted.take_due());
+        let count = std::mem::take(&mut lifted.count);
+        self.state_counter += count;
+        self.observation.unlifted += count;
+    }
+
     /// An event built: kept in the record and for the nets around, as each
     /// wants it, and then told, so that an observer that panics loses no
     /// event for the others.
-    fn tell(&mut self, (event, said): Logged) {
+    pub(crate) fn tell(&mut self, (event, said): Logged) {
         enum At {
             Record,
             Pending,
@@ -888,7 +903,7 @@ impl Net {
 
     /// An observer's panic: kept while
     /// [`keeping_panics`](Net::keeping_panics) runs, else let go now.
-    fn observer_panicked(&mut self, panic: Panic) {
+    pub(crate) fn observer_panicked(&mut self, panic: Panic) {
         if self.observation.holding > 0 {
             self.observation
                 .kept
@@ -1035,10 +1050,8 @@ impl Net {
     /// the nets around, as each wants it. An observer's panic goes on once
     /// every event is kept, or is kept while
     /// [`keeping_panics`](Net::keeping_panics) runs.
-    pub(crate) fn lift_in(&mut self, lifted: Lifted, level: &Level) {
-        self.join_due(level, lifted.due);
-        self.state_counter += lifted.count;
-        self.observation.unlifted += lifted.count;
+    pub(crate) fn lift_in(&mut self, mut lifted: Lifted, level: &Level) {
+        self.count_lifted(&mut lifted, level);
         let mut first = None;
         for ((event, said), told) in lifted.events {
             let event = level.wrap(event);

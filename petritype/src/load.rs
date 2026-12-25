@@ -20,7 +20,7 @@ use crate::encapsulated::IMPORT;
 use crate::error::{CommandError, EncapsulatedRefusal, NetError, PathStep, no_key_words};
 use crate::ids::{PlaceId, TransitionId};
 use crate::marking::Marking;
-use crate::nested::Stepping;
+use crate::nested::{Stepping, forget_inner_events};
 use crate::net::{CheckedToken, Net};
 use crate::outside::Way;
 use crate::param::ParamSlot;
@@ -179,7 +179,7 @@ impl<'a> Form<'a> {
 }
 
 /// A form decoded for one net, ready to go in: what [`Net::judge_load`]
-/// makes and [`Net::load_form`] puts in.
+/// makes and [`Net::load`] carries out.
 pub(crate) struct DecodedForm {
     pub(crate) marking: Decoded,
     /// The parameters, by the index of each one's slot.
@@ -827,7 +827,15 @@ impl Net {
         let mut tokens: Vec<ErasedToken> = Vec::with_capacity(given.len());
         for value in given {
             match from_json(value.clone()) {
-                Ok(token) => tokens.push(token.into()),
+                Ok(token) => {
+                    let mut token = token.into();
+                    // What its nets logged while they were being rebuilt is
+                    // setup, as for a seed (DESIGN §9).
+                    if let Some(nested) = meta.nested {
+                        forget_inner_events(nested, &mut token);
+                    }
+                    tokens.push(token);
+                }
                 Err(source) => found.tokens.push(CommandError::Net(NetError::InvalidToken {
                     place,
                     name: meta.name.clone(),

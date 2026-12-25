@@ -3,13 +3,15 @@
 //! feature).
 
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::error::{CommandError, NetError, PathStep};
 use crate::event::Event;
 use crate::ids::{PlaceId, TokenId};
-use crate::load::{Decoded, DecodedForm, Form};
-use crate::nested::forget_inner_events;
+use crate::load::{DecodedForm, Form};
 use crate::net::Net;
+use crate::observe::resume;
+use crate::one_call::into_subnet;
 use crate::place::{ErasedToken, PlaceSlot, Taken};
 
 /// Every place's tokens as JSON, by place name, oldest first: what
@@ -240,6 +242,12 @@ impl Net {
     /// `Resynced`, for all its form sets, which comes
     /// out here first, lifted as an [`Event::Subnet`].
     ///
+    /// Everything is set, here and in every net inside, before anyone is
+    /// told: an observer reads the whole loaded net it is handed, and one
+    /// that [stops on failure](crate::Observing::stop_on_failure) leaves the
+    /// load whole, its panic going on once every observer is told. The
+    /// tokens and parameters replaced are dropped after that.
+    ///
     /// ```
     /// use petritype::{Event, Marking, NetBuilder};
     /// use petritype::serde_json::{self, json};
@@ -344,97 +352,153 @@ impl Net {
         let decoded = self
             .judge_load(&Form::of_marking(marking))
             .map_err(CommandError::first_of_a_load)?;
-        self.load_marking(decoded.marking);
+        self.load(decoded, |_| {});
         Ok(())
     }
 
     // ----- internals ------------------------------------------------------
 
-    /// The write half of [`import_marking`](Net::import_marking): what
-    /// [`judge_load`](Net::judge_load) made, put in, subnets first,
-    /// each lifting its own [`Event::Resynced`], and then this net's: one
-    /// change, noted once whole, before this net's `Resynced` is told.
-    pub(crate) fn load_marking(&mut self, decoded: Decoded) {
-        self.one_change(|net| net.load_tokens(decoded));
-        self.emit(|| Event::Resynced);
+    /// Carries out a load [judged](Net::judge_load): everything it gives is
+    /// set, in this net and in every net inside it, and only then is anyone
+    /// told. What of a designer's runs comes once the load is whole, in this
+    /// order:
+    ///
+    /// 1. the listing of the nets each token loaded carries, which go by
+    ///    this net's clock from here;
+    /// 2. what the timed transitions ask to be noted, their guards and
+    ///    timings, the innermost nets first;
+    /// 3. the observers, told [`Event::Resynced`] of each net, a subnet's
+    ///    in its place's turn and before this net's;
+    /// 4. the `Drop` of the tokens and the parameters' values replaced.
+    ///
+    /// The first panic of an observer that stops on failure, or else of a
+    /// `Drop`, goes on after all of it.
+    ///
+    /// `settle` is what the caller changes besides, before anyone is told:
+    /// of a net built for this load, what a new net starts with.
+    pub(crate) fn load(&mut self, decoded: DecodedForm, settle: impl FnOnce(&mut Net)) {
+        let mut replaced = Vec::new();
+        self.set_form(decoded, &mut replaced);
+        settle(self);
+        self.share_clock_in_subnets();
+        self.note_loaded();
+        let ((), mut first) = self.keeping_panics(Net::tell_loaded);
+        // One by one, so that one that fails keeps no other from its turn.
+        for each in replaced {
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(each))) {
+                first.get_or_insert(panic);
+            }
+        }
+        resume(first);
     }
 
-    /// [`load_marking`](Net::load_marking) but its `Resynced`: the tokens,
-    /// and each subnet's form ([`load_form`](Net::load_form)), one change
-    /// of the subnet.
-    fn load_tokens(&mut self, decoded: Decoded) {
-        // Everything decoded: only now does anything change. The tokens
-        // going out are dropped without a word, nested ones included: the
-        // lifting rules leave nothing in an inner log between calls, so
-        // there is nothing of theirs to lose. Every place is refilled, so
-        // the key index is rebuilt from nothing as the tokens go in (DESIGN
-        // §8.3); a port's tokens are its subnet's to index.
+    /// Sets all that `decoded` gives, here and in every subnet, telling
+    /// nobody, and counts it as one change of each net: the marking, and,
+    /// where they are given, the parameters, switches, stepping rules and
+    /// counts. What was there is added to `replaced`. Nothing of a
+    /// designer's runs.
+    fn set_form(&mut self, decoded: DecodedForm, replaced: &mut Vec<ErasedToken>) {
+        // Every place is refilled, so the key index is rebuilt from nothing
+        // as the tokens go in (DESIGN §8.3); a port's tokens are its
+        // subnet's to index.
         self.index.clear();
-        // Every place refilled: every answer is worked out again.
-        self.mark_all();
-        for (index, tokens) in decoded.tokens.into_iter().enumerate() {
-            let meta = &self.places[index].meta;
-            if meta.window.is_some() || meta.subnet {
+        for (index, tokens) in decoded.marking.tokens.into_iter().enumerate() {
+            let slot = &mut self.places[index];
+            if slot.meta.window.is_some() || slot.meta.subnet {
                 continue;
             }
-            let nested = meta.nested;
-            self.places[index].tokens.clear();
-            let place = PlaceId(index as u32);
-            for (mut token, keys) in tokens {
-                // What an incoming token's inner nets logged while they were
-                // being rebuilt is setup, as for a seed (DESIGN §9).
-                if let Some(nested) = nested {
-                    forget_inner_events(nested, &mut token);
-                }
-                self.insert_read(place, token, keys);
+            replaced.extend(slot.tokens.take_all());
+            for (token, keys) in tokens {
+                self.insert_read(PlaceId(index as u32), token, keys);
             }
         }
-        for (index, decoded) in decoded.subnets {
+        for (index, decoded) in decoded.marking.subnets {
             let place = PlaceId(index as u32);
-            let lent = self.observation.lend(|| PathStep::Subnet { place });
-            let subnet = &mut self.places[index]
-                .subnet
-                .as_deref_mut()
-                .expect("a subnet place holds its subnet")
-                .net;
-            subnet.set_lent(lent);
-            subnet.load_form(decoded);
-            subnet.set_lent(None);
-            let nested_id = subnet.id();
-            let lifted = subnet.take_lifted();
-            self.lift_subnet(place, nested_id, lifted);
+            let subnet = self.loaded_subnet(index);
+            subnet.set_form(decoded, replaced);
+            let level = into_subnet(place, subnet.id());
+            let mut lifted = subnet.take_lifted();
+            self.lift_ports(place);
+            self.count_lifted(&mut lifted, &level);
         }
-        // The nets its tokens carry go by its clock.
+        for (param, value) in decoded.params {
+            replaced.push(self.params[param].replace(value));
+            // What a timing makes of it is worked out again.
+            self.kept.mark_param(param);
+        }
+        for (transition, switched_on) in decoded.switched_on {
+            self.transitions[transition.0 as usize].switched_on = switched_on;
+        }
+        for (place, stepping) in decoded.stepping {
+            self.places[place].meta.stepping = stepping;
+        }
+        if let Some(counts) = decoded.counts {
+            for (slot, counts) in self.transitions.iter_mut().zip(counts) {
+                slot.counts = counts;
+            }
+            // It lives on, so it gives no number again.
+            let after = self.after_its_counts();
+            if after.0 > self.next_firing.0 {
+                self.next_firing = after;
+            }
+        }
+        // Everything was replaced: every answer is worked out again.
+        self.mark_all();
+        self.count_change();
+    }
+
+    /// Has the nets the tokens of this net and of each subnet carry go by
+    /// its clock.
+    pub(crate) fn share_clock_in_subnets(&self) {
+        for slot in &self.places {
+            if let Some(subnet) = slot.subnet.as_deref() {
+                subnet.net.share_clock_in_subnets();
+            }
+        }
         self.share_clock_within();
     }
 
-    /// Puts in a form decoded for this net, one change: its marking, and, where
-    /// they are, its parameters, switches, stepping rules and counts, which its
-    /// [`Event::Resynced`] tells with it.
-    pub(crate) fn load_form(&mut self, decoded: DecodedForm) {
-        self.one_change(|net| {
-            net.load_marking(decoded.marking);
-            for (param, value) in decoded.params {
-                net.params[param].set(value);
+    /// Notes the timed transitions a load reached, each subnet's before
+    /// this net's.
+    fn note_loaded(&self) {
+        for slot in &self.places {
+            if let Some(subnet) = slot.subnet.as_deref() {
+                subnet.net.note_loaded();
             }
-            for (transition, switched_on) in decoded.switched_on {
-                net.transitions[transition.0 as usize].switched_on = switched_on;
+        }
+        self.note_changes();
+    }
+
+    /// Tells [`Event::Resynced`] of each subnet, in place order, each after
+    /// those inside it, and then of this net: a load that is whole, whose
+    /// changes were counted as they were made.
+    fn tell_loaded(&mut self) {
+        for index in 0..self.places.len() {
+            if self.places[index].subnet.is_none() {
+                continue;
             }
-            for (place, stepping) in decoded.stepping {
-                net.places[place].meta.stepping = stepping;
+            let place = PlaceId(index as u32);
+            let lent = self.observation.lend(|| PathStep::Subnet { place });
+            let subnet = self.loaded_subnet(index);
+            subnet.set_lent(lent);
+            let ((), panicked) = subnet.keeping_panics(Net::tell_loaded);
+            subnet.set_lent(None);
+            let level = into_subnet(place, subnet.id());
+            let lifted = subnet.take_lifted();
+            self.lift_in(lifted, &level);
+            if let Some(panic) = panicked {
+                self.observer_panicked(panic);
             }
-            net.mark_all();
-            if let Some(counts) = decoded.counts {
-                for (slot, counts) in net.transitions.iter_mut().zip(counts) {
-                    slot.counts = counts;
-                }
-                // It lives on, so it gives no number again.
-                let after = net.after_its_counts();
-                if after.0 > net.next_firing.0 {
-                    net.next_firing = after;
-                }
-            }
-        });
+        }
+        if self.observed() {
+            self.tell((Event::Resynced, None));
+        }
+    }
+
+    /// The subnet of the subnet place at `index`.
+    fn loaded_subnet(&mut self, index: usize) -> &mut Net {
+        let subnet = self.places[index].subnet.as_deref_mut();
+        &mut subnet.expect("a subnet place holds its subnet").net
     }
 }
 

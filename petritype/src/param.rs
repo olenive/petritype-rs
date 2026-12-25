@@ -253,8 +253,13 @@ impl ParamSlot {
     /// Replaces the value: the one way it changes, so that the key read
     /// from the old one goes with it.
     pub(crate) fn set(&mut self, value: ErasedToken) {
-        self.value = value;
+        self.replace(value);
+    }
+
+    /// [`set`](ParamSlot::set), handing back the value that was there.
+    pub(crate) fn replace(&mut self, value: ErasedToken) -> ErasedToken {
         self.key = OnceLock::new();
+        std::mem::replace(&mut self.value, value)
     }
 
     /// Whether a save must say what the net was built with: whether the

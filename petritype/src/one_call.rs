@@ -783,7 +783,7 @@ fn innermost_first(outer: NetId, due: Vec<Resting>) -> Vec<Resting> {
 }
 
 /// The level that leads into the subnet `id` of the subnet place `place`.
-fn into_subnet(place: PlaceId, id: NetId) -> Level {
+pub(crate) fn into_subnet(place: PlaceId, id: NetId) -> Level {
     Level {
         step: PathStep::Subnet { place },
         id,

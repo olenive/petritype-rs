@@ -107,6 +107,8 @@ beside its firings. Firing it is in `firing.md`.
    program's own.
 9. An observer's failure leaves the change it was told of whole, and
    every other observer is called. By default the net then carries on.
+   A load is whole, in the net and in every net inside it, before any
+   observer is told of it.
 
 ## Saving, loading and duplicating
 

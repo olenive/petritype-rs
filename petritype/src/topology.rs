@@ -117,7 +117,8 @@ pub struct TopologyPlace {
     /// subnet place, unique among that subnet place's ports.
     pub name: String,
     /// The Rust type of its tokens, `std::any::type_name::<T>()`;
-    /// `"<subnet>"` for a subnet place, which holds none.
+    /// `"<subnet>"` for a subnet place, and `"<whole>"` or `"<real>"` for a
+    /// quantitative place, which hold none.
     pub type_name: &'static str,
     /// [`PlaceInfo::serializable`]: whether the place was marked
     /// serializable, and so has a JSON view of its tokens.

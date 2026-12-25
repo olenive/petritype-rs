@@ -85,6 +85,19 @@ pub(crate) const REMOVE: &str = "remove a token from";
 pub(crate) const TAKE: &str = "take tokens out of";
 /// See [`PUT`].
 pub(crate) const REPLACE: &str = "replace a token in";
+/// `act`, one of those above, as a refusal at a quantitative place begins,
+/// which names the call: what is called by a place's id is a command, or
+/// [`Net::remove`].
+pub(crate) fn act_at(act: &str) -> &'static str {
+    match act {
+        ADD => "an Extend at",
+        SET => "a SetTokens at",
+        REPLACE => "a Replace at",
+        TAKE => "a take from",
+        REMOVE => "a removal from",
+        _ => "a put into",
+    }
+}
 /// The act of [`Net::nested_scope`] as a [`NetError::BeingRead`] names it.
 pub(crate) const REACH_INTO: &str = "reach into a token of";
 

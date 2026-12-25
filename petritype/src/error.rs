@@ -186,6 +186,27 @@ pub enum BuildError {
         /// fit, in words.
         why: String,
     },
+    /// What a [quantitative place](crate::NetBuilder::quantitative_place)
+    /// declares contradicts itself. Reported for the first such place in
+    /// declaration order, with every reason: of its minimum, its capacity,
+    /// its initial number and its name, in that order.
+    #[error("quantitative place {place:?}: {}", reasons.join(ALSO))]
+    QuantitativePlaceRefused {
+        /// The place.
+        place: String,
+        /// Each reason, in words.
+        reasons: Vec<String>,
+    },
+    /// Arcs of tokens stand on quantitative places, where no arc is built
+    /// yet. The typed API refuses each when it compiles, since a
+    /// [`QuantityRef`](crate::QuantityRef) is no
+    /// [`PlaceRef`](crate::PlaceRef); this is the check behind that.
+    #[doc(hidden)]
+    #[error("arcs on quantitative places are not built yet: {}", arcs.join(ALSO))]
+    ArcsOnQuantitativePlaces {
+        /// Each such arc, in words.
+        arcs: Vec<String>,
+    },
     /// A place declares a limit no net can keep to: a
     /// [capacity](crate::NetBuilder::capacity) of 0, a
     /// [minimum](crate::NetBuilder::minimum) above its capacity, or either
@@ -3020,6 +3041,37 @@ pub enum NetError {
         /// on. The name is also what a caller has to go and change in the
         /// builder.
         name: String,
+    },
+    /// An act on tokens at a
+    /// [quantitative place](crate::NetBuilder::quantitative_place), which
+    /// holds a number and no tokens, by a call that names the place by its id
+    /// or by a string. Told alone; the net is unchanged. A typed call cannot
+    /// name one, since a [`QuantityRef`](crate::QuantityRef) is no
+    /// [`PlaceRef`](crate::PlaceRef).
+    #[error("{}", quantitative_place_words(place, name, subnet.as_deref(), act))]
+    QuantitativePlace {
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message; the id is the field to match on.
+        name: String,
+        /// For a port of a subnet place, that subnet place's name.
+        subnet: Option<String>,
+        /// What was refused, in the words before the place's name.
+        act: &'static str,
+    },
+    /// An act on a net as a whole that is not built yet for one with a
+    /// quantitative place, whose number it would leave out. The net is
+    /// unchanged.
+    #[doc(hidden)]
+    #[error(
+        "{act} is not built yet for a net with a quantitative place, whose number would be left \
+         out: this one has {}", places.join(", ")
+    )]
+    NotBuiltForQuantities {
+        /// What was asked.
+        act: &'static str,
+        /// Each such place of the net and of its subnets, in words.
+        places: Vec<String>,
     },
     /// [`Net::set_stepping`](crate::Net::set_stepping) was asked to change
     /// the rule of a place that holds no nets, and so has none.
@@ -7590,6 +7642,24 @@ fn value_words(value: &KeyValue) -> String {
         // `1.0`, not the `1` of a whole number.
         KeyValue::Float(value) => format!("{value:?}"),
     }
+}
+
+/// The message of a [`NetError::QuantitativePlace`]. The id is written once,
+/// beside the place's first name, as the other messages write it.
+fn quantitative_place_words(
+    place: &PlaceId,
+    name: &str,
+    subnet: Option<&str>,
+    act: &str,
+) -> String {
+    let (kind, of) = match subnet {
+        None => ("place", String::new()),
+        Some(subnet) => ("port", format!(" of subnet place {subnet:?}")),
+    };
+    format!(
+        "{act} {kind} {name:?} ({place:?}){of} is refused: {kind} {name:?}{of} is a quantitative \
+         place, which holds a number and no tokens"
+    )
 }
 
 /// The message of a [`KeyRefused`], and of each beside it, joined by

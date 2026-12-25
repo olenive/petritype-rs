@@ -1,0 +1,25 @@
+error[E0277]: a port is a place of tokens or a quantitative place, not `SubnetRef`
+ --> tests/ui/fail_port_on_subnet_place.rs:9:12
+  |
+9 |     b.port(level);
+  |       ---- ^^^^^ names no place that may be a port
+  |       |
+  |       required by a bound introduced by this call
+  |
+  = help: the trait `petritype::sealed::PortHandleSealed` is not implemented for `SubnetRef`
+  = note: a subnet place holds a net: mark the ports in the subnet's own definition
+help: the following other types implement trait `petritype::sealed::PortHandleSealed`
+ --> src/ids.rs
+  |
+  | impl<T> crate::sealed::PortHandleSealed for PlaceRef<T> {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `PlaceRef<T>`
+...
+  | impl<Q: crate::quantity::Quantity> crate::sealed::PortHandleSealed for QuantityRef<Q> {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `QuantityRef<Q>`
+note: required by a bound in `NetBuilder::port`
+ --> src/builder/mod.rs
+  |
+  | impl NetBuilder {
+...
+  |     pub fn port(&mut self, place: impl PortHandleSealed) {
+  |                                        ^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::port`

@@ -1,0 +1,236 @@
+//! Quantitative places: which declarations a net is built with, against a
+//! plain reckoning, and that the level of each is one `Level::new` accepts;
+//! and that an act on tokens at one is refused, whatever it is given, and
+//! changes nothing.
+
+use std::any::Any;
+
+use proptest::prelude::*;
+use proptest::test_runner::TestCaseError;
+
+use petritype::{
+    Command, CommandError, Level, LevelRefusal, Net, NetBuilder, NetError, PlaceId, QuantityRef,
+    Query, TokenId,
+};
+
+use crate::common::seeded;
+
+/// The level of the figures `level` has, made by hand.
+macro_rules! by_hand {
+    ($level:expr) => {{
+        let level = $level;
+        Level::new(
+            level.amount,
+            level.out,
+            level.coming,
+            level.minimum,
+            level.capacity,
+            level.available,
+            level.room,
+            level.reading,
+        )
+    }};
+}
+
+fn whole() -> impl Strategy<Value = i64> {
+    prop_oneof![3 => -9_i64..=9, 1 => any::<i64>(), 1 => Just(i64::MIN), 1 => Just(i64::MAX)]
+}
+
+fn real() -> impl Strategy<Value = f64> {
+    prop_oneof![
+        4 => (-30_i32..=30).prop_map(|tenths| f64::from(tenths) / 10.0),
+        1 => proptest::num::f64::ANY,
+        1 => Just(f64::MIN),
+        1 => Just(f64::MAX),
+    ]
+}
+
+/// A net with one place of these figures, or how many reasons refuse it.
+fn declared<Q>(
+    place: impl FnOnce(&mut NetBuilder) -> QuantityRef<Q>,
+) -> Result<(Net, QuantityRef<Q>), usize> {
+    let mut b = NetBuilder::new();
+    let place = place(&mut b);
+    match b.build() {
+        Ok(net) => Ok((net, place)),
+        Err(petritype::BuildError::QuantitativePlaceRefused { reasons, .. }) => Err(reasons.len()),
+        Err(other) => panic!("another refusal: {other}"),
+    }
+}
+
+/// How many reasons refuse a place of these figures, `finite` telling
+/// whether each is.
+fn reasons<Q: PartialOrd + Copy>(
+    minimum: Q,
+    capacity: Option<Q>,
+    number: Q,
+    finite: fn(Q) -> bool,
+) -> usize {
+    let held = capacity.filter(|&capacity| finite(capacity));
+    let endless = [Some(minimum), capacity, Some(number)]
+        .into_iter()
+        .flatten()
+        .filter(|&figure| !finite(figure))
+        .count();
+    let crossed = finite(minimum) && held.is_some_and(|capacity| minimum > capacity);
+    let over = finite(number) && held.is_some_and(|capacity| number > capacity);
+    endless + usize::from(crossed) + usize::from(over)
+}
+
+/// What an act on tokens is, by a call that names the place by its id.
+#[derive(Debug, Clone, Copy)]
+enum Act {
+    Extend,
+    Set,
+    Remove,
+    RemoveCommand,
+    Replace,
+    Query,
+}
+
+fn act() -> impl Strategy<Value = Act> {
+    use Act::{Extend, Query, Remove, RemoveCommand, Replace, Set};
+    prop::sample::select(vec![Extend, Set, Remove, RemoveCommand, Replace, Query])
+}
+
+/// Does `act` at `place` with `given` tokens, numbers or words.
+fn call(net: &mut Net, act: Act, place: PlaceId, given: &[bool], token: u64) -> Option<NetError> {
+    let tokens = || -> Vec<Box<dyn Any + Send + Sync>> {
+        let one = |&number: &bool| -> Box<dyn Any + Send + Sync> {
+            if number {
+                Box::new(3_i64)
+            } else {
+                Box::new("ale".to_owned())
+            }
+        };
+        given.iter().map(one).collect()
+    };
+    let (token, own) = (TokenId::new(token), None);
+    let command = match act {
+        Act::Remove => return net.remove(place, token).err(),
+        Act::Query => return net.query(&Query::new().in_places([place])).err(),
+        Act::Extend => Command::Extend {
+            place,
+            tokens: tokens(),
+            net: own,
+        },
+        Act::Set => Command::SetTokens {
+            place,
+            tokens: tokens(),
+            net: own,
+        },
+        Act::RemoveCommand => Command::Remove {
+            place,
+            token,
+            net: own,
+        },
+        Act::Replace => Command::Replace {
+            place,
+            token,
+            value: Box::new(3_i64),
+            net: own,
+        },
+    };
+    match net.apply(command) {
+        Err(CommandError::Net(refused)) => Some(refused),
+        _ => None,
+    }
+}
+
+proptest! {
+    #![proptest_config(seeded(256))]
+
+    #[test]
+    fn a_place_is_built_where_its_whole_numbers_agree(
+        minimum in whole(), capacity in prop::option::of(whole()), number in whole(),
+    ) {
+        let built = declared(|b| {
+            let place = b.quantitative_place("Stock");
+            b.minimum(place, minimum);
+            if let Some(capacity) = capacity {
+                b.capacity(place, capacity);
+            }
+            b.seed_amount(place, number);
+            place
+        });
+        let expected = reasons(minimum, capacity, number, |_| true);
+        match built {
+            Err(refused) => prop_assert_eq!(refused, expected),
+            Ok((net, place)) => {
+                prop_assert_eq!(expected, 0);
+                let level = net.level(place);
+                prop_assert_eq!((level.minimum, level.capacity, level.amount), (minimum, capacity, number));
+                prop_assert_eq!(by_hand!(level), Ok::<_, LevelRefusal>(level));
+            }
+        }
+    }
+
+    #[test]
+    fn a_place_is_built_where_its_reals_agree(
+        minimum in real(), capacity in prop::option::of(real()), number in real(),
+    ) {
+        let built = declared(|b| {
+            let place = b.quantitative_place("Water");
+            b.minimum(place, minimum);
+            if let Some(capacity) = capacity {
+                b.capacity(place, capacity);
+            }
+            b.seed_amount(place, number);
+            place
+        });
+        let expected = reasons(minimum, capacity, number, f64::is_finite);
+        match built {
+            Err(refused) => prop_assert_eq!(refused, expected),
+            Ok((net, place)) => {
+                prop_assert_eq!(expected, 0);
+                let level = net.level(place);
+                prop_assert_eq!((level.minimum, level.capacity, level.amount), (minimum, capacity, number));
+                prop_assert_eq!(by_hand!(level), Ok::<_, LevelRefusal<f64>>(level));
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_act_on_tokens_changes_nothing(
+        (whole, real, exposed) in (whole(), -30_i32..=30, any::<bool>()),
+        acts in prop::collection::vec(
+            (act(), 0_usize..3, prop::collection::vec(any::<bool>(), 0..3), 0_u64..3),
+            1..12,
+        ),
+    ) {
+        let mut b = NetBuilder::new();
+        let keg = b.quantitative_place("Keg");
+        b.seed_amount(keg, f64::from(real) / 10.0);
+        b.port(keg);
+        let cellar = b.build().expect("a cellar");
+        let mut b = NetBuilder::new();
+        let till = b.quantitative_place("Till");
+        b.seed_amount(till, whole);
+        let shut = b.quantitative_place::<f64>("Shut");
+        b.port(shut);
+        if exposed {
+            b.exposed();
+        }
+        let orders = b.place::<i64>("Orders");
+        b.seed(orders, [1, 2]);
+        let place = b.subnet_place("Cellar", cellar);
+        let mut net = b.build().expect("a tavern");
+        net.record_events(true);
+        let keg = PlaceId::new(place.id().index() + 1);
+        let places = [till.id(), shut.id(), keg];
+        let levels = places.map(|place| net.any_level(place));
+        prop_assert!(levels.iter().all(Option::is_some));
+        let counter = net.state_counter();
+        for (act, at, given, token) in acts {
+            let refused = call(&mut net, act, places[at], &given, token);
+            let refused = refused.ok_or_else(|| TestCaseError::fail("not refused"))?;
+            prop_assert!(
+                matches!(&refused, NetError::QuantitativePlace { place, .. } if *place == places[at]),
+                "{:?}", refused
+            );
+            prop_assert_eq!(places.map(|place| net.any_level(place)), levels);
+            prop_assert_eq!((net.count(orders.id()), net.state_counter()), (2, counter));
+            prop_assert_eq!(net.drain_events().count(), 0);
+        }
+    }
+}

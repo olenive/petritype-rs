@@ -214,7 +214,10 @@ impl NetBuilder {
     /// [`port`](NetBuilder::port) given a port of a subnet place, and
     /// [`BuildError::PortOption`] for a [`key`](NetBuilder::key), a
     /// [`style`](NetBuilder::style) or another option that says what a
-    /// place is, given to such a port. Then the names:
+    /// place is, given to such a port. Then
+    /// [`BuildError::QuantitativePlaceRefused`] for the first
+    /// [quantitative place](NetBuilder::quantitative_place) whose declaration
+    /// contradicts itself, telling every reason. Then the names:
     /// [`BuildError::EmptyName`] for the first name
     /// given as the empty string, of a place, a subnet place, a key, a
     /// transition, a group, a control, a parameter or a
@@ -324,6 +327,7 @@ impl NetBuilder {
         if let Some(problem) = self.port_problem.take() {
             return Err(problem);
         }
+        crate::quantity_place::settle_all(&mut self.places)?;
         // No name is the empty string: before the duplicates, since a name
         // given twice as "" is a duplicate as well.
         if let Some(what) = self.empty_name() {
@@ -361,6 +365,7 @@ impl NetBuilder {
             }
         }
         self.check_limits()?;
+        self.check_no_arcs_on_quantities()?;
 
         let mut seen = HashSet::with_capacity(self.transitions.len());
         // Each transition's guard checked, found below with its other
@@ -1329,6 +1334,31 @@ impl NetBuilder {
         Ok(())
     }
 
+    /// Refuses every arc that stands on a quantitative place: none is built
+    /// yet. The typed API cannot make one, so this is the check behind that.
+    fn check_no_arcs_on_quantities(&self) -> Result<(), BuildError> {
+        let mut arcs = Vec::new();
+        for slot in &self.transitions {
+            let inputs = slot.inputs.iter().map(|(place, _)| place);
+            let inputs = inputs.zip(&slot.input_names).map(|each| ("input", each));
+            let outputs = slot.outputs.iter().zip(&slot.output_names);
+            for (way, (&place, arc)) in inputs.chain(outputs.map(|each| ("output", each))) {
+                if self.places[place.0 as usize].meta.quantity.is_some() {
+                    let on = crate::quantity_place::place_words(&self.places, place);
+                    let transition = &slot.name;
+                    arcs.push(format!(
+                        "{way} arc {arc:?} of transition {transition:?} is on {on}"
+                    ));
+                }
+            }
+        }
+        if arcs.is_empty() {
+            Ok(())
+        } else {
+            Err(BuildError::ArcsOnQuantitativePlaces { arcs })
+        }
+    }
+
     fn group_error(&self, problem: GroupProblem) -> BuildError {
         let group = |index: u32| self.groups[index as usize].clone();
         match problem {
@@ -2273,6 +2303,43 @@ mod tests {
                     if transition == "Look" && arc == "garage" && place == "Garages"
             ),
             "{error}"
+        );
+    }
+
+    /// An arc on a quantitative place cannot be written with the typed API,
+    /// since a `QuantityRef` is no `PlaceRef`, so the check behind that is
+    /// asked with handles made in here.
+    #[test]
+    fn every_arc_on_a_quantitative_place_is_refused_at_once() {
+        use crate::{InhibitorArc, ReadArc, TakeArc};
+
+        let mut b = NetBuilder::new();
+        let keg = b.quantitative_place::<f64>("Keg");
+        b.port(keg);
+        let cellar = b.build().expect("a cellar");
+
+        let mut b = NetBuilder::new();
+        let water = b.quantitative_place::<f64>("Water");
+        let cellar = b.subnet_place("Cellar", cellar);
+        let mixed = b.place::<f64>("Mixed");
+        let forged = |place| PlaceRef::<f64>::new(b.id(), place);
+        let (water, keg) = (forged(water.id()), forged(PlaceId(cellar.id().0 + 1)));
+        b.transition(
+            "Mix",
+            (
+                TakeArc::new(water).named("water"),
+                ReadArc::new(keg).named("keg"),
+            ),
+            (mixed.named("mixed"), water.named("back")),
+            |water: Lent<f64>, keg: &f64| (*water, *keg),
+        )
+        .inhibitor(InhibitorArc::new(water).named("full"));
+        assert_eq!(
+            b.build().expect_err("no arc is built yet").to_string(),
+            "arcs on quantitative places are not built yet: input arc \"water\" of transition \
+             \"Mix\" is on place \"Water\"; also, input arc \"keg\" of transition \"Mix\" is on port \
+             \"Keg\" of subnet place \"Cellar\"; also, input arc \"full\" of transition \"Mix\" is on \
+             place \"Water\"; also, output arc \"back\" of transition \"Mix\" is on place \"Water\""
         );
     }
 

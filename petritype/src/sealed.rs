@@ -323,6 +323,16 @@ pub trait PlaceHandleSealed {
     fn handle(&self) -> (PlaceId, NetId);
 }
 
+/// A handle whose place may be a port
+/// ([`NetBuilder::port`](crate::NetBuilder::port)): any but a subnet
+/// place's.
+#[diagnostic::on_unimplemented(
+    message = "a port is a place of tokens or a quantitative place, not `{Self}`",
+    label = "names no place that may be a port",
+    note = "a subnet place holds a net: mark the ports in the subnet's own definition"
+)]
+pub trait PortHandleSealed: PlaceHandleSealed {}
+
 /// The engine half of [`GuardFn`](crate::GuardFn): the function erased.
 pub trait GuardFnSealed<Names, Args> {
     /// Wraps the function, once, when the guard is made: the wrapper takes

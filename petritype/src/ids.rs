@@ -398,41 +398,85 @@ impl<T> PlaceRef<T> {
     }
 }
 
-impl<T> Clone for PlaceRef<T> {
-    fn clone(&self) -> Self {
-        *self
+/// A handle to a quantitative place, returned by
+/// [`NetBuilder::quantitative_place`](crate::NetBuilder::quantitative_place):
+/// a place that holds one number, an `i64` or an `f64` as `Q` says.
+///
+/// The place holds no tokens, so this is not a [`PlaceRef`]: no arc of
+/// tokens and no call that puts, takes or reads tokens can name it, and that
+/// is a compile error. [`Net::level`](crate::Net::level) reads the place.
+/// Like a `PlaceRef` it carries the [`NetId`] of the net that handed it out.
+pub struct QuantityRef<Q> {
+    pub(crate) place: PlaceId,
+    pub(crate) net: NetId,
+    marker: PhantomData<fn() -> Q>,
+}
+
+impl<Q> QuantityRef<Q> {
+    /// Wraps a raw id. Only the builder knows that `place` really is a
+    /// quantitative place of `Q` in the net `net`.
+    pub(crate) fn new(net: NetId, place: PlaceId) -> Self {
+        QuantityRef {
+            place,
+            net,
+            marker: PhantomData,
+        }
+    }
+
+    /// The erased id of this place, for the read API.
+    pub fn id(self) -> PlaceId {
+        self.place
+    }
+
+    /// The net this handle belongs to, as in [`Net::id`](crate::Net::id).
+    pub fn net(self) -> NetId {
+        self.net
     }
 }
 
-impl<T> Copy for PlaceRef<T> {}
+/// What a handle that names its place's type implements whatever that type
+/// is.
+macro_rules! typed_handle {
+    ($handle:ident) => {
+        impl<T> Clone for $handle<T> {
+            fn clone(&self) -> Self {
+                *self
+            }
+        }
 
-impl<T> fmt::Debug for PlaceRef<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("PlaceRef")
-            .field(&self.place)
-            .field(&self.net)
-            .field(&std::any::type_name::<T>())
-            .finish()
-    }
+        impl<T> Copy for $handle<T> {}
+
+        impl<T> fmt::Debug for $handle<T> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_tuple(stringify!($handle))
+                    .field(&self.place)
+                    .field(&self.net)
+                    .field(&std::any::type_name::<T>())
+                    .finish()
+            }
+        }
+
+        /// Two handles are the same handle only if they point at the same
+        /// place *of the same net*: the index alone is not an identity,
+        /// because every net numbers its places from zero.
+        impl<T> PartialEq for $handle<T> {
+            fn eq(&self, other: &Self) -> bool {
+                self.place == other.place && self.net == other.net
+            }
+        }
+
+        impl<T> Eq for $handle<T> {}
+
+        impl<T> Hash for $handle<T> {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                self.place.hash(state);
+                self.net.hash(state);
+            }
+        }
+    };
 }
-
-/// Two handles are the same handle only if they point at the same place *of
-/// the same net*: the index alone is not an identity, because every net
-/// numbers its places from zero.
-impl<T> PartialEq for PlaceRef<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.place == other.place && self.net == other.net
-    }
-}
-
-impl<T> Eq for PlaceRef<T> {}
-
-impl<T> Hash for PlaceRef<T> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.place.hash(state);
-        self.net.hash(state);
-    }
-}
+typed_handle!(PlaceRef);
+typed_handle!(QuantityRef);
 
 /// A handle to a subnet place, returned by
 /// [`NetBuilder::subnet_place`](crate::NetBuilder::subnet_place).
@@ -527,14 +571,22 @@ impl fmt::Debug for GroupRef {
 }
 
 /// A handle to a place of a net being built, whatever it holds: a
-/// [`PlaceRef`] or a [`SubnetRef`]. It is what
+/// [`PlaceRef`], a [`SubnetRef`] or a [`QuantityRef`]. It is what
 /// [`NetBuilder::stepping`](crate::NetBuilder::stepping) and
 /// [`NetBuilder::in_group`](crate::NetBuilder::in_group) take, since both a
 /// place whose tokens carry nets and a subnet place have a rule, and any
-/// place may be in a group.
+/// place may be in a group; and
+/// [`NetBuilder::capacity`](crate::NetBuilder::capacity) and
+/// [`NetBuilder::minimum`](crate::NetBuilder::minimum), each a
+/// [`Number`](PlaceHandle::Number).
 ///
-/// Sealed: the two handles are the only implementations.
-pub trait PlaceHandle: crate::sealed::PlaceHandleSealed {}
+/// Sealed: the three handles are the only implementations.
+pub trait PlaceHandle: crate::sealed::PlaceHandleSealed {
+    /// What the place's limits are declared in: a `u32`, a number of tokens,
+    /// or at a [quantitative place](crate::NetBuilder::quantitative_place)
+    /// the type of its number, `i64` or `f64`.
+    type Number: crate::quantity_place::LimitNumber;
+}
 
 impl<T> crate::sealed::PlaceHandleSealed for PlaceRef<T> {
     fn handle(&self) -> (PlaceId, NetId) {
@@ -542,7 +594,11 @@ impl<T> crate::sealed::PlaceHandleSealed for PlaceRef<T> {
     }
 }
 
-impl<T> PlaceHandle for PlaceRef<T> {}
+impl<T> PlaceHandle for PlaceRef<T> {
+    type Number = u32;
+}
+
+impl<T> crate::sealed::PortHandleSealed for PlaceRef<T> {}
 
 impl crate::sealed::PlaceHandleSealed for SubnetRef {
     fn handle(&self) -> (PlaceId, NetId) {
@@ -550,7 +606,21 @@ impl crate::sealed::PlaceHandleSealed for SubnetRef {
     }
 }
 
-impl PlaceHandle for SubnetRef {}
+impl PlaceHandle for SubnetRef {
+    type Number = u32;
+}
+
+impl<Q: crate::quantity::Quantity> crate::sealed::PlaceHandleSealed for QuantityRef<Q> {
+    fn handle(&self) -> (PlaceId, NetId) {
+        (self.place, self.net)
+    }
+}
+
+impl<Q: crate::quantity::Quantity> PlaceHandle for QuantityRef<Q> {
+    type Number = Q;
+}
+
+impl<Q: crate::quantity::Quantity> crate::sealed::PortHandleSealed for QuantityRef<Q> {}
 
 /// What a method says when it is handed a place from another net.
 ///

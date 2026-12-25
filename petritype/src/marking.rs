@@ -148,6 +148,7 @@ impl Net {
     /// template built, or whose own save refused, carrying why with every
     /// reason of the subnet's.
     pub fn export_marking(&self) -> Result<Marking, NetError> {
+        self.check_built_for_quantities("saving the marking")?;
         let mut marking = Marking::new();
         let mut refused = Vec::new();
         for (index, slot) in self.places.iter().enumerate() {
@@ -349,6 +350,7 @@ impl Net {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn import_marking(&mut self, marking: &Marking) -> Result<(), CommandError> {
+        self.check_built_for_quantities("loading a marking")?;
         let decoded = self
             .judge_load(&Form::of_marking(marking))
             .map_err(CommandError::first_of_a_load)?;

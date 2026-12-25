@@ -310,6 +310,12 @@
 //!   ([`Parameter`]). Parameters are not nodes: they are in no [`ArcInfo`],
 //!   and appear in a diagram only as the names on
 //!   [`TransitionInfo::param_names`].
+//! - A quantitative place, declared with
+//!   [`NetBuilder::quantitative_place`], holds one number in place of
+//!   tokens, an `i64` or an `f64`: its [`QuantityRef`] is no [`PlaceRef`],
+//!   so no arc or call of tokens takes it, and [`Net::level`] reads it. No
+//!   arc stands on one yet, and a net that holds one is not copied, saved,
+//!   loaded or served by the runner.
 //! - [`Net::snapshot`] is the net's state, owned and independent: the
 //!   marking, the switches, the in-flight set, the parameters and the
 //!   counters, for a renderer on another thread or a test comparing two
@@ -600,6 +606,7 @@ mod place;
 mod placement;
 pub mod priority;
 mod quantity;
+mod quantity_place;
 mod reach;
 #[cfg(feature = "serde")]
 mod read_back;
@@ -669,7 +676,8 @@ pub use firing::{
 pub use firing_info::{AskFiring, FiringInfo};
 pub use guard::{ArcKey, Guard, GuardFn, GuardFunction, GuardInfo};
 pub use ids::{
-    FiringId, GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, SubnetRef, TokenId, TransitionId,
+    FiringId, GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, QuantityRef, SubnetRef, TokenId,
+    TransitionId,
 };
 pub use keys::{KeyInfo, KeyKind, KeyType, KeyValue, Keys, Match};
 pub use lent::{CarryOn, Lent, Out, PassOn, PassOnAll};
@@ -687,6 +695,10 @@ pub use placement::{Placement, PlacementError, PlacementFunction, WithPlacementF
 pub use priority::{
     Offered, Priority, PriorityFn, PriorityFunction, PriorityInfo, Selector, SelectorFn,
 };
+#[doc(hidden)]
+pub use quantity::text_of_a_real;
+#[doc(hidden)]
+pub use quantity_place::AnyLevel;
 pub use reach::{Reach, Removal};
 pub use routing::{Either, RoutedOutput};
 pub use said::NetMention;

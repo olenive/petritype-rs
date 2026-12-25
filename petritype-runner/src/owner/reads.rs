@@ -548,6 +548,9 @@ impl Owner {
     pub(super) fn state(&self, target: &Target, token_limit: usize) -> Result<State, RpcError> {
         let view = self.view(target)?;
         let net = view.net;
+        // A net a host serves, or one that arrived since the load.
+        net.check_sent_over_the_wire()
+            .map_err(|refused| RpcError::core(CoreError::Net(&refused)))?;
         // Each priority as its binding gives it, left out where there is
         // none and where it cannot be told (§5.2): a function that panics or
         // answers what is not a finite number, whose transition is then

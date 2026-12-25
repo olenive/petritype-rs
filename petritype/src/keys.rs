@@ -37,6 +37,7 @@ use crate::ids::{PlaceId, TokenId};
 use crate::net::Net;
 use crate::param::ParamSlot;
 use crate::place::PlaceSlot;
+use crate::quantity_place::check_holds_tokens;
 
 // ----- values and keys --------------------------------------------------------
 
@@ -710,10 +711,11 @@ impl Net {
     /// # Errors
     ///
     /// [`NetError::NoSuchPlace`] if [`Query::places`] names a place this
-    /// net does not have, and [`NetError::FilterRefused`] for what a filter
+    /// net does not have, [`NetError::QuantitativePlace`] if it names one
+    /// that holds a number and no tokens, and [`NetError::FilterRefused`] for what a filter
     /// is refused on a place it is asked of ([`FilterRefusal`](crate::FilterRefusal)),
     /// a filter over all among them, which has no meaning in a query.
-    /// Nothing is read in either case.
+    /// Nothing is read in any of these cases.
     pub fn query(&self, query: &Query) -> Result<Vec<Match>, NetError> {
         check_query(&self.places, &self.params, query)?;
         Ok(self.query_indexed(query))
@@ -837,6 +839,7 @@ impl Net {
         let Some(slot) = self.places.get(place.0 as usize) else {
             return Ok(None);
         };
+        self.check_holds_tokens(place, ASKING)?;
         filter
             .refusal(false)
             .and_then(|()| filter.refusal_on(&slot.meta, &self.params))
@@ -913,6 +916,10 @@ fn value_at(slot: &PlaceSlot, at: usize, position: usize) -> Option<KeyValue> {
     slot.keys_at(at)?[position].clone()
 }
 
+/// What a question about the tokens of a named place is called where it is
+/// refused.
+const ASKING: &str = "asking for the tokens of";
+
 /// What a query is refused for, before it reads a token:
 /// [`NetError::NoSuchPlace`] for the first place it names that is not
 /// there; then [`NetError::FilterRefused`] for what its filter is refused
@@ -929,6 +936,9 @@ pub(crate) fn check_query(
         && let Some(&place) = named.iter().find(|place| place.0 as usize >= places.len())
     {
         return Err(NetError::NoSuchPlace { place });
+    }
+    for &place in query.places.iter().flatten() {
+        check_holds_tokens(places, place, ASKING)?;
     }
     let Some(filter) = &query.filter else {
         return Ok(());

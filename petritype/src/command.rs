@@ -573,6 +573,7 @@ impl Net {
             }
             Command::Remove { place, token, net } => {
                 self.own_place(place, net)?;
+                self.check_holds_tokens(place, "a Remove at")?;
                 self.remove(place, token)?;
             }
             Command::Replace {
@@ -748,7 +749,7 @@ impl Command {
         let made_for = Some(net.id());
         match command {
             JsonCommand::Extend { place, tokens } => {
-                let place = place_id(net, &place)?;
+                let place = place_of_tokens(net, &place, "an Extend at")?;
                 Ok(Command::Extend {
                     place,
                     tokens: decode_all(net, (place, ADD), tokens, Leaving::None)?,
@@ -756,7 +757,7 @@ impl Command {
                 })
             }
             JsonCommand::SetTokens { place, tokens } => {
-                let place = place_id(net, &place)?;
+                let place = place_of_tokens(net, &place, "a SetTokens at")?;
                 Ok(Command::SetTokens {
                     place,
                     tokens: decode_all(net, (place, SET), tokens, Leaving::All)?,
@@ -764,7 +765,7 @@ impl Command {
                 })
             }
             JsonCommand::Remove { place, token } => Ok(Command::Remove {
-                place: place_id(net, &place)?,
+                place: place_of_tokens(net, &place, "a Remove at")?,
                 token,
                 net: made_for,
             }),
@@ -773,7 +774,7 @@ impl Command {
                 token,
                 value,
             } => {
-                let place = place_id(net, &place)?;
+                let place = place_of_tokens(net, &place, "a Replace at")?;
                 let mut decoded =
                     decode_all(net, (place, REPLACE), vec![value], Leaving::One(token))?;
                 Ok(Command::Replace {
@@ -853,7 +854,7 @@ impl Command {
                 tokens,
                 net: made_for,
             } => Ok(JsonCommand::Extend {
-                place: place_name(net, *place, *made_for)?,
+                place: place_name(net, *place, *made_for, "an Extend at")?,
                 tokens: encode_all(net, *place, tokens)?,
             }),
             Command::SetTokens {
@@ -861,7 +862,7 @@ impl Command {
                 tokens,
                 net: made_for,
             } => Ok(JsonCommand::SetTokens {
-                place: place_name(net, *place, *made_for)?,
+                place: place_name(net, *place, *made_for, "a SetTokens at")?,
                 tokens: encode_all(net, *place, tokens)?,
             }),
             Command::Remove {
@@ -869,7 +870,7 @@ impl Command {
                 token,
                 net: made_for,
             } => Ok(JsonCommand::Remove {
-                place: place_name(net, *place, *made_for)?,
+                place: place_name(net, *place, *made_for, "a Remove at")?,
                 token: *token,
             }),
             Command::Replace {
@@ -878,7 +879,7 @@ impl Command {
                 value,
                 net: made_for,
             } => Ok(JsonCommand::Replace {
-                place: place_name(net, *place, *made_for)?,
+                place: place_name(net, *place, *made_for, "a Replace at")?,
                 token: *token,
                 value: encode_all(net, *place, std::slice::from_ref(value))?
                     .pop()
@@ -1001,11 +1002,14 @@ impl From<CommandError> for Unread {
 
 /// The id of a named place, or [`CommandError::NoSuchPlaceName`].
 #[cfg(feature = "serde")]
-fn place_id(net: &Net, name: &str) -> Result<PlaceId, CommandError> {
-    net.place_named(name)
+fn place_of_tokens(net: &Net, name: &str, act: &'static str) -> Result<PlaceId, CommandError> {
+    let place = net
+        .place_named(name)
         .ok_or_else(|| CommandError::NoSuchPlaceName {
             name: name.to_owned(),
-        })
+        })?;
+    net.check_holds_tokens(place, act)?;
+    Ok(place)
 }
 
 /// The id of a named transition, or [`CommandError::NoSuchTransitionName`].
@@ -1079,8 +1083,14 @@ fn param_wire(
 /// or [`CommandError::PortNotNamed`] for a window, which a name alone does
 /// not name.
 #[cfg(feature = "serde")]
-fn place_name(net: &Net, place: PlaceId, made_for: Option<NetId>) -> Result<String, CommandError> {
+fn place_name(
+    net: &Net,
+    place: PlaceId,
+    made_for: Option<NetId>,
+    act: &'static str,
+) -> Result<String, CommandError> {
     net.own_place(place, made_for)?;
+    net.check_holds_tokens(place, act)?;
     let slot = net
         .places
         .get(place.0 as usize)

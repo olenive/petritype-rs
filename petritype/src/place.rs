@@ -12,6 +12,7 @@ use crate::index::KeyValues;
 use crate::keys::KeysVtable;
 use crate::nested::{NestedVtable, Stepping};
 use crate::net::Net;
+use crate::quantity_place::{AnyQuantity, QuantityKind};
 use crate::style::{PlaceStyle, StyleFn};
 
 /// A token as the net stores it: type-erased, behind a pointer that can be
@@ -200,9 +201,42 @@ pub(crate) struct PlaceMeta {
     /// ([`NetBuilder::minimum`](crate::NetBuilder::minimum)): 0 unless
     /// declared. A window has its port's.
     pub(crate) minimum: u32,
+    /// Which number the place holds in place of tokens, for a quantitative
+    /// place ([`NetBuilder::quantitative_place`](crate::NetBuilder::quantitative_place));
+    /// `None` for every other. Its limits are kept with its number, in its
+    /// slot, and not in the two fields above. A window has its port's.
+    pub(crate) quantity: Option<QuantityKind>,
 }
 
 impl PlaceMeta {
+    /// The metadata of a place that declares nothing beyond its name and
+    /// holds no tokens: `type_name` and `type_id` are stand-ins.
+    pub(crate) fn new(name: String, type_name: &'static str, type_id: TypeId) -> PlaceMeta {
+        PlaceMeta {
+            name,
+            type_name,
+            type_id,
+            debug: |_| String::new(),
+            clone: None,
+            #[cfg(feature = "serde")]
+            to_json: None,
+            #[cfg(feature = "serde")]
+            from_json: None,
+            nested: None,
+            stepping: Stepping::InnerFirst,
+            keys: None,
+            style: None,
+            place_style: None,
+            subnet: false,
+            window: None,
+            port: false,
+            group: None,
+            capacity: None,
+            minimum: 0,
+            quantity: None,
+        }
+    }
+
     /// Whether the place holds nets that this net steps, and so has a
     /// [`Stepping`] rule: a place declared with
     /// [`place_nested`](crate::NetBuilder::place_nested), whose tokens carry
@@ -264,6 +298,7 @@ impl fmt::Debug for PlaceMeta {
             .field("group", &self.group)
             .field("capacity", &self.capacity)
             .field("minimum", &self.minimum)
+            .field("quantity", &self.quantity)
             .finish_non_exhaustive()
     }
 }
@@ -286,6 +321,9 @@ pub(crate) struct PlaceSlot {
     /// The subnet of a subnet place, boxed so that every other place pays
     /// one pointer for it; `None` for every other place.
     pub(crate) subnet: Option<Box<Subnet>>,
+    /// What a quantitative place declares and holds, boxed as `subnet` is;
+    /// `None` for every other place, a window among them.
+    pub(crate) quantity: Option<Box<AnyQuantity>>,
 }
 
 /// A token a firing in flight took, as its place keeps it.
@@ -437,6 +475,7 @@ impl PlaceSlot {
             taken: Vec::new(),
             coming: 0,
             subnet,
+            quantity: None,
         }
     }
 
@@ -531,6 +570,8 @@ impl PlaceSlot {
             coming: 0,
             // A subnet place records no cloner, so it never gets this far.
             subnet: None,
+            // Nor does a quantitative place.
+            quantity: None,
         })
     }
 }
@@ -970,6 +1011,9 @@ impl fmt::Debug for PlaceSlot {
             .field("count", &self.tokens.len());
         if let Some(subnet) = &self.subnet {
             out.field("subnet", &subnet.net.id());
+        }
+        if let Some(quantity) = &self.quantity {
+            out.field("quantity", quantity);
         }
         out.finish()
     }

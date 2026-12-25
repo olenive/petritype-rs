@@ -636,7 +636,8 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         NetError::UnknownTransition { .. } => unknown(error, "transition"),
         NetError::NotInFlight { transition, name } => plain(error, &[beside(name, transition)]),
         NetError::NotDue(refused) => plain(error, &[beside(&refused.name, &refused.transition)]),
-        NetError::NoClonePlace { place, name }
+        NetError::QuantitativePlace { place, name, .. }
+        | NetError::NoClonePlace { place, name }
         | NetError::NotNested { place, name }
         | NetError::NotSubnet { place, name } => plain(error, &[beside(name, place)]),
         #[cfg(feature = "serde")]

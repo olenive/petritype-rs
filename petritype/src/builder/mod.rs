@@ -60,8 +60,8 @@ use crate::erased::RoutingProblem;
 use crate::error::BuildError;
 use crate::firing::TieBreak;
 use crate::ids::{
-    GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, SubnetRef, TransitionId, foreign_group,
-    foreign_place,
+    GroupRef, NetId, PlaceHandle, PlaceId, PlaceRef, QuantityRef, SubnetRef, TransitionId,
+    foreign_group, foreign_place,
 };
 use crate::nested::{Nested, NestedVtable, Stepping};
 use crate::net::Net;
@@ -70,8 +70,10 @@ use crate::place::{
     CloneFn, DebugFn, ErasedToken, PlaceMeta, PlaceSlot, Queue, SUBNET_TYPE_NAME, Subnet,
     SubnetMarker, Window, clone_of, debug_of,
 };
+use crate::quantity::Quantity;
+use crate::quantity_place;
 use crate::sealed::{
-    ArcTupleSealed, AsyncTransitionFnSealed, PlaceTupleSealed, TransitionFnSealed,
+    ArcTupleSealed, AsyncTransitionFnSealed, PlaceTupleSealed, PortHandleSealed, TransitionFnSealed,
 };
 use crate::style::{PlaceStyle, Style, TokenStyle, style_fn};
 use crate::transition::{ArgSource, TransitionBuilder, TransitionSlot};
@@ -316,6 +318,69 @@ impl NetBuilder {
         self.insert::<T>(name.into(), None)
     }
 
+    /// Declares a quantitative place: a place that holds one number in place
+    /// of tokens, a stock, a level or a balance. `Q` is `i64`, a whole
+    /// number, or `f64`, a finite real, and no other type.
+    ///
+    /// It holds 0 unless [`seed_amount`](NetBuilder::seed_amount) gives it
+    /// another number. A [`capacity`](NetBuilder::capacity) and a
+    /// [`minimum`](NetBuilder::minimum) may bound it, numbers of its own
+    /// type, either of which may be below 0. It may be a
+    /// [`port`](NetBuilder::port) and in a [group](NetBuilder::in_group). It
+    /// has no token type, keys, style or stepping rule, and its name is
+    /// unique among the net's places of every kind. [`Net::level`] reads it.
+    ///
+    /// ```
+    /// use petritype::NetBuilder;
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let water = b.quantitative_place::<f64>("Water");
+    /// b.seed_amount(water, 1.5);
+    /// b.capacity(water, 2.0);
+    /// b.minimum(water, 0.5);
+    /// let account = b.quantitative_place::<i64>("Account");
+    /// b.minimum(account, -500);
+    /// let net = b.build()?;
+    ///
+    /// assert_eq!((net.level(water).available, net.level(water).room), (1.0, Some(0.5)));
+    /// assert_eq!(net.level(account).available, 500);
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
+    ///
+    /// No arc stands on one yet, and a net that holds one is not copied,
+    /// saved, loaded or served by the protocol runner: each is refused,
+    /// saying so.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::QuantitativePlaceRefused`] from
+    /// [`build`](NetBuilder::build) for a declaration that contradicts
+    /// itself, telling every reason: a minimum or a capacity that is not
+    /// finite, or a minimum above the capacity; an initial number that is not
+    /// finite or is above the capacity, which 0 is where the capacity is
+    /// below 0; and an empty name. The call itself is infallible, as the
+    /// per-place options are.
+    pub fn quantitative_place<Q: Quantity>(&mut self, name: impl Into<String>) -> QuantityRef<Q> {
+        let id = PlaceId(self.places.len() as u32);
+        self.places.push(quantity_place::slot_for::<Q>(name.into()));
+        self.seeds.push(Vec::new());
+        QuantityRef::new(self.net, id)
+    }
+
+    /// Gives a [quantitative place](NetBuilder::quantitative_place) its
+    /// initial number, 0 unless given. It is within the place's capacity and
+    /// may be below its minimum. A second call replaces the first.
+    ///
+    /// As [`seed`](NetBuilder::seed) it is setup, not change.
+    ///
+    /// # Panics
+    ///
+    /// If `place` came from a different builder.
+    pub fn seed_amount<Q: Quantity>(&mut self, place: QuantityRef<Q>, amount: Q) {
+        let index = self.index_of_erased(place.id(), place.net(), "seed_amount");
+        quantity_place::seed(&mut self.places[index], amount);
+    }
+
     /// Declares a place whose tokens carry Petri nets of their own: inner
     /// nets, which the engine runs, reads and reports on through the token.
     ///
@@ -390,7 +455,8 @@ impl NetBuilder {
     /// Marks a place of this net as a *port*: a place where tokens enter it
     /// from outside. A net around this one, holding it in a
     /// [subnet place](NetBuilder::subnet_place), reaches its ports with its
-    /// own arcs; every other place stays out of its reach.
+    /// own arcs; every other place stays out of its reach. `place` is a
+    /// [`PlaceRef`] or a [`QuantityRef`].
     ///
     /// A port is an ordinary place here, or one whose tokens carry nets;
     /// marking one changes nothing about how this net uses it. Direction
@@ -437,8 +503,9 @@ impl NetBuilder {
     /// # Panics
     ///
     /// If `place` came from a different builder.
-    pub fn port<T: 'static>(&mut self, place: PlaceRef<T>) {
-        let index = self.index_of(place, "port");
+    pub fn port(&mut self, place: impl PortHandleSealed) {
+        let (place, net) = place.handle();
+        let index = self.index_of_erased(place, net, "port");
         let meta = &self.places[index].meta;
         if let Some(window) = meta.window {
             let problem = BuildError::PortIsSubnetPlace {
@@ -529,26 +596,8 @@ impl NetBuilder {
             .collect();
         self.places.push(PlaceSlot {
             meta: PlaceMeta {
-                name: name.into(),
-                type_name: SUBNET_TYPE_NAME,
-                type_id: TypeId::of::<SubnetMarker>(),
-                debug: debug_of::<SubnetMarker> as DebugFn,
-                clone: None,
-                #[cfg(feature = "serde")]
-                to_json: None,
-                #[cfg(feature = "serde")]
-                from_json: None,
-                nested: None,
-                stepping: Stepping::InnerFirst,
-                keys: None,
-                style: None,
-                place_style: None,
                 subnet: true,
-                window: None,
-                port: false,
-                group: None,
-                capacity: None,
-                minimum: 0,
+                ..PlaceMeta::new(name.into(), SUBNET_TYPE_NAME, TypeId::of::<SubnetMarker>())
             },
             tokens: Queue::default(),
             taken: Vec::new(),
@@ -557,6 +606,7 @@ impl NetBuilder {
                 net,
                 through: Vec::new(),
             })),
+            quantity: None,
         });
         self.seeds.push(Vec::new());
         for meta in windows {
@@ -731,9 +781,14 @@ impl NetBuilder {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
+    /// At a [quantitative place](NetBuilder::quantitative_place) it is the
+    /// most the place's number may be, of the number's own type, and may be 0
+    /// or below.
+    ///
     /// # Errors
     ///
     /// From [`build`](NetBuilder::build):
+    /// [`BuildError::QuantitativePlaceRefused`] at a quantitative place; and
     /// [`BuildError::InvalidPlaceLimit`] for a capacity of 0, a capacity
     /// below the place's [minimum](NetBuilder::minimum), or a subnet place,
     /// which holds its one net for good;
@@ -753,9 +808,9 @@ impl NetBuilder {
     /// # Panics
     ///
     /// If `place` came from a different builder.
-    pub fn capacity(&mut self, place: impl PlaceHandle, capacity: u32) {
+    pub fn capacity<H: PlaceHandle>(&mut self, place: H, capacity: H::Number) {
         if let Some(index) = self.limited_place(place, "capacity") {
-            self.places[index].meta.capacity = Some(capacity);
+            quantity_place::declare_capacity(&mut self.places[index], capacity);
         }
     }
 
@@ -789,6 +844,10 @@ impl NetBuilder {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
+    /// At a [quantitative place](NetBuilder::quantitative_place) it is what a
+    /// take must leave of the place's number, of the number's own type, and
+    /// may be below 0.
+    ///
     /// # Errors
     ///
     /// As [`capacity`](NetBuilder::capacity): from
@@ -802,9 +861,9 @@ impl NetBuilder {
     /// # Panics
     ///
     /// If `place` came from a different builder.
-    pub fn minimum(&mut self, place: impl PlaceHandle, minimum: u32) {
+    pub fn minimum<H: PlaceHandle>(&mut self, place: H, minimum: H::Number) {
         if let Some(index) = self.limited_place(place, "minimum") {
-            self.places[index].meta.minimum = minimum;
+            quantity_place::declare_minimum(&mut self.places[index], minimum);
         }
     }
 
@@ -1091,7 +1150,8 @@ impl NetBuilder {
     /// Puts a place in a group, one that [`group`](NetBuilder::group)
     /// declared. Only drawings read it.
     ///
-    /// `place` is a place of any kind, as a [`PlaceRef`], or a
+    /// `place` is a place of any kind, as a [`PlaceRef`] or a
+    /// [`QuantityRef`], or a
     /// [subnet place](NetBuilder::subnet_place), as a [`SubnetRef`], which a
     /// drawing then draws inside the group's frame. A transition is put in a
     /// group where it is declared, with [`TransitionBuilder::group`]. A
@@ -2191,36 +2251,14 @@ impl NetBuilder {
         T: fmt::Debug + Send + Sync + 'static,
     {
         let id = PlaceId(self.places.len() as u32);
-        self.places.push(PlaceSlot {
-            meta: PlaceMeta {
-                name,
-                type_name: type_name::<T>(),
-                type_id: TypeId::of::<T>(),
-                // The generic function is instantiated for `T` here, where `T`
-                // is known, and kept as an ordinary `fn` pointer afterwards.
-                debug: debug_of::<T> as DebugFn,
-                clone,
-                #[cfg(feature = "serde")]
-                to_json: None,
-                #[cfg(feature = "serde")]
-                from_json: None,
-                nested: None,
-                stepping: Stepping::InnerFirst,
-                keys: None,
-                style: None,
-                place_style: None,
-                subnet: false,
-                window: None,
-                port: false,
-                group: None,
-                capacity: None,
-                minimum: 0,
-            },
-            tokens: Queue::default(),
-            taken: Vec::new(),
-            coming: 0,
-            subnet: None,
-        });
+        let meta = PlaceMeta {
+            // The generic function is instantiated for `T` here, where `T`
+            // is known, and kept as an ordinary `fn` pointer afterwards.
+            debug: debug_of::<T> as DebugFn,
+            clone,
+            ..PlaceMeta::new(name, type_name::<T>(), TypeId::of::<T>())
+        };
+        self.places.push(PlaceSlot::new(meta, None));
         self.seeds.push(Vec::new());
         PlaceRef::new(self.net, id)
     }

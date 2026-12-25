@@ -169,9 +169,9 @@ use crate::transition::{Amount, OutputRule, TransitionSlot};
 // ----- what it is handed --------------------------------------------------------
 
 /// The level of a place, in numbers of one kind: whole numbers of tokens,
-/// `Level<i64>`, at a place of tokens; at a quantitative place, which holds
-/// one number in place of tokens, whole numbers or reals, as the place's kind
-/// is.
+/// `Level<i64>`, at a place of tokens; at a
+/// [quantitative place](crate::NetBuilder::quantitative_place) whole numbers
+/// or reals, as the place's type is.
 ///
 /// `amount`, `minimum` and `capacity` may be below 0, at a quantitative
 /// place; no other figure may.

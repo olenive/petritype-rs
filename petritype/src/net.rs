@@ -276,7 +276,10 @@ pub struct PlaceInfo<'a> {
     /// ports.
     pub name: &'a str,
     /// The Rust type of the tokens this place holds,
-    /// `std::any::type_name::<T>()`; `"<subnet>"` for a subnet place.
+    /// `std::any::type_name::<T>()`; `"<subnet>"` for a subnet place, and
+    /// `"<whole>"` or `"<real>"` for a
+    /// [quantitative place](crate::NetBuilder::quantitative_place), which
+    /// holds an `i64` or an `f64` and no tokens.
     pub type_name: &'static str,
     /// How many tokens the place holds right now.
     pub count: usize,
@@ -340,7 +343,9 @@ pub struct PlaceInfo<'a> {
     /// The most tokens the place may hold, as
     /// [`NetBuilder::capacity`](crate::NetBuilder::capacity) declared it,
     /// or `None` for a place with no limit; a port's own, seen from either
-    /// net. What it holds against it is [`Net::holding`].
+    /// net. What it holds against it is [`Net::holding`]. `None` for a
+    /// quantitative place, whose limits are no numbers of tokens:
+    /// [`Net::level`] tells them.
     pub capacity: Option<u32>,
     /// The fewest a token may leave behind in the place, as
     /// [`NetBuilder::minimum`](crate::NetBuilder::minimum) declared it: 0

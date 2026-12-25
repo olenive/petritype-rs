@@ -515,6 +515,9 @@ impl Owner {
                 )
             })?
             .map_err(|error| RpcError::core(CoreError::Load(&error)))?;
+        // The protocol carries no quantitative place yet, here or inside.
+        net.check_sent_over_the_wire()
+            .map_err(|refused| RpcError::new(ErrorCode::LoadFailed, refused.to_string()))?;
         net.set_clock(clock.clone()).map_err(|error| match error {
             // A net the factory hands back with a firing reserved or in
             // flight cannot be given the clock the request names. The nets

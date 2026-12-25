@@ -210,6 +210,10 @@ impl Net {
             unread,
             leaving,
         } = write;
+        // Told alone, as a place that is not there is.
+        if let Err(refused) = self.check_holds_tokens(place, crate::encapsulated::act_at(act)) {
+            return (Vec::new(), vec![refused]);
+        }
         let meta = &self.places[place.0 as usize].meta;
         let mut reasons = Vec::new();
         let adding = given.len() + unread;

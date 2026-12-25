@@ -90,6 +90,7 @@ impl Net {
     /// it have been copied: those refusals come after that work, which is
     /// then dropped.
     pub fn snapshot(&self) -> Result<Snapshot, NetError> {
+        self.check_built_for_quantities("copying")?;
         // Checked first, all of it, so that a net with a `no_clone` place in
         // the middle does not pay for copying the places before it. A subnet
         // place holds no tokens: its subnet is checked by its own snapshot.
@@ -202,6 +203,7 @@ impl Net {
                     taken: Vec::new(),
                     coming: 0,
                     subnet: None,
+                    quantity: None,
                 }))
             })
             .collect()

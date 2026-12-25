@@ -1,0 +1,449 @@
+//! The quantitative place itself: what a place that holds one number in
+//! place of tokens declares and keeps, how its level is read, and what
+//! refuses it for now. The arithmetic is in [`quantity`](crate::quantity).
+
+use std::any::TypeId;
+use std::collections::BTreeMap;
+
+use crate::binding_function::Level;
+use crate::error::{BuildError, NetError};
+use crate::ids::{PlaceId, QuantityRef, foreign_place};
+use crate::net::{Net, slot_of};
+use crate::place::{PlaceMeta, PlaceSlot};
+use crate::quantity::{
+    Quantity, QuantityContradiction, QuantityHold, QuantityLimits, QuantityStanding,
+};
+
+/// Which type of number a quantitative place holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuantityKind {
+    /// `i64`.
+    Whole,
+    /// `f64`.
+    Real,
+}
+
+impl QuantityKind {
+    /// The type name such a place reports, a stand-in in the style of
+    /// `"<subnet>"`: it holds no tokens, so it has no token type to name.
+    fn type_name(self) -> &'static str {
+        match self {
+            QuantityKind::Whole => "<whole>",
+            QuantityKind::Real => "<real>",
+        }
+    }
+}
+
+/// The type id of a quantitative place: a type no value outside this crate
+/// can have, so that no token type is found to be its own.
+#[derive(Debug)]
+struct QuantityMarker;
+
+/// Whose firing holds something at a place: one of the net the place is in,
+/// or, at a port, one of the net around. Ordered as their holds are added
+/// up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no arc on a quantitative place is built yet")
+)]
+pub(crate) enum HeldFrom {
+    /// The net the place is in.
+    ItsNet,
+    /// The net around, at a port.
+    TheNetAround,
+}
+
+/// What a quantitative place declares and keeps.
+#[derive(Debug)]
+pub struct QuantityPlace<Q> {
+    /// Its minimum and its capacity, as they are declared until the net is
+    /// built, which refuses those that contradict themselves.
+    limits: QuantityLimits<Q>,
+    /// Its number: landed work, which writes leave. What firings took stays
+    /// in it until they land.
+    number: Q,
+    /// What each firing reserved, in flight or between tries holds here, by
+    /// whose firing it is and then its id: the order they are added up in.
+    /// In memory only.
+    holds: BTreeMap<(HeldFrom, u64), QuantityHold<Q>>,
+}
+
+/// A quantitative place of either kind, as its net keeps it.
+#[derive(Debug)]
+pub enum AnyQuantity {
+    Whole(QuantityPlace<i64>),
+    Real(QuantityPlace<f64>),
+}
+
+/// The level of a quantitative place whose kind is not known as the program
+/// is compiled. Hidden: for the drawings.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AnyLevel {
+    Whole(Level<i64>),
+    Real(Level<f64>),
+}
+
+impl<Q: Quantity> QuantityPlace<Q> {
+    /// A place that holds 0, with a minimum of 0 and no capacity.
+    fn new() -> Self {
+        QuantityPlace {
+            limits: QuantityLimits::declared(Q::ZERO, None),
+            number: Q::ZERO,
+            holds: BTreeMap::new(),
+        }
+    }
+
+    /// Everything that contradicts itself in what the place declares, none
+    /// for one that may be built, whose numbers are then as a place keeps
+    /// them.
+    fn settle(&mut self) -> Vec<QuantityContradiction<Q>> {
+        let found = self.limits.contradictions(self.number);
+        if found.is_empty() {
+            let settled = self.limits.settled();
+            let number = settled.and_then(|limits| Ok((limits, limits.initial(self.number)?)));
+            (self.limits, self.number) = number.expect("nothing contradicts itself");
+        }
+        found
+    }
+
+    /// What stands here, what firings hold added up in their order.
+    fn standing(&self) -> QuantityStanding<Q> {
+        QuantityStanding::new(self.limits, self.number, self.holds.values())
+    }
+
+    fn level(&self) -> Level<Q> {
+        self.standing().level()
+    }
+}
+
+impl AnyQuantity {
+    pub(crate) fn new<Q: Quantity>() -> AnyQuantity {
+        Q::kept(QuantityPlace::new())
+    }
+
+    fn level(&self) -> AnyLevel {
+        match self {
+            AnyQuantity::Whole(place) => AnyLevel::Whole(place.level()),
+            AnyQuantity::Real(place) => AnyLevel::Real(place.level()),
+        }
+    }
+
+    /// What the place's declaration contradicts itself in, each in words
+    /// ([`QuantityPlace::settle`]).
+    fn settle(&mut self) -> Vec<String> {
+        fn words<Q: Quantity>(found: Vec<QuantityContradiction<Q>>) -> Vec<String> {
+            found.iter().map(ToString::to_string).collect()
+        }
+        match self {
+            AnyQuantity::Whole(place) => words(place.settle()),
+            AnyQuantity::Real(place) => words(place.settle()),
+        }
+    }
+}
+
+/// A number a place's limits are declared in: a `u32` at a place of tokens,
+/// and the place's own type at a quantitative one.
+pub trait LimitNumber {
+    /// This number, its type set aside.
+    fn limit(self) -> Limit;
+}
+
+/// A [`LimitNumber`], its type set aside.
+#[derive(Debug, Clone, Copy)]
+pub enum Limit {
+    Tokens(u32),
+    Whole(i64),
+    Real(f64),
+}
+
+impl LimitNumber for u32 {
+    fn limit(self) -> Limit {
+        Limit::Tokens(self)
+    }
+}
+
+impl LimitNumber for i64 {
+    fn limit(self) -> Limit {
+        Limit::Whole(self)
+    }
+}
+
+impl LimitNumber for f64 {
+    fn limit(self) -> Limit {
+        Limit::Real(self)
+    }
+}
+
+/// Declares `capacity` as the capacity of the place in `slot`.
+pub(crate) fn declare_capacity(slot: &mut PlaceSlot, capacity: impl LimitNumber) {
+    match capacity.limit() {
+        Limit::Tokens(capacity) => slot.meta.capacity = Some(capacity),
+        Limit::Whole(capacity) => quantity_in(slot).limits.declare_capacity(capacity),
+        Limit::Real(capacity) => quantity_in(slot).limits.declare_capacity(capacity),
+    }
+}
+
+/// Declares `minimum` as the minimum of the place in `slot`.
+pub(crate) fn declare_minimum(slot: &mut PlaceSlot, minimum: impl LimitNumber) {
+    match minimum.limit() {
+        Limit::Tokens(minimum) => slot.meta.minimum = minimum,
+        Limit::Whole(minimum) => quantity_in(slot).limits.declare_minimum(minimum),
+        Limit::Real(minimum) => quantity_in(slot).limits.declare_minimum(minimum),
+    }
+}
+
+/// The place in `slot`, one of `Q`, of which a [`QuantityRef<Q>`] was given
+/// out.
+fn quantity_in<Q: Quantity>(slot: &mut PlaceSlot) -> &mut QuantityPlace<Q> {
+    slot.quantity
+        .as_deref_mut()
+        .and_then(Q::of_mut)
+        .expect("a handle names a place of its own kind")
+}
+
+/// Declares `number` as the initial number of the place in `slot`.
+pub(crate) fn seed<Q: Quantity>(slot: &mut PlaceSlot, number: Q) {
+    quantity_in::<Q>(slot).number = number;
+}
+
+/// An empty quantitative place of `Q`, named `name`.
+pub(crate) fn slot_for<Q: Quantity>(name: String) -> PlaceSlot {
+    let mut meta = PlaceMeta::new(name, Q::KIND.type_name(), TypeId::of::<QuantityMarker>());
+    meta.quantity = Some(Q::KIND);
+    let mut slot = PlaceSlot::new(meta, None);
+    slot.quantity = Some(Box::new(AnyQuantity::new::<Q>()));
+    slot
+}
+
+/// The first of `places` whose declaration contradicts itself, telling every
+/// reason, its name's among them.
+pub(crate) fn settle_all(places: &mut [PlaceSlot]) -> Result<(), BuildError> {
+    for slot in places {
+        let Some(quantity) = slot.quantity.as_deref_mut() else {
+            continue;
+        };
+        let mut reasons = quantity.settle();
+        if slot.meta.name.is_empty() {
+            reasons.push(
+                "it is named by the empty string; a name holds at least one character".to_owned(),
+            );
+        }
+        if !reasons.is_empty() {
+            return Err(BuildError::QuantitativePlaceRefused {
+                place: slot.meta.name.clone(),
+                reasons,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The place at `place` in words, `place "Till"` or `port "Keg" of subnet
+/// place "Cellar"`.
+pub(crate) fn place_words(places: &[PlaceSlot], place: PlaceId) -> String {
+    let meta = &places[place.0 as usize].meta;
+    match meta.window {
+        None => format!("place {:?}", meta.name),
+        Some(window) => format!(
+            "port {:?} of subnet place {:?}",
+            meta.name, places[window.subnet.0 as usize].meta.name
+        ),
+    }
+}
+
+impl Net {
+    /// The level of a quantitative place of this net: what is present, what
+    /// firings took and the room they reserved, those of both nets at a
+    /// port, what is being read, and its limits. It is read from outside, so
+    /// no transition's own arcs are counted, as they are in the level a
+    /// binding function is handed.
+    ///
+    /// A place in a net inside this one is read there: by
+    /// [`subnet`](Net::subnet), or [`nested`](Net::nested) for a net a token
+    /// carries.
+    ///
+    /// ```
+    /// use petritype::NetBuilder;
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let water = b.quantitative_place::<f64>("Water");
+    /// b.seed_amount(water, 1.5);
+    /// b.capacity(water, 2.0);
+    /// b.port(water);
+    /// let tank = b.build()?;
+    /// assert_eq!((tank.level(water).amount, tank.level(water).room), (1.5, Some(0.5)));
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let place = b.subnet_place("Tank", tank);
+    /// let net = b.build()?;
+    /// let inside = net.subnet(place.id()).expect("a subnet place");
+    /// assert_eq!(inside.level(water).amount, 1.5);
+    /// # Ok::<(), petritype::BuildError>(())
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `place` does not belong to this net, with a message naming both
+    /// nets.
+    pub fn level<Q: Quantity>(&self, place: QuantityRef<Q>) -> Level<Q> {
+        assert!(
+            place.net() == self.id,
+            "{}",
+            foreign_place("level", place.id(), place.net(), self.id)
+        );
+        slot_of(&self.places, place.id())
+            .and_then(|slot| Q::of(slot.quantity.as_deref()?))
+            .expect("a handle names a place of its own kind")
+            .level()
+    }
+
+    /// The level of the place with this id, a port's its subnet's, where it
+    /// is a quantitative one. Hidden: for the drawings, which know a place by
+    /// its id alone.
+    #[doc(hidden)]
+    pub fn any_level(&self, place: PlaceId) -> Option<AnyLevel> {
+        let slot = slot_of(&self.places, place)?;
+        slot.quantity.as_deref().map(AnyQuantity::level)
+    }
+
+    /// Refuses `act`, on tokens at `place`, where that is a quantitative
+    /// place: [`NetError::QuantitativePlace`], told alone.
+    pub(crate) fn check_holds_tokens(
+        &self,
+        place: PlaceId,
+        act: &'static str,
+    ) -> Result<(), NetError> {
+        check_holds_tokens(&self.places, place, act)
+    }
+
+    /// Refuses `act` on this net as a whole, which would leave out the
+    /// numbers of its quantitative places and of its subnets': it is not
+    /// built for them yet.
+    pub(crate) fn check_built_for_quantities(&self, act: &'static str) -> Result<(), NetError> {
+        let mut places = Vec::new();
+        self.quantities_within("", &mut places);
+        if places.is_empty() {
+            Ok(())
+        } else {
+            Err(NetError::NotBuiltForQuantities { act, places })
+        }
+    }
+
+    /// Each quantitative place of this net and of its subnets, at any depth,
+    /// in words: `"Keg"`, or `"Keg" of subnet place "Cellar"`. `way` is that
+    /// of this net's own. A window keeps no number, and is not told.
+    fn quantities_within(&self, way: &str, found: &mut Vec<String>) {
+        for slot in &self.places {
+            let name = &slot.meta.name;
+            if slot.quantity.is_some() {
+                found.push(format!("{name:?}{way}"));
+            } else if let Some(subnet) = &slot.subnet {
+                let way = format!(" of subnet place {name:?}{way}");
+                subnet.net.quantities_within(&way, found);
+            }
+        }
+    }
+
+    /// Refuses this net where it, or a net inside it at any depth, is one the
+    /// protocol does not carry yet. Hidden: for the runner.
+    #[doc(hidden)]
+    pub fn check_sent_over_the_wire(&self) -> Result<(), NetError> {
+        self.check_built_for_quantities("sending over the wire")?;
+        let mut found = Ok(());
+        self.each_net_within(&mut |_, inner| {
+            if found.is_ok() {
+                found = inner.check_sent_over_the_wire();
+            }
+        });
+        found
+    }
+}
+
+/// [`Net::check_holds_tokens`], over places alone.
+pub(crate) fn check_holds_tokens(
+    places: &[impl std::borrow::Borrow<PlaceSlot>],
+    place: PlaceId,
+    act: &'static str,
+) -> Result<(), NetError> {
+    let at = |place: PlaceId| places.get(place.0 as usize).map(|slot| &slot.borrow().meta);
+    match at(place) {
+        Some(meta) if meta.quantity.is_some() => Err(NetError::QuantitativePlace {
+            place,
+            name: meta.name.clone(),
+            subnet: meta
+                .window
+                .and_then(|window| at(window.subnet))
+                .map(|subnet| subnet.name.clone()),
+            act,
+        }),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NetBuilder;
+
+    fn take(amount: f64) -> QuantityHold<f64> {
+        QuantityHold::of_firing(Some(amount), None, None)
+    }
+
+    /// What the firings of both nets hold is counted, those of the port's
+    /// own net first and each net's by their ids, whichever net asks.
+    #[test]
+    fn a_port_has_one_level_whichever_net_asks() {
+        let mut b = NetBuilder::new();
+        let keg = b.quantitative_place("Keg");
+        b.seed_amount(keg, 1.5);
+        b.port(keg);
+        let cellar = b.build().expect("a cellar");
+        let mut b = NetBuilder::new();
+        let place = b.subnet_place("Cellar", cellar);
+        let mut net = b.build().expect("a tavern");
+
+        let subnet = net.places[place.id().0 as usize].subnet.as_deref_mut();
+        let inside = &mut subnet.expect("a subnet place").net;
+        let kept = quantity_in::<f64>(&mut inside.places[keg.id().0 as usize]);
+        kept.holds = BTreeMap::from([
+            ((HeldFrom::TheNetAround, 1), take(0.1)),
+            ((HeldFrom::ItsNet, 7), take(0.2)),
+            ((HeldFrom::ItsNet, 2), take(0.3)),
+        ]);
+
+        let level = net.subnet(place.id()).expect("the cellar").level(keg);
+        let port = PlaceId(place.id().0 + 1);
+        assert_eq!(net.any_level(port), Some(AnyLevel::Real(level)));
+        assert_eq!(level.out, 0.3 + 0.2 + 0.1);
+        assert_ne!(level.out, 0.1 + 0.2 + 0.3, "another order, another number");
+        assert_eq!(level.amount, 1.5 - 0.6);
+    }
+
+    #[test]
+    fn a_figure_that_is_no_number_is_compared_with_no_other() {
+        let said = |minimum, capacity, number| -> Vec<String> {
+            let limits = QuantityLimits::declared(minimum, Some(capacity));
+            let found = limits.contradictions(number);
+            found.iter().map(ToString::to_string).collect()
+        };
+        let finite = "a real number is finite";
+        assert_eq!(said(5.0, 3.0, 2.0).len(), 1);
+        assert_eq!(
+            said(5.0, f64::NAN, 9.0),
+            [format!("the capacity is nan: {finite}")]
+        );
+        assert_eq!(
+            said(5.0, f64::NEG_INFINITY, 9.0),
+            [format!("the capacity is -inf: {finite}")]
+        );
+        assert_eq!(
+            said(f64::NAN, 3.0, 9.0),
+            [
+                format!("the minimum is nan: {finite}"),
+                "the initial number 9.0 is above the capacity 3.0".to_owned()
+            ]
+        );
+    }
+}

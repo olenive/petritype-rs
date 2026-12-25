@@ -20,23 +20,29 @@
 //! `tests/quantity_vectors.json`, written by the Python library, holds
 //! questions with its answers, and the tests below replay every one.
 
-// The engine does not call this yet: the piece that first does removes this
-// one attribute.
+// Judging, landings and writes are not called yet: the piece that calls the
+// last of them removes this one attribute.
 #![cfg_attr(
     not(test),
-    expect(dead_code, reason = "the engine does not hold quantitative places yet")
+    expect(dead_code, reason = "no arc on a quantitative place is built yet")
 )]
 
 use std::fmt;
 use std::ops::{Add, Sub};
 
 use crate::binding_function::Level;
+use crate::quantity_place::{AnyQuantity, LimitNumber, QuantityKind, QuantityPlace};
 
 // ----- the numbers ----------------------------------------------------------------
 
 /// The type of number a quantitative place holds: `i64`, a whole number, or
 /// `f64`, a real, and no other.
-pub trait Quantity: QuantitySealed {}
+#[diagnostic::on_unimplemented(
+    message = "a quantitative place holds an `i64` or an `f64`, not `{Self}`",
+    label = "neither `i64`, a whole number, nor `f64`, a real",
+    note = "tokens of any type go in a place of tokens: `NetBuilder::place`"
+)]
+pub trait Quantity: QuantitySealed + LimitNumber {}
 
 impl Quantity for i64 {}
 impl Quantity for f64 {}
@@ -51,6 +57,8 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
         + Add<Output = Self::Reckoned>
         + Sub<Output = Self::Reckoned>;
 
+    /// Which of the two types it is.
+    const KIND: QuantityKind;
     /// 0.
     const ZERO: Self;
     /// The upper end of the range.
@@ -78,11 +86,44 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
     /// Python's `repr` writes it, the fewest digits that read back as the
     /// same `f64`.
     fn text(self) -> String;
+
+    /// `place`, its type set aside, as a net keeps it.
+    fn kept(place: QuantityPlace<Self>) -> AnyQuantity;
+
+    /// The place of this type that `any` is, `None` for one of the other.
+    fn of(any: &AnyQuantity) -> Option<&QuantityPlace<Self>>;
+
+    /// [`of`](Self::of), to change it.
+    fn of_mut(any: &mut AnyQuantity) -> Option<&mut QuantityPlace<Self>>;
+}
+
+/// The three functions of [`QuantitySealed`] that tell the types apart.
+macro_rules! told_apart {
+    ($own:ident, $other:ident) => {
+        fn kept(place: QuantityPlace<Self>) -> AnyQuantity {
+            AnyQuantity::$own(place)
+        }
+
+        fn of(any: &AnyQuantity) -> Option<&QuantityPlace<Self>> {
+            match any {
+                AnyQuantity::$own(place) => Some(place),
+                AnyQuantity::$other(_) => None,
+            }
+        }
+
+        fn of_mut(any: &mut AnyQuantity) -> Option<&mut QuantityPlace<Self>> {
+            match any {
+                AnyQuantity::$own(place) => Some(place),
+                AnyQuantity::$other(_) => None,
+            }
+        }
+    };
 }
 
 impl QuantitySealed for i64 {
     type Reckoned = i128;
 
+    const KIND: QuantityKind = QuantityKind::Whole;
     const ZERO: Self = 0;
     const HIGHEST: Self = i64::MAX;
     const ADDS_EXACTLY: bool = true;
@@ -107,11 +148,14 @@ impl QuantitySealed for i64 {
     fn text(self) -> String {
         self.to_string()
     }
+
+    told_apart!(Whole, Real);
 }
 
 impl QuantitySealed for f64 {
     type Reckoned = f64;
 
+    const KIND: QuantityKind = QuantityKind::Real;
     const ZERO: Self = 0.0;
     const HIGHEST: Self = f64::MAX;
     const ADDS_EXACTLY: bool = false;
@@ -155,6 +199,15 @@ impl QuantitySealed for f64 {
             format!("{plain}.0")
         }
     }
+
+    told_apart!(Real, Whole);
+}
+
+/// A real as Python's `repr` writes it ([`QuantitySealed::text`]). Hidden:
+/// for the drawings.
+#[doc(hidden)]
+pub fn text_of_a_real(real: f64) -> String {
+    real.text()
 }
 
 /// `whole` as a real, for which a whole number serves where an `f64` holds
@@ -305,6 +358,45 @@ impl<Q: Quantity> QuantityLimits<Q> {
             }
             _ => Ok(Self { minimum, capacity }),
         }
+    }
+
+    /// Limits as they are being declared, not judged yet
+    /// ([`contradictions`](Self::contradictions)).
+    pub(crate) fn declared(minimum: Q, capacity: Option<Q>) -> Self {
+        Self { minimum, capacity }
+    }
+
+    pub(crate) fn declare_minimum(&mut self, minimum: Q) {
+        self.minimum = minimum;
+    }
+
+    pub(crate) fn declare_capacity(&mut self, capacity: Q) {
+        self.capacity = Some(capacity);
+    }
+
+    /// These limits as a place keeps them, or the first contradiction among
+    /// them.
+    pub(crate) fn settled(&self) -> Result<Self, QuantityContradiction<Q>> {
+        Self::new(self.minimum, self.capacity)
+    }
+
+    /// Everything that contradicts itself in what a place declares, none for
+    /// one that may be built: its minimum and its capacity, or else the one
+    /// above the other, and then `number`, its initial number. A figure that
+    /// is not finite is compared with no other.
+    pub(crate) fn contradictions(&self, number: Q) -> Vec<QuantityContradiction<Q>> {
+        let capacity = self
+            .capacity
+            .map(|capacity| settled_number(capacity, "the capacity"));
+        let finite = capacity.and_then(Result::ok);
+        let mut found = Vec::new();
+        found.extend(settled_number(self.minimum, "the minimum").err());
+        found.extend(capacity.and_then(Result::err));
+        if found.is_empty() {
+            found.extend(self.settled().err());
+        }
+        found.extend(Self::declared(self.minimum, finite).initial(number).err());
+        found
     }
 
     /// `number` as the initial number of a place with these limits: within
@@ -1910,7 +2002,7 @@ mod vectors {
 
     /// A number as the file writes it.
     trait Written: Quantity {
-        const KIND: &'static str;
+        const WORD: &'static str;
 
         fn read(value: Value) -> Self;
         fn written(self) -> Value;
@@ -1921,7 +2013,7 @@ mod vectors {
     }
 
     impl Written for i64 {
-        const KIND: &'static str = "whole";
+        const WORD: &'static str = "whole";
 
         fn read(value: Value) -> Self {
             value.as_i64().expect("a whole number")
@@ -1949,7 +2041,7 @@ mod vectors {
     }
 
     impl Written for f64 {
-        const KIND: &'static str = "real";
+        const WORD: &'static str = "real";
 
         /// By its bits, held to its text.
         fn read(value: Value) -> Self {
@@ -2253,8 +2345,8 @@ mod vectors {
             let question = question.as_str().expect("a question");
             let kind = case.take("kind");
             let answered = match kind.as_str().expect("a kind") {
-                i64::KIND => answer::<i64>(question, &mut case),
-                f64::KIND => answer::<f64>(question, &mut case),
+                i64::WORD => answer::<i64>(question, &mut case),
+                f64::WORD => answer::<f64>(question, &mut case),
                 other => panic!("no kind of number: {other}"),
             };
             case.end();
@@ -2289,7 +2381,7 @@ mod vectors {
             ("total", 7, 14),
         ];
         let expected = expected.into_iter().flat_map(|(question, whole, real)| {
-            [(i64::KIND, whole), (f64::KIND, real)]
+            [(i64::WORD, whole), (f64::WORD, real)]
                 .map(|(kind, count)| ((question.to_owned(), kind.to_owned()), count))
         });
         assert_eq!(replayed, expected.collect());

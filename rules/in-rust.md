@@ -224,10 +224,14 @@ what; `in-python.md` is its twin.
     reason in words alone.
 23. A quantitative place is `NetBuilder::quantitative_place::<Q>(name)`,
     `Q` an `i64` or an `f64`; `seed_amount` gives its initial number,
-    and `capacity` and `minimum` take numbers of `Q`. Its handle,
+    and `capacity` and `minimum` take numbers of `Q`. `tolerance`
+    (`quantitative-places.md` 7) takes a `QuantityRef<f64>`, so one on a
+    place of `i64` or of tokens does not compile. Its handle,
     `QuantityRef<Q>`, is no `PlaceRef`: an act on tokens there does not
     compile, and one that names the place by its id or by a string is
     refused, `NetError::QuantitativePlace`. A read by an id that answers
     no error finds no token there. `Net::level` reads a level, of a
     place in a subnet in that subnet (`Net::subnet`). `Level::new` takes
-    `reading` as its eighth figure.
+    `reading` as its eighth figure and `tolerance` as its ninth, each
+    `None` at a place of tokens. How close rounding leaves two numbers
+    (`quantitative-places.md` 11) is a part of 1e-09 of the larger.

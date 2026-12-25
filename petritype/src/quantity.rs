@@ -30,17 +30,19 @@
 use std::fmt;
 use std::ops::{Add, Sub};
 
+use crate::binding_function::Level;
+
 // ----- the numbers ----------------------------------------------------------------
 
 /// The type of number a quantitative place holds: `i64`, a whole number, or
 /// `f64`, a real, and no other.
-pub(crate) trait Quantity: QuantitySealed {}
+pub trait Quantity: QuantitySealed {}
 
 impl Quantity for i64 {}
 impl Quantity for f64 {}
 
 /// The arithmetic half of [`Quantity`], which seals it.
-pub(crate) trait QuantitySealed: Copy + PartialOrd + fmt::Debug {
+pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static {
     /// What sums and differences are reckoned in: wide enough for every
     /// whole one, and `f64` itself for reals.
     type Reckoned: Copy
@@ -53,6 +55,9 @@ pub(crate) trait QuantitySealed: Copy + PartialOrd + fmt::Debug {
     const ZERO: Self;
     /// The upper end of the range.
     const HIGHEST: Self;
+    /// Whether sums are reckoned exactly: of whole numbers, and not of
+    /// reals, which round.
+    const ADDS_EXACTLY: bool;
 
     /// This number as a place keeps it, minus zero as zero; `None` for a
     /// real that is not finite.
@@ -80,6 +85,7 @@ impl QuantitySealed for i64 {
 
     const ZERO: Self = 0;
     const HIGHEST: Self = i64::MAX;
+    const ADDS_EXACTLY: bool = true;
 
     fn settled(self) -> Option<Self> {
         Some(self)
@@ -108,6 +114,7 @@ impl QuantitySealed for f64 {
 
     const ZERO: Self = 0.0;
     const HIGHEST: Self = f64::MAX;
+    const ADDS_EXACTLY: bool = false;
 
     fn settled(self) -> Option<Self> {
         // Minus zero plus zero is zero, and every other number is itself.
@@ -159,13 +166,32 @@ pub(crate) fn real_from_whole(whole: i64) -> Option<f64> {
 }
 
 /// The larger of two figures.
-fn larger<T: PartialOrd>(first: T, second: T) -> T {
+pub(crate) fn larger<T: PartialOrd>(first: T, second: T) -> T {
     if second > first { second } else { first }
 }
 
 /// The smaller of two figures.
 fn smaller<T: PartialOrd>(first: T, second: T) -> T {
     if second < first { second } else { first }
+}
+
+/// `amount` less `floor`, within the range, 0 where that is below 0.
+pub(crate) fn above<Q: Quantity>(amount: Q::Reckoned, floor: Q) -> Q {
+    larger(Q::within(amount - floor.reckoned()), Q::ZERO)
+}
+
+/// `top`, the most a place may hold, less what is present, less what is out,
+/// less what is coming, in that order, within the range, 0 where that is
+/// below 0.
+pub(crate) fn room<Q: Quantity>(
+    top: Q,
+    amount: Q::Reckoned,
+    out: Q::Reckoned,
+    coming: Q::Reckoned,
+) -> Q {
+    let room = Q::step(top.reckoned() - amount);
+    let room = Q::step(room - out);
+    larger(Q::within(room - coming), Q::ZERO)
 }
 
 /// `amount`, to reckon with, 0 where there is none.
@@ -532,31 +558,6 @@ pub(crate) struct QuantityStanding<Q: Quantity> {
     reading: Option<Q>,
 }
 
-/// The figures of a quantitative place's level. `amount`, `minimum` and
-/// `capacity` may be below 0; no other may. A figure that would pass the
-/// range is handed as its end. It has one figure more than the
-/// [`Level`](crate::binding_function::Level) a binding function is handed:
-/// `reading`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct QuantityLevel<Q> {
-    /// What is present.
-    pub(crate) amount: Q,
-    /// What firings reserved, in flight or between tries took.
-    pub(crate) out: Q,
-    /// The room coming, 0 at a place without a capacity.
-    pub(crate) coming: Q,
-    pub(crate) minimum: Q,
-    pub(crate) capacity: Option<Q>,
-    /// `amount` less the minimum, or less the most that is being read there
-    /// where something is and that is larger.
-    pub(crate) available: Q,
-    /// The capacity less `amount`, `out` and `coming`; `None` without a
-    /// capacity.
-    pub(crate) room: Option<Q>,
-    /// The most that is being read, `None` where nothing is.
-    pub(crate) reading: Option<Q>,
-}
-
 impl<Q: Quantity> QuantityStanding<Q> {
     /// What stands at a place that keeps `number` while firings hold
     /// `holds`, given in the order they are added in: that of the firings'
@@ -606,7 +607,7 @@ impl<Q: Quantity> QuantityStanding<Q> {
 
     /// What is present above `floor`, 0 where that is below 0.
     fn above(&self, floor: Q) -> Q {
-        larger(Q::within(self.amount - floor.reckoned()), Q::ZERO)
+        above(self.amount, floor)
     }
 
     /// The most that may be taken: what is present less the larger of the
@@ -623,15 +624,15 @@ impl<Q: Quantity> QuantityStanding<Q> {
     /// below 0. Where no capacity is declared the upper end of the range
     /// bounds the place as a capacity does.
     pub(crate) fn room(&self) -> Q {
-        let room = Q::step(self.limits.top().reckoned() - self.amount);
-        let room = Q::step(room - self.out);
-        larger(Q::within(room - self.coming), Q::ZERO)
+        room(self.limits.top(), self.amount, self.out, self.coming)
     }
 
-    /// The figures as they are handed on.
-    pub(crate) fn level(&self) -> QuantityLevel<Q> {
+    /// The figures as they are handed on, one that would pass the range as
+    /// its end. They are not checked again as a hand-made level's are: every
+    /// place whose firings fitted has figures that check accepts.
+    pub(crate) fn level(&self) -> Level<Q> {
         let QuantityLimits { minimum, capacity } = self.limits;
-        QuantityLevel {
+        Level {
             amount: Q::within(self.amount),
             out: Q::within(self.out),
             coming: capacity.map_or(Q::ZERO, |_| Q::within(self.coming)),
@@ -1052,7 +1053,7 @@ mod tests {
         limits: QuantityLimits<Q>,
         number: Q,
         holds: &[QuantityHold<Q>],
-    ) -> QuantityLevel<Q> {
+    ) -> Level<Q> {
         standing(limits, number, holds).level()
     }
 
@@ -1095,7 +1096,7 @@ mod tests {
         let holds = [QuantityHold::of_firing(Some(2), Some(5), Some(4)), take(1)];
         assert_eq!(
             level(limits(1, Some(20)), 10, &holds),
-            QuantityLevel {
+            Level {
                 amount: 7,
                 out: 3,
                 coming: 3,
@@ -1108,7 +1109,7 @@ mod tests {
         );
         assert_eq!(
             level(limits(0.5, None), 2.0, &[put(1.0)]),
-            QuantityLevel {
+            Level {
                 amount: 2.0,
                 out: 0.0,
                 coming: 0.0,
@@ -1120,6 +1121,14 @@ mod tests {
             },
             "without a capacity nothing is coming and no room is told"
         );
+    }
+
+    #[test]
+    fn a_level_whose_takes_pass_the_range_agrees_with_itself() {
+        let place = limits(i64::MIN, Some(i64::MAX));
+        let there = level(place, i64::MAX, &[take(i64::MAX), take(5)]);
+        assert_eq!((there.amount, there.out), (-5, i64::MAX));
+        assert_eq!(there.contradiction(), None);
     }
 
     #[test]
@@ -1165,7 +1174,7 @@ mod tests {
         let left = standing(place, 6, &[]).as_own_arcs_leave(Some(2), Some(3), Some(1));
         assert_eq!(
             left.level(),
-            QuantityLevel {
+            Level {
                 amount: 4,
                 out: 0,
                 coming: 1,
@@ -2102,7 +2111,7 @@ mod vectors {
         json!({"number": some_written(number), "refused": told.collect::<Value>()})
     }
 
-    fn level<Q: Written>(level: QuantityLevel<Q>) -> Value {
+    fn level<Q: Written>(level: Level<Q>) -> Value {
         json!({
             "amount": level.amount.written(),
             "out": level.out.written(),
@@ -2612,9 +2621,11 @@ mod properties {
 
     /// A story of acts at one place. The number kept is within the limits
     /// after each, but where a set to what was present put it a step below
-    /// the minimum; a whole one is what exact arithmetic gives.
+    /// the minimum; a whole one is what exact arithmetic gives. The level is
+    /// not checked as it is handed, so each is held here to the check a
+    /// hand-made one meets.
     #[test]
-    fn whatever_is_judged_to_fit_ends_within_the_limits() {
+    fn whatever_is_judged_to_fit_ends_within_the_limits_and_its_level_agrees_with_itself() {
         fn of_kind<Q: Drawn>(exact: impl Fn(Q) -> i128) {
             let places = prop_oneof![place(Q::near()), place(Q::wide())];
             let acts = proptest::collection::vec(act(), 1..18);
@@ -2640,6 +2651,8 @@ mod properties {
                                 && put.is_none_or(|put| left.judge_put(put, None).is_none())
                                 && read.is_none_or(|read| standing.judge_read(read).is_none());
                             if fits {
+                                let left = standing.as_own_arcs_leave(take, put, read);
+                                prop_assert_eq!(left.level().contradiction(), None);
                                 firings.push((QuantityHold::of_firing(take, put, read), put));
                             }
                         }
@@ -2695,6 +2708,9 @@ mod properties {
                     }
                     prop_assert!(number >= lowest && number <= limits.top(), "{number:?}");
                     prop_assert_eq!(exact(number), kept);
+                    let held: Vec<_> = firings.iter().map(|&(hold, _)| hold).collect();
+                    let level = QuantityStanding::new(limits, number, &held).level();
+                    prop_assert_eq!(level.contradiction(), None);
                 }
                 Ok(())
             });

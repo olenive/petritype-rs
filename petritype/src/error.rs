@@ -2,12 +2,13 @@
 
 use std::any::Any;
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use crate::encapsulated::{PUT, REMOVE};
 use crate::firing::Completed;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::keys::{KeyKind, KeyValue};
+use crate::quantity::{Quantity, QuantityContradiction};
 use crate::transition::UnderWay;
 
 /// A net that cannot be built, returned by
@@ -1599,78 +1600,189 @@ pub enum GuardRefusal {
 
 /// Why [`Level::new`](crate::Level::new) refuses the figures of a level:
 /// the first that contradicts the others, no place's level holding both. A
-/// level the engine hands a binding function is never refused so.
+/// level the engine hands a function is never refused so.
 ///
 /// `#[non_exhaustive]`: match with a `_` arm.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum LevelRefusal {
-    /// A figure is below 0.
-    #[error("a level whose {figure} is {value}: no figure of a level is below 0")]
+pub enum LevelRefusal<Q = i64> {
+    /// A figure is an infinity or not a number.
+    NotFinite {
+        /// Which, by its field's name.
+        figure: &'static str,
+        /// What it was given.
+        value: Q,
+    },
+    /// A figure is below 0, and is not what is present, the minimum or the
+    /// capacity.
     BelowZero {
         /// Which, by its field's name.
         figure: &'static str,
         /// What it was given.
-        value: i64,
+        value: Q,
     },
-    /// The capacity is 0, or below the minimum, which no place declares.
-    #[error(
-        "a level of capacity {capacity} and minimum {minimum}: a capacity is 1 or more, and no \
-         minimum is above it"
-    )]
+    /// The capacity is below the minimum, which no place declares.
     InvalidCapacity {
         /// The capacity given.
-        capacity: i64,
+        capacity: Q,
         /// The minimum given.
-        minimum: i64,
+        minimum: Q,
     },
-    /// What is present and out is more than the capacity.
-    #[error(
-        "a level of {amount} present and {out} out is over its capacity of {capacity}: a place \
-         holds both within it"
-    )]
+    /// What is present is more than the capacity.
+    PresentOverCapacity {
+        /// What is present.
+        amount: Q,
+        /// The capacity.
+        capacity: Q,
+    },
+    /// What is present and out is more than the capacity, in whole numbers.
     OverCapacity {
         /// What is present.
-        amount: i64,
+        amount: Q,
         /// What is out.
-        out: i64,
+        out: Q,
         /// The capacity.
-        capacity: i64,
+        capacity: Q,
     },
     /// Room is coming to a place without a capacity, where none is
     /// reserved.
-    #[error(
-        "a level without a capacity has {coming} coming: room is reserved under a capacity alone"
-    )]
     ComingWithoutCapacity {
         /// What was given as coming.
-        coming: i64,
+        coming: Q,
     },
-    /// What is available is not what is present above the minimum.
-    #[error(
-        "a level of {amount} present and minimum {minimum} has {expected} available, what is \
-         present above its minimum, not {available}"
-    )]
+    /// What is available is not what is present above the larger of the
+    /// minimum and what is being read.
     AvailableDiffers {
         /// What was given as available.
-        available: i64,
+        available: Q,
         /// What is present.
-        amount: i64,
+        amount: Q,
         /// The minimum.
-        minimum: i64,
-        /// What the two leave available.
-        expected: i64,
+        minimum: Q,
+        /// What is being read, `None` for nothing.
+        reading: Option<Q>,
+        /// What these leave available.
+        expected: Q,
     },
     /// The room is not the capacity less what is present, out and coming,
     /// nor 0 where those are more: `None` with a capacity, or a number
     /// without one, among them.
-    #[error("{}", room_sentence(.room, .expected))]
     RoomDiffers {
         /// The room given.
-        room: Option<i64>,
+        room: Option<Q>,
         /// The room the other figures leave.
-        expected: Option<i64>,
+        expected: Option<Q>,
     },
+}
+
+impl<Q: Quantity> fmt::Display for LevelRefusal<Q> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            LevelRefusal::NotFinite { figure, value } => write!(
+                f,
+                "a level says that {}",
+                QuantityContradiction::NotFinite {
+                    what: figure_words(figure),
+                    value
+                }
+            ),
+            LevelRefusal::BelowZero { figure, value } => write!(
+                f,
+                "a level says that {} is {}: only what is present, the minimum and the capacity \
+                 may be below 0",
+                figure_words(figure),
+                value.text()
+            ),
+            LevelRefusal::InvalidCapacity { capacity, minimum } => write!(
+                f,
+                "a level of capacity {} and minimum {}: no minimum is above the capacity",
+                capacity.text(),
+                minimum.text()
+            ),
+            LevelRefusal::PresentOverCapacity { amount, capacity } => write!(
+                f,
+                "a level of {} present is over its capacity of {}",
+                amount.text(),
+                capacity.text()
+            ),
+            LevelRefusal::OverCapacity {
+                amount,
+                out,
+                capacity,
+            } => write!(
+                f,
+                "a level of {} present and {} out is over its capacity of {}: a place holds both \
+                 within it",
+                amount.text(),
+                out.text(),
+                capacity.text()
+            ),
+            LevelRefusal::ComingWithoutCapacity { coming } => write!(
+                f,
+                "a level without a capacity has {} coming: room is reserved under a capacity alone",
+                coming.text()
+            ),
+            LevelRefusal::AvailableDiffers {
+                available,
+                amount,
+                minimum,
+                reading,
+                expected,
+            } => {
+                let (amount, minimum) = (amount.text(), minimum.text());
+                let (has, floor) = match reading {
+                    None => (format!("{amount} present and minimum {minimum}"), "minimum"),
+                    Some(read) => (
+                        format!(
+                            "{amount} present, minimum {minimum} and {} being read",
+                            read.text()
+                        ),
+                        "minimum and what is being read",
+                    ),
+                };
+                write!(
+                    f,
+                    "a level of {has} has {} available, what is present above its {floor}, not {}",
+                    expected.text(),
+                    available.text()
+                )
+            }
+            LevelRefusal::RoomDiffers {
+                room: Some(room),
+                expected: None,
+            } => write!(
+                f,
+                "a level without a capacity has a room of {}: room is under a capacity alone",
+                room.text()
+            ),
+            LevelRefusal::RoomDiffers { room, expected } => {
+                let said = |room: Option<Q>| room.map_or_else(|| "none".to_owned(), Q::text);
+                write!(
+                    f,
+                    "a level has a room of {}, its capacity less what is present, out and coming, \
+                     not {}",
+                    said(expected),
+                    said(room)
+                )
+            }
+        }
+    }
+}
+
+impl<Q: Quantity> std::error::Error for LevelRefusal<Q> {}
+
+/// What a message calls the figure of a level whose field is `figure`.
+fn figure_words(figure: &str) -> &'static str {
+    match figure {
+        "amount" => "what is present",
+        "out" => "what is out",
+        "coming" => "what is coming",
+        "minimum" => "the minimum",
+        "capacity" => "the capacity",
+        "available" => "what is available",
+        "room" => "the room",
+        _ => "what is being read",
+    }
 }
 
 /// What a transition's [binding function](crate::binding_function) is
@@ -7477,27 +7589,6 @@ fn value_words(value: &KeyValue) -> String {
         KeyValue::Bool(value) => value.to_string(),
         // `1.0`, not the `1` of a whole number.
         KeyValue::Float(value) => format!("{value:?}"),
-    }
-}
-
-/// The message of a [`LevelRefusal::RoomDiffers`].
-fn room_sentence(room: &Option<i64>, expected: &Option<i64>) -> String {
-    match (room, expected) {
-        (Some(room), None) => {
-            format!(
-                "a level without a capacity has a room of {room}: room is under a capacity alone"
-            )
-        }
-        (room, expected) => {
-            let said = |room: &Option<i64>| {
-                room.map_or_else(|| "none".to_owned(), |room| room.to_string())
-            };
-            format!(
-                "a level has a room of {}, its capacity less what is present, out and coming, not {}",
-                said(expected),
-                said(room)
-            )
-        }
     }
 }
 

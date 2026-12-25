@@ -159,6 +159,7 @@ use crate::filter::{FunctionId, Parameter};
 use crate::ids::PlaceId;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
+use crate::quantity::{Quantity, above, larger, room};
 use crate::sealed::{
     BindingAnswer, BindingArg, BindingArgs, BindingCall, BindingFnSealed, BindingGive,
     BindingHanded, BindingInput, ErasedBinding, ErasedBindingFn, GivesNames, Handed,
@@ -167,23 +168,22 @@ use crate::transition::{Amount, OutputRule, TransitionSlot};
 
 // ----- what it is handed --------------------------------------------------------
 
-/// The level of a place, as a binding function is handed it: `amount`, the
-/// tokens present; `out`, those firings reserved, in flight or between
-/// tries took from it; `coming`, the room firings reserved there beyond
-/// their own tokens out of it; its `minimum` and its `capacity`, `None` for
-/// none; `available`, what is present above the minimum; and `room`, the
-/// capacity less what is present, out and coming, `None` without a
-/// capacity. At a place of tokens each is a whole number of tokens,
-/// `Level<i64>`, and none is below 0.
+/// The level of a place, in numbers of one kind: whole numbers of tokens,
+/// `Level<i64>`, at a place of tokens; at a quantitative place, which holds
+/// one number in place of tokens, whole numbers or reals, as the place's kind
+/// is.
 ///
-/// It is handed as the arcs the engine picks leave the place: what they
-/// take there is gone from `amount`, and at a place with a capacity the
-/// room the transition's output arcs of a fixed number reserve there, a
-/// number or as many as an arc of a number takes, is counted as `coming`.
-/// So `available` is the most the function may take there and `room` the
-/// most it may send there, as far as the engine's own picks go. At a place
-/// without a capacity nothing is coming. Within the enabling degree, an
-/// earlier firing's tokens are out and its room is coming.
+/// `amount`, `minimum` and `capacity` may be below 0, at a quantitative
+/// place; no other figure may.
+///
+/// A binding function is handed it as the arcs the engine picks leave the
+/// place: what they take there is gone from `amount`, and at a place with a
+/// capacity the room the transition's output arcs of a fixed number reserve
+/// there, a number or as many as an arc of a number takes, is counted as
+/// `coming`. So `available` is the most the function may take there and
+/// `room` the most it may send there, as far as the engine's own picks go.
+/// At a place without a capacity nothing is coming. Within the enabling
+/// degree, an earlier firing's tokens are out and its room is coming.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Level<Q> {
@@ -191,35 +191,44 @@ pub struct Level<Q> {
     pub amount: Q,
     /// What firings reserved, in flight or between tries took from it.
     pub out: Q,
-    /// The room firings reserved there beyond their own tokens out of it.
+    /// The room firings reserved there beyond what they took from it, 0 at a
+    /// place without a capacity.
     pub coming: Q,
     /// Its minimum, 0 where none is declared.
     pub minimum: Q,
     /// Its capacity, `None` where none is declared.
     pub capacity: Option<Q>,
-    /// What is present above its minimum.
+    /// What is present above the larger of its minimum and `reading`, 0
+    /// where that is below 0.
     pub available: Q,
-    /// Its capacity less what is present, out and coming; `None` without
-    /// a capacity.
+    /// Its capacity less what is present, out and coming, in that order, 0
+    /// where that is below 0; `None` without a capacity.
     pub room: Option<Q>,
+    /// The most that is being read there, `None` where nothing is, and
+    /// always at a place of tokens, whose tokens in use are left out one by
+    /// one.
+    pub reading: Option<Q>,
 }
 
-impl Level<i64> {
-    /// The level of a place of tokens with these figures, each as its field
-    /// of that name says: what a test hands a binding function without a net
+impl<Q: Quantity> Level<Q> {
+    /// The level of a place with these figures, each as its field of that
+    /// name says: what a test hands a binding function without a net
     /// ([`Candidates::new`]).
     ///
     /// ```
     /// use petritype::{Level, LevelRefusal};
     ///
     /// // 3 present and 1 coming under a capacity of 5, of which 1 must stay.
-    /// let shelf = Level::new(3, 0, 1, 1, Some(5), 2, Some(1))?;
+    /// let shelf = Level::new(3, 0, 1, 1, Some(5), 2, Some(1), None)?;
     /// assert_eq!((shelf.available, shelf.room), (2, Some(1)));
     /// // A place without a capacity.
-    /// let floor = Level::new(3, 0, 0, 0, None, 3, None)?;
+    /// let floor = Level::new(3, 0, 0, 0, None, 3, None, None)?;
     /// assert_eq!(floor.room, None);
+    /// // A place that holds a real number, 1.25 of it being read.
+    /// let water = Level::new(1.5, 0.0, 0.0, 0.5, Some(2.0), 0.25, Some(0.5), Some(1.25));
+    /// assert_eq!(water.expect("its figures agree").available, 0.25);
     ///
-    /// let refused = Level::new(3, 0, 1, 1, Some(5), 3, Some(1)).unwrap_err();
+    /// let refused = Level::new(3, 0, 1, 1, Some(5), 3, Some(1), None).unwrap_err();
     /// assert!(matches!(refused, LevelRefusal::AvailableDiffers { expected: 2, .. }));
     /// # Ok::<(), LevelRefusal>(())
     /// ```
@@ -227,21 +236,30 @@ impl Level<i64> {
     /// # Errors
     ///
     /// [`LevelRefusal`] for figures that contradict each other, naming the
-    /// first that does: a figure below 0; a capacity of 0 or below the
-    /// minimum; more present and out than the capacity; anything coming
-    /// without one; `available` other than what is present above the
-    /// minimum, 0 where that is less; and `room` other than the capacity
-    /// less what is present, out and coming, 0 where that is less, and
-    /// `None` without a capacity.
+    /// first that does: a figure that is not finite, or below 0 where it may
+    /// not be; a capacity below the minimum; more present than the capacity,
+    /// or, in whole numbers, more present and out; anything coming without a
+    /// capacity; `available` other than what is present above the larger of
+    /// the minimum and `reading`, 0 where that is less; and `room` other than
+    /// the capacity less what is present, out and coming, 0 where that is
+    /// less, and `None` without a capacity.
+    ///
+    /// In reals what is present and out may add up to a rounding step past
+    /// the capacity, so that sum is not judged.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one for each figure, in their order"
+    )]
     pub fn new(
-        amount: i64,
-        out: i64,
-        coming: i64,
-        minimum: i64,
-        capacity: Option<i64>,
-        available: i64,
-        room: Option<i64>,
-    ) -> Result<Level<i64>, LevelRefusal> {
+        amount: Q,
+        out: Q,
+        coming: Q,
+        minimum: Q,
+        capacity: Option<Q>,
+        available: Q,
+        room: Option<Q>,
+        reading: Option<Q>,
+    ) -> Result<Level<Q>, LevelRefusal<Q>> {
         let level = Level {
             amount,
             out,
@@ -250,6 +268,7 @@ impl Level<i64> {
             capacity,
             available,
             room,
+            reading,
         };
         match level.contradiction() {
             Some(refusal) => Err(refusal),
@@ -259,7 +278,7 @@ impl Level<i64> {
 
     /// The first of its figures that contradicts the others: `None` for a
     /// level a place could have.
-    pub(crate) fn contradiction(&self) -> Option<LevelRefusal> {
+    pub(crate) fn contradiction(&self) -> Option<LevelRefusal<Q>> {
         let &Level {
             amount,
             out,
@@ -268,65 +287,92 @@ impl Level<i64> {
             capacity,
             available,
             room,
+            reading,
         } = self;
-        let below = [
-            ("amount", Some(amount)),
-            ("out", Some(out)),
-            ("coming", Some(coming)),
-            ("minimum", Some(minimum)),
-            ("capacity", capacity),
-            ("available", Some(available)),
-            ("room", room),
+        let no_figure = [
+            ("amount", Some(amount), true),
+            ("out", Some(out), false),
+            ("coming", Some(coming), false),
+            ("minimum", Some(minimum), true),
+            ("capacity", capacity, true),
+            ("available", Some(available), false),
+            ("room", room, false),
+            ("reading", reading, false),
         ]
         .into_iter()
-        .find_map(|(figure, value)| Some((figure, value.filter(|&value| value < 0)?)));
-        if let Some((figure, value)) = below {
-            return Some(LevelRefusal::BelowZero { figure, value });
+        .find_map(|(figure, value, may_be_below_0)| {
+            let value = value?;
+            if value.settled().is_none() {
+                return Some(LevelRefusal::NotFinite { figure, value });
+            }
+            (value < Q::ZERO && !may_be_below_0)
+                .then_some(LevelRefusal::BelowZero { figure, value })
+        });
+        if no_figure.is_some() {
+            return no_figure;
         }
         match capacity {
-            Some(capacity) if capacity == 0 || capacity < minimum => {
+            Some(capacity) if capacity < minimum => {
                 return Some(LevelRefusal::InvalidCapacity { capacity, minimum });
             }
-            Some(capacity) if amount.saturating_add(out) > capacity => {
+            Some(capacity) if amount > capacity => {
+                return Some(LevelRefusal::PresentOverCapacity { amount, capacity });
+            }
+            Some(capacity)
+                if Q::ADDS_EXACTLY && amount.reckoned() + out.reckoned() > capacity.reckoned() =>
+            {
                 return Some(LevelRefusal::OverCapacity {
                     amount,
                     out,
                     capacity,
                 });
             }
-            None if coming > 0 => {
+            None if coming > Q::ZERO => {
                 return Some(LevelRefusal::ComingWithoutCapacity { coming });
             }
             _ => {}
         }
-        let expected = available_of(amount, minimum);
+        let expected = available_of(amount, minimum, reading);
         if available != expected {
             return Some(LevelRefusal::AvailableDiffers {
                 available,
                 amount,
                 minimum,
+                reading,
                 expected,
             });
         }
         let expected = room_of(amount, out, coming, capacity);
-        (room != expected).then_some(LevelRefusal::RoomDiffers { room, expected })
+        // What is out or coming is handed as the end of the range where it
+        // is more, and the room is then less than these figures leave.
+        let more = Q::ADDS_EXACTLY && (out == Q::HIGHEST || coming == Q::HIGHEST);
+        let agrees = match (room, expected) {
+            (Some(room), Some(expected)) if more => room <= expected,
+            (room, expected) => room == expected,
+        };
+        (!agrees).then_some(LevelRefusal::RoomDiffers { room, expected })
     }
 }
 
-/// What is present above the minimum.
-pub(crate) fn available_of(amount: i64, minimum: i64) -> i64 {
-    amount.saturating_sub(minimum).max(0)
+/// What is present above the larger of the minimum and what is being read.
+pub(crate) fn available_of<Q: Quantity>(amount: Q, minimum: Q, reading: Option<Q>) -> Q {
+    above(
+        amount.reckoned(),
+        reading.map_or(minimum, |read| larger(minimum, read)),
+    )
 }
 
 /// The capacity less what is present, out and coming; `None` without one.
-pub(crate) fn room_of(amount: i64, out: i64, coming: i64, capacity: Option<i64>) -> Option<i64> {
-    capacity.map(|capacity| {
-        capacity
-            .saturating_sub(amount)
-            .saturating_sub(out)
-            .saturating_sub(coming)
-            .max(0)
-    })
+pub(crate) fn room_of<Q: Quantity>(amount: Q, out: Q, coming: Q, capacity: Option<Q>) -> Option<Q> {
+    let left = |capacity| {
+        room(
+            capacity,
+            amount.reckoned(),
+            out.reckoned(),
+            coming.reckoned(),
+        )
+    };
+    capacity.map(left)
 }
 
 /// What a binding function is handed for an arc it decides: every free
@@ -361,13 +407,14 @@ impl<'a, T> Candidates<'a, T> {
     /// }
     ///
     /// // Four boxes in a place without a capacity, and a shelf for 5 that
-    /// // holds 3: amount, out, coming, minimum, capacity, available, room.
-    /// let floor = Level::new(4, 0, 0, 0, None, 4, None)?;
-    /// let shelf = Level::new(3, 0, 0, 0, Some(5), 3, Some(2))?;
+    /// // holds 3: amount, out, coming, minimum, capacity, available, room,
+    /// // reading.
+    /// let floor = Level::new(4, 0, 0, 0, None, 4, None, None)?;
+    /// let shelf = Level::new(3, 0, 0, 0, Some(5), 3, Some(2), None)?;
     /// let boxes = Candidates::new(&[&3, &9, &4, &9], &floor);
     /// assert_eq!(fill(boxes, &shelf), Some((vec![&9, &9],)));
     ///
-    /// let full = Level::new(5, 0, 0, 0, Some(5), 5, Some(0))?;
+    /// let full = Level::new(5, 0, 0, 0, Some(5), 5, Some(0), None)?;
     /// assert_eq!(fill(boxes, &full), None, "nothing can move");
     /// # Ok::<(), petritype::LevelRefusal>(())
     /// ```
@@ -1750,6 +1797,7 @@ mod tests {
         capacity: Some(5),
         available: 3,
         room: Some(1),
+        reading: None,
     };
 
     #[test]

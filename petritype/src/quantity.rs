@@ -3647,14 +3647,14 @@ mod vectors {
             ("inhibitor", 9, 31),
             ("land", 7, 84),
             ("level", 18, 41),
-            ("level_by_hand", 55, 46),
+            ("level_by_hand", 55, 50),
             ("moves_nothing", 3, 18),
             ("number", 7, 11),
             ("put", 8, 37),
             ("read", 7, 30),
             ("remove", 10, 61),
             ("save", 7, 19),
-            ("set", 9, 47),
+            ("set", 9, 52),
             ("survey", 10, 30),
             ("take", 12, 37),
             ("text", 1, 14),
@@ -3666,7 +3666,7 @@ mod vectors {
                 .map(|(kind, count)| ((question.to_owned(), kind.to_owned()), count))
         });
         assert_eq!(replayed, expected.collect());
-        assert_eq!(replayed.values().sum::<usize>(), 960);
+        assert_eq!(replayed.values().sum::<usize>(), 969);
     }
 }
 

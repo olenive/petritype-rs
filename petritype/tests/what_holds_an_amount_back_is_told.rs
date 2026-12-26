@@ -360,3 +360,31 @@ fn a_binding_function_is_asked_what_would_hold_it_back_without_the_amount() {
     let (reason, _) = told(&mut net, serve);
     assert_eq!(limit(reason.as_ref()), Some(("minimum", "beer")));
 }
+
+#[test]
+fn of_two_puts_that_lack_room_the_first_declared_is_told_though_the_other_s_place_is_taken_from() {
+    let mut b = NetBuilder::new();
+    let jug = b.quantitative_place::<i64>("Jug");
+    b.seed_amount(jug, 4);
+    b.capacity(jug, 5);
+    let cup = b.quantitative_place::<i64>("Cup");
+    b.seed_amount(cup, 1);
+    b.capacity(cup, 1);
+    let pour = b
+        .transition("Pour", (), (), || ())
+        .amount_arc(jug.take(1).named("old"))
+        .amount_arc(cup.put(1).named("cup"))
+        .amount_arc(jug.put(3).named("jug"))
+        .id();
+    let mut net = b.build().unwrap();
+    let (reason, words) = told(&mut net, pour);
+    assert_eq!(
+        figures(&reason.unwrap()),
+        ("room", "cup", whole(1), whole(0), false)
+    );
+    assert_eq!(
+        words,
+        "place \"Cup\" has a capacity of 1 and holds 1, so it has room for 0 and not for the 1 of \
+         output arc \"cup\""
+    );
+}

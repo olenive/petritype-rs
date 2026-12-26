@@ -607,6 +607,20 @@ mod tests {
     }
 
     #[test]
+    fn a_set_past_the_range_while_firings_hold_an_amount_is_told_in_one_sentence() {
+        let (mut net, till) = till(7, 0, None);
+        hold(&mut net, till, [take(5)]);
+        assert_eq!(
+            told(net.set_amount(till, i64::MAX)),
+            [
+                "place \"Till\" may hold at most 9223372036854775807, the end of the range of a \
+                 whole number, and 9223372036854775807, with 5 out and 0 coming by firings \
+                 reserved, in flight or between tries, comes to 9223372036854775807"
+            ]
+        );
+    }
+
+    #[test]
     fn a_set_leaves_what_firings_took_out_beside_it() {
         let (mut net, tank) = tank();
         net.record_events(true);

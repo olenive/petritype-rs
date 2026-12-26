@@ -5,7 +5,8 @@
 //! compile (`tests/ui`).
 
 use petritype::{
-    Amount, AmountArc, BindingFunction, BuildError, Guard, Lent, Level, Net, NetBuilder, TakeArc,
+    Amount, AmountArc, BindingFunction, BuildError, Candidates, Guard, Lent, Level, Net,
+    NetBuilder, ResetArc, TakeArc,
 };
 
 /// What building the net is refused with.
@@ -335,6 +336,51 @@ fn a_binding_function_that_asks_for_the_arc_and_a_key_of_it_are_refused() {
             "{before} guard of its transition pairs it by key \"size\", and an amount has no key"
         )
     );
+}
+
+#[test]
+fn a_binding_function_that_asks_for_an_output_arc_of_an_amount_is_refused_as_for_an_input_arc() {
+    fn share<'a>(
+        orders: Candidates<'a, String>,
+        _: &Level<i64>,
+        _: &Level<i64>,
+    ) -> Option<(Vec<&'a String>,)> {
+        Some((orders.to_vec(),))
+    }
+    let refused = |takes_syrup: bool| {
+        let mut b = NetBuilder::new();
+        let vat = b.quantitative_place::<i64>("Vat");
+        b.seed_amount(vat, 3);
+        let tank = b.quantitative_place::<i64>("Tank");
+        let orders = b.place::<String>("Orders");
+        let mut pour = b.transition(
+            "Pour",
+            (ResetArc::new(orders).named("orders"),),
+            (),
+            |_: Vec<Lent<String>>| (),
+        );
+        if takes_syrup {
+            pour.amount_arc(vat.take(1).named("syrup"));
+        }
+        pour.amount_arc(vat.put(1).named("syrup"))
+            .amount_arc(tank.put(1).named("mix"))
+            .binding_function(BindingFunction::function(
+                "share",
+                ("orders", "syrup", "mix"),
+                ("orders",),
+                share,
+            ));
+        refusal(b.build())
+    };
+    let said = "the binding function \"share\" of its transition asks for it, and an amount handed to \
+                a binding function is not built yet";
+    let mix = format!("output arc \"mix\" of transition \"Pour\" on place \"Tank\": {said}");
+    let syrup = |way| {
+        format!("{way} arc \"syrup\" of transition \"Pour\" on place \"Vat\": {said}; also, {mix}")
+    };
+    assert_eq!(refused(false), syrup("output"));
+    // An input arc of the same name shares the place: the name is told once.
+    assert_eq!(refused(true), syrup("input"));
 }
 
 #[test]

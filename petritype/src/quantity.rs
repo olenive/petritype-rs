@@ -3962,7 +3962,7 @@ mod vectors {
             ("set", 9, 52),
             ("survey", 10, 30),
             ("take", 12, 37),
-            ("text", 1, 14),
+            ("text", 1, 18),
             ("times", 11, 25),
             ("total", 7, 14),
         ];
@@ -3971,7 +3971,7 @@ mod vectors {
                 .map(|(kind, count)| ((question.to_owned(), kind.to_owned()), count))
         });
         assert_eq!(replayed, expected.collect());
-        assert_eq!(replayed.values().sum::<usize>(), 969);
+        assert_eq!(replayed.values().sum::<usize>(), 973);
     }
 }
 

@@ -1489,6 +1489,11 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot]) -> Vec<String> {
     };
     let inputs = slot.inputs.iter().map(|(place, _)| place);
     found.extend(of_tokens("input", inputs.zip(&slot.input_names).collect()));
+    let arcs = amounts.iter().flat_map(|amounts| &amounts.arcs);
+    let input_names: Vec<String> = arcs
+        .filter(|arc| arc.does.is_input())
+        .map(|arc| arc.name.clone())
+        .collect();
     // The places where an arc may not stand, where its arcs are not judged
     // together.
     let mut unsound: Vec<PlaceId> = Vec::new();
@@ -1507,9 +1512,11 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot]) -> Vec<String> {
                     found.push(told(reason));
                 }
             }
-            if way == "input" {
-                found.extend(refused_askers(slot, arc).into_iter().map(told));
-            }
+            found.extend(
+                refused_askers(slot, arc, &input_names)
+                    .into_iter()
+                    .map(told),
+            );
         }
     }
     let arcs = amounts.as_ref().map_or(&[][..], |amounts| &amounts.arcs);
@@ -1572,17 +1579,35 @@ fn settled(arc: &DeclaredAmount, places: &[PlaceSlot]) -> Result<Option<AnyAmoun
 }
 
 /// Why the guard and the binding function of `slot` cannot ask as they do for
-/// its input arc `declared`. A binding function that asks for an inhibitor arc
-/// is refused as at a place of tokens.
-fn refused_askers(slot: &TransitionSlot, declared: &DeclaredAmount) -> Vec<String> {
-    let arc = &*declared.name;
+/// its arc `declared`, `input_names` those of its input arcs that move or read
+/// an amount. A binding function that asks for an inhibitor arc is refused as
+/// at a place of tokens. An output arc is asked for by the binding function
+/// alone, and not where an input arc has its name: that one is told.
+fn refused_askers(
+    slot: &TransitionSlot,
+    declared: &DeclaredAmount,
+    input_names: &[String],
+) -> Vec<String> {
+    let arc = &declared.name;
     let mut found = Vec::new();
+    let asked_for = |name: &str| {
+        format!(
+            "the binding function {name:?} of its transition asks for it, and an amount handed to a \
+             binding function is not built yet"
+        )
+    };
+    if !declared.does.is_input() {
+        let taken = slot.input_names.contains(arc) || input_names.contains(arc);
+        let binding = slot.binding_function.iter();
+        let asks = binding.filter(|binding| !taken && binding.asks().contains(arc));
+        return asks.map(|binding| asked_for(binding.name())).collect();
+    }
     if let Some(guard) = &slot.guard {
         guard.visit(&mut |part| {
             let crate::guard::GuardInfo::SameKey { arcs } = part else {
                 return;
             };
-            found.extend(arcs.iter().filter(|side| side.arc == arc).map(|side| {
+            found.extend(arcs.iter().filter(|side| side.arc == *arc).map(|side| {
                 format!(
                     "the guard of its transition pairs it by key {:?}, and an amount has no key",
                     side.key
@@ -1594,11 +1619,7 @@ fn refused_askers(slot: &TransitionSlot, declared: &DeclaredAmount) -> Vec<Strin
         && declared.does.hands()
         && binding.names(arc)
     {
-        found.push(format!(
-            "the binding function {:?} of its transition asks for it, and an amount handed to a \
-             binding function is not built yet",
-            binding.name()
-        ));
+        found.push(asked_for(binding.name()));
     }
     found
 }

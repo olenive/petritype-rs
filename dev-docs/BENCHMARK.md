@@ -127,6 +127,34 @@ A call looks through the nets inside its own, so a firing costs more beside
 more nets. Costing more for more reservations in each would be a fault, and
 was one once: a run beside 10 nets took over three times as long.
 
+## One net among many
+
+What a call on one net costs beside the others its place holds, in Rust:
+`just bench-many-nets` (`petritype-runner/benches/many_nets.rs`, in the
+runner's crate because half its cases are served). Any call here should cost
+nearly the same among 3 000 nets as among 3: a tick that reaches each of N
+nets would otherwise cost N times N, as it once did.
+
+The outer net, declared exposed, has a port Nets, of the stepping
+`TakeTurns`, whose tokens each carry one net; Tick, which takes a number;
+and Go round, which takes a net and passes it back. A carried net has a
+port In and Work, which takes a number from it. Every function is inline and
+nothing is left to fire in any carried net.
+
+| Case | What one call does |
+|---|---|
+| `reach`, `change`, `fire-inside` | `nested_scope` on one net: reading a count; a put and a remove; a put and a `fire` of Work |
+| `read` | `nested` of one token |
+| `put`, `remove` | a new net put into Nets; one removed |
+| `fire`, `fire-any` | `fire` naming Tick; an unnamed `fire`, which asks whether a net inside has a turn first |
+| `move` | `fire` naming Go round |
+
+Each is measured on the program's own net (`no`), through a `Host` nobody
+listens to (`alone`) and one a viewer listens to (`watched`), among 3 and
+3 000 nets: the median nanoseconds per call of eleven samples of 300 calls,
+two before them not timed, each call reaching another part of the place. A
+table alone, and no JSON.
+
 ## Output
 
 A table on the terminal, and with `--json PATH` the same as JSON: the

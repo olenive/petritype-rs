@@ -8,7 +8,10 @@
 //! change in it marks anything ([`Kept`](crate::kept::Kept) forgets it then).
 //! A change inside reaches the net around as that net lifts it, which marks
 //! the token's place there, so it is forgotten level by level up the tree,
-//! and a net whose summary still holds is not walked into. What happens on
+//! and a net whose summary still holds is not walked into. Nor is every net
+//! directly inside asked for its own: a place knows which of its tokens carry
+//! nets with nothing to tell until they change ([`Look`]), so that a change
+//! of one net among thousands is summed up at the cost of one. What happens on
 //! other threads, a transition function returning or an abandoned function,
 //! is kept as the watch that says so and read when asked.
 
@@ -19,10 +22,10 @@ use std::sync::Arc;
 use crate::clock::{Due, DueKind, SystemTime};
 use crate::error::{FunctionStillRunning, NetError, PathStep};
 use crate::firing::FunctionWatch;
-use crate::ids::{FiringId, NetId, PlaceId, TransitionId};
+use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::Stepping;
 use crate::net::Net;
-use crate::place::is_read;
+use crate::place::{ErasedToken, Look, is_read};
 
 /// A net's summary of itself and every net inside it at any depth.
 #[derive(Debug, Clone, Default)]
@@ -195,6 +198,31 @@ impl Summary {
     /// or between tries.
     pub(crate) fn waiting(&self) -> usize {
         self.reserved + self.between_tries
+    }
+
+    /// Whether it has nothing to tell the net around of firings and
+    /// functions: none in flight, reserved, between tries or abandoned,
+    /// and none that counts against the thread limit, here or inside. Only
+    /// a change of the net, or of one inside it, gives it any.
+    pub(crate) fn is_at_rest(&self) -> bool {
+        !self.is_under_way()
+            && !self.in_flight
+            && !self.in_flight_within
+            && self.on_threads.is_empty()
+            && self.abandoned.is_empty()
+    }
+
+    /// Whether, as a readiness, it has nothing to tell the net around, and
+    /// will have nothing until its net changes: nothing is enabled, under
+    /// way or able to launch, nothing waits for the clock, and nothing reads
+    /// external state, which is asked again with no change.
+    fn is_quiet(&self) -> bool {
+        !self.can_launch
+            && !self.busy
+            && !self.external
+            && self.until.is_none()
+            && self.dues.is_empty()
+            && self.between.is_empty()
     }
 
     /// Whether a firing in it is in flight, reserved or between tries.
@@ -472,7 +500,8 @@ impl Net {
                 waited_for: each.waited_for,
                 kind: each.kind,
             }));
-        self.each_inside(&mut |inside| {
+        let look = (!fresh).then_some(Look::Summary);
+        self.look_inside(look, &mut |inside| {
             let inner = if fresh {
                 Arc::new(inside.net.structure_now(true))
             } else {
@@ -512,6 +541,7 @@ impl Net {
             if inside.at_rest {
                 summary.in_flight |= inner.in_flight;
             }
+            inner.is_at_rest()
         });
         summary
     }
@@ -579,15 +609,17 @@ impl Net {
             readiness.dues.push(at);
             readiness.between.push(at);
         }
-        self.each_inside(&mut |inside| {
+        let look = (!fresh).then_some(Look::Readiness);
+        self.look_inside(look, &mut |inside| {
             if !inside.at_rest {
-                return;
+                return false;
             }
             let inner = if fresh {
                 Arc::new(inside.net.readiness_now(true))
             } else {
                 inside.net.readiness()
             };
+            let rests = inside.net.is_quiet_as(&inner);
             readiness.external |= inner.external;
             if inside.stepped {
                 readiness.busy |= inner.busy;
@@ -596,7 +628,7 @@ impl Net {
             // A net held still launches nothing, a try included, so its
             // times wake no one until that changes.
             if inside.held {
-                return;
+                return rests;
             }
             readiness.between.extend(inner.between.iter().copied());
             // Only a net a step enters asks its answers again, so only its
@@ -612,8 +644,49 @@ impl Net {
             } else {
                 readiness.dues.extend(inner.between.iter().copied());
             }
+            rests
         });
         readiness
+    }
+
+    /// Whether `readiness`, this net's, has nothing to tell the net around
+    /// until this net changes ([`Summary::is_quiet`]). A net a firing holds
+    /// has less room while the firing lasts, which ends with no change of
+    /// the net, and one that holds others still is passed over by no step.
+    fn is_quiet_as(&self, readiness: &Summary) -> bool {
+        readiness.is_quiet() && !self.is_held() && self.holds.is_empty()
+    }
+
+    /// Whether the summary and the readiness this net keeps both have
+    /// nothing to tell the net around until this net changes; not where it
+    /// keeps none.
+    fn is_quiet_as_kept(&self) -> bool {
+        self.kept
+            .summary()
+            .is_some_and(|summary| summary.is_at_rest())
+            && self
+                .kept
+                .readiness()
+                .is_some_and(|readiness| self.is_quiet_as(&readiness))
+    }
+
+    /// Has every look pass over the token at `at` of the place at `place`
+    /// from now until it changes, if none of its nets has anything to tell
+    /// by what it keeps: asks nothing.
+    pub(crate) fn lay_to_rest(&self, place: usize, at: usize) {
+        let slot = &self.places[place];
+        let (Some(nested), Some((_, value))) = (slot.meta.nested, slot.tokens.get(at)) else {
+            return;
+        };
+        let value: &dyn Any = &**value;
+        if (nested.nets)(value)
+            .iter()
+            .all(|(_, inner)| inner.is_quiet_as_kept())
+        {
+            let arrival = slot.tokens.arrival_at(at);
+            slot.tokens.rests(Look::Summary, arrival);
+            slot.tokens.rests(Look::Readiness, arrival);
+        }
     }
 
     /// The earliest time an answer this net, or a net inside it that its
@@ -634,7 +707,7 @@ impl Net {
     #[doc(hidden)]
     pub fn recheck_kept(&self) -> Option<SystemTime> {
         let mut earliest = self.earliest_recheck().map(|(at, _)| at);
-        self.each_inside(&mut |inside| {
+        self.look_inside(Some(Look::Readiness), &mut |inside| {
             if inside.at_rest
                 && inside.stepped
                 && !inside.held
@@ -642,6 +715,7 @@ impl Net {
             {
                 earliest = Some(earliest.map_or(at, |earliest| earliest.min(at)));
             }
+            false
         });
         earliest
     }
@@ -706,7 +780,7 @@ impl Net {
             return Some((Vec::new(), found));
         }
         let mut found = None;
-        self.each_inside(&mut |inside| {
+        self.each_at_work(&mut |inside, _| {
             if found.is_some() || !inside.at_rest || inside.held {
                 return;
             }
@@ -945,7 +1019,7 @@ impl Net {
             .into_iter()
             .filter(|at| *at > since)
             .min();
-        self.each_inside(&mut |inside| {
+        self.each_at_work(&mut |inside, _| {
             if inside.at_rest
                 && !inside.held
                 && let Some(at) = inside.net.deadline_between_tries_since(since)
@@ -1058,6 +1132,34 @@ impl Net {
     /// and the nets of each token of a place that holds nets, at rest or
     /// taken by a firing in flight, places in order.
     pub(crate) fn each_inside(&self, visit: &mut dyn FnMut(Inside<'_>)) {
+        self.look_inside(None, &mut |inside| {
+            visit(inside);
+            false
+        });
+    }
+
+    /// Calls `visit` with each net directly inside this one with a firing
+    /// under way or a function abandoned in it or in a net inside it, and
+    /// that net's summary, in the order of [`each_inside`](Net::each_inside):
+    /// the others, which their places know by, are not come to
+    /// ([`Look::Summary`]).
+    pub(crate) fn each_at_work(&self, visit: &mut dyn FnMut(Inside<'_>, &Summary)) {
+        self.look_inside(Some(Look::Summary), &mut |inside| {
+            let summary = inside.net.summary();
+            let rests = summary.is_at_rest();
+            if !rests {
+                visit(inside, &summary);
+            }
+            rests
+        });
+    }
+
+    /// [`each_inside`](Net::each_inside), with a `look` passing over the
+    /// tokens at rest whose nets it need not come to: `visit` says whether
+    /// a net has nothing to tell that look until it changes, and a token all
+    /// of whose nets say so is not come to again before then
+    /// ([`Queue::rests`](crate::place::Queue::rests)).
+    fn look_inside(&self, look: Option<Look>, visit: &mut dyn FnMut(Inside<'_>) -> bool) {
         if !self.holds_nets {
             return;
         }
@@ -1085,19 +1187,12 @@ impl Net {
             let Some(nested) = slot.meta.nested else {
                 continue;
             };
-            let at_rest = slot
-                .tokens
-                .iter()
-                .map(|(token, value)| (*token, value, true));
-            let taken = slot
-                .taken
-                .iter()
-                .map(|taken| (taken.token, &taken.value, false));
-            for (token, value, at_rest) in at_rest.chain(taken) {
+            let mut look_at = |token: TokenId, value: &ErasedToken, at_rest: bool| -> bool {
                 let held = is_read(value);
                 let value: &dyn Any = &**value;
+                let mut rests = true;
                 for (name, inner) in (nested.nets)(value) {
-                    visit(Inside {
+                    rests &= visit(Inside {
                         step: PathStep::Token {
                             place,
                             token,
@@ -1109,6 +1204,29 @@ impl Net {
                         held,
                     });
                 }
+                rests
+            };
+            let known = look.and_then(|look| Some((look, slot.tokens.to_look_at(look)?)));
+            match known {
+                Some((look, arrivals)) => {
+                    for arrival in arrivals {
+                        let Some(at) = slot.tokens.find(arrival) else {
+                            continue;
+                        };
+                        let (token, value) = &slot.tokens[at];
+                        if look_at(*token, value, true) {
+                            slot.tokens.rests(look, arrival);
+                        }
+                    }
+                }
+                None => {
+                    for (token, value) in &slot.tokens {
+                        look_at(*token, value, true);
+                    }
+                }
+            }
+            for taken in &slot.taken {
+                look_at(taken.token, &taken.value, false);
             }
         }
     }
@@ -1128,6 +1246,7 @@ impl Net {
         {
             differs("a summary", differ);
         }
+        self.check_rest();
         let now = self.now();
         if let Some(kept) = self.kept.readiness()
             && !kept.external
@@ -1141,6 +1260,40 @@ impl Net {
                 && let Err(differ) = kept.agrees_with(&fresh)
             {
                 differs("a readiness", differ);
+            }
+        }
+    }
+}
+
+impl Net {
+    /// Checks that each token its place knows to be at rest for a look
+    /// carries nets with nothing to tell it, worked out afresh, and panics
+    /// where one has.
+    fn check_rest(&self) {
+        for slot in &self.places {
+            let Some(nested) = slot.meta.nested else {
+                continue;
+            };
+            for (at, (token, value)) in slot.tokens.iter().enumerate() {
+                let arrival = slot.tokens.arrival_at(at);
+                let value: &dyn Any = &**value;
+                for look in [Look::Summary, Look::Readiness] {
+                    if !slot.tokens.at_rest(look, arrival) {
+                        continue;
+                    }
+                    for (name, inner) in (nested.nets)(value) {
+                        let rests = match look {
+                            Look::Summary => inner.structure_now(true).is_at_rest(),
+                            Look::Readiness => inner.is_quiet_as(&inner.readiness_now(true)),
+                        };
+                        assert!(
+                            rests,
+                            "the net {:?} passes over the net {name:?} of token {token}, which \
+                             has something to tell its {look:?}",
+                            self.id
+                        );
+                    }
+                }
             }
         }
     }

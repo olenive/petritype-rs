@@ -1432,9 +1432,8 @@ impl Net {
         sooner: &mut dyn FnMut(Duration),
     ) -> bool {
         let mut returned = false;
-        self.each_inside(&mut |inside| {
+        self.each_at_work(&mut |inside, summary| {
             let by_token = matches!(inside.step, PathStep::Token { .. });
-            let summary = inside.net.summary();
             if summary.flights + summary.between_tries == 0
                 || !inside.at_rest
                 || (by_token && inside.held)

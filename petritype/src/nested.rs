@@ -68,7 +68,8 @@ use crate::firing::{Choice, End, Firing, Launched, NoSeat, Outcome, Seat};
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::net::{Net, slot_of};
 use crate::observe::{Above, Lifted, resume};
-use crate::place::{Arrival, ErasedToken, PlaceSlot, exclusive, is_read};
+use crate::place::{Arrival, ErasedToken, Look, PlaceSlot, exclusive, is_read};
+use crate::summary::Summary;
 use crate::thread_limit::{Stands, ThreadLimit};
 use crate::transition::UnderWay;
 
@@ -308,6 +309,32 @@ pub(crate) fn lift_from(
             (name.to_owned(), inner.id(), inner.take_lifted())
         })
         .collect()
+}
+
+/// The summary and the readiness a net keeps, `None` where it keeps none.
+type KeptParts = [Option<Arc<Summary>>; 2];
+
+/// The [`KeptParts`] of each net of one token.
+fn kept_of(nested: NestedVtable, value: &dyn Any) -> Vec<KeptParts> {
+    (nested.nets)(value)
+        .into_iter()
+        .map(|(_, inner)| inner.kept_parts())
+        .collect()
+}
+
+/// Whether each net kept `before` the summary it keeps `after`, and whether
+/// the readiness: then nothing a net around sums up of them changed in
+/// between. One forgotten since, or that was never worked out, may have
+/// changed.
+fn same_kept(before: &[KeptParts], after: &[KeptParts]) -> (bool, bool) {
+    let same = |part: usize| {
+        before.len() == after.len()
+            && before.iter().zip(after).all(|(before, after)| {
+                matches!((&before[part], &after[part]),
+                    (Some(before), Some(after)) if Arc::ptr_eq(before, after))
+            })
+    };
+    (same(0), same(1))
 }
 
 /// An event of one of a token's nets, wrapped as the net around tells it:
@@ -719,6 +746,38 @@ pub(crate) struct Member {
     pub(crate) stepping: Stepping,
 }
 
+impl Member {
+    /// Where it stands in walk order: its place, where its token stands
+    /// there, and which of the token's nets it is.
+    fn stands(&self) -> (usize, usize, usize) {
+        match self.at {
+            At::Token { position, net, .. } => (self.place, position, net),
+            At::Subnet => (self.place, 0, 0),
+        }
+    }
+}
+
+/// The member of a net's ring that took the last turn in it ([`Stepping`]):
+/// the net itself, or a net in a take-turns place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RingCursor {
+    /// Its own id, which names it wherever it stands now.
+    pub(crate) id: NetId,
+    /// Its place's index and its token, as it took its turn: where it is
+    /// looked for first. `None` for the net itself and for a subnet.
+    pub(crate) at: Option<(usize, TokenId)>,
+}
+
+impl RingCursor {
+    pub(crate) fn of(member: &Member) -> RingCursor {
+        let at = match member.at {
+            At::Token { token, .. } => Some((member.place, token)),
+            At::Subnet => None,
+        };
+        RingCursor { id: member.id, at }
+    }
+}
+
 /// Where a [`Member`] is in its place.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum At {
@@ -777,6 +836,35 @@ impl Net {
     /// ```
     pub fn nested(&self, place: PlaceId, token: TokenId) -> Option<Vec<(&str, &Net)>> {
         nested_in(&self.places, place, token)
+    }
+
+    /// Each token of this net's own nested places that came, left or was
+    /// open to change since the last call, with its place, in no order: any
+    /// other token carries the nets it carried then, and so does each net
+    /// inside them, at any depth. `None` where that is not known, as at the
+    /// first call, which has the net keep it from then on: then each token
+    /// is to be looked at. A token a firing took is one that left, and one it
+    /// put back, one that came. The nets of subnets answer for themselves.
+    ///
+    /// It has one asker, whose last call the next is counted from.
+    ///
+    /// Hidden: for the runner crate, which keeps something of each net
+    /// inside the one it serves.
+    #[doc(hidden)]
+    pub fn carriers_reached(&self) -> Option<Vec<(PlaceId, TokenId)>> {
+        let mut each = Some(Vec::new());
+        for (index, slot) in self.places.iter().enumerate() {
+            if slot.meta.nested.is_none() || slot.meta.window.is_some() {
+                continue;
+            }
+            // Asked of every place, so that the next call counts from now.
+            each = slot.tokens.reached().zip(each).map(|(reached, mut each)| {
+                let place = PlaceId(index as u32);
+                each.extend(reached.into_iter().map(|token| (place, token)));
+                each
+            });
+        }
+        each
     }
 
     /// Calls `f` with the inner nets of one token of a nested place, mutably,
@@ -911,13 +999,16 @@ impl Net {
         let lending = self.lending(window);
         let around = self.stands_through(window);
         let open = self.in_one_call();
-        let (result, lifted, (holder_id, at, handed)) = {
+        let (result, (lifted, summed, swapped), (holder_id, at, handed)) = {
             let (holder, at) = self.holder_mut(place);
             let holder_id = holder.id;
             let slot = &mut holder.places[at.0 as usize];
             let nested = slot.meta.nested.expect("a nested place, as just found");
             let index = slot.position(token).expect("its token, as just found");
             let arrival = slot.tokens.arrival_at(index);
+            let rested = [Look::Summary, Look::Readiness]
+                .map(|look| (look, slot.tokens.at_rest(look, arrival)));
+            let reached = slot.tokens.is_reached(token);
             let value = slot.tokens.value_mut(index);
             for (which, (_, inner)) in (nested.nets)(&**value).into_iter().enumerate() {
                 inner.clock.stands_in(&around, (at, arrival, which));
@@ -928,6 +1019,7 @@ impl Net {
                 .into_iter()
                 .map(|(name, inner)| (name.to_owned(), inner.id()))
                 .collect();
+            let kept_before = kept_of(nested, &*value);
             let result = catch_unwind(AssertUnwindSafe(|| {
                 let mut nets = (nested.nets_mut)(value);
                 for (_, inner) in &mut nets {
@@ -956,21 +1048,49 @@ impl Net {
                 .zip(&kept)
                 .find(|((_, was), now)| was != *now)
                 .map(|((name, _), _)| name.as_str());
-            assert!(
-                swapped.is_none() && kept.len() == handed.len(),
-                "nested_scope: the closure put another net in the place of the net {:?} of token \
-                 {token:?} in {place:?}, which leaves its tree only with its token, taken out",
-                swapped.unwrap_or_default(),
-            );
+            let swapped = (swapped.is_some() || kept.len() != handed.len())
+                .then(|| swapped.unwrap_or_default().to_owned());
             // What `f` did before a panic is done all the same, so its nets'
             // events are lifted and the token's keys worked out again on
             // that path too, and the panic goes on after them. The events
             // are told even when a key fails, so that no inner net holds
             // anything once this returns.
-            let lifted = lift_from(nested, slot.tokens.value_mut(index));
-            (result, lifted, (holder_id, at, handed))
+            let lifted = match swapped {
+                Some(_) => Vec::new(),
+                None => lift_from(nested, slot.tokens.value_mut(index)),
+            };
+            let (summed, ready) = same_kept(&kept_before, &kept_of(nested, &*slot.tokens[index].1));
+            // Reaching the token woke it: with nothing changed, its nets
+            // have as little to tell as before.
+            for (look, rested) in rested {
+                let same = match look {
+                    Look::Summary => summed,
+                    Look::Readiness => ready,
+                };
+                if rested && same {
+                    slot.tokens.rests(look, arrival);
+                }
+            }
+            if !reached && summed {
+                slot.tokens.left_as_it_was(token);
+            }
+            (result, (lifted, summed, swapped), (holder_id, at, handed))
         };
         drop(lending);
+        // What the closure had a net take on that is no change of it to
+        // tell, a function abandoned in a net it replaced
+        // ([`continue_abandoned`](Net::continue_abandoned)), is told by its
+        // summary, which is then not the one it kept.
+        if !summed {
+            self.forget_summaries_through(window);
+        }
+        if let Some(name) = swapped {
+            panic!(
+                "nested_scope: the closure put another net in the place of the net {name:?} of \
+                 token {token:?} in {place:?}, which leaves its tree only with its token, taken \
+                 out"
+            );
+        }
         // A guard, a filter or a key may read the token's nets: its keys are
         // worked out again as the scope ends (DESIGN §8.3).
         if lifted.iter().any(|(_, _, lifted)| lifted.changed()) {
@@ -998,6 +1118,21 @@ impl Net {
             Some(through.iter().cloned().chain([into]).collect())
         };
         Ok(self.leave_scope(result, into))
+    }
+
+    fn kept_parts(&self) -> KeptParts {
+        [self.kept.summary(), self.kept.readiness()]
+    }
+
+    /// Forgets this net's summary and, through `window`, the subnet's behind
+    /// it, which holds the token a scope reached.
+    fn forget_summaries_through(&mut self, window: Option<crate::place::Window>) {
+        self.kept.forget_summary();
+        if let Some(window) = window
+            && let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref_mut()
+        {
+            subnet.net.kept.forget_summary();
+        }
     }
 
     /// What this net lends each of the nets of the token `token` in `place`
@@ -1198,6 +1333,7 @@ impl Net {
             .clock
             .stands_in(&self.clock.stands(), (place, Arrival(0), 0));
         let found = lending.lend(subnet);
+        let kept_before = [subnet.kept_parts()];
         subnet.set_lent(lent);
         subnet.join_one_call(open);
         let result = catch_unwind(AssertUnwindSafe(|| f(&mut *subnet)));
@@ -1205,6 +1341,10 @@ impl Net {
         subnet.set_lent(None);
         encapsulated::Lending::restore(subnet, found);
         drop(lending);
+        // As for the nets of a token ([`nested_scope`](Net::nested_scope)).
+        if !same_kept(&kept_before, &[subnet.kept_parts()]).0 {
+            self.kept.forget_summary();
+        }
         // What `f` did before a panic is done all the same: the subnet is
         // checked and its events lifted on that path too, and the panic
         // goes on after them.
@@ -1506,7 +1646,7 @@ impl Net {
         // One walk for both parts: a turn that fires nothing changes
         // nothing, and neither does a choice of none, so the members found
         // for the turns ahead are where they were for the turns behind.
-        let members = self.members();
+        let members = self.members_to_ask();
         if let Some(step) = self.take_turn_among(&members, Part::Ahead, watch)? {
             return Ok(Some(Staged::Inside(step)));
         }
@@ -1755,7 +1895,10 @@ impl Net {
     /// that launched something, which is that driver's way of taking this
     /// net's turn.
     pub(crate) fn took_own_turn(&mut self) {
-        self.ring_cursor = Some(self.id);
+        self.ring_cursor = Some(RingCursor {
+            id: self.id,
+            at: None,
+        });
     }
 
     /// One firing among the turns of one part of this net's round, among
@@ -1785,7 +1928,7 @@ impl Net {
             };
             let fired = !matches!(result, Err(StepError::SelectionFailed(_)));
             if fired && member.stepping == Stepping::TakeTurns {
-                self.ring_cursor = Some(member.id);
+                self.ring_cursor = Some(RingCursor::of(&member));
             }
             return result.map(Some);
         }
@@ -1842,19 +1985,45 @@ impl Net {
         }
     }
 
-    /// Where the round enters the ring, the take-turns members in walk
-    /// order: at 0 after this net, after the member the cursor names, and
-    /// past the end, so that every member comes after this net's own turn,
-    /// with no cursor or one that names no member.
+    /// Where the round enters `ring`, take-turns members in walk order, all
+    /// of them or those a step has to ask
+    /// ([`members_to_ask`](Net::members_to_ask)): at 0 after this net, after
+    /// the member the cursor names, and past the end, so that every member
+    /// comes after this net's own turn, with no cursor or one that names no
+    /// member.
     pub(crate) fn ring_start(&self, ring: &[Member]) -> usize {
         match self.ring_cursor {
-            Some(cursor) if cursor == self.id => 0,
-            Some(cursor) => ring
-                .iter()
-                .position(|member| member.id == cursor)
-                .map_or(ring.len(), |at| at + 1),
+            Some(cursor) if cursor.id == self.id => 0,
+            Some(cursor) => match ring.iter().position(|member| member.id == cursor.id) {
+                Some(at) => at + 1,
+                // It may be one that has nothing to do and is not asked.
+                None => self.cursor_stands(cursor).map_or(ring.len(), |cursor| {
+                    ring.partition_point(|member| member.stands() <= cursor)
+                }),
+            },
             None => ring.len(),
         }
+    }
+
+    /// Where the member the ring's cursor names stands in walk order, if it
+    /// is in the ring: where it stood as it took its turn, or found by a
+    /// walk where it is there no more.
+    fn cursor_stands(&self, cursor: RingCursor) -> Option<(usize, usize, usize)> {
+        let there = cursor.at.and_then(|(place, token)| {
+            let slot = self.places.get(place)?;
+            let position = slot.position(token)?;
+            let value: &dyn Any = &*slot.tokens[position].1;
+            let net = (slot.meta.nested?.nets)(value)
+                .iter()
+                .position(|(_, inner)| inner.id == cursor.id)?;
+            (slot.meta.stepping == Stepping::TakeTurns).then_some((place, position, net))
+        });
+        there.or_else(|| {
+            self.members()
+                .iter()
+                .find(|member| member.id == cursor.id && member.stepping == Stepping::TakeTurns)
+                .map(Member::stands)
+        })
     }
 
     /// Every net in a place of this net that holds nets and is not passive,
@@ -1863,6 +2032,18 @@ impl Net {
     /// subnet at its place), each with where it is and its place's rule. The
     /// one walk every part of deep stepping goes through.
     pub(crate) fn members(&self) -> Vec<Member> {
+        self.members_among(false)
+    }
+
+    /// The [`members`](Net::members) but those known to have nothing to do
+    /// in a turn until they change ([`Look`]), which
+    /// [`idle_member`](Net::idle_member) would say are idle: those a deep
+    /// step has to ask.
+    fn members_to_ask(&self) -> Vec<Member> {
+        self.members_among(true)
+    }
+
+    fn members_among(&self, to_ask: bool) -> Vec<Member> {
         let mut members = Vec::new();
         if !self.holds_nets {
             return members;
@@ -1891,7 +2072,15 @@ impl Net {
             let Some(nested) = slot.meta.nested else {
                 continue;
             };
-            for (position, (token, value)) in slot.tokens.iter().enumerate() {
+            let positions: Vec<usize> = match slot.tokens.to_look_at_for_any() {
+                Some(arrivals) if to_ask => arrivals
+                    .into_iter()
+                    .filter_map(|arrival| slot.tokens.find(arrival))
+                    .collect(),
+                _ => (0..slot.tokens.len()).collect(),
+            };
+            for position in positions {
+                let (token, value) = &slot.tokens[position];
                 let value: &dyn Any = &**value;
                 for (net, (_, inner)) in (nested.nets)(value).into_iter().enumerate() {
                     members.push(Member {
@@ -2038,7 +2227,7 @@ impl Net {
     /// found returned, and it holds nothing still. Such a net is not
     /// entered.
     pub(crate) fn idle_member(&self, member: Member) -> bool {
-        self.member(member).is_some_and(|inner| {
+        let idle = self.member(member).is_some_and(|inner| {
             // A function of the net's own that fails is met in its turn,
             // as it was before anything was kept.
             inner.holds.is_empty()
@@ -2046,7 +2235,11 @@ impl Net {
                     inner.summary().idle(&inner.readiness())
                 }))
                 .unwrap_or(false)
-        })
+        });
+        if idle && let At::Token { position, .. } = member.at {
+            self.lay_to_rest(member.place, position);
+        }
+        idle
     }
 
     /// The net a member names, to read.

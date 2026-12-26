@@ -381,7 +381,9 @@ impl NetBuilder {
         T: Nested + fmt::Debug + Send + Sync + 'static,
     {
         let place = self.insert::<T>(name.into(), None);
-        self.places[place.id().0 as usize].meta.nested = Some(NestedVtable::of::<T>());
+        let slot = &mut self.places[place.id().0 as usize];
+        slot.meta.nested = Some(NestedVtable::of::<T>());
+        slot.tokens.carries_nets();
         place
     }
 

@@ -394,7 +394,7 @@ use crate::error::{
 };
 use crate::firing::{Done, Firing, FunctionWatch, Job, Outcome, Ping, Seat, Seats, Unseated, Went};
 use crate::ids::{FiringId, NetId, TransitionId};
-use crate::nested::Member;
+use crate::nested::{Member, RingCursor};
 use crate::net::Net;
 use crate::observe::{FailureListener, Heard};
 use crate::thread_limit::ThreadLimit;
@@ -2419,7 +2419,7 @@ impl Pass<'_> {
                     let before = launched;
                     done &= self.member(net, member, way, &mut launched);
                     if launched > before {
-                        net.ring_cursor = Some(member.id);
+                        net.ring_cursor = Some(RingCursor::of(member));
                     }
                 }
             }

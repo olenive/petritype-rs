@@ -67,6 +67,12 @@ rules:
 bench *FLAGS:
     INVOCATION_DIRECTORY="{{invocation_directory()}}" cargo bench -p petritype --bench firing -- {{FLAGS}}
 
+# The many-nets benchmark of `dev-docs/BENCHMARK.md`, in release mode, which no gate runs:
+# nanoseconds per call on one net among few and among many, unserved, served, and with a viewer
+# listening; `--case`, `--served`, `--nets`, `--calls` and `--repeats` narrow it
+bench-many-nets *FLAGS:
+    cargo bench -p petritype-runner --bench many_nets -- {{FLAGS}}
+
 # Report on free space, build output and dependencies; deletes nothing
 housekeeping *FLAGS:
     @python3 scripts/housekeeping.py check --free-limit-gb 50 --cargo-limit-gb 40 --stale-limit-gb 5 {{FLAGS}}

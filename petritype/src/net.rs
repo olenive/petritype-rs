@@ -118,7 +118,7 @@ pub struct Net {
     /// The member of this net's ring that took the last turn in it: this
     /// net's own id, or the nested id of a net in a take-turns place
     /// ([`Stepping`]). In memory only: never saved or duplicated.
-    pub(crate) ring_cursor: Option<NetId>,
+    pub(crate) ring_cursor: Option<crate::nested::RingCursor>,
     /// The nets this net's transitions hold still, each with the transition
     /// that holds it, firable and waiting: set at each choice of this
     /// net, an unnamed `fire`, a `step` or a step of a run, and kept until
@@ -2215,7 +2215,7 @@ impl fmt::Debug for Net {
             .field("tie_break", &self.tie_break)
             .field("clock", &self.clock)
             .field("last_pick", &self.last_pick)
-            .field("ring_cursor", &self.ring_cursor)
+            .field("ring_cursor", &self.ring_cursor.map(|cursor| cursor.id))
             .field("resettable", &self.resettable)
             .field("exposed", &self.exposed)
             .field("held", &self.is_held())

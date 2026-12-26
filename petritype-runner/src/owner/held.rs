@@ -16,7 +16,7 @@ use petritype::{Does, Event, FiringId, InputToken, Net, NetId, PlaceId, SystemTi
 use crate::protocol::{self, HeldPlace, Notification, PathStep};
 use crate::translate::{self, Names};
 
-use super::address::{Found, Level, descend, locate};
+use super::address::{Found, Level, descend, locate, locate_moved};
 use super::placed::Placed;
 use super::room::Room;
 use super::{Inner, Loaded, Outgoing, Seat, push};
@@ -519,7 +519,8 @@ impl Loaded {
             let now = if at_event {
                 Some(guess)
             } else {
-                locate(&self.net, carried.id, Some(&guess)).map(|(found, _)| found.path)
+                locate_moved(&self.net, carried.id, Some(&guess), &self.roster)
+                    .map(|(found, _)| found.path)
             };
             if held.grips.is_empty() {
                 self.holds.nets.remove(&carried.id);
@@ -651,6 +652,7 @@ impl Loaded {
                 let room = Room::of(&self.net);
                 Inner::new(net, path.to_vec(), Some(&room), None)
             };
+            self.roster.keeps(id);
             self.inner.insert(id, record);
         }
         let record = self.inner.get_mut(&id)?;
@@ -768,8 +770,26 @@ impl Loaded {
     pub(super) fn find_inner(&self, id: NetId) -> Option<(Found, &Net)> {
         self.find_taken(id).or_else(|| {
             let last = self.inner.get(&id).map(|record| &record.last_path[..]);
-            locate(&self.net, id, last)
+            locate_moved(&self.net, id, last, &self.roster)
         })
+    }
+
+    /// [`find_inner`](Loaded::find_inner), once what changed has been told,
+    /// when the roster is level with the marking
+    /// ([`know_new`](Loaded::know_new)): a net it does not have, and that no
+    /// firing keeps, is gone, and is not looked for.
+    pub(super) fn find_told(&self, id: NetId) -> Option<(Found, &Net)> {
+        if self.roster.holds(id) {
+            return self.find_inner(id);
+        }
+        let kept = self.find_taken(id);
+        assert!(
+            kept.is_some()
+                || !self.net.checks_kept_answers()
+                || locate(&self.net, id, None).is_none(),
+            "the roster is level with the marking once a change is told"
+        );
+        kept
     }
 
     /// The net `id` where a firing that took its token keeps it, as the
@@ -781,7 +801,7 @@ impl Loaded {
             None => Vec::new(),
             Some(by) => {
                 let last = self.inner.get(&by).map(|record| &record.last_path[..]);
-                locate(&self.net, by, last)?.0.levels
+                locate_moved(&self.net, by, last, &self.roster)?.0.levels
             }
         };
         levels.push(Level::Taken {

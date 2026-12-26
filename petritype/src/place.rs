@@ -1,11 +1,11 @@
 //! Erased token storage and the per-place vtable of monomorphised functions.
 
 use std::any::{Any, TypeId, type_name};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::index::KeyValues;
@@ -557,6 +557,10 @@ pub(crate) struct Arrival(pub(crate) u64);
 #[derive(Default)]
 pub(crate) struct Queue {
     tokens: VecDeque<(TokenId, ErasedToken)>,
+    /// Beside each token in `tokens`, at the same position, when it arrived:
+    /// in order, so that a token is found by its arrival with no look at the
+    /// others' ids.
+    order: VecDeque<Arrival>,
     /// Beside each token in `tokens`, at the same position, the values of
     /// its place's keys: worked out as it landed, and again when a net it
     /// carries changed (`rules/nets-and-tokens.md` 9), so that every reader
@@ -572,6 +576,56 @@ pub(crate) struct Queue {
     /// token a firing in flight took, which keeps its arrival, goes back
     /// before every token that joined since.
     next: u64,
+    /// Which tokens' nets may have changed, in a place that holds nets
+    /// ([`Awake`]); `None` in any other, and in a copy, where every token
+    /// is looked at.
+    awake: Option<Box<Mutex<Awake>>>,
+}
+
+/// What a look at the nets of a place's tokens is for: each notes for
+/// itself which it need not come to again ([`Awake`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Look {
+    /// The firings under way and the functions abandoned there
+    /// ([`Net::summary`]).
+    Summary,
+    /// What is enabled or can launch there, and when that is asked again
+    /// ([`Net::readiness`]).
+    Readiness,
+}
+
+/// The tokens of a place whose nets a look must come to, by arrival: each
+/// that arrived, or whose value was open to change, since a look last found
+/// that its nets have nothing to tell. The rest are at *rest*, and are
+/// passed over without being looked at.
+///
+/// A net in a token in a queue changes only through exclusive access to the
+/// token, which the queue alone gives out ([`Queue::value_mut`],
+/// [`Queue::get_mut`]), so waking the token there misses no change, whoever
+/// makes it and whatever it tells of it. A token a firing took is not in
+/// the queue and is always looked at.
+#[derive(Debug, Default)]
+struct Awake {
+    summary: BTreeSet<Arrival>,
+    readiness: BTreeSet<Arrival>,
+    /// Each token that came, left or was open to change since
+    /// [`Net::carriers_reached`] last asked; `None` until it first does, so
+    /// that a net nobody asks it of keeps nothing, and once so many are kept
+    /// that a look at every token costs no more.
+    reached: Option<HashSet<TokenId>>,
+}
+
+impl Awake {
+    fn of(&mut self, look: Look) -> &mut BTreeSet<Arrival> {
+        match look {
+            Look::Summary => &mut self.summary,
+            Look::Readiness => &mut self.readiness,
+        }
+    }
+
+    fn each(&mut self) -> [&mut BTreeSet<Arrival>; 2] {
+        [&mut self.summary, &mut self.readiness]
+    }
 }
 
 /// Why a token in a queue always has an arrival.
@@ -590,6 +644,107 @@ pub(crate) struct Removed {
 }
 
 impl Queue {
+    /// Has this empty queue, of a place whose tokens carry nets, know which
+    /// of them a look must come to ([`Awake`]).
+    pub(crate) fn carries_nets(&mut self) {
+        debug_assert!(
+            self.tokens.is_empty(),
+            "a place holds no token as it is declared"
+        );
+        self.awake = Some(Box::default());
+    }
+
+    fn awake(&self) -> Option<MutexGuard<'_, Awake>> {
+        let awake = self.awake.as_deref()?;
+        Some(awake.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn awake_mut(&mut self) -> Option<&mut Awake> {
+        let awake = self.awake.as_deref_mut()?;
+        Some(awake.get_mut().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Notes that the nets of the token that arrived at `arrival` may
+    /// change: every look comes to it again.
+    fn wake(&mut self, token: TokenId, arrival: Arrival) {
+        self.reach(token);
+        if let Some(awake) = self.awake_mut() {
+            for tokens in awake.each() {
+                tokens.insert(arrival);
+            }
+        }
+    }
+
+    /// Notes `token` for [`reached`](Queue::reached), if it notes any.
+    fn reach(&mut self, token: TokenId) {
+        let most = 2 * self.tokens.len() + 64;
+        if let Some(awake) = self.awake_mut()
+            && let Some(reached) = &mut awake.reached
+        {
+            reached.insert(token);
+            if reached.len() > most {
+                awake.reached = None;
+            }
+        }
+    }
+
+    /// Each token that came, left or was open to change since the last call,
+    /// in no order; `None` where that is not known, at the first call say.
+    pub(crate) fn reached(&self) -> Option<HashSet<TokenId>> {
+        self.awake()?.reached.replace(HashSet::new())
+    }
+
+    /// Whether [`reached`](Queue::reached) would name `token`, or cannot
+    /// say.
+    pub(crate) fn is_reached(&self, token: TokenId) -> bool {
+        self.awake().is_none_or(|awake| {
+            awake
+                .reached
+                .as_ref()
+                .is_none_or(|reached| reached.contains(&token))
+        })
+    }
+
+    /// Forgets that `token` was reached: it was open to change and nothing
+    /// in it changed.
+    pub(crate) fn left_as_it_was(&self, token: TokenId) {
+        if let Some(reached) = self
+            .awake()
+            .as_mut()
+            .and_then(|awake| awake.reached.as_mut())
+        {
+            reached.remove(&token);
+        }
+    }
+
+    /// When each token arrived that `look` must come to, oldest first;
+    /// `None` where none is known to be at rest and it comes to every one.
+    pub(crate) fn to_look_at(&self, look: Look) -> Option<Vec<Arrival>> {
+        Some(self.awake()?.of(look).iter().copied().collect())
+    }
+
+    /// [`to_look_at`](Queue::to_look_at), for a caller with every look: each
+    /// token one of them must come to, once.
+    pub(crate) fn to_look_at_for_any(&self) -> Option<Vec<Arrival>> {
+        let awake = self.awake()?;
+        Some(awake.summary.union(&awake.readiness).copied().collect())
+    }
+
+    /// Whether `look` need not come to the token that arrived at `arrival`.
+    pub(crate) fn at_rest(&self, look: Look, arrival: Arrival) -> bool {
+        self.awake()
+            .is_some_and(|mut awake| !awake.of(look).contains(&arrival))
+    }
+
+    /// Notes that `look` found that the nets of the token that arrived at
+    /// `arrival` have nothing to tell, and will have nothing until one of
+    /// them changes: it need not come to it again before then.
+    pub(crate) fn rests(&self, look: Look, arrival: Arrival) {
+        if let Some(mut awake) = self.awake() {
+            awake.of(look).remove(&arrival);
+        }
+    }
+
     /// Adds a token at the back, as the newest, with its key values, and
     /// gives when it arrived.
     pub(crate) fn push_back(
@@ -602,7 +757,9 @@ impl Queue {
         self.next += 1;
         self.arrivals.insert(token, arrival);
         self.tokens.push_back((token, value));
+        self.order.push_back(arrival);
         self.keys.push_back(KeptKeys::Known(keys));
+        self.wake(token, arrival);
         arrival
     }
 
@@ -618,12 +775,12 @@ impl Queue {
         if keys.is_stale() {
             self.stale.insert(arrival);
         }
-        let at = self
-            .tokens
-            .partition_point(|(id, _)| self.arrivals[id] < arrival);
+        let at = self.order.partition_point(|&each| each < arrival);
         self.arrivals.insert(token, arrival);
         self.tokens.insert(at, (token, value));
+        self.order.insert(at, arrival);
         self.keys.insert(at, keys);
+        self.wake(token, arrival);
     }
 
     /// Takes the token at `at` out, with when it arrived and its key values.
@@ -633,8 +790,15 @@ impl Queue {
             .keys
             .remove(at)
             .expect("a token has its keys beside it");
+        self.order.remove(at);
         let arrival = self.arrivals.remove(&token).expect(ARRIVED);
         self.stale.remove(&arrival);
+        self.reach(token);
+        if let Some(awake) = self.awake_mut() {
+            for tokens in awake.each() {
+                tokens.remove(&arrival);
+            }
+        }
         Some(Removed {
             token,
             value,
@@ -648,8 +812,12 @@ impl Queue {
     #[cfg(feature = "serde")]
     pub(crate) fn take_all(&mut self) -> impl Iterator<Item = ErasedToken> + use<> {
         self.keys.clear();
+        self.order.clear();
         self.stale.clear();
         self.arrivals.clear();
+        if let Some(awake) = self.awake_mut() {
+            *awake = Awake::default();
+        }
         let tokens = std::mem::take(&mut self.tokens);
         tokens.into_iter().map(|(_, value)| value)
     }
@@ -683,6 +851,9 @@ impl Queue {
 
     /// The token at `at`, its value open to change where it lies.
     pub(crate) fn get_mut(&mut self, at: usize) -> Option<(&TokenId, &mut ErasedToken)> {
+        if self.awake.is_some() && at < self.tokens.len() {
+            self.wake(self.tokens[at].0, self.arrival_at(at));
+        }
         self.tokens
             .get_mut(at)
             .map(|(token, value)| (&*token, value))
@@ -694,6 +865,9 @@ impl Queue {
     ///
     /// If `at` is past the end, as indexing is.
     pub(crate) fn value_mut(&mut self, at: usize) -> &mut ErasedToken {
+        if self.awake.is_some() {
+            self.wake(self.tokens[at].0, self.arrival_at(at));
+        }
         &mut self.tokens[at].1
     }
 
@@ -705,9 +879,7 @@ impl Queue {
     /// Where the token that arrived at `arrival` stands, or `None` if the
     /// queue holds no such token.
     pub(crate) fn find(&self, arrival: Arrival) -> Option<usize> {
-        self.tokens
-            .binary_search_by_key(&arrival, |(id, _)| self.arrivals[id])
-            .ok()
+        self.order.binary_search(&arrival).ok()
     }
 
     /// When the token at `at` arrived.
@@ -716,7 +888,7 @@ impl Queue {
     ///
     /// If `at` is past the end, as indexing is.
     pub(crate) fn arrival_at(&self, at: usize) -> Arrival {
-        self.arrivals[&self.tokens[at].0]
+        self.order[at]
     }
 
     /// A copy: the same tokens, each copied with `clone`, under the same ids
@@ -736,8 +908,10 @@ impl Queue {
                 .map(|((id, value), keys)| KeptKeys::Known(keys.read(meta, *id, value).cloned()))
                 .collect(),
             stale: BTreeSet::new(),
+            order: self.order.clone(),
             arrivals: self.arrivals.clone(),
             next: self.next,
+            awake: None,
         }
     }
 
@@ -748,14 +922,13 @@ impl Queue {
     pub(crate) fn in_order(&self) -> bool {
         self.arrivals.len() == self.tokens.len()
             && self.keys.len() == self.tokens.len()
+            && self.order.len() == self.tokens.len()
             && self
                 .tokens
                 .iter()
-                .all(|(id, _)| self.arrivals.contains_key(id))
-            && self
-                .tokens
-                .iter()
-                .is_sorted_by_key(|(id, _)| self.arrivals[id])
+                .zip(&self.order)
+                .all(|((id, _), arrival)| self.arrivals.get(id) == Some(arrival))
+            && self.order.iter().is_sorted()
     }
 }
 
@@ -935,5 +1108,78 @@ mod tests {
         let clone: CloneFn = clone_of::<String>;
         let copy = clone(&*token);
         assert_eq!(copy.downcast_ref::<String>().unwrap(), "x");
+    }
+
+    /// Every way a token comes into a queue, or is open to change there, has
+    /// each look come to it again; one that leaves is come to no more.
+    #[test]
+    fn a_token_that_comes_or_is_open_to_change_wakes_for_every_look() {
+        let mut queue = Queue::default();
+        queue.carries_nets();
+        let (one, other) = (TokenId(1), TokenId(2));
+        let value = || Arc::new(1_u32) as ErasedToken;
+        let first = queue.push_back(one, value(), None);
+        let second = queue.push_back(other, value(), None);
+        let looks = [Look::Summary];
+        let awake = |queue: &Queue, expected: &[Arrival], what: &str| {
+            for look in looks {
+                let found = queue.to_look_at(look).expect("it carries nets");
+                assert_eq!(found, expected, "{look:?}: {what}");
+                for arrival in found {
+                    queue.rests(look, arrival);
+                    assert!(queue.at_rest(look, arrival));
+                }
+                assert_eq!(queue.to_look_at(look).as_deref(), Some(&[][..]));
+            }
+        };
+        awake(&queue, &[first, second], "as they arrive");
+        queue.value_mut(1);
+        awake(&queue, &[second], "open to change");
+        assert!(queue.get_mut(0).is_some());
+        awake(&queue, &[first], "open to change with its id");
+        let taken = queue.remove(0).expect("the first");
+        awake(&queue, &[], "gone at rest");
+        queue.put_back(taken.token, taken.value, taken.arrival, taken.keys);
+        awake(&queue, &[first], "put back");
+        queue.value_mut(0);
+        queue.remove(0);
+        awake(&queue, &[], "gone awake");
+
+        let mut plain = Queue::default();
+        plain.push_back(one, value(), None);
+        assert_eq!(plain.to_look_at(Look::Summary), None, "it carries none");
+    }
+
+    /// Once asked, a queue names each token that came, left or was open to
+    /// change since it was last asked, but those left as they were; past
+    /// many times what it holds, it says it does not know, and starts again.
+    #[test]
+    fn a_queue_names_the_tokens_reached_since_it_was_last_asked() {
+        let mut queue = Queue::default();
+        queue.carries_nets();
+        let value = || Arc::new(1_u32) as ErasedToken;
+        let named = |each: &[u64]| Some(each.iter().map(|&id| TokenId(id)).collect());
+        queue.push_back(TokenId(1), value(), None);
+        assert!(queue.is_reached(TokenId(1)), "it cannot say");
+        assert_eq!(queue.reached(), None, "never asked before");
+        assert_eq!(queue.reached(), named(&[]));
+        queue.push_back(TokenId(2), value(), None);
+        queue.push_back(TokenId(3), value(), None);
+        assert_eq!(queue.reached(), named(&[2, 3]));
+        queue.value_mut(0);
+        assert!(queue.is_reached(TokenId(1)) && !queue.is_reached(TokenId(2)));
+        let taken = queue.remove(1).expect("the second");
+        queue.value_mut(1);
+        queue.left_as_it_was(TokenId(3));
+        assert_eq!(queue.reached(), named(&[1, 2]));
+        queue.put_back(taken.token, taken.value, taken.arrival, taken.keys);
+        assert_eq!(queue.reached(), named(&[2]));
+        for id in 10..200 {
+            queue.push_back(TokenId(id), value(), None);
+            queue.remove(3);
+        }
+        assert_eq!(queue.reached(), None, "too many to be worth naming");
+        assert_eq!(queue.reached(), named(&[]));
+        assert_eq!(Queue::default().reached(), None, "it carries none");
     }
 }

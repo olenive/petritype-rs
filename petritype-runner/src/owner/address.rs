@@ -1,7 +1,7 @@
 //! Inner nets (PROTOCOL.md §12.1): where each one is in the marking, how a
 //! request names one, and the records the owner keeps of the live ones.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use petritype::{Does, Event, Net, NetId, PlaceId, TokenId};
 
@@ -14,6 +14,7 @@ use crate::translate::{self, Names};
 use super::args::{Args, optional};
 use super::lifted::Lifted;
 use super::room::Room;
+use super::roster::Roster;
 use super::{Around, Inner, InnerAddress, Loaded, RpcError};
 
 /// One step down from a net to one of its inner nets.
@@ -338,13 +339,70 @@ pub(super) fn locate<'a>(
     id: NetId,
     last_path: Option<&[PathStep]>,
 ) -> Option<(Found, &'a Net)> {
-    if let Some(path) = last_path
-        && let Ok(Some((found, net))) = resolve_path(outer, path)
-        && net.id() == id
-    {
-        return Some((found, net));
+    at_path(outer, id, last_path).or_else(|| find(outer, |net| net.id() == id))
+}
+
+/// [`locate`], a net that is not where `last_path` leads looked for where
+/// `roster` last saw it before any walk: what a net that moved costs is a
+/// step per level too.
+pub(super) fn locate_moved<'a>(
+    outer: &'a Net,
+    id: NetId,
+    last_path: Option<&[PathStep]>,
+    roster: &Roster,
+) -> Option<(Found, &'a Net)> {
+    at_path(outer, id, last_path)
+        .or_else(|| {
+            found_at(outer, roster.levels_to(id)?).filter(|(found, _)| found.nested_id == id)
+        })
+        .or_else(|| find(outer, |net| net.id() == id))
+}
+
+/// The inner net `id`, if `path` leads to it from `outer`.
+fn at_path<'a>(outer: &'a Net, id: NetId, path: Option<&[PathStep]>) -> Option<(Found, &'a Net)> {
+    resolve_path(outer, path?)
+        .ok()?
+        .filter(|(found, _)| found.nested_id == id)
+}
+
+/// The inner net `levels`, none of them [taken](Level::Taken), lead to from
+/// `outer`, with its path and its name, as a walk that came to it would give
+/// them. `None` if they lead nowhere.
+fn found_at(outer: &Net, levels: Vec<Level>) -> Option<(Found, &Net)> {
+    let mut net = outer;
+    let mut way = Vec::with_capacity(levels.len());
+    for level in &levels {
+        let (Level::Token { place, .. } | Level::Subnet { place } | Level::Taken { place, .. }) =
+            *level;
+        let (_, info) = net.places().find(|&(id, _)| id == place)?;
+        match *level {
+            Level::Token { token, index, .. } => {
+                let (name, inner) = net.nested(place, token)?.into_iter().nth(index)?;
+                way.push(Way::Token {
+                    place: info.name,
+                    token,
+                    net: name,
+                });
+                net = inner;
+            }
+            Level::Subnet { .. } => {
+                way.push(Way::Subnet { place: info.name });
+                net = net.subnet(place)?;
+            }
+            Level::Taken { .. } => return None,
+        }
     }
-    find(outer, |net| net.id() == id)
+    let name = match way.last()? {
+        Way::Token { net, .. } => *net,
+        Way::Subnet { place } => *place,
+    };
+    let found = Found {
+        path: path_of(&way),
+        nested_id: net.id(),
+        name: name.to_owned(),
+        levels,
+    };
+    Some((found, net))
 }
 
 /// The net around the net `levels` lead to from `outer`, when the last
@@ -583,54 +641,29 @@ pub(super) fn descend_mut<R>(
 }
 
 impl Loaded {
-    /// A record for every inner net the marking holds now, its enabled set
-    /// taken silently: what `load` and `reset` start from.
-    pub(super) fn know_all(&mut self) {
-        let mut seen = Vec::new();
-        let (outer, room) = (&self.net, &Room::of(&self.net));
-        walk_all(outer, &mut |levels, way, _, net| {
-            let around = around_of(outer, levels);
-            seen.push((
-                net.id(),
-                Inner::new(Some(net), path_of(way), Some(room), around),
-            ));
-            None::<()>
-        });
-        self.inner.extend(seen);
-    }
-
     /// A record for every inner net the marking holds that has none, its
-    /// enabled set taken silently: what an `inject` adds, the nets inside
-    /// the token it brought, which the owner sees from then on as it saw
-    /// those the marking held at `load`. Records already kept stay as they
-    /// are.
+    /// enabled set taken silently: what `load` and `reset` start from, and
+    /// what an `inject` adds, the nets inside the token it brought, which
+    /// the owner sees from then on as it saw those the marking held at
+    /// `load`. Records already kept stay as they are.
     ///
-    /// Returns the nested ids of every inner net the marking holds, for
-    /// [`prune`](Loaded::prune) once the change has been told: one walk
+    /// The roster is brought level with the marking, for
+    /// [`prune`](Loaded::prune) once the change has been told: one look
     /// serves both, since telling a change reads the marking and changes
-    /// none of it.
-    pub(super) fn know_new(&mut self) -> HashSet<NetId> {
-        let mut seen = Vec::new();
-        let mut live = HashSet::new();
+    /// none of it. Only the tokens the change reached are looked at
+    /// ([`Roster::look`]).
+    pub(super) fn know_new(&mut self) {
         // A flat net holds no inner net, now or ever.
         if self.holding.is_empty() {
-            return live;
+            return;
         }
         let (outer, room) = (&self.net, &Room::of(&self.net));
-        let records = &self.inner;
-        walk_all(outer, &mut |levels, way, _, net| {
-            live.insert(net.id());
-            if !records.contains_key(&net.id()) {
-                let around = around_of(outer, levels);
-                seen.push((
-                    net.id(),
-                    Inner::new(Some(net), path_of(way), Some(room), around),
-                ));
-            }
-            None::<()>
+        let records = &mut self.inner;
+        self.roster.look(outer, &mut |way, around, net| {
+            records
+                .entry(net.id())
+                .or_insert_with(|| Inner::new(Some(net), path_of(way), Some(room), around));
         });
-        self.inner.extend(seen);
-        live
     }
 
     /// The net a request's `path` or `nested_id` names (PROTOCOL.md §12.1):
@@ -711,6 +744,7 @@ impl Loaded {
             None => {
                 let around = around_of(&self.net, &found.levels);
                 let room = Room::of(&self.net);
+                self.roster.keeps(found.nested_id);
                 self.inner.insert(
                     found.nested_id,
                     Inner::new(net, found.path.clone(), Some(&room), around),
@@ -721,16 +755,19 @@ impl Loaded {
 
     /// [`know_new`](Loaded::know_new), when `events`, a batch drained from
     /// the net's log, may have brought an inner net into the marking or
-    /// taken one out of it ([`moves_nets`](Loaded::moves_nets)); `None`
-    /// when they cannot have, and the records stand as they are.
+    /// taken one out of it ([`moves_nets`](Loaded::moves_nets)), and whether
+    /// they may; when they cannot have, the records stand as they are.
     ///
     /// For a change whose every change of a token is in `events`: one the
     /// owner made itself, a step, a landing, an inject or a control's
-    /// command. The host program's can put a net in place of another inside
-    /// a token through `nested_scope` and log nothing of it, so it is
-    /// followed by a whole walk.
-    pub(super) fn know_new_after(&mut self, events: &[Event]) -> Option<HashSet<NetId>> {
-        self.moves_nets(events).then(|| self.know_new())
+    /// command. The host program's may have drained events of its own, so it
+    /// is followed by a look whatever its events are.
+    pub(super) fn know_new_after(&mut self, events: &[Event]) -> bool {
+        let moved = self.moves_nets(events);
+        if moved {
+            self.know_new();
+        }
+        moved
     }
 
     /// Whether `events` may have brought an inner net into the marking or
@@ -778,16 +815,23 @@ impl Loaded {
     }
 
     /// Drops the records of inner nets whose nested ids no longer resolve:
-    /// a firing consumed their token and did not put it back. `live` is
-    /// what [`know_new`](Loaded::know_new) found, with the marking as it is
-    /// now. Called when a firing lands and after an inner firing, never
-    /// while a firing holds a token
+    /// a firing consumed their token and did not put it back. Those are the
+    /// nets [`know_new`](Loaded::know_new), called with the marking as it is
+    /// now, found gone. Called when a firing lands and after an inner
+    /// firing, never while a firing holds a token
     /// ([`holds_no_token`](Loaded::holds_no_token)), so that a vehicle in
     /// transit keeps its record and stamp.
-    pub(super) fn prune(&mut self, live: &HashSet<NetId>) {
-        self.inner.retain(|id, _| live.contains(id));
-        self.touched.retain(|id| live.contains(id));
-        self.inner_flights.retain(|(id, _), _| live.contains(id));
+    pub(super) fn prune(&mut self) {
+        let gone = self.roster.gone();
+        if gone.is_empty() {
+            return;
+        }
+        for id in gone {
+            self.inner.remove(&id);
+            self.touched.remove(id);
+        }
+        let roster = &self.roster;
+        self.inner_flights.retain(|(id, _), _| roster.holds(*id));
     }
 }
 

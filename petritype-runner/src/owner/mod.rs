@@ -30,6 +30,7 @@ mod placed;
 mod reads;
 mod refused;
 mod room;
+mod roster;
 mod waiting;
 
 use std::collections::{HashMap, VecDeque};
@@ -399,9 +400,13 @@ struct Loaded {
     went_on: bool,
     /// One record per live inner net, by nested id (PROTOCOL.md §12.3).
     inner: HashMap<NetId, Inner>,
+    /// The nets the marking holds inside the loaded one, as they were last
+    /// looked at: what says which records are to be made and which to be
+    /// dropped.
+    roster: roster::Roster,
     /// Inner nets that have had events since their enabled set was last
     /// compared or taken afresh, in the order they first had them.
-    touched: Vec<NetId>,
+    touched: roster::Touched,
     /// The connection's projection of the outer net (PROTOCOL.md §13.4),
     /// while `set_filter` has set one. A generation's own: `load` and
     /// `reset` clear it.

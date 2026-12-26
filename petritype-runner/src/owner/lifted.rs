@@ -148,6 +148,7 @@ impl Loaded {
                         0 => Around::Loaded,
                         _ => Around::Inner(lifted.levels[depth - 1].id),
                     });
+                    self.roster.keeps(level.id);
                     self.inner
                         .insert(level.id, Inner::new(live, path.clone(), None, around));
                 }

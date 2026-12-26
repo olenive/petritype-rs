@@ -26,3 +26,10 @@ rustix = { version = "1", features = ["stdio"] }
 
 [dev-dependencies]
 proptest = { workspace = true }
+
+# The many-nets benchmark of `dev-docs/BENCHMARK.md`, which
+# `just bench-many-nets` runs in release mode: a program of its own, timed
+# with the standard library, so without a harness.
+[[bench]]
+name = "many_nets"
+harness = false

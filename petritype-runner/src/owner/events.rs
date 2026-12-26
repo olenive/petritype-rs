@@ -1035,9 +1035,8 @@ impl Loaded {
     /// Notes that the inner net `id` had an event, so that its enabled set
     /// is compared at the next comparison.
     pub(super) fn touch(&mut self, id: NetId) {
-        if !self.touched.contains(&id) {
-            self.touched.push(id);
-        }
+        self.roster.keeps(id);
+        self.touched.push(id);
     }
 
     /// The `added`s and `removed`s of the tokens that came into a
@@ -1224,7 +1223,7 @@ impl Loaded {
         out: &mut Vec<Outgoing>,
     ) {
         let running = self.running;
-        let touched = std::mem::take(&mut self.touched);
+        let touched = self.touched.take();
         // Each net touched, and the nets around it, each once.
         let mut found: Vec<(NetId, Found)> = Vec::new();
         let mut seen: HashSet<NetId> = HashSet::new();
@@ -1235,7 +1234,7 @@ impl Loaded {
             if !seen.insert(id) {
                 continue;
             }
-            let Some((at, _)) = self.find_inner(id) else {
+            let Some((at, _)) = self.find_told(id) else {
                 continue;
             };
             queue.extend(
@@ -1250,7 +1249,9 @@ impl Loaded {
             (found, later) = found
                 .into_iter()
                 .partition(|(id, _)| after.inner_of(*id).is_some());
-            self.touched = later.into_iter().map(|(id, _)| id).collect();
+            for (id, _) in later {
+                self.touched.push(id);
+            }
         }
         found.sort_by_key(|(_, at)| at.path.len());
         let room = Room::of(&self.net);
@@ -1416,16 +1417,14 @@ impl Owner {
         // A token the batch put into a nested place may carry nets nobody
         // has seen: their entries are taken now, silently (§7.2), so that
         // the first `enabled` for one reports its first change.
-        let live = loaded.know_new_after(&events);
+        let moved = loaded.know_new_after(&events);
         let flushed = self.tell_events(events, placed, started, after, out);
         let loaded = self.loaded_mut();
         // A token a firing consumed and did not put back took its inner
         // nets with it (§12.6); while a firing holds a token, here or in a
         // net inside, the nets in it keep their records.
-        if let Some(live) = &live
-            && loaded.holds_no_token()
-        {
-            loaded.prune(live);
+        if moved && loaded.holds_no_token() {
+            loaded.prune();
         }
         flushed
     }

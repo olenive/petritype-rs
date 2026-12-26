@@ -114,7 +114,7 @@ impl Owner {
         }
         // A token the host put in or a firing produced may carry nets
         // nobody has seen: their enabled sets are taken silently (§7.2).
-        let live = loaded.know_new();
+        loaded.know_new();
         // Each firing is counted in the progress of the net it was in alone
         // (PROTOCOL.md §5.4), as the events are told or noted.
         if self.listening {
@@ -126,7 +126,7 @@ impl Owner {
         // While a firing the host launched or reserved holds tokens, the
         // nets inside them keep their records.
         if loaded.holds_no_token() {
-            loaded.prune(&live);
+            loaded.prune();
         }
         self.mirror_gauges();
         (result, out)
@@ -404,7 +404,9 @@ impl Loaded {
             }
             None::<()>
         });
-        self.touched.retain(|id| !refreshed.contains(id));
+        for id in refreshed {
+            self.touched.remove(id);
+        }
     }
 }
 

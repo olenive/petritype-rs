@@ -634,10 +634,8 @@ impl Net {
                 let slot = crate::net::slot_of(&self.places, *place)?;
                 let nested = slot.meta.nested?;
                 let value = slot
-                    .tokens
-                    .iter()
-                    .find(|(id, _)| id == token)
-                    .map(|(_, value)| value)
+                    .position(*token)
+                    .map(|at| &slot.tokens[at].1)
                     .or_else(|| {
                         slot.taken
                             .iter()

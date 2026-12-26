@@ -707,12 +707,13 @@ impl Owner {
             recheck_at: None,
             went_on: false,
             inner: HashMap::new(),
-            touched: Vec::new(),
+            roster: Default::default(),
+            touched: Default::default(),
             projection: None,
             left_out: Default::default(),
             placed,
         };
-        loaded.know_all();
+        loaded.know_new();
         self.loaded = Some(loaded);
         self.read_in_flight();
     }

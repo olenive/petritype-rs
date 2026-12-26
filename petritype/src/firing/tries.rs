@@ -457,7 +457,7 @@ impl Net {
             .flat_map(|slot| slot.flights.iter())
             .any(Flight::is_left);
         let mut left = own;
-        self.each_net_within(&mut |_, inner| left = left || inner.has_left());
+        self.each_at_work(&mut |inside, _| left = left || inside.net.has_left());
         left
     }
 
@@ -513,7 +513,7 @@ impl Net {
                 flight.watch.note_held_late(held());
             }
         }
-        self.each_net_within(&mut |_, inner| inner.note_held_late(held));
+        self.each_at_work(&mut |inside, _| inside.net.note_held_late(held));
     }
 
     /// Launches the next try of firing `id` of `transition`, of this net,
@@ -798,10 +798,14 @@ impl Net {
         }
         let mut inside = Vec::new();
         let left = self.clock.shared().cancel_asked();
-        self.each_net_within(&mut |step, inner| {
-            if inner.summary().between_tries > 0 || (left && inner.has_left()) {
-                let still = held || self.holds_still(&step, inner.id, above);
-                inside.push((crate::deep::Level { step, id: inner.id }, still));
+        self.each_at_work(&mut |each, summary| {
+            if summary.between_tries > 0 || (left && each.net.has_left()) {
+                let still = held || self.holds_still(&each.step, each.net.id, above);
+                let level = crate::deep::Level {
+                    step: each.step,
+                    id: each.net.id,
+                };
+                inside.push((level, still));
             }
         });
         let around = above.len();
@@ -1110,9 +1114,9 @@ impl Net {
                 });
         }
         let mut waits = false;
-        self.each_net_within(&mut |_, inner| {
-            if !waits && inner.summary().flights > 0 {
-                waits = inner.waits_for_a_drop(id, firing);
+        self.each_at_work(&mut |inside, summary| {
+            if !waits && summary.flights > 0 {
+                waits = inside.net.waits_for_a_drop(id, firing);
             }
         });
         waits
@@ -1180,14 +1184,16 @@ impl Net {
         ));
         let mut inside = Vec::new();
         let left = self.clock.shared().cancel_asked();
-        self.each_net_within(&mut |step, inner| {
-            let summary = inner.summary();
+        self.each_at_work(&mut |each, summary| {
             if summary.flights > 0
                 || summary.between_tries > 0
                 || !summary.abandoned.is_empty()
-                || (left && inner.has_left())
+                || (left && each.net.has_left())
             {
-                inside.push(crate::deep::Level { step, id: inner.id });
+                inside.push(crate::deep::Level {
+                    step: each.step,
+                    id: each.net.id,
+                });
             }
         });
         for level in inside {
@@ -1268,6 +1274,6 @@ impl Net {
                 }
             }
         }
-        self.each_net_within(&mut |_, inner| inner.try_wakes(since, earliest));
+        self.each_at_work(&mut |inside, _| inside.net.try_wakes(since, earliest));
     }
 }

@@ -1031,12 +1031,16 @@ impl Net {
     }
 
     /// The nets one level inside this one whose summary is one `wanted`, in
-    /// walk order.
+    /// walk order, of those with a firing under way or a function abandoned
+    /// ([`each_at_work`](Net::each_at_work)).
     fn nets_inside(&self, wanted: impl Fn(&Summary) -> bool) -> Vec<Level> {
         let mut inside = Vec::new();
-        self.each_net_within(&mut |step, inner| {
-            if wanted(&inner.summary()) {
-                inside.push(Level { step, id: inner.id });
+        self.each_at_work(&mut |each, summary| {
+            if wanted(summary) {
+                inside.push(Level {
+                    step: each.step,
+                    id: each.net.id,
+                });
             }
         });
         inside
@@ -1358,14 +1362,12 @@ impl Net {
     /// over, its net held.
     pub(crate) fn tell_returned_within(&mut self) {
         let mut returned = Vec::new();
-        self.each_net_within(&mut |step, inner| {
-            if inner
-                .summary()
-                .abandoned
-                .iter()
-                .any(|each| each.watch.released())
-            {
-                returned.push(Level { step, id: inner.id });
+        self.each_at_work(&mut |inside, summary| {
+            if summary.abandoned.iter().any(|each| each.watch.released()) {
+                returned.push(Level {
+                    step: inside.step,
+                    id: inside.net.id,
+                });
             }
         });
         for level in returned {
@@ -1896,8 +1898,13 @@ impl Net {
     /// runs: its own, those of the nets inside it, of a net around it that
     /// lent it and of a net it replaced. What a scope lends the nets inside
     /// it with.
+    ///
+    /// Those here and inside are read from the net's summary, which every
+    /// change of one forgets, so nets that have not changed since are not
+    /// walked into.
     pub(crate) fn abandoned_everywhere(&self) -> Vec<Elsewhere> {
-        let mut out: Vec<Elsewhere> = self
+        let summary = self.summary();
+        let mut out: Vec<Elsewhere> = summary
             .abandoned
             .iter()
             .filter(|each| !each.watch.released())
@@ -1910,8 +1917,7 @@ impl Net {
                 kind: each.kind,
             })
             .collect();
-        self.abandoned_within(&mut out);
-        out.extend(self.abandoned_elsewhere(&self.summary()));
+        out.extend(self.abandoned_elsewhere(&summary));
         out
     }
 

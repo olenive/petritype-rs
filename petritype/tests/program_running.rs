@@ -14,6 +14,7 @@ mod a_run_that_ends_at_its_instant_names_what_it_left_due;
 mod a_run_wakes_for_what_comes_due_while_a_firing_is_in_flight;
 mod a_sequential_run_launches_nothing_after_a_failure_in_its_tree;
 mod a_sequential_run_that_waits_for_its_own_firing_lands_those_inside;
+mod an_amount_is_written_by_a_command;
 mod an_observer_is_told_of_an_amount;
 mod auto_concurrency;
 mod commands;

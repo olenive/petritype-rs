@@ -101,6 +101,71 @@ pub enum AnyAmount {
     Real(f64),
 }
 
+/// What is given for a number of a quantitative place by a sender that does
+/// not know the type of its number.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Given {
+    /// A whole number of any size, `i64` or not.
+    Whole(i128),
+    Real(f64),
+    /// No number at all: what it is, in words.
+    #[cfg(feature = "serde")]
+    NoNumber(&'static str),
+}
+
+impl From<AnyAmount> for Given {
+    fn from(amount: AnyAmount) -> Given {
+        match amount {
+            AnyAmount::Whole(whole) => Given::Whole(whole.into()),
+            AnyAmount::Real(real) => Given::Real(real),
+        }
+    }
+}
+
+/// A number with a fraction or an exponent is a real one, and any other a
+/// whole one, as it is written.
+#[cfg(feature = "serde")]
+impl From<&serde_json::Value> for Given {
+    fn from(value: &serde_json::Value) -> Given {
+        use serde_json::Value;
+        match value {
+            Value::Null => Given::NoNumber("null"),
+            Value::Bool(_) => Given::NoNumber("a boolean"),
+            Value::String(_) => Given::NoNumber("a string"),
+            Value::Array(_) => Given::NoNumber("an array"),
+            Value::Object(_) => Given::NoNumber("an object"),
+            Value::Number(number) => {
+                let whole = number.as_i64().map(i128::from);
+                match whole.or_else(|| number.as_u64().map(i128::from)) {
+                    Some(whole) => Given::Whole(whole),
+                    None => Given::Real(number.as_f64().unwrap_or(f64::INFINITY)),
+                }
+            }
+        }
+    }
+}
+
+impl AnyAmount {
+    /// What is `given` for `what`, as a number of `kind`, or why it is none.
+    #[cfg(feature = "serde")]
+    pub(crate) fn of_kind(kind: QuantityKind, given: Given, what: &str) -> Result<Self, String> {
+        match kind {
+            QuantityKind::Whole => i64::serve(given, what).map(AnyAmount::Whole),
+            QuantityKind::Real => f64::serve(given, what).map(AnyAmount::Real),
+        }
+    }
+
+    /// The number as JSON, `None` for a real that is not finite, which JSON
+    /// has no number for.
+    #[cfg(feature = "serde")]
+    pub(crate) fn json(self) -> Option<serde_json::Number> {
+        match self {
+            AnyAmount::Whole(whole) => Some(whole.into()),
+            AnyAmount::Real(real) => serde_json::Number::from_f64(real),
+        }
+    }
+}
+
 impl fmt::Display for AnyAmount {
     /// A whole number's digits, and a real as Python's `repr` writes it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -400,6 +465,24 @@ impl Net {
         act: &'static str,
     ) -> Result<(), NetError> {
         check_holds_tokens(&self.places, place, act)
+    }
+
+    /// Which kind of number the place at `place` holds, or the refusal of
+    /// `act`, on its number, where it holds none.
+    pub(crate) fn check_quantitative(
+        &self,
+        place: PlaceId,
+        act: &'static str,
+    ) -> Result<QuantityKind, NetError> {
+        let slot = self.places.get(place.0 as usize);
+        let meta = &slot.ok_or(NetError::NoSuchPlace { place })?.meta;
+        meta.quantity.ok_or_else(|| NetError::NotQuantitative {
+            place,
+            name: meta.name.clone(),
+            subnet: meta.window.map(|window| self.place_name(window.subnet)),
+            holds_a_subnet: meta.subnet,
+            act,
+        })
     }
 
     /// Refuses `act` on this net as a whole, which would leave out the

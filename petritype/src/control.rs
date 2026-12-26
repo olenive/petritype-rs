@@ -1002,7 +1002,10 @@ impl What {
             Command::Extend { .. }
             | Command::SetTokens { .. }
             | Command::Remove { .. }
-            | Command::Replace { .. } => What::Write,
+            | Command::Replace { .. }
+            | Command::AddAmount { .. }
+            | Command::RemoveAmount { .. }
+            | Command::SetAmount { .. } => What::Write,
             Command::SwitchOn { .. } | Command::SwitchOff { .. } => What::Switch,
             Command::SetParam { .. } => What::SetParam,
             Command::Fire { .. } => What::Fire,

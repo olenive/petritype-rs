@@ -24,7 +24,7 @@ use crate::quantity::{
     Quantity, QuantityLimits, QuantityRefusal, QuantityRefusalReason, QuantityStanding,
     rounding_words, settled_number, written_amount,
 };
-use crate::quantity_place::{AnyAmount, quantity_in};
+use crate::quantity_place::{AnyAmount, QuantityKind, quantity_in};
 
 /// What a write of an amount does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +41,16 @@ impl AmountAct {
             AmountAct::Add => "add an amount to",
             AmountAct::Remove => "remove an amount from",
             AmountAct::Set => "set the amount of",
+        }
+    }
+
+    /// The command that does it, as a refusal at a place that is no
+    /// quantitative one begins: only a command names one.
+    pub(crate) fn command_at(self) -> &'static str {
+        match self {
+            AmountAct::Add => "an AddAmount at",
+            AmountAct::Remove => "a RemoveAmount at",
+            AmountAct::Set => "a SetAmount at",
         }
     }
 }
@@ -181,6 +191,27 @@ impl Net {
         self.write_amount(place.id(), act, Ok(amount))
     }
 
+    /// The write `act` at `place`, a place of this net or a port of one of
+    /// its subnets, of an amount whose type is not known as the program is
+    /// compiled.
+    pub(crate) fn write_any_amount(
+        &mut self,
+        place: PlaceId,
+        act: AmountAct,
+        amount: AnyAmount,
+    ) -> Result<(), NetError> {
+        fn read<Q: Quantity>(amount: AnyAmount) -> Result<Q, Unfit> {
+            Q::serve(amount.into(), "the amount").map_err(|why| Unfit {
+                amount: Some(amount),
+                why,
+            })
+        }
+        match self.check_quantitative(place, act.command_at())? {
+            QuantityKind::Whole => self.write_amount(place, act, read::<i64>(amount)),
+            QuantityKind::Real => self.write_amount(place, act, read::<f64>(amount)),
+        }
+    }
+
     /// Carries out the write `act` at `place`, a quantitative place of `Q`,
     /// or refuses it with every reason.
     fn write_amount<Q: Quantity>(
@@ -280,16 +311,21 @@ impl Net {
         Err(NetError::first_of(reasons).expect_err("a refused write has a reason"))
     }
 
-    /// The refusal of `unfit`, given to `place`, which is compared with
-    /// nothing there.
-    pub(crate) fn refuse_unfit(&self, place: PlaceId, act: AmountAct, unfit: Unfit) -> NetError {
-        let mut reasons = vec![NetError::UnfitAmount {
+    /// The refusal of `unfit`, given to `place`, alone.
+    pub(crate) fn unfit_amount(&self, place: PlaceId, unfit: Unfit) -> NetError {
+        NetError::UnfitAmount {
             place,
             name: self.place_name(place),
             amount: unfit.amount,
             why: unfit.why.into(),
             also: Box::default(),
-        }];
+        }
+    }
+
+    /// The refusal of `unfit`, given to `place`, which is compared with
+    /// nothing there, with every other reason.
+    pub(crate) fn refuse_unfit(&self, place: PlaceId, act: AmountAct, unfit: Unfit) -> NetError {
+        let mut reasons = vec![self.unfit_amount(place, unfit)];
         let beside = self.reasons_beside(place, act);
         reasons.extend(beside.definition);
         reasons.extend(beside.holders);

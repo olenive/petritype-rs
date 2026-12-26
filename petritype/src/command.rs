@@ -6,6 +6,9 @@
 use std::any::Any;
 use std::fmt;
 
+use crate::amount_writes::AmountAct;
+#[cfg(feature = "serde")]
+use crate::amount_writes::Unfit;
 use crate::control::Value;
 #[cfg(feature = "serde")]
 use crate::encapsulated::{ADD, REPLACE, SET};
@@ -13,11 +16,13 @@ use crate::error::{CommandError, NetError};
 use crate::firing::{Firing, Launch, Reservation};
 #[cfg(feature = "serde")]
 use crate::ids::FiringId;
-use crate::ids::{NetId, PlaceId, PlaceRef, TokenId, TransitionId};
+use crate::ids::{NetId, PlaceId, PlaceRef, QuantityRef, TokenId, TransitionId};
 use crate::net::Net;
 #[cfg(feature = "serde")]
 use crate::outside::{Leaving, TokenWrite};
 use crate::place::{ErasedToken, box_all, store_all};
+use crate::quantity::Quantity;
+use crate::quantity_place::AnyAmount;
 
 /// The type name to blame in a [`NetError::TypeMismatch`](crate::NetError::TypeMismatch)
 /// raised on this route.
@@ -146,6 +151,9 @@ pub(crate) const ERASED: &str = "<erased>";
 /// {"command": "set_tokens", "place": "Inbox", "tokens": []}
 /// {"command": "remove", "place": "Inbox", "token": 4}
 /// {"command": "replace", "place": "Inbox", "token": 4, "value": 9}
+/// {"command": "add_amount", "place": "Water", "amount": 0.5}
+/// {"command": "remove_amount", "place": "Water", "amount": 0.5}
+/// {"command": "set_amount", "place": "Water", "amount": 2}
 /// {"command": "switch_off", "transition": "Double"}
 /// {"command": "set_param", "param": "season", "value": "Winter"}
 /// {"command": "fire", "transition": "Double"}
@@ -205,6 +213,40 @@ pub enum Command {
         token: TokenId,
         /// Its new value, which must be of the place's type.
         value: Box<dyn Any + Send + Sync>,
+        /// As for [`Extend`](Command::Extend).
+        net: Option<NetId>,
+    },
+    /// Add an amount to a quantitative place: [`Net::add_amount`] erased.
+    AddAmount {
+        /// The quantitative place, or the place this net has for one that is
+        /// a port of a subnet.
+        place: PlaceId,
+        /// The amount, of the place's type, or a whole number where the place
+        /// holds an `f64` and one holds it exactly.
+        amount: AnyAmount,
+        /// As for [`Extend`](Command::Extend).
+        net: Option<NetId>,
+    },
+    /// Remove an amount from a quantitative place: [`Net::remove_amount`]
+    /// erased.
+    RemoveAmount {
+        /// The quantitative place, or the place this net has for one that is
+        /// a port of a subnet.
+        place: PlaceId,
+        /// The amount, of the place's type, or a whole number where the place
+        /// holds an `f64` and one holds it exactly.
+        amount: AnyAmount,
+        /// As for [`Extend`](Command::Extend).
+        net: Option<NetId>,
+    },
+    /// Set the number of a quantitative place: [`Net::set_amount`] erased.
+    SetAmount {
+        /// The quantitative place, or the place this net has for one that is
+        /// a port of a subnet.
+        place: PlaceId,
+        /// The amount, of the place's type, or a whole number where the place
+        /// holds an `f64` and one holds it exactly.
+        amount: AnyAmount,
         /// As for [`Extend`](Command::Extend).
         net: Option<NetId>,
     },
@@ -322,6 +364,44 @@ impl Command {
         }
     }
 
+    /// Adds an amount to a quantitative place.
+    ///
+    /// ```
+    /// # use petritype::{Command, NetBuilder};
+    /// # let mut b = NetBuilder::new();
+    /// # let water = b.quantitative_place::<f64>("Water");
+    /// # b.port(water);
+    /// # let mut net = b.build()?;
+    /// net.apply(Command::add_amount(water, 1.5))?;
+    /// assert_eq!(net.level(water).amount, 1.5);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn add_amount<Q: Quantity>(place: QuantityRef<Q>, amount: Q) -> Command {
+        Command::AddAmount {
+            place: place.id(),
+            amount: amount.any(),
+            net: Some(place.net()),
+        }
+    }
+
+    /// Removes an amount from a quantitative place.
+    pub fn remove_amount<Q: Quantity>(place: QuantityRef<Q>, amount: Q) -> Command {
+        Command::RemoveAmount {
+            place: place.id(),
+            amount: amount.any(),
+            net: Some(place.net()),
+        }
+    }
+
+    /// Sets the number of a quantitative place.
+    pub fn set_amount<Q: Quantity>(place: QuantityRef<Q>, amount: Q) -> Command {
+        Command::SetAmount {
+            place: place.id(),
+            amount: amount.any(),
+            net: Some(place.net()),
+        }
+    }
+
     /// Switches a transition on.
     pub fn switch_on(transition: TransitionId) -> Command {
         Command::SwitchOn { transition }
@@ -433,6 +513,24 @@ impl fmt::Debug for Command {
                 .field("token", token)
                 .field("net", net)
                 .finish_non_exhaustive(),
+            Command::AddAmount { place, amount, net } => f
+                .debug_struct("AddAmount")
+                .field("place", place)
+                .field("amount", amount)
+                .field("net", net)
+                .finish(),
+            Command::RemoveAmount { place, amount, net } => f
+                .debug_struct("RemoveAmount")
+                .field("place", place)
+                .field("amount", amount)
+                .field("net", net)
+                .finish(),
+            Command::SetAmount { place, amount, net } => f
+                .debug_struct("SetAmount")
+                .field("place", place)
+                .field("amount", amount)
+                .field("net", net)
+                .finish(),
             Command::SwitchOn { transition } => f
                 .debug_struct("SwitchOn")
                 .field("transition", transition)
@@ -476,7 +574,10 @@ impl Net {
     /// old token and then an `Added` per new one for
     /// [`SetTokens`](Command::SetTokens), a `Removed` for
     /// [`Remove`](Command::Remove), a [`Mutated`](crate::Event::Mutated) for
-    /// [`Replace`](Command::Replace), a
+    /// [`Replace`](Command::Replace), an
+    /// [`AmountAdded`](crate::Event::AmountAdded), an
+    /// [`AmountRemoved`](crate::Event::AmountRemoved) or both for a command of
+    /// an amount, a
     /// [`Switched`](crate::Event::Switched) for a switch that actually
     /// moves, a [`ParamChanged`](crate::Event::ParamChanged) for a
     /// [`SetParam`](Command::SetParam), and what a firing, a launch or a
@@ -585,6 +686,18 @@ impl Net {
                 self.own_place(place, net)?;
                 self.replace_erased(place, token, ErasedToken::from(value), ERASED)?;
             }
+            Command::AddAmount { place, amount, net } => {
+                self.own_place(place, net)?;
+                self.write_any_amount(place, AmountAct::Add, amount)?;
+            }
+            Command::RemoveAmount { place, amount, net } => {
+                self.own_place(place, net)?;
+                self.write_any_amount(place, AmountAct::Remove, amount)?;
+            }
+            Command::SetAmount { place, amount, net } => {
+                self.own_place(place, net)?;
+                self.write_any_amount(place, AmountAct::Set, amount)?;
+            }
             Command::SwitchOn { transition } => self.set_switched_on(transition, true)?,
             Command::SwitchOff { transition } => self.set_switched_on(transition, false)?,
             Command::SetParam { param, value } => {
@@ -657,6 +770,33 @@ pub enum JsonCommand {
         token: TokenId,
         /// Its new value, parsed as the place's type.
         value: serde_json::Value,
+    },
+    /// Add an amount to a quantitative place: [`Command::AddAmount`].
+    AddAmount {
+        /// The place's name.
+        place: String,
+        /// The amount, a JSON number, read as the place's type: one with a
+        /// fraction or an exponent is no whole number, and a whole one serves
+        /// for a real where an `f64` holds it exactly.
+        amount: serde_json::Value,
+    },
+    /// Remove an amount from a quantitative place: [`Command::RemoveAmount`].
+    RemoveAmount {
+        /// The place's name.
+        place: String,
+        /// The amount, a JSON number, read as the place's type: one with a
+        /// fraction or an exponent is no whole number, and a whole one serves
+        /// for a real where an `f64` holds it exactly.
+        amount: serde_json::Value,
+    },
+    /// Set the number of a quantitative place: [`Command::SetAmount`].
+    SetAmount {
+        /// The place's name.
+        place: String,
+        /// The amount, a JSON number, read as the place's type: one with a
+        /// fraction or an exponent is no whole number, and a whole one serves
+        /// for a real where an `f64` holds it exactly.
+        amount: serde_json::Value,
     },
     /// Switch a transition on: [`Command::SwitchOn`].
     SwitchOn {
@@ -739,6 +879,7 @@ impl Command {
     pub fn from_json(net: &Net, command: JsonCommand) -> Result<Command, CommandError> {
         Command::read(net, command).map_err(|unread| match unread {
             Unread::Tokens(tokens) => first_unread(tokens.refused),
+            Unread::Amount(place, _, unfit) => net.unfit_amount(place, unfit).into(),
             Unread::Alone(refused) => refused,
         })
     }
@@ -781,6 +922,30 @@ impl Command {
                     place,
                     token,
                     value: decoded.pop().expect("one value in, one value out"),
+                    net: made_for,
+                })
+            }
+            JsonCommand::AddAmount { place, amount } => {
+                let (place, amount) = amount_of(net, &place, AmountAct::Add, &amount)?;
+                Ok(Command::AddAmount {
+                    place,
+                    amount,
+                    net: made_for,
+                })
+            }
+            JsonCommand::RemoveAmount { place, amount } => {
+                let (place, amount) = amount_of(net, &place, AmountAct::Remove, &amount)?;
+                Ok(Command::RemoveAmount {
+                    place,
+                    amount,
+                    net: made_for,
+                })
+            }
+            JsonCommand::SetAmount { place, amount } => {
+                let (place, amount) = amount_of(net, &place, AmountAct::Set, &amount)?;
+                Ok(Command::SetAmount {
+                    place,
+                    amount,
                     net: made_for,
                 })
             }
@@ -885,6 +1050,31 @@ impl Command {
                     .pop()
                     .expect("one value in, one value out"),
             }),
+            Command::AddAmount {
+                place,
+                amount,
+                net: made_for,
+            } => {
+                let (place, amount) = amount_wire(net, *place, *made_for, AmountAct::Add, *amount)?;
+                Ok(JsonCommand::AddAmount { place, amount })
+            }
+            Command::RemoveAmount {
+                place,
+                amount,
+                net: made_for,
+            } => {
+                let (place, amount) =
+                    amount_wire(net, *place, *made_for, AmountAct::Remove, *amount)?;
+                Ok(JsonCommand::RemoveAmount { place, amount })
+            }
+            Command::SetAmount {
+                place,
+                amount,
+                net: made_for,
+            } => {
+                let (place, amount) = amount_wire(net, *place, *made_for, AmountAct::Set, *amount)?;
+                Ok(JsonCommand::SetAmount { place, amount })
+            }
             Command::SwitchOn { transition } => Ok(JsonCommand::SwitchOn {
                 transition: transition_name(net, *transition)?,
             }),
@@ -954,6 +1144,9 @@ impl Net {
         match Command::read(self, command) {
             Ok(command) => self.apply(command),
             Err(Unread::Alone(refused)) => Err(refused),
+            Err(Unread::Amount(place, act, unfit)) => {
+                Err(self.refuse_unfit(place, act, unfit).into())
+            }
             Err(Unread::Tokens(tokens)) => {
                 let (_, others) = self.judge_outside(tokens.write, &tokens.given);
                 let mut reasons = tokens.refused;
@@ -969,6 +1162,8 @@ impl Net {
 enum Unread {
     /// Some token of a write does not parse.
     Tokens(Box<UnreadTokens>),
+    /// What is given to a quantitative place by a write is no number of it.
+    Amount(PlaceId, AmountAct, Unfit),
     /// Told alone: what is named does not exist, or cannot be read here.
     Alone(CommandError),
 }
@@ -1002,14 +1197,61 @@ impl From<CommandError> for Unread {
 
 /// The id of a named place, or [`CommandError::NoSuchPlaceName`].
 #[cfg(feature = "serde")]
-fn place_of_tokens(net: &Net, name: &str, act: &'static str) -> Result<PlaceId, CommandError> {
-    let place = net
-        .place_named(name)
+fn named_place(net: &Net, name: &str) -> Result<PlaceId, CommandError> {
+    net.place_named(name)
         .ok_or_else(|| CommandError::NoSuchPlaceName {
             name: name.to_owned(),
-        })?;
+        })
+}
+
+/// [`named_place`], one that holds tokens for the command `act`.
+#[cfg(feature = "serde")]
+fn place_of_tokens(net: &Net, name: &str, act: &'static str) -> Result<PlaceId, CommandError> {
+    let place = named_place(net, name)?;
     net.check_holds_tokens(place, act)?;
     Ok(place)
+}
+
+/// The id of the quantitative place named `name`, and the amount `given` for
+/// it by the write `act`, as a number of the place's type.
+#[cfg(feature = "serde")]
+fn amount_of(
+    net: &Net,
+    name: &str,
+    act: AmountAct,
+    given: &serde_json::Value,
+) -> Result<(PlaceId, AnyAmount), Unread> {
+    let place = named_place(net, name)?;
+    let kind = net
+        .check_quantitative(place, act.command_at())
+        .map_err(CommandError::Net)?;
+    match AnyAmount::of_kind(kind, given.into(), "the amount") {
+        Ok(amount) => Ok((place, amount)),
+        Err(why) => Err(Unread::Amount(place, act, Unfit { amount: None, why })),
+    }
+}
+
+/// The name of the quantitative place `place`, and the `amount` the write
+/// `act` gives it, as JSON has them.
+#[cfg(feature = "serde")]
+fn amount_wire(
+    net: &Net,
+    place: PlaceId,
+    made_for: Option<NetId>,
+    act: AmountAct,
+    amount: AnyAmount,
+) -> Result<(String, serde_json::Value), CommandError> {
+    net.own_place(place, made_for)?;
+    let kind = net.check_quantitative(place, act.command_at())?;
+    let written = AnyAmount::of_kind(kind, amount.into(), "the amount").and_then(|amount| {
+        let number = amount.json();
+        number.ok_or_else(|| format!("the amount is {amount}: a real number is finite"))
+    });
+    let written = written.map_err(|why| {
+        let amount = Some(amount);
+        net.unfit_amount(place, Unfit { amount, why })
+    })?;
+    Ok((name_of(net, place)?, written.into()))
 }
 
 /// The id of a named transition, or [`CommandError::NoSuchTransitionName`].
@@ -1091,10 +1333,14 @@ fn place_name(
 ) -> Result<String, CommandError> {
     net.own_place(place, made_for)?;
     net.check_holds_tokens(place, act)?;
-    let slot = net
-        .places
-        .get(place.0 as usize)
-        .ok_or(CommandError::Net(crate::NetError::NoSuchPlace { place }))?;
+    name_of(net, place)
+}
+
+/// The name of `place`, one of the net's, [`CommandError::PortNotNamed`] for
+/// a window.
+#[cfg(feature = "serde")]
+fn name_of(net: &Net, place: PlaceId) -> Result<String, CommandError> {
+    let slot = &net.places[place.0 as usize];
     match slot.meta.window {
         None => Ok(slot.meta.name.clone()),
         Some(window) => Err(CommandError::PortNotNamed {

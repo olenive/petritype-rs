@@ -2,7 +2,7 @@
 //! number, and by no transition function: a net its token carries has no such
 //! call.
 
-use petritype::{CarriedNet, NetBuilder, QuantityRef};
+use petritype::{CarriedNet, Command, NetBuilder, QuantityRef};
 
 fn main() {
     let mut b = NetBuilder::new();
@@ -13,6 +13,7 @@ fn main() {
     let _ = net.add_amount(till, 1.5);
     let _ = net.remove_amount(water, 1);
     let _ = net.set_amount(shelf, 3);
+    let _ = Command::set_amount(till, 1.5);
 }
 
 fn _pay(tavern: CarriedNet<'_>, till: QuantityRef<i64>) {

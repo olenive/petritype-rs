@@ -637,6 +637,7 @@ fn net_error(error: &NetError, nets: Option<RefusedNets>) -> Said {
         NetError::NotInFlight { transition, name } => plain(error, &[beside(name, transition)]),
         NetError::NotDue(refused) => plain(error, &[beside(&refused.name, &refused.transition)]),
         NetError::QuantitativePlace { place, name, .. }
+        | NetError::NotQuantitative { place, name, .. }
         | NetError::NoClonePlace { place, name }
         | NetError::NotNested { place, name }
         | NetError::NotSubnet { place, name } => plain(error, &[beside(name, place)]),

@@ -36,7 +36,7 @@ use std::ops::{Add, Sub};
 
 use crate::binding_function::Level;
 use crate::quantity_place::{
-    AnyAmount, AnyLevel, AnyQuantity, LimitNumber, QuantityKind, QuantityPlace,
+    AnyAmount, AnyLevel, AnyQuantity, Given, LimitNumber, QuantityKind, QuantityPlace,
 };
 
 // ----- the numbers ----------------------------------------------------------------
@@ -109,6 +109,11 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
 
     /// This number, its type set aside.
     fn any(self) -> AnyAmount;
+
+    /// What is `given` for `what` as a number of this type, or why it is
+    /// none, in words that begin with `what`: a whole number serves for a real
+    /// where an `f64` holds it exactly, and a real never for a whole number.
+    fn serve(given: Given, what: &str) -> Result<Self, String>;
 
     /// `level`, its type set aside.
     fn any_level(level: Level<Self>) -> AnyLevel;
@@ -195,6 +200,20 @@ impl QuantitySealed for i64 {
         figure.to_string()
     }
 
+    fn serve(given: Given, what: &str) -> Result<Self, String> {
+        match given {
+            Given::Whole(whole) => i64::try_from(whole).map_err(|_| {
+                format!("{what} is {whole}, past the range of a whole number, 64 bits signed")
+            }),
+            Given::Real(real) => Err(format!(
+                "{what} is {}, a real number, not a whole number, which is an i64",
+                real.text()
+            )),
+            #[cfg(feature = "serde")]
+            Given::NoNumber(kind) => Err(format!("{what} is {kind}, not a whole number")),
+        }
+    }
+
     told_apart!(Whole, Real);
 }
 
@@ -259,6 +278,20 @@ impl QuantitySealed for f64 {
         figure.text()
     }
 
+    fn serve(given: Given, what: &str) -> Result<Self, String> {
+        match given {
+            Given::Real(real) => Ok(real),
+            Given::Whole(whole) => real_from_whole(whole).ok_or_else(|| {
+                format!(
+                    "{what} is {whole}, a whole number that no f64 holds exactly: a whole number \
+                     serves for a real one only where one does"
+                )
+            }),
+            #[cfg(feature = "serde")]
+            Given::NoNumber(kind) => Err(format!("{what} is {kind}, not a real number")),
+        }
+    }
+
     told_apart!(Real, Whole);
 }
 
@@ -271,10 +304,9 @@ pub fn text_of_a_real(real: f64) -> String {
 
 /// `whole` as a real, for which a whole number serves where an `f64` holds
 /// it exactly; `None` where none does.
-pub(crate) fn real_from_whole(whole: i64) -> Option<f64> {
+pub(crate) fn real_from_whole(whole: i128) -> Option<f64> {
     let real = whole as f64;
-    // Compared as `i128`: 2^63, the nearest to `i64::MAX`, is past an `i64`.
-    (real as i128 == i128::from(whole)).then_some(real)
+    (real as i128 == whole).then_some(real)
 }
 
 /// The larger of two figures.
@@ -1402,7 +1434,7 @@ mod tests {
             (i64::MIN, Some(-9_223_372_036_854_775_808.0)),
             (i64::MAX, None),
         ] {
-            assert_eq!(real_from_whole(whole), real, "{whole}");
+            assert_eq!(real_from_whole(i128::from(whole)), real, "{whole}");
         }
     }
 

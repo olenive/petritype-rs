@@ -2817,10 +2817,13 @@ pub enum PressError {
     /// [cancel control](crate::control::Control::cancel)'s, say.
     #[error(transparent)]
     Cancel(NetError),
-    /// A write of tokens refused ([`Extend`](crate::Command::Extend),
+    /// A write refused, of tokens ([`Extend`](crate::Command::Extend),
     /// [`SetTokens`](crate::Command::SetTokens),
     /// [`Remove`](crate::Command::Remove) or
-    /// [`Replace`](crate::Command::Replace)): a place at its
+    /// [`Replace`](crate::Command::Replace)) or of an amount
+    /// ([`AddAmount`](crate::Command::AddAmount),
+    /// [`RemoveAmount`](crate::Command::RemoveAmount) or
+    /// [`SetAmount`](crate::Command::SetAmount)): a place at its
     /// [capacity](crate::NetBuilder::capacity) refusing an
     /// [inject control](crate::control::Control::inject)'s token, say.
     #[error(transparent)]
@@ -3113,6 +3116,21 @@ pub enum NetError {
         name: String,
         /// For a port of a subnet place, that subnet place's name.
         subnet: Option<String>,
+        /// What was refused, in the words before the place's name.
+        act: &'static str,
+    },
+    /// An act on the number of a place that has none: an erased
+    /// [`Command`](crate::Command) at a place of tokens or at a subnet place.
+    /// Told alone; the net is unchanged. Hidden: its name is not settled.
+    #[doc(hidden)]
+    #[error("{}", not_quantitative_words(place, name, (subnet.as_deref(), *holds_a_subnet), act))]
+    NotQuantitative {
+        place: PlaceId,
+        name: String,
+        /// For a port of a subnet place, that subnet place's name.
+        subnet: Option<String>,
+        /// Whether it is a subnet place, and else a place of tokens.
+        holds_a_subnet: bool,
         /// What was refused, in the words before the place's name.
         act: &'static str,
     },
@@ -7826,6 +7844,26 @@ fn quantitative_place_words(
         "{act} {kind} {name:?} ({place:?}){of} is refused: {kind} {name:?}{of} is a quantitative \
          place, which holds a number and no tokens"
     )
+}
+
+/// The message of a [`NetError::NotQuantitative`], worded as
+/// [`quantitative_place_words`] is.
+fn not_quantitative_words(
+    place: &PlaceId,
+    name: &str,
+    (subnet, holds_a_subnet): (Option<&str>, bool),
+    act: &str,
+) -> String {
+    let (kind, of) = match subnet {
+        None => ("place", String::new()),
+        Some(subnet) => ("port", format!(" of subnet place {subnet:?}")),
+    };
+    let why = if holds_a_subnet {
+        "is a subnet place, which holds no number of its own; name one of its ports"
+    } else {
+        "holds tokens and is no quantitative place"
+    };
+    format!("{act} {kind} {name:?} ({place:?}){of} is refused: {kind} {name:?}{of} {why}")
 }
 
 /// The message of a [`KeyRefused`], and of each beside it, joined by

@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use petritype::{
-    Clock, ExternalState, Guard, Lent, Nested, Net, NetBuilder, NetError, PathStep, PlaceRef,
-    Stepping, TakeArc, Timing, TokenId, TransitionId,
+    AnyAmount, Clock, Command, ExternalState, Guard, Lent, Nested, Net, NetBuilder, NetError,
+    PathStep, PlaceId, PlaceRef, Stepping, TakeArc, Timing, TokenId, TransitionId,
 };
 
 use crate::support;
@@ -46,13 +46,15 @@ impl Nested for Carrier {
     }
 }
 
-/// A net to carry: `In`, its port, and `Work`, which takes a number from it,
+/// A net to carry: `In`, its port, `Vat`, a quantitative place, and `Work`, which takes a number from it,
 /// inline, or on a thread where it waits at `gate`. Exposed, so that a scope
 /// on it may write in the nets inside it, which `Deeper` holds.
 fn carried(gate: Option<Gate>) -> Net {
     let mut b = NetBuilder::new();
     let into = b.place::<u32>("In");
     b.port(into);
+    let vat = b.quantitative_place::<f64>("Vat");
+    b.seed_amount(vat, 1.0);
     b.exposed();
     b.place_nested::<Net>("Deeper");
     let quick = gate.is_none();
@@ -191,6 +193,39 @@ fn a_change_in_a_scope_looks_at_the_net_it_reaches_alone() {
     looks_alike(&mut |world, at| {
         world.reach(at, put_and_remove);
     });
+}
+
+/// So does each write of an amount.
+#[test]
+fn an_amount_written_in_a_scope_looks_at_the_net_it_reaches_alone() {
+    type Write = fn(PlaceId, AnyAmount) -> Command;
+    let writes: [Write; 3] = [
+        |place, amount| Command::AddAmount {
+            place,
+            amount,
+            net: None,
+        },
+        |place, amount| Command::RemoveAmount {
+            place,
+            amount,
+            net: None,
+        },
+        |place, amount| Command::SetAmount {
+            place,
+            amount,
+            net: None,
+        },
+    ];
+    for write in writes {
+        looks_alike(&mut |world, at| {
+            world.reach(at, |inner| {
+                let vat = inner.place_named("Vat").expect("Vat");
+                inner
+                    .apply(write(vat, AnyAmount::Real(0.25)))
+                    .expect("done");
+            });
+        });
+    }
 }
 
 /// Nets reached and left as they were cost the next change nothing.

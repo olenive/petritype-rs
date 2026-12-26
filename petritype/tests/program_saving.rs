@@ -15,4 +15,5 @@ mod json_is_read_strictly;
 mod parameters_and_snapshots;
 mod saving_and_duplicating;
 mod subnet_saving;
+mod what_is_not_built_for_a_quantitative_place_says_so;
 mod what_the_wire_tells;

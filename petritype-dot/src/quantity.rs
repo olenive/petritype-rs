@@ -1,7 +1,7 @@
 //! The drawing of a quantitative place: what its label says of its number,
 //! and how full it is drawn, as the Python renderer draws both.
 
-use petritype::{AnyLevel, Level, text_of_a_real};
+use petritype::{AmountDoes, AnyAmount, AnyLevel, Level, text_of_a_real};
 
 /// What a quantitative place's label says under its name, a line each: its
 /// kind, `whole` or `real`; with `limits`, `capacity 2.0`, `keeps 0.5` and
@@ -146,6 +146,21 @@ fn sum(first: f64, second: f64) -> (f64, f64) {
     let of_second = sum - first;
     let left = (first - (sum - of_second)) + (second - of_second);
     (sum, left)
+}
+
+/// An arc's attributes where it moves `amount`: the line of an arc of tokens,
+/// and the amount at the place's end, as its place keeps it, left out where it
+/// is 1.
+pub(crate) fn arc_attrs(does: AmountDoes, amount: AnyAmount, highlight: Option<&str>) -> String {
+    let mut attrs = vec![String::from("color=black"), String::from("penwidth=1")];
+    if !matches!(amount, AnyAmount::Whole(1)) && amount != AnyAmount::Real(1.0) {
+        let end = match does {
+            AmountDoes::Take => "taillabel",
+            AmountDoes::Put => "headlabel",
+        };
+        attrs.push(format!("{end}=\"{amount}\""));
+    }
+    crate::join_attrs(attrs, highlight)
 }
 
 #[cfg(test)]

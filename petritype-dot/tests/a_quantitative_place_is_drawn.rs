@@ -3,7 +3,7 @@
 //! none.
 
 use petritype::{Net, NetBuilder};
-use petritype_dot::{Style, dot, dot_with};
+use petritype_dot::{Highlight, Style, dot, dot_with};
 
 fn net(declare: impl FnOnce(&mut NetBuilder)) -> Net {
     let mut b = NetBuilder::new();
@@ -161,4 +161,124 @@ fn a_snapshot_is_drawn_as_its_net_was() {
     net.apply(command).expect("done");
     assert_ne!(dot(&net), before);
     assert_eq!(dot(&taken), before);
+}
+
+/// The statements of the arcs of a net whose `Pour` takes `$amount` and puts
+/// it, at places of `$number`, drawn from the net and from a snapshot of it.
+macro_rules! arcs_of {
+    ($number:ty, $amount:expr) => {{
+        let net = net(|b| {
+            let vat = b.quantitative_place::<$number>("Vat");
+            b.seed_amount(vat, 5 as $number);
+            let tank = b.quantitative_place::<$number>("Tank");
+            b.transition("Pour", (), (), || ())
+                .amount_arc(tank.put($amount).named("mix"))
+                .amount_arc(vat.take($amount).named("syrup"));
+        });
+        let arcs = |source: String| -> Vec<String> {
+            let arcs = source.lines().filter(|line| line.contains("->"));
+            arcs.map(|line| line.trim().to_owned()).collect()
+        };
+        let drawn = arcs(dot(&net));
+        assert_eq!(drawn, arcs(dot(&net.snapshot().expect("a snapshot"))));
+        drawn
+    }};
+}
+
+/// A fixed amount is written at its arc's place end, as its place keeps it:
+/// nothing for 1. The line is that of an arc of tokens.
+#[test]
+fn an_arc_that_moves_an_amount_has_it_at_its_place_end() {
+    let labelled = |amount: &str| {
+        vec![
+            format!("t0 -> p1 [color=black, penwidth=1, headlabel=\"{amount}\"];"),
+            format!("p0 -> t0 [color=black, penwidth=1, taillabel=\"{amount}\"];"),
+        ]
+    };
+    let plain = vec![
+        "t0 -> p1 [color=black, penwidth=1];".to_owned(),
+        "p0 -> t0 [color=black, penwidth=1];".to_owned(),
+    ];
+    assert_eq!(arcs_of!(i64, 1), plain);
+    assert_eq!(arcs_of!(i64, 2), labelled("2"));
+    assert_eq!(arcs_of!(f64, 1.0), plain);
+    assert_eq!(arcs_of!(f64, 2.0), labelled("2.0"));
+    assert_eq!(arcs_of!(f64, 0.25), labelled("0.25"));
+    assert_eq!(arcs_of!(f64, 1e-7), labelled("1e-07"));
+}
+
+/// Two arcs of one transition go the same way at one place only where they
+/// carry tokens, so none here is named; and each is lit with its ends.
+#[test]
+fn an_arc_of_an_amount_is_named_at_no_place_and_lit_with_its_ends() {
+    let net = net(|b| {
+        let mix = b.quantitative_place::<i64>("Mix");
+        b.transition("Stir", (), (), || ())
+            .amount_arc(mix.take(2).named("old"))
+            .amount_arc(mix.put(3).named("new"));
+    });
+    let (stir, _) = net.transitions().next().expect("Stir");
+    let lit = |places: Vec<_>| {
+        let style = Style {
+            highlight: Some(Highlight {
+                transition: stir,
+                places,
+                failed: false,
+            }),
+            ..Style::default()
+        };
+        dot_with(&net, &style)
+    };
+    let (mix, _) = net.places().next().expect("Mix");
+    let source = lit(vec![mix]);
+    assert_eq!(
+        (
+            source
+                .matches("color=magenta, penwidth=2, taillabel=\"2\"")
+                .count(),
+            source
+                .matches("color=magenta, penwidth=2, headlabel=\"3\"")
+                .count()
+        ),
+        (1, 1),
+        "{source}"
+    );
+    assert!(
+        !source.contains("old") && !source.contains("new"),
+        "{source}"
+    );
+    assert!(lit(Vec::new()).contains("color=black, penwidth=1, taillabel=\"2\""));
+}
+
+/// What an event of a firing lights has the places of its amounts beside
+/// those of its tokens: taken by a launch, put by a landing, given back by a
+/// failure.
+#[test]
+fn an_event_lights_the_places_its_firing_moved_an_amount_at() {
+    let mut b = NetBuilder::new();
+    let vat = b.quantitative_place::<i64>("Vat");
+    b.seed_amount(vat, 1);
+    let tank = b.quantitative_place::<i64>("Tank");
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let pour = b
+        .transition("Pour", (), (), move || {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                return Err(std::io::Error::other("the pump is blocked"));
+            }
+            Ok(())
+        })
+        .amount_arc(vat.take(1).named("syrup"))
+        .amount_arc(tank.put(1).named("mix"))
+        .inline()
+        .id();
+    let mut net = b.build().expect("a net");
+    net.record_events(true);
+    for _ in 0..2 {
+        net.fire(pour).expect("it can launch");
+    }
+    let lit: Vec<_> = net
+        .drain_events()
+        .map(|event| Highlight::from_event(&event).expect("a firing's").places)
+        .collect();
+    assert_eq!(lit, [[vat.id()], [vat.id()], [vat.id()], [tank.id()]]);
 }

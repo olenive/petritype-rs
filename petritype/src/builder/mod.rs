@@ -353,8 +353,9 @@ impl NetBuilder {
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
     ///
-    /// A transition takes a fixed amount from it or puts one into it along an
-    /// arc of its own ([`TransitionBuilder::amount_arc`]). A net that holds one
+    /// A transition takes a fixed amount from it, reads one, surveys what is
+    /// there, is inhibited by an amount or puts one, each along an arc of its own
+    /// ([`TransitionBuilder::amount_arc`]). A net that holds one
     /// is not loaded or served by the protocol runner yet: each is refused,
     /// saying so.
     ///

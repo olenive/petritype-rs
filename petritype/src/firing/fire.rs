@@ -247,8 +247,9 @@ impl Net {
     /// [`NetError::NotEnabled`],
     /// with why; [`NetError::NotDue`], for a [timed](crate::timing) one
     /// before its due instant; [`NetError::Outranked`], by a transition of higher
-    /// [priority](crate::priority); [`NetError::TokensBeingRead`] or
-    /// [`NetError::CarrierBusy`], while it waits for a free token; and
+    /// [priority](crate::priority); [`NetError::TokensBeingRead`],
+    /// [`NetError::CarrierBusy`] or [`NetError::AmountBeingRead`], while it
+    /// waits for a free token; and
     /// [`NetError::WaitingForThread`], while its transition function would
     /// take its tree past the thread limit ([`Launch`]). The caller
     /// may ask again. Of the other transitions it asks only those whose

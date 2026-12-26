@@ -449,12 +449,16 @@ impl Net {
                     may_be_removed
                 };
                 let reading = standing.reading.expect("a refusal of what is read");
+                let (holder, at) = self.holder_of(place);
+                let reads = holder.reads_most(at);
+                let read_by = reads.map(|reads| reads.for_a_refusal(None));
                 NetError::AmountBeingRead {
                     place,
                     name,
                     amount: amount.any(),
                     present: present.any(),
                     reading: reading.any(),
+                    read_by: Box::new(read_by.unwrap_or_default()),
                     rounding,
                     why: (rest + &close).into(),
                     also: Box::default(),

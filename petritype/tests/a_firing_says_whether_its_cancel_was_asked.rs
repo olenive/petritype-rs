@@ -232,6 +232,9 @@ enum What {
     ACarrier,
     /// `Tow` reads the token of a car with `Ring` enabled.
     ANetHeldStill,
+    /// `Tow` reads 5 of the 6 in the depot's `Tank`, from which `Scrap` would
+    /// take 3.
+    AnAmountRead,
 }
 
 /// `Depot`, the van's net, with a car in its `Bay`.
@@ -239,12 +242,23 @@ fn depot(what: What) -> NetBuilder {
     let mut car = exposed();
     match what {
         What::ACarrier => charging(&mut car, false),
+        What::AnAmountRead => {}
         _ => ringing(&mut car, what == What::DueInAHeldNet),
     }
     let mut b = exposed();
     let bay = b.place_nested::<Net>("Bay");
     b.seed(bay, [car.build().unwrap()]);
-    if what != What::ACarrier {
+    if what == What::AnAmountRead {
+        let tank = b.quantitative_place::<i64>("Tank");
+        b.seed_amount(tank, 6);
+        b.transition("Tow", (), (), declined)
+            .amount_arc(tank.read(5).named("gauge"))
+            .inline()
+            .tries(2)
+            .wait_between_tries(Timing::after(9 * MINUTE));
+        b.transition("Scrap", (), (), || ())
+            .amount_arc(tank.take(3).named("fuel"));
+    } else if what != What::ACarrier {
         let read = (ReadArc::new(bay).named("car"),);
         b.transition("Tow", read, (), |_: &Net| declined())
             .inline()
@@ -274,6 +288,7 @@ fn the_firing_a_net_waits_for_and_the_firings_that_hold_a_token_say_so() {
         (What::ATokenRead, "free token"),
         (What::ACarrier, "free token"),
         (What::ANetHeldStill, "held"),
+        (What::AnAmountRead, "free token"),
     ] {
         let mut city = City::of(depot(what));
         let name = match what {
@@ -308,7 +323,7 @@ fn the_firing_a_net_waits_for_and_the_firings_that_hold_a_token_say_so() {
             ] {
                 let says: Vec<_> = held.iter().map(|it| (it.firing, it.cancel_asked)).collect();
                 match what {
-                    What::ACarrier => assert_eq!(says, []),
+                    What::ACarrier | What::AnAmountRead => assert_eq!(says, []),
                     _ => assert_eq!(says, [(firing.id(), asked)], "{what:?}"),
                 }
             }

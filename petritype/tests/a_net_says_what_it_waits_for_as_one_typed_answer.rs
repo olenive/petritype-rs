@@ -552,10 +552,10 @@ fn a_token_a_firing_reads_is_told_with_its_holder() {
         assert_eq!(free.path, placed.path(), "{shape:?}");
         assert_eq!(
             (
-                free.token.place,
-                free.token.name.as_str(),
-                free.token.subnet.as_deref(),
-                free.token.id
+                free.token.as_ref().unwrap().place,
+                free.token.as_ref().unwrap().name.as_str(),
+                free.token.as_ref().unwrap().subnet.as_deref(),
+                free.token.as_ref().unwrap().id
             ),
             (light.light, "Light", None, token),
             "{shape:?}"
@@ -815,8 +815,8 @@ fn a_token_a_filter_over_all_would_be_handed_is_told_so() {
             (
                 free.transition,
                 free.token_use,
-                free.token.place,
-                free.token.id
+                free.token.as_ref().unwrap().place,
+                free.token.as_ref().unwrap().id
             ),
             (t, TokenUse::Handed, p, two),
             "{shape:?}"
@@ -933,7 +933,10 @@ fn a_carrier_whose_net_has_a_firing_in_flight_is_told_with_that_firing() {
                 "{case}"
             );
             assert_eq!(
-                (free.token.place, free.token.id),
+                (
+                    free.token.as_ref().unwrap().place,
+                    free.token.as_ref().unwrap().id
+                ),
                 (harbour.yard, ship),
                 "{case}"
             );
@@ -1097,10 +1100,10 @@ fn a_carrier_at_a_port_is_told_with_the_way_through_the_subnet() {
     assert_eq!((free.transition, free.token_use), (unload, TokenUse::Take));
     assert_eq!(
         (
-            free.token.place,
-            free.token.name.as_str(),
-            free.token.subnet.as_deref(),
-            free.token.id
+            free.token.as_ref().unwrap().place,
+            free.token.as_ref().unwrap().name.as_str(),
+            free.token.as_ref().unwrap().subnet.as_deref(),
+            free.token.as_ref().unwrap().id
         ),
         (window.id(), "Yard", Some("Desk"), carrier)
     );
@@ -1307,10 +1310,10 @@ fn a_token_at_a_port_is_told_from_either_side() {
     assert!(free.path.is_empty());
     assert_eq!(
         (
-            free.token.place,
-            free.token.name.as_str(),
-            free.token.subnet.as_deref(),
-            free.token.id
+            free.token.as_ref().unwrap().place,
+            free.token.as_ref().unwrap().name.as_str(),
+            free.token.as_ref().unwrap().subnet.as_deref(),
+            free.token.as_ref().unwrap().id
         ),
         (window.id(), "Inbox", Some("Desk"), letter)
     );
@@ -1370,7 +1373,10 @@ fn a_token_at_a_port_is_told_from_either_side() {
     let Some(Waiting::FreeToken(free)) = subnet.waiting() else {
         panic!("asked of the subnet, a free token")
     };
-    assert_eq!((free.transition, free.token.place), (take, inbox.id()));
+    assert_eq!(
+        (free.transition, free.token.as_ref().unwrap().place),
+        (take, inbox.id())
+    );
     assert_eq!(free.holder, None, "the net around is not seen");
     assert_eq!(
         free.words,

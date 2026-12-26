@@ -1,7 +1,7 @@
 //! The drawing of a quantitative place: what its label says of its number,
 //! and how full it is drawn, as the Python renderer draws both.
 
-use petritype::{AmountDoes, AnyAmount, AnyLevel, Level, text_of_a_real};
+use petritype::{AmountArcDoes, AnyAmount, AnyLevel, Level, text_of_a_real};
 
 /// What a quantitative place's label says under its name, a line each: its
 /// kind, `whole` or `real`; with `limits`, `capacity 2.0`, `keeps 0.5` and
@@ -148,15 +148,41 @@ fn sum(first: f64, second: f64) -> (f64, f64) {
     (sum, left)
 }
 
-/// An arc's attributes where it moves `amount`: the line of an arc of tokens,
-/// and the amount at the place's end, as its place keeps it, left out where it
-/// is 1.
-pub(crate) fn arc_attrs(does: AmountDoes, amount: AnyAmount, highlight: Option<&str>) -> String {
-    let mut attrs = vec![String::from("color=black"), String::from("penwidth=1")];
-    if !matches!(amount, AnyAmount::Whole(1)) && amount != AnyAmount::Real(1.0) {
+/// The attributes of an arc on a quantitative place that does as `does`: the
+/// line and the head of such an arc of tokens; and at the place's end its
+/// `amount`, as its place keeps it, left out where it is 1, or, for a survey, a
+/// square, filled where it declares a least, which is then always beside it.
+pub(crate) fn arc_attrs(
+    does: AmountArcDoes,
+    amount: Option<AnyAmount>,
+    highlight: Option<&str>,
+) -> String {
+    let head = match does {
+        AmountArcDoes::Take | AmountArcDoes::Put => None,
+        AmountArcDoes::Read | AmountArcDoes::Survey => Some("arrowhead=normal"),
+        AmountArcDoes::Inhibit => Some("arrowhead=odot"),
+    };
+    let mut attrs: Vec<String> = match head {
+        None => vec!["color=black".to_owned()],
+        Some(head) => ["style=dotted", "color=dimgray", head]
+            .map(str::to_owned)
+            .to_vec(),
+    };
+    attrs.push("penwidth=1".to_owned());
+    let surveys = does == AmountArcDoes::Survey;
+    if surveys {
+        let square = if amount.is_some() { "box" } else { "obox" };
+        attrs.push("dir=both".to_owned());
+        attrs.push(format!("arrowtail={square}"));
+    }
+    let is_one = |amount: &AnyAmount| match amount {
+        AnyAmount::Whole(whole) => *whole == 1,
+        AnyAmount::Real(real) => *real == 1.0,
+    };
+    if let Some(amount) = amount.filter(|amount| surveys || !is_one(amount)) {
         let end = match does {
-            AmountDoes::Take => "taillabel",
-            AmountDoes::Put => "headlabel",
+            AmountArcDoes::Put => "headlabel",
+            _ => "taillabel",
         };
         attrs.push(format!("{end}=\"{amount}\""));
     }

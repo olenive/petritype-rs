@@ -8,6 +8,7 @@
 
 use std::fmt;
 
+use crate::amount_arcs::{AmountHeld, waiting_words};
 use crate::clock::{Due, DueKind, SystemTime};
 use crate::deep::Level;
 use crate::error::{PathStep, SelectionFailed, TokenUse, carrier_said, token_use_words};
@@ -16,6 +17,7 @@ use crate::firing::{Held, held_by_switch};
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::nested::At;
 use crate::net::Net;
+use crate::quantity_place::AnyAmount;
 use crate::thread_limit::{InUse, ThreadsElsewhere};
 use crate::transition::UnderWay;
 
@@ -175,10 +177,13 @@ pub struct SwitchWaiting {
 }
 
 /// An enabled transition waits for a free token ([`Waiting::FreeToken`]):
-/// the first token in use of its binding, its arcs in declaration order,
+/// the first token in use of its binding, its arcs in declaration order, or,
+/// where none is, the first amount it would take that fits but for what other
+/// firings read at its [quantitative place](crate::NetBuilder::quantitative_place);
 /// as a named [`fire`](Net::fire) of it is refused
 /// ([`NetError::TokensBeingRead`](crate::NetError::TokensBeingRead),
-/// [`NetError::CarrierBusy`](crate::NetError::CarrierBusy)).
+/// [`NetError::CarrierBusy`](crate::NetError::CarrierBusy),
+/// [`NetError::AmountBeingRead`](crate::NetError::AmountBeingRead)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct FreeTokenWaiting {
@@ -192,8 +197,14 @@ pub struct FreeTokenWaiting {
     pub name: String,
     /// The way down to its net from the net asked, empty for that net.
     pub path: Vec<PathStep>,
-    /// The token in use, at a place of that net.
-    pub token: WaitingToken,
+    /// The token in use, at a place of that net; `None` where it waits for an
+    /// amount.
+    pub token: Option<WaitingToken>,
+    /// The amount it would take, where what other firings read there leaves
+    /// too little: the holder is then the one that reads the most, the lowest
+    /// id of several. Hidden: its type is not settled.
+    #[doc(hidden)]
+    pub amount: Option<WaitingAmount>,
     /// What the transition would do with it.
     pub token_use: TokenUse,
     /// The firing that holds it, the one launched first where several do,
@@ -251,6 +262,26 @@ pub struct WaitingToken {
     /// The token's id there.
     pub id: TokenId,
 }
+
+/// The amount a transition that waits for a read to end would take, at a
+/// place of the net its path leads to. Hidden: its name is not settled.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct WaitingAmount {
+    /// The quantitative place.
+    pub place: PlaceId,
+    /// Its name.
+    pub name: String,
+    /// The subnet place whose port the place is, by name; `None` for a place
+    /// of the net's own.
+    pub subnet: Option<String>,
+    /// How much it would take.
+    pub amount: AnyAmount,
+}
+
+/// The amount is finite, so it is equal to itself.
+impl Eq for WaitingAmount {}
 
 /// The firing that holds a token a [`Waiting`] names, has the thread a
 /// [`ThreadWaiting`] waits for, or holds the net something a
@@ -1498,7 +1529,7 @@ impl Net {
 
     /// The first transition of this net, at `path` from `top`, the net
     /// asked, or of a net its deep step enters, kept enabled and unable to
-    /// launch for a token in use ([`token_in_use`](Net::token_in_use)). The
+    /// launch for a token in use, or an amount being read ([`token_in_use`](Net::token_in_use)). The
     /// nets in walk order, each net's transitions in declaration order.
     fn tokens_within(&self, top: &Net, path: &mut Vec<PathStep>) -> Option<FreeTokenWaiting> {
         for index in 0..self.transitions.len() {
@@ -1540,6 +1571,7 @@ impl Net {
     ) -> FreeTokenWaiting {
         let name = self.transitions[index].name.clone();
         let (place, id, token_use, holder, who, why) = match held {
+            Held::Amount(held) => return self.waits_for_a_read(top, path, index, &held),
             Held::Read(place, id, takes) => {
                 let token_use = if takes {
                     TokenUse::Take
@@ -1614,9 +1646,58 @@ impl Net {
             transition: TransitionId::of(self.id, index),
             name,
             path: path.to_vec(),
-            token: self.waiting_token(place, id),
+            token: Some(self.waiting_token(place, id)),
+            amount: None,
             token_use,
             holder,
+        }
+    }
+
+    /// [`free_token`](Net::free_token), where the transition waits for the
+    /// amount `held`, which other firings read.
+    fn waits_for_a_read(
+        &self,
+        top: &Net,
+        path: &[PathStep],
+        index: usize,
+        held: &AmountHeld,
+    ) -> FreeTokenWaiting {
+        let slot = &self.transitions[index];
+        let reads = self.reads_most(held.place);
+        let reader = reads.as_ref().and_then(|reads| {
+            let (_, name) = reads.transition.as_ref()?;
+            Some((reads.firing, &**name))
+        });
+        FreeTokenWaiting {
+            words: format!(
+                "{}{}{}{}",
+                waiting_words(&slot.name, reader, held.reading, held.present),
+                self.place_said(held.place),
+                held.words(slot),
+                top.where_said(path)
+            ),
+            transition: TransitionId::of(self.id, index),
+            name: slot.name.clone(),
+            path: path.to_vec(),
+            token: None,
+            amount: Some(WaitingAmount {
+                place: held.place,
+                name: self.place_name(held.place),
+                subnet: None,
+                amount: held.asked,
+            }),
+            token_use: TokenUse::Take,
+            holder: reads.and_then(|reads| {
+                let (transition, name) = reads.transition?;
+                Some(WaitingHolder {
+                    firing: reads.firing,
+                    transition,
+                    name,
+                    path: Some(path.to_vec()),
+                    state: HolderState::Reads,
+                    cancel_asked: reads.cancel_asked,
+                })
+            }),
         }
     }
 

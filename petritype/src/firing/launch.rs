@@ -916,7 +916,7 @@ enum Bound {
     Ready(ErasedInput<'static>),
     /// A parameter of a reserved firing, read at its launch.
     Param,
-    /// What an arc that takes an amount hands.
+    /// What an arc of an amount hands.
     Amount(crate::amount_arcs::AnyAmountArc),
     /// The transition function's own firing, made when the function is
     /// called.
@@ -1018,7 +1018,7 @@ fn binding(
                 let amounts = transition.amounts.as_deref();
                 let (amounts, (index, _)) = amounts
                     .and_then(|amounts| Some((amounts, amounts.asked(name)?)))
-                    .expect("the build checked that an arc of this name takes an amount");
+                    .expect("the build checked that an arc of this name hands an amount");
                 bound.push(Bound::Amount(amounts.handed(
                     places,
                     index,

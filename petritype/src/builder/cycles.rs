@@ -2,7 +2,7 @@
 //! [`build`](NetBuilder::build) for: the net's token flow, followed
 //! through its subnet places, and the walk that finds a cycle in it.
 
-use crate::amount_arcs::AmountDoes;
+use crate::amount_arcs::AmountArcDoes;
 use crate::ids::PlaceId;
 use crate::net::Net;
 use crate::place::PlaceSlot;
@@ -66,7 +66,7 @@ impl Flow {
                 }
             }
             // An amount is above 0, so an arc that takes one always does.
-            for arc in slot.amount_arcs(AmountDoes::Take) {
+            for arc in slot.amount_arcs(AmountArcDoes::Take) {
                 consumers[arc.place.0 as usize].push(index as u32);
             }
         }
@@ -102,7 +102,7 @@ impl Flow {
         match node {
             Node::Transition(id) => {
                 let slot = &transitions[id as usize];
-                let amounts = slot.amount_arcs(AmountDoes::Put).map(|arc| arc.place);
+                let amounts = slot.amount_arcs(AmountArcDoes::Put).map(|arc| arc.place);
                 let mut places = slot.outputs.iter().copied().chain(amounts);
                 places.nth(index).map(|place| Node::Place(place.0))
             }

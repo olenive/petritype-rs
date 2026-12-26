@@ -447,7 +447,7 @@ pub(crate) enum Arg {
     /// The next this many tokens read, oldest first, for a survey arc or a
     /// read that declares a list, a list of 1 included.
     ReadMany(usize),
-    /// What an arc that takes an amount hands, as its place stood at the
+    /// What an arc of an amount hands, as its place stood at the
     /// firing's first moment, for every try.
     Amount(crate::amount_arcs::AnyAmountArc),
     /// The transition function's own firing, for

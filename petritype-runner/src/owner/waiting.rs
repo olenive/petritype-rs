@@ -152,7 +152,7 @@ pub(super) fn wire_held(
         petritype::Waiting::FreeToken(free) => {
             said.kind = WaitingKind::FreeToken;
             said.transition = Some(free.name.clone());
-            said.token = Some(token(&free.token));
+            said.token = free.token.as_ref().map(token);
             said.token_use = Some(match free.token_use {
                 petritype::TokenUse::Read => WaitingUse::Read,
                 petritype::TokenUse::Handed => WaitingUse::Handed,
@@ -170,7 +170,8 @@ pub(super) fn wire_held(
                 }
                 None => around_of(asked, prefix, around, &free.path).and_then(
                     |(net, windows, address)| {
-                        let holder = around_holder((net, &windows), address, &free.token)?;
+                        let token = free.token.as_ref()?;
+                        let holder = around_holder((net, &windows), address, token)?;
                         let named = named(net);
                         said.words =
                             around_words(&said.words, free.token_use, (net, named.wire()), &holder);

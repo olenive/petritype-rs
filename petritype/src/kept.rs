@@ -478,8 +478,7 @@ impl Kept {
                     }
                 }
             }
-            // A quantitative place reaches the transitions that take from it
-            // and those that put into it.
+            // A quantitative place reaches the transitions with an arc on it.
             let amounts = slot.amounts.iter().flat_map(|amounts| amounts.places());
             // A place with a capacity reaches the transitions that produce
             // into it too: its room is part of their answer.
@@ -1510,7 +1509,8 @@ impl Net {
             }
             if let Some(amounts) = slot.amounts.as_deref() {
                 aside.count_amounts(&self.places, amounts);
-                nothing = false;
+                // Reads are shared: one more finds as much there.
+                nothing &= !amounts.move_any();
             }
             if nothing {
                 // A binding that takes nothing and reserves no room is found

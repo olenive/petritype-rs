@@ -24,14 +24,13 @@
 //! `tests/quantity_vectors.json`, written by the Python library, holds
 //! questions with its answers, and the tests below replay every one.
 
-// Reads, surveys, inhibitors, named amounts and batch firings of amounts are
-// not called yet: the piece that calls the last of them removes this one
-// attribute.
+// Named amounts and batch firings of amounts are not called yet: the piece
+// that calls the last of them removes this one attribute.
 #![cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "arcs that take or put a fixed amount are the only ones built"
+        reason = "arcs of a fixed amount and surveys are the only ones built"
     )
 )]
 
@@ -122,6 +121,9 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
     /// where an `f64` holds it exactly, and a real never for a whole number.
     fn serve(given: Given, what: &str) -> Result<Self, String>;
 
+    /// The number of this type that `any` is, `None` for one of the other.
+    fn of_any(any: AnyAmount) -> Option<Self>;
+
     /// `level`, its type set aside.
     fn any_level(level: Level<Self>) -> AnyLevel;
 
@@ -135,11 +137,18 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
     fn of_mut(any: &mut AnyQuantity) -> Option<&mut QuantityPlace<Self>>;
 }
 
-/// The three functions of [`QuantitySealed`] that tell the types apart.
+/// The functions of [`QuantitySealed`] that tell the types apart.
 macro_rules! told_apart {
     ($own:ident, $other:ident) => {
         fn any(self) -> AnyAmount {
             AnyAmount::$own(self)
+        }
+
+        fn of_any(any: AnyAmount) -> Option<Self> {
+            match any {
+                AnyAmount::$own(number) => Some(number),
+                AnyAmount::$other(_) => None,
+            }
         }
 
         fn any_level(level: Level<Self>) -> AnyLevel {
@@ -1261,14 +1270,7 @@ pub(crate) fn declared_amount<Q: Quantity>(
     amount: Q,
     puts: bool,
 ) -> Result<Q, String> {
-    let amount = settled_number(amount, "the amount").map_err(|unfit| unfit.to_string())?;
-    if amount <= Q::ZERO {
-        let given = amount.text();
-        return Err(format!("the amount is {given}: an arc moves more than 0"));
-    }
-    if let Some(nothing) = fixed_amount_contradiction(place, limits, amount) {
-        return Err(nothing);
-    }
+    let amount = declared_above_0(place, limits, amount, "an arc moves more than 0")?;
     match limits.capacity {
         Some(capacity) if amount.reckoned() > capacity.reckoned() - limits.minimum.reckoned() => {
             Err(format!(
@@ -1285,6 +1287,117 @@ pub(crate) fn declared_amount<Q: Quantity>(
         }
         _ => Ok(amount),
     }
+}
+
+/// `amount`, a fixed one that an arc on the place named `place`, of these
+/// `limits`, declares, whatever the arc does with it, as the place keeps it;
+/// or why it may not: it is a finite number above 0, for which `above_0` is
+/// the reason, and more than the place's tolerance.
+fn declared_above_0<Q: Quantity>(
+    place: &str,
+    limits: &QuantityLimits<Q>,
+    amount: Q,
+    above_0: &str,
+) -> Result<Q, String> {
+    let amount = settled_number(amount, "the amount").map_err(|unfit| unfit.to_string())?;
+    if amount <= Q::ZERO {
+        return Err(format!("the amount is {}: {above_0}", amount.text()));
+    }
+    match fixed_amount_contradiction(place, limits, amount) {
+        Some(nothing) => Err(nothing),
+        None => Ok(amount),
+    }
+}
+
+/// `value`, declared as `what`, which has to be present for a firing; or why
+/// it never is, compared exactly: it is more than the capacity.
+fn within_the_capacity<Q: Quantity>(
+    limits: &QuantityLimits<Q>,
+    value: Q,
+    what: &str,
+    never: &str,
+) -> Result<Q, String> {
+    match limits.capacity {
+        Some(capacity) if value > capacity => Err(format!(
+            "{what} is {}, more than the capacity {}: {never}",
+            value.text(),
+            capacity.text()
+        )),
+        _ => Ok(value),
+    }
+}
+
+/// [`declared_amount`], of an arc that reads the place: no more than the
+/// capacity, whatever the minimum.
+pub(crate) fn declared_read<Q: Quantity>(
+    place: &str,
+    limits: &QuantityLimits<Q>,
+    amount: Q,
+) -> Result<Q, String> {
+    let amount = declared_above_0(place, limits, amount, "an arc reads more than 0")?;
+    within_the_capacity(limits, amount, "the amount", "no firing could read it")
+}
+
+/// [`declared_amount`], of an inhibitor arc on the place. It is not judged
+/// against the limits.
+pub(crate) fn declared_inhibitor<Q: Quantity>(
+    place: &str,
+    limits: &QuantityLimits<Q>,
+    amount: Q,
+) -> Result<Q, String> {
+    declared_above_0(
+        place,
+        limits,
+        amount,
+        "an inhibitor arc's amount is above 0",
+    )
+}
+
+/// `at_least`, the least a survey arc on a place of these `limits` declares,
+/// as the place keeps it, or why it may not: a finite number, 0 or below
+/// included, no more than the capacity. It is a threshold and no amount
+/// moved, so a tolerance may cover it.
+pub(crate) fn declared_least<Q: Quantity>(
+    limits: &QuantityLimits<Q>,
+    at_least: Q,
+) -> Result<Q, String> {
+    let at_least = settled_number(at_least, "the at_least").map_err(|unfit| unfit.to_string())?;
+    within_the_capacity(
+        limits,
+        at_least,
+        "the at_least",
+        "no firing could survey it",
+    )
+}
+
+/// An arc of a transition that no firing could satisfy beside the others the
+/// transition has at the place, even with the place full.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum LeavesTooLittle<Q> {
+    /// Its read, for which its take leaves too little.
+    ForTheRead,
+    /// Its survey, for which its take and its read leave no more than this.
+    ForTheSurvey(Q),
+}
+
+/// Which arc of a transition that takes `take` from a place of these
+/// `limits`, reads `read` there and surveys at least `at_least`, each a number
+/// it may declare alone, no firing could satisfy beside the others. Subtracted
+/// as a firing is judged and compared exactly.
+pub(crate) fn leaves_too_little<Q: Quantity>(
+    limits: &QuantityLimits<Q>,
+    take: Option<Q>,
+    read: Option<Q>,
+    at_least: Option<Q>,
+) -> Option<LeavesTooLittle<Q>> {
+    let capacity = limits.capacity?;
+    if let (Some(take), Some(read)) = (take, read)
+        && take.reckoned() > Q::step(capacity.reckoned() - read.reckoned())
+    {
+        return Some(LeavesTooLittle::ForTheRead);
+    }
+    let left = QuantityStanding::new(*limits, capacity, &[]).surveyed(take, read);
+    (at_least? > left).then_some(LeavesTooLittle::ForTheSurvey(left))
 }
 
 /// Why no arc on the place named `place`, of these `limits`, may declare the

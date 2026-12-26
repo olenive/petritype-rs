@@ -207,10 +207,95 @@ fn an_arc_that_moves_an_amount_has_it_at_its_place_end() {
     assert_eq!(arcs_of!(f64, 1e-7), labelled("1e-07"));
 }
 
-/// Two arcs of one transition go the same way at one place only where they
-/// carry tokens, so none here is named; and each is lit with its ends.
+/// The statements of the arcs of a net whose `Look` has the arc `$arc` of
+/// `Vat`, drawn from the net and from a snapshot of it.
+macro_rules! drawn {
+    ($number:ty, |$vat:ident| $arc:expr) => {{
+        let net = net(|b| {
+            let $vat = b.quantitative_place::<$number>("Vat");
+            b.seed_amount($vat, 5 as $number);
+            b.transition("Look", (), (), || ())
+                .amount_arc($arc.named("gauge"));
+        });
+        let arc = |source: String| -> String {
+            let arc = source.lines().find(|line| line.contains("->"));
+            arc.expect("it is drawn").trim().to_owned()
+        };
+        let drawn = arc(dot(&net));
+        assert_eq!(drawn, arc(dot(&net.snapshot().expect("a snapshot"))));
+        let attrs = drawn.strip_prefix("p0 -> t0 [").expect("an input arc");
+        attrs.strip_suffix("];").expect("attributes").to_owned()
+    }};
+}
+
+/// An arc that reads an amount and one that is inhibited by one have the line
+/// of such an arc of tokens, with the amount at the place where it is not 1.
 #[test]
-fn an_arc_of_an_amount_is_named_at_no_place_and_lit_with_its_ends() {
+fn an_arc_that_reads_or_is_inhibited_by_an_amount_has_it_at_its_place_end() {
+    let reads = "style=dotted, color=dimgray, arrowhead=normal, penwidth=1";
+    let inhibits = "style=dotted, color=dimgray, arrowhead=odot, penwidth=1";
+    let labelled = |line: &str, amount: &str| format!("{line}, taillabel=\"{amount}\"");
+    assert_eq!(drawn!(i64, |vat| vat.read(1)), reads);
+    assert_eq!(drawn!(i64, |vat| vat.read(5)), labelled(reads, "5"));
+    assert_eq!(drawn!(f64, |vat| vat.read(5.0)), labelled(reads, "5.0"));
+    assert_eq!(drawn!(f64, |vat| vat.read(1.0)), reads);
+    assert_eq!(drawn!(i64, |vat| vat.inhibit_from(1)), inhibits);
+    assert_eq!(
+        drawn!(f64, |vat| vat.inhibit_from(1.5)),
+        labelled(inhibits, "1.5")
+    );
+}
+
+/// A survey is a square at the place, hollow, or filled with its least beside
+/// it, whatever that is.
+#[test]
+fn an_arc_that_surveys_an_amount_is_a_square_at_its_place() {
+    let survey = "style=dotted, color=dimgray, arrowhead=normal, penwidth=1, dir=both";
+    let least = |shown: &str| format!("{survey}, arrowtail=box, taillabel=\"{shown}\"");
+    assert_eq!(
+        drawn!(i64, |vat| vat.survey()),
+        format!("{survey}, arrowtail=obox")
+    );
+    assert_eq!(drawn!(i64, |vat| vat.survey().at_least(0)), least("0"));
+    assert_eq!(drawn!(i64, |vat| vat.survey().at_least(1)), least("1"));
+    assert_eq!(drawn!(f64, |vat| vat.survey().at_least(2.0)), least("2.0"));
+}
+
+/// Arcs that take, read and survey at one place have their names written; an
+/// inhibitor arc is neither counted nor named.
+#[test]
+fn arcs_that_take_read_and_survey_at_one_place_are_named_and_an_inhibitor_arc_is_not() {
+    let source = |several: bool| {
+        dot(&net(|b| {
+            let vat = b.quantitative_place::<i64>("Vat");
+            b.seed_amount(vat, 5);
+            let mut taste = b.transition("Taste", (), (), || ());
+            taste
+                .amount_arc(vat.take(2).named("taken"))
+                .amount_arc(vat.inhibit_from(9).named("full"));
+            if several {
+                taste
+                    .amount_arc(vat.read(3).named("gauge"))
+                    .amount_arc(vat.survey().named("rest"));
+            }
+        }))
+    };
+    let named = source(true);
+    for name in ["taken", "gauge", "rest"] {
+        assert!(named.contains(&format!("label=\"{name}\"")), "{named}");
+    }
+    assert!(!named.contains("full"), "{named}");
+    let alone = source(false);
+    assert!(
+        !alone.contains("taken") && !alone.contains("full"),
+        "{alone}"
+    );
+}
+
+/// Two arcs of one transition that go each way at one place are not named; and
+/// each is lit with its ends.
+#[test]
+fn an_arc_of_an_amount_alone_in_its_direction_is_not_named_and_is_lit_with_its_ends() {
     let net = net(|b| {
         let mix = b.quantitative_place::<i64>("Mix");
         b.transition("Stir", (), (), || ())
@@ -281,4 +366,28 @@ fn an_event_lights_the_places_its_firing_moved_an_amount_at() {
         .map(|event| Highlight::from_event(&event).expect("a firing's").places)
         .collect();
     assert_eq!(lit, [[vat.id()], [vat.id()], [vat.id()], [tank.id()]]);
+}
+
+/// A launch lights what its firing reads too, as it does of tokens; what ends
+/// lights what it put or gave back.
+#[test]
+fn a_launch_lights_the_places_its_firing_reads_an_amount_at() {
+    let mut b = NetBuilder::new();
+    let vat = b.quantitative_place::<i64>("Vat");
+    b.seed_amount(vat, 6);
+    let keg = b.quantitative_place::<i64>("Keg");
+    let look = b
+        .transition("Look", (), (), || ())
+        .amount_arc(vat.read(5).named("gauge"))
+        .amount_arc(keg.survey().named("rest"))
+        .inline()
+        .id();
+    let mut net = b.build().expect("a net");
+    net.record_events(true);
+    net.fire(look).expect("it can launch");
+    let lit: Vec<_> = net
+        .drain_events()
+        .map(|event| Highlight::from_event(&event).expect("a firing's").places)
+        .collect();
+    assert_eq!(lit, [vec![vat.id()], vec![]]);
 }

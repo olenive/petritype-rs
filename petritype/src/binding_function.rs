@@ -1300,6 +1300,14 @@ pub(crate) fn check(
         let candidates = handed.candidates;
         let (asked, hands) = match (input, output) {
             (None, None) => {
+                let amounts = transition.amounts.as_deref();
+                if amounts.is_some_and(|amounts| amounts.inhibits(name)) {
+                    return Err(R::AsksForInhibitor {
+                        function: named(),
+                        arc: name.clone(),
+                        as_candidates: candidates,
+                    });
+                }
                 let Some(param) = param else {
                     return Err(R::NoSuchInput {
                         function: named(),

@@ -39,6 +39,7 @@
 //! | input arc, the line: whether tokens stay, and whether there is a filter | `color=black` for an arc that takes; `style=dotted, color=dimgray` for one whose tokens stay, a read and an inhibitor arc; `style=dashed` for an arc with a [filter](petritype::TakeArc::filter), in the same colours (Graphviz has no line of dashes and dots by turns, so a read with a filter is dashed in the read's grey); `penwidth=1` |
 //! | input arc, the tail at the place: how many | nothing for a take or a read arc of one token; `taillabel="<n>"` for one that declares a [list](petritype::TakeArc::list_of), a 1 included, so that a number means the transition function is handed a list, and for an inhibitor arc's count above 1; `dir=both, arrowtail=obox`, a hollow square, for a [`ResetArc`](petritype::ResetArc) or a [`SurveyArc`](petritype::SurveyArc) with no least; `dir=both, arrowtail=box`, a filled square, for one with a least, and a least above 1 as `taillabel="<n>"` beside the square, since Graphviz cannot write inside it; for an arc that [cancels what is reserved](petritype::TakeArc::cancels_reserved), `cancels reserved` on a line of its own above any number, `taillabel="cancels reserved"` or `taillabel="cancels reserved\n3"`; for an arc its transition's [binding function](petritype::binding_function) decides, `chosen` on a line of its own below `cancels reserved` and above any number, `taillabel="chosen\n2"`, with `tooltip="chosen: the transition's binding function chooses the tokens it takes"` |
 //! | an arc that moves a fixed [amount](petritype::TransitionBuilder::amount_arc) at a quantitative place | as an arc of tokens that takes or produces: `color=black, penwidth=1`, and at the place the amount where it is not 1, `taillabel="0.5"` where it is taken and `headlabel="0.5"` where it is put |
+//! | an arc that reads, surveys or is inhibited by an amount there | as such an arc of tokens: `style=dotted, color=dimgray`, `arrowhead=normal` or, inhibited, `arrowhead=odot`, `penwidth=1`; the amount read or inhibiting as one taken; for a survey `dir=both, arrowtail=obox`, a hollow square, or, with a least, `arrowtail=box`, a filled one, and that least as `taillabel="0.5"` beside it, also 0 and 1. Of the arcs of one transition that take, read and survey at one place each has its name written, as arcs of tokens have |
 //! | an input arc that names the places it [reaches](petritype::TakeArc::reaching) | drawn as any arc that takes, with no words: what its transition function changes is drawn as arrows at the place it takes from |
 //! | a place that holds nets, which an arc that reaches takes from | `shape=Mrecord`, its fill, style and outline as a place's: one box with rounded corners, its label a record with the place's label as the title and a cell for each place of the carried nets that a reach of any arc at that place names, in the order first named, showing that place's name; the cells are named `reach0`, `reach1`, ... by position, and for a port of a subnet place that holds nets, inside the port's cell, `port<k>reach0`, ... |
 //! | a reach entry: what the transition function puts | an arrow from the transition to the entry's cell, `color=black, penwidth=1, headport=reach<k>`, with `headlabel` as an output arc of the same numbers writes it: `passes on <arc>` where it passes on, then its count where it is not the default; a name alone, which puts any number, `0..any`; none for an entry that states a removal alone, which puts none |
@@ -169,10 +170,10 @@ use std::collections::HashMap;
 use std::fmt::{self, Write as _};
 
 use petritype::{
-    AmountArcInfo, AmountDoes, AnyLevel, ArcInfo, ArcKind, AtMost, Batch, BindingBound,
-    BindingFunction, BindingFunctionInfo, Count, Does, Event, ExternalState, Filter, FiringAmount,
-    GuardInfo, Holding, Net, OutputCount, PlaceId, PlaceInfo, PriorityInfo, Reach, Removal,
-    Snapshot, TieBreak, Timing, TokenId, TransitionId, TransitionInfo,
+    AmountArcDoes, AmountArcInfo, AmountDoes, AnyLevel, ArcInfo, ArcKind, AtMost, Batch,
+    BindingBound, BindingFunction, BindingFunctionInfo, Count, Does, Event, ExternalState, Filter,
+    FiringAmount, GuardInfo, Holding, Net, OutputCount, PlaceId, PlaceInfo, PriorityInfo, Reach,
+    Removal, Snapshot, TieBreak, Timing, TokenId, TransitionId, TransitionInfo,
 };
 
 mod quantity;
@@ -270,8 +271,7 @@ pub trait DotSource {
         None
     }
 
-    /// The arcs that take a fixed amount from a quantitative place or put one
-    /// into it, none by default.
+    /// The arcs on quantitative places, none by default.
     #[doc(hidden)]
     fn amount_arcs(&self) -> Vec<AmountArcInfo> {
         Vec::new()
@@ -513,12 +513,14 @@ impl Highlight {
                 _ => return None,
             };
         // An event tells every amount of its firing: a landing's are those it
-        // put, and any other's those it took.
-        let does = match event {
-            Event::Landed { .. } => AmountDoes::Put,
-            _ => AmountDoes::Take,
+        // put, a failure's those it gave back, and any other's those it took or
+        // reads, as its tokens are.
+        let does: &[AmountDoes] = match event {
+            Event::Landed { .. } => &[AmountDoes::Put],
+            Event::Failed { .. } => &[AmountDoes::Take],
+            _ => &[AmountDoes::Take, AmountDoes::Read],
         };
-        let amounts = amounts.iter().filter(|amount| amount.does == does);
+        let amounts = amounts.iter().filter(|amount| does.contains(&amount.does));
         let mut places: Vec<PlaceId> = Vec::new();
         for place in touched
             .into_iter()
@@ -893,19 +895,31 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
         }
     }
 
-    // The arcs that move an amount, drawn as those of tokens that take or
-    // produce are. No two of one transition go the same way at one place, so
-    // none has its name written.
-    for arc in source.amount_arcs() {
+    // The arcs of an amount, drawn as those of tokens that do the same are. No
+    // place has arcs of both, so those that share one are counted apart.
+    let amount_arcs = source.amount_arcs();
+    let hands = |arc: &AmountArcInfo| {
+        matches!(
+            arc.does,
+            AmountArcDoes::Take | AmountArcDoes::Read | AmountArcDoes::Survey
+        )
+    };
+    for arc in &amount_arcs {
         let lit = style.highlights_place(arc.place) && style.highlights_transition(arc.transition);
         let (Some((node, _)), Some(at)) = (end(arc.place), transitions.get(&arc.transition)) else {
             continue;
         };
         let highlight = lit.then(|| style.colour());
-        let attrs = quantity::arc_attrs(arc.does, arc.amount, highlight);
+        let mut attrs = quantity::arc_attrs(arc.does, arc.amount, highlight);
+        let beside = |other: &&AmountArcInfo| {
+            (other.transition, other.place) == (arc.transition, arc.place) && hands(other)
+        };
+        if hands(arc) && amount_arcs.iter().filter(beside).count() > 1 {
+            attrs.push_str(&format!(", label=\"{}\"", escape(&arc.name)));
+        }
         match arc.does {
-            AmountDoes::Take => writeln!(out, "  p{node} -> t{at} [{attrs}];")?,
-            AmountDoes::Put => writeln!(out, "  t{at} -> p{node} [{attrs}];")?,
+            AmountArcDoes::Put => writeln!(out, "  t{at} -> p{node} [{attrs}];")?,
+            _ => writeln!(out, "  p{node} -> t{at} [{attrs}];")?,
         }
     }
 

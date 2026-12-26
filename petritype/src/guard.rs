@@ -372,10 +372,12 @@ impl Asked {
         })
     }
 
-    /// Whether it names an arc that takes an amount.
-    pub(crate) fn asks_for_an_amount(&self) -> bool {
-        let mut inputs = self.inputs.iter();
-        inputs.any(|input| matches!(input, AskedInput::Amount(_)))
+    /// The arcs of an amount it names, by index, in the order of its names.
+    pub(crate) fn amounts(&self) -> impl Iterator<Item = usize> + '_ {
+        self.inputs.iter().filter_map(|input| match input {
+            AskedInput::Amount(arc) => Some(*arc),
+            AskedInput::Arc(_) | AskedInput::Param(_) => None,
+        })
     }
 }
 
@@ -384,8 +386,8 @@ impl Asked {
 pub(crate) enum AskedInput {
     /// An input arc, by its index among the transition's input arcs.
     Arc(usize),
-    /// An input arc that takes an amount, by its place's index among those
-    /// of the transition's amounts
+    /// An input arc that takes, reads or surveys an amount, by its index among
+    /// the transition's arcs of amounts
     /// ([`Amounts::asked`](crate::amount_arcs::Amounts::asked)).
     Amount(usize),
     /// A parameter of the net, by its name.
@@ -522,6 +524,7 @@ pub(crate) fn find_asked(
             name: name.clone(),
         });
     }
+    let amounts = transition.and_then(|transition| transition.amounts.as_deref());
     let mut inputs = Vec::with_capacity(asks.len());
     for (name, wants) in asks.iter().zip(handed) {
         let arc = transition.and_then(|transition| {
@@ -542,10 +545,12 @@ pub(crate) fn find_asked(
                 type_name: meta.type_name,
             };
             (AskedInput::Arc(arc), hands)
-        } else if let Some((index, hands)) = transition
-            .and_then(|transition| transition.amounts.as_deref())
-            .and_then(|amounts| amounts.asked(name))
-        {
+        } else if amounts.is_some_and(|amounts| amounts.inhibits(name)) {
+            return Err(FunctionRefusal::AsksForInhibitor {
+                function: named(),
+                arc: name.clone(),
+            });
+        } else if let Some((index, hands)) = amounts.and_then(|amounts| amounts.asked(name)) {
             (AskedInput::Amount(index), hands)
         } else if let Some(param) = param_slot(params, name) {
             let hands = Handed {

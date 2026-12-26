@@ -85,7 +85,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-use crate::amount_arcs::{AnyAmountArc, CountedAmounts};
+use crate::amount_arcs::{AmountsFit, AnyAmountArc, CountedAmounts};
 use crate::arc::Count;
 use crate::aside::{Aside, Marked, Marks, Walk};
 use crate::deep::Busy;
@@ -528,10 +528,12 @@ struct Search<'s> {
     limited: bool,
     /// Whether the firing's amounts fit their quantitative places, beside
     /// those `aside` counts: they depend on no token, so this is judged once.
-    /// Where they do not, a search that looks at the limits finds nothing, and
-    /// one that asks what holds the transition back asks no guard of an amount
-    /// that does not fit.
-    amounts_fit: bool,
+    /// A take that fits but for what other firings read does where the search
+    /// is for whether the transition is enabled. Where one does not fit, a
+    /// search that looks at the limits finds nothing, and one that asks what
+    /// holds the transition back asks no guard of an amount that does not fit;
+    /// where an arc is not met there is no binding.
+    amounts_fit: AmountsFit,
     /// Per input arc, for an arc of every token that takes, the most a
     /// place's limit lets it take; `None` for every other arc.
     take_all: Vec<Option<u32>>,
@@ -585,7 +587,9 @@ impl<'s> Search<'s> {
             amounts_fit: transition
                 .amounts
                 .as_deref()
-                .is_none_or(|amounts| amounts.fit(places, aside.amounts())),
+                .map_or(AmountsFit::Fit, |amounts| {
+                    amounts.fit(places, aside.amounts(), !busy.passes_over_reads())
+                }),
             take_all: Vec::new(),
             follows: Vec::new(),
             first: None,
@@ -1066,8 +1070,11 @@ impl<'s> Search<'s> {
         {
             return None;
         }
-        if self.limits && !self.amounts_fit {
-            return None;
+        match self.amounts_fit {
+            AmountsFit::Fit => {}
+            AmountsFit::NotMet => return None,
+            AmountsFit::Short if self.limits => return None,
+            AmountsFit::Short => {}
         }
         if transition.binding.is_some() {
             return self.run_deciding();
@@ -2236,7 +2243,7 @@ impl<'s> Search<'s> {
             // of a count, whose level is another.
             let asked = &self.transition.asked[guard];
             let of_the_arc = asked.arcs().all(|named| named == arc);
-            alone = alone && of_the_arc && !asked.asks_for_an_amount();
+            alone = alone && of_the_arc && asked.amounts().next().is_none();
             if self.passes(guard, chosen) {
                 continue;
             }
@@ -2254,7 +2261,12 @@ impl<'s> Search<'s> {
     /// read from its notes after.
     fn passes(&self, guard: usize, chosen: &[Option<Chosen>]) -> bool {
         let asked = &self.transition.asked[guard];
-        if !self.amounts_fit && asked.asks_for_an_amount() {
+        if self.amounts_fit != AmountsFit::Fit
+            && let Some(amounts) = self.transition.amounts.as_deref()
+            && !asked
+                .amounts()
+                .all(|arc| amounts.fits_at(self.places, arc, self.aside.amounts()))
+        {
             return true;
         }
         let mut positions = Vec::new();
@@ -2305,11 +2317,11 @@ impl<'s> Search<'s> {
     }
 }
 
-/// Why [`amounts_handed`] has what each arc that takes an amount hands.
+/// Why [`amounts_handed`] has what each arc of an amount hands.
 const HANDED: &str = "an amount is made for each arc of one that is asked for";
 
 /// What a function that names `asked` is handed for each arc of `transition`
-/// that takes an amount, in the order it asks for them, with the firings
+/// of an amount, in the order it asks for them, with the firings
 /// `counted` before it in the enabling degree. Only where the firing's amounts
 /// fit.
 pub(crate) fn amounts_handed(
@@ -2372,7 +2384,7 @@ fn tokens_of(
 
 /// What a designer's function of a transition's inputs is handed, one per
 /// name it asks for, `asked`: each arc's tokens as `chosen` says the arc
-/// chose them, each arc that takes an amount as `amounts` has it, and each
+/// chose them, each arc of an amount as `amounts` has it, and each
 /// parameter's value as it stands. A guard's, asked as the search goes, and a
 /// priority's, asked of a binding found.
 pub(crate) fn handed<'a, 'c>(

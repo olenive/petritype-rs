@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::amount_arcs::AmountDoes;
+use crate::amount_arcs::AmountArcDoes;
 use crate::arc::{ArcKind, Count, Does};
 use crate::erased::RoutingProblem;
 use crate::error::{BuildError, FunctionRefusal, FunctionUse, Named, NetError};
@@ -388,11 +388,15 @@ impl NetBuilder {
             }
             // An arc is known by its transition, its direction and its
             // name.
-            let of_amounts = |does| slot.amount_arcs(does).map(|arc| &arc.name);
+            let of_amounts = |input| {
+                let arcs = slot.amounts.iter().flat_map(|amounts| &amounts.arcs);
+                arcs.filter(move |arc| arc.does.is_input() == input)
+                    .map(|arc| &arc.name)
+            };
             let of_tokens = slot.input_names.iter();
-            let inputs: Vec<&String> = of_tokens.chain(of_amounts(AmountDoes::Take)).collect();
+            let inputs: Vec<&String> = of_tokens.chain(of_amounts(true)).collect();
             let of_tokens = slot.output_names.iter();
-            let outputs_named = of_tokens.chain(of_amounts(AmountDoes::Put)).collect();
+            let outputs_named = of_tokens.chain(of_amounts(false)).collect();
             for (direction, names) in [("input", &inputs), ("output", &outputs_named)] {
                 if let Some((_, name)) = names
                     .iter()
@@ -1103,7 +1107,7 @@ impl NetBuilder {
                 // always takes a token, or an amount, makes a firing pay for itself.
                 let mut inputs = slot.inputs.iter();
                 if !inputs.any(|(_, kind)| kind.always_consumes())
-                    && slot.amount_arcs(AmountDoes::Take).next().is_none()
+                    && slot.amount_arcs(AmountArcDoes::Take).next().is_none()
                 {
                     return Err(BuildError::SourceTransition {
                         transition: slot.name.clone(),
@@ -2320,13 +2324,23 @@ mod tests {
         .inhibitor(InhibitorArc::new(water).named("full"));
         assert_eq!(
             b.build().expect_err("they are arcs of tokens").to_string(),
-            ["input arc \"water\" of transition \"Mix\" on place \"Water\"",
-             "input arc \"keg\" of transition \"Mix\" on port \"Keg\" of subnet place \"Cellar\"",
-             "input arc \"full\" of transition \"Mix\" on place \"Water\"",
-             "output arc \"back\" of transition \"Mix\" on place \"Water\""]
-            .map(|arc| format!(
-                "{arc}: it declares no amount, and the place holds a number and no tokens: \
-                 declare one, with take or put on the place's handle"
+            [
+                ("input arc \"water\"", "place \"Water\""),
+                (
+                    "input arc \"keg\"",
+                    "port \"Keg\" of subnet place \"Cellar\""
+                ),
+                ("input arc \"full\"", "place \"Water\""),
+                ("output arc \"back\"", "place \"Water\"")
+            ]
+            .map(|(arc, on)| format!(
+                "{arc} of transition \"Mix\" on {on}: it declares no amount, and the place holds a \
+                 number and no tokens: declare one, with {} on the place's handle",
+                if arc.starts_with("input") {
+                    "take, read, survey or inhibit_from"
+                } else {
+                    "put"
+                }
             ))
             .join("; also, ")
         );

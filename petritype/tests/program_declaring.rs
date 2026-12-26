@@ -23,6 +23,7 @@ mod acyclic_through_subnets;
 mod an_amount_is_added_removed_or_set_from_outside;
 mod an_arc_that_cancels_what_is_reserved;
 mod an_arc_that_moves_an_amount_is_declared;
+mod an_arc_that_reads_surveys_or_is_inhibited_by_an_amount_is_declared;
 mod arc_names_and_key_kinds;
 mod arcs_and_opt_in_checks;
 mod arcs_of_all_sharing_a_room_need_a_binding_function;

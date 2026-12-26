@@ -4,6 +4,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::amount_arcs::AmountHeld;
 use crate::deep::{Busy, FiringInside};
 use crate::error::{
     NetError, NotEnabledReason, Outranked, PathStep, SelectionFailed, SelectionFault, TokenUse,
@@ -141,7 +142,8 @@ pub struct TransitionStatus {
     /// does not [cancel what is reserved](crate::TakeArc::cancels_reserved),
     /// one whose carried net has a firing reserved. It can launch once such
     /// a firing lands, a reservation is cancelled, or such a function
-    /// returns.
+    /// returns. Or what it takes at a quantitative place fits but for what
+    /// other firings [read](crate::QuantityRef::read) there, until they end.
     pub waiting_for_free_token: bool,
     /// What a place's limit alone holds it back by, for a transition that
     /// is not enabled: a limit's reason, never one for its switch, its
@@ -1249,8 +1251,10 @@ impl Net {
     /// judged by every token the arcs of a number on its place leave, those
     /// it would take first. Where none of those is in use, as where a filter
     /// over all answers otherwise once a busy carrier is left out, the
-    /// first token at one of its places whose nets have such a firing;
-    /// where none is, which no state reaches, it is told as not enabled.
+    /// first token at one of its places whose nets have such a firing; else
+    /// the first amount it would take that fits but for what other firings
+    /// read there ([`NetError::AmountBeingRead`]); where none is, which no
+    /// state reaches, it is told as not enabled.
     pub(crate) fn cannot_launch(&self, transition: TransitionId) -> NetError {
         let name = self.transitions[transition.0 as usize].name.clone();
         match self.token_in_use(transition) {
@@ -1298,9 +1302,27 @@ impl Net {
                 reserved: inside.under_way == UnderWay::Reserved,
                 between_tries: inside.under_way == UnderWay::BetweenTries,
             },
+            Some(Held::Amount(held)) => {
+                let slot = &self.transitions[transition.0 as usize];
+                let waits = Some((transition, name.into()));
+                let reads = self.reads_most(held.place);
+                let read_by = reads.map(|reads| reads.for_a_refusal(waits));
+                NetError::AmountBeingRead {
+                    place: held.place,
+                    name: self.place_name(held.place),
+                    amount: held.asked,
+                    present: held.present,
+                    reading: held.reading,
+                    read_by: Box::new(read_by.unwrap_or_default()),
+                    rounding: held.rounding.is_some(),
+                    why: held.words(slot).into(),
+                    also: Box::default(),
+                }
+            }
             // Nothing at its places is in use. No state reaches this: one
             // working-out finds a transition enabled and unable to launch
-            // only where a token it could use is in use.
+            // only where a token it could use is in use, or an amount it would
+            // take is being read.
             None => self.not_enabled(transition),
         }
     }
@@ -1309,7 +1331,8 @@ impl Net {
     /// a firing that holds it, as [`cannot_launch`](Net::cannot_launch)
     /// names it, and why: a token being read, with whether the transition
     /// would take it, or one whose nets have a firing in flight, reserved or
-    /// between tries; `None` where no token at its places is in use.
+    /// between tries; or, where no token at its places is in use, the first
+    /// amount being read that it would take. `None` where none is.
     pub(crate) fn token_in_use(&self, transition: TransitionId) -> Option<Held> {
         let slot = &self.transitions[transition.0 as usize];
         let found = self.kept_enabling(transition.0 as usize);
@@ -1342,6 +1365,10 @@ impl Net {
                         let tokens = (0..holder.tokens.len()).map(|at| (at, Role::AtPlace));
                         self.first_token_in_use(slot, arc, holder, tokens)
                     })
+                })
+                .or_else(|| {
+                    let amounts = slot.amounts.as_deref()?;
+                    amounts.being_read(&self.places).map(Held::Amount)
                 })
         })
     }
@@ -1866,6 +1893,9 @@ pub(crate) enum Held {
         /// What the transition would do with the token.
         token_use: TokenUse,
     },
+    /// An amount the transition would take, which fits but for what other
+    /// firings read at its place.
+    Amount(AmountHeld),
 }
 
 /// The tie-break's choice among `offered`, in declaration order, `first`

@@ -52,7 +52,8 @@ pub(crate) enum ArgSource {
     ///
     /// [`amounts`]: TransitionSlot::amounts
     Amount {
-        /// The arc's name, which the build checks takes an amount.
+        /// The arc's name, which the build checks takes, reads or surveys an
+        /// amount.
         name: String,
         /// The type of number asked for, which the build checks its place's
         /// against.
@@ -328,10 +329,10 @@ impl fmt::Debug for TransitionSlot {
 }
 
 impl TransitionSlot {
-    /// Its arcs that move an amount and do as `does`, in the order declared.
+    /// Its arcs on quantitative places that do as `does`, in the order declared.
     pub(crate) fn amount_arcs(
         &self,
-        does: crate::amount_arcs::AmountDoes,
+        does: crate::amount_arcs::AmountArcDoes,
     ) -> impl Iterator<Item = &crate::amount_arcs::DeclaredAmount> {
         let arcs = self.amounts.iter().flat_map(|amounts| &amounts.arcs);
         arcs.filter(move |arc| arc.does == does)

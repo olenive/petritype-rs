@@ -374,8 +374,9 @@ pub enum InputSpec {
         /// [`BuildError::MissingParam`](crate::BuildError::MissingParam).
         type_name: &'static str,
     },
-    /// An [`Amount<Q>`](crate::Amount): an arc of the transition that takes an
-    /// amount, declared beside the tuple, by its name.
+    /// An [`Amount<Q>`](crate::Amount): an arc of the transition that
+    /// takes, reads or surveys an amount, declared beside the tuple, by its
+    /// name.
     Amount {
         /// The arc's name.
         name: String,

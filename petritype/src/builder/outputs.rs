@@ -6,6 +6,7 @@
 //! keeps of it. An entry of a reach states what its function removes there
 //! too, in an input arc's words, checked on its own.
 
+use crate::amount_arcs::AmountArcDoes;
 use crate::arc::{AtMost, Declared, Does, Exact, OutputCount};
 use crate::error::BuildError;
 use crate::reach::{DeclaredRemoval, Reach};
@@ -387,10 +388,15 @@ impl Arc<'_> {
             Some(_) => self.invalid(format!("names {name:?}, {why}")),
         };
         let Some(at) = self.slot.input_names.iter().position(|input| input == name) else {
-            let mut amounts = self.slot.amount_arcs(crate::amount_arcs::AmountDoes::Take);
-            if amounts.any(|arc| arc.name == name) {
-                return Err(refused(String::from(
-                    "which takes an amount and no tokens: a number of tokens follows no amount",
+            let mut arcs = self.slot.amounts.iter().flat_map(|amounts| &amounts.arcs);
+            let named = arcs.find(|arc| arc.name == name && arc.does.is_input());
+            if let Some(arc) = named {
+                let what = match arc.does {
+                    AmountArcDoes::Take => "takes an amount and no tokens",
+                    _ => "is of an amount and of no tokens",
+                };
+                return Err(refused(format!(
+                    "which {what}: a number of tokens follows no amount"
                 )));
             }
             return Err(refused(String::from(

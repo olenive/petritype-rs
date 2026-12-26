@@ -224,6 +224,13 @@ impl Busy {
         }
     }
 
+    /// Whether what firings read is passed over: an amount that is being read
+    /// then holds back a take that leaves less, and else the take fits, as a
+    /// token being read is in its place.
+    pub(crate) fn passes_over_reads(self) -> bool {
+        self.reads
+    }
+
     /// This, for the input arc at `arc` of `transition` on the place `slot`
     /// holds the tokens of: `None`, so that every token may be chosen, for
     /// an inhibitor arc, and when the arc passes over nothing there. A place

@@ -351,7 +351,7 @@ fn the_transition_function_asks_for_an_arc_that_takes_a_number_of_the_place_s_ty
         "input arc \"syrup\" of transition \"Pour\" on place \"Vat\": the transition function asks \
          for it as Amount::<i64>, and the place holds a real number: ask with Amount::<f64>; also, \
          the transition function of transition \"Pour\" asks for the amount of input arc \"mix\", \
-         and no arc of that name takes an amount"
+         and no arc of that name takes, reads or surveys an amount"
     );
 }
 

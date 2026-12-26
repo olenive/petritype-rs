@@ -272,6 +272,17 @@ impl<Q: Quantity> QuantityPlace<Q> {
         QuantityStanding::of_totals(self.limits, self.number, totals)
     }
 
+    /// The firing whose hold reads the most here, the first of several in the
+    /// order of the holds, by its id in its own net.
+    fn reads_most(&self) -> Option<u64> {
+        let reads = self
+            .holds
+            .iter()
+            .filter_map(|(by, hold)| Some((by, hold.read?)));
+        let most = reads.reduce(|most, next| if next.1 > most.1 { next } else { most });
+        most.map(|((_, firing), _)| *firing)
+    }
+
     pub(crate) fn limits(&self) -> &QuantityLimits<Q> {
         &self.limits
     }
@@ -347,6 +358,14 @@ impl AnyQuantity {
         match self {
             AnyQuantity::Whole(place) => AnyLevel::Whole(place.level()),
             AnyQuantity::Real(place) => AnyLevel::Real(place.level()),
+        }
+    }
+
+    /// [`QuantityPlace::reads_most`].
+    pub(crate) fn reads_most(&self) -> Option<u64> {
+        match self {
+            AnyQuantity::Whole(place) => place.reads_most(),
+            AnyQuantity::Real(place) => place.reads_most(),
         }
     }
 
@@ -789,6 +808,57 @@ mod tests {
         place.let_go(own(2), None);
         kept_as_afresh(&place);
         assert_eq!(place.number, 0.7, "what it took before the set comes back");
+    }
+
+    /// Reads are counted with the rest: the largest is one figure of what is
+    /// kept, and the firing that reads the most is the first of the largest.
+    #[test]
+    fn what_firings_read_is_worked_out_once_for_each_change() {
+        let mut place = QuantityPlace::<f64>::new();
+        place.number = 9.0;
+        let own = |firing| (HeldFrom::ItsNet, firing);
+        let read = |amount| QuantityHold::of_firing(None, None, Some(amount));
+        assert_eq!(place.reads_most(), None);
+        for (firing, hold, reading, most) in [
+            (1, read(0.1), 0.1, 1),
+            (2, read(0.3), 0.3, 2),
+            (3, read(0.1), 0.3, 2),
+            (4, read(0.3), 0.3, 2),
+            (5, take(1.0), 0.3, 2),
+        ] {
+            place.hold(own(firing), hold);
+            assert!(place.totals.get().is_some(), "added to what was kept");
+            assert_eq!(*place.totals(), QuantityTotals::of(place.holds()));
+            assert_eq!(place.level().reading, Some(reading));
+            assert_eq!(place.reads_most(), Some(most));
+        }
+        for (firing, reading, most) in [
+            (2, Some(0.3), Some(4)),
+            (4, Some(0.1), Some(1)),
+            (1, Some(0.1), Some(3)),
+            (3, None, None),
+        ] {
+            place.let_go(own(firing), Some(None));
+            assert_eq!(place.level().reading, reading);
+            assert_eq!(place.reads_most(), most);
+            assert_eq!(place.number, 9.0, "a read that lands moves nothing");
+        }
+    }
+
+    #[test]
+    fn a_firing_that_only_surveys_or_is_inhibited_holds_nothing() {
+        let mut b = NetBuilder::new();
+        let vat = b.quantitative_place::<i64>("Vat");
+        let look = b
+            .transition("Look", (), (), || ())
+            .amount_arc(vat.survey().named("rest"))
+            .amount_arc(vat.inhibit_from(1).named("full"))
+            .waits_for_launch()
+            .id();
+        let mut net = b.build().expect("a net");
+        net.fire(look).expect("0 is less than 1");
+        let slot = &mut net.places[vat.id().0 as usize];
+        assert_eq!(quantity_in::<i64>(slot).holds().count(), 0);
     }
 
     #[test]

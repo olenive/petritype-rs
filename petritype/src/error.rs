@@ -3176,26 +3176,32 @@ pub enum NetError {
     },
     /// An amount removed from a quantitative place that would leave less
     /// than a firing, reserved, in flight or between tries, reads there, or a
-    /// set of its number while any does. Refused whole; the net is unchanged.
+    /// set of its number while any does; or a firing by name of a transition
+    /// that is enabled and waits, since its take fits but for what other
+    /// firings read there. Refused whole; the net is unchanged.
     #[error("{}", refusal_words(self))]
     AmountBeingRead {
         /// The place.
         place: PlaceId,
         /// Its name, for the message; the id is the field to match on.
         name: String,
-        /// The amount removed, or the number set.
+        /// The amount removed or taken, or the number set.
         amount: AnyAmount,
         /// What is present.
         present: AnyAmount,
         /// The most that is being read.
         reading: AnyAmount,
+        /// The firing that reads the most, and the transition asked to fire,
+        /// boxed to keep the error small.
+        read_by: Box<AmountReadBy>,
         /// Whether only rounding stands between the amount and what may be
-        /// removed.
+        /// removed or taken.
         rounding: bool,
         /// How the message ends.
         why: Box<str>,
-        /// The other reasons the write is refused for, in their order: see
+        /// The other reasons a write is refused for, in their order: see
         /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        /// None for a firing.
         also: Box<Vec<NetError>>,
     },
     /// A write that would take a quantitative place over its
@@ -4913,12 +4919,55 @@ pub enum NotEnabledReason {
         name: String,
         /// The amount the arc takes.
         asked: AnyAmount,
-        /// What is available there.
+        /// What is present above the minimum.
         had: AnyAmount,
         /// Whether only rounding stands between the two, at a place that
         /// declares no [tolerance](crate::NetBuilder::tolerance).
         rounding: bool,
         /// The reason in words, after the place's name.
+        why: Box<str>,
+        /// Every further reason the same take does not fit, what is being
+        /// read there: an [`AmountOwnRead`](NotEnabledReason::AmountOwnRead),
+        /// then an [`AmountRead`](NotEnabledReason::AmountRead).
+        also: Box<Vec<NotEnabledReason>>,
+    },
+    /// What the transition itself reads at the place forbids its take too:
+    /// told beside a minimum alone, in its `also`. Hidden: its name is not
+    /// settled.
+    #[doc(hidden)]
+    AmountOwnRead {
+        /// The input arc whose amount does not fit.
+        arc: String,
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message.
+        name: String,
+        /// The amount the arc takes.
+        asked: AnyAmount,
+        /// What is present above what the transition reads.
+        had: AnyAmount,
+        /// As for [`AmountKeepsMinimum`](NotEnabledReason::AmountKeepsMinimum).
+        rounding: bool,
+        /// The reason in words.
+        why: Box<str>,
+    },
+    /// What other firings read at the place forbids the take too: told beside
+    /// a minimum alone, in its `also`. Hidden: its name is not settled.
+    #[doc(hidden)]
+    AmountRead {
+        /// The input arc whose amount does not fit.
+        arc: String,
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message.
+        name: String,
+        /// The amount the arc takes.
+        asked: AnyAmount,
+        /// What is present above the most that other firings read.
+        had: AnyAmount,
+        /// As for [`AmountKeepsMinimum`](NotEnabledReason::AmountKeepsMinimum).
+        rounding: bool,
+        /// The reason in words.
         why: Box<str>,
     },
     /// A quantitative place it puts an amount into has less room than that,
@@ -4990,10 +5039,18 @@ impl std::fmt::Display for NotEnabledReason {
                  {from_name:?} carries: it has room for {room} and the firing needs {needs}",
                 token.0
             ),
-            NotEnabledReason::AmountKeepsMinimum { name, why, .. }
-            | NotEnabledReason::NoRoomForAmount { name, why, .. } => {
+            NotEnabledReason::AmountKeepsMinimum {
+                name, why, also, ..
+            } => {
+                write!(f, "place {name:?} {why}")?;
+                also.iter()
+                    .try_for_each(|reason| write!(f, "; also, {reason}"))
+            }
+            NotEnabledReason::NoRoomForAmount { name, why, .. } => {
                 write!(f, "place {name:?} {why}")
             }
+            NotEnabledReason::AmountOwnRead { why, .. }
+            | NotEnabledReason::AmountRead { why, .. } => f.write_str(why),
         }
     }
 }
@@ -7987,6 +8044,21 @@ fn pass_on_sentence(name: &str, transition: &TransitionId, why: &PassOnFault) ->
     format!("transition {name:?} ({transition:?}) {what}")
 }
 
+/// Who reads the amount that a [`NetError::AmountBeingRead`] is refused for,
+/// and who waits for it. Hidden: its name is not settled.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AmountReadBy {
+    /// The transition of the firing that reads the most, the lowest id of
+    /// several, with its name; of the net the place is in, a subnet's where it
+    /// is a port.
+    pub reader: Option<(TransitionId, Box<str>)>,
+    /// That firing, in the same net.
+    pub firing: Option<FiringId>,
+    /// The transition asked to fire, with its name; `None` for a write.
+    pub transition: Option<(TransitionId, Box<str>)>,
+}
+
 /// What a refusal names by name on the way down to a net inside the net
 /// asked, beside the way's [`PathStep`]s: the place the way leaves the net
 /// asked by, the net it leads to, and the net its first step leads to where
@@ -8686,13 +8758,28 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             name,
             present,
             reading,
+            read_by,
             why,
             ..
         } => {
-            let mut pieces = vec![Piece::text(format!(
-                "firings read {reading} of the {present} that "
-            ))];
-            pieces.extend(at_place(name, *place, format!(" holds{why}")));
+            let AmountReadBy {
+                reader,
+                firing,
+                transition,
+            } = &**read_by;
+            let (says, rest) = match transition {
+                None => (
+                    format!("firings read {reading} of the {present} that "),
+                    format!(" holds{why}"),
+                ),
+                Some((_, waits)) => {
+                    let reader = firing.zip(reader.as_ref().map(|(_, name)| &**name));
+                    let says = crate::amount_arcs::waiting_words(waits, reader, *reading, *present);
+                    (says, why.to_string())
+                }
+            };
+            let mut pieces = vec![Piece::text(says)];
+            pieces.extend(at_place(name, *place, rest));
             pieces
         }
         NetError::WithinTolerance {

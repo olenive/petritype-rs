@@ -397,7 +397,7 @@ pub struct Snapshot {
     /// A snapshot of each subnet, by its subnet place, in place order.
     subnets: Vec<(PlaceId, Snapshot)>,
     transitions: Vec<SnapshotTransition>,
-    /// The arcs that move an amount: part of the definition.
+    /// The arcs on quantitative places: part of the definition.
     amount_arcs: Vec<AmountArcInfo>,
     /// The net's group names, in declared order: part of the definition,
     /// carried so that the snapshot reads and draws as the net does.
@@ -431,7 +431,7 @@ impl Snapshot {
         places_of(&self.places, &self.groups)
     }
 
-    /// Every arc that takes a fixed amount or puts one: [`Net::amount_arcs`].
+    /// Every arc on a quantitative place: [`Net::amount_arcs`].
     #[doc(hidden)]
     pub fn amount_arcs(&self) -> impl Iterator<Item = AmountArcInfo> + '_ {
         self.amount_arcs.iter().cloned()

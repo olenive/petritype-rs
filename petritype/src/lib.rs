@@ -316,9 +316,10 @@
 //!   [`NetBuilder::quantitative_place`], holds one number in place of
 //!   tokens, an `i64` or an `f64`: its [`QuantityRef`] is no [`PlaceRef`],
 //!   so no arc or call of tokens takes it. A transition takes a fixed amount
-//!   from one, or puts one there, along an arc of its own
-//!   ([`TransitionBuilder::amount_arc`]), and a function that names the arc
-//!   is handed an [`AmountArc`]. [`Net::level`] reads it, and
+//!   from one, reads one there, surveys what is there, is inhibited by an
+//!   amount or puts one, each along an arc of its own
+//!   ([`TransitionBuilder::amount_arc`]), and a function that names an arc that
+//!   takes, reads or surveys is handed an [`AmountArc`]. [`Net::level`] reads it, and
 //!   [`Net::add_amount`], [`Net::remove_amount`] and [`Net::set_amount`]
 //!   change it, told as [`Event::AmountAdded`] and [`Event::AmountRemoved`].
 //!   One of `f64` may declare a [`tolerance`](NetBuilder::tolerance), how far
@@ -648,7 +649,9 @@ pub mod wiring;
 
 pub use amount_arcs::{Amount, AmountArc};
 #[doc(hidden)]
-pub use amount_arcs::{AmountArcInfo, AmountDoes, FiringAmount, FixedAmountArc};
+pub use amount_arcs::{
+    AmountArcDoes, AmountArcInfo, AmountDoes, AmountSurveyArc, FiringAmount, FixedAmountArc,
+};
 pub use arc::{
     ArcInfo, ArcKind, AtMost, Count, Does, InhibitorArc, InputArc, InputArcs, ListOf, NamedArc,
     OutputArc, OutputArcRef, OutputCount, ReadArc, Reads, ResetArc, SurveyArc, TakeArc,
@@ -667,6 +670,8 @@ pub use clock::{Clock, DueKind, ManualTime, RealTime};
 pub use command::Command;
 #[cfg(feature = "serde")]
 pub use command::JsonCommand;
+#[doc(hidden)]
+pub use error::{AmountReadBy, ReasonKind, told_together};
 pub use error::{
     BindingFunctionRefusal, BuildError, CarrierNames, CommandError, ControlError, DeadlineFailed,
     DeadlinePassed, DueFirst, EncapsulatedRefusal, FilterRefusal, FiringFailed, FunctionRefusal,
@@ -678,8 +683,6 @@ pub use error::{
 };
 #[cfg(feature = "serde")]
 pub use error::{NoJsonForm, TemplateError};
-#[doc(hidden)]
-pub use error::{ReasonKind, told_together};
 pub use event::{Event, FailureKind, InputToken, PlacedToken};
 pub use filter::{Comparison, Filter, FilterFunction, FilterOverAll, Operand, Parameter, Query};
 pub use firing::{
@@ -736,6 +739,8 @@ pub use transition_fn::{
     Accepts, AsyncTransitionFn, IntoOutcome, IntoTokens, OutputPlaces, PositionalOutputs,
     TransitionFn, marker,
 };
+#[doc(hidden)]
+pub use waiting::WaitingAmount;
 pub use waiting::{
     ClockWaiting, FreeTokenWaiting, HeldWaiting, HolderState, LaunchWaiting, SwitchWaiting,
     ThreadWaiting, Waiting, WaitingHolder, WaitingToken,

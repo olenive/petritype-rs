@@ -16,6 +16,7 @@ mod a_cancel_waits_for_the_net_an_abandoned_function_keeps;
 mod a_due_try_that_gets_no_thread_holds_back_none_that_needs_none;
 mod a_firing_lands_once_whoever_lands_it;
 mod a_firing_moves_a_fixed_amount;
+mod a_firing_reads_an_amount;
 mod a_firing_s_number_carries_on;
 mod a_firing_says_whether_its_cancel_was_asked;
 mod a_function_on_a_thread_has_begun_once_launched;

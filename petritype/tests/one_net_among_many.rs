@@ -727,7 +727,8 @@ fn a_net_with_something_enabled_that_waits_is_not_taken_to_have_nothing() {
     }
 }
 
-/// A firing that moves an amount looks at no net but its own.
+/// A firing that moves, reads, surveys and is inhibited by an amount looks at
+/// no net but its own.
 #[test]
 fn a_firing_of_an_amount_looks_alike_among_few_nets_and_many() {
     let looks = |count: usize| -> Vec<usize> {
@@ -745,6 +746,9 @@ fn a_firing_of_an_amount_looks_alike_among_few_nets_and_many() {
                 b.port(vat);
                 b.transition("Turn", (), (), || ())
                     .amount_arc(vat.take(1.0).named("out"))
+                    .amount_arc(vat.read(5.0).named("gauge"))
+                    .amount_arc(vat.survey().named("rest"))
+                    .amount_arc(vat.inhibit_from(10.0).named("full"))
                     .amount_arc(vat.put(1.0).named("back"))
                     .inline();
                 net.put(vats, carrier(b.build().unwrap(), &looks))

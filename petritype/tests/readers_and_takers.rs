@@ -1030,8 +1030,8 @@ fn a_take_passes_over_a_carrier_whose_net_has_a_firing_the_program_launched() {
         (
             free.transition,
             free.token_use,
-            free.token.place,
-            free.token.id
+            free.token.as_ref().unwrap().place,
+            free.token.as_ref().unwrap().id
         ),
         (unload, TokenUse::Take, yard.id(), carrier)
     );
@@ -1687,7 +1687,7 @@ fn a_survey_whose_filter_over_all_answers_otherwise_without_a_busy_carrier_is_re
     assert_eq!(
         (
             free.token_use,
-            free.token.id,
+            free.token.as_ref().unwrap().id,
             free.holder.map(|holder| holder.transition)
         ),
         (TokenUse::AtPlace, first, Some(file))

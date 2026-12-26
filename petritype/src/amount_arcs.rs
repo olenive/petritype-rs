@@ -1,20 +1,27 @@
-//! The arcs that take a fixed amount from a quantitative place or put one
-//! into it: what a transition declares, what the build refuses, how a firing
-//! is judged by them, what it holds until it ends, and what a designer's
-//! function is handed for one.
+//! The arcs on a quantitative place, which take a fixed amount there, read one,
+//! survey what is there, are inhibited by an amount or put one: what a
+//! transition declares, what the build refuses, how a firing is judged by
+//! them, what it holds until it ends, and what a designer's function is handed
+//! for one.
 //!
 //! Such an arc stands beside the typed tuples a transition function is made
-//! of: the amount is fixed, so the function neither chooses it nor gives a
-//! result along it. A function that wants the number asks for the arc by its
+//! of: the amount is fixed, or what is there, so the function neither chooses
+//! it nor gives a result along it. A function that wants the number asks for the arc by its
 //! name, [`Amount`], as it asks for a [`Param`](crate::Param).
 //!
 //! Whether a firing's amounts fit depends on no token, so they are judged once
 //! for each firing searched for, before anything is asked of a designer's
-//! function ([`Amounts::fit`]). From its first moment a firing holds at each
-//! place what it takes, which is out, and the room for what it puts beyond
-//! that, which is coming ([`QuantityHold`]), under its id, through a
-//! reservation, waits between tries and every try, until it lands, when the
-//! number changes once, or fails, when the number is as if it had never been.
+//! function ([`Amounts::fit`]). A read, a survey or an inhibitor that is not
+//! met leaves no binding, as a take does that its own transition's read
+//! forbids. A take that fits but for what other firings read waits: its
+//! transition is enabled with degree 0, waiting for a free token.
+//!
+//! From its first moment a firing holds at each place what it takes, which is
+//! out, the room for what it puts beyond that, which is coming, and what it
+//! reads ([`QuantityHold`]); a survey and an inhibitor hold nothing. It holds
+//! them under its id, through a reservation, waits between tries and every try,
+//! until it lands, when the number changes once, or fails, when the number is
+//! as if it had never been.
 //! A function is handed numbers, which are copies, so what a firing took is
 //! free as soon as it fails, also while its abandoned function runs on.
 
@@ -28,13 +35,14 @@ use crate::amount_writes::{most_words, under_way_words};
 use crate::arc::{InputArc, InputSpec, NamedArc, Reads, owned_token};
 use crate::binding_function::Level;
 use crate::erased::ErasedCursor;
-use crate::error::NotEnabledReason;
+use crate::error::{AmountReadBy, NotEnabledReason};
 use crate::ids::{FiringId, NetId, PlaceId, QuantityRef, TransitionId};
 use crate::net::Net;
 use crate::place::{ErasedToken, PlaceSlot};
 use crate::quantity::{
-    Quantity, QuantityHeldBack, QuantityHold, QuantityStanding, QuantityTotals, declared_amount,
-    rounding_words,
+    LeavesTooLittle, Quantity, QuantityBound, QuantityHeldBack, QuantityHold, QuantityLimits,
+    QuantityStanding, QuantityTotals, declared_amount, declared_inhibitor, declared_least,
+    declared_read, leaves_too_little, rounding_words, waits_for_a_read,
 };
 use crate::quantity_place::{
     AnyAmount, AnyLevel, AnyQuantity, HeldFrom, QuantityKind, QuantityPlace, place_words,
@@ -45,9 +53,9 @@ use crate::wiring::Extract;
 
 // ----- what a designer writes -----------------------------------------------------
 
-/// What a function is handed for an arc that takes an amount from a
-/// quantitative place and that it names: a guard, a priority function and the
-/// transition function alike.
+/// What a function is handed for an arc that takes, reads or surveys an amount
+/// at a quantitative place and that it names: a guard, a priority function and
+/// the transition function alike.
 ///
 /// `Q` is the type of the place's number, `i64` or `f64`. A guard or a
 /// priority function takes it by reference, and a transition function that
@@ -92,19 +100,21 @@ use crate::wiring::Extract;
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AmountArc<Q> {
-    /// The arc's own number: what each firing takes.
+    /// The arc's own number: what each firing takes or reads, or, of a
+    /// survey, what is present once the transition's own take and read there
+    /// have gone.
     pub arc_amount: Q,
     /// The level of its place, as the transition's own arcs there leave it:
     /// what they take is gone from [`amount`](Level::amount) and the room that
-    /// held given back, and what they put is counted as
-    /// [`coming`](Level::coming). A transition function is handed it as it
+    /// held given back, what they put is counted as [`coming`](Level::coming),
+    /// and what they read is counted in [`reading`](Level::reading). A transition function is handed it as it
     /// stood at its firing's first moment, in every try: the place may have
     /// moved on by the time a long function reads it.
     pub level: Level<Q>,
 }
 
 /// Asks, among a transition function's inputs, for an arc of its transition
-/// that takes an amount, by the arc's name: the function is handed an
+/// that takes, reads or surveys an amount, by the arc's name: the function is handed an
 /// [`AmountArc<Q>`].
 ///
 /// Written `Amount::<Q>::named("water")` beside the arcs of tokens and the
@@ -197,27 +207,94 @@ impl<'a, Q: Quantity> Extract<'a, AmountArc<Q>> for Amount<Q> {
     }
 }
 
-/// Whether an arc takes an amount or puts one. Hidden: its name is not
-/// settled.
+/// What a firing does with an amount an event tells of it: takes it, reads it
+/// and holds it until it ends, or puts it. A survey holds nothing and is not
+/// told. Hidden: its name is not settled.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum AmountDoes {
     Take,
+    Read,
     Put,
 }
 
-/// An arc that takes a fixed amount from a quantitative place or puts one into
-/// it, before it is named: what [`QuantityRef::take`] and
-/// [`QuantityRef::put`] make. Hidden: its name is not settled.
+/// What an arc on a quantitative place does there: one transition has at most
+/// one arc of each there. Hidden: its name is not settled.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AmountArcDoes {
+    Take,
+    Read,
+    Survey,
+    Inhibit,
+    Put,
+}
+
+/// An arc on a quantitative place, before it is named: one of a fixed amount,
+/// which [`QuantityRef::take`], [`read`](QuantityRef::read),
+/// [`inhibit_from`](QuantityRef::inhibit_from) and [`put`](QuantityRef::put)
+/// make, or, once it is named, a survey ([`QuantityRef::survey`]). Hidden: its
+/// name is not settled.
 #[doc(hidden)]
 #[must_use = "an arc does nothing until a transition declares it, with `amount_arc`"]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FixedAmountArc<Q> {
     place: QuantityRef<Q>,
-    does: AmountDoes,
-    amount: Q,
+    does: AmountArcDoes,
+    /// Its amount, or a survey's least, `None` where that declares none.
+    amount: Option<Q>,
+}
+
+/// An arc that surveys a quantitative place, before it is named: what
+/// [`QuantityRef::survey`] makes. Hidden: its name is not settled.
+#[doc(hidden)]
+#[must_use = "an arc does nothing until a transition declares it, with `amount_arc`"]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AmountSurveyArc<Q> {
+    place: QuantityRef<Q>,
+    at_least: Option<Q>,
+}
+
+impl AmountArcDoes {
+    /// Whether an arc that does so is an input arc of its transition.
+    pub(crate) fn is_input(self) -> bool {
+        self != AmountArcDoes::Put
+    }
+
+    /// Whether a function may be handed what it does.
+    fn hands(self) -> bool {
+        matches!(
+            self,
+            AmountArcDoes::Take | AmountArcDoes::Read | AmountArcDoes::Survey
+        )
+    }
+
+    /// `"input"` or `"output"`.
+    fn way(self) -> &'static str {
+        if self.is_input() { "input" } else { "output" }
+    }
+}
+
+impl<Q: Quantity> AmountSurveyArc<Q> {
+    /// This arc with the least it hands: its transition is enabled only while
+    /// it would hand at least that, a number of the place's own type, 0 and
+    /// below included.
+    pub fn at_least(self, at_least: Q) -> Self {
+        AmountSurveyArc {
+            at_least: Some(at_least),
+            ..self
+        }
+    }
+
+    /// This arc with its name, for
+    /// [`TransitionBuilder::amount_arc`](crate::TransitionBuilder::amount_arc).
+    pub fn named(self, name: impl Into<String>) -> NamedArc<FixedAmountArc<Q>> {
+        self.place
+            .arc(AmountArcDoes::Survey, self.at_least)
+            .named(name)
+    }
 }
 
 impl<Q: Quantity> FixedAmountArc<Q> {
@@ -229,16 +306,121 @@ impl<Q: Quantity> FixedAmountArc<Q> {
 }
 
 impl<Q: Quantity> QuantityRef<Q> {
+    /// The arc on this place that does as `does`, of `amount`.
+    fn arc(self, does: AmountArcDoes, amount: Option<Q>) -> FixedAmountArc<Q> {
+        FixedAmountArc {
+            place: self,
+            does,
+            amount,
+        }
+    }
+
     /// An arc that takes `amount` from this place in each firing: a number of
     /// the place's own type, above 0, the arc's weight. Named with `named`,
     /// it is declared with [`TransitionBuilder::amount_arc`], where an example
     /// is.
     pub fn take(self, amount: Q) -> FixedAmountArc<Q> {
-        FixedAmountArc {
+        self.arc(AmountArcDoes::Take, Some(amount))
+    }
+
+    /// An arc that reads `amount` at this place, a number of the place's own
+    /// type, above 0: a **read arc**. Its transition is enabled only while at
+    /// least that much is present, whatever the minimum, and each firing holds
+    /// it from its first moment until it ends: no take, a firing's or one from
+    /// outside, leaves less. Reads are shared: of several the largest is held,
+    /// not the sum. A take and a read of one transition add up.
+    ///
+    /// ```
+    /// use petritype::NetBuilder;
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let vat = b.quantitative_place::<i64>("Vat");
+    /// b.seed_amount(vat, 6);
+    /// let look = b
+    ///     .transition("Look", (), (), || ())
+    ///     .amount_arc(vat.read(5).named("gauge"))
+    ///     .waits_for_launch()
+    ///     .id();
+    /// let pour = b
+    ///     .transition("Pour", (), (), || ())
+    ///     .amount_arc(vat.take(3).named("syrup"))
+    ///     .inline()
+    ///     .id();
+    /// let mut net = b.build()?;
+    ///
+    /// let reading = net.fire(look)?.expect("it is reserved");
+    /// assert_eq!((net.level(vat).amount, net.level(vat).available), (6, 1));
+    /// let status = net.transition_status(pour).unwrap();
+    /// assert!(status.enabled && status.enabling_degree == 0, "it waits for the read to end");
+    /// net.cancel(reading.id())?;
+    /// net.fire(pour)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn read(self, amount: Q) -> FixedAmountArc<Q> {
+        self.arc(AmountArcDoes::Read, Some(amount))
+    }
+
+    /// An arc that hands what is present at its firing's first moment, once
+    /// that firing's own take and read there have gone: a **survey arc**. It
+    /// holds nothing, and refuses no write. With `at_least` its transition is
+    /// enabled only while it would hand that much; with none it never holds
+    /// its transition back, a number below 0 included.
+    ///
+    /// ```
+    /// use petritype::{Amount, AmountArc, NetBuilder};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let vat = b.quantitative_place::<i64>("Vat");
+    /// b.seed_amount(vat, 10);
+    /// let notes = b.place::<i64>("Notes");
+    /// let taste = b
+    ///     .transition(
+    ///         "Taste",
+    ///         (Amount::<i64>::named("rest"),),
+    ///         (notes.named("note"),),
+    ///         |rest: AmountArc<i64>| (rest.arc_amount,),
+    ///     )
+    ///     .amount_arc(vat.take(2).named("syrup"))
+    ///     .amount_arc(vat.survey().at_least(1).named("rest"))
+    ///     .inline()
+    ///     .id();
+    /// let mut net = b.build()?;
+    /// net.fire(taste)?;
+    /// let (note, _) = net.tokens(notes.id()).next().expect("a note");
+    /// assert_eq!(net.token(notes.id(), note), Some(&8_i64));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn survey(self) -> AmountSurveyArc<Q> {
+        AmountSurveyArc {
             place: self,
-            does: AmountDoes::Take,
-            amount,
+            at_least: None,
         }
+    }
+
+    /// An arc that enables its transition only while less than `amount` is
+    /// present, a number of the place's own type, above 0: an **inhibitor
+    /// arc**. What is out is not counted; what is read, or would be taken by
+    /// its own firing, is. It holds nothing and hands nothing.
+    ///
+    /// ```
+    /// use petritype::NetBuilder;
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let vat = b.quantitative_place::<f64>("Vat");
+    /// let fill = b
+    ///     .transition("Fill", (), (), || ())
+    ///     .amount_arc(vat.inhibit_from(1.5).named("full"))
+    ///     .amount_arc(vat.put(1.0).named("syrup"))
+    ///     .inline()
+    ///     .id();
+    /// let mut net = b.build()?;
+    /// net.fire(fill)?;
+    /// net.fire(fill)?;
+    /// assert!(net.fire(fill).is_err(), "2.0 is present");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn inhibit_from(self, amount: Q) -> FixedAmountArc<Q> {
+        self.arc(AmountArcDoes::Inhibit, Some(amount))
     }
 
     /// An arc that puts `amount` into this place as each firing lands: a
@@ -246,17 +428,16 @@ impl<Q: Quantity> QuantityRef<Q> {
     /// `named`, it is declared with [`TransitionBuilder::amount_arc`], where
     /// an example is.
     pub fn put(self, amount: Q) -> FixedAmountArc<Q> {
-        FixedAmountArc {
-            place: self,
-            does: AmountDoes::Put,
-            amount,
-        }
+        self.arc(AmountArcDoes::Put, Some(amount))
     }
 }
 
 impl TransitionBuilder<'_> {
-    /// Gives the transition an arc that takes a fixed amount from a
-    /// quantitative place, or puts one into it.
+    /// Gives the transition an arc on a quantitative place, made by the
+    /// place's handle: one that [takes](QuantityRef::take) a fixed amount,
+    /// [reads](QuantityRef::read) one, [surveys](QuantityRef::survey) what is
+    /// there, is [inhibited](QuantityRef::inhibit_from) by an amount or
+    /// [puts](QuantityRef::put) one.
     ///
     /// ```
     /// use petritype::NetBuilder;
@@ -294,9 +475,11 @@ impl TransitionBuilder<'_> {
     ///
     /// [`build`](crate::NetBuilder::build) refuses an amount that is not
     /// finite or not above 0, that is no more than its place's
-    /// [tolerance](crate::NetBuilder::tolerance) or more than its capacity
-    /// less its minimum, and a second arc of the transition that takes from,
-    /// or puts into, the same place, telling every reason of the net at once.
+    /// [tolerance](crate::NetBuilder::tolerance), and, taken or put, more than
+    /// its capacity less its minimum; a read, or a survey's least, above the
+    /// capacity; a second arc of the transition of the same kind at the same
+    /// place; and arcs that take, read and survey more there in all than the
+    /// capacity, telling every reason of the net at once.
     ///
     /// # Panics
     ///
@@ -311,15 +494,14 @@ impl TransitionBuilder<'_> {
             name: arc.name().to_owned(),
             place: place.id(),
             does,
-            amount: amount.any(),
+            amount: amount.map(Q::any),
         };
         self.builder.record_amount(self.id(), place.net(), declared);
         self
     }
 }
 
-/// An arc of a net that takes a fixed amount or puts one, from
-/// [`Net::amount_arcs`]. Hidden: for the drawings, until
+/// An arc of a net on a quantitative place, from [`Net::amount_arcs`]. Hidden: for the drawings, until
 /// [`Net::arcs`](crate::Net::arcs) tells these too.
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq)]
@@ -327,11 +509,13 @@ pub struct AmountArcInfo {
     pub name: String,
     pub transition: TransitionId,
     pub place: PlaceId,
-    pub does: AmountDoes,
-    pub amount: AnyAmount,
+    pub does: AmountArcDoes,
+    /// Its amount, or a survey's least, `None` where that declares none.
+    pub amount: Option<AnyAmount>,
 }
 
-/// An amount a firing moves along one arc, as an event tells it. With serde
+/// An amount a firing moves along one arc, or reads and holds until it ends,
+/// as an event tells it. With serde
 /// it is `{"arc": "syrup", "place": 0, "does": "take", "amount": 0.5,
 /// "level": {..}}`. Hidden: the form is not agreed.
 #[doc(hidden)]
@@ -342,7 +526,7 @@ pub struct FiringAmount {
     pub arc: String,
     /// The quantitative place.
     pub place: PlaceId,
-    /// Whether the firing takes it or puts it.
+    /// Whether the firing takes it, reads it or puts it.
     pub does: AmountDoes,
     /// How much.
     pub amount: AnyAmount,
@@ -358,32 +542,40 @@ pub struct FiringAmount {
 pub(crate) struct DeclaredAmount {
     pub(crate) name: String,
     pub(crate) place: PlaceId,
-    pub(crate) does: AmountDoes,
-    pub(crate) amount: AnyAmount,
+    pub(crate) does: AmountArcDoes,
+    /// Its amount, or a survey's least, `None` where that declares none.
+    pub(crate) amount: Option<AnyAmount>,
 }
 
-/// What a transition moves at quantitative places.
+/// What a transition does at quantitative places.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Amounts {
     /// Its arcs there, in the order declared.
     pub(crate) arcs: Vec<DeclaredAmount>,
-    /// The places they name, each with what a firing moves there: those of
-    /// the arcs that take in their order, and then the others. Empty until the
-    /// net is built.
+    /// The places they name, each with what a firing does there: those of the
+    /// arcs that take in their order, then of those that put, and then the
+    /// others. Empty until the net is built.
     at: Vec<AnyAmountAt>,
 }
 
-/// What the arcs of one transition move at one place.
+/// What the arcs of one transition do at one place.
 #[derive(Debug, Clone, Copy)]
 struct AmountAt<Q> {
     place: PlaceId,
     /// What each firing takes there, and its arc's index in
     /// [`Amounts::arcs`].
     take: Option<(Q, usize)>,
+    /// What each firing reads there, and its arc.
+    read: Option<(Q, usize)>,
+    /// The least its survey hands there, `None` where that declares none.
+    at_least: Option<Q>,
+    /// The amount its inhibitor arc there enables it below.
+    inhibitor: Option<Q>,
     /// What each firing puts there, and its arc.
     put: Option<(Q, usize)>,
-    /// What each firing holds there until it ends.
-    hold: QuantityHold<Q>,
+    /// What each firing holds there until it ends; `None` where it only
+    /// surveys the place or is inhibited by it.
+    hold: Option<QuantityHold<Q>>,
 }
 
 /// An [`AmountAt`] of either type.
@@ -416,8 +608,8 @@ macro_rules! of_its_type {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CountedAmounts(Vec<AnyTotals>);
 
-/// What a designer's function is handed for an arc that takes an amount,
-/// whichever its type.
+/// What a designer's function is handed for an arc of an amount, whichever its
+/// type.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum AnyAmountArc {
     Whole(AmountArc<i64>),
@@ -532,16 +724,37 @@ fn kept<Q: Quantity>(places: &[impl Borrow<PlaceSlot>], place: PlaceId) -> &Quan
         .expect(HOLDS_A_NUMBER)
 }
 
-/// Why the place of an arc that moves an amount holds a number of its type.
+/// Why the place of an arc of an amount holds a number of its type.
 const HOLDS_A_NUMBER: &str =
     "the handle an arc is made from names a quantitative place of its own type";
 
+/// Why an arc other than a survey has an amount.
+const DECLARES_ITS_AMOUNT: &str = "every arc but a survey is made with its amount";
+
 // ----- judging a firing -----------------------------------------------------------
+
+/// Whether a firing's amounts fit their places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AmountsFit {
+    Fit,
+    /// A read, a survey or an inhibitor is not met, or a take is one its own
+    /// transition's read forbids and the minimum does not: there is no
+    /// binding, whatever the limits.
+    NotMet,
+    /// A take or a put does not fit.
+    Short,
+}
 
 /// Why an amount does not fit, before it is put in words.
 enum Short<Q: Quantity> {
-    /// The take of the arc at this index, where this stands.
-    Take(usize, QuantityHeldBack<Q>, QuantityStanding<Q>),
+    /// The take of the arc at this index, for all of these reasons, where this
+    /// stands; and what its transition reads there, by which arc.
+    Take(
+        usize,
+        Vec<QuantityHeldBack<Q>>,
+        QuantityStanding<Q>,
+        Option<(Q, usize)>,
+    ),
     /// The put of the arc at this index, where this stands once the firing's
     /// own take there, if it has one, has gone.
     Put(usize, QuantityHeldBack<Q>, QuantityStanding<Q>, Option<Q>),
@@ -558,19 +771,71 @@ impl<Q: AmountSealed> AmountAt<Q> {
         }
     }
 
-    /// Why the take does not fit, where it does not.
-    fn take_short(&self, places: &[PlaceSlot], ahead: Option<&AnyTotals>) -> Option<Short<Q>> {
-        let (take, arc) = self.take?;
+    /// What the arcs take and what they read there.
+    fn own(&self) -> (Option<Q>, Option<Q>) {
+        let amount = |arc: Option<(Q, usize)>| arc.map(|(amount, _)| amount);
+        (amount(self.take), amount(self.read))
+    }
+
+    /// Whether the read, the survey and the inhibitor are met by what stands
+    /// there before the firing.
+    fn met(&self, standing: &QuantityStanding<Q>) -> bool {
+        let (take, read) = self.own();
+        let read_met = || read.is_none_or(|read| standing.judge_read(read).is_none());
+        let survey_met = || {
+            let short = standing.judge_survey(self.at_least, take, read);
+            short.is_none()
+        };
+        let enables = |amount| standing.judge_inhibitor(amount).is_none();
+        read_met() && survey_met() && self.inhibitor.is_none_or(enables)
+    }
+
+    /// Every reason the take does not fit, none where it does; with `waits`,
+    /// one that fits but for what other firings read does.
+    fn take_reasons(
+        &self,
+        standing: &QuantityStanding<Q>,
+        waits: bool,
+    ) -> Vec<QuantityHeldBack<Q>> {
+        let (Some(take), read) = self.own() else {
+            return Vec::new();
+        };
+        let mut reasons = standing.judge_take(take, read);
+        if waits && waits_for_a_read(&reasons) {
+            reasons.clear();
+        }
+        reasons
+    }
+
+    /// Why the take does not fit, where it does not, but for one that waits.
+    fn take_short(&self, places: &[PlaceSlot]) -> Option<Short<Q>> {
+        let standing = self.standing(places, None);
+        let reasons = self.take_reasons(&standing, true);
+        let (_, arc) = self.take?;
+        (!reasons.is_empty()).then_some(Short::Take(arc, reasons, standing, self.read))
+    }
+
+    /// Whether the arcs are met there and what they move fits, beside the
+    /// firings `ahead`; `waits` as for
+    /// [`take_reasons`](Self::take_reasons).
+    fn fits(&self, places: &[PlaceSlot], ahead: Option<&AnyTotals>, waits: bool) -> AmountsFit {
         let standing = self.standing(places, ahead);
-        let held_back = standing.judge_take(take, None).into_iter().next()?;
-        Some(Short::Take(arc, held_back, standing))
+        if !self.met(&standing) {
+            return AmountsFit::NotMet;
+        }
+        match self.take_reasons(&standing, waits).first() {
+            Some(first) if first.by == QuantityBound::OwnRead => AmountsFit::NotMet,
+            Some(_) => AmountsFit::Short,
+            None if self.put_short(places, ahead).is_some() => AmountsFit::Short,
+            None => AmountsFit::Fit,
+        }
     }
 
     /// Why the put does not fit, where it does not: judged by what its
     /// firing's own take there leaves.
     fn put_short(&self, places: &[PlaceSlot], ahead: Option<&AnyTotals>) -> Option<Short<Q>> {
         let (put, arc) = self.put?;
-        let take = self.take.map(|(take, _)| take);
+        let (take, _) = self.own();
         let mut standing = self.standing(places, ahead);
         if take.is_some() {
             standing = standing.as_own_arcs_leave(take, None, None);
@@ -585,18 +850,56 @@ impl<Q: AmountSealed> AmountAt<Q> {
             None => kept::<Q>(places, self.place).totals(),
             Some(totals) => Q::totals_of(totals),
         };
-        Q::totals(totals.and_one_more(&self.hold))
+        Q::totals(match &self.hold {
+            Some(hold) => totals.and_one_more(hold),
+            None => *totals,
+        })
     }
 
-    fn handed(&self, places: &[PlaceSlot], ahead: Option<&AnyTotals>) -> AnyAmountArc {
-        let (take, _) = self.take.expect("a function names an arc that takes");
+    /// What a function is handed for the arc of this place that does as
+    /// `does`.
+    fn handed(
+        &self,
+        does: AmountArcDoes,
+        places: &[PlaceSlot],
+        ahead: Option<&AnyTotals>,
+    ) -> AnyAmountArc {
+        let (take, read) = self.own();
         let put = self.put.map(|(put, _)| put);
+        let standing = self.standing(places, ahead);
+        let arc_amount = match does {
+            AmountArcDoes::Take => take,
+            AmountArcDoes::Read => read,
+            AmountArcDoes::Survey => Some(standing.surveyed(take, read)),
+            AmountArcDoes::Inhibit | AmountArcDoes::Put => None,
+        };
         Q::handed(AmountArc {
-            arc_amount: take,
-            level: self
-                .standing(places, ahead)
-                .as_own_arcs_leave(Some(take), put, None)
-                .level(),
+            arc_amount: arc_amount.expect("a function names an arc that hands an amount"),
+            level: standing.as_own_arcs_leave(take, put, read).level(),
+        })
+    }
+
+    /// The take that waits for what other firings read there, where it does.
+    fn being_read(&self, places: &[PlaceSlot]) -> Option<AmountHeld> {
+        let standing = self.standing(places, None);
+        let reasons = self.take_reasons(&standing, false);
+        let (_, arc) = self.take?;
+        let [reason] = &reasons[..] else {
+            return None;
+        };
+        (reason.by == QuantityBound::Read).then(|| {
+            let reading = standing.reading.expect("a reason of what is read");
+            AmountHeld {
+                place: self.place,
+                arc,
+                asked: reason.asked.any(),
+                present: Q::within(standing.amount).any(),
+                reading: reading.any(),
+                may: may_be_taken_words(reason.asked, reason.had),
+                rounding: reason
+                    .rounding
+                    .then(|| rounding_words(reason.asked, reason.had)),
+            }
         })
     }
 
@@ -617,92 +920,222 @@ impl<Q: AmountSealed> AmountAt<Q> {
     }
 }
 
-impl<Q: Quantity> Short<Q> {
-    fn is_a_take(&self) -> bool {
-        matches!(self, Short::Take(..))
-    }
+/// A take that waits for what other firings read at its place
+/// ([`Amounts::being_read`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AmountHeld {
+    pub(crate) place: PlaceId,
+    /// Its arc, by its index in [`Amounts::arcs`].
+    arc: usize,
+    /// How much it takes.
+    pub(crate) asked: AnyAmount,
+    pub(crate) present: AnyAmount,
+    /// The most that is being read.
+    pub(crate) reading: AnyAmount,
+    /// `so 1 may be taken and not the 3`.
+    may: String,
+    /// Where only rounding stands between the two, that it does.
+    pub(crate) rounding: Option<String>,
+}
 
+impl AmountHeld {
+    /// What follows the place in the words that `transition` waits for it.
+    pub(crate) fn words(&self, transition: &TransitionSlot) -> String {
+        let amounts = transition.amounts.iter().flat_map(|amounts| &amounts.arcs);
+        let arc = amounts.map(|arc| &arc.name).nth(self.arc);
+        let arc = arc.expect("it is an arc of that transition");
+        let rounding = self.rounding.iter();
+        let rounding: String = rounding.map(|words| format!(". {words}")).collect();
+        format!(
+            " holds, until it lands, {} of input arc {arc:?}{rounding}. Fire it again once that \
+             firing has landed",
+            self.may
+        )
+    }
+}
+
+/// How the words end that say `asked` may not be taken, and `had` may, before
+/// the arc that asks.
+fn may_be_taken_words<Q: Quantity>(asked: Q, had: Q) -> String {
+    format!(
+        "so {} may be taken and not the {}",
+        had.text(),
+        asked.text()
+    )
+}
+
+impl<Q: Quantity> Short<Q> {
     /// As a status and a refusal to fire tell it: ``place "Vat" keeps 1.0 and
     /// holds 1.5, so 0.5 may be taken and not the 0.75 of input arc "syrup"``,
-    /// say.
+    /// say, a take with every further reason beside it.
     fn reason(&self, amounts: &Amounts, places: &[PlaceSlot]) -> NotEnabledReason {
-        let (Short::Take(arc, held_back, standing) | Short::Put(arc, held_back, standing, _)) =
-            self;
-        let DeclaredAmount {
-            name: arc, place, ..
-        } = &amounts.arcs[*arc];
-        let (asked, had) = (held_back.asked.text(), held_back.had.text());
-        let present = Q::within(standing.amount).text();
-        let mut why = match self {
-            Short::Take(..) => format!(
-                "keeps {} and holds {present}, so {had} may be taken and not the {asked} of input \
-                 arc {arc:?}",
-                standing.limits.minimum.text()
-            ),
-            Short::Put(.., taken) => {
+        let told = |at: usize| {
+            let DeclaredAmount { name, place, .. } = &amounts.arcs[at];
+            let of_place = places[place.0 as usize].meta.name.clone();
+            (name.clone(), *place, of_place)
+        };
+        let rounded = |mut why: String, held_back: &QuantityHeldBack<Q>| -> Box<str> {
+            if held_back.rounding {
+                why.push_str(". ");
+                why.push_str(&rounding_words(held_back.asked, held_back.had));
+            }
+            why.into()
+        };
+        match self {
+            Short::Take(at, reasons, standing, own_read) => {
+                let present = Q::within(standing.amount).text();
+                let mut told = reasons.iter().map(|held_back| {
+                    let (arc, place, name) = told(*at);
+                    let may = may_be_taken_words(held_back.asked, held_back.had);
+                    let may = format!("{may} of input arc {arc:?}");
+                    let (asked, had) = (held_back.asked.any(), held_back.had.any());
+                    let rounding = held_back.rounding;
+                    match held_back.by {
+                        QuantityBound::OwnRead => {
+                            let (read, by) = own_read.expect("a reason of its own read");
+                            let why = format!(
+                                "input arc {:?} of the same transition reads {} of the {present} \
+                                 that place {name:?} holds, {may}",
+                                amounts.arcs[by].name,
+                                read.text()
+                            );
+                            let why = rounded(why, held_back);
+                            NotEnabledReason::AmountOwnRead {
+                                arc,
+                                place,
+                                name,
+                                asked,
+                                had,
+                                rounding,
+                                why,
+                            }
+                        }
+                        QuantityBound::Read => {
+                            let reading = standing.reading.expect("a reason of what is read");
+                            let why = format!(
+                                "firings read {} of the {present} that place {name:?} holds, {may}",
+                                reading.text()
+                            );
+                            let why = rounded(why, held_back);
+                            NotEnabledReason::AmountRead {
+                                arc,
+                                place,
+                                name,
+                                asked,
+                                had,
+                                rounding,
+                                why,
+                            }
+                        }
+                        _ => {
+                            let minimum = standing.limits.minimum.text();
+                            let why = format!("keeps {minimum} and holds {present}, {may}");
+                            let why = rounded(why, held_back);
+                            NotEnabledReason::AmountKeepsMinimum {
+                                arc,
+                                place,
+                                name,
+                                asked,
+                                had,
+                                rounding,
+                                why,
+                                also: Box::default(),
+                            }
+                        }
+                    }
+                });
+                let mut first = told.next().expect("a take that is short has a reason");
+                if let NotEnabledReason::AmountKeepsMinimum { also, .. } = &mut first {
+                    also.extend(told);
+                }
+                first
+            }
+            Short::Put(at, held_back, standing, taken) => {
+                let (arc, place, name) = told(*at);
+                let present = Q::within(standing.amount).text();
                 let (most, ends) = most_words(standing.limits);
                 let own = taken.map_or_else(String::new, |taken| {
                     format!(" once the firing has taken {}", taken.text())
                 });
-                format!(
-                    "{most}{ends} and holds {present}{own}{}, so it has room for {had} and not \
-                     for the {asked} of output arc {arc:?}",
-                    under_way_words(standing)
-                )
-            }
-        };
-        if held_back.rounding {
-            why.push_str(". ");
-            why.push_str(&rounding_words(held_back.asked, held_back.had));
-        }
-        let (arc, place) = (arc.clone(), *place);
-        let name = places[place.0 as usize].meta.name.clone();
-        let (asked, had) = (held_back.asked.any(), held_back.had.any());
-        let (rounding, why) = (held_back.rounding, why.into());
-        if self.is_a_take() {
-            NotEnabledReason::AmountKeepsMinimum {
-                arc,
-                place,
-                name,
-                asked,
-                had,
-                rounding,
-                why,
-            }
-        } else {
-            NotEnabledReason::NoRoomForAmount {
-                arc,
-                place,
-                name,
-                asked,
-                had,
-                rounding,
-                why,
+                let why = format!(
+                    "{most}{ends} and holds {present}{own}{}, so it has room for {} and not for \
+                     the {} of output arc {arc:?}",
+                    under_way_words(standing),
+                    held_back.had.text(),
+                    held_back.asked.text()
+                );
+                NotEnabledReason::NoRoomForAmount {
+                    arc,
+                    place,
+                    name,
+                    asked: held_back.asked.any(),
+                    had: held_back.had.any(),
+                    rounding: held_back.rounding,
+                    why: rounded(why, held_back),
+                }
             }
         }
     }
 }
 
 impl Amounts {
-    /// Whether a firing's amounts fit their places, beside those `counted`.
-    pub(crate) fn fit(&self, places: &[PlaceSlot], counted: &CountedAmounts) -> bool {
-        self.at.iter().enumerate().all(|(index, at)| {
-            let ahead = counted.0.get(index);
-            of_its_type!(at, at => at.take_short(places, ahead).is_none()
-                && at.put_short(places, ahead).is_none())
-        })
+    /// Whether a firing's amounts fit their places, beside those `counted`;
+    /// with `waits`, a take that fits but for what other firings read does.
+    pub(crate) fn fit(
+        &self,
+        places: &[PlaceSlot],
+        counted: &CountedAmounts,
+        waits: bool,
+    ) -> AmountsFit {
+        let mut found = AmountsFit::Fit;
+        for (index, at) in self.at.iter().enumerate() {
+            match of_its_type!(at, at => at.fits(places, counted.0.get(index), waits)) {
+                AmountsFit::Fit => {}
+                AmountsFit::Short => found = AmountsFit::Short,
+                AmountsFit::NotMet => return AmountsFit::NotMet,
+            }
+        }
+        found
     }
 
-    /// The first reason a firing's amounts do not fit, `None` where they do: a
-    /// take and then a put, each in the order declared.
+    /// Whether what the transition does at the place of its arc at `arc` fits,
+    /// what other firings read left out.
+    pub(crate) fn fits_at(
+        &self,
+        places: &[PlaceSlot],
+        arc: usize,
+        counted: &CountedAmounts,
+    ) -> bool {
+        let index = self.index_at(arc);
+        let ahead = counted.0.get(index);
+        of_its_type!(&self.at[index], at => at.fits(places, ahead, true)) == AmountsFit::Fit
+    }
+
+    /// The first take, in the order declared, that fits but for what other
+    /// firings read at its place.
+    pub(crate) fn being_read(&self, places: &[PlaceSlot]) -> Option<AmountHeld> {
+        self.at
+            .iter()
+            .find_map(|at| of_its_type!(at, at => at.being_read(places)))
+    }
+
+    /// The index in `at` of the place of the arc at `arc`.
+    fn index_at(&self, arc: usize) -> usize {
+        let place = self.arcs[arc].place;
+        let index = self.places().position(|at| at == place);
+        index.expect("the place of each arc is listed")
+    }
+
+    /// The first reason a firing's amounts do not fit, `None` where they do or
+    /// a take waits: a take and then a put, each in the order declared.
     pub(crate) fn held_back(&self, places: &[PlaceSlot]) -> Option<NotEnabledReason> {
         let takes = self.at.iter().find_map(
-            |at| of_its_type!(at, at => Some(at.take_short(places, None)?.reason(self, places))),
+            |at| of_its_type!(at, at => Some(at.take_short(places)?.reason(self, places))),
         );
         // The places are in the order of the takes, and a put is told in its own.
         let puts = || {
             let arcs = self.arcs.iter().enumerate();
-            arcs.filter(|(_, arc)| arc.does == AmountDoes::Put)
+            arcs.filter(|(_, arc)| arc.does == AmountArcDoes::Put)
                 .find_map(|(arc, _)| {
                     self.at.iter().find_map(|at| {
                         of_its_type!(at, at => at
@@ -732,24 +1165,34 @@ impl Amounts {
         self.arcs.iter().map(|arc| &arc.name)
     }
 
-    /// Each place it moves an amount at.
+    /// Each place it has an arc on.
     pub(crate) fn places(&self) -> impl Iterator<Item = PlaceId> + '_ {
         self.at.iter().map(|at| of_its_type!(at, at => at.place))
+    }
+
+    /// Each place where a firing holds something until it ends.
+    fn held_places(&self) -> impl Iterator<Item = PlaceId> + '_ {
+        let held = |at: &AnyAmountAt| of_its_type!(at, at => at.hold.is_some().then_some(at.place));
+        self.at.iter().filter_map(held)
+    }
+
+    /// Whether a firing takes an amount or puts one, so that one more of them
+    /// finds less there.
+    pub(crate) fn move_any(&self) -> bool {
+        let moves =
+            |at: &AnyAmountAt| of_its_type!(at, at => at.take.is_some() || at.put.is_some());
+        self.at.iter().any(moves)
     }
 
     // ----- what a function is handed ------------------------------------------
 
     /// The index, for [`handed`](Self::handed), of the arc named `name`, one
-    /// that takes, with what it hands a function; `None` for no such arc.
+    /// that takes, reads or surveys, with what it hands a function; `None` for
+    /// no such arc.
     pub(crate) fn asked(&self, name: &str) -> Option<(usize, Handed)> {
-        let arc = self
-            .arcs
-            .iter()
-            .position(|arc| arc.name == name && arc.does == AmountDoes::Take)?;
-        let of_the_arc =
-            |at: &AnyAmountAt| of_its_type!(at, at => at.take.is_some_and(|(_, take)| take == arc));
-        let index = self.at.iter().position(of_the_arc)?;
-        let (type_id, type_name) = match self.at[index] {
+        let hands = |arc: &DeclaredAmount| arc.name == name && arc.does.hands();
+        let arc = self.arcs.iter().position(hands)?;
+        let (type_id, type_name) = match self.at[self.index_at(arc)] {
             AnyAmountAt::Whole(_) => handed_type::<i64>(),
             AnyAmountAt::Real(_) => handed_type::<f64>(),
         };
@@ -758,28 +1201,39 @@ impl Amounts {
             type_id,
             type_name,
         };
-        Some((index, handed))
+        Some((arc, handed))
+    }
+
+    /// Whether the arc named `name` is an inhibitor arc, which hands nothing.
+    pub(crate) fn inhibits(&self, name: &str) -> bool {
+        let inhibitor = |arc: &DeclaredAmount| arc.does == AmountArcDoes::Inhibit;
+        self.arcs
+            .iter()
+            .any(|arc| arc.name == name && inhibitor(arc))
     }
 
     /// What a function is handed for the arc [`asked`](Self::asked) found at
-    /// `index`: its amount, with the level of its place as the transition's
-    /// own arcs there leave it.
+    /// `arc`: what it takes, reads or surveys, with the level of its place as
+    /// the transition's own arcs there leave it.
     pub(crate) fn handed(
         &self,
         places: &[PlaceSlot],
-        index: usize,
+        arc: usize,
         counted: &CountedAmounts,
     ) -> AnyAmountArc {
-        of_its_type!(&self.at[index], at => at.handed(places, counted.0.get(index)))
+        let (index, does) = (self.index_at(arc), self.arcs[arc].does);
+        of_its_type!(&self.at[index], at => at.handed(does, places, counted.0.get(index)))
     }
 
     // ----- what a firing holds ------------------------------------------------
 
-    /// The firing `by` of the net the places are in takes its amounts and
-    /// keeps room for what it puts, from now on.
+    /// The firing `by` of the net the places are in takes its amounts, keeps
+    /// room for what it puts and holds what it reads, from now on.
     pub(crate) fn hold(&self, places: &mut [PlaceSlot], by: FiringId) {
         for at in &self.at {
-            of_its_type!(at, at => at.place_mut(places).hold((HeldFrom::ItsNet, by.get()), at.hold));
+            of_its_type!(at, at => if let Some(hold) = at.hold {
+                at.place_mut(places).hold((HeldFrom::ItsNet, by.get()), hold);
+            });
         }
     }
 
@@ -789,7 +1243,9 @@ impl Amounts {
     /// back.
     pub(crate) fn let_go(&self, places: &mut [PlaceSlot], by: FiringId, landed: bool) {
         for at in &self.at {
-            of_its_type!(at, at => at.let_go(at.place_mut(places), by, landed));
+            of_its_type!(at, at => if at.hold.is_some() {
+                at.let_go(at.place_mut(places), by, landed);
+            });
         }
     }
 
@@ -802,14 +1258,14 @@ impl Amounts {
         by: FiringId,
         ended: &mut Vec<(PlaceId, AnyQuantity)>,
     ) -> Vec<FiringAmount> {
-        for place in self.places() {
+        for place in self.held_places() {
             if !ended.iter().any(|(at, _)| *at == place) {
                 let quantity = places[place.0 as usize].quantity.as_deref();
                 ended.push((place, quantity.expect(HOLDS_A_NUMBER).clone()));
             }
         }
         for at in &self.at {
-            of_its_type!(at, at => {
+            of_its_type!(at, at => if at.hold.is_some() {
                 let (_, place) = ended
                     .iter_mut()
                     .find(|(place, _)| *place == at.place)
@@ -823,23 +1279,27 @@ impl Amounts {
         })
     }
 
-    /// What a firing moves, for an event: what it takes and then what it puts,
-    /// each as declared, with the level `level` says its place has.
+    /// What a firing moves and reads, for an event: what it takes, then what it
+    /// reads and then what it puts, each as declared, with the level `level`
+    /// says its place has. A survey holds nothing and is not told.
     fn told(&self, level: impl Fn(PlaceId) -> Option<AnyLevel>) -> Vec<FiringAmount> {
         let level = &level;
-        let of = |does| {
+        let of = |arcs, does| {
             self.arcs
                 .iter()
-                .filter(move |arc| arc.does == does)
+                .filter(move |arc| arc.does == arcs)
                 .map(move |arc| FiringAmount {
                     arc: arc.name.clone(),
                     place: arc.place,
                     does,
-                    amount: arc.amount,
+                    amount: arc.amount.expect(DECLARES_ITS_AMOUNT),
                     level: level(arc.place).expect(HOLDS_A_NUMBER),
                 })
         };
-        of(AmountDoes::Take).chain(of(AmountDoes::Put)).collect()
+        of(AmountArcDoes::Take, AmountDoes::Take)
+            .chain(of(AmountArcDoes::Read, AmountDoes::Read))
+            .chain(of(AmountArcDoes::Put, AmountDoes::Put))
+            .collect()
     }
 }
 
@@ -854,17 +1314,73 @@ fn handed_type<Q: Quantity>() -> (TypeId, &'static str) {
     )
 }
 
+/// The firing that reads the most at a place, the lowest id of several.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadsMost {
+    pub(crate) firing: FiringId,
+    /// Its transition, with its name; `None` where the net lists no such
+    /// firing any more.
+    pub(crate) transition: Option<(TransitionId, String)>,
+    pub(crate) cancel_asked: bool,
+}
+
+impl ReadsMost {
+    /// This as a refusal tells it, with the transition that `waits` for it.
+    pub(crate) fn for_a_refusal(self, waits: Option<(TransitionId, Box<str>)>) -> AmountReadBy {
+        AmountReadBy {
+            reader: self.transition.map(|(id, name)| (id, name.into())),
+            firing: Some(self.firing),
+            transition: waits,
+        }
+    }
+}
+
+/// The first words of a transition that waits for a read to end, up to the
+/// place's name.
+pub(crate) fn waiting_words(
+    transition: &str,
+    reader: Option<(FiringId, &str)>,
+    reading: AnyAmount,
+    present: AnyAmount,
+) -> String {
+    let who = match reader {
+        Some((firing, name)) => crate::error::firing_of(firing, name),
+        None => "a firing".to_owned(),
+    };
+    format!(
+        "transition {transition:?} waits for a read to end: {who} reads {reading} of the {present} \
+         that "
+    )
+}
+
 impl Net {
-    /// Every arc that takes a fixed amount or puts one, transition by
-    /// transition, each one's in the order declared. Hidden: see
+    /// The firing that reads the most at `place`, a quantitative place of this
+    /// net's own. Looked for among all under way there, only as a refusal or a
+    /// [`Waiting`](crate::Waiting) names it.
+    pub(crate) fn reads_most(&self, place: PlaceId) -> Option<ReadsMost> {
+        let quantity = self.places[place.0 as usize].quantity.as_deref()?;
+        let firing = FiringId::new(quantity.reads_most()?);
+        let mut slots = self.transitions.iter().enumerate();
+        let found = slots.find_map(|(index, slot)| Some((index, slot, slot.flight(firing)?)));
+        Some(ReadsMost {
+            firing,
+            transition: found.map(|(index, slot, _)| {
+                let transition = TransitionId::of(self.id, index);
+                (transition, slot.name.clone())
+            }),
+            cancel_asked: found.is_some_and(|(.., flight)| flight.cancel_asked()),
+        })
+    }
+
+    /// Every arc on a quantitative place, transition by transition, each one's in the order declared. Hidden: see
     /// [`AmountArcInfo`].
     #[doc(hidden)]
     pub fn amount_arcs(&self) -> impl Iterator<Item = AmountArcInfo> + '_ {
         amount_arcs_of(self.id, &self.transitions)
     }
 
-    /// The firing `by` of `transition` holds what its amounts take and the room
-    /// they need, from now on.
+    /// The firing `by` of `transition` holds what its amounts take, the room
+    /// they need and what it reads, from now on.
     pub(crate) fn hold_amounts(&mut self, transition: TransitionId, by: FiringId) {
         self.with_amounts(transition, |amounts, places| amounts.hold(places, by));
     }
@@ -877,8 +1393,8 @@ impl Net {
         });
     }
 
-    /// `change`, made to the places of `transition`'s amounts, and the answers
-    /// it reaches marked. Nothing for a transition that moves none.
+    /// `change`, made to the places where a firing of `transition` holds an
+    /// amount, and the answers it reaches marked. Nothing where it holds none.
     fn with_amounts(
         &mut self,
         transition: TransitionId,
@@ -889,7 +1405,7 @@ impl Net {
             return;
         };
         change(amounts, &mut self.places);
-        let touched: Vec<PlaceId> = amounts.places().collect();
+        let touched: Vec<PlaceId> = amounts.held_places().collect();
         for place in touched {
             self.touch(place);
         }
@@ -927,11 +1443,11 @@ pub(crate) fn amount_arcs_of(
 
 // ----- what a net may declare -----------------------------------------------------
 
-/// Finds the place of each arc of `transitions` that moves an amount, and
+/// Finds the place of each arc of `transitions` on a quantitative place, and
 /// settles its number as the place keeps it; or tells why the arcs on
 /// quantitative places are refused, every reason, in words, transition by
-/// transition, each one's arcs in the order declared and then its arcs
-/// together.
+/// transition, each one's arcs in the order declared, inputs first, and then
+/// its arcs together.
 pub(crate) fn settle_all(
     transitions: &mut [TransitionSlot],
     places: &[PlaceSlot],
@@ -960,83 +1476,106 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot]) -> Vec<String> {
             .map(|(&place, arc)| {
                 format!(
                     "{}: it declares no amount, and the place holds a number and no tokens: \
-                     declare one, with take or put on the place's handle",
-                    said(way, arc, place)
+                     declare one, with {} on the place's handle",
+                    said(way, arc, place),
+                    if way == "input" {
+                        "take, read, survey or inhibit_from"
+                    } else {
+                        "put"
+                    }
                 )
             })
             .collect()
     };
     let inputs = slot.inputs.iter().map(|(place, _)| place);
     found.extend(of_tokens("input", inputs.zip(&slot.input_names).collect()));
-    let ways = [
-        (AmountDoes::Take, "input", "take from"),
-        (AmountDoes::Put, "output", "put into"),
-    ];
-    for (does, way, _) in ways {
-        if does == AmountDoes::Put {
+    // The places where an arc may not stand, where its arcs are not judged
+    // together.
+    let mut unsound: Vec<PlaceId> = Vec::new();
+    for way in ["input", "output"] {
+        if way == "output" {
             let outputs = slot.outputs.iter().zip(&slot.output_names);
-            found.extend(of_tokens("output", outputs.collect()));
+            found.extend(of_tokens(way, outputs.collect()));
         }
         let arcs = amounts.iter_mut().flat_map(|amounts| &mut amounts.arcs);
-        for arc in arcs.filter(|arc| arc.does == does) {
+        for arc in arcs.filter(|arc| arc.does.way() == way) {
             let told = |reason| format!("{}: {reason}", said(way, &arc.name, arc.place));
-            let quantity = places[arc.place.0 as usize].quantity.as_deref();
-            let name = &places[arc.place.0 as usize].meta.name;
-            let settled = match (quantity, arc.amount) {
-                (Some(AnyQuantity::Whole(place)), AnyAmount::Whole(amount)) => {
-                    declared_amount(name, place.limits(), amount, does == AmountDoes::Put)
-                        .map(AnyAmount::Whole)
-                }
-                (Some(AnyQuantity::Real(place)), AnyAmount::Real(amount)) => {
-                    declared_amount(name, place.limits(), amount, does == AmountDoes::Put)
-                        .map(AnyAmount::Real)
-                }
-                _ => unreachable!("a handle names a place of its own type"),
-            };
-            match settled {
+            match settled(arc, places) {
                 Ok(amount) => arc.amount = amount,
-                Err(reason) => found.push(told(reason)),
+                Err(reason) => {
+                    unsound.push(arc.place);
+                    found.push(told(reason));
+                }
             }
-            if does == AmountDoes::Take {
-                found.extend(refused_askers(slot, &arc.name).into_iter().map(told));
+            if way == "input" {
+                found.extend(refused_askers(slot, arc).into_iter().map(told));
             }
         }
     }
     let arcs = amounts.as_ref().map_or(&[][..], |amounts| &amounts.arcs);
     found.extend(refused_arguments(slot, arcs, places, &said));
-    for (does, _, words) in ways {
-        found.extend(refused_twice(slot, arcs, places, does, words));
-    }
+    found.extend(refused_at_one_place(slot, arcs, places, &unsound));
     found.extend(refused_names(slot, arcs, places));
     if slot.batch.is_some() && !arcs.is_empty() {
-        let named: Vec<String> = ways
-            .iter()
-            .flat_map(|&(does, way, _)| {
-                arcs.iter()
-                    .filter(move |arc| arc.does == does)
-                    .map(move |arc| format!("{way} arc {:?}", arc.name))
-            })
-            .collect();
+        let (inputs, outputs): (Vec<_>, Vec<_>) = arcs.iter().partition(|arc| arc.does.is_input());
+        let named = inputs.iter().chain(&outputs);
+        let named = named.map(|arc| format!("{} arc {:?}", arc.does.way(), arc.name));
+        let named: Vec<String> = named.collect();
+        let moves = inputs.iter().all(|arc| arc.does == AmountArcDoes::Take);
         found.push(format!(
-            "transition {:?} fires in batches, but {} {} an amount; an amount on a batch \
+            "transition {:?} fires in batches, but {} {}{} an amount; an amount on a batch \
              transition is not built yet",
             slot.name,
             named.join(", "),
-            if named.len() == 1 { "moves" } else { "move" }
+            if moves { "move" } else { "declare" },
+            if named.len() == 1 { "s" } else { "" }
         ));
     }
     if found.is_empty()
         && let Some(amounts) = &mut amounts
     {
-        amounts.at = places_of(&amounts.arcs);
+        amounts.at = places_of(&amounts.arcs, places);
     }
     slot.amounts = amounts;
     found
 }
 
+/// The number of `arc` as its place keeps it, or why it may not declare it, in
+/// words.
+fn settled(arc: &DeclaredAmount, places: &[PlaceSlot]) -> Result<Option<AnyAmount>, String> {
+    fn of<Q: Quantity>(
+        does: AmountArcDoes,
+        (place, limits): (&str, &QuantityLimits<Q>),
+        amount: Q,
+    ) -> Result<Option<AnyAmount>, String> {
+        let settled = match does {
+            AmountArcDoes::Take => declared_amount(place, limits, amount, false),
+            AmountArcDoes::Put => declared_amount(place, limits, amount, true),
+            AmountArcDoes::Read => declared_read(place, limits, amount),
+            AmountArcDoes::Inhibit => declared_inhibitor(place, limits, amount),
+            AmountArcDoes::Survey => declared_least(limits, amount),
+        };
+        settled.map(|amount| Some(amount.any()))
+    }
+    let slot = &places[arc.place.0 as usize];
+    let name = &slot.meta.name;
+    match (slot.quantity.as_deref(), arc.amount) {
+        (Some(AnyQuantity::Whole(place)), Some(AnyAmount::Whole(amount))) => {
+            of(arc.does, (name, place.limits()), amount)
+        }
+        (Some(AnyQuantity::Real(place)), Some(AnyAmount::Real(amount))) => {
+            of(arc.does, (name, place.limits()), amount)
+        }
+        (Some(_), None) => Ok(None),
+        _ => unreachable!("a handle names a place of its own type"),
+    }
+}
+
 /// Why the guard and the binding function of `slot` cannot ask as they do for
-/// its arc named `arc`, which takes an amount.
-fn refused_askers(slot: &TransitionSlot, arc: &str) -> Vec<String> {
+/// its input arc `declared`. A binding function that asks for an inhibitor arc
+/// is refused as at a place of tokens.
+fn refused_askers(slot: &TransitionSlot, declared: &DeclaredAmount) -> Vec<String> {
+    let arc = &*declared.name;
     let mut found = Vec::new();
     if let Some(guard) = &slot.guard {
         guard.visit(&mut |part| {
@@ -1052,6 +1591,7 @@ fn refused_askers(slot: &TransitionSlot, arc: &str) -> Vec<String> {
         });
     }
     if let Some(binding) = &slot.binding_function
+        && declared.does.hands()
         && binding.names(arc)
     {
         found.push(format!(
@@ -1064,7 +1604,7 @@ fn refused_askers(slot: &TransitionSlot, arc: &str) -> Vec<String> {
 }
 
 /// Why the transition function of `slot` cannot be handed what it asks for
-/// with [`Amount`]: no arc of that name takes an amount, or its place holds the
+/// with [`Amount`]: no arc of that name hands an amount, or its place holds the
 /// other type of number.
 fn refused_arguments(
     slot: &TransitionSlot,
@@ -1080,13 +1620,16 @@ fn refused_arguments(
         let ArgSource::Amount { name, kind } = source else {
             return None;
         };
-        let taking = arcs
-            .iter()
-            .find(|arc| arc.name == *name && arc.does == AmountDoes::Take);
-        let Some(arc) = taking else {
+        let mut named = arcs.iter().filter(|arc| arc.name == *name);
+        let Some(arc) = named.clone().find(|arc| arc.does.hands()) else {
+            let why = if named.any(|arc| arc.does == AmountArcDoes::Inhibit) {
+                "an inhibitor arc, which hands nothing"
+            } else {
+                "and no arc of that name takes, reads or surveys an amount"
+            };
             return Some(format!(
                 "the transition function of transition {:?} asks for the amount of input arc \
-                 {name:?}, and no arc of that name takes an amount",
+                 {name:?}, {why}",
                 slot.name
             ));
         };
@@ -1105,35 +1648,104 @@ fn refused_arguments(
     slot.args.iter().filter_map(refused).collect()
 }
 
-/// Why `slot` may not have several of `arcs` that do the same at one place.
-fn refused_twice(
+/// Why `slot` may not have its `arcs` at one place together, place by place in
+/// the order they are first named, inputs first: several of one kind; or, but
+/// for a place among the `unsound` ones, more than the place can hold in what
+/// they take, read and survey.
+fn refused_at_one_place(
     slot: &TransitionSlot,
     arcs: &[DeclaredAmount],
     places: &[PlaceSlot],
-    does: AmountDoes,
-    words: &str,
+    unsound: &[PlaceId],
 ) -> Vec<String> {
-    let mut at: Vec<(PlaceId, Vec<String>)> = Vec::new();
-    for arc in arcs.iter().filter(|arc| arc.does == does) {
-        let name = format!("{:?}", arc.name);
-        match at.iter_mut().find(|(place, _)| *place == arc.place) {
-            Some((_, names)) => names.push(name),
-            None => at.push((arc.place, vec![name])),
+    let (inputs, outputs): (Vec<_>, Vec<_>) = arcs.iter().partition(|arc| arc.does.is_input());
+    let in_order: Vec<&DeclaredAmount> = inputs.into_iter().chain(outputs).collect();
+    let mut found = Vec::new();
+    for place in first_of_each(in_order.iter().map(|arc| arc.place)) {
+        let here = || in_order.iter().filter(move |arc| arc.place == place);
+        let on = place_words(places, place);
+        let mut sound = !unsound.contains(&place);
+        for does in first_of_each(here().map(|arc| arc.does)) {
+            let named = here().filter(|arc| arc.does == does);
+            let named: Vec<String> = named.map(|arc| format!("{:?}", arc.name)).collect();
+            if named.len() == 1 {
+                continue;
+            }
+            sound = false;
+            let (words, of) = match does {
+                AmountArcDoes::Take => ("take from", ", of the whole amount"),
+                AmountArcDoes::Put => ("put into", ", of the whole amount"),
+                AmountArcDoes::Read => ("read a number at", ", of the largest amount"),
+                AmountArcDoes::Survey => ("survey", ""),
+                AmountArcDoes::Inhibit => ("are inhibited by", ", of the smallest amount"),
+            };
+            found.push(format!(
+                "transition {:?} has {} arcs that {words} {on}, {}: one transition has one such \
+                 arc there{of}",
+                slot.name,
+                named.len(),
+                named.join(", ")
+            ));
+        }
+        if sound {
+            let of_kind = |does| here().find(|arc| arc.does == does).copied();
+            let [taking, reading, surveying] = [
+                AmountArcDoes::Take,
+                AmountArcDoes::Read,
+                AmountArcDoes::Survey,
+            ]
+            .map(of_kind);
+            let said = (&*slot.name, &*on);
+            found.extend(match places[place.0 as usize].quantity.as_deref() {
+                Some(AnyQuantity::Whole(at)) => too_much(said, at, [taking, reading, surveying]),
+                Some(AnyQuantity::Real(at)) => too_much(said, at, [taking, reading, surveying]),
+                None => None,
+            });
         }
     }
-    at.retain(|(_, names)| names.len() > 1);
-    at.iter()
-        .map(|(place, names)| {
-            format!(
-                "transition {:?} has {} arcs that {words} {}, {}: one transition has one such arc \
-                 there, of the whole amount",
-                slot.name,
-                names.len(),
-                place_words(places, *place),
-                names.join(", ")
-            )
-        })
-        .collect()
+    found
+}
+
+/// Why the arcs of the transition named `transition` that take, read and survey
+/// `at`, `on` in words, one of each or none, may not stand there together.
+fn too_much<Q: Quantity>(
+    (transition, on): (&str, &str),
+    at: &QuantityPlace<Q>,
+    arcs: [Option<&DeclaredAmount>; 3],
+) -> Option<String> {
+    let number = |arc: Option<&DeclaredAmount>| Q::of_any(arc?.amount?);
+    let [take, read, at_least] = arcs.map(number);
+    let text = |number: Option<Q>| number.map_or_else(String::new, Q::text);
+    let [taking, reading, surveying] = arcs.map(|arc| arc.map_or("", |arc| &arc.name));
+    let capacity = at.limits().top().text();
+    Some(
+        match leaves_too_little(at.limits(), take, read, at_least)? {
+            LeavesTooLittle::ForTheRead => format!(
+                "transition {transition:?} takes {} and reads {} at {on}, along arcs {taking:?} and \
+             {reading:?}, more than the capacity {capacity} in all: no firing could do both",
+                text(take),
+                text(read)
+            ),
+            LeavesTooLittle::ForTheSurvey(left) => format!(
+                "transition {transition:?} surveys at least {} at {on}, along arc {surveying:?}, where \
+             its other arcs there leave no more than {} of the capacity {capacity}: no firing \
+             could do both",
+                text(at_least),
+                left.text()
+            ),
+        },
+    )
+}
+
+/// Each of `all` once, in the order they first come.
+fn first_of_each<T: PartialEq>(all: impl Iterator<Item = T>) -> Vec<T> {
+    let mut found = Vec::new();
+    for each in all {
+        if !found.contains(&each) {
+            found.push(each);
+        }
+    }
+    found
 }
 
 /// Why an input arc and an output arc of `slot` may not have one name: either
@@ -1143,18 +1755,18 @@ fn refused_names(
     arcs: &[DeclaredAmount],
     places: &[PlaceSlot],
 ) -> Vec<String> {
-    let of = |does| {
+    let of = |input| {
         arcs.iter()
-            .filter(move |arc| arc.does == does)
+            .filter(move |arc| arc.does.is_input() == input)
             .map(|arc| (&arc.name, arc.place, true))
     };
     let inputs = slot.input_names.iter().zip(&slot.inputs);
     let inputs = inputs.map(|(name, (place, _))| (name, *place, false));
     let outputs = slot.output_names.iter().zip(&slot.outputs);
     let outputs = outputs.map(|(name, place)| (name, *place, false));
-    let outputs: Vec<_> = outputs.chain(of(AmountDoes::Put)).collect();
+    let outputs: Vec<_> = outputs.chain(of(false)).collect();
     inputs
-        .chain(of(AmountDoes::Take))
+        .chain(of(true))
         .filter_map(|(name, taken, moves)| {
             let &(_, put, puts) = outputs.iter().find(|(other, ..)| *other == name)?;
             (put != taken && (moves || puts)).then(|| {
@@ -1170,54 +1782,42 @@ fn refused_names(
         .collect()
 }
 
-/// The places of `arcs`, each with what a firing moves there: those of the
-/// arcs that take, then the others.
-fn places_of(arcs: &[DeclaredAmount]) -> Vec<AnyAmountAt> {
-    fn at<Q: AmountSealed>(
-        place: PlaceId,
-        take: Option<(Q, usize)>,
-        put: Option<(Q, usize)>,
-    ) -> AnyAmountAt {
-        let amount = |moved: Option<(Q, usize)>| moved.map(|(amount, _)| amount);
+/// The places of `arcs`, each with what a firing does there: those of the arcs
+/// that take, then of those that put, then the others.
+fn places_of(arcs: &[DeclaredAmount], places: &[PlaceSlot]) -> Vec<AnyAmountAt> {
+    fn at<Q: AmountSealed>(place: PlaceId, arcs: &[DeclaredAmount]) -> AnyAmountAt {
+        let of = |does| {
+            let on_it = |arc: &DeclaredAmount| arc.place == place && arc.does == does;
+            let arc = arcs.iter().position(on_it)?;
+            Some((Q::of_any(arcs[arc].amount?)?, arc))
+        };
+        let amount = |arc: Option<(Q, usize)>| arc.map(|(amount, _)| amount);
+        let (take, read, put) = (
+            of(AmountArcDoes::Take),
+            of(AmountArcDoes::Read),
+            of(AmountArcDoes::Put),
+        );
+        let holds = take.or(read).or(put).is_some();
         Q::at(AmountAt {
             place,
             take,
+            read,
+            at_least: amount(of(AmountArcDoes::Survey)),
+            inhibitor: amount(of(AmountArcDoes::Inhibit)),
             put,
-            hold: QuantityHold::of_firing(amount(take), amount(put), None),
+            hold: holds.then(|| QuantityHold::of_firing(amount(take), amount(put), amount(read))),
         })
     }
     let of = |does| arcs.iter().filter(move |arc| arc.does == does);
-    let mut places: Vec<PlaceId> = Vec::new();
-    for arc in of(AmountDoes::Take).chain(of(AmountDoes::Put)) {
-        if !places.contains(&arc.place) {
-            places.push(arc.place);
-        }
-    }
-    let moved = |place, does| {
-        let arc = arcs
-            .iter()
-            .position(|arc| arc.place == place && arc.does == does)?;
-        Some((arcs[arc].amount, arc))
-    };
-    places
+    let in_order = of(AmountArcDoes::Take).chain(of(AmountArcDoes::Put));
+    let in_order = in_order.chain(arcs).map(|arc| arc.place);
+    first_of_each(in_order)
         .into_iter()
-        .map(|place| {
-            let (take, put) = (
-                moved(place, AmountDoes::Take),
-                moved(place, AmountDoes::Put),
-            );
-            let whole = |moved: Option<(AnyAmount, usize)>| match moved? {
-                (AnyAmount::Whole(amount), arc) => Some((amount, arc)),
-                (AnyAmount::Real(_), _) => None,
-            };
-            let real = |moved: Option<(AnyAmount, usize)>| match moved? {
-                (AnyAmount::Real(amount), arc) => Some((amount, arc)),
-                (AnyAmount::Whole(_), _) => None,
-            };
-            match take.or(put) {
-                Some((AnyAmount::Whole(_), _)) => at(place, whole(take), whole(put)),
-                _ => at(place, real(take), real(put)),
-            }
+        .filter_map(|place| {
+            Some(match places[place.0 as usize].meta.quantity? {
+                QuantityKind::Whole => at::<i64>(place, arcs),
+                QuantityKind::Real => at::<f64>(place, arcs),
+            })
         })
         .collect()
 }

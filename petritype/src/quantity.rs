@@ -256,21 +256,25 @@ impl QuantitySealed for f64 {
             return "nan".to_owned();
         }
         let real = self + 0.0; // minus zero is written as zero
-        let scientific = format!("{real:e}");
-        let Some((digits, exponent)) = scientific
-            .split_once('e')
-            .and_then(|(digits, exponent)| Some((digits, exponent.parse::<i32>().ok()?)))
-        else {
-            return scientific; // an infinity: "inf" or "-inf"
-        };
-        if !(-4..16).contains(&exponent) {
-            return format!("{digits}e{exponent:+03}");
+        if real.is_infinite() {
+            return format!("{real}"); // "inf" or "-inf"
         }
-        let plain = real.to_string();
-        if plain.contains('.') {
-            plain
+        let (digits, exponent) = shortest_digits(real.abs());
+        let sign = if real < 0.0 { "-" } else { "" };
+        if !(-4..16).contains(&exponent) {
+            let (first, rest) = digits.split_at(1);
+            let point = if rest.is_empty() { "" } else { "." };
+            return format!("{sign}{first}{point}{rest}e{exponent:+03}");
+        }
+        let whole = usize::try_from(exponent + 1).unwrap_or(0);
+        if whole == 0 {
+            let zeros = exponent.unsigned_abs() as usize - 1;
+            format!("{sign}0.{}{digits}", "0".repeat(zeros))
+        } else if digits.len() <= whole {
+            format!("{sign}{digits:0<whole$}.0")
         } else {
-            format!("{plain}.0")
+            let (whole, rest) = digits.split_at(whole);
+            format!("{sign}{whole}.{rest}")
         }
     }
 
@@ -293,6 +297,26 @@ impl QuantitySealed for f64 {
     }
 
     told_apart!(Real, Whole);
+}
+
+/// The fewest digits that read back as `real`, finite and 0 or more, those
+/// nearest to it where several do, and the exponent of the first: `("15", 0)`
+/// for 1.5. Of two as near the even one, as Python's `repr` takes: the
+/// standard library's shortest form takes the larger, and its form of a given
+/// length the even one, which is no less near but may read back as a
+/// neighbour.
+fn shortest_digits(real: f64) -> (String, i32) {
+    let shortest = format!("{real:e}");
+    let digits = shortest.split('e').next().map_or(0, str::len);
+    let rounded = format!("{real:.*e}", digits.saturating_sub(2));
+    let written = if rounded.parse() == Ok(real) {
+        rounded
+    } else {
+        shortest
+    };
+    let (digits, exponent) = written.split_once('e').expect("an exponent");
+    let exponent = exponent.parse().expect("a whole exponent");
+    (digits.replace('.', ""), exponent)
 }
 
 /// A real as Python's `repr` writes it ([`QuantitySealed::text`]). Hidden:
@@ -1457,6 +1481,16 @@ mod tests {
             (1e100, "1e+100"),
             (LARGEST, "1.7976931348623157e+308"),
             (5e-324, "5e-324"),
+            // Halfway between two texts of as many digits: the even one.
+            (32_345_327_831_117.0 / 32.0, "1010791494722.4062"),
+            (-642_147_115_928_537.0 / 8.0, "-80268389491067.12"),
+            (1_864_927_124_118_369.0 / 8.0, "233115890514796.12"),
+            (6_760_242_883_325_293.0 / 4.0, "1690060720831323.2"),
+            // A power of 2, whose nearest text of as many digits reads back
+            // as its neighbour below.
+            (9_007_199_254_740_992.0, "9007199254740992.0"),
+            (2.0_f64.powi(-1022), "2.2250738585072014e-308"),
+            (2.0_f64.powi(-44), "5.684341886080802e-14"),
         ] {
             assert_eq!(real.text(), text);
         }

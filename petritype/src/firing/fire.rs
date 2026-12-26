@@ -924,7 +924,8 @@ impl Net {
     ///
     /// It is refused with the reason, the first of these that applies, the
     /// reservation left standing: [`NetError::LaunchValueNotFinite`] for a
-    /// number that is not finite, before anything else;
+    /// number that is not finite, and any value for a firing whose transition
+    /// has no transition function to hand it to, before anything else;
     /// [`NetError::UnknownTransition`]; [`NetError::FunctionStillRunning`];
     /// [`NetError::NetHeld`]; [`NetError::NotReserved`], when nothing named
     /// is reserved; [`NetError::NotEnabled`], its reason
@@ -1004,6 +1005,9 @@ impl Net {
             return Err(NetError::LaunchValueNotFinite { value: number });
         }
         let reserved = reserved.into();
+        if value != Value::None {
+            self.refuse_value_for_no_function(reserved)?;
+        }
         self.one_call(Result::is_err, |net| {
             net.landing_where_it_fails(|net, launched| {
                 let thread_limit = net.begin_launching(launch.threads, launched)?;
@@ -1016,6 +1020,30 @@ impl Net {
                 Ok(firing)
             })
         })
+    }
+
+    /// Refuses a launch that hands a value to `reserved` where its transition
+    /// has no transition function to hand it to. What names nothing under way
+    /// is left to the launch.
+    fn refuse_value_for_no_function(&self, reserved: Reservation) -> Result<(), NetError> {
+        let mut slots = self.transitions.iter().enumerate();
+        let found = slots.find(|(index, slot)| match reserved {
+            Reservation::Oldest(transition) => TransitionId::of(self.id, *index) == transition,
+            Reservation::Firing(firing) => slot.flight(firing).is_some(),
+        });
+        match found {
+            Some((index, slot)) if slot.function.is_none() => {
+                Err(NetError::LaunchValueForNoFunction {
+                    transition: TransitionId::of(self.id, index),
+                    name: slot.name.clone(),
+                    firing: match reserved {
+                        Reservation::Oldest(_) => None,
+                        Reservation::Firing(firing) => Some(firing),
+                    },
+                })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// A launch of `reserved`, the net caught up: launched with its

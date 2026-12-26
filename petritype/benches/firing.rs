@@ -18,7 +18,9 @@
 //! The under-way cases (`under-way-...`) time one firing that takes one from
 //! a place and puts one back, while N other firings, N 10 and 1,000, are
 //! reserved there: what a place where many firings are under way costs shows.
-//! The firings reserved take one each or, in `under-way-reads`, read one.
+//! The firings reserved take one each or, in `under-way-reads`, read one; the
+//! firing timed is an inline one or, in `under-way-no-function`, one of a
+//! transition with no transition function.
 //!
 //! `just bench` runs it in release mode and prints a table of nanoseconds
 //! per firing; `just bench --json PATH` also writes the figures as JSON, a
@@ -130,6 +132,8 @@ enum Case {
     UnderWayTokens,
     /// The same at a quantitative place.
     UnderWayAmount,
+    /// The same, the firing timed having no transition function.
+    UnderWayNoFunction,
     /// The same, where each firing reserved reads there.
     UnderWayReads,
 }
@@ -154,7 +158,7 @@ impl Carried {
 }
 
 impl Case {
-    const ALL: [Case; 21] = [
+    const ALL: [Case; 22] = [
         Case::Run,
         Case::Step,
         Case::Fire,
@@ -175,6 +179,7 @@ impl Case {
         Case::CarryingRun(Carried::HundredBy10),
         Case::UnderWayTokens,
         Case::UnderWayAmount,
+        Case::UnderWayNoFunction,
         Case::UnderWayReads,
     ];
 
@@ -200,6 +205,7 @@ impl Case {
             Case::CarryingRun(Carried::HundredBy10) => "run-100x10",
             Case::UnderWayTokens => "under-way-tokens",
             Case::UnderWayAmount => "under-way-amount",
+            Case::UnderWayNoFunction => "under-way-no-function",
             Case::UnderWayReads => "under-way-reads",
         }
     }
@@ -232,6 +238,7 @@ impl Case {
             }
             Case::UnderWayTokens => "fire at a place of tokens where firings are reserved",
             Case::UnderWayAmount => "fire at a quantitative place where firings are reserved",
+            Case::UnderWayNoFunction => "the same, of a transition with no transition function",
             Case::UnderWayReads => "the same, where each firing reserved reads there",
         }
     }
@@ -256,7 +263,10 @@ impl Case {
     fn is_under_way(self) -> bool {
         matches!(
             self,
-            Case::UnderWayTokens | Case::UnderWayAmount | Case::UnderWayReads
+            Case::UnderWayTokens
+                | Case::UnderWayAmount
+                | Case::UnderWayNoFunction
+                | Case::UnderWayReads
         )
     }
 
@@ -617,12 +627,14 @@ fn under_way_net(case: Case, reserved: u64) -> (Net, TransitionId) {
             .waits_for_launch()
             .inline()
             .id();
-        let turn = b
-            .transition("Turn", (), (), || {})
-            .amount_arc(tank.take(1.0).named("taken"))
-            .amount_arc(tank.put(1.0).named("back"))
-            .inline()
-            .id();
+        let (taken, back) = (tank.take(1.0).named("taken"), tank.put(1.0).named("back"));
+        let turn = if case == Case::UnderWayNoFunction {
+            let mut turn = b.transition_no_function("Turn");
+            turn.amount_arc(taken).amount_arc(back).id()
+        } else {
+            let mut turn = b.transition("Turn", (), (), || {});
+            turn.amount_arc(taken).amount_arc(back).inline().id()
+        };
         (hold, turn)
     };
     let mut net = b.build().expect("the tank builds");

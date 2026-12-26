@@ -329,19 +329,27 @@ pub(crate) type ErasedFuture =
 pub(crate) type ErasedAsyncFn = Arc<dyn Fn(OwnedInputs) -> ErasedFuture + Send + Sync>;
 
 /// A transition's function, as its slot keeps it: one called on a thread
-/// or inline, or an async one, whose call gives work for an executor.
+/// or inline, an async one, whose call gives work for an executor, or none.
 #[derive(Clone)]
 pub(crate) enum Function {
     /// Called, and its value is the firing's outcome.
     Called(ErasedFn),
     /// Called, and its future, run to its end by a task, is.
     Awaited(ErasedAsyncFn),
+    /// No function: a firing only moves what its arcs declare, and lands as an
+    /// inline one's does, with no result.
+    None,
 }
 
 impl Function {
     /// Whether it is async.
     pub(crate) fn is_async(&self) -> bool {
         matches!(self, Function::Awaited(_))
+    }
+
+    /// Whether there is none.
+    pub(crate) fn is_none(&self) -> bool {
+        matches!(self, Function::None)
     }
 }
 

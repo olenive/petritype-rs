@@ -735,6 +735,8 @@ pub use topology::{Topology, TopologyPlace, TopologyTransition};
 pub use transition::{
     Abandoned, Batch, Counts, ExternalState, Runs, TransitionBuilder, TransitionInfo,
 };
+#[doc(hidden)]
+pub use transition::{NoFunction, WithFunction};
 pub use transition_fn::{
     Accepts, AsyncTransitionFn, IntoOutcome, IntoTokens, OutputPlaces, PositionalOutputs,
     TransitionFn, marker,

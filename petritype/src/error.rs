@@ -4076,6 +4076,21 @@ pub enum NetError {
         /// The number refused.
         value: f64,
     },
+    /// A [`launch`](crate::Net::launch) was handed a value for a firing whose
+    /// transition has no transition function to hand it to. Nothing changed:
+    /// the firing stays reserved. Hidden: its name is not settled.
+    #[doc(hidden)]
+    #[error(
+        "launching {} hands a value, and transition {name:?} has no transition function to hand \
+         it to: launch it with no value",
+        .firing.map_or_else(|| format!("{name:?}"), |firing| format!("firing {firing}"))
+    )]
+    LaunchValueForNoFunction {
+        transition: TransitionId,
+        name: String,
+        /// The firing the launch named, `None` where it named the transition.
+        firing: Option<FiringId>,
+    },
     /// [`advance`](crate::Net::advance) or
     /// [`set_clock_rate`](crate::Net::set_clock_rate) asked of the real
     /// clock, which follows the time of day and is moved by nobody.

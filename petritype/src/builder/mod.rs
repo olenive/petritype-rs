@@ -1668,12 +1668,65 @@ impl NetBuilder {
         )
     }
 
+    /// Declares a transition with no transition function: one that only moves
+    /// what its arcs declare. It takes from a quantitative place or puts into
+    /// one ([`amount_arc`](TransitionBuilder::amount_arc)), produces no token,
+    /// and leaves no amount to a function.
+    ///
+    /// Its firing takes no thread and lands within the call that launches it,
+    /// in a step after the step's last launch, as an
+    /// [inline](TransitionBuilder::inline) one's does. It cannot fail, so what
+    /// goes with a function does not compile on it: a real-time limit, a
+    /// deadline, tries and a wait between them, a switch-off when failed, a
+    /// share of a thread, and inline. What the net sets of these says nothing
+    /// of it. It may wait for its launch, which then hands no value.
+    ///
+    /// ```
+    /// use petritype::NetBuilder;
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let well = b.quantitative_place::<f64>("Well");
+    /// b.seed_amount(well, 10.0);
+    /// let butt = b.quantitative_place::<f64>("Butt");
+    /// b.capacity(butt, 7.0);
+    /// let pump = b
+    ///     .transition_no_function("Pump")
+    ///     .amount_arc(well.take(2.0).named("out_of"))
+    ///     .amount_arc(butt.put(2.0).named("into"))
+    ///     .id();
+    /// let mut net = b.build()?;
+    /// net.fire(pump)?;
+    /// assert_eq!((net.level(well).amount, net.level(butt).amount), (8.0, 2.0));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::AmountArcsRefused`] from [`build`](NetBuilder::build) for
+    /// one none of whose arcs takes or puts an amount, and for an arc that
+    /// declares a [reach](crate::TakeArc::reaching), there being no function to
+    /// change a net it takes.
+    pub fn transition_no_function(
+        &mut self,
+        name: impl Into<String>,
+    ) -> TransitionBuilder<'_, crate::transition::NoFunction> {
+        let declared = self.declare(
+            name.into(),
+            &(),
+            &(),
+            (Vec::new(), None),
+            (Function::None, None),
+        );
+        declared.builder.transition_slot(declared.id).inline = true;
+        declared
+    }
+
     /// The declaration of a transition, written once for both forms of its
     /// function: its arcs, parameters and outputs read off `inputs` and
     /// `outputs`, beside its function, wrapped, what the type of its
     /// outcome tells of its outputs, and its placement function's name and
     /// type, if it has one.
-    fn declare<Arcs: InputArcs, Outputs: OutputPlaces>(
+    fn declare<Arcs: InputArcs, Outputs: OutputPlaces, F>(
         &mut self,
         name: String,
         inputs: &Arcs,
@@ -1683,7 +1736,7 @@ impl NetBuilder {
             Option<(String, std::any::TypeId)>,
         ),
         (function, problem): (Function, Option<crate::erased::RoutingProblem>),
-    ) -> TransitionBuilder<'_> {
+    ) -> TransitionBuilder<'_, F> {
         let mut described = Vec::new();
         ArcTupleSealed::describe(inputs, &mut described);
         let mut arcs = Vec::with_capacity(described.len());
@@ -1809,7 +1862,11 @@ impl NetBuilder {
             wait_between_tries: None,
             switched_off_when_failed: None,
         });
-        TransitionBuilder { builder: self, id }
+        TransitionBuilder {
+            builder: self,
+            id,
+            function: std::marker::PhantomData,
+        }
     }
 
     /// Declares a control: a widget a viewer shows, with the function a press
@@ -2220,26 +2277,36 @@ impl NetBuilder {
     /// The handle holds the builder rather than the slot so that the borrow
     /// is one `&mut NetBuilder`, which is what lets the chain in DESIGN §5
     /// read as it does; this is how it reaches back in.
-    /// Adds an inhibitor arc to a transition already declared, after its
-    /// other input arcs: [`TransitionBuilder::inhibitor`]. It fills no
-    /// argument of the transition function, so `args` is left as it is.
-    pub(crate) fn record_inhibitor(
-        &mut self,
-        id: TransitionId,
-        name: String,
-        place: PlaceId,
-        net: NetId,
-        kind: crate::arc::ArcKind,
-        filter: Option<crate::filter::Filter>,
-    ) {
-        self.index_of_erased(place, net, "inhibitor");
+    /// Adds the input arc `spec` describes to a transition already declared,
+    /// after its other input arcs, for the builder's `method`:
+    /// [`TransitionBuilder::inhibitor`], whose arc fills no argument of the
+    /// transition function, so that `args` is left as it is, and
+    /// [`TransitionBuilder::input_arc`], whose tokens a firing takes or reads
+    /// as those of an argument.
+    pub(crate) fn record_input(&mut self, id: TransitionId, spec: InputSpec, method: &str) {
+        let InputSpec::Arc {
+            name,
+            place,
+            kind,
+            net,
+            filter,
+            reaches: reach,
+            cancels_reserved,
+        } = spec
+        else {
+            unreachable!("a named arc describes an arc")
+        };
+        self.index_of_erased(place, net, method);
         let slot = self.transition_slot(id);
+        if !kind.inhibits() {
+            slot.args.push(ArgSource::Arc(slot.inputs.len()));
+        }
         slot.inputs.push((place, kind));
         slot.input_names.push(name);
         slot.filters.push(filter);
-        slot.cancels_reserved.push(false);
+        slot.cancels_reserved.push(cancels_reserved);
         let mut reaches = slot.reaches.to_vec();
-        reaches.push(Vec::new());
+        reaches.push(reach);
         slot.reaches = reaches.into();
         slot.shared = crate::sharing::shared_arcs(&slot.inputs);
     }

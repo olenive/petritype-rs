@@ -1,0 +1,185 @@
+error[E0599]: no method named `real_time_limit` found for struct `TransitionBuilder<'_, petritype::NoFunction>` in the current scope
+  --> tests/ui/fail_transition_with_no_function.rs:15:38
+   |
+15 |     b.transition_no_function("Pump").real_time_limit(hour);
+   |                                      ^^^^^^^^^^^^^^^ method not found in `TransitionBuilder<'_, petritype::NoFunction>`
+   |
+   = note: the method was found for `TransitionBuilder<'_>`
+
+error[E0599]: no method named `net_time_deadline` found for struct `TransitionBuilder<'_, petritype::NoFunction>` in the current scope
+  --> tests/ui/fail_transition_with_no_function.rs:16:38
+   |
+16 |     b.transition_no_function("Pump").net_time_deadline(Timing::after(hour));
+   |                                      ^^^^^^^^^^^^^^^^^ method not found in `TransitionBuilder<'_, petritype::NoFunction>`
+   |
+   = note: the method was found for `TransitionBuilder<'_>`
+
+error[E0599]: no method named `tries` found for struct `TransitionBuilder<'_, petritype::NoFunction>` in the current scope
+  --> tests/ui/fail_transition_with_no_function.rs:17:38
+   |
+17 |     b.transition_no_function("Pump").tries(3);
+   |                                      ^^^^^ method not found in `TransitionBuilder<'_, petritype::NoFunction>`
+   |
+   = note: the method was found for `TransitionBuilder<'_>`
+
+error[E0599]: no method named `wait_between_tries` found for struct `TransitionBuilder<'_, petritype::NoFunction>` in the current scope
+  --> tests/ui/fail_transition_with_no_function.rs:18:38
+   |
+18 |     b.transition_no_function("Pump").wait_between_tries(Timing::after(hour));
+   |                                      ^^^^^^^^^^^^^^^^^^ method not found in `TransitionBuilder<'_, petritype::NoFunction>`
+   |
+   = note: the method was found for `TransitionBuilder<'_>`
+
+error[E0599]: no method named `switched_off_when_failed` found for struct `TransitionBuilder<'_, petritype::NoFunction>` in the current scope
+  --> tests/ui/fail_transition_with_no_function.rs:19:38
+   |
+19 |     b.transition_no_function("Pump").switched_off_when_failed(true);
+   |                                      ^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `TransitionBuilder<'_, petritype::NoFunction>`
+   |
+   = note: the method was found for `TransitionBuilder<'_>`
+
+error[E0599]: no method named `per_thread` found for struct `TransitionBuilder<'_, petritype::NoFunction>` in the current scope
+  --> tests/ui/fail_transition_with_no_function.rs:20:38
+   |
+20 |     b.transition_no_function("Pump").per_thread(4);
+   |                                      ^^^^^^^^^^ method not found in `TransitionBuilder<'_, petritype::NoFunction>`
+   |
+   = note: the method was found for `TransitionBuilder<'_>`
+
+error[E0599]: no method named `inline` found for struct `TransitionBuilder<'_, petritype::NoFunction>` in the current scope
+  --> tests/ui/fail_transition_with_no_function.rs:21:38
+   |
+21 |     b.transition_no_function("Pump").inline();
+   |                                      ^^^^^^ method not found in `TransitionBuilder<'_, petritype::NoFunction>`
+   |
+   = note: the method was found for `TransitionBuilder<'_>`
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_transition_with_no_function.rs:23:49
+   |
+23 |     b.transition_no_function("Pump").amount_arc(slips.named("slip"));
+   |                                      ---------- ^^^^^^^^^^^^^^^^^^^ expected `NamedArc<FixedAmountArc<_>>`, found `OutputArc<u32>`
+   |                                      |
+   |                                      arguments to this method are incorrect
+   |
+   = note: expected struct `NamedArc<petritype::FixedAmountArc<_>>`
+              found struct `OutputArc<u32>`
+note: method defined here
+  --> src/amount_arcs.rs
+   |
+   | impl<F> TransitionBuilder<'_, F> {
+...
+   |     pub fn amount_arc<Q: Quantity>(&mut self, arc: NamedArc<FixedAmountArc<Q>>) -> &mut Self {
+   |            ^^^^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_transition_with_no_function.rs:24:48
+   |
+24 |     b.transition_no_function("Pump").input_arc(TakeArc::new(slips));
+   |                                      --------- ^^^^^^^^^^^^^^^^^^^ expected `NamedArc<_>`, found `TakeArc<u32>`
+   |                                      |
+   |                                      arguments to this method are incorrect
+   |
+   = note: expected struct `NamedArc<_>`
+              found struct `TakeArc<u32>`
+note: method defined here
+  --> src/transition.rs
+   |
+   | impl TransitionBuilder<'_, NoFunction> {
+...
+   |     pub fn input_arc<A>(&mut self, arc: crate::NamedArc<A>) -> &mut Self
+   |            ^^^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_transition_with_no_function.rs:25:48
+   |
+25 |     b.transition_no_function("Pump").input_arc(Param::<i64>::named("gain"));
+   |                                      --------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `NamedArc<_>`, found `Param<i64>`
+   |                                      |
+   |                                      arguments to this method are incorrect
+   |
+   = note: expected struct `NamedArc<_>`
+              found struct `Param<i64>`
+note: method defined here
+  --> src/transition.rs
+   |
+   | impl TransitionBuilder<'_, NoFunction> {
+...
+   |     pub fn input_arc<A>(&mut self, arc: crate::NamedArc<A>) -> &mut Self
+   |            ^^^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_transition_with_no_function.rs:26:48
+   |
+26 |     b.transition_no_function("Pump").input_arc(Amount::<i64>::named("water"));
+   |                                      --------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `NamedArc<_>`, found `Amount<i64>`
+   |                                      |
+   |                                      arguments to this method are incorrect
+   |
+   = note: expected struct `NamedArc<_>`
+              found struct `Amount<i64>`
+note: method defined here
+  --> src/transition.rs
+   |
+   | impl TransitionBuilder<'_, NoFunction> {
+...
+   |     pub fn input_arc<A>(&mut self, arc: crate::NamedArc<A>) -> &mut Self
+   |            ^^^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_transition_with_no_function.rs:27:48
+   |
+27 |     b.transition_no_function("Pump").input_arc(AskFiring);
+   |                                      --------- ^^^^^^^^^ expected `NamedArc<_>`, found `AskFiring`
+   |                                      |
+   |                                      arguments to this method are incorrect
+   |
+   = note: expected struct `NamedArc<_>`
+              found struct `AskFiring`
+note: method defined here
+  --> src/transition.rs
+   |
+   | impl TransitionBuilder<'_, NoFunction> {
+...
+   |     pub fn input_arc<A>(&mut self, arc: crate::NamedArc<A>) -> &mut Self
+   |            ^^^^^^^^^
+
+error[E0277]: `petritype::FixedAmountArc<i64>` is no input of the transition function
+  --> tests/ui/fail_transition_with_no_function.rs:28:48
+   |
+28 |     b.transition_no_function("Pump").input_arc(well.take(1).named("water"));
+   |                                      --------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^ not an input the transition function is handed
+   |                                      |
+   |                                      required by a bound introduced by this call
+   |
+   = help: the trait `petritype::wiring::ArcSealed` is not implemented for `petritype::FixedAmountArc<i64>`
+   = note: an `InhibitorArc` hands the transition function nothing, so it is no input: add it on the transition, `.inhibitor(InhibitorArc::new(p).named("none_waiting"))`
+   = note: an arc that moves an amount stands beside the tuple: add it on the transition, `.amount_arc(vat.take(0.5).named("syrup"))`, and where the transition function wants its number, ask with `Amount::<f64>::named("syrup")` here
+   = help: the following other types implement trait `petritype::wiring::ArcSealed`:
+             Amount<Q>
+             AskFiring
+             ListOf<ReadArc<T>>
+             ListOf<TakeArc<T>>
+             NamedArc<A>
+             Param<T>
+             ReadArc<T>
+             ResetArc<T>
+           and $N others
+   = note: required for `NamedArc<petritype::FixedAmountArc<i64>>` to implement `InputArc`
+note: required by a bound in `TransitionBuilder::<'_, petritype::NoFunction>::input_arc`
+  --> src/transition.rs
+   |
+   | impl TransitionBuilder<'_, NoFunction> {
+...
+   |     pub fn input_arc<A>(&mut self, arc: crate::NamedArc<A>) -> &mut Self
+   |     where
+   |         crate::NamedArc<A>: crate::InputArc,
+   |                             ^^^^^^^^^^^^^^^ required by this bound in `TransitionBuilder::<'_, NoFunction>::input_arc`
+
+error[E0599]: no method named `input_arc` found for struct `TransitionBuilder<'_>` in the current scope
+  --> tests/ui/fail_transition_with_no_function.rs:31:41
+   |
+31 |     b.transition("Pour", (), (), || ()).input_arc(TakeArc::new(slips).named("slip"));
+   |                                         ^^^^^^^^^ method not found in `TransitionBuilder<'_>`
+   |
+   = note: the method was found for `TransitionBuilder<'_, petritype::NoFunction>`

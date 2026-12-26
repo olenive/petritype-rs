@@ -245,7 +245,8 @@ pub(crate) struct TransitionSlot {
     /// transition in no group. Only drawings read it.
     pub(crate) group: Option<u32>,
     /// Whether its transition function runs on the thread that runs the
-    /// firing, rather than on another ([`TransitionBuilder::inline`]).
+    /// firing, rather than on another ([`TransitionBuilder::inline`]); so
+    /// does a firing with no function, which has nothing to run.
     pub(crate) inline: bool,
     /// Whether its firings wait to be launched once reserved
     /// ([`TransitionBuilder::waits_for_launch`]).
@@ -384,7 +385,9 @@ impl TransitionSlot {
 
     /// How its function runs.
     pub(crate) fn runs(&self) -> Runs {
-        if self.function.is_async() {
+        if self.function.is_none() {
+            Runs::None
+        } else if self.function.is_async() {
             Runs::Async
         } else if self.inline {
             Runs::Inline
@@ -419,8 +422,12 @@ impl TransitionSlot {
         Some(self.flights.remove(at))
     }
 
-    /// The real-time limit its firings keep to, once the net is built.
+    /// The real-time limit its firings keep to, once the net is built: the
+    /// longest length there is where it has no function to limit.
     pub(crate) fn limit(&self) -> Duration {
+        if self.function.is_none() {
+            return Duration::MAX;
+        }
         self.real_time_limit
             .unwrap_or(crate::DEFAULT_REAL_TIME_LIMIT)
     }
@@ -842,6 +849,11 @@ pub enum Runs {
     /// As a task of the program's executor, taking no thread
     /// ([`NetBuilder::transition_async`](crate::NetBuilder::transition_async)).
     Async,
+    /// Not at all: the transition has no transition function
+    /// ([`NetBuilder::transition_no_function`](crate::NetBuilder::transition_no_function)).
+    /// Hidden: no net that has one is sent over the wire yet.
+    #[doc(hidden)]
+    None,
 }
 
 /// A function the engine abandoned that has not returned, as
@@ -1153,7 +1165,8 @@ pub struct TransitionInfo<'a> {
     /// How its function runs: on a thread of its own, inline on the thread
     /// of the call that launches it ([`TransitionBuilder::inline`]), or as
     /// a task of the program's executor, async
-    /// ([`NetBuilder::transition_async`](crate::NetBuilder::transition_async)).
+    /// ([`NetBuilder::transition_async`](crate::NetBuilder::transition_async)),
+    /// or not at all, where the transition has none.
     pub runs: Runs,
     /// Whether its firings wait to be launched once reserved
     /// ([`TransitionBuilder::waits_for_launch`]).
@@ -1161,7 +1174,8 @@ pub struct TransitionInfo<'a> {
     /// The real time one of its firings may take, from its launch until its
     /// transition function returns: its own, else its net's default, else
     /// [`DEFAULT_REAL_TIME_LIMIT`](crate::DEFAULT_REAL_TIME_LIMIT)
-    /// ([`TransitionBuilder::real_time_limit`]).
+    /// ([`TransitionBuilder::real_time_limit`]); [`Duration::MAX`] for a
+    /// transition with no transition function, which has nothing to limit.
     pub real_time_limit: Duration,
     /// What one of its functions reads that the net does not hold, if it
     /// declared that ([`TransitionBuilder::reads_external_state`]).
@@ -1266,13 +1280,77 @@ impl ExternalState {
 /// function returns. It is a method on the transition function instead:
 /// [`PlacementFunction::placement_function`](crate::PlacementFunction::placement_function),
 /// applied before `transition()` is called.
-pub struct TransitionBuilder<'a> {
+///
+/// `F` tells whether the transition has a transition function, and is left out
+/// where one is written, `TransitionBuilder<'_>`: a transition declared with
+/// [none](crate::NetBuilder::transition_no_function) has only the options that
+/// say what it moves, when it is enabled and which fires first.
+pub struct TransitionBuilder<'a, F = WithFunction> {
     /// The builder to write the options into.
     pub(crate) builder: &'a mut crate::NetBuilder,
     pub(crate) id: TransitionId,
+    pub(crate) function: std::marker::PhantomData<fn() -> F>,
 }
 
-impl TransitionBuilder<'_> {
+/// Of a [`TransitionBuilder`]: its transition has a transition function.
+/// Hidden: its name is not settled.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum WithFunction {}
+
+/// Of a [`TransitionBuilder`]: its transition has no transition function.
+/// Hidden: its name is not settled.
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum NoFunction {}
+
+impl TransitionBuilder<'_, NoFunction> {
+    /// Gives a transition with no transition function an input arc of tokens:
+    /// one that takes them, reads them or surveys them, named last, as in the
+    /// tuple of a transition with a function. Its input arcs stand in the order
+    /// of the calls.
+    ///
+    /// ```
+    /// use petritype::{NetBuilder, TakeArc};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let orders = b.place::<u32>("Orders");
+    /// b.seed(orders, [7]);
+    /// let keg = b.quantitative_place::<f64>("Keg");
+    /// b.seed_amount(keg, 5.0);
+    /// let serve = b
+    ///     .transition_no_function("Serve")
+    ///     .input_arc(TakeArc::new(orders).named("order"))
+    ///     .amount_arc(keg.take(0.5).named("beer"))
+    ///     .id();
+    /// let mut net = b.build()?;
+    /// net.fire(serve)?;
+    /// assert_eq!((net.count(orders.id()), net.level(keg).amount), (0, 4.5));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// What a function alone is handed, a [`Param`](crate::Param), an
+    /// [`Amount`](crate::Amount) or its own firing, does not compile here.
+    /// Hidden: its name is not settled.
+    ///
+    /// # Panics
+    ///
+    /// If the arc's place came from another net, as for every arc.
+    #[doc(hidden)]
+    pub fn input_arc<A>(&mut self, arc: crate::NamedArc<A>) -> &mut Self
+    where
+        crate::NamedArc<A>: crate::InputArc,
+    {
+        let mut described = Vec::with_capacity(1);
+        crate::sealed::ArcSealed::describe(&arc, &mut described);
+        for spec in described {
+            self.builder.record_input(self.id, spec, "input_arc");
+        }
+        self
+    }
+}
+
+impl<F> TransitionBuilder<'_, F> {
     /// The id of the transition just declared, for the read API, events,
     /// launching and landing. Only needed if something later names this
     /// transition.
@@ -1317,18 +1395,11 @@ impl TransitionBuilder<'_> {
     ///
     /// If the arc's place came from another net, as for every arc.
     pub fn inhibitor<T>(&mut self, arc: crate::NamedArc<crate::InhibitorArc<T>>) -> &mut Self {
-        let crate::arc::InputSpec::Arc {
-            place,
-            kind,
-            net,
-            filter,
-            ..
-        } = arc.arc().spec()
-        else {
-            unreachable!("an inhibitor arc describes an arc")
-        };
-        self.builder
-            .record_inhibitor(self.id, arc.name().to_owned(), place, net, kind, filter);
+        let mut spec = arc.arc().spec();
+        if let crate::arc::InputSpec::Arc { name, .. } = &mut spec {
+            arc.name().clone_into(name);
+        }
+        self.builder.record_input(self.id, spec, "inhibitor");
         self
     }
 
@@ -1477,48 +1548,6 @@ impl TransitionBuilder<'_> {
         self
     }
 
-    /// Runs this transition function on the thread that launches its
-    /// firing, within the launch, rather than on another: inside
-    /// [`fire`](crate::Net::fire), [`step`](crate::Net::step), a press or a
-    /// run. A `fire` or a `step` lands it before it returns.
-    ///
-    /// For a function that must run on that thread: one that touches state
-    /// tied to it, or that must not pay for the hand-over to another. Its
-    /// real-time limit is checked when it returns, since nothing else can
-    /// watch it: a late result is refused and the firing fails as
-    /// [timed out](crate::FailureKind::TimedOut), and a function that never
-    /// returns holds the program. In a browser, which has no threads, only
-    /// an inline transition can launch, or an async one, on an executor of
-    /// the calling thread
-    /// ([`Spawner::on_calling_thread`](crate::Spawner::on_calling_thread)).
-    ///
-    /// ```
-    /// # use petritype::{Lent, NetBuilder, TakeArc};
-    /// let mut b = NetBuilder::new();
-    /// let inbox = b.place::<u32>("Inbox");
-    /// let out = b.place::<std::thread::ThreadId>("Out");
-    /// b.seed(inbox, [1]);
-    /// b.transition("Here", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |_: Lent<u32>| {
-    ///     (std::thread::current().id(),)
-    /// })
-    /// .inline();
-    /// let mut net = b.build()?;
-    /// net.fire(None)?;
-    /// let (ran, _) = net.tokens(out.id()).next().unwrap();
-    /// assert_eq!(net.token(out.id(), ran), Some(&std::thread::current().id()));
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::AsyncRefused`](crate::BuildError::AsyncRefused) from
-    /// [`build`](crate::NetBuilder::build) on an async function, which is
-    /// never inline.
-    pub fn inline(&mut self) -> &mut Self {
-        self.builder.transition_slot(self.id).inline = true;
-        self
-    }
-
     /// Declares that its firings wait to be launched: when it is chosen, by
     /// a [`fire`](crate::Net::fire), a [`step`](crate::Net::step), a run, a
     /// fire control or a deep step, its firing is reserved, its tokens held
@@ -1577,126 +1606,6 @@ impl TransitionBuilder<'_> {
     /// ```
     pub fn waits_for_launch(&mut self) -> &mut Self {
         self.builder.transition_slot(self.id).waits_for_launch = true;
-        self
-    }
-
-    /// Gives this transition its own real-time limit: the real time one of its
-    /// firings may take, counted from its launch until its transition
-    /// function returns, whatever happens in between. A result that waits
-    /// to be landed is not late. Without one, the transition keeps to its
-    /// net's default
-    /// ([`NetBuilder::real_time_limit`](crate::NetBuilder::real_time_limit)),
-    /// or else to
-    /// [`DEFAULT_REAL_TIME_LIMIT`](crate::DEFAULT_REAL_TIME_LIMIT).
-    ///
-    /// A firing that runs out of it fails as
-    /// [timed out](crate::FailureKind::TimedOut): its tokens go back with
-    /// their ids, and a run stops. A function on a thread cannot be
-    /// stopped: one that has not returned is abandoned, its result and
-    /// every write it tries into a net refused, and until it returns the
-    /// net and every net inside it launch nothing
-    /// ([`Net::abandoned`](crate::Net::abandoned)); an async one is
-    /// stopped ([`transition_async`](crate::NetBuilder::transition_async)).
-    /// A second call replaces the first.
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::InvalidRealTimeLimit`](crate::BuildError::InvalidRealTimeLimit)
-    /// from [`build`](crate::NetBuilder::build) for a limit of zero, or one
-    /// the clock cannot count to, which is no limit.
-    pub fn real_time_limit(&mut self, limit: Duration) -> &mut Self {
-        self.builder.transition_slot(self.id).real_time_limit = Some(limit);
-        self
-    }
-
-    /// Gives this transition its own number of tries: how many times the
-    /// function of one of its firings may be started, 1 or more. A try
-    /// whose function fails, or runs out of its real-time limit, is followed
-    /// by the next while tries remain, after the
-    /// [wait between tries](TransitionBuilder::wait_between_tries): the
-    /// same firing, with the same id, tokens, binding and launch value,
-    /// holding its tokens and its room until it lands or fails. Without
-    /// one, the transition keeps to its net's
-    /// ([`NetBuilder::tries`](crate::NetBuilder::tries)), else 1. A second
-    /// call replaces the first.
-    ///
-    /// Never tried again: a firing cancelled, one past its net-time
-    /// deadline, one whose deadline or wait between tries failed
-    /// ([`FailureKind::NetFunction`](crate::FailureKind::NetFunction)), and
-    /// one whose result cannot be placed. A failed try leaves nothing
-    /// behind: nothing it produced or wrote lands.
-    ///
-    /// ```
-    /// use std::time::{Duration, SystemTime};
-    /// use petritype::{Clock, Lent, NetBuilder, TakeArc};
-    ///
-    /// let nine = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    /// let mut b = NetBuilder::new();
-    /// b.clock(Clock::simulated(nine));
-    /// let orders = b.place::<u32>("Orders");
-    /// b.seed(orders, [7]);
-    /// let charge = b
-    ///     .transition("Charge", (TakeArc::new(orders).named("order"),), (), |_: Lent<u32>| {
-    ///         Err::<(), _>(std::fmt::Error)
-    ///     })
-    ///     .inline()
-    ///     .tries(2)
-    ///     .id();
-    /// let mut net = b.build()?;
-    /// let firing = net.fire(charge)?.expect("named");
-    /// assert!(firing.is_between_tries(), "its first try failed");
-    /// assert_eq!(net.next_due(), Some(nine + Duration::from_secs(1)));
-    /// net.advance()?;
-    /// net.catch_up()?;
-    /// assert!(firing.outcome().is_some_and(|outcome| outcome.failure().is_some()));
-    /// assert_eq!(net.count(orders.id()), 1, "the order is back once the firing failed");
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::InvalidTries`](crate::BuildError::InvalidTries) from
-    /// [`build`](crate::NetBuilder::build) for 0 tries.
-    pub fn tries(&mut self, tries: u32) -> &mut Self {
-        self.builder.transition_slot(self.id).tries = Some(tries);
-        self
-    }
-
-    /// Gives this transition its own wait between two tries of a firing: a
-    /// [timing](crate::timing) on the net's clock, handed the instant the
-    /// try was found failed, as its start, and the number of that try,
-    /// which answers the instant the next is due. A standard timing,
-    /// [`Timing::doubling`](crate::Timing::doubling), or a
-    /// [`Timing::wait_function`](crate::Timing::wait_function). Without one,
-    /// the transition keeps to its net's
-    /// ([`NetBuilder::wait_between_tries`](crate::NetBuilder::wait_between_tries)),
-    /// else doubling from 1 second. A second call replaces the first.
-    ///
-    /// # Errors
-    ///
-    /// From [`build`](crate::NetBuilder::build):
-    /// [`BuildError::WaitWithoutTries`](crate::BuildError::WaitWithoutTries)
-    /// for a transition of 1 try, and
-    /// [`BuildError::WaitRefused`](crate::BuildError::WaitRefused) for a
-    /// wait that cannot be one.
-    pub fn wait_between_tries(&mut self, wait: impl Into<crate::timing::Timing>) -> &mut Self {
-        self.builder.transition_slot(self.id).wait_between_tries = Some(wait.into());
-        self
-    }
-
-    /// Says whether the failure of one of its firings switches this
-    /// transition off: once its last try has failed, or at once for a
-    /// failure not tried again, a cancel excepted. The switch is made in
-    /// the same change, after the failure is told, and told as any switch
-    /// is; such a failure ends no run, and is counted as failed. The
-    /// transition stays off until it is switched on; its other firings
-    /// carry on. Without this, the transition keeps to its net's
-    /// ([`NetBuilder::switched_off_when_failed`](crate::NetBuilder::switched_off_when_failed)),
-    /// else false. A second call replaces the first.
-    pub fn switched_off_when_failed(&mut self, switched_off: bool) -> &mut Self {
-        self.builder
-            .transition_slot(self.id)
-            .switched_off_when_failed = Some(switched_off);
         self
     }
 
@@ -1770,57 +1679,6 @@ impl TransitionBuilder<'_> {
     /// function that asks for what the net's parameters cannot hand it.
     pub fn timing(&mut self, timing: impl Into<crate::timing::Timing>) -> &mut Self {
         self.builder.transition_slot(self.id).timing = Some(timing.into());
-        self
-    }
-
-    /// Gives this transition a net-time deadline: by when each of its
-    /// firings must have landed, on the net's clock. Declared with the
-    /// same [timing functions](crate::timing): handed the instant of a
-    /// firing's launch, it answers its deadline, worked out once, from the
-    /// parameters as they are then, and taken up to a whole millisecond,
-    /// never before the launch: `after(length)` is "within five minutes",
-    /// `daily_at` "by five o'clock". A transition without one has none,
-    /// and a net has no default for it. A second call replaces the first.
-    ///
-    /// The deadline is the first instant at which the firing is late: one
-    /// whose transition function has not returned when the clock reads it
-    /// has failed, of kind
-    /// [`DeadlinePassed`](crate::FailureKind::DeadlinePassed), as one that
-    /// runs out of its [real-time
-    /// limit](TransitionBuilder::real_time_limit) fails: its tokens put
-    /// back, and its transition function abandoned if it has not returned.
-    /// Both apply, and the one the net first finds passed ends it; where one
-    /// look finds both passed, the real-time limit is told. A deadline that
-    /// fails (answers nothing, panics, or answers an instant after the last
-    /// a clock keeps) fails the firing at its launch, before its transition
-    /// function starts, of kind
-    /// [`NetFunction`](crate::FailureKind::NetFunction)
-    /// ([`DeadlineFailed`](crate::DeadlineFailed)).
-    ///
-    /// ```
-    /// use std::time::{Duration, SystemTime};
-    /// use petritype::{Clock, NetBuilder, Timing};
-    ///
-    /// let nine = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    /// let mut b = NetBuilder::new();
-    /// b.clock(Clock::simulated(nine));
-    /// let ping = b
-    ///     .transition("Ping", (), (), || ())
-    ///     .net_time_deadline(Timing::after(Duration::from_secs(300)))
-    ///     .id();
-    /// let mut net = b.build()?;
-    /// let firing = net.fire(ping)?.expect("named");
-    /// assert_eq!(firing.deadline_at(), Some(nine + Duration::from_secs(300)));
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// [`BuildError::DeadlineRefused`](crate::BuildError::DeadlineRefused)
-    /// from [`build`](crate::NetBuilder::build), as
-    /// [`timing`](TransitionBuilder::timing) is refused.
-    pub fn net_time_deadline(&mut self, deadline: impl Into<crate::timing::Timing>) -> &mut Self {
-        self.builder.transition_slot(self.id).net_time_deadline = Some(deadline.into());
         self
     }
 
@@ -1984,6 +1842,225 @@ impl TransitionBuilder<'_> {
         });
         self
     }
+}
+
+/// What needs a transition function: how one runs, by when it ends, and what
+/// its failure leads to. A transition declared with none,
+/// [`NetBuilder::transition_no_function`](crate::NetBuilder::transition_no_function),
+/// has none of these.
+impl TransitionBuilder<'_> {
+    /// Runs this transition function on the thread that launches its
+    /// firing, within the launch, rather than on another: inside
+    /// [`fire`](crate::Net::fire), [`step`](crate::Net::step), a press or a
+    /// run. A `fire` or a `step` lands it before it returns.
+    ///
+    /// For a function that must run on that thread: one that touches state
+    /// tied to it, or that must not pay for the hand-over to another. Its
+    /// real-time limit is checked when it returns, since nothing else can
+    /// watch it: a late result is refused and the firing fails as
+    /// [timed out](crate::FailureKind::TimedOut), and a function that never
+    /// returns holds the program. In a browser, which has no threads, only
+    /// an inline transition can launch, or an async one, on an executor of
+    /// the calling thread
+    /// ([`Spawner::on_calling_thread`](crate::Spawner::on_calling_thread)).
+    ///
+    /// ```
+    /// # use petritype::{Lent, NetBuilder, TakeArc};
+    /// let mut b = NetBuilder::new();
+    /// let inbox = b.place::<u32>("Inbox");
+    /// let out = b.place::<std::thread::ThreadId>("Out");
+    /// b.seed(inbox, [1]);
+    /// b.transition("Here", (TakeArc::new(inbox).named("inbox"),), (out.named("out"),), |_: Lent<u32>| {
+    ///     (std::thread::current().id(),)
+    /// })
+    /// .inline();
+    /// let mut net = b.build()?;
+    /// net.fire(None)?;
+    /// let (ran, _) = net.tokens(out.id()).next().unwrap();
+    /// assert_eq!(net.token(out.id(), ran), Some(&std::thread::current().id()));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::AsyncRefused`](crate::BuildError::AsyncRefused) from
+    /// [`build`](crate::NetBuilder::build) on an async function, which is
+    /// never inline.
+    pub fn inline(&mut self) -> &mut Self {
+        self.builder.transition_slot(self.id).inline = true;
+        self
+    }
+
+    /// Gives this transition its own real-time limit: the real time one of its
+    /// firings may take, counted from its launch until its transition
+    /// function returns, whatever happens in between. A result that waits
+    /// to be landed is not late. Without one, the transition keeps to its
+    /// net's default
+    /// ([`NetBuilder::real_time_limit`](crate::NetBuilder::real_time_limit)),
+    /// or else to
+    /// [`DEFAULT_REAL_TIME_LIMIT`](crate::DEFAULT_REAL_TIME_LIMIT).
+    ///
+    /// A firing that runs out of it fails as
+    /// [timed out](crate::FailureKind::TimedOut): its tokens go back with
+    /// their ids, and a run stops. A function on a thread cannot be
+    /// stopped: one that has not returned is abandoned, its result and
+    /// every write it tries into a net refused, and until it returns the
+    /// net and every net inside it launch nothing
+    /// ([`Net::abandoned`](crate::Net::abandoned)); an async one is
+    /// stopped ([`transition_async`](crate::NetBuilder::transition_async)).
+    /// A second call replaces the first.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::InvalidRealTimeLimit`](crate::BuildError::InvalidRealTimeLimit)
+    /// from [`build`](crate::NetBuilder::build) for a limit of zero, or one
+    /// the clock cannot count to, which is no limit.
+    pub fn real_time_limit(&mut self, limit: Duration) -> &mut Self {
+        self.builder.transition_slot(self.id).real_time_limit = Some(limit);
+        self
+    }
+
+    /// Gives this transition its own number of tries: how many times the
+    /// function of one of its firings may be started, 1 or more. A try
+    /// whose function fails, or runs out of its real-time limit, is followed
+    /// by the next while tries remain, after the
+    /// [wait between tries](TransitionBuilder::wait_between_tries): the
+    /// same firing, with the same id, tokens, binding and launch value,
+    /// holding its tokens and its room until it lands or fails. Without
+    /// one, the transition keeps to its net's
+    /// ([`NetBuilder::tries`](crate::NetBuilder::tries)), else 1. A second
+    /// call replaces the first.
+    ///
+    /// Never tried again: a firing cancelled, one past its net-time
+    /// deadline, one whose deadline or wait between tries failed
+    /// ([`FailureKind::NetFunction`](crate::FailureKind::NetFunction)), and
+    /// one whose result cannot be placed. A failed try leaves nothing
+    /// behind: nothing it produced or wrote lands.
+    ///
+    /// ```
+    /// use std::time::{Duration, SystemTime};
+    /// use petritype::{Clock, Lent, NetBuilder, TakeArc};
+    ///
+    /// let nine = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    /// let mut b = NetBuilder::new();
+    /// b.clock(Clock::simulated(nine));
+    /// let orders = b.place::<u32>("Orders");
+    /// b.seed(orders, [7]);
+    /// let charge = b
+    ///     .transition("Charge", (TakeArc::new(orders).named("order"),), (), |_: Lent<u32>| {
+    ///         Err::<(), _>(std::fmt::Error)
+    ///     })
+    ///     .inline()
+    ///     .tries(2)
+    ///     .id();
+    /// let mut net = b.build()?;
+    /// let firing = net.fire(charge)?.expect("named");
+    /// assert!(firing.is_between_tries(), "its first try failed");
+    /// assert_eq!(net.next_due(), Some(nine + Duration::from_secs(1)));
+    /// net.advance()?;
+    /// net.catch_up()?;
+    /// assert!(firing.outcome().is_some_and(|outcome| outcome.failure().is_some()));
+    /// assert_eq!(net.count(orders.id()), 1, "the order is back once the firing failed");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::InvalidTries`](crate::BuildError::InvalidTries) from
+    /// [`build`](crate::NetBuilder::build) for 0 tries.
+    pub fn tries(&mut self, tries: u32) -> &mut Self {
+        self.builder.transition_slot(self.id).tries = Some(tries);
+        self
+    }
+
+    /// Gives this transition its own wait between two tries of a firing: a
+    /// [timing](crate::timing) on the net's clock, handed the instant the
+    /// try was found failed, as its start, and the number of that try,
+    /// which answers the instant the next is due. A standard timing,
+    /// [`Timing::doubling`](crate::Timing::doubling), or a
+    /// [`Timing::wait_function`](crate::Timing::wait_function). Without one,
+    /// the transition keeps to its net's
+    /// ([`NetBuilder::wait_between_tries`](crate::NetBuilder::wait_between_tries)),
+    /// else doubling from 1 second. A second call replaces the first.
+    ///
+    /// # Errors
+    ///
+    /// From [`build`](crate::NetBuilder::build):
+    /// [`BuildError::WaitWithoutTries`](crate::BuildError::WaitWithoutTries)
+    /// for a transition of 1 try, and
+    /// [`BuildError::WaitRefused`](crate::BuildError::WaitRefused) for a
+    /// wait that cannot be one.
+    pub fn wait_between_tries(&mut self, wait: impl Into<crate::timing::Timing>) -> &mut Self {
+        self.builder.transition_slot(self.id).wait_between_tries = Some(wait.into());
+        self
+    }
+
+    /// Says whether the failure of one of its firings switches this
+    /// transition off: once its last try has failed, or at once for a
+    /// failure not tried again, a cancel excepted. The switch is made in
+    /// the same change, after the failure is told, and told as any switch
+    /// is; such a failure ends no run, and is counted as failed. The
+    /// transition stays off until it is switched on; its other firings
+    /// carry on. Without this, the transition keeps to its net's
+    /// ([`NetBuilder::switched_off_when_failed`](crate::NetBuilder::switched_off_when_failed)),
+    /// else false. A second call replaces the first.
+    pub fn switched_off_when_failed(&mut self, switched_off: bool) -> &mut Self {
+        self.builder
+            .transition_slot(self.id)
+            .switched_off_when_failed = Some(switched_off);
+        self
+    }
+
+    /// Gives this transition a net-time deadline: by when each of its
+    /// firings must have landed, on the net's clock. Declared with the
+    /// same [timing functions](crate::timing): handed the instant of a
+    /// firing's launch, it answers its deadline, worked out once, from the
+    /// parameters as they are then, and taken up to a whole millisecond,
+    /// never before the launch: `after(length)` is "within five minutes",
+    /// `daily_at` "by five o'clock". A transition without one has none,
+    /// and a net has no default for it. A second call replaces the first.
+    ///
+    /// The deadline is the first instant at which the firing is late: one
+    /// whose transition function has not returned when the clock reads it
+    /// has failed, of kind
+    /// [`DeadlinePassed`](crate::FailureKind::DeadlinePassed), as one that
+    /// runs out of its [real-time
+    /// limit](TransitionBuilder::real_time_limit) fails: its tokens put
+    /// back, and its transition function abandoned if it has not returned.
+    /// Both apply, and the one the net first finds passed ends it; where one
+    /// look finds both passed, the real-time limit is told. A deadline that
+    /// fails (answers nothing, panics, or answers an instant after the last
+    /// a clock keeps) fails the firing at its launch, before its transition
+    /// function starts, of kind
+    /// [`NetFunction`](crate::FailureKind::NetFunction)
+    /// ([`DeadlineFailed`](crate::DeadlineFailed)).
+    ///
+    /// ```
+    /// use std::time::{Duration, SystemTime};
+    /// use petritype::{Clock, NetBuilder, Timing};
+    ///
+    /// let nine = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    /// let mut b = NetBuilder::new();
+    /// b.clock(Clock::simulated(nine));
+    /// let ping = b
+    ///     .transition("Ping", (), (), || ())
+    ///     .net_time_deadline(Timing::after(Duration::from_secs(300)))
+    ///     .id();
+    /// let mut net = b.build()?;
+    /// let firing = net.fire(ping)?.expect("named");
+    /// assert_eq!(firing.deadline_at(), Some(nine + Duration::from_secs(300)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::DeadlineRefused`](crate::BuildError::DeadlineRefused)
+    /// from [`build`](crate::NetBuilder::build), as
+    /// [`timing`](TransitionBuilder::timing) is refused.
+    pub fn net_time_deadline(&mut self, deadline: impl Into<crate::timing::Timing>) -> &mut Self {
+        self.builder.transition_slot(self.id).net_time_deadline = Some(deadline.into());
+        self
+    }
 
     /// Counts `calls` of this transition's function as one thread against
     /// the thread limit, 1 unless this says more: each transition function
@@ -2032,7 +2109,7 @@ impl TransitionBuilder<'_> {
     }
 }
 
-impl fmt::Debug for TransitionBuilder<'_> {
+impl<F> fmt::Debug for TransitionBuilder<'_, F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Deliberately not the whole builder: this is a handle to one
         // transition, and printing the net around it would bury that.

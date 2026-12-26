@@ -40,7 +40,15 @@ impl NetBuilder {
             });
         }
         let net_tries = self.tries.unwrap_or(1);
-        let tries_of = |slot: &crate::transition::TransitionSlot| slot.tries.unwrap_or(net_tries);
+        // A firing with no function cannot fail, whatever its net sets.
+        let tries_of = |slot: &crate::transition::TransitionSlot| {
+            let net_tries = if slot.function.is_none() {
+                1
+            } else {
+                net_tries
+            };
+            slot.tries.unwrap_or(net_tries)
+        };
         if let Some(slot) = self
             .transitions
             .iter()
@@ -89,7 +97,7 @@ impl NetBuilder {
         let net_wait = self.wait_between_tries.clone();
         let net_switch = self.switched_off_when_failed.unwrap_or(false);
         for slot in &mut self.transitions {
-            let tries = slot.tries.unwrap_or(net_tries);
+            let tries = tries_of(slot);
             slot.tries = Some(tries);
             slot.wait_between_tries = (tries > 1).then(|| {
                 slot.wait_between_tries
@@ -99,6 +107,7 @@ impl NetBuilder {
                         crate::timing::Timing::doubling(std::time::Duration::from_secs(1))
                     })
             });
+            let net_switch = net_switch && !slot.function.is_none();
             slot.switched_off_when_failed.get_or_insert(net_switch);
         }
         Ok(())

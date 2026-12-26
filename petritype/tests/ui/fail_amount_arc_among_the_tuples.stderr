@@ -100,7 +100,7 @@ error[E0308]: mismatched types
 note: method defined here
   --> src/amount_arcs.rs
    |
-   | impl TransitionBuilder<'_> {
+   | impl<F> TransitionBuilder<'_, F> {
 ...
    |     pub fn amount_arc<Q: Quantity>(&mut self, arc: NamedArc<FixedAmountArc<Q>>) -> &mut Self {
    |            ^^^^^^^^^^
@@ -118,7 +118,7 @@ error[E0308]: mismatched types
 note: method defined here
   --> src/amount_arcs.rs
    |
-   | impl TransitionBuilder<'_> {
+   | impl<F> TransitionBuilder<'_, F> {
 ...
    |     pub fn amount_arc<Q: Quantity>(&mut self, arc: NamedArc<FixedAmountArc<Q>>) -> &mut Self {
    |            ^^^^^^^^^^

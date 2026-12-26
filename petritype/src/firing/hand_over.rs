@@ -1518,14 +1518,18 @@ impl Work {
             Some(ErasedOutcome::Err(Arc::new(failed)))
         } else {
             watch.begin().then(|| {
-                let Function::Called(function) = &function else {
-                    unreachable!(
+                let returned = match &function {
+                    Function::Called(function) => {
+                        let args = loans(args, &taken, &reads, net, id, &watch);
+                        call_function(function, args)
+                    }
+                    Function::None => ErasedOutcome::Ok(Vec::new()),
+                    Function::Awaited(_) => unreachable!(
                         "an async function runs in a task, and its firing ends without it \
                          where it starts in place"
-                    )
+                    ),
                 };
-                let args = loans(args, &taken, &reads, net, id, &watch);
-                let outcome = watch.finish(call_function(function, args), hold.as_deref());
+                let outcome = watch.finish(returned, hold.as_deref());
                 watch.keep_late_outcome(&outcome);
                 outcome
             })

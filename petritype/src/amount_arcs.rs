@@ -432,7 +432,7 @@ impl<Q: Quantity> QuantityRef<Q> {
     }
 }
 
-impl TransitionBuilder<'_> {
+impl<F> TransitionBuilder<'_, F> {
     /// Gives the transition an arc on a quantitative place, made by the
     /// place's handle: one that [takes](QuantityRef::take) a fixed amount,
     /// [reads](QuantityRef::read) one, [surveys](QuantityRef::survey) what is
@@ -1487,6 +1487,9 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot]) -> Vec<String> {
             })
             .collect()
     };
+    if slot.function.is_none() {
+        found.extend(refused_with_no_function(slot, amounts.as_deref(), &said));
+    }
     let inputs = slot.inputs.iter().map(|(place, _)| place);
     found.extend(of_tokens("input", inputs.zip(&slot.input_names).collect()));
     let arcs = amounts.iter().flat_map(|amounts| &amounts.arcs);
@@ -1545,6 +1548,37 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot]) -> Vec<String> {
     }
     slot.amounts = amounts;
     found
+}
+
+/// Why `slot`, which has no transition function, needs one: it moves no
+/// amount, or an arc of it declares a reach. The rest of what goes with a
+/// function does not compile on such a transition.
+fn refused_with_no_function(
+    slot: &TransitionSlot,
+    amounts: Option<&Amounts>,
+    said: &impl Fn(&str, &str, PlaceId) -> String,
+) -> Vec<String> {
+    let moves = |arc: &DeclaredAmount| matches!(arc.does, AmountArcDoes::Take | AmountArcDoes::Put);
+    let moves_none = !amounts.is_some_and(|amounts| amounts.arcs.iter().any(moves));
+    let moves_none = moves_none.then(|| {
+        format!(
+            "transition {:?} has no transition function, and none of its arcs takes or puts an \
+             amount: only one that moves an amount may have none",
+            slot.name
+        )
+    });
+    let arcs = slot.inputs.iter().zip(&slot.input_names);
+    let reaches = arcs
+        .zip(slot.reaches.iter())
+        .filter(|(_, reaches)| !reaches.is_empty())
+        .map(|(((place, _), arc), _)| {
+            format!(
+                "{} declares a reach, and the transition has no transition function to change a \
+                 net it takes",
+                said("input", arc, *place)
+            )
+        });
+    moves_none.into_iter().chain(reaches).collect()
 }
 
 /// The number of `arc` as its place keeps it, or why it may not declare it, in

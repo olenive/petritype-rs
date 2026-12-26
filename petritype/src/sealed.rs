@@ -186,6 +186,27 @@ pub trait PlaceTupleSealed {
     fn describe_types(out: &mut Vec<(TypeId, &'static str)>);
 }
 
+/// One position of a tuple of outputs: an output arc of tokens, or one into a
+/// quantitative place that leaves its amount to the transition function.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no output arc of a tuple of outputs",
+    label = "not an output arc with its name",
+    note = "an output arc is a place with its name, `invoices.named(\"invoice\")`, or \
+            `water.put_by_function().at_most(2.0).named(\"dissolved\")` for one whose amount the \
+            transition function gives; an arc that puts a fixed amount stands beside the tuple: add \
+            it on the transition, `.amount_arc(tank.put(1.0).named(\"mix\"))`",
+    note = "a struct of outputs that `#[derive(Outputs)]` generated is the whole of a transition's \
+            outputs, never a position of a tuple"
+)]
+pub trait OutputPosition {
+    /// What a value of the position is made of: the token type of the arc's
+    /// place, or [`GivenAmount`](crate::amount_given::GivenAmount).
+    type Token: Send + Sync + 'static;
+
+    /// The spec the builder records for the arc.
+    fn spec(&self) -> OutputSpec;
+}
+
 /// Tuples of place handles, and nothing else: the outputs the routed form
 /// resolves its payload types against.
 ///

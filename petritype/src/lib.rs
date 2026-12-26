@@ -573,6 +573,7 @@
 struct Readme;
 
 mod amount_arcs;
+mod amount_given;
 mod amount_writes;
 mod arc;
 mod arity;
@@ -651,6 +652,10 @@ pub use amount_arcs::{Amount, AmountArc};
 #[doc(hidden)]
 pub use amount_arcs::{
     AmountArcDoes, AmountArcInfo, AmountDoes, AmountSurveyArc, FiringAmount, FixedAmountArc,
+};
+#[doc(hidden)]
+pub use amount_given::{
+    AmountFault, AmountsRefused, GivenAmount, MostDeclared, MostToDeclare, PutByFunctionArc,
 };
 pub use arc::{
     ArcInfo, ArcKind, AtMost, Count, Does, InhibitorArc, InputArc, InputArcs, ListOf, NamedArc,

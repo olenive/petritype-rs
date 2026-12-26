@@ -1,0 +1,452 @@
+//! An output arc into a quantitative place that leaves its amount to the
+//! transition function: what a designer writes, how the function's result
+//! carries the amount, and how it is judged as the firing lands.
+//!
+//! Such an arc stands among the outputs of its transition, a position of the
+//! tuple or a field of the struct, since the function gives a value along it:
+//! a number of the place's own type, which the compiler checks. It is never
+//! given by its type, as a token of a [routed](crate::RoutedOutput) result is.
+//!
+//! The most it declares counts as the arc's put from the firing's first moment
+//! until it lands: room is kept for it, none where it is any. As the firing
+//! lands, before any of its tokens is judged, each amount given is compared
+//! with its arc's limits, in the order the arcs are declared, and one at fault
+//! fails the firing, whatever tries remain ([`FailureKind::Unplaced`]).
+//!
+//! [`FailureKind::Unplaced`]: crate::FailureKind::Unplaced
+
+use std::any::{TypeId, type_name};
+use std::fmt;
+use std::marker::PhantomData;
+
+use crate::amount_arcs::{AmountArcDoes, DeclaredAmount};
+use crate::arc::{NamedArc, OutputArcRef, OutputSpec};
+use crate::erased::{ErasedOutput, OutputTarget, Produced};
+use crate::ids::{FiringId, PlaceId, PlaceRef, QuantityRef, TransitionId};
+use crate::lent::Out;
+use crate::net::Net;
+use crate::quantity::Quantity;
+use crate::quantity_place::AnyAmount;
+use crate::sealed::{AcceptsSealed, OutputPosition};
+use crate::transition::TransitionSlot;
+use crate::transition_fn::{Accepts, IntoTokens, Shape};
+
+// ----- what a designer writes -----------------------------------------------------
+
+/// An output arc into a quantitative place that leaves its amount to the
+/// transition function, which [`QuantityRef::put_by_function`] makes. `M` tells
+/// whether it has declared its most, without which it is no output arc.
+/// Hidden: its name is not settled.
+#[doc(hidden)]
+#[must_use = "an arc does nothing until it stands among a transition's outputs"]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PutByFunctionArc<Q, M = MostDeclared> {
+    place: QuantityRef<Q>,
+    at_least: Option<Q>,
+    /// `None` for any.
+    at_most: Option<Q>,
+    most: PhantomData<fn() -> M>,
+}
+
+/// Of a [`PutByFunctionArc`]: it has declared its most. Hidden: its name is not
+/// settled.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MostDeclared {}
+
+/// Of a [`PutByFunctionArc`]: it has yet to declare its most. Hidden: its name
+/// is not settled.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MostToDeclare {}
+
+/// The amount a transition function gives along an arc that leaves it to the
+/// function, on its way to the landing. Nobody outside the crate makes one: a
+/// function gives the number itself, or an `Option` of it. Hidden: its name is
+/// not settled.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct GivenAmount<Q>(Q);
+
+impl<Q: Quantity> QuantityRef<Q> {
+    /// An output arc into this place whose amount the transition function
+    /// gives, up to a most the arc declares: a number, `.at_most(2.0)`, or
+    /// `.at_most_any()` into a place with no capacity. With `.at_least(0.1)` it
+    /// gives no less, 0 unless declared. Both are numbers of the place's own
+    /// type. Named last, `.named("dissolved")`, it stands among the
+    /// transition's outputs, and the function gives a number in its position,
+    /// or an `Option` of one, where `None` puts nothing. In a struct of outputs
+    /// that `#[derive(Outputs)]` generated the field names it.
+    ///
+    /// Room for the most is kept from the firing's first moment, and what the
+    /// function does not use is free as the firing lands. An amount that is not
+    /// finite, below 0 or outside the limits fails the firing as it lands,
+    /// whatever tries remain, and nothing of it lands.
+    ///
+    /// ```
+    /// use petritype::{Amount, AmountArc, NetBuilder};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let gas = b.quantitative_place::<f64>("Gas");
+    /// b.seed_amount(gas, 5.0);
+    /// let water = b.quantitative_place::<f64>("Water");
+    /// b.capacity(water, 3.0);
+    /// let notes = b.place::<String>("Notes");
+    /// let dissolve = b
+    ///     .transition(
+    ///         "Dissolve",
+    ///         (Amount::<f64>::named("gas"),),
+    ///         (
+    ///             water.put_by_function().at_most(2.0).named("dissolved"),
+    ///             notes.named("note"),
+    ///         ),
+    ///         |gas: AmountArc<f64>| (gas.arc_amount / 2.0, "half of it".to_owned()),
+    ///     )
+    ///     .amount_arc(gas.take(1.0).named("gas"))
+    ///     .waits_for_launch()
+    ///     .inline()
+    ///     .id();
+    /// let mut net = b.build()?;
+    ///
+    /// net.fire(dissolve)?;
+    /// assert_eq!(net.level(water).coming, 2.0, "room for the most is kept");
+    /// net.launch(dissolve, petritype::control::Value::None)?;
+    /// assert_eq!((net.level(water).amount, net.level(water).coming), (0.5, 0.0));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`build`](crate::NetBuilder::build) refuses a limit that is not finite,
+    /// a least below 0 or above the most, a most that is not above 0, that is
+    /// no more than the place's [tolerance](crate::NetBuilder::tolerance) or
+    /// more than its capacity less its minimum, any into a place with a
+    /// capacity, and a [placement function](crate::PlacementFunction) on the
+    /// transition, which answers tokens alone.
+    pub fn put_by_function(self) -> PutByFunctionArc<Q, MostToDeclare> {
+        PutByFunctionArc {
+            place: self,
+            at_least: None,
+            at_most: None,
+            most: PhantomData,
+        }
+    }
+}
+
+impl<Q: Quantity, M> PutByFunctionArc<Q, M> {
+    /// This arc with the least the function gives along it, a number of the
+    /// place's own type, 0 or more; 0 unless declared.
+    pub fn at_least(self, at_least: Q) -> Self {
+        PutByFunctionArc {
+            at_least: Some(at_least),
+            ..self
+        }
+    }
+
+    /// This arc with the most the function gives along it, a number of the
+    /// place's own type, above 0, for which each firing keeps room.
+    pub fn at_most(self, at_most: Q) -> PutByFunctionArc<Q> {
+        self.with_most(Some(at_most))
+    }
+
+    /// This arc with any amount for its most, into a place with no capacity:
+    /// no room is kept.
+    pub fn at_most_any(self) -> PutByFunctionArc<Q> {
+        self.with_most(None)
+    }
+
+    fn with_most(self, at_most: Option<Q>) -> PutByFunctionArc<Q> {
+        PutByFunctionArc {
+            place: self.place,
+            at_least: self.at_least,
+            at_most,
+            most: PhantomData,
+        }
+    }
+}
+
+impl<Q: Quantity> PutByFunctionArc<Q> {
+    /// This arc with its name, for a tuple of outputs.
+    pub fn named(self, name: impl Into<String>) -> NamedArc<Self> {
+        NamedArc::new(name.into(), self)
+    }
+
+    fn spec_named(&self, name: String) -> OutputSpec {
+        OutputSpec {
+            place: self.place.id(),
+            net: self.place.net(),
+            name,
+            declared: Default::default(),
+            left: Some(LeftToFunction {
+                at_least: self.at_least.unwrap_or(Q::ZERO).any(),
+                at_most: self.at_most.map(Q::any),
+            }),
+        }
+    }
+}
+
+/// The limits of an arc that leaves its amount to the transition function, as
+/// written.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LeftToFunction {
+    /// 0 where it declares none.
+    pub(crate) at_least: AnyAmount,
+    /// `None` for any.
+    pub(crate) at_most: Option<AnyAmount>,
+}
+
+/// It stands in a tuple of outputs beside those of tokens.
+impl<Q: Quantity> OutputPosition for NamedArc<PutByFunctionArc<Q>> {
+    type Token = GivenAmount<Q>;
+
+    fn spec(&self) -> OutputSpec {
+        self.arc().spec_named(self.name().to_owned())
+    }
+}
+
+macro_rules! given {
+    ($($number:ty),*) => {$(
+        /// The number itself goes along an arc that leaves its amount to the
+        /// transition function.
+        impl IntoTokens<GivenAmount<$number>> for $number {
+            const SHAPE: Shape = Shape::UNTOLD;
+
+            fn for_each_token(self, push: &mut dyn FnMut(Out<GivenAmount<$number>>)) {
+                push(Out::New(GivenAmount(self)));
+            }
+        }
+
+        /// `None` puts nothing.
+        impl IntoTokens<GivenAmount<$number>> for Option<$number> {
+            const SHAPE: Shape = Shape::UNTOLD;
+
+            fn for_each_token(self, push: &mut dyn FnMut(Out<GivenAmount<$number>>)) {
+                if let Some(amount) = self {
+                    push(Out::New(GivenAmount(amount)));
+                }
+            }
+        }
+    )*};
+}
+given!(i64, f64);
+
+/// It takes a field of a struct of outputs, which names it.
+impl<Q: Quantity, V: IntoTokens<GivenAmount<Q>>> AcceptsSealed<V> for PutByFunctionArc<Q> {
+    type Token = GivenAmount<Q>;
+
+    fn spec(&self, name: String) -> OutputSpec {
+        self.spec_named(name)
+    }
+
+    fn arc_ref(&self, name: &str) -> OutputArcRef<GivenAmount<Q>> {
+        OutputArcRef::new(PlaceRef::new(self.place.net(), self.place.id()), name)
+    }
+
+    fn token_type() -> (TypeId, &'static str) {
+        (
+            TypeId::of::<GivenAmount<Q>>(),
+            type_name::<GivenAmount<Q>>(),
+        )
+    }
+
+    fn shape() -> Shape {
+        V::SHAPE
+    }
+
+    fn push(value: V, index: usize, out: &mut Produced) {
+        value.for_each_token(&mut |amount| {
+            out.push((OutputTarget::Index(index), ErasedOutput::from(amount)));
+        });
+    }
+}
+
+#[diagnostic::do_not_recommend]
+impl<Q: Quantity, V: IntoTokens<GivenAmount<Q>>> Accepts<V> for PutByFunctionArc<Q> {}
+
+// ----- a firing's result ----------------------------------------------------------
+
+/// What a position among a transition's outputs is: an output arc of tokens,
+/// by its index among those, or one that leaves its amount to the function, by
+/// its index among the transition's arcs of amounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Position {
+    Tokens(usize),
+    Amount(usize),
+}
+
+/// What a firing's transition function gave along the arcs that left their
+/// amounts to it, as the places keep them: each with its arc's index among the
+/// transition's arcs of amounts. Empty for every other firing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Given(Vec<(usize, AnyAmount)>);
+
+impl Given {
+    /// What was given along the arc at `arc`, `None` where it left nothing to
+    /// the function.
+    pub(crate) fn along(&self, arc: usize) -> Option<AnyAmount> {
+        let mut given = self.0.iter();
+        given.find_map(|&(at, amount)| (at == arc).then_some(amount))
+    }
+}
+
+/// A firing's result with an amount its output arc does not allow: not finite,
+/// below 0, outside the arc's least and most, or, where the most is any, more
+/// than the place has room for. Every such arc is told. The firing fails with
+/// this as its [`FiringFailed::error`](crate::FiringFailed::error), as
+/// [`FailureKind::Unplaced`](crate::FailureKind::Unplaced), before any of its
+/// outputs land. Hidden: its name is not settled.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct AmountsRefused {
+    /// The transition whose firing it was.
+    pub transition: TransitionId,
+    /// Its name, for the message.
+    pub name: String,
+    /// Each arc at fault, in the order declared.
+    pub faults: Vec<AmountFault>,
+}
+
+/// One arc of an [`AmountsRefused`]. Hidden, as that is.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct AmountFault {
+    /// The output arc's name.
+    pub arc: String,
+    /// The quantitative place, and its name for the message.
+    pub place: PlaceId,
+    pub place_name: String,
+    /// The least and the most the arc declares, the most `None` for any.
+    pub at_least: AnyAmount,
+    pub at_most: Option<AnyAmount>,
+    /// What the function gave, `None` for nothing.
+    pub gave: Option<AnyAmount>,
+    /// Why that is not put there, in words.
+    pub why: String,
+}
+
+impl fmt::Display for AmountsRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "transition {:?}: ", self.name)?;
+        for (at, fault) in self.faults.iter().enumerate() {
+            let most = fault.at_most.as_ref().map(ToString::to_string);
+            let gave = fault.gave.as_ref().map(ToString::to_string);
+            write!(
+                f,
+                "{}output arc {:?} to place {:?} declares {}..{} for each firing, and this firing \
+                 gave {} along it: {}",
+                if at == 0 { "" } else { "; also, " },
+                fault.arc,
+                fault.place_name,
+                fault.at_least,
+                most.as_deref().unwrap_or("any"),
+                gave.as_deref().unwrap_or("nothing"),
+                fault.why
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for AmountsRefused {}
+
+impl Net {
+    /// `produced`, the result of the firing `by` of `transition`, parted: the
+    /// tokens, addressed by the index of their arc among those of tokens, and
+    /// the amounts given along the arcs that left theirs to the function, each
+    /// judged in the order declared; or every such arc at fault.
+    pub(crate) fn part_given(
+        &self,
+        transition: TransitionId,
+        by: FiringId,
+        produced: Produced,
+    ) -> Result<(Produced, Given), AmountsRefused> {
+        let slot = &self.transitions[transition.0 as usize];
+        let (Some(amounts), false) = (slot.amounts.as_deref(), slot.output_positions.is_empty())
+        else {
+            return Ok((produced, Given::default()));
+        };
+        let mut tokens = Vec::with_capacity(produced.len());
+        let mut gave: Vec<(usize, AnyAmount)> = Vec::new();
+        for (target, output) in produced {
+            match target {
+                OutputTarget::Index(at) => match slot.output_positions[at] {
+                    Position::Tokens(at) => tokens.push((OutputTarget::Index(at), output)),
+                    Position::Amount(arc) => gave.push((arc, amount_of(&output))),
+                },
+                OutputTarget::Arc(_) => tokens.push((target, output)),
+            }
+        }
+        let (mut given, mut faults) = (Vec::new(), Vec::new());
+        for (arc, declared) in amounts.arcs.iter().enumerate() {
+            let Some(at_least) = declared.at_least else {
+                continue;
+            };
+            let gave = gave.iter().find(|(at, _)| *at == arc);
+            let gave = gave.map(|&(_, amount)| amount);
+            match amounts.given(&self.places, arc, gave, by) {
+                Ok(amount) => given.push((arc, amount)),
+                Err(why) => faults.push(AmountFault {
+                    arc: declared.name.clone(),
+                    place: declared.place,
+                    place_name: self.place_name(declared.place),
+                    at_least,
+                    at_most: declared.amount,
+                    gave,
+                    why,
+                }),
+            }
+        }
+        if faults.is_empty() {
+            Ok((tokens, Given(given)))
+        } else {
+            Err(AmountsRefused {
+                transition: TransitionId::of(self.id, transition.0 as usize),
+                name: slot.name.clone(),
+                faults,
+            })
+        }
+    }
+}
+
+/// The number `output` carries, one a function gave along an arc that left its
+/// amount to it.
+fn amount_of(output: &ErasedOutput) -> AnyAmount {
+    fn read<Q: Quantity>(token: &crate::place::ErasedToken) -> Option<AnyAmount> {
+        let given = token.downcast_ref::<GivenAmount<Q>>();
+        given.map(|GivenAmount(amount)| amount.any())
+    }
+    match output {
+        ErasedOutput::New(token) => read::<i64>(token)
+            .or_else(|| read::<f64>(token))
+            .expect("the compiler checked that a number goes along the arc"),
+        ErasedOutput::PassedOn(..) => {
+            unreachable!("no token is an amount, so none is passed on along the arc")
+        }
+    }
+}
+
+// ----- the declaration ------------------------------------------------------------
+
+/// The arc of `spec`, one of a transition's outputs that leaves its amount to
+/// the function, as the transition keeps it.
+pub(crate) fn declared(name: String, place: PlaceId, left: LeftToFunction) -> DeclaredAmount {
+    DeclaredAmount {
+        name,
+        place,
+        does: AmountArcDoes::Put,
+        amount: left.at_most,
+        at_least: Some(left.at_least),
+    }
+}
+
+/// Why the transition function of `slot` cannot give the amount of an arc that
+/// leaves it to that function: its placement function answers tokens alone.
+pub(crate) fn refused_result(slot: &TransitionSlot) -> Option<String> {
+    let (placement, _) = slot.placement_function.as_ref()?;
+    Some(format!(
+        "its transition has the placement function {placement:?}, which answers tokens and no \
+         amount: declare a number, or no placement function"
+    ))
+}

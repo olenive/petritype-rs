@@ -530,7 +530,7 @@ impl<Q: Quantity> QuantityLimits<Q> {
     /// neither number is moved by it: where the numbers are huge, moving one
     /// may leave it as it was or move it a whole step. A difference past the
     /// range is an infinity, more than any tolerance.
-    fn no_more(&self, first: Q::Reckoned, second: Q::Reckoned) -> bool {
+    pub(crate) fn no_more(&self, first: Q::Reckoned, second: Q::Reckoned) -> bool {
         match self.tolerance {
             None => first <= second,
             Some(tolerance) => first - second <= tolerance.reckoned(),
@@ -564,11 +564,16 @@ impl<Q: Quantity> QuantityLimits<Q> {
     }
 }
 
-/// Why `amount` is refused at the place named `place`, of this `tolerance`,
-/// where it is nothing there.
-pub(crate) fn nothing_words(place: &str, amount: AnyAmount, tolerance: AnyAmount) -> String {
+/// Why `amount`, called `what`, is refused at the place named `place`, of this
+/// `tolerance`, where it is nothing there.
+pub(crate) fn nothing_words(
+    place: &str,
+    amount: AnyAmount,
+    tolerance: AnyAmount,
+    what: &str,
+) -> String {
     format!(
-        "the amount {amount} is no more than the tolerance {tolerance} of quantitative place \
+        "{what} {amount} is no more than the tolerance {tolerance} of quantitative place \
          {place:?}, and so is nothing there"
     )
 }
@@ -1271,22 +1276,131 @@ pub(crate) fn declared_amount<Q: Quantity>(
     puts: bool,
 ) -> Result<Q, String> {
     let amount = declared_above_0(place, limits, amount, "an arc moves more than 0")?;
-    match limits.capacity {
-        Some(capacity) if amount.reckoned() > capacity.reckoned() - limits.minimum.reckoned() => {
-            Err(format!(
-                "the amount is {}, more than the capacity {} less the minimum {}: {}",
-                amount.text(),
-                capacity.text(),
-                limits.minimum.text(),
-                if puts {
-                    "it would fit only while the place stands below its minimum"
-                } else {
-                    "no firing could take it"
-                }
-            ))
-        }
-        _ => Ok(amount),
+    let never = if puts {
+        FITS_BELOW_THE_MINIMUM
+    } else {
+        "no firing could take it"
+    };
+    match more_than_the_limits_leave(limits, amount, "the amount", never) {
+        Some(more) => Err(more),
+        None => Ok(amount),
     }
+}
+
+/// Why no arc may put more than the capacity less the minimum.
+const FITS_BELOW_THE_MINIMUM: &str = "it would fit only while the place stands below its minimum";
+
+/// Why `value`, declared as `what`, which has to fit between the limits,
+/// `never` does, one subtraction, compared exactly; `None` where it does.
+fn more_than_the_limits_leave<Q: Quantity>(
+    limits: &QuantityLimits<Q>,
+    value: Q,
+    what: &str,
+    never: &str,
+) -> Option<String> {
+    let capacity = limits.capacity?;
+    let more = value.reckoned() > capacity.reckoned() - limits.minimum.reckoned();
+    more.then(|| {
+        format!(
+            "{what} is {}, more than the capacity {} less the minimum {}: {never}",
+            value.text(),
+            capacity.text(),
+            limits.minimum.text()
+        )
+    })
+}
+
+/// The limits `at_least` and `at_most`, `None` for any, that an arc into the
+/// place named `place`, of these `limits`, declares for an amount it leaves to
+/// the transition function, as the place keeps them; or every reason it may
+/// not, in words. The least is 0 or more; the most is above 0, more than the
+/// place's tolerance and no more than the capacity less the minimum, since a
+/// firing keeps room for it, and any only where no capacity is declared; and
+/// the least is no more than the most, asked only where each alone is sound.
+/// They are compared exactly, as every figure declared is.
+pub(crate) fn declared_left<Q: Quantity>(
+    place: &str,
+    limits: &QuantityLimits<Q>,
+    at_least: Q,
+    at_most: Option<Q>,
+) -> Result<(Q, Option<Q>), Vec<String>> {
+    let finite = |number, what| settled_number(number, what).map_err(|unfit| unfit.to_string());
+    let least = finite(at_least, "the at_least").and_then(|least| {
+        if least < Q::ZERO {
+            let least = least.text();
+            return Err(format!("the at_least is {least}: an arc puts 0 or more"));
+        }
+        Ok(least)
+    });
+    let most = match (at_most, limits.capacity) {
+        (None, None) => Ok(None),
+        (None, Some(capacity)) => Err(format!(
+            "the at_most is \"any\", and the place has a capacity of {}: a firing keeps room for \
+             the most its transition function may give, so declare a number",
+            capacity.text()
+        )),
+        (Some(most), _) => finite(most, "the at_most").and_then(|most| {
+            if most <= Q::ZERO {
+                let most = most.text();
+                return Err(format!("the at_most is {most}: an arc's most is above 0"));
+            }
+            let nothing = limits
+                .tolerance
+                .filter(|_| limits.is_nothing(most))
+                .map(|within| nothing_words(place, most.any(), within.any(), "the at_most"));
+            let more =
+                || more_than_the_limits_leave(limits, most, "the at_most", FITS_BELOW_THE_MINIMUM);
+            nothing.or_else(more).map_or(Ok(Some(most)), Err)
+        }),
+    };
+    match (least, most) {
+        (Ok(least), Ok(Some(most))) if least > most => Err(vec![format!(
+            "the at_least is {}, above the at_most {}",
+            least.text(),
+            most.text()
+        )]),
+        (Ok(least), Ok(most)) => Ok((least, most)),
+        (least, most) => Err(least.err().into_iter().chain(most.err()).collect()),
+    }
+}
+
+/// Which limit of its arc an amount that a transition function gave passes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PassedLimit<Q> {
+    /// The least, or else the most.
+    pub(crate) least: bool,
+    pub(crate) limit: Q,
+    /// Whether only rounding stands between the two, as for
+    /// [`QuantityHeldBack::rounding`].
+    pub(crate) rounding: bool,
+}
+
+/// Which of the arc's limits `amount` passes, 0 or more, that a transition
+/// function gave at a place of these `limits`: less than `at_least`, or more
+/// than `at_most`, `None` for any. They are compared with the place's
+/// tolerance, but exactly where that takes the amount as nothing, as an amount
+/// that small is compared wherever it moves beside others.
+pub(crate) fn passed_limit<Q: Quantity>(
+    limits: &QuantityLimits<Q>,
+    amount: Q,
+    at_least: Q,
+    at_most: Option<Q>,
+) -> Option<PassedLimit<Q>> {
+    let compares = QuantityLimits {
+        tolerance: limits.tolerance.filter(|_| !limits.is_nothing(amount)),
+        ..*limits
+    };
+    let passed = |least, limit: Q| PassedLimit {
+        least,
+        limit,
+        rounding: limits.fails_by_rounding(amount.reckoned(), limit.reckoned()),
+    };
+    if compares.less(amount.reckoned(), at_least.reckoned()) {
+        return Some(passed(true, at_least));
+    }
+    at_most
+        .filter(|most| !compares.no_more(amount.reckoned(), most.reckoned()))
+        .map(|most| passed(false, most))
 }
 
 /// `amount`, a fixed one that an arc on the place named `place`, of these
@@ -1411,7 +1525,7 @@ pub(crate) fn fixed_amount_contradiction<Q: Quantity>(
 ) -> Option<String> {
     let tolerance = limits.tolerance?;
     let nothing = limits.is_nothing(amount);
-    nothing.then(|| nothing_words(place, amount.any(), tolerance.any()))
+    nothing.then(|| nothing_words(place, amount.any(), tolerance.any(), "the amount"))
 }
 
 /// An amount a firing takes or puts, with the limits of its place. One

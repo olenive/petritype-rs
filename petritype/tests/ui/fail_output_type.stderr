@@ -6,6 +6,7 @@ error[E0277]: a transition function must return its outputs, or a `Result` of th
    |
    = help: the trait `IntoOutcome<(OutputArc<Note>,), _>` is not implemented for `(u32,)`
    = note: positional: outputs `(OutputArc<Note>,)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
+   = note: an output arc that leaves its amount to the transition function, `put_by_function()`, wants a number of its place's type in its slot, or an `Option` of one
    = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
    = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
    = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing

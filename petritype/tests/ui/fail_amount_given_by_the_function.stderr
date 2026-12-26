@@ -1,0 +1,321 @@
+error[E0308]: mismatched types
+  --> tests/ui/fail_amount_given_by_the_function.rs:21:45
+   |
+21 |     let _ = water.put_by_function().at_most(2);
+   |                                     ------- ^ expected `f64`, found integer
+   |                                     |
+   |                                     arguments to this method are incorrect
+   |
+help: the return type of this call is `{integer}` due to the type of the argument passed
+  --> tests/ui/fail_amount_given_by_the_function.rs:21:13
+   |
+21 |     let _ = water.put_by_function().at_most(2);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-^
+   |                                             |
+   |                                             this argument influences the return type of `at_most`
+note: method defined here
+  --> src/amount_given.rs
+   |
+   | impl<Q: Quantity, M> PutByFunctionArc<Q, M> {
+...
+   |     pub fn at_most(self, at_most: Q) -> PutByFunctionArc<Q> {
+   |            ^^^^^^^
+help: use a float literal
+   |
+21 |     let _ = water.put_by_function().at_most(2.0);
+   |                                              ++
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_amount_given_by_the_function.rs:22:46
+   |
+22 |     let _ = water.put_by_function().at_least(1).at_most(2.0);
+   |                                     -------- ^ expected `f64`, found integer
+   |                                     |
+   |                                     arguments to this method are incorrect
+   |
+help: the return type of this call is `{integer}` due to the type of the argument passed
+  --> tests/ui/fail_amount_given_by_the_function.rs:22:13
+   |
+22 |     let _ = water.put_by_function().at_least(1).at_most(2.0);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-^
+   |                                              |
+   |                                              this argument influences the return type of `at_least`
+note: method defined here
+  --> src/amount_given.rs
+   |
+   | impl<Q: Quantity, M> PutByFunctionArc<Q, M> {
+...
+   |     pub fn at_least(self, at_least: Q) -> Self {
+   |            ^^^^^^^^
+help: use a float literal
+   |
+22 |     let _ = water.put_by_function().at_least(1.0).at_most(2.0);
+   |                                               ++
+
+error[E0599]: no method named `named` found for struct `petritype::PutByFunctionArc<f64, petritype::MostToDeclare>` in the current scope
+  --> tests/ui/fail_amount_given_by_the_function.rs:23:51
+   |
+23 |     let _ = water.put_by_function().at_least(1.0).named("dissolved");
+   |                                                   ^^^^^ method not found in `petritype::PutByFunctionArc<f64, petritype::MostToDeclare>`
+   |
+   = note: the method was found for `petritype::PutByFunctionArc<Q>`
+
+error[E0277]: `petritype::PutByFunctionArc<f64, petritype::MostToDeclare>` cannot take a field of type `i64`
+  --> tests/ui/fail_amount_given_by_the_function.rs:24:55
+   |
+24 |     b.transition("NoMost", (), MixedArcs { dissolved: water.put_by_function() }, || Mixed { dissolved: 1 });
+   |                                                       ^^^^^^^^^^^^^^^^^^^^^^^ this output does not accept `i64`
+   |
+   = help: the trait `Accepts<i64>` is not implemented for `petritype::PutByFunctionArc<f64, petritype::MostToDeclare>`
+   = note: an output place of type `T` takes a field of type `T`, `PassOn<T>` or `Out<T>` (one token), an `Option` of one (zero or one) or a `Vec` of one (any number); one into a quantitative place, `put_by_function()` with its most, takes a number of the place's type, or an `Option` of one
+note: required by a bound in `MixedArcs`
+  --> tests/ui/fail_amount_given_by_the_function.rs:10:5
+   |
+ 9 | struct Mixed {
+10 |     dissolved: i64,
+   |     ^^^^^^^^^ required by this bound in `MixedArcs`
+
+error[E0277]: a transition function must return its outputs, or a `Result` of them
+  --> tests/ui/fail_amount_given_by_the_function.rs:24:82
+   |
+24 |     b.transition("NoMost", (), MixedArcs { dissolved: water.put_by_function() }, || Mixed { dissolved: 1 });
+   |       ---------- required by a bound introduced by this call                     ^^^^^^^^^^^^^^^^^^^^^^^^^ `Mixed` is not a transition outcome
+   |
+help: the trait `IntoOutcome<MixedArcs<petritype::PutByFunctionArc<f64, petritype::MostToDeclare>>, _>` is not implemented for `Mixed`
+  --> tests/ui/fail_amount_given_by_the_function.rs:9:1
+   |
+ 9 | struct Mixed {
+   | ^^^^^^^^^^^^
+   = note: positional: outputs `MixedArcs<petritype::PutByFunctionArc<f64, petritype::MostToDeclare>>` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
+   = note: an output arc that leaves its amount to the transition function, `put_by_function()`, wants a number of its place's type in its slot, or an `Option` of one
+   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
+   = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
+   = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
+   = note: a `Placement` is answered by a placement function, never by a transition function: return the value and declare `f.placement_function("name", |value| Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`
+help: the trait `IntoOutcome<Outputs, Failing<M>>` is implemented for `Result<O, E>`
+  --> src/transition_fn.rs
+   |
+   | / impl<Outputs, O, E, M> IntoOutcome<Outputs, marker::Failing<M>> for Result<O, E>
+   | | where
+   | |     O: IntoOutcome<Outputs, M>,
+   | |     E: Error + Send + Sync + 'static,
+   | |_____________________________________^
+   = note: required for `{closure@$DIR/tests/ui/fail_amount_given_by_the_function.rs:24:82: 24:84}` to implement `TransitionFn<(), MixedArcs<petritype::PutByFunctionArc<f64, petritype::MostToDeclare>>, (_, Mixed)>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0277]: a transition function must return its outputs, or a `Result` of them
+  --> tests/ui/fail_amount_given_by_the_function.rs:26:47
+   |
+26 |     b.transition("Whole", (), (dissolved(),), || (1_i64,));
+   |       ----------                              ^^^^^^^^^^^ `(i64,)` is not a transition outcome
+   |       |
+   |       required by a bound introduced by this call
+   |
+   = help: the trait `IntoOutcome<(NamedArc<petritype::PutByFunctionArc<f64>>,), _>` is not implemented for `(i64,)`
+   = note: positional: outputs `(NamedArc<petritype::PutByFunctionArc<f64>>,)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
+   = note: an output arc that leaves its amount to the transition function, `put_by_function()`, wants a number of its place's type in its slot, or an `Option` of one
+   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
+   = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
+   = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
+   = note: a `Placement` is answered by a placement function, never by a transition function: return the value and declare `f.placement_function("name", |value| Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`
+help: the trait `IntoOutcome<Outputs, Failing<M>>` is implemented for `Result<O, E>`
+  --> src/transition_fn.rs
+   |
+   | / impl<Outputs, O, E, M> IntoOutcome<Outputs, marker::Failing<M>> for Result<O, E>
+   | | where
+   | |     O: IntoOutcome<Outputs, M>,
+   | |     E: Error + Send + Sync + 'static,
+   | |_____________________________________^
+   = note: required for `{closure@$DIR/tests/ui/fail_amount_given_by_the_function.rs:26:47: 26:49}` to implement `TransitionFn<(), (NamedArc<petritype::PutByFunctionArc<f64>>,), (_, (i64,))>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0277]: a transition function must return its outputs, or a `Result` of them
+  --> tests/ui/fail_amount_given_by_the_function.rs:27:49
+   |
+27 |     b.transition("Several", (), (dissolved(),), || (vec![0.5],));
+   |       ----------                                ^^^^^^^^^^^^^^^ `(Vec<{float}>,)` is not a transition outcome
+   |       |
+   |       required by a bound introduced by this call
+   |
+   = help: the trait `IntoOutcome<(NamedArc<petritype::PutByFunctionArc<f64>>,), _>` is not implemented for `(Vec<{float}>,)`
+   = note: positional: outputs `(NamedArc<petritype::PutByFunctionArc<f64>>,)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
+   = note: an output arc that leaves its amount to the transition function, `put_by_function()`, wants a number of its place's type in its slot, or an `Option` of one
+   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
+   = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
+   = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
+   = note: a `Placement` is answered by a placement function, never by a transition function: return the value and declare `f.placement_function("name", |value| Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`
+help: the trait `IntoOutcome<Outputs, Failing<M>>` is implemented for `Result<O, E>`
+  --> src/transition_fn.rs
+   |
+   | / impl<Outputs, O, E, M> IntoOutcome<Outputs, marker::Failing<M>> for Result<O, E>
+   | | where
+   | |     O: IntoOutcome<Outputs, M>,
+   | |     E: Error + Send + Sync + 'static,
+   | |_____________________________________^
+   = note: required for `{closure@$DIR/tests/ui/fail_amount_given_by_the_function.rs:27:49: 27:51}` to implement `TransitionFn<(), (NamedArc<petritype::PutByFunctionArc<f64>>,), (_, (Vec<{float}>,))>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0277]: a transition function must return its outputs, or a `Result` of them
+  --> tests/ui/fail_amount_given_by_the_function.rs:28:49
+   |
+28 |     b.transition("Nothing", (), (dissolved(),), || ());
+   |       ----------                                ^^^^^ `()` is not a transition outcome
+   |       |
+   |       required by a bound introduced by this call
+   |
+   = help: the trait `IntoOutcome<(NamedArc<petritype::PutByFunctionArc<f64>>,), _>` is not implemented for `()`
+   = note: positional: outputs `(NamedArc<petritype::PutByFunctionArc<f64>>,)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
+   = note: an output arc that leaves its amount to the transition function, `put_by_function()`, wants a number of its place's type in its slot, or an `Option` of one
+   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
+   = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
+   = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
+   = note: a `Placement` is answered by a placement function, never by a transition function: return the value and declare `f.placement_function("name", |value| Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`
+help: the trait `IntoOutcome<Outputs, Failing<M>>` is implemented for `Result<O, E>`
+  --> src/transition_fn.rs
+   |
+   | / impl<Outputs, O, E, M> IntoOutcome<Outputs, marker::Failing<M>> for Result<O, E>
+   | | where
+   | |     O: IntoOutcome<Outputs, M>,
+   | |     E: Error + Send + Sync + 'static,
+   | |_____________________________________^
+   = note: required for `{closure@$DIR/tests/ui/fail_amount_given_by_the_function.rs:28:49: 28:51}` to implement `TransitionFn<(), (NamedArc<petritype::PutByFunctionArc<f64>>,), (_, ())>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0277]: `petritype::PutByFunctionArc<f64>` cannot take a field of type `i64`
+  --> tests/ui/fail_amount_given_by_the_function.rs:29:31
+   |
+29 |     b.transition("Field", (), MixedArcs { dissolved: water.put_by_function().at_most(2.0) }, || Mixed { dissolved: 1 });
+   |                               ^^^^^^^^^ this output does not accept `i64`
+   |
+   = help: the trait `Accepts<i64>` is not implemented for `petritype::PutByFunctionArc<f64>`
+   = note: an output place of type `T` takes a field of type `T`, `PassOn<T>` or `Out<T>` (one token), an `Option` of one (zero or one) or a `Vec` of one (any number); one into a quantitative place, `put_by_function()` with its most, takes a number of the place's type, or an `Option` of one
+note: required by a bound in `MixedArcs`
+  --> tests/ui/fail_amount_given_by_the_function.rs:10:5
+   |
+ 9 | struct Mixed {
+10 |     dissolved: i64,
+   |     ^^^^^^^^^ required by this bound in `MixedArcs`
+
+error[E0277]: a transition function must return its outputs, or a `Result` of them
+  --> tests/ui/fail_amount_given_by_the_function.rs:29:94
+   |
+29 |     b.transition("Field", (), MixedArcs { dissolved: water.put_by_function().at_most(2.0) }, || Mixed { dissolved: 1 });
+   |       ---------- required by a bound introduced by this call                                 ^^^^^^^^^^^^^^^^^^^^^^^^^ `Mixed` is not a transition outcome
+   |
+help: the trait `IntoOutcome<MixedArcs<petritype::PutByFunctionArc<f64>>, _>` is not implemented for `Mixed`
+  --> tests/ui/fail_amount_given_by_the_function.rs:9:1
+   |
+ 9 | struct Mixed {
+   | ^^^^^^^^^^^^
+   = note: positional: outputs `MixedArcs<petritype::PutByFunctionArc<f64>>` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
+   = note: an output arc that leaves its amount to the transition function, `put_by_function()`, wants a number of its place's type in its slot, or an `Option` of one
+   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
+   = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
+   = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
+   = note: a `Placement` is answered by a placement function, never by a transition function: return the value and declare `f.placement_function("name", |value| Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`
+help: the trait `IntoOutcome<Outputs, Failing<M>>` is implemented for `Result<O, E>`
+  --> src/transition_fn.rs
+   |
+   | / impl<Outputs, O, E, M> IntoOutcome<Outputs, marker::Failing<M>> for Result<O, E>
+   | | where
+   | |     O: IntoOutcome<Outputs, M>,
+   | |     E: Error + Send + Sync + 'static,
+   | |_____________________________________^
+   = note: required for `{closure@$DIR/tests/ui/fail_amount_given_by_the_function.rs:29:94: 29:96}` to implement `TransitionFn<(), MixedArcs<petritype::PutByFunctionArc<f64>>, (_, Mixed)>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0277]: a transition function must return its outputs, or a `Result` of them
+  --> tests/ui/fail_amount_given_by_the_function.rs:30:48
+   |
+30 |     b.transition("Routed", (), (dissolved(),), || ByType(0.5));
+   |       ----------                               ^^^^^^^^^^^^^^ `ByType` is not a transition outcome
+   |       |
+   |       required by a bound introduced by this call
+   |
+help: the trait `IntoOutcome<(NamedArc<petritype::PutByFunctionArc<f64>>,), _>` is not implemented for `ByType`
+  --> tests/ui/fail_amount_given_by_the_function.rs:14:1
+   |
+14 | struct ByType(f64);
+   | ^^^^^^^^^^^^^
+   = note: positional: outputs `(NamedArc<petritype::PutByFunctionArc<f64>>,)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
+   = note: an output arc that leaves its amount to the transition function, `put_by_function()`, wants a number of its place's type in its slot, or an `Option` of one
+   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
+   = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
+   = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
+   = note: a `Placement` is answered by a placement function, never by a transition function: return the value and declare `f.placement_function("name", |value| Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`
+help: the trait `IntoOutcome<Outputs, Failing<M>>` is implemented for `Result<O, E>`
+  --> src/transition_fn.rs
+   |
+   | / impl<Outputs, O, E, M> IntoOutcome<Outputs, marker::Failing<M>> for Result<O, E>
+   | | where
+   | |     O: IntoOutcome<Outputs, M>,
+   | |     E: Error + Send + Sync + 'static,
+   | |_____________________________________^
+   = note: required for `{closure@$DIR/tests/ui/fail_amount_given_by_the_function.rs:30:48: 30:50}` to implement `TransitionFn<(), (NamedArc<petritype::PutByFunctionArc<f64>>,), (_, ByType)>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_amount_given_by_the_function.rs:31:54
+   |
+31 |     b.transition("Beside", (), (), || ()).amount_arc(dissolved());
+   |                                           ---------- ^^^^^^^^^^^ expected `NamedArc<FixedAmountArc<_>>`, found `NamedArc<PutByFunctionArc<f64>>`
+   |                                           |
+   |                                           arguments to this method are incorrect
+   |
+   = note: expected struct `NamedArc<petritype::FixedAmountArc<_>>`
+              found struct `NamedArc<petritype::PutByFunctionArc<f64>>`
+note: method defined here
+  --> src/amount_arcs.rs
+   |
+   | impl<F> TransitionBuilder<'_, F> {
+...
+   |     pub fn amount_arc<Q: Quantity>(&mut self, arc: NamedArc<FixedAmountArc<Q>>) -> &mut Self {
+   |            ^^^^^^^^^^

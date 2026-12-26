@@ -5,6 +5,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
+use crate::amount_given::Given;
 use crate::carried::{Act, Write};
 use crate::deep::Level;
 use crate::encapsulated::{Hold, RefusedNets};
@@ -111,6 +112,9 @@ struct Prepared {
     out_arcs: Vec<usize>,
     swapped: Vec<usize>,
     out_keys: Vec<Option<KeyValues>>,
+    /// What the transition function gave along the arcs that leave their
+    /// amounts to it.
+    given: Given,
 }
 
 /// One output, checked: a new token, the position among the tokens the
@@ -720,6 +724,7 @@ impl Net {
             mut resolved,
             out_arcs,
             out_keys,
+            given,
             ..
         } = prepared;
 
@@ -833,7 +838,7 @@ impl Net {
             }
         });
         // Its amounts land once its tokens have, in the same change.
-        self.let_go_amounts(transition, id, true);
+        self.let_go_amounts(transition, id, Some(&given));
         self.end_change();
         // What it took and read was told at launch. Counted first, so that
         // an observer reads the net as the landing left it.
@@ -848,7 +853,7 @@ impl Net {
             note: note.clone(),
         });
         let told = TransitionId::of(self.id, transition.0 as usize);
-        let amounts = self.amounts_told(transition);
+        let amounts = self.amounts_told(transition, Some(&given));
         self.emit(|| Event::Landed {
             firing: id,
             transition: told,
@@ -887,6 +892,11 @@ impl Net {
         // arc, in the order the arcs are declared, each arc's tokens in the
         // order the result gave them. A placement is the one result whose
         // tokens are addressed by arc.
+        // The amounts the function gave are judged first, every one at fault
+        // told, before any token.
+        let (produced, given) = self
+            .part_given(firing.transition, firing.id, produced)
+            .map_err(|refused| Box::new(refused) as BoxedError)?;
         let placed = produced
             .iter()
             .any(|(target, _)| matches!(target, OutputTarget::Arc(_)));
@@ -943,6 +953,7 @@ impl Net {
                 out_arcs,
                 swapped,
                 out_keys,
+                given,
             }),
             Err(error) => {
                 self.swap_back(firing, &mut resolved, &swapped);
@@ -1857,13 +1868,13 @@ impl Net {
         }
         // What it took of an amount is free at once, whoever still holds its
         // tokens: a function is handed numbers, which are copies.
-        self.let_go_amounts(transition, id, false);
+        self.let_go_amounts(transition, id, None);
         self.keep_put_back(id, held_by, &consumed);
         let abandoned = held_by == HeldBy::Function;
         self.transitions[transition.0 as usize].counts.failed += 1;
         // The text and the list are made only for a net something observes.
         let told = TransitionId::of(self.id, transition.0 as usize);
-        let amounts = self.amounts_told(transition);
+        let amounts = self.amounts_told(transition, None);
         self.emit_said(|| {
             let event = Event::Failed {
                 firing: id,

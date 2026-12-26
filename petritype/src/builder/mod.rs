@@ -53,6 +53,8 @@ use std::any::{TypeId, type_name};
 use std::fmt;
 use std::sync::Arc;
 
+use crate::amount_arcs::Amounts;
+use crate::amount_given::Position;
 use crate::arc::{InputArcs, InputSpec, OutputSpec};
 use crate::control::Control;
 use crate::erased::Function;
@@ -1731,7 +1733,7 @@ impl NetBuilder {
         name: String,
         inputs: &Arcs,
         outputs: &Outputs,
-        (shapes, placement_function): (
+        (mut shapes, placement_function): (
             Vec<crate::transition_fn::Shape>,
             Option<(String, std::any::TypeId)>,
         ),
@@ -1791,14 +1793,25 @@ impl NetBuilder {
         let mut targets = Vec::with_capacity(described.len());
         let mut output_names = Vec::with_capacity(described.len());
         let mut declared = Vec::with_capacity(described.len());
+        let mut positions = Vec::with_capacity(described.len());
+        let mut given = Vec::new();
         for OutputSpec {
             place,
             net,
             name,
             declared: declares,
+            left,
         } in described
         {
             self.index_of_erased(place, net, "transition");
+            // One that leaves its amount to the function is no arc of tokens:
+            // it stands among the transition's arcs of amounts.
+            if let Some(left) = left {
+                positions.push(Position::Amount(given.len()));
+                given.push(crate::amount_given::declared(name, place, left));
+                continue;
+            }
+            positions.push(Position::Tokens(targets.len()));
             targets.push(place);
             output_names.push(name);
             declared.push(declares);
@@ -1806,6 +1819,14 @@ impl NetBuilder {
         let id = TransitionId::of(self.net, self.transitions.len());
         self.routing.push(problem);
         self.declared.push(declared);
+        if given.is_empty() {
+            positions.clear();
+        }
+        // The shape of an amount says nothing of tokens.
+        let mut of_tokens = positions
+            .iter()
+            .map(|position| matches!(position, Position::Tokens(_)));
+        shapes.retain(|_| of_tokens.next().unwrap_or(true));
         self.shapes.push(shapes);
         let outputs = targets.len();
         self.transitions.push(TransitionSlot {
@@ -1830,7 +1851,8 @@ impl NetBuilder {
             output_counts: vec![crate::arc::OutputCount::ONE; outputs],
             passes_on: vec![None; outputs],
             output_rules: vec![crate::transition::OutputRule::ONE; outputs],
-            amounts: None,
+            output_positions: positions,
+            amounts: (!given.is_empty()).then(|| Box::new(Amounts::of(given))),
             limited: false,
             frees_room: false,
             frees_levels: false,

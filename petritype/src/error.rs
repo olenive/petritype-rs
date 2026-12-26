@@ -8804,7 +8804,7 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             tolerance,
             ..
         } => {
-            let words = nothing_words(name, *amount, *tolerance);
+            let words = nothing_words(name, *amount, *tolerance, "the amount");
             let named = format!("place {name:?}");
             let (before, after) = words.split_once(&named).expect("it names the place");
             vec![

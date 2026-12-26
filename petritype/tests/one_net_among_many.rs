@@ -727,11 +727,20 @@ fn a_net_with_something_enabled_that_waits_is_not_taken_to_have_nothing() {
     }
 }
 
+/// Who says how much a firing puts, if any function does.
+#[derive(Clone, Copy)]
+enum Puts {
+    Fixed,
+    ByFunction,
+    NoFunction,
+}
+
 /// A firing that moves, reads, surveys and is inhibited by an amount looks at
-/// no net but its own.
+/// no net but its own, also where its function gives the amount it puts and
+/// where it has no function.
 #[test]
 fn a_firing_of_an_amount_looks_alike_among_few_nets_and_many() {
-    let looks = |count: usize| -> Vec<usize> {
+    let looks = |count: usize, puts: Puts| -> Vec<usize> {
         let looks = Arc::new(AtomicUsize::new(0));
         let mut b = NetBuilder::new();
         let vats = b.place_nested::<Carrier>("Vats");
@@ -744,13 +753,30 @@ fn a_firing_of_an_amount_looks_alike_among_few_nets_and_many() {
                 let vat = b.quantitative_place::<f64>("Vat");
                 b.seed_amount(vat, 9.0);
                 b.port(vat);
-                b.transition("Turn", (), (), || ())
-                    .amount_arc(vat.take(1.0).named("out"))
-                    .amount_arc(vat.read(5.0).named("gauge"))
-                    .amount_arc(vat.survey().named("rest"))
-                    .amount_arc(vat.inhibit_from(10.0).named("full"))
-                    .amount_arc(vat.put(1.0).named("back"))
-                    .inline();
+                let back = vat.put(1.0).named("back");
+                let given = vat.put_by_function().at_most(1.0).named("back");
+                macro_rules! turns {
+                    ($turn:expr) => {
+                        $turn
+                            .amount_arc(vat.take(1.0).named("out"))
+                            .amount_arc(vat.read(5.0).named("gauge"))
+                            .amount_arc(vat.survey().named("rest"))
+                            .amount_arc(vat.inhibit_from(10.0).named("full"))
+                    };
+                }
+                match puts {
+                    Puts::Fixed => {
+                        turns!(b.transition("Turn", (), (), || ()))
+                            .amount_arc(back)
+                            .inline();
+                    }
+                    Puts::ByFunction => {
+                        turns!(b.transition("Turn", (), (given,), || (1.0,))).inline();
+                    }
+                    Puts::NoFunction => {
+                        turns!(b.transition_no_function("Turn")).amount_arc(back);
+                    }
+                }
                 net.put(vats, carrier(b.build().unwrap(), &looks))
             })
             .collect();
@@ -771,6 +797,8 @@ fn a_firing_of_an_amount_looks_alike_among_few_nets_and_many() {
             .to_vec()
     };
     if !world(0).net.checks_kept_answers() {
-        assert_eq!(looks(FEW), looks(MANY));
+        for puts in [Puts::Fixed, Puts::ByFunction, Puts::NoFunction] {
+            assert_eq!(looks(FEW, puts), looks(MANY, puts));
+        }
     }
 }

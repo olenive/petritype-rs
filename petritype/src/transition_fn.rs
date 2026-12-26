@@ -44,7 +44,7 @@ use crate::lent::{CarryOn, Out, PassOn};
 use crate::placement::{Placement, WithPlacementFunction};
 use crate::routing::{RouteSink, RouteSpec, RoutedOutput};
 use crate::sealed::{
-    AcceptsSealed, ArcSealed, OutcomeSealed, PlaceTupleSealed, PositionalSealed,
+    AcceptsSealed, ArcSealed, OutcomeSealed, OutputPosition, PlaceTupleSealed, PositionalSealed,
     TransitionFnSealed, TupleOfPlaces,
 };
 use crate::wiring::{Emit, NamedOutputs};
@@ -348,6 +348,10 @@ impl<T> IntoTokens<T> for Vec<Out<T>> {
 /// that [`Accepts`] that field's type, the field naming the arc. It is the
 /// whole of the outputs, never a position inside a tuple, and its fields
 /// are the transition's output arcs in field order.
+///
+/// An arc into a quantitative place whose amount the function gives
+/// ([`QuantityRef::put_by_function`](crate::QuantityRef::put_by_function))
+/// stands beside those of tokens in either.
 #[diagnostic::on_unimplemented(
     message = "a transition's outputs must be a tuple of output arcs",
     label = "not a tuple of output arcs",
@@ -428,7 +432,9 @@ pub trait OutputPlaces: PlaceTupleSealed {}
     message = "`{Self}` cannot take a field of type `{V}`",
     label = "this output does not accept `{V}`",
     note = "an output place of type `T` takes a field of type `T`, `PassOn<T>` or `Out<T>` (one \
-            token), an `Option` of one (zero or one) or a `Vec` of one (any number)"
+            token), an `Option` of one (zero or one) or a `Vec` of one (any number); one into a \
+            quantitative place, `put_by_function()` with its most, takes a number of the place's \
+            type, or an `Option` of one"
 )]
 pub trait Accepts<V>: AcceptsSealed<V> {}
 
@@ -443,6 +449,7 @@ impl<T: Send + Sync + 'static, V: IntoTokens<T>> AcceptsSealed<V> for PlaceRef<T
             net: self.net(),
             name,
             declared: Default::default(),
+            left: None,
         }
     }
 
@@ -565,6 +572,8 @@ pub trait PositionalOutputs<Outputs>: PositionalSealed<Outputs> {}
     note = "positional: outputs `{Outputs}` want a tuple of that many slots, where slot i is \
             `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no \
             outputs at all",
+    note = "an output arc that leaves its amount to the transition function, `put_by_function()`, \
+            wants a number of its place's type in its slot, or an `Option` of one",
     note = "named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` \
             struct, each field going to the output of the same name",
     note = "routed: a value that is not a tuple, whose every payload goes along the output arc \
@@ -1162,11 +1171,20 @@ macro_rules! impl_async_transition_fn {
 
 for_each_arity!(impl_async_transition_fn);
 
+/// An output arc of tokens is a position of a tuple of outputs.
+impl<T: Send + Sync + 'static> OutputPosition for OutputArc<T> {
+    type Token = T;
+
+    fn spec(&self) -> OutputSpec {
+        OutputArc::spec(self)
+    }
+}
+
 /// One impl per output arity, for both the place tuple and the value tuple
 /// that fills it.
 macro_rules! impl_outputs {
     ($(($t:ident, $r:ident, $i:tt)),*) => {
-        impl<$($t: Send + Sync + 'static,)*> PlaceTupleSealed for ($(OutputArc<$t>,)*) {
+        impl<$($t: OutputPosition,)*> PlaceTupleSealed for ($($t,)*) {
             #[allow(unused_variables, non_snake_case)]
             fn describe(&self, out: &mut Vec<OutputSpec>) {
                 let ($($t,)*) = self;
@@ -1175,18 +1193,18 @@ macro_rules! impl_outputs {
 
             #[allow(unused_variables)]
             fn describe_types(out: &mut Vec<(TypeId, &'static str)>) {
-                $(out.push((TypeId::of::<$t>(), type_name::<$t>()));)*
+                $(out.push((TypeId::of::<$t::Token>(), type_name::<$t::Token>()));)*
             }
         }
 
-        impl<$($t: Send + Sync + 'static,)*> OutputPlaces for ($(OutputArc<$t>,)*) {}
+        impl<$($t: OutputPosition,)*> OutputPlaces for ($($t,)*) {}
 
         impl<$($t: Send + Sync + 'static,)*> TupleOfPlaces for ($(OutputArc<$t>,)*) {}
 
-        impl<$($t,)* $($r,)*> PositionalSealed<($(OutputArc<$t>,)*)> for ($($r,)*)
+        impl<$($t,)* $($r,)*> PositionalSealed<($($t,)*)> for ($($r,)*)
         where
-            $($t: Send + Sync + 'static,)*
-            $($r: IntoTokens<$t>,)*
+            $($t: OutputPosition,)*
+            $($r: IntoTokens<$t::Token>,)*
         {
             #[allow(unused_variables, non_snake_case)]
             fn push_erased(self, out: &mut Produced) {
@@ -1200,14 +1218,14 @@ macro_rules! impl_outputs {
 
             #[allow(unused_variables)]
             fn shapes(out: &mut Vec<Shape>) {
-                $(out.push(<$r as IntoTokens<$t>>::SHAPE);)*
+                $(out.push(<$r as IntoTokens<$t::Token>>::SHAPE);)*
             }
         }
 
-        impl<$($t,)* $($r,)*> PositionalOutputs<($(OutputArc<$t>,)*)> for ($($r,)*)
+        impl<$($t,)* $($r,)*> PositionalOutputs<($($t,)*)> for ($($r,)*)
         where
-            $($t: Send + Sync + 'static,)*
-            $($r: IntoTokens<$t>,)*
+            $($t: OutputPosition,)*
+            $($r: IntoTokens<$t::Token>,)*
         {
         }
     };

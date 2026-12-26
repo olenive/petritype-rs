@@ -482,7 +482,7 @@ impl Net {
         });
         // Told once the firing is kept and its tokens taken: an observer
         // reads the net as the firing left it.
-        let amounts = self.amounts_told(transition);
+        let amounts = self.amounts_told(transition, None);
         if reserve {
             let told = TransitionId::of(self.id, index);
             self.emit(|| Event::Reserved {

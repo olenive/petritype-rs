@@ -194,6 +194,9 @@ pub enum AnyLevel {
     Real(Level<f64>),
 }
 
+/// Why a firing under way has a hold where it moves an amount.
+const ITS_OWN_HOLD: &str = "a firing that moves an amount holds it until it ends";
+
 impl<Q: Quantity> QuantityPlace<Q> {
     /// A place that holds 0, with a minimum of 0 and no capacity.
     fn new() -> Self {
@@ -250,10 +253,7 @@ impl<Q: Quantity> QuantityPlace<Q> {
     /// change: it `landed`, giving the put along its arc if it has one, or it
     /// failed.
     pub(crate) fn let_go(&mut self, by: (HeldFrom, u64), landed: Option<Option<Q>>) {
-        let hold = self
-            .holds
-            .remove(&by)
-            .expect("a firing that moves an amount holds it until it ends");
+        let hold = self.holds.remove(&by).expect(ITS_OWN_HOLD);
         self.totals = OnceLock::new();
         let number = match landed {
             Some(put) => self.limits.landed(self.number, &hold, put),
@@ -270,6 +270,21 @@ impl<Q: Quantity> QuantityPlace<Q> {
     /// What stands here where what firings hold comes to `totals`.
     pub(crate) fn standing_with(&self, totals: &QuantityTotals<Q>) -> QuantityStanding<Q> {
         QuantityStanding::of_totals(self.limits, self.number, totals)
+    }
+
+    /// The most the firing `by`, which kept no room here, may put as it lands:
+    /// what it took goes as it does, but for what it took before a set, and
+    /// what every other firing holds counts, added up in their order.
+    pub(crate) fn room_as_it_lands(&self, by: (HeldFrom, u64)) -> Q {
+        let own = self.holds.get(&by).expect(ITS_OWN_HOLD);
+        let others = self.holds.iter().filter(|(other, _)| **other != by);
+        let totals = QuantityTotals::of(others.map(|(_, hold)| hold));
+        let number = if own.before_set {
+            self.number
+        } else {
+            Q::within(Q::step(self.number.reckoned() - own.take.reckoned()))
+        };
+        QuantityStanding::of_totals(self.limits, number, &totals).room()
     }
 
     /// The firing whose hold reads the most here, the first of several in the

@@ -167,6 +167,10 @@ pub(crate) struct TransitionSlot {
     /// Beside [`outputs`](TransitionSlot::outputs): what a landing checks
     /// of each arc, its names resolved to input arcs.
     pub(crate) output_rules: Vec<OutputRule>,
+    /// What each position among its outputs as written is, an arc of tokens
+    /// or one that leaves its amount to the function: empty where all are of
+    /// tokens, as almost always, and a position is then the arc's index.
+    pub(crate) output_positions: Vec<crate::amount_given::Position>,
     /// What its arcs on quantitative places move, `None` for a transition with
     /// no such arc: boxed, so that one without, as most are, stays small.
     pub(crate) amounts: Option<Box<crate::amount_arcs::Amounts>>,
@@ -302,6 +306,7 @@ impl fmt::Debug for TransitionSlot {
             .field("output_names", &self.output_names)
             .field("output_counts", &self.output_counts)
             .field("passes_on", &self.passes_on)
+            .field("output_positions", &self.output_positions)
             .field("amounts", &self.amounts)
             .field("limited", &self.limited)
             .field("frees_room", &self.frees_room)

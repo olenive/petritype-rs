@@ -31,6 +31,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use crate::amount_given::Given;
 use crate::amount_writes::{most_words, under_way_words};
 use crate::arc::{InputArc, InputSpec, NamedArc, Reads, owned_token};
 use crate::binding_function::Level;
@@ -42,7 +43,8 @@ use crate::place::{ErasedToken, PlaceSlot};
 use crate::quantity::{
     LeavesTooLittle, Quantity, QuantityBound, QuantityHeldBack, QuantityHold, QuantityLimits,
     QuantityStanding, QuantityTotals, declared_amount, declared_inhibitor, declared_least,
-    declared_read, leaves_too_little, rounding_words, waits_for_a_read,
+    declared_left, declared_read, leaves_too_little, passed_limit, rounding_words, settled_number,
+    waits_for_a_read,
 };
 use crate::quantity_place::{
     AnyAmount, AnyLevel, AnyQuantity, HeldFrom, QuantityKind, QuantityPlace, place_words,
@@ -469,7 +471,8 @@ impl<F> TransitionBuilder<'_, F> {
     /// it puts, until it ends; a failure gives both back. The transition
     /// function is handed the amount where it asks for it ([`Amount`]), and a
     /// guard or a priority function that names the arc an [`AmountArc`]. No
-    /// result goes along such an arc.
+    /// result goes along such an arc: one whose amount the function gives stands
+    /// among the transition's outputs ([`QuantityRef::put_by_function`]).
     ///
     /// # Errors
     ///
@@ -495,6 +498,7 @@ impl<F> TransitionBuilder<'_, F> {
             place: place.id(),
             does,
             amount: amount.map(Q::any),
+            at_least: None,
         };
         self.builder.record_amount(self.id(), place.net(), declared);
         self
@@ -510,8 +514,13 @@ pub struct AmountArcInfo {
     pub transition: TransitionId,
     pub place: PlaceId,
     pub does: AmountArcDoes,
-    /// Its amount, or a survey's least, `None` where that declares none.
+    /// Its amount; of a survey its least, `None` where that declares none; of
+    /// an arc that leaves its amount to the transition function the most,
+    /// `None` for any.
     pub amount: Option<AnyAmount>,
+    /// The least of an arc that leaves its amount to the transition function,
+    /// `None` for every other arc.
+    pub at_least: Option<AnyAmount>,
 }
 
 /// An amount a firing moves along one arc, or reads and holds until it ends,
@@ -528,7 +537,9 @@ pub struct FiringAmount {
     pub place: PlaceId,
     /// Whether the firing takes it, reads it or puts it.
     pub does: AmountDoes,
-    /// How much.
+    /// How much. Of an arc that leaves its amount to the transition function it
+    /// is the most, for which room is kept, until `Landed` tells what the
+    /// function gave; where the most is any the arc is told as it lands alone.
     pub amount: AnyAmount,
     /// The place's level as the event that tells it left it, so that a reader
     /// adds nothing up.
@@ -543,8 +554,13 @@ pub(crate) struct DeclaredAmount {
     pub(crate) name: String,
     pub(crate) place: PlaceId,
     pub(crate) does: AmountArcDoes,
-    /// Its amount, or a survey's least, `None` where that declares none.
+    /// Its amount; of a survey its least, `None` where that declares none; of
+    /// an arc that leaves its amount to the transition function the most,
+    /// `None` for any.
     pub(crate) amount: Option<AnyAmount>,
+    /// The least of an arc that leaves its amount to the transition function,
+    /// 0 where it declares none; `None` for every other arc.
+    pub(crate) at_least: Option<AnyAmount>,
 }
 
 /// What a transition does at quantitative places.
@@ -571,8 +587,13 @@ struct AmountAt<Q> {
     at_least: Option<Q>,
     /// The amount its inhibitor arc there enables it below.
     inhibitor: Option<Q>,
-    /// What each firing puts there, and its arc.
+    /// What each firing puts there, and its arc: the most, where that leaves
+    /// its amount to the transition function, and `None` where the most is any,
+    /// for which no room is kept.
     put: Option<(Q, usize)>,
+    /// The least of an arc that leaves its amount to the transition function,
+    /// and that arc.
+    left: Option<(Q, usize)>,
     /// What each firing holds there until it ends; `None` where it only
     /// surveys the place or is inhibited by it.
     hold: Option<QuantityHold<Q>>,
@@ -903,6 +924,54 @@ impl<Q: AmountSealed> AmountAt<Q> {
         })
     }
 
+    /// [`Amounts::given`], at this place.
+    fn given(
+        &self,
+        places: &[PlaceSlot],
+        gave: Option<AnyAmount>,
+        by: FiringId,
+    ) -> Result<AnyAmount, String> {
+        let place = kept::<Q>(places, self.place);
+        let (least, _) = self
+            .left
+            .expect("its arc leaves its amount to the function");
+        let most = self.put.map(|(most, _)| most);
+        let gave = gave.and_then(Q::of_any).unwrap_or(Q::ZERO);
+        let amount = settled_number(gave, "the amount").map_err(|unfit| unfit.to_string())?;
+        if amount < Q::ZERO {
+            return Err("an arc puts 0 or more".to_owned());
+        }
+        if let Some(passed) = passed_limit(place.limits(), amount, least, most) {
+            let how = if passed.least {
+                "to let it put less, declare a lower at_least on the arc, 0 for nothing"
+            } else {
+                "to let it put more, declare a higher at_most on the arc"
+            };
+            return Err(if passed.rounding {
+                format!("{how}. {}", rounding_words(amount, passed.limit))
+            } else {
+                how.to_owned()
+            });
+        }
+        // Room was kept for a most that is a number. For any none was, and what
+        // the firing took there counts as gone, asked only where it matters.
+        if most.is_none() && place.standing().judge_put(amount, None).is_some() {
+            let landing = place.room_as_it_lands((HeldFrom::ItsNet, by.get()));
+            if !place
+                .limits()
+                .no_more(amount.reckoned(), landing.reckoned())
+            {
+                let (most, ends) = most_words(*place.limits());
+                return Err(format!(
+                    "place {:?} {most}{ends} and has room for {}",
+                    places[self.place.0 as usize].meta.name,
+                    landing.text()
+                ));
+            }
+        }
+        Ok(amount.any())
+    }
+
     fn place_mut<'p>(&self, places: &'p mut [PlaceSlot]) -> &'p mut QuantityPlace<Q> {
         let quantity = places[self.place.0 as usize].quantity.as_deref_mut();
         self.of_its_type(quantity.expect(HOLDS_A_NUMBER))
@@ -913,9 +982,13 @@ impl<Q: AmountSealed> AmountAt<Q> {
         Q::of_mut(place).expect(HOLDS_A_NUMBER)
     }
 
-    /// The firing `by` ended at `place`, this place.
-    fn let_go(&self, place: &mut QuantityPlace<Q>, by: FiringId, landed: bool) {
-        let put = landed.then(|| self.put.map(|(put, _)| put));
+    /// The firing `by` ended at `place`, this place: it `landed`, putting what
+    /// its function gave where its arc leaves that to it, or it failed.
+    fn let_go(&self, place: &mut QuantityPlace<Q>, by: FiringId, landed: Option<&Given>) {
+        let put = landed.map(|given| match self.left {
+            None => self.put.map(|(put, _)| put),
+            Some((_, arc)) => given.along(arc).and_then(Q::of_any),
+        });
         place.let_go((HeldFrom::ItsNet, by.get()), put);
     }
 }
@@ -1079,6 +1152,27 @@ impl<Q: Quantity> Short<Q> {
 }
 
 impl Amounts {
+    /// Those of a transition with these arcs, declared among its outputs.
+    pub(crate) fn of(arcs: Vec<DeclaredAmount>) -> Self {
+        Amounts {
+            arcs,
+            at: Vec::new(),
+        }
+    }
+
+    /// The amount the function of the firing `by` `gave` along the arc at
+    /// `arc`, which leaves it to the function, as the place keeps it, `None`
+    /// for nothing given; or why it is not put there, in words.
+    pub(crate) fn given(
+        &self,
+        places: &[PlaceSlot],
+        arc: usize,
+        gave: Option<AnyAmount>,
+        by: FiringId,
+    ) -> Result<AnyAmount, String> {
+        of_its_type!(&self.at[self.index_at(arc)], at => at.given(places, gave, by))
+    }
+
     /// Whether a firing's amounts fit their places, beside those `counted`;
     /// with `waits`, a take that fits but for what other firings read does.
     pub(crate) fn fit(
@@ -1238,10 +1332,10 @@ impl Amounts {
     }
 
     /// The firing `by` ended: each place's number changes once where it
-    /// `landed`, less what it took and then plus what it puts, and is as it
+    /// `landed`, its function having given this, less what it took and then plus what it puts, and is as it
     /// was where it failed, but for what it took before a set, which comes
     /// back.
-    pub(crate) fn let_go(&self, places: &mut [PlaceSlot], by: FiringId, landed: bool) {
+    pub(crate) fn let_go(&self, places: &mut [PlaceSlot], by: FiringId, landed: Option<&Given>) {
         for at in &self.at {
             of_its_type!(at, at => if at.hold.is_some() {
                 at.let_go(at.place_mut(places), by, landed);
@@ -1270,10 +1364,10 @@ impl Amounts {
                     .iter_mut()
                     .find(|(place, _)| *place == at.place)
                     .expect("each place was put there above");
-                at.let_go(at.of_its_type(place), by, false);
+                at.let_go(at.of_its_type(place), by, None);
             });
         }
-        self.told(|place| {
+        self.told(None, |place| {
             let kept = ended.iter().find(|(at, _)| *at == place);
             kept.map(|(_, quantity)| quantity.level())
         })
@@ -1281,19 +1375,35 @@ impl Amounts {
 
     /// What a firing moves and reads, for an event: what it takes, then what it
     /// reads and then what it puts, each as declared, with the level `level`
-    /// says its place has. A survey holds nothing and is not told.
-    fn told(&self, level: impl Fn(PlaceId) -> Option<AnyLevel>) -> Vec<FiringAmount> {
+    /// says its place has. A survey holds nothing and is not told. Of an amount
+    /// left to the transition function the most is told, for which room is
+    /// kept, and nothing where that is any, until the firing has `landed`:
+    /// then what the function gave.
+    fn told(
+        &self,
+        landed: Option<&Given>,
+        level: impl Fn(PlaceId) -> Option<AnyLevel>,
+    ) -> Vec<FiringAmount> {
         let level = &level;
         let of = |arcs, does| {
+            let of_it = move |(_, arc): &(usize, &DeclaredAmount)| arc.does == arcs;
             self.arcs
                 .iter()
-                .filter(move |arc| arc.does == arcs)
-                .map(move |arc| FiringAmount {
-                    arc: arc.name.clone(),
-                    place: arc.place,
-                    does,
-                    amount: arc.amount.expect(DECLARES_ITS_AMOUNT),
-                    level: level(arc.place).expect(HOLDS_A_NUMBER),
+                .enumerate()
+                .filter(of_it)
+                .filter_map(move |(at, arc)| {
+                    let amount = match (arc.at_least, landed) {
+                        (None, _) => Some(arc.amount.expect(DECLARES_ITS_AMOUNT)),
+                        (Some(_), None) => arc.amount,
+                        (Some(_), Some(given)) => given.along(at),
+                    };
+                    Some(FiringAmount {
+                        arc: arc.name.clone(),
+                        place: arc.place,
+                        does,
+                        amount: amount?,
+                        level: level(arc.place).expect(HOLDS_A_NUMBER),
+                    })
                 })
         };
         of(AmountArcDoes::Take, AmountDoes::Take)
@@ -1385,9 +1495,15 @@ impl Net {
         self.with_amounts(transition, |amounts, places| amounts.hold(places, by));
     }
 
-    /// The firing `by` of `transition` `landed`, or failed, and holds no amount
-    /// any more.
-    pub(crate) fn let_go_amounts(&mut self, transition: TransitionId, by: FiringId, landed: bool) {
+    /// The firing `by` of `transition` `landed`, its function having given this
+    /// along the arcs that left their amounts to it, or failed, and holds no
+    /// amount any more.
+    pub(crate) fn let_go_amounts(
+        &mut self,
+        transition: TransitionId,
+        by: FiringId,
+        landed: Option<&Given>,
+    ) {
         self.with_amounts(transition, |amounts, places| {
             amounts.let_go(places, by, landed);
         });
@@ -1412,10 +1528,15 @@ impl Net {
     }
 
     /// What a firing of `transition` moves, for an event, with the levels of
-    /// now: empty where nothing observes the net.
-    pub(crate) fn amounts_told(&self, transition: TransitionId) -> Vec<FiringAmount> {
+    /// now: empty where nothing observes the net. `landed` is what the
+    /// function of one that landed gave, and `None` of any other.
+    pub(crate) fn amounts_told(
+        &self,
+        transition: TransitionId,
+        landed: Option<&Given>,
+    ) -> Vec<FiringAmount> {
         match self.transitions[transition.0 as usize].amounts.as_deref() {
-            Some(amounts) if self.observed() => amounts.told(|place| self.any_level(place)),
+            Some(amounts) if self.observed() => amounts.told(landed, |place| self.any_level(place)),
             _ => Vec::new(),
         }
     }
@@ -1437,6 +1558,7 @@ pub(crate) fn amount_arcs_of(
                 place: arc.place,
                 does: arc.does,
                 amount: arc.amount,
+                at_least: arc.at_least,
             })
         })
 }
@@ -1508,13 +1630,19 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot]) -> Vec<String> {
         let arcs = amounts.iter_mut().flat_map(|amounts| &mut amounts.arcs);
         for arc in arcs.filter(|arc| arc.does.way() == way) {
             let told = |reason| format!("{}: {reason}", said(way, &arc.name, arc.place));
-            match settled(arc, places) {
-                Ok(amount) => arc.amount = amount,
-                Err(reason) => {
-                    unsound.push(arc.place);
-                    found.push(told(reason));
+            let refused = match settled(arc, places) {
+                Ok((amount, at_least)) => {
+                    (arc.amount, arc.at_least) = (amount, at_least);
+                    let left = at_least.is_some();
+                    let refused = left.then(|| crate::amount_given::refused_result(slot));
+                    refused.flatten().into_iter().collect()
                 }
-            }
+                Err(reasons) => {
+                    unsound.push(arc.place);
+                    reasons
+                }
+            };
+            found.extend(refused.into_iter().map(told));
             found.extend(
                 refused_askers(slot, arc, &input_names)
                     .into_iter()
@@ -1581,14 +1709,28 @@ fn refused_with_no_function(
     moves_none.into_iter().chain(reaches).collect()
 }
 
-/// The number of `arc` as its place keeps it, or why it may not declare it, in
-/// words.
-fn settled(arc: &DeclaredAmount, places: &[PlaceSlot]) -> Result<Option<AnyAmount>, String> {
+/// [`DeclaredAmount::amount`] and [`DeclaredAmount::at_least`], as the place
+/// keeps them.
+type Settled = (Option<AnyAmount>, Option<AnyAmount>);
+
+/// The number of `arc` as its place keeps it, with its least where it leaves
+/// its amount to the transition function, or every reason it may not declare
+/// them, in words.
+fn settled(arc: &DeclaredAmount, places: &[PlaceSlot]) -> Result<Settled, Vec<String>> {
+    fn left<Q: Quantity>(
+        arc: &DeclaredAmount,
+        (place, limits): (&str, &QuantityLimits<Q>),
+    ) -> Option<Result<Settled, Vec<String>>> {
+        let at_least = Q::of_any(arc.at_least?).expect(HOLDS_A_NUMBER);
+        let at_most = arc.amount.and_then(Q::of_any);
+        let settled = declared_left(place, limits, at_least, at_most);
+        Some(settled.map(|(least, most)| (most.map(Q::any), Some(least.any()))))
+    }
     fn of<Q: Quantity>(
         does: AmountArcDoes,
         (place, limits): (&str, &QuantityLimits<Q>),
         amount: Q,
-    ) -> Result<Option<AnyAmount>, String> {
+    ) -> Result<Settled, Vec<String>> {
         let settled = match does {
             AmountArcDoes::Take => declared_amount(place, limits, amount, false),
             AmountArcDoes::Put => declared_amount(place, limits, amount, true),
@@ -1596,10 +1738,20 @@ fn settled(arc: &DeclaredAmount, places: &[PlaceSlot]) -> Result<Option<AnyAmoun
             AmountArcDoes::Inhibit => declared_inhibitor(place, limits, amount),
             AmountArcDoes::Survey => declared_least(limits, amount),
         };
-        settled.map(|amount| Some(amount.any()))
+        settled
+            .map(|amount| (Some(amount.any()), None))
+            .map_err(|reason| vec![reason])
     }
     let slot = &places[arc.place.0 as usize];
     let name = &slot.meta.name;
+    let left = match slot.quantity.as_deref() {
+        Some(AnyQuantity::Whole(place)) => left(arc, (name, place.limits())),
+        Some(AnyQuantity::Real(place)) => left(arc, (name, place.limits())),
+        None => None,
+    };
+    if let Some(left) = left {
+        return left;
+    }
     match (slot.quantity.as_deref(), arc.amount) {
         (Some(AnyQuantity::Whole(place)), Some(AnyAmount::Whole(amount))) => {
             of(arc.does, (name, place.limits()), amount)
@@ -1607,7 +1759,7 @@ fn settled(arc: &DeclaredAmount, places: &[PlaceSlot]) -> Result<Option<AnyAmoun
         (Some(AnyQuantity::Real(place)), Some(AnyAmount::Real(amount))) => {
             of(arc.does, (name, place.limits()), amount)
         }
-        (Some(_), None) => Ok(None),
+        (Some(_), None) => Ok((None, None)),
         _ => unreachable!("a handle names a place of its own type"),
     }
 }
@@ -1852,7 +2004,11 @@ fn places_of(arcs: &[DeclaredAmount], places: &[PlaceSlot]) -> Vec<AnyAmountAt> 
             of(AmountArcDoes::Read),
             of(AmountArcDoes::Put),
         );
-        let holds = take.or(read).or(put).is_some();
+        let left = arcs
+            .iter()
+            .position(|arc| arc.place == place && arc.at_least.is_some())
+            .and_then(|arc| Some((Q::of_any(arcs[arc].at_least?)?, arc)));
+        let holds = take.or(read).or(put).or(left).is_some();
         Q::at(AmountAt {
             place,
             take,
@@ -1860,6 +2016,7 @@ fn places_of(arcs: &[DeclaredAmount], places: &[PlaceSlot]) -> Vec<AnyAmountAt> 
             at_least: amount(of(AmountArcDoes::Survey)),
             inhibitor: amount(of(AmountArcDoes::Inhibit)),
             put,
+            left,
             hold: holds.then(|| QuantityHold::of_firing(amount(take), amount(put), amount(read))),
         })
     }

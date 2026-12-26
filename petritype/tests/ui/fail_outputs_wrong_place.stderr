@@ -5,7 +5,7 @@ error[E0277]: `PlaceRef<Order>` cannot take a field of type `Option<Note>`
    |         ^^^^^^^^^^ this output does not accept `Option<Note>`
    |
    = help: the trait `Accepts<Option<Note>>` is not implemented for `PlaceRef<Order>`
-   = note: an output place of type `T` takes a field of type `T`, `PassOn<T>` or `Out<T>` (one token), an `Option` of one (zero or one) or a `Vec` of one (any number)
+   = note: an output place of type `T` takes a field of type `T`, `PassOn<T>` or `Out<T>` (one token), an `Option` of one (zero or one) or a `Vec` of one (any number); one into a quantitative place, `put_by_function()` with its most, takes a number of the place's type, or an `Option` of one
 note: required by a bound in `PricedArcs`
   --> tests/ui/fail_outputs_wrong_place.rs:15:5
    |
@@ -29,6 +29,7 @@ help: the trait `IntoOutcome<PricedArcs<PlaceRef<Order>, PlaceRef<Order>>, _>` i
 13 | struct Priced {
    | ^^^^^^^^^^^^^
    = note: positional: outputs `PricedArcs<PlaceRef<Order>, PlaceRef<Order>>` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
+   = note: an output arc that leaves its amount to the transition function, `put_by_function()`, wants a number of its place's type in its slot, or an `Option` of one
    = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
    = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
    = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing

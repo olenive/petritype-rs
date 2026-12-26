@@ -1,14 +1,23 @@
-error[E0277]: a transition's outputs must be a tuple of output arcs
-  --> tests/ui/fail_output_unnamed.rs:10:63
+error[E0277]: `PlaceRef<u32>` is no output arc of a tuple of outputs
+  --> tests/ui/fail_output_unnamed.rs:10:64
    |
 10 |     b.transition("Double", (TakeArc::new(inbox).named("n"),), (out,), |n: Lent<u32>| (*n * 2,));
-   |       ---------- required by a bound introduced by this call  ^^^^^^ not a tuple of output arcs
+   |       ---------- required by a bound introduced by this call   ^^^ not an output arc with its name
    |
-   = help: the trait `OutputPlaces` is not implemented for `(PlaceRef<u32>,)`
-   = note: write `(heavy.named("heavy"), light.named("light"))`, or `()` for a transition that produces nothing; a single output needs the trailing comma: `(count.named("count"),)`
-   = note: or wire them by name: derive `Outputs` on the struct the transition function returns and pass the `...Arcs` struct it generates, whole, as the outputs
-   = help: the following other types implement trait `OutputPlaces`:
-             (T₁, T₂, …, Tₙ) up to tuples of arity 16
+   = help: the trait `petritype::sealed::OutputPosition` is not implemented for `PlaceRef<u32>`
+   = note: an output arc is a place with its name, `invoices.named("invoice")`, or `water.put_by_function().at_most(2.0).named("dissolved")` for one whose amount the transition function gives; an arc that puts a fixed amount stands beside the tuple: add it on the transition, `.amount_arc(tank.put(1.0).named("mix"))`
+   = note: a struct of outputs that `#[derive(Outputs)]` generated is the whole of a transition's outputs, never a position of a tuple
+help: the following other types implement trait `petritype::sealed::OutputPosition`
+  --> src/transition_fn.rs
+   |
+   | impl<T: Send + Sync + 'static> OutputPosition for OutputArc<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `OutputArc<T>`
+   |
+  ::: src/amount_given.rs
+   |
+   | impl<Q: Quantity> OutputPosition for NamedArc<PutByFunctionArc<Q>> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `NamedArc<petritype::PutByFunctionArc<Q>>`
+   = note: required for `(PlaceRef<u32>,)` to implement `OutputPlaces`
 note: required by a bound in `NetBuilder::transition`
   --> src/builder/mod.rs
    |
@@ -27,6 +36,7 @@ error[E0277]: a transition function must return its outputs, or a `Result` of th
    |
    = help: the trait `IntoOutcome<(PlaceRef<u32>,), _>` is not implemented for `(u32,)`
    = note: positional: outputs `(PlaceRef<u32>,)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
+   = note: an output arc that leaves its amount to the transition function, `put_by_function()`, wants a number of its place's type in its slot, or an `Option` of one
    = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
    = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
    = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing

@@ -393,7 +393,7 @@ pub enum InputSpec {
 /// it declares.
 ///
 /// Nameable only inside the crate, as [`InputSpec`] is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OutputSpec {
     /// The place written to.
     pub(crate) place: PlaceId,
@@ -404,6 +404,9 @@ pub struct OutputSpec {
     /// How many tokens it carries and whose, as written: checked and made
     /// an [`OutputCount`] when the net is built.
     pub(crate) declared: Declared,
+    /// The limits of an arc into a quantitative place that leaves its amount to
+    /// the transition function; `None` for an arc of tokens.
+    pub(crate) left: Option<crate::amount_given::LeftToFunction>,
 }
 
 /// What an output arc declares, as written, before the net is built
@@ -1298,6 +1301,7 @@ impl<T> OutputArc<T> {
             net: self.place.net(),
             name: self.name.clone(),
             declared: self.declared.clone(),
+            left: None,
         }
     }
 }
@@ -1316,6 +1320,7 @@ impl<T, Name> OutputArc<T, Name> {
             net: self.place.net(),
             name,
             declared: self.declared.clone(),
+            left: None,
         }
     }
 

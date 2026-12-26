@@ -5,6 +5,9 @@
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use serde::de::{Error as _, Unexpected};
+use serde_json::Value;
+
 use crate::error::{CommandError, NetError, PathStep};
 use crate::event::Event;
 use crate::ids::{PlaceId, TokenId};
@@ -20,6 +23,9 @@ use crate::place::{ErasedToken, PlaceSlot, Taken};
 /// ```json
 /// {"Door": ["Ada"], "Seats": ["Bram", "Cato"], "Standing": []}
 /// ```
+///
+/// A [quantitative place](crate::NetBuilder::quantitative_place)'s entry is
+/// its number, `"Water": 1.5`, and `get` and `iter` give no tokens for it.
 ///
 /// Places are keyed by name, as on the rest of the JSON route, because a
 /// name is what a saved file can know; they are kept in name order, so the
@@ -45,10 +51,29 @@ use crate::place::{ErasedToken, PlaceSlot, Taken};
 /// It is plain data (`Clone`, `PartialEq`, `Serialize`, `Deserialize`,
 /// transparent over the map), so two markings compare by place name, token
 /// order and value, which is what a test of a save wants.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(transparent)]
 pub struct Marking {
-    places: BTreeMap<String, Vec<serde_json::Value>>,
+    /// Each a list or a number.
+    places: BTreeMap<String, Value>,
+}
+
+impl<'de> serde::Deserialize<'de> for Marking {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Marking, D::Error> {
+        let places = BTreeMap::<String, Value>::deserialize(deserializer)?;
+        for (name, entry) in &places {
+            let what = match entry {
+                Value::Array(_) | Value::Number(_) => continue,
+                Value::Null => Unexpected::Unit,
+                Value::Bool(given) => Unexpected::Bool(*given),
+                Value::String(given) => Unexpected::Str(given),
+                Value::Object(_) => Unexpected::Map,
+            };
+            let expected = format!("a list of tokens or a number for place {name:?}");
+            return Err(D::Error::invalid_type(what, &&*expected));
+        }
+        Ok(Marking { places })
+    }
 }
 
 impl Marking {
@@ -59,26 +84,45 @@ impl Marking {
     }
 
     /// The tokens of the place with this name, oldest first, or `None` if
-    /// the marking does not mention the place.
+    /// the marking does not mention the place or gives it a number.
     pub fn get(&self, place: &str) -> Option<&[serde_json::Value]> {
-        self.places.get(place).map(Vec::as_slice)
+        self.entry(place)?.as_array().map(Vec::as_slice)
+    }
+
+    /// What the marking gives the place, a list of tokens or a number.
+    pub(crate) fn entry(&self, place: &str) -> Option<&Value> {
+        self.places.get(place)
+    }
+
+    /// Every place the marking mentions, in name order.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.places.keys().map(String::as_str)
+    }
+
+    /// Sets the number of one place.
+    fn insert_number(&mut self, place: &str, number: serde_json::Number) {
+        self.places.insert(place.to_owned(), number.into());
     }
 
     /// Sets the tokens of one place, oldest first, and returns what the
-    /// marking held for it before.
+    /// marking held for it before, `None` for a number.
     pub fn insert(
         &mut self,
         place: impl Into<String>,
         tokens: Vec<serde_json::Value>,
     ) -> Option<Vec<serde_json::Value>> {
-        self.places.insert(place.into(), tokens)
+        match self.places.insert(place.into(), Value::Array(tokens)) {
+            Some(Value::Array(before)) => Some(before),
+            _ => None,
+        }
     }
 
-    /// Every place the marking mentions, in name order, with its tokens.
+    /// Every place the marking gives tokens, or an empty list, in name order,
+    /// with them.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &[serde_json::Value])> {
         self.places
             .iter()
-            .map(|(name, tokens)| (name.as_str(), tokens.as_slice()))
+            .filter_map(|(name, entry)| Some((name.as_str(), entry.as_array()?.as_slice())))
     }
 
     /// How many places the marking mentions.
@@ -101,7 +145,9 @@ impl Net {
     /// a [nested](crate::NetBuilder::place_nested) one included, whose
     /// tokens then carry their inner nets in the form `Net`'s `Serialize`
     /// gives them: so the marking of an outer net reaches all the way down.
-    /// Empty places are listed too, as `[]`.
+    /// Empty places are listed too, as `[]`. A
+    /// [quantitative place](crate::NetBuilder::quantitative_place) is written
+    /// as its number.
     ///
     /// ```
     /// use petritype::NetBuilder;
@@ -129,7 +175,8 @@ impl Net {
     /// was, as if the firing had not been launched, which is what a failure
     /// of that firing would leave. A token that carries nets is written so
     /// too, its nets as they were: what its transition function writes into
-    /// them lands with the firing.
+    /// them lands with the firing. A number is written with what such firings
+    /// took of it.
     ///
     /// A [subnet place](crate::NetBuilder::subnet_place) is written as a
     /// list of one, its subnet in its saved form (see [`Marking`]), so the
@@ -148,7 +195,6 @@ impl Net {
     /// template built, or whose own save refused, carrying why with every
     /// reason of the subnet's.
     pub fn export_marking(&self) -> Result<Marking, NetError> {
-        self.check_built_for_quantities("saving the marking")?;
         let mut marking = Marking::new();
         let mut refused = Vec::new();
         for (index, slot) in self.places.iter().enumerate() {
@@ -169,6 +215,11 @@ impl Net {
                         also: Box::default(),
                     }),
                 }
+                continue;
+            }
+            if let Some(quantity) = slot.quantity.as_deref() {
+                let number = quantity.saved().json().expect("a place's number is finite");
+                marking.insert_number(name, number);
                 continue;
             }
             let Some(to_json) = slot.meta.to_json else {
@@ -270,6 +321,10 @@ impl Net {
     ///
     /// # Errors
     ///
+    /// A net with a
+    /// [quantitative place](crate::NetBuilder::quantitative_place), its own or
+    /// a subnet's, is not loaded yet, and is told that alone.
+    ///
     /// A rejected import leaves the net untouched and silent, subnets
     /// included. What is not there is told first and alone, all at once, the
     /// first leading and the others its `also`: each subnet's form saved from
@@ -350,7 +405,7 @@ impl Net {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn import_marking(&mut self, marking: &Marking) -> Result<(), CommandError> {
-        self.check_built_for_quantities("loading a marking")?;
+        self.check_loads_quantities("loading a marking")?;
         let decoded = self
             .judge_load(&Form::of_marking(marking))
             .map_err(CommandError::first_of_a_load)?;
@@ -413,6 +468,10 @@ impl Net {
             for (token, keys) in tokens {
                 self.insert_read(PlaceId(index as u32), token, keys);
             }
+        }
+        for (index, number) in decoded.marking.numbers {
+            let quantity = self.places[index].quantity.as_deref_mut();
+            quantity.expect("a quantitative place").load(number);
         }
         for (index, decoded) in decoded.marking.subnets {
             let place = PlaceId(index as u32);

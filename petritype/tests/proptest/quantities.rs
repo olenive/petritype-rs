@@ -674,6 +674,13 @@ proptest! {
             prop_assert_eq!((net.level(till).amount, net.level(vat).amount), (now, eighths(now)));
             prop_assert_eq!(told, (now, eighths(now)));
         }
+        #[cfg(feature = "serde")]
+        {
+            use petritype::serde_json::{json, to_value};
+            let marking = net.export_marking().expect("a marking");
+            let numbers = json!({"Till": now, "Vat": eighths(now)});
+            prop_assert_eq!(to_value(marking).expect("JSON"), numbers);
+        }
     }
 
     #[test]

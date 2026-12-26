@@ -4,6 +4,8 @@ mod support;
 
 mod a_load_is_whole_before_anyone_is_told;
 mod a_net_comes_back_with_the_shape_it_was_built_with;
+#[cfg(feature = "serde")]
+mod a_net_with_a_quantitative_place_is_saved_and_duplicated;
 mod a_parameter_is_data_that_can_be_saved;
 mod a_refused_save_tells_every_reason;
 mod a_save_keeps_each_stepping_rule;

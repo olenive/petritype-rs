@@ -352,6 +352,10 @@ impl DotSource for Snapshot {
     fn label(&self, place: PlaceId, token: TokenId) -> Option<String> {
         Snapshot::label(self, place, token)
     }
+
+    fn quantity(&self, place: PlaceId) -> Option<AnyLevel> {
+        Snapshot::any_level(self, place)
+    }
 }
 
 /// Which way Graphviz lays the graph out.

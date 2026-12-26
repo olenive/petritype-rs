@@ -353,9 +353,8 @@ impl NetBuilder {
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
     ///
-    /// No arc stands on one yet, and a net that holds one is not copied,
-    /// saved, loaded or served by the protocol runner: each is refused,
-    /// saying so.
+    /// No arc stands on one yet, and a net that holds one is not loaded or
+    /// served by the protocol runner: each is refused, saying so.
     ///
     /// # Errors
     ///

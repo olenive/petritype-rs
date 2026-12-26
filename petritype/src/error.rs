@@ -3244,16 +3244,17 @@ pub enum NetError {
         also: Box<Vec<NetError>>,
     },
     /// An act on a net as a whole that is not built yet for one with a
-    /// quantitative place, whose number it would leave out. The net is
-    /// unchanged.
+    /// quantitative place. The net is unchanged.
     #[doc(hidden)]
     #[error(
-        "{act} is not built yet for a net with a quantitative place, whose number would be left \
-         out: this one has {}", places.join(", ")
+        "{act} is not built yet for a net with a quantitative place, {why}: this one has {}",
+        places.join(", ")
     )]
     NotBuiltForQuantities {
         /// What was asked.
         act: &'static str,
+        /// What would become of the number.
+        why: &'static str,
         /// Each such place of the net and of its subnets, in words.
         places: Vec<String>,
     },
@@ -3411,7 +3412,8 @@ pub enum NetError {
         /// What the `missing` are: `"keys"` of the form, or else, under one
         /// of its keys, the parameters of `"params"` or `"built_with"`, the
         /// transitions of `"switched_on"`, the places that hold nets of
-        /// `"stepping"` or the subnet places of `"marking"`.
+        /// `"stepping"` or the subnet places of `"marking"`; or `"numbers"`,
+        /// the quantitative places whose numbers a marking does not give.
         part: &'static str,
         /// Every name left out, in the order declared; the message says the
         /// first three, and every key.
@@ -9207,6 +9209,7 @@ fn left_out_words(part: &str, missing: &[String]) -> String {
         "params" | "built_with" => ("gives no parameter", SAID_OF_A_KIND),
         "switched_on" => ("gives no switch for transition", SAID_OF_A_KIND),
         "stepping" => ("gives no stepping rule for place", SAID_OF_A_KIND),
+        "numbers" => ("gives no number for quantitative place", SAID_OF_A_KIND),
         _ => ("gives no entry for subnet place", SAID_OF_A_KIND),
     };
     format!(

@@ -507,7 +507,6 @@ impl Net {
     /// net with another value of a parameter than this one was built with, or
     /// its net does not take the marking back.
     pub fn duplicate(&self) -> Result<Net, NetError> {
-        self.check_built_for_quantities("copying")?;
         let stamp = self.stamp.as_ref().ok_or(NetError::NoTemplate)?;
         let marking = self.export_marking()?;
         let rebuild = |source: BoxedError| NetError::RebuildFailed {
@@ -693,7 +692,6 @@ impl Net {
 
     /// What `Serialize` writes, or why it cannot.
     fn saved(&self) -> Result<Saved<'_>, BoxedError> {
-        self.check_built_for_quantities("saving")?;
         let stamp = self.stamp.as_ref().ok_or(NetError::NoTemplate)?;
         let changed = self.params.iter().any(ParamSlot::was_changed);
         let built_with = changed.then(|| self.wire_params(|slot| &slot.built_with));
@@ -817,7 +815,7 @@ fn restored(template: &str, factory: &Factory, form: &Map<String, Value>) -> Res
     let given = built_with.and_then(Value::as_object).cloned();
     let mut net = build_stamped(template, factory, &given.unwrap_or_default())
         .map_err(|error| words_without_ids(&*error))?;
-    net.check_built_for_quantities("loading a saved form")
+    net.check_loads_quantities("loading a saved form")
         .map_err(|refused| refused.to_string())?;
     net.clear_counts();
     let decoded = net

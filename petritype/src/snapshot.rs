@@ -5,9 +5,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::arc::ArcInfo;
+use crate::binding_function::Level;
 use crate::error::NetError;
 use crate::filter::Query;
 use crate::firing::TieBreak;
+use crate::ids::QuantityRef;
 use crate::ids::{NetId, PlaceId, TokenId, TransitionId};
 use crate::keys::{
     KeyValue, Keys, Match, check_query, distinct_scan, keys_in, matches_in, query_ids_scan,
@@ -22,6 +24,8 @@ use crate::net::{
 };
 use crate::param::{ParamSlot, param_of};
 use crate::place::{PlaceSlot, Queue};
+use crate::quantity::Quantity;
+use crate::quantity_place::{AnyLevel, any_level_in, level_in};
 use crate::topology::Topology;
 use crate::transition::{Counts, TransitionInfo};
 
@@ -90,15 +94,13 @@ impl Net {
     /// it have been copied: those refusals come after that work, which is
     /// then dropped.
     pub fn snapshot(&self) -> Result<Snapshot, NetError> {
-        self.check_built_for_quantities("copying")?;
         // Checked first, all of it, so that a net with a `no_clone` place in
         // the middle does not pay for copying the places before it. A subnet
         // place holds no tokens: its subnet is checked by its own snapshot.
-        if let Some((index, slot)) =
-            self.places.iter().enumerate().find(|(_, slot)| {
-                slot.meta.clone.is_none() && !duplicates(slot) && !slot.meta.subnet
-            })
-        {
+        if let Some((index, slot)) = self.places.iter().enumerate().find(|(_, slot)| {
+            let of_tokens = !slot.meta.subnet && slot.meta.quantity.is_none();
+            of_tokens && slot.meta.clone.is_none() && !duplicates(slot)
+        }) {
             return Err(NetError::NoClonePlace {
                 place: PlaceId(index as u32),
                 name: slot.meta.name.clone(),
@@ -190,11 +192,11 @@ impl Net {
             .enumerate()
             .map(|(index, slot)| {
                 let place = PlaceId(index as u32);
-                let tokens = if slot.meta.subnet {
+                // The port's slot, in the subnet, for a window.
+                let holder = slot_of(&self.places, place).expect("a place of this net");
+                let tokens = if slot.meta.subnet || slot.meta.quantity.is_some() {
                     Queue::default()
                 } else {
-                    // The port's slot, in the subnet, for a window.
-                    let holder = slot_of(&self.places, place).expect("a place of this net");
                     copy_tokens(holder, place, &slot.meta.name)?
                 };
                 Ok(Arc::new(PlaceSlot {
@@ -203,7 +205,7 @@ impl Net {
                     taken: Vec::new(),
                     coming: 0,
                     subnet: None,
-                    quantity: None,
+                    quantity: holder.quantity.clone(),
                 }))
             })
             .collect()
@@ -525,6 +527,25 @@ impl Snapshot {
             .iter()
             .position(|slot| slot.name == name)
             .map(|index| TransitionId::of(self.id, index))
+    }
+
+    /// The level of a quantitative place as it stood when the snapshot was
+    /// taken; see [`Net::level`]. A subnet's own is read in
+    /// [`subnet`](Snapshot::subnet).
+    ///
+    /// # Panics
+    ///
+    /// If `place` does not belong to the net the snapshot is of, as
+    /// [`Net::level`] does.
+    pub fn level<Q: Quantity>(&self, place: QuantityRef<Q>) -> Level<Q> {
+        level_in(&self.places, self.id, place)
+    }
+
+    /// The level of the place with this id, where it is a quantitative one.
+    /// Hidden: for the drawings, as [`Net::any_level`] is.
+    #[doc(hidden)]
+    pub fn any_level(&self, place: PlaceId) -> Option<AnyLevel> {
+        any_level_in(&self.places, place)
     }
 
     /// How many tokens a place held: [`Net::count`].

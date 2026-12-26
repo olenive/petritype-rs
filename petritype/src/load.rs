@@ -25,6 +25,7 @@ use crate::net::{CheckedToken, Net};
 use crate::outside::Way;
 use crate::param::ParamSlot;
 use crate::place::{ErasedToken, PlaceSlot, count_u32};
+use crate::quantity_place::AnyAmount;
 use crate::read_back::Order;
 use crate::template::landed_counts;
 use crate::transition::Counts;
@@ -74,7 +75,7 @@ impl<'a> Marked<'a> {
     /// The places it names.
     fn names(self) -> Vec<&'a str> {
         match self {
-            Marked::Whole(marking) => marking.iter().map(|(name, _)| name).collect(),
+            Marked::Whole(marking) => marking.names().collect(),
             Marked::Json(Some(Value::Object(places))) => {
                 places.keys().map(String::as_str).collect()
             }
@@ -82,18 +83,30 @@ impl<'a> Marked<'a> {
         }
     }
 
+    /// What it gives a place, none where it does not name it.
+    fn entry(self, place: &str) -> Option<&'a Value> {
+        match self {
+            Marked::Whole(marking) => marking.entry(place),
+            Marked::Json(Some(Value::Object(places))) => places.get(place),
+            _ => None,
+        }
+    }
+
     /// The tokens it gives a place, none where it does not name it; or what
     /// it gives that is no list.
     fn get(self, place: &str) -> Option<Result<&'a [Value], &'a Value>> {
+        self.entry(place).map(|given| match given {
+            Value::Array(tokens) => Ok(tokens.as_slice()),
+            other => Err(other),
+        })
+    }
+
+    /// Whether it is a marking, one that names what it leaves out: not one a
+    /// saved form leaves out itself or that is malformed.
+    fn is_one(self) -> bool {
         match self {
-            Marked::Whole(marking) => marking.get(place).map(Ok),
-            Marked::Json(Some(Value::Object(places))) => {
-                places.get(place).map(|given| match given {
-                    Value::Array(tokens) => Ok(tokens.as_slice()),
-                    other => Err(other),
-                })
-            }
-            _ => None,
+            Marked::LeftOut | Marked::Whole(_) => true,
+            Marked::Json(marking) => marking.is_some_and(Value::is_object),
         }
     }
 
@@ -198,6 +211,8 @@ pub(crate) struct Decoded {
     /// Every place's incoming tokens, in id order, each with the key values
     /// worked out for it: empty for a port's place and for a subnet place.
     pub(crate) tokens: Vec<Vec<CheckedToken>>,
+    /// The number of each quantitative place, by its index.
+    pub(crate) numbers: Vec<(usize, AnyAmount)>,
     /// What goes into each subnet, by the index of its subnet place.
     pub(crate) subnets: Vec<(usize, DecodedForm)>,
 }
@@ -211,6 +226,11 @@ struct Misfits {
     others: Vec<CommandError>,
     /// The names it gives that are not there.
     absent: Vec<CommandError>,
+    /// The entries that are no list of tokens, or no number, as their place
+    /// is: malformed parts, told here only where a number is left out.
+    unfit: Vec<CommandError>,
+    /// Whether a number is.
+    no_number: bool,
     left_out: Vec<CommandError>,
 }
 
@@ -220,6 +240,8 @@ impl Misfits {
         let within = |why| in_subnet(place, name, why);
         self.others.extend(inner.others.into_iter().map(within));
         self.absent.extend(inner.absent.into_iter().map(within));
+        self.unfit.extend(inner.unfit.into_iter().map(within));
+        self.no_number |= inner.no_number;
         self.left_out.extend(inner.left_out.into_iter().map(within));
     }
 }
@@ -328,6 +350,22 @@ fn a_kind(value: &Value) -> &'static str {
     }
 }
 
+/// The refusal of `entry`, what a marking gives the place in `slot`, one of
+/// tokens or a quantitative one, where it is no list, or no number of the
+/// place's type.
+fn unfit_entry(slot: &PlaceSlot, entry: &Value) -> Option<CommandError> {
+    let name = &slot.meta.name;
+    let why = match slot.quantity.as_deref() {
+        Some(quantity) => quantity.read(name, entry).err()?,
+        None if entry.is_array() => return None,
+        None => format!(
+            "the tokens of {name:?} must be a list, not {}",
+            a_kind(entry)
+        ),
+    };
+    Some(malformed(name, why))
+}
+
 /// The keys of a part of a form that is an object.
 fn keys(part: Option<&Value>) -> impl Iterator<Item = &String> {
     part.and_then(Value::as_object)
@@ -362,6 +400,9 @@ impl Net {
         self.not_there(form, &mut misfits);
         let mut alone = misfits.others;
         alone.extend(misfits.absent);
+        if misfits.no_number {
+            alone.extend(misfits.unfit);
+        }
         alone.extend(misfits.left_out);
         if !alone.is_empty() {
             return Err(alone);
@@ -453,17 +494,27 @@ impl Net {
             found.left_out.extend(form.keys_left_out());
             self.left_out(form, &mut found.left_out);
         }
+        self.numbers_left_out(form, found);
         for (index, slot) in self.places.iter().enumerate() {
             let Some(subnet) = &slot.subnet else { continue };
-            let (Some(built), Some(saved)) =
-                (subnet.net.template(), form.marking.subnet(&slot.meta.name))
-            else {
+            let Some(built) = subnet.net.template() else {
                 continue;
             };
             let place = PlaceId(index as u32);
             let name = &slot.meta.name;
-            let saved = Form::of_saved(saved);
             let mut inner = Misfits::default();
+            let saved = match form.marking.subnet(name) {
+                Some(saved) => Form::of_saved(saved),
+                // A marking alone empties the subnets it does not mention,
+                // and a number has no empty.
+                None if form.template.is_none() && form.marking.entry(name).is_none() => {
+                    let emptied = Form::unsaved(Marked::LeftOut);
+                    subnet.net.not_there(&emptied, &mut inner);
+                    found.within(place, name, inner);
+                    continue;
+                }
+                None => continue,
+            };
             match saved.template {
                 Some(Some(Value::String(template))) if template != built => {
                     let why = format!("the saved net is a {template:?}, this net a {built:?}");
@@ -566,11 +617,35 @@ impl Net {
         }
     }
 
+    /// Adds to `found` the quantitative places whose numbers `form` leaves
+    /// out, also where it is a marking alone, since a number has no empty; and
+    /// each entry that is of the other kind of place.
+    fn numbers_left_out(&self, form: &Form<'_>, found: &mut Misfits) {
+        if !form.marking.is_one() {
+            return;
+        }
+        let mut missing = Vec::new();
+        for slot in &self.places {
+            let name = &slot.meta.name;
+            if slot.meta.window.is_some() || slot.subnet.is_some() {
+                continue;
+            }
+            match form.marking.entry(name) {
+                Some(entry) => found.unfit.extend(unfit_entry(slot, entry)),
+                None if slot.quantity.is_some() => missing.push(name.clone()),
+                None => {}
+            }
+        }
+        found.no_number |= !missing.is_empty();
+        found.left_out.extend(incomplete("numbers", missing));
+    }
+
     /// The refusal of the first place, here or in a subnet, whose tokens no
     /// load could decode, whether or not the form mentions it.
     fn never_decoded(&self) -> Option<CommandError> {
         let own = self.places.iter().enumerate().find(|(_, slot)| {
-            slot.meta.window.is_none() && slot.subnet.is_none() && slot.meta.from_json.is_none()
+            let of_tokens = slot.meta.window.is_none() && slot.subnet.is_none();
+            of_tokens && slot.quantity.is_none() && slot.meta.from_json.is_none()
         });
         if let Some((index, slot)) = own {
             return Some(CommandError::NotSerializable {
@@ -754,17 +829,17 @@ impl Net {
                 decoded.subnets.extend(form.map(|form| (index, form)));
             } else if slot.meta.window.is_none() {
                 // A port's tokens come in with its subnet's marking.
-                match marking.get(&slot.meta.name) {
-                    None => {}
-                    Some(Ok(given)) => tokens = self.decode_tokens(place, given, found),
-                    Some(Err(other)) => found.tokens.push(malformed(
-                        &slot.meta.name,
-                        format!(
-                            "the tokens of {:?} must be a list, not {}",
-                            slot.meta.name,
-                            a_kind(other)
-                        ),
-                    )),
+                let name = &slot.meta.name;
+                let entry = marking.entry(name);
+                if let Some(refused) = entry.and_then(|entry| unfit_entry(slot, entry)) {
+                    found.tokens.push(refused);
+                } else if let (Some(quantity), Some(entry)) = (slot.quantity.as_deref(), entry) {
+                    let number = quantity.read(name, entry).expect("looked at just now");
+                    let refused = quantity.refuses(place, name, number);
+                    found.limits.extend(refused.map(CommandError::Net));
+                    decoded.numbers.push((index, number));
+                } else if let Some(Ok(given)) = marking.get(name) {
+                    tokens = self.decode_tokens(place, given, found);
                 }
             }
             decoded.tokens.push(tokens);
@@ -932,5 +1007,372 @@ impl Net {
             between_tries: firing.state == UnderWay::BetweenTries,
             also: Box::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! How a load of a net with a quantitative place is judged and carried
+    //! out. The library's calls refuse one for now
+    //! ([`Net::check_loads_quantities`]), so these begin past that.
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::quantity_place::{AnyAmount, AnyLevel};
+    use crate::{Lent, NetBuilder, Params, TakeArc, Templates};
+
+    /// `Taverns` over a cellar: `Guests`, `Cellar` with `Keg`, `Orders` and
+    /// `Till`, and `Takings`.
+    fn templates() -> Templates {
+        let mut templates = Templates::new();
+        templates.register("a cellar", |_: &Params| {
+            let mut b = NetBuilder::new();
+            let keg = b.quantitative_place::<f64>("Keg");
+            b.seed_amount(keg, 1.5);
+            b.capacity(keg, 2.0);
+            b.minimum(keg, 0.5);
+            b.tolerance(keg, 0.1);
+            b.port(keg);
+            let orders = b.place::<String>("Orders");
+            b.serializable(orders);
+            b.seed(orders, ["ale".to_owned()]);
+            let till = b.quantitative_place::<i64>("Till");
+            b.seed_amount(till, 20);
+            b.capacity(till, 30);
+            b.minimum(till, 5);
+            b.build()
+        });
+        let cellars = templates.clone();
+        templates.register("a tavern", move |params: &Params| {
+            let mut b = NetBuilder::new();
+            let guests = b.place::<String>("Guests");
+            b.serializable(guests);
+            b.seed(guests, ["Ann".to_owned()]);
+            b.subnet_place("Cellar", cellars.build("a cellar", params)?);
+            b.quantitative_place::<i64>("Takings");
+            b.transition(
+                "Greet",
+                (TakeArc::new(guests).named("guest"),),
+                (guests.named("same"),),
+                |guest: Lent<String>| (guest.clone(),),
+            )
+            .waits_for_launch();
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(b.build()?)
+        });
+        templates
+    }
+
+    fn of(template: &str) -> Net {
+        let built = templates().build(template, &Params::new());
+        built.expect("a net")
+    }
+
+    /// Loads the saved form `form` into `net`, or tells every reason.
+    fn load(net: &mut Net, form: &Value) -> Result<(), CommandError> {
+        let form = form.as_object().expect("a form");
+        let decoded = net
+            .judge_load(&Form::of_saved(form))
+            .map_err(CommandError::first_of_a_load)?;
+        net.load(decoded, |_| {});
+        Ok(())
+    }
+
+    /// Loads a marking alone.
+    fn import(net: &mut Net, marking: Value) -> Result<(), CommandError> {
+        let marking: Marking = serde_json::from_value(marking).expect("a marking");
+        let decoded = net
+            .judge_load(&Form::of_marking(&marking))
+            .map_err(CommandError::first_of_a_load)?;
+        net.load(decoded, |_| {});
+        Ok(())
+    }
+
+    /// The saved form of `net` with `entries` in its marking, `None` for one
+    /// left out.
+    fn with_marking(net: &Net, entries: &[(&str, Option<Value>)]) -> Value {
+        let mut form = net.saved_value().expect("a form");
+        let marking = form["marking"].as_object_mut().expect("a marking");
+        for (name, entry) in entries {
+            match entry {
+                Some(entry) => marking.insert((*name).to_owned(), entry.clone()),
+                None => marking.remove(*name),
+            };
+        }
+        form
+    }
+
+    /// The words of a refusal, which leaves the net as it was.
+    #[track_caller]
+    fn refused(
+        net: &mut Net,
+        load: impl FnOnce(&mut Net) -> Result<(), CommandError>,
+    ) -> CommandError {
+        let before = net.saved_value().expect("a form");
+        let refused = load(net).expect_err("refused");
+        assert_eq!(net.saved_value().expect("a form"), before);
+        refused
+    }
+
+    fn levels(net: &Net) -> Vec<AnyLevel> {
+        let inner = net.subnet(PlaceId(1)).expect("the cellar");
+        let of = |net: &Net| -> Vec<AnyLevel> {
+            let places = net.places().filter_map(|(place, _)| net.any_level(place));
+            places.collect()
+        };
+        [of(inner), of(net)].concat()
+    }
+
+    #[test]
+    fn a_saved_form_loaded_gives_the_same_net() {
+        let mut net = of("a tavern");
+        let inner = with_marking(
+            net.subnet(PlaceId(1)).expect("the cellar"),
+            &[
+                ("Keg", Some(json!(0.1 + 0.2 + 0.5))),
+                ("Orders", Some(json!(["ale", "stout"]))),
+                ("Till", Some(json!(3))),
+            ],
+        );
+        let takings = json!((1_i64 << 60) + 1);
+        let form = with_marking(
+            &net,
+            &[("Cellar", Some(json!([inner]))), ("Takings", Some(takings))],
+        );
+        net.record_events(true);
+        load(&mut net, &form).expect("loaded");
+        assert_eq!(net.saved_value().expect("a form"), form);
+        let AnyLevel::Whole(till) = levels(&net)[1] else {
+            panic!("a whole place")
+        };
+        assert_eq!((till.amount, till.minimum), (3, 5), "below its minimum");
+        let told: Vec<_> = net.drain_events().collect();
+        assert!(matches!(
+            told[..],
+            [crate::Event::Subnet { .. }, crate::Event::Resynced]
+        ));
+
+        let mut other = of("a tavern");
+        load(&mut other, &form).expect("loaded");
+        assert_eq!(levels(&other), levels(&net));
+    }
+
+    #[test]
+    fn a_number_is_loaded_as_it_is_given() {
+        let mut net = of("a cellar");
+        for (given, kept) in [
+            (json!(2), 2.0_f64),
+            (json!(-0.0), 0.0),
+            // Within the tolerance of a limit, and not moved to it.
+            (json!(1.95), 1.95),
+            (json!(0.55), 0.55),
+            (json!(0.1 + 0.2), 0.1 + 0.2),
+        ] {
+            import(&mut net, json!({"Keg": given, "Till": 30})).expect("loaded");
+            let Some(AnyLevel::Real(keg)) = net.any_level(PlaceId(0)) else {
+                panic!("a real place")
+            };
+            assert_eq!(keg.amount.to_bits(), kept.to_bits());
+        }
+        assert_eq!(
+            net.count(PlaceId(1)),
+            0,
+            "a place of tokens left out is emptied"
+        );
+    }
+
+    #[test]
+    fn a_form_that_leaves_numbers_out_is_refused_naming_each() {
+        let mut net = of("a tavern");
+        let cellar = net.subnet(PlaceId(1)).expect("the cellar");
+        let inner = with_marking(cellar, &[("Keg", None), ("Till", None)]);
+        let form = with_marking(
+            &net,
+            &[("Takings", None), ("Cellar", Some(json!([inner.clone()])))],
+        );
+        let words = "the saved net gives no number for quantitative place \"Takings\"; also, in \
+                     subnet place \"Cellar\": the saved net gives no number for quantitative place \
+                     \"Keg\", \"Till\"";
+        let said = |refused: CommandError| refused.message_naming(None, None);
+        assert_eq!(said(refused(&mut net, |net| load(net, &form))), words);
+        let alone = json!({"Cellar": [inner]});
+        assert_eq!(said(refused(&mut net, |net| import(net, alone))), words);
+        let told = refused(&mut net, |net| load(net, &form));
+        let CommandError::Net(NetError::IncompleteSave { part, missing, .. }) = told else {
+            panic!("{told}")
+        };
+        assert_eq!((part, missing), ("numbers", vec!["Takings".to_owned()]));
+    }
+
+    #[test]
+    fn a_marking_alone_gives_the_numbers_of_a_subnet_it_would_empty_too() {
+        let mut net = of("a tavern");
+        let told = refused(&mut net, |net| import(net, json!({"Takings": 1})));
+        assert_eq!(
+            told.message_naming(None, None),
+            "in subnet place \"Cellar\": the saved net gives no number for quantitative place \
+             \"Keg\", \"Till\""
+        );
+    }
+
+    #[test]
+    fn a_number_left_out_is_told_with_each_entry_of_the_other_kind() {
+        let mut net = of("a cellar");
+        let form = with_marking(
+            &net,
+            &[
+                ("Keg", None),
+                ("Orders", Some(json!(1.5))),
+                ("Till", Some(json!([3]))),
+                ("Vat", Some(json!(2))),
+            ],
+        );
+        assert_eq!(
+            refused(&mut net, |net| load(net, &form)).message_naming(None, None),
+            "no place named \"Vat\"; also, the tokens of \"Orders\" must be a list, not a number; \
+             also, the number of \"Till\" is an array, not a whole number; also, the saved net \
+             gives no number for quantitative place \"Keg\""
+        );
+    }
+
+    /// The entries of every net of the form, whichever leaves a number out.
+    #[test]
+    fn a_number_left_out_in_a_subnet_is_told_with_the_unfit_entries_of_every_net() {
+        let mut net = of("a tavern");
+        let cellar = net.subnet(PlaceId(1)).expect("the cellar");
+        let inner = with_marking(cellar, &[("Keg", None), ("Till", Some(json!("none")))]);
+        let form = with_marking(
+            &net,
+            &[
+                ("Takings", Some(json!(1.5))),
+                ("Cellar", Some(json!([inner]))),
+            ],
+        );
+        assert_eq!(
+            refused(&mut net, |net| load(net, &form)).message_naming(None, None),
+            "the number of \"Takings\" is 1.5, a real number, not a whole number, which is an i64; \
+             also, in subnet place \"Cellar\": the number of \"Till\" is a string, not a whole \
+             number; also, in subnet place \"Cellar\": the saved net gives no number for \
+             quantitative place \"Keg\""
+        );
+    }
+
+    #[test]
+    fn an_entry_that_is_no_number_of_the_place_is_malformed() {
+        for (entry, words) in [
+            (json!([20]), "is an array, not a whole number"),
+            (json!(null), "is null, not a whole number"),
+            (json!("20"), "is a string, not a whole number"),
+            (json!(true), "is a boolean, not a whole number"),
+            (json!({}), "is an object, not a whole number"),
+            (
+                json!(20.0),
+                "is 20.0, a real number, not a whole number, which is an i64",
+            ),
+            (
+                json!(1_u64 << 63),
+                "is 9223372036854775808, past the range of a whole number, 64 bits signed",
+            ),
+        ] {
+            let mut net = of("a cellar");
+            let form = with_marking(&net, &[("Till", Some(entry))]);
+            let told = refused(&mut net, |net| load(net, &form));
+            let CommandError::Net(NetError::MalformedSave { what, why, also }) = told else {
+                panic!("{told}")
+            };
+            assert_eq!(
+                (&*what, why, also.len()),
+                ("Till", format!("the number of \"Till\" {words}"), 0)
+            );
+        }
+        let mut net = of("a cellar");
+        let form = with_marking(&net, &[("Keg", Some(json!((1_i64 << 53) + 1)))]);
+        let told = refused(&mut net, |net| load(net, &form));
+        assert!(told.to_string().contains("no f64 holds exactly"), "{told}");
+    }
+
+    #[test]
+    fn a_marking_that_is_no_object_is_told_with_no_word_of_its_numbers() {
+        for marking in [json!([1.5]), json!(null)] {
+            let mut net = of("a cellar");
+            let mut form = net.saved_value().expect("a form");
+            form["marking"] = marking;
+            let told = refused(&mut net, |net| load(net, &form));
+            let CommandError::Net(NetError::MalformedSave { what, also, .. }) = told else {
+                panic!("{told}")
+            };
+            assert_eq!((&*what, also.len()), ("marking", 0));
+        }
+        let mut net = of("a cellar");
+        let mut form = net.saved_value().expect("a form");
+        form.as_object_mut().expect("a form").remove("marking");
+        let told = refused(&mut net, |net| load(net, &form));
+        assert_eq!(told.to_string(), "the saved net leaves out \"marking\"");
+    }
+
+    #[test]
+    fn every_malformed_number_is_told_beside_every_other_reason() {
+        let mut net = of("a tavern");
+        let greet = net.transition_named("Greet").expect("Greet");
+        net.fire(greet).expect("enabled").expect("reserved");
+        let cellar = net.subnet(PlaceId(1)).expect("the cellar");
+        let inner = with_marking(
+            cellar,
+            &[
+                ("Keg", Some(json!(2.05))),
+                ("Orders", Some(json!(3))),
+                ("Till", Some(json!("none"))),
+            ],
+        );
+        let form = with_marking(
+            &net,
+            &[
+                ("Takings", Some(json!(1.5))),
+                ("Cellar", Some(json!([inner]))),
+            ],
+        );
+        let told = refused(&mut net, |net| load(net, &form));
+        let words = told.message_naming(None, None);
+        let said: Vec<&str> = words.split("; also, ").collect();
+        assert_eq!(said.len(), 5, "{words}");
+        for (said, expected) in said.iter().zip([
+            "in subnet place \"Cellar\": the tokens of \"Orders\" must be a list, not a number",
+            "in subnet place \"Cellar\": the number of \"Till\" is a string, not a whole number",
+            "the number of \"Takings\" is 1.5, a real number",
+            // Compared exactly, though within the tolerance.
+            "in subnet place \"Cellar\": place \"Keg\" has a capacity of 2.0, and 2.05 is above it",
+            "firing 1 of transition \"Greet\" is reserved",
+        ]) {
+            assert!(said.starts_with(expected), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_number_over_the_capacity_is_refused_and_one_at_it_loaded() {
+        let mut net = of("a cellar");
+        for (place, over, words) in [
+            (
+                "Keg",
+                json!(2.0_f64.next_up()),
+                "place \"Keg\" has a capacity of 2.0, and 2.0000000000000004 is above it",
+            ),
+            (
+                "Till",
+                json!(31),
+                "place \"Till\" has a capacity of 30, and 31 is above it",
+            ),
+        ] {
+            let form = with_marking(&net, &[(place, Some(over))]);
+            let told = refused(&mut net, |net| load(net, &form));
+            assert_eq!(told.message_naming(None, None), words);
+            let CommandError::Net(NetError::AmountPastCapacity { held, present, .. }) = told else {
+                panic!("{told}")
+            };
+            let zero = [AnyAmount::Whole(0), AnyAmount::Real(0.0)];
+            let there = [AnyAmount::Whole(20), AnyAmount::Real(1.5)];
+            assert!(zero.contains(&held) && there.contains(&present));
+        }
+        let form = with_marking(&net, &[("Keg", Some(json!(2))), ("Till", Some(json!(30)))]);
+        load(&mut net, &form).expect("at each capacity");
     }
 }

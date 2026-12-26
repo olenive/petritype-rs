@@ -637,6 +637,26 @@ mod tests {
         assert!(kept.holds.values().all(|hold| hold.before_set));
     }
 
+    /// As if none of the firings had been made; what was taken before a set
+    /// is out beside the number. The net itself is as it was, and a snapshot
+    /// reads it so.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_save_gives_back_what_firings_took() {
+        let saved = |net: &Net| -> Option<f64> {
+            let marking = net.export_marking().expect("a marking");
+            serde_json::to_value(marking).expect("JSON")["Tank"].as_f64()
+        };
+        let (mut net, tank) = tank();
+        assert_eq!(saved(&net), Some(6.0));
+        net.set_amount(tank, 4.0).expect("9.5 in all");
+        assert_eq!(saved(&net), Some(6.5));
+        assert_eq!(net.level(tank).amount, 4.0);
+        let taken = net.snapshot().expect("a snapshot");
+        assert_eq!(taken.level(tank), net.level(tank));
+        assert_eq!(taken.level(tank).out, 2.5);
+    }
+
     #[test]
     fn an_amount_added_or_removed_is_no_set() {
         let (mut net, tank) = tank();

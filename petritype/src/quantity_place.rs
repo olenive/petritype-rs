@@ -3,13 +3,14 @@
 //! refuses it for now. The arithmetic is in [`quantity`](crate::quantity).
 
 use std::any::TypeId;
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::amount_writes::AmountAct;
 use crate::binding_function::Level;
 use crate::error::{BuildError, NetError};
-use crate::ids::{PlaceId, QuantityRef, foreign_place};
+use crate::ids::{NetId, PlaceId, QuantityRef, foreign_place};
 use crate::net::{Net, slot_of};
 use crate::place::{PlaceMeta, PlaceSlot};
 use crate::quantity::{
@@ -66,7 +67,7 @@ pub(crate) enum HeldFrom {
 }
 
 /// What a quantitative place declares and keeps.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct QuantityPlace<Q> {
     /// Its minimum, its capacity and its tolerance, as they are declared
     /// until the net is built, which refuses those that contradict
@@ -82,7 +83,7 @@ pub struct QuantityPlace<Q> {
 }
 
 /// A quantitative place of either kind, as its net keeps it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum AnyQuantity {
     Whole(QuantityPlace<i64>),
     Real(QuantityPlace<f64>),
@@ -235,6 +236,37 @@ impl<Q: Quantity> QuantityPlace<Q> {
         }
     }
 
+    /// The number a save writes: the number with what firings took before a
+    /// set back in it, as if none had been made.
+    #[cfg(feature = "serde")]
+    fn saved(&self) -> Q {
+        self.limits.saved(self.number, self.holds())
+    }
+
+    /// Why no load may give the place `number`: it is over the capacity,
+    /// compared exactly as an initial number is. It may be below the
+    /// minimum. The marking is replaced whole, so nothing counts beside it.
+    #[cfg(feature = "serde")]
+    fn over_capacity(&self, place: PlaceId, name: &str, number: Q) -> Option<NetError> {
+        let capacity = self.limits.capacity.filter(|capacity| number > *capacity)?;
+        Some(NetError::AmountPastCapacity {
+            place,
+            name: name.into(),
+            capacity: capacity.any(),
+            held: Q::ZERO.any(),
+            present: self.level().amount.any(),
+            adding: number.any(),
+            rounding: false,
+            why: format!(
+                "has a capacity of {}, and {} is above it",
+                capacity.text(),
+                number.text()
+            )
+            .into(),
+            also: Box::default(),
+        })
+    }
+
     /// Keeps `number` from now on. Where that `sets` what is present, what
     /// firings had taken stays out beside it. A landing keeps its number so
     /// too, setting nothing.
@@ -272,6 +304,60 @@ impl AnyQuantity {
             AnyLevel::Real(level) => AnyAmount::Real(level.amount),
         };
         (present, level)
+    }
+
+    /// [`QuantityPlace::saved`].
+    #[cfg(feature = "serde")]
+    pub(crate) fn saved(&self) -> AnyAmount {
+        match self {
+            AnyQuantity::Whole(place) => place.saved().any(),
+            AnyQuantity::Real(place) => place.saved().any(),
+        }
+    }
+
+    /// What a marking gives the place, `given` for the number of `name`, as
+    /// the number it would keep, or why it is none.
+    #[cfg(feature = "serde")]
+    pub(crate) fn read(&self, name: &str, given: &serde_json::Value) -> Result<AnyAmount, String> {
+        let kind = match self {
+            AnyQuantity::Whole(_) => QuantityKind::Whole,
+            AnyQuantity::Real(_) => QuantityKind::Real,
+        };
+        AnyAmount::of_kind(kind, given.into(), &format!("the number of {name:?}"))
+    }
+
+    /// [`QuantityPlace::over_capacity`], of a number [read](Self::read) for
+    /// this place.
+    #[cfg(feature = "serde")]
+    pub(crate) fn refuses(
+        &self,
+        place: PlaceId,
+        name: &str,
+        number: AnyAmount,
+    ) -> Option<NetError> {
+        match (self, number) {
+            (AnyQuantity::Whole(kept), AnyAmount::Whole(number)) => {
+                kept.over_capacity(place, name, number)
+            }
+            (AnyQuantity::Real(kept), AnyAmount::Real(number)) => {
+                kept.over_capacity(place, name, number)
+            }
+            _ => unreachable!("read for this place"),
+        }
+    }
+
+    /// Keeps `number`, [read](Self::read) for this place, as it is given,
+    /// minus zero as zero, whatever limit it is close to.
+    #[cfg(feature = "serde")]
+    pub(crate) fn load(&mut self, number: AnyAmount) {
+        fn keep<Q: Quantity>(place: &mut QuantityPlace<Q>, number: Q) {
+            place.keep(number.settled().expect("a finite number"), false);
+        }
+        match (self, number) {
+            (AnyQuantity::Whole(place), AnyAmount::Whole(number)) => keep(place, number),
+            (AnyQuantity::Real(place), AnyAmount::Real(number)) => keep(place, number),
+            _ => unreachable!("read for this place"),
+        }
     }
 
     /// What the place's declaration contradicts itself in, each in words
@@ -437,15 +523,7 @@ impl Net {
     /// If `place` does not belong to this net, with a message naming both
     /// nets.
     pub fn level<Q: Quantity>(&self, place: QuantityRef<Q>) -> Level<Q> {
-        assert!(
-            place.net() == self.id,
-            "{}",
-            foreign_place("level", place.id(), place.net(), self.id)
-        );
-        slot_of(&self.places, place.id())
-            .and_then(|slot| Q::of(slot.quantity.as_deref()?))
-            .expect("a handle names a place of its own kind")
-            .level()
+        level_in(&self.places, self.id, place)
     }
 
     /// The level of the place with this id, a port's its subnet's, where it
@@ -453,8 +531,7 @@ impl Net {
     /// its id alone.
     #[doc(hidden)]
     pub fn any_level(&self, place: PlaceId) -> Option<AnyLevel> {
-        let slot = slot_of(&self.places, place)?;
-        slot.quantity.as_deref().map(AnyQuantity::level)
+        any_level_in(&self.places, place)
     }
 
     /// Refuses `act`, on tokens at `place`, where that is a quantitative
@@ -485,16 +562,28 @@ impl Net {
         })
     }
 
-    /// Refuses `act` on this net as a whole, which would leave out the
-    /// numbers of its quantitative places and of its subnets': it is not
-    /// built for them yet.
-    pub(crate) fn check_built_for_quantities(&self, act: &'static str) -> Result<(), NetError> {
+    /// Refuses `act`, a load of this net, where it or a subnet has a
+    /// quantitative place: `serde_json` reads some reals from text a last
+    /// digit off unless its feature `float_roundtrip` is on, and a load gives
+    /// each number exactly or not at all.
+    #[cfg(feature = "serde")]
+    pub(crate) fn check_loads_quantities(&self, act: &'static str) -> Result<(), NetError> {
+        self.check_built_for_quantities(act, "whose number might be read a last digit off")
+    }
+
+    /// Refuses `act` on this net as a whole where it or a subnet has a
+    /// quantitative place, for which it is not built yet, and `why`.
+    fn check_built_for_quantities(
+        &self,
+        act: &'static str,
+        why: &'static str,
+    ) -> Result<(), NetError> {
         let mut places = Vec::new();
         self.quantities_within("", &mut places);
         if places.is_empty() {
             Ok(())
         } else {
-            Err(NetError::NotBuiltForQuantities { act, places })
+            Err(NetError::NotBuiltForQuantities { act, why, places })
         }
     }
 
@@ -517,7 +606,7 @@ impl Net {
     /// protocol does not carry yet. Hidden: for the runner.
     #[doc(hidden)]
     pub fn check_sent_over_the_wire(&self) -> Result<(), NetError> {
-        self.check_built_for_quantities("sending over the wire")?;
+        self.check_built_for_quantities("sending over the wire", "whose number would be left out")?;
         let mut found = Ok(());
         self.each_net_within(&mut |_, inner| {
             if found.is_ok() {
@@ -528,9 +617,32 @@ impl Net {
     }
 }
 
+/// [`Net::level`] of `place`, over the places of the net `net` alone.
+pub(crate) fn level_in<Q: Quantity>(
+    places: &[impl Borrow<PlaceSlot>],
+    net: NetId,
+    place: QuantityRef<Q>,
+) -> Level<Q> {
+    assert!(
+        place.net() == net,
+        "{}",
+        foreign_place("level", place.id(), place.net(), net)
+    );
+    slot_of(places, place.id())
+        .and_then(|slot| Q::of(slot.quantity.as_deref()?))
+        .expect("a handle names a place of its own kind")
+        .level()
+}
+
+/// [`Net::any_level`], over places alone.
+pub(crate) fn any_level_in(places: &[impl Borrow<PlaceSlot>], place: PlaceId) -> Option<AnyLevel> {
+    let slot = slot_of(places, place)?;
+    slot.quantity.as_deref().map(AnyQuantity::level)
+}
+
 /// [`Net::check_holds_tokens`], over places alone.
 pub(crate) fn check_holds_tokens(
-    places: &[impl std::borrow::Borrow<PlaceSlot>],
+    places: &[impl Borrow<PlaceSlot>],
     place: PlaceId,
     act: &'static str,
 ) -> Result<(), NetError> {

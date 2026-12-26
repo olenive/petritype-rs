@@ -137,3 +137,28 @@ fn it_is_drawn_in_its_group_s_frame() {
         .expect("a frame");
     assert!(frame.contains("shape=circle"), "{source}");
 }
+
+/// A port's cell included.
+#[test]
+fn a_snapshot_is_drawn_as_its_net_was() {
+    let cellar = net(|b| {
+        let keg = water(b);
+        b.port(keg);
+    });
+    let mut net = net(|b| {
+        water(b);
+        b.subnet_place("Cellar", cellar);
+        b.exposed();
+    });
+    let before = dot(&net);
+    let taken = net.snapshot().expect("a snapshot");
+    let water = net.place_named("Water").expect("the water");
+    let command = petritype::Command::SetAmount {
+        place: water,
+        amount: petritype::AnyAmount::Real(0.75),
+        net: None,
+    };
+    net.apply(command).expect("done");
+    assert_ne!(dot(&net), before);
+    assert_eq!(dot(&taken), before);
+}

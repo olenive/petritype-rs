@@ -35,7 +35,9 @@ use std::fmt;
 use std::ops::{Add, Sub};
 
 use crate::binding_function::Level;
-use crate::quantity_place::{AnyQuantity, LimitNumber, QuantityKind, QuantityPlace};
+use crate::quantity_place::{
+    AnyAmount, AnyLevel, AnyQuantity, LimitNumber, QuantityKind, QuantityPlace,
+};
 
 // ----- the numbers ----------------------------------------------------------------
 
@@ -101,6 +103,16 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
     /// same `f64`.
     fn text(self) -> String;
 
+    /// `figure` in writing, as [`text`](Self::text) writes a number, also
+    /// where it is past the range.
+    fn reckoned_text(figure: Self::Reckoned) -> String;
+
+    /// This number, its type set aside.
+    fn any(self) -> AnyAmount;
+
+    /// `level`, its type set aside.
+    fn any_level(level: Level<Self>) -> AnyLevel;
+
     /// `place`, its type set aside, as a net keeps it.
     fn kept(place: QuantityPlace<Self>) -> AnyQuantity;
 
@@ -114,6 +126,14 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
 /// The three functions of [`QuantitySealed`] that tell the types apart.
 macro_rules! told_apart {
     ($own:ident, $other:ident) => {
+        fn any(self) -> AnyAmount {
+            AnyAmount::$own(self)
+        }
+
+        fn any_level(level: Level<Self>) -> AnyLevel {
+            AnyLevel::$own(level)
+        }
+
         fn kept(place: QuantityPlace<Self>) -> AnyQuantity {
             AnyQuantity::$own(place)
         }
@@ -169,6 +189,10 @@ impl QuantitySealed for i64 {
 
     fn text(self) -> String {
         self.to_string()
+    }
+
+    fn reckoned_text(figure: i128) -> String {
+        figure.to_string()
     }
 
     told_apart!(Whole, Real);
@@ -229,6 +253,10 @@ impl QuantitySealed for f64 {
         } else {
             format!("{plain}.0")
         }
+    }
+
+    fn reckoned_text(figure: f64) -> String {
+        figure.text()
     }
 
     told_apart!(Real, Whole);
@@ -466,12 +494,10 @@ impl<Q: Quantity> QuantityLimits<Q> {
 
 /// Why `amount` is refused at the place named `place`, of this `tolerance`,
 /// where it is nothing there.
-pub(crate) fn nothing_words<Q: Quantity>(place: &str, amount: Q, tolerance: Q) -> String {
+pub(crate) fn nothing_words(place: &str, amount: AnyAmount, tolerance: AnyAmount) -> String {
     format!(
-        "the amount {} is no more than the tolerance {} of quantitative place {place:?}, and so \
-         is nothing there",
-        amount.text(),
-        tolerance.text()
+        "the amount {amount} is no more than the tolerance {tolerance} of quantitative place \
+         {place:?}, and so is nothing there"
     )
 }
 
@@ -494,8 +520,8 @@ pub(crate) fn rounding_words<Q: Quantity>(asked: Q, had: Q) -> String {
 /// be 0 or below. The numbers declared are compared with each other exactly.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct QuantityLimits<Q> {
-    minimum: Q,
-    capacity: Option<Q>,
+    pub(crate) minimum: Q,
+    pub(crate) capacity: Option<Q>,
     /// How far apart two amounts there may be and still be the same amount
     /// ([`tolerance_contradiction`]), `None` where the place declares none.
     /// Only a real place declares one
@@ -599,7 +625,7 @@ impl<Q: Quantity> QuantityLimits<Q> {
 
     /// The most the place may hold: its capacity, or the upper end of the
     /// range where it declares none.
-    fn top(&self) -> Q {
+    pub(crate) fn top(&self) -> Q {
         self.capacity.unwrap_or(Q::HIGHEST)
     }
 
@@ -870,15 +896,15 @@ pub(crate) fn total<Q: Quantity>(amounts: impl IntoIterator<Item = Q>) -> Q::Rec
 /// [`level`](Self::level) gives the figures to hand on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct QuantityStanding<Q: Quantity> {
-    limits: QuantityLimits<Q>,
+    pub(crate) limits: QuantityLimits<Q>,
     /// What is present.
-    amount: Q::Reckoned,
+    pub(crate) amount: Q::Reckoned,
     /// What firings took.
-    out: Q::Reckoned,
+    pub(crate) out: Q::Reckoned,
     /// The room they reserved beyond that.
-    coming: Q::Reckoned,
+    pub(crate) coming: Q::Reckoned,
     /// The most that is being read, `None` where nothing is.
-    reading: Option<Q>,
+    pub(crate) reading: Option<Q>,
 }
 
 impl<Q: Quantity> QuantityStanding<Q> {
@@ -1116,7 +1142,7 @@ pub(crate) fn fixed_amount_contradiction<Q: Quantity>(
 ) -> Option<String> {
     let tolerance = limits.tolerance?;
     let nothing = limits.is_nothing(amount);
-    nothing.then(|| nothing_words(place, amount, tolerance))
+    nothing.then(|| nothing_words(place, amount.any(), tolerance.any()))
 }
 
 /// An amount a firing takes or puts, with the limits of its place. One

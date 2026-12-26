@@ -149,12 +149,39 @@ impl Net {
         write: TokenWrite,
         given: &[ErasedToken],
     ) -> (Vec<Option<KeyValues>>, Vec<NetError>) {
-        let around = || {
-            std::iter::successors(self.live_shield(), |shield| shield.outer.clone())
-                .map(|shield| shield.name.clone())
-                .collect()
-        };
+        let around = || self.shields_around();
         self.judge_write(write, &each_any(given), Writer::Outside(&around))
+    }
+
+    /// The encapsulated nets around this one, each by its name, the nearest
+    /// first.
+    pub(crate) fn shields_around(&self) -> Vec<String> {
+        std::iter::successors(self.live_shield(), |shield| shield.outer.clone())
+            .map(|shield| shield.name.clone())
+            .collect()
+    }
+
+    /// The refusal of the write `act` at the place of `meta`, one of this
+    /// encapsulated net that is not one of its ports, a port of a subnet
+    /// place included. A control's write is from inside the net.
+    pub(crate) fn not_a_port(&self, meta: &PlaceMeta, act: &'static str) -> Option<NetError> {
+        (!self.inside && self.is_encapsulated() && !meta.port)
+            .then(|| self.shut(&meta.name, act, EncapsulatedRefusal::NotAPort))
+    }
+
+    /// The refusal of the write `act` at the place of `meta`, one from
+    /// outside a firing, by each of the encapsulated nets `around` this one.
+    pub(crate) fn shut_around(
+        &self,
+        meta: &PlaceMeta,
+        act: &'static str,
+        around: &dyn Fn() -> Vec<String>,
+    ) -> Vec<NetError> {
+        if self.inside {
+            return Vec::new();
+        }
+        let shut = |net| self.shut(&meta.name, act, EncapsulatedRefusal::Around { net });
+        around().into_iter().map(shut).collect()
     }
 
     /// Every reason an [`extend`](Net::extend) of `place` with `tokens` is
@@ -263,21 +290,14 @@ impl Net {
             self.reach_reasons(place, nets, &mut |reason| reasons.push(reason));
         }
 
-        // What the net's definition does not let in. A control's write is
-        // from inside the net.
+        // What the net's definition does not let in.
         let removing = matches!(leaving, Leaving::One(_));
-        if !self.inside && self.is_encapsulated() && !meta.port {
-            reasons.push(self.shut(&meta.name, act, EncapsulatedRefusal::NotAPort));
-        }
+        reasons.extend(self.not_a_port(meta, act));
         // How many tokens the function put there and removed from there
         // before: the place is judged with them.
         let before = match writer {
             Writer::Outside(around) => {
-                if !self.inside {
-                    reasons.extend(around().into_iter().map(|net| {
-                        self.shut(&meta.name, act, EncapsulatedRefusal::Around { net })
-                    }));
-                }
+                reasons.extend(self.shut_around(meta, act, around));
                 (0, 0)
             }
             Writer::Function { hold, arc, at } => {

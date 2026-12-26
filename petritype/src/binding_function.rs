@@ -187,6 +187,7 @@ use crate::transition::{Amount, OutputRule, TransitionSlot};
 /// At a place without a capacity nothing is coming. Within the enabling
 /// degree, an earlier firing's tokens are out and its room is coming.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
 pub struct Level<Q> {
     /// What is present.

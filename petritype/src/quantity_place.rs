@@ -4,14 +4,17 @@
 
 use std::any::TypeId;
 use std::collections::BTreeMap;
+use std::fmt;
 
+use crate::amount_writes::AmountAct;
 use crate::binding_function::Level;
 use crate::error::{BuildError, NetError};
 use crate::ids::{PlaceId, QuantityRef, foreign_place};
 use crate::net::{Net, slot_of};
 use crate::place::{PlaceMeta, PlaceSlot};
 use crate::quantity::{
-    Quantity, QuantityContradiction, QuantityHold, QuantityLimits, QuantityStanding,
+    Quantity, QuantityContradiction, QuantityHold, QuantityLimits, QuantityRefusal, QuantitySealed,
+    QuantityStanding,
 };
 
 /// Which type of number a quantitative place holds.
@@ -30,6 +33,14 @@ impl QuantityKind {
         match self {
             QuantityKind::Whole => "<whole>",
             QuantityKind::Real => "<real>",
+        }
+    }
+
+    /// The kind in a sentence: a `whole` number, or a `real` one.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            QuantityKind::Whole => "whole",
+            QuantityKind::Real => "real",
         }
     }
 }
@@ -67,7 +78,7 @@ pub struct QuantityPlace<Q> {
     /// What each firing reserved, in flight or between tries holds here, by
     /// whose firing it is and then its id: the order they are added up in.
     /// In memory only.
-    holds: BTreeMap<(HeldFrom, u64), QuantityHold<Q>>,
+    pub(crate) holds: BTreeMap<(HeldFrom, u64), QuantityHold<Q>>,
 }
 
 /// A quantitative place of either kind, as its net keeps it.
@@ -77,10 +88,36 @@ pub enum AnyQuantity {
     Real(QuantityPlace<f64>),
 }
 
-/// The level of a quantitative place whose kind is not known as the program
-/// is compiled. Hidden: for the drawings.
+/// An amount at a quantitative place whose kind is not known as the program
+/// is compiled: in an event, in a refusal and in an erased
+/// [`Command`](crate::Command). With serde it is the number itself. Hidden:
+/// its name is not settled.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+pub enum AnyAmount {
+    Whole(i64),
+    Real(f64),
+}
+
+impl fmt::Display for AnyAmount {
+    /// A whole number's digits, and a real as Python's `repr` writes it.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&match self {
+            AnyAmount::Whole(whole) => whole.text(),
+            AnyAmount::Real(real) => real.text(),
+        })
+    }
+}
+
+/// The level of a quantitative place whose kind is not known as the program
+/// is compiled: in an event, and for the drawings. With serde it is the level
+/// itself. Hidden: its name is not settled.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum AnyLevel {
     Whole(Level<i64>),
     Real(Level<f64>),
@@ -109,12 +146,43 @@ impl<Q: Quantity> QuantityPlace<Q> {
         found
     }
 
-    /// What stands here, what firings hold added up in their order.
-    fn standing(&self) -> QuantityStanding<Q> {
-        QuantityStanding::new(self.limits, self.number, self.holds.values())
+    /// What each firing holds here, in the order they are added up in: what a
+    /// write is judged with, and a level and a save are worked out from.
+    fn holds(&self) -> impl Iterator<Item = &QuantityHold<Q>> + Clone {
+        self.holds.values()
     }
 
-    fn level(&self) -> Level<Q> {
+    /// What stands here, what firings hold added up in their order.
+    pub(crate) fn standing(&self) -> QuantityStanding<Q> {
+        QuantityStanding::new(self.limits, self.number, self.holds())
+    }
+
+    /// The number the place keeps once `act` writes `amount`, one that
+    /// [`written_amount`](crate::quantity::written_amount) or
+    /// [`settled_number`](crate::quantity::settled_number) lets through, or
+    /// why it is refused.
+    pub(crate) fn after(&self, act: AmountAct, amount: Q) -> Result<Q, Vec<QuantityRefusal<Q>>> {
+        let (limits, number) = (&self.limits, self.number);
+        match act {
+            AmountAct::Add => limits.added(number, self.holds(), amount),
+            AmountAct::Remove => limits.removed(number, self.holds(), amount),
+            AmountAct::Set => limits.set_to(number, self.holds(), amount),
+        }
+    }
+
+    /// Keeps `number` from now on. Where that `sets` what is present, what
+    /// firings had taken stays out beside it. A landing keeps its number so
+    /// too, setting nothing.
+    pub(crate) fn keep(&mut self, number: Q, sets: bool) {
+        if sets {
+            for hold in self.holds.values_mut() {
+                *hold = hold.as_a_set_leaves();
+            }
+        }
+        self.number = number;
+    }
+
+    pub(crate) fn level(&self) -> Level<Q> {
         self.standing().level()
     }
 }
@@ -129,6 +197,16 @@ impl AnyQuantity {
             AnyQuantity::Whole(place) => AnyLevel::Whole(place.level()),
             AnyQuantity::Real(place) => AnyLevel::Real(place.level()),
         }
+    }
+
+    /// What is present, and the level.
+    pub(crate) fn present(&self) -> (AnyAmount, AnyLevel) {
+        let level = self.level();
+        let present = match level {
+            AnyLevel::Whole(level) => AnyAmount::Whole(level.amount),
+            AnyLevel::Real(level) => AnyAmount::Real(level.amount),
+        };
+        (present, level)
     }
 
     /// What the place's declaration contradicts itself in, each in words
@@ -202,7 +280,7 @@ pub(crate) fn declare_tolerance(slot: &mut PlaceSlot, tolerance: f64) {
 
 /// The place in `slot`, one of `Q`, of which a [`QuantityRef<Q>`] was given
 /// out.
-fn quantity_in<Q: Quantity>(slot: &mut PlaceSlot) -> &mut QuantityPlace<Q> {
+pub(crate) fn quantity_in<Q: Quantity>(slot: &mut PlaceSlot) -> &mut QuantityPlace<Q> {
     slot.quantity
         .as_deref_mut()
         .and_then(Q::of_mut)

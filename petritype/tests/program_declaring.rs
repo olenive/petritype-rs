@@ -20,6 +20,7 @@ mod a_token_of_a_type_of_no_size_is_one_token;
 mod a_token_operation_at_a_quantitative_place_is_refused;
 mod a_transition_handle_records_its_net;
 mod acyclic_through_subnets;
+mod an_amount_is_added_removed_or_set_from_outside;
 mod an_arc_that_cancels_what_is_reserved;
 mod arc_names_and_key_kinds;
 mod arcs_and_opt_in_checks;

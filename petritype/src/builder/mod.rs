@@ -332,7 +332,9 @@ impl NetBuilder {
     /// place of `i64`, which is always exact. It may be a
     /// [`port`](NetBuilder::port) and in a [group](NetBuilder::in_group). It
     /// has no token type, keys, style or stepping rule, and its name is
-    /// unique among the net's places of every kind. [`Net::level`] reads it.
+    /// unique among the net's places of every kind. [`Net::level`] reads it,
+    /// and [`Net::add_amount`], [`Net::remove_amount`] and
+    /// [`Net::set_amount`] change it from outside.
     ///
     /// ```
     /// use petritype::NetBuilder;

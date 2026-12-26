@@ -3,6 +3,7 @@
 use crate::arc::Does;
 use crate::clock::SystemTime;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
+use crate::quantity_place::{AnyAmount, AnyLevel};
 
 /// One change to the net, built while something observes the net: handed to
 /// its observers ([`Net::observe`](crate::Net::observe)) and kept in its
@@ -331,6 +332,38 @@ pub enum Event {
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         firing: Option<FiringId>,
     },
+    /// An amount was added to a
+    /// [quantitative place](crate::NetBuilder::quantitative_place) from
+    /// outside the net: an [`add_amount`](crate::Net::add_amount), or the
+    /// second half of a [`set_amount`](crate::Net::set_amount).
+    ///
+    /// A set is told as what was present, an
+    /// [`AmountRemoved`](Event::AmountRemoved), and the number set, this
+    /// event, once both are done: each has the level the set left, and either
+    /// amount may be 0 or below. A net told as it is tells what is present at
+    /// each of its quantitative places so.
+    AmountAdded {
+        /// The place: one of this net's, or the place it has for a port of a
+        /// subnet.
+        place: PlaceId,
+        /// The amount, an `i64` or an `f64` as the place holds.
+        amount: AnyAmount,
+        /// The place's [`Level`](crate::Level) as the change left it, so that
+        /// a reader adds nothing up.
+        level: AnyLevel,
+    },
+    /// An amount was removed from a quantitative place from outside the net:
+    /// a [`remove_amount`](crate::Net::remove_amount), or the first half of a
+    /// [`set_amount`](crate::Net::set_amount). The fields are as for
+    /// [`AmountAdded`](Event::AmountAdded).
+    AmountRemoved {
+        /// As for [`AmountAdded`](Event::AmountAdded).
+        place: PlaceId,
+        /// As for [`AmountAdded`](Event::AmountAdded).
+        amount: AnyAmount,
+        /// As for [`AmountAdded`](Event::AmountAdded).
+        level: AnyLevel,
+    },
     /// A transition was switched on or off.
     Switched {
         /// The transition that was switched.
@@ -376,7 +409,8 @@ pub enum Event {
     /// the token id the token has at that moment. What a net did before it
     /// arrived, rules 2 and 3 below, is not its history: a net that comes
     /// inside an observed net holding changes the nets around were never
-    /// told says what it holds now, one `Added` per token, at every depth,
+    /// told says what it holds now, one `Added` per token and one
+    /// `AmountAdded` per quantitative place, at every depth,
     /// or, told of before, [`Resynced`](Event::Resynced):
     ///
     /// 1. after an inner firing made by an unnamed

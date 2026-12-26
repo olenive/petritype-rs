@@ -1,7 +1,8 @@
 //! Quantitative places: which declarations a net is built with, against a
 //! plain reckoning, and that the level of each is one a designer can make by
 //! hand, whose `available` and `room` are worked out where they are left out;
-//! and that an act on tokens at one is refused, whatever it is given, and
+//! that any story of writes from outside is that of a plain reckoning; and
+//! that an act on tokens at one is refused, whatever it is given, and
 //! changes nothing.
 
 use std::any::Any;
@@ -10,8 +11,8 @@ use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
 use petritype::{
-    Command, CommandError, Level, LevelRefusal, Net, NetBuilder, NetError, PlaceId, QuantityRef,
-    Query, TokenId,
+    AnyAmount, Command, CommandError, Event, Level, LevelRefusal, Net, NetBuilder, NetError,
+    PlaceId, QuantityRef, Query, TokenId,
 };
 
 use crate::common::seeded;
@@ -40,6 +41,29 @@ macro_rules! by_hand {
         let stated = steps!(left_out.available(level.available), room: level.room);
         [left_out, stated]
     }};
+}
+
+/// `units` eighths, which an `f64` holds exactly.
+fn eighths(units: i64) -> f64 {
+    units as f64 / 8.0
+}
+
+/// Which limit a refused write passed.
+fn limit(reason: &NetError) -> &'static str {
+    match reason {
+        NetError::AmountPastCapacity { .. } => "place_full",
+        NetError::AmountBelowMinimum { .. } => "below_minimum",
+        _ => "another",
+    }
+}
+
+/// What the events of a whole and of a real place add up to, once `amount`
+/// was added or, `sign` below 0, removed.
+fn moved((whole, real): (i64, f64), amount: AnyAmount, sign: i8) -> (i64, f64) {
+    match amount {
+        AnyAmount::Whole(amount) => (whole + i64::from(sign) * amount, real),
+        AnyAmount::Real(amount) => (whole, real + f64::from(sign) * amount),
+    }
 }
 
 /// Whether a refusal is of what is available or of the room.
@@ -576,6 +600,80 @@ proptest! {
         );
         let told = made.build().map_or_else(|refused| refused.reasons, |_| Vec::new());
         prop_assert_eq!(in_words(&told), in_words(&reasons_of(stated)));
+    }
+
+    /// Each write is done or refused as the limits say, by the one or the
+    /// other reason, and the events add up to the number: at a place of whole
+    /// numbers, and at one of as many eighths, of which every sum is exact.
+    #[test]
+    fn any_story_of_writes_is_that_of_a_plain_reckoning(
+        (minimum, span, start) in (-20_i64..=20, prop::option::of(0_i64..=40), -30_i64..=40),
+        writes in prop::collection::vec((0_usize..3, 1_i64..=80, any::<bool>()), 0..12),
+    ) {
+        let capacity = span.map(|span| minimum + span);
+        let mut now = capacity.map_or(start, |capacity| start.min(capacity));
+        let mut b = NetBuilder::new();
+        let till = b.quantitative_place::<i64>("Till");
+        let vat = b.quantitative_place::<f64>("Vat");
+        b.seed_amount(till, now);
+        b.seed_amount(vat, eighths(now));
+        b.minimum(till, minimum);
+        b.minimum(vat, eighths(minimum));
+        if let Some(capacity) = capacity {
+            b.capacity(till, capacity);
+            b.capacity(vat, eighths(capacity));
+        }
+        b.exposed();
+        let mut net = b.build().expect("limits that agree");
+        net.record_events(true);
+        let mut told = (now, eighths(now));
+        for (write, amount, below) in writes {
+            let given = if write == 2 && below { -amount } else { amount };
+            let after = match write {
+                0 => now + given,
+                1 => now - given,
+                _ => given,
+            };
+            let mut reasons = Vec::new();
+            if write != 1 && capacity.is_some_and(|capacity| after > capacity) {
+                reasons.push("place_full");
+            }
+            if after < minimum && after < now {
+                reasons.push("below_minimum");
+            }
+            let outcomes = [
+                [Net::add_amount, Net::remove_amount, Net::set_amount][write](&mut net, till, given),
+                [Net::add_amount, Net::remove_amount, Net::set_amount][write](
+                    &mut net, vat, eighths(given),
+                ),
+            ];
+            for outcome in outcomes {
+                let refused = outcome.err();
+                let met: Vec<_> = refused.iter().flat_map(NetError::reasons).map(limit).collect();
+                prop_assert_eq!(&met, &reasons);
+            }
+            let events: Vec<Event> = net.drain_events().collect();
+            prop_assert_eq!(events.is_empty(), !reasons.is_empty());
+            if reasons.is_empty() {
+                now = after;
+            }
+            for event in &events {
+                let (place, level) = match *event {
+                    Event::AmountAdded { place, amount, level } => {
+                        told = moved(told, amount, 1);
+                        (place, level)
+                    }
+                    Event::AmountRemoved { place, amount, level } => {
+                        told = moved(told, amount, -1);
+                        (place, level)
+                    }
+                    ref other => return Err(TestCaseError::fail(format!("{other:?}"))),
+                };
+                prop_assert_eq!(net.any_level(place), Some(level));
+            }
+            prop_assert_eq!((net.level(till).amount, net.level(vat).amount), (now, eighths(now)));
+            prop_assert_eq!(told, (now, eighths(now)));
+        }
     }
 
     #[test]

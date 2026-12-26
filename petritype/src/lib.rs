@@ -313,8 +313,10 @@
 //! - A quantitative place, declared with
 //!   [`NetBuilder::quantitative_place`], holds one number in place of
 //!   tokens, an `i64` or an `f64`: its [`QuantityRef`] is no [`PlaceRef`],
-//!   so no arc or call of tokens takes it, and [`Net::level`] reads it. One
-//!   of `f64` may declare a [`tolerance`](NetBuilder::tolerance), how far
+//!   so no arc or call of tokens takes it. [`Net::level`] reads it, and
+//!   [`Net::add_amount`], [`Net::remove_amount`] and [`Net::set_amount`]
+//!   change it, told as [`Event::AmountAdded`] and [`Event::AmountRemoved`].
+//!   One of `f64` may declare a [`tolerance`](NetBuilder::tolerance), how far
 //!   apart two amounts there may be and still be the same amount. No arc
 //!   stands on one yet, and a net that holds one is not copied, saved,
 //!   loaded or served by the runner.
@@ -565,6 +567,7 @@
 #[doc = include_str!("../../README.md")]
 struct Readme;
 
+mod amount_writes;
 mod arc;
 mod arity;
 mod aside;
@@ -701,7 +704,7 @@ pub use priority::{
 #[doc(hidden)]
 pub use quantity::text_of_a_real;
 #[doc(hidden)]
-pub use quantity_place::AnyLevel;
+pub use quantity_place::{AnyAmount, AnyLevel};
 pub use reach::{Reach, Removal};
 pub use routing::{Either, RoutedOutput};
 pub use said::NetMention;

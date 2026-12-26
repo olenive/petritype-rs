@@ -8,7 +8,8 @@ use crate::encapsulated::{PUT, REMOVE};
 use crate::firing::Completed;
 use crate::ids::{FiringId, NetId, PlaceId, TokenId, TransitionId};
 use crate::keys::{KeyKind, KeyValue};
-use crate::quantity::{Quantity, QuantityContradiction};
+use crate::quantity::{Quantity, QuantityContradiction, nothing_words};
+use crate::quantity_place::AnyAmount;
 use crate::transition::UnderWay;
 
 /// A net that cannot be built, returned by
@@ -2870,17 +2871,20 @@ pub enum PressError {
 ///    nothing there, abandoned or into a net inside the one it holds, are
 ///    told alone;
 /// 2. what is given: each token of another type, then each key that cannot
-///    be read, then the nets each token carries;
+///    be read, then the nets each token carries; or an amount that is no
+///    number its place holds, or that the place's tolerance covers, the last
+///    told in place of the place's limits and of what is read there;
 /// 3. the net's definition: a place that is no port, then each encapsulated
 ///    net around, the nearest first, or, for a function's write, what its
 ///    arc's reach does not allow: a place it does not name, or else more
 ///    than it puts or removes there;
 /// 4. the place as it stands: a token it does not hold, or that the
 ///    function removed already, or else its capacity or its minimum, which
-///    for a function's writes is judged as its firing lands;
+///    for a function's writes is judged as its firing lands; an amount is
+///    counted as its place counts it;
 /// 5. what a firing holds, each firing a reason of its own: a subnet, a
 ///    token, then a net a token carries, one that would enter before one
-///    that would leave.
+///    that would leave; the amount read at the place, of an amount.
 ///
 /// A load is refused so too, in the order `Net::import_marking` tells.
 ///
@@ -3111,6 +3115,115 @@ pub enum NetError {
         subnet: Option<String>,
         /// What was refused, in the words before the place's name.
         act: &'static str,
+    },
+    /// A write of an amount to a
+    /// [quantitative place](crate::NetBuilder::quantitative_place) that is
+    /// no number the place holds, or, added or removed, none above 0. It is
+    /// compared with nothing further. Refused whole; the net is unchanged.
+    #[error("{}", refusal_words(self))]
+    UnfitAmount {
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message; the id is the field to match on.
+        name: String,
+        /// What was given, `None` for what is no number at all.
+        amount: Option<AnyAmount>,
+        /// Why, in words.
+        why: Box<str>,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
+    },
+    /// An amount added to a quantitative place or removed from it that is no
+    /// more than the place's [tolerance](crate::NetBuilder::tolerance), and
+    /// so is nothing there. It is told alone of what the place itself refuses
+    /// for, its limits and what is being read there, and with every reason
+    /// of another kind, that the place is no port, say. Refused whole; the
+    /// net is unchanged.
+    #[error("{}", refusal_words(self))]
+    WithinTolerance {
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message; the id is the field to match on.
+        name: String,
+        /// The amount given.
+        amount: AnyAmount,
+        /// The place's tolerance.
+        tolerance: AnyAmount,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
+    },
+    /// An amount removed from a quantitative place that would leave less
+    /// than a firing, reserved, in flight or between tries, reads there, or a
+    /// set of its number while any does. Refused whole; the net is unchanged.
+    #[error("{}", refusal_words(self))]
+    AmountBeingRead {
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message; the id is the field to match on.
+        name: String,
+        /// The amount removed, or the number set.
+        amount: AnyAmount,
+        /// What is present.
+        present: AnyAmount,
+        /// The most that is being read.
+        reading: AnyAmount,
+        /// Whether only rounding stands between the amount and what may be
+        /// removed.
+        rounding: bool,
+        /// How the message ends.
+        why: Box<str>,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
+    },
+    /// A write that would take a quantitative place over its
+    /// [capacity](crate::NetBuilder::capacity), or past the range of its
+    /// type where it declares none, what firings took and the room they
+    /// reserved counted: what [`PlaceFull`](NetError::PlaceFull) is at a
+    /// place of tokens. Refused whole; the net is unchanged. Hidden: its name
+    /// is not settled.
+    #[doc(hidden)]
+    #[error("{}", refusal_words(self))]
+    AmountPastCapacity {
+        place: PlaceId,
+        name: Box<str>,
+        /// Its capacity, or the end of the range where it declares none.
+        capacity: AnyAmount,
+        /// What counts against it beside what is given: what is present, out
+        /// and coming, and for a number set what is out and coming.
+        held: AnyAmount,
+        /// What is present.
+        present: AnyAmount,
+        /// The amount added, or the number set.
+        adding: AnyAmount,
+        /// Whether only rounding stands between the two figures compared.
+        rounding: bool,
+        /// How the message ends, after the place.
+        why: Box<str>,
+        also: Box<Vec<NetError>>,
+    },
+    /// A write that would leave less present at a quantitative place than
+    /// before and than its [minimum](crate::NetBuilder::minimum): what
+    /// [`BelowMinimum`](NetError::BelowMinimum) is at a place of tokens.
+    /// Refused whole; the net is unchanged. Hidden: its name is not settled.
+    #[doc(hidden)]
+    #[error("{}", refusal_words(self))]
+    AmountBelowMinimum {
+        place: PlaceId,
+        name: Box<str>,
+        /// Its minimum.
+        minimum: AnyAmount,
+        /// What is present, before the write.
+        present: AnyAmount,
+        /// What the write would leave.
+        left: AnyAmount,
+        /// Whether only rounding stands between the two figures compared.
+        rounding: bool,
+        /// How the message ends, after the place.
+        why: Box<str>,
+        also: Box<Vec<NetError>>,
     },
     /// An act on a net as a whole that is not built yet for one with a
     /// quantitative place, whose number it would leave out. The net is
@@ -8468,6 +8581,45 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
                 capacity.saturating_sub(*held)
             ),
         ),
+        NetError::UnfitAmount {
+            place, name, why, ..
+        } => at_place(name, *place, format!(": {why}")),
+        NetError::AmountPastCapacity {
+            place, name, why, ..
+        }
+        | NetError::AmountBelowMinimum {
+            place, name, why, ..
+        } => at_place(name, *place, format!(" {why}")),
+        NetError::AmountBeingRead {
+            place,
+            name,
+            present,
+            reading,
+            why,
+            ..
+        } => {
+            let mut pieces = vec![Piece::text(format!(
+                "firings read {reading} of the {present} that "
+            ))];
+            pieces.extend(at_place(name, *place, format!(" holds{why}")));
+            pieces
+        }
+        NetError::WithinTolerance {
+            place,
+            name,
+            amount,
+            tolerance,
+            ..
+        } => {
+            let words = nothing_words(name, *amount, *tolerance);
+            let named = format!("place {name:?}");
+            let (before, after) = words.split_once(&named).expect("it names the place");
+            vec![
+                Piece::text(format!("{before}{named}")),
+                Piece::ids(format!(" ({place:?})"), ""),
+                Piece::text(after.to_owned()),
+            ]
+        }
         NetError::BelowMinimum {
             place,
             name,
@@ -8853,6 +9005,11 @@ impl NetError {
             | NetError::PlaceFull { also, .. }
             | NetError::TooFewTokens { also, .. }
             | NetError::BelowMinimum { also, .. }
+            | NetError::UnfitAmount { also, .. }
+            | NetError::WithinTolerance { also, .. }
+            | NetError::AmountBeingRead { also, .. }
+            | NetError::AmountPastCapacity { also, .. }
+            | NetError::AmountBelowMinimum { also, .. }
             | NetError::ReachWithoutMost { also, .. }
             | NetError::NetsShareName { also, .. }
             | NetError::BeingRead { also, .. }
@@ -8893,6 +9050,11 @@ impl NetError {
             | NetError::PlaceFull { also, .. }
             | NetError::TooFewTokens { also, .. }
             | NetError::BelowMinimum { also, .. }
+            | NetError::UnfitAmount { also, .. }
+            | NetError::WithinTolerance { also, .. }
+            | NetError::AmountBeingRead { also, .. }
+            | NetError::AmountPastCapacity { also, .. }
+            | NetError::AmountBelowMinimum { also, .. }
             | NetError::ReachWithoutMost { also, .. }
             | NetError::NetsShareName { also, .. }
             | NetError::BeingRead { also, .. }

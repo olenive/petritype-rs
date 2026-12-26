@@ -1144,7 +1144,8 @@ impl Net {
 
     /// What this net holds now, told as its own events: one
     /// [`Added`](Event::Added) per token of each of its places, in place
-    /// order and oldest first, and after a token that carries nets, what
+    /// order and oldest first, one [`AmountAdded`](Event::AmountAdded) of
+    /// what is present at a quantitative place, and after a token that carries nets, what
     /// each of them holds, the same way; a subnet's at its subnet place. A
     /// port's tokens are its subnet's, told there. Every net told so is told
     /// up to its version.
@@ -1168,6 +1169,18 @@ impl Net {
                 let nested_id = subnet.id;
                 let lifted = subnet.take_lifted();
                 self.lift_subnet(place, nested_id, lifted);
+                continue;
+            }
+            if let Some(quantity) = slot.quantity.as_deref() {
+                let (amount, level) = quantity.present();
+                if self.observed() {
+                    let told = Event::AmountAdded {
+                        place,
+                        amount,
+                        level,
+                    };
+                    self.tell((told, None));
+                }
                 continue;
             }
             let nested = slot.meta.nested;

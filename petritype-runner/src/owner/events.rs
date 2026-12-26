@@ -670,6 +670,7 @@ impl Telling<'_> {
                 transition,
                 produced,
                 note,
+                amounts: _,
             } => Notification::Landed {
                 firing: firing.get(),
                 transition: names.transition(*transition),
@@ -707,6 +708,7 @@ impl Telling<'_> {
                 error,
                 put_back,
                 abandoned,
+                amounts: _,
             } => Notification::Failed {
                 firing: firing.get(),
                 transition: names.transition(*transition),

@@ -4,6 +4,7 @@ use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::amount_arcs::AmountArcInfo;
 use crate::arc::ArcInfo;
 use crate::binding_function::Level;
 use crate::error::NetError;
@@ -164,6 +165,7 @@ impl Net {
             places,
             subnets,
             transitions,
+            amount_arcs: self.amount_arcs().collect(),
             groups: self.groups.clone(),
             exposed: self.exposed,
             tie_break: self.tie_break,
@@ -395,6 +397,8 @@ pub struct Snapshot {
     /// A snapshot of each subnet, by its subnet place, in place order.
     subnets: Vec<(PlaceId, Snapshot)>,
     transitions: Vec<SnapshotTransition>,
+    /// The arcs that move an amount: part of the definition.
+    amount_arcs: Vec<AmountArcInfo>,
     /// The net's group names, in declared order: part of the definition,
     /// carried so that the snapshot reads and draws as the net does.
     groups: Vec<String>,
@@ -425,6 +429,12 @@ impl Snapshot {
     /// they were: [`Net::places`].
     pub fn places(&self) -> impl Iterator<Item = (PlaceId, PlaceInfo<'_>)> {
         places_of(&self.places, &self.groups)
+    }
+
+    /// Every arc that takes a fixed amount or puts one: [`Net::amount_arcs`].
+    #[doc(hidden)]
+    pub fn amount_arcs(&self) -> impl Iterator<Item = AmountArcInfo> + '_ {
+        self.amount_arcs.iter().cloned()
     }
 
     /// The names of the net's groups, in declared order: [`Net::groups`].
@@ -771,6 +781,7 @@ impl Clone for Snapshot {
                 })
                 .collect(),
             subnets: self.subnets.clone(),
+            amount_arcs: self.amount_arcs.clone(),
             transitions: self
                 .transitions
                 .iter()

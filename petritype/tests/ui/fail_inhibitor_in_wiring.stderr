@@ -8,6 +8,7 @@ error[E0277]: `InhibitorArc<u32>` cannot fill a field of type `()`
    = note: each input reads one shape: `Lent<T>` from `TakeArc`; `Vec<Lent<T>>` from `ResetArc` or `TakeArc::list_of`; `T` from `Param::<T>::named(..)`; `&T` from `ReadArc`; `Vec<&T>` from `SurveyArc` or `ReadArc::list_of`; `FiringInfo` from `AskFiring`; an `InhibitorArc` reads nothing and is added on the transition
    = note: in a wiring the field names its arc, so the arc has no name of its own: `TakeArc::new(p)`, without `.named(..)`
    = help: the following other types implement trait `petritype::Reads<V>`:
+             `Amount<Q>` implements `petritype::Reads<AmountArc<Q>>`
              `AskFiring` implements `petritype::Reads<FiringInfo>`
              `ListOf<ReadArc<T>>` implements `petritype::Reads<Vec<&T>>`
              `ListOf<TakeArc<T>>` implements `petritype::Reads<Vec<Lent<'_, T>>>`
@@ -35,6 +36,7 @@ error[E0277]: `InhibitorArc<u32>` cannot fill a field of type `()`
    = help: the trait `for<'a> petritype::wiring::Extract<'a, ()>` is not implemented for `InhibitorArc<u32>`
    = note: each input reads one shape: `Lent<T>` from `TakeArc`; `Vec<Lent<T>>` from `ResetArc` or `TakeArc::list_of`; `T` from `Param::<T>::named(..)`; `&T` from `ReadArc`; `Vec<&T>` from `SurveyArc` or `ReadArc::list_of`; `FiringInfo` from `AskFiring`; an `InhibitorArc` reads nothing and is added on the transition
    = help: the following other types implement trait `petritype::wiring::Extract<'a, V>`:
+             `Amount<Q>` implements `petritype::wiring::Extract<'a, AmountArc<Q>>`
              `AskFiring` implements `petritype::wiring::Extract<'a, FiringInfo>`
              `ListOf<ReadArc<T>>` implements `petritype::wiring::Extract<'a, Vec<&'a T>>`
              `ListOf<TakeArc<T>>` implements `petritype::wiring::Extract<'a, Vec<Lent<'a, T>>>`

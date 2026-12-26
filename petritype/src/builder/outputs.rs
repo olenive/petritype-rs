@@ -387,6 +387,12 @@ impl Arc<'_> {
             Some(_) => self.invalid(format!("names {name:?}, {why}")),
         };
         let Some(at) = self.slot.input_names.iter().position(|input| input == name) else {
+            let mut amounts = self.slot.amount_arcs(crate::amount_arcs::AmountDoes::Take);
+            if amounts.any(|arc| arc.name == name) {
+                return Err(refused(String::from(
+                    "which takes an amount and no tokens: a number of tokens follows no amount",
+                )));
+            }
             return Err(refused(String::from(
                 "which is no input arc of its transition",
             )));

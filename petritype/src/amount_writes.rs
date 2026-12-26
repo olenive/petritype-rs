@@ -386,16 +386,7 @@ impl Net {
             },
             QuantityRefusalReason::PlaceFull => {
                 let stays = standing.out + standing.coming;
-                let under_way = if stays == Q::ZERO.reckoned() {
-                    String::new()
-                } else {
-                    format!(
-                        ", with {} out and {} coming by firings reserved, in flight or between \
-                         tries",
-                        Q::reckoned_text(standing.out),
-                        Q::reckoned_text(standing.coming)
-                    )
-                };
+                let under_way = under_way_words(standing);
                 let (most, ends) = most_words(standing.limits);
                 let (held, words) = if !sets {
                     let holds = format!(
@@ -473,9 +464,22 @@ impl Net {
     }
 }
 
+/// What firings hold at a place, in words that follow what it holds; empty for
+/// nothing.
+pub(crate) fn under_way_words<Q: Quantity>(standing: &QuantityStanding<Q>) -> String {
+    if standing.out + standing.coming == Q::ZERO.reckoned() {
+        return String::new();
+    }
+    format!(
+        ", with {} out and {} coming by firings reserved, in flight or between tries",
+        Q::reckoned_text(standing.out),
+        Q::reckoned_text(standing.coming)
+    )
+}
+
 /// What bounds a place of `limits` from above, in words that follow its name,
 /// and the comma that ends them where another clause follows with "and".
-fn most_words<Q: Quantity>(limits: QuantityLimits<Q>) -> (String, &'static str) {
+pub(crate) fn most_words<Q: Quantity>(limits: QuantityLimits<Q>) -> (String, &'static str) {
     let top = limits.top().text();
     match limits.capacity {
         Some(_) => (format!("has a capacity of {top}"), ""),
@@ -496,18 +500,16 @@ mod tests {
     use crate::quantity_place::HeldFrom;
     use crate::{Lent, NetBuilder, TakeArc};
 
-    /// Has firings of the net itself hold `holds` at `place`, as they will
-    /// once arcs may stand on it.
+    /// Has firings of the net itself hold `holds` at `place`.
     fn hold<Q: Quantity>(
         net: &mut Net,
         place: QuantityRef<Q>,
         holds: impl IntoIterator<Item = QuantityHold<Q>>,
     ) {
         let kept = quantity_in::<Q>(&mut net.places[place.id().0 as usize]);
-        kept.holds = (1..)
-            .zip(holds)
-            .map(|(firing, hold)| ((HeldFrom::ItsNet, firing), hold))
-            .collect();
+        for (firing, hold) in (1..).zip(holds) {
+            kept.hold((HeldFrom::ItsNet, firing), hold);
+        }
     }
 
     fn take<Q: Quantity>(amount: Q) -> QuantityHold<Q> {
@@ -611,7 +613,7 @@ mod tests {
             (4.0, 2.5, 3.0, Some(0.5))
         );
         let kept = quantity_in::<f64>(&mut net.places[0]);
-        assert!(kept.holds.values().all(|hold| hold.before_set));
+        assert!(kept.holds().all(|hold| hold.before_set));
         // What was present leaves out what firings took.
         let events: Vec<Event> = net.drain_events().collect();
         let level = f64::any_level(level);
@@ -634,7 +636,7 @@ mod tests {
         net.remove_amount(tank, 3.0).expect("down to the minimum");
         assert_eq!(net.level(tank).amount, 1.0);
         let kept = quantity_in::<f64>(&mut net.places[0]);
-        assert!(kept.holds.values().all(|hold| hold.before_set));
+        assert!(kept.holds().all(|hold| hold.before_set));
     }
 
     /// As if none of the firings had been made; what was taken before a set
@@ -663,7 +665,7 @@ mod tests {
         net.add_amount(tank, 0.5).expect("room");
         net.remove_amount(tank, 0.5).expect("there");
         let kept = quantity_in::<f64>(&mut net.places[0]);
-        assert!(kept.holds.values().all(|hold| !hold.before_set));
+        assert!(kept.holds().all(|hold| !hold.before_set));
     }
 
     #[test]

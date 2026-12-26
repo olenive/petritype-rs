@@ -929,6 +929,7 @@ fn a_builder_generic_over_the_transition_function_takes_a_plain_function_and_a_f
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing: FiringId::new(1),
@@ -940,6 +941,7 @@ fn a_builder_generic_over_the_transition_function_takes_a_plain_function_and_a_f
                     placed(3, jammed.pairs.id(), b),
                 ],
                 abandoned: false,
+                amounts: vec![],
             },
         ],
         "the two takes alone are put back"
@@ -1327,6 +1329,7 @@ fn a_failing_till_has_back_the_order_and_nothing_else() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing: FiringId::new(1),
@@ -1335,6 +1338,7 @@ fn a_failing_till_has_back_the_order_and_nothing_else() {
                 error: std::fmt::Error.to_string(),
                 put_back: vec![placed(0, till.orders.id(), order)],
                 abandoned: false,
+                amounts: vec![],
             },
         ]
     );

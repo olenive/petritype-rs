@@ -304,6 +304,7 @@ fn a_token_passed_on_keeps_its_id_and_arrives_as_the_newest() {
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         },
         Event::Landed {
             firing,
@@ -314,6 +315,7 @@ fn a_token_passed_on_keeps_its_id_and_arrives_as_the_newest() {
                 id: t(0),
             }],
             note: None,
+            amounts: vec![],
         },
     ];
     assert!(events.windows(2).any(|pair| pair == fired), "{events:?}");

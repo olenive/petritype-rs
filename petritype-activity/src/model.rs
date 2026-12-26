@@ -1301,6 +1301,7 @@ mod tests {
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         }
     }
 
@@ -1310,6 +1311,7 @@ mod tests {
             transition,
             produced,
             note: None,
+            amounts: vec![],
         }
     }
 
@@ -1321,6 +1323,7 @@ mod tests {
             error: "no".to_owned(),
             put_back,
             abandoned: false,
+            amounts: vec![],
         }
     }
 
@@ -1658,6 +1661,7 @@ mod tests {
             error: "the firing was cancelled before it landed".to_owned(),
             put_back: vec![put(IN)],
             abandoned: true,
+            amounts: vec![],
         });
         let t = a.transition(GO).unwrap();
         assert_eq!((t.failure, t.in_flight), (0.0, false), "{t:?}");
@@ -1670,6 +1674,7 @@ mod tests {
             error: "late".to_owned(),
             put_back: vec![put(IN)],
             abandoned: true,
+            amounts: vec![],
         });
         assert_eq!(
             a.transition(GO).unwrap().failure,
@@ -2473,6 +2478,7 @@ mod tests {
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         }
     }
 
@@ -2489,6 +2495,7 @@ mod tests {
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         }
     }
 
@@ -2564,6 +2571,7 @@ mod tests {
             error: "cancelled".to_owned(),
             put_back: vec![put(IN)],
             abandoned: false,
+            amounts: vec![],
         });
         assert_eq!(a.place(IN).unwrap().count, 1, "its token back");
         let go = a.transition(GO).unwrap();

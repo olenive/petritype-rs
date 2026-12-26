@@ -50,7 +50,10 @@ use crate::transition_fn::Shape;
     message = "`{Self}` is no input of the transition function",
     label = "not an input the transition function is handed",
     note = "an `InhibitorArc` hands the transition function nothing, so it is no input: add it on \
-            the transition, `.inhibitor(InhibitorArc::new(p).named(\"none_waiting\"))`"
+            the transition, `.inhibitor(InhibitorArc::new(p).named(\"none_waiting\"))`",
+    note = "an arc that moves an amount stands beside the tuple: add it on the transition, \
+            `.amount_arc(vat.take(0.5).named(\"syrup\"))`, and where the transition function \
+            wants its number, ask with `Amount::<f64>::named(\"syrup\")` here"
 )]
 pub trait ArcSealed {
     /// The transition function parameter this input produces, for a

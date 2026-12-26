@@ -15,6 +15,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use crate::amount_arcs::{Amounts, CountedAmounts};
 use crate::ids::PlaceId;
 use crate::keys::KeyValue;
 
@@ -87,6 +88,9 @@ pub(crate) struct Aside {
     pub(crate) read: Marks,
     /// Room passed over as if reserved: one figure for each place.
     reserved: Vec<(PlaceId, u32)>,
+    /// What the firings a count of the enabling degree found hold at
+    /// quantitative places, beside those under way.
+    amounts: CountedAmounts,
     /// Where each arc's searches go on, once several searches of one
     /// transition pass over this, each over all the one before it did
     /// ([`counting`](Aside::counting)); `None` for a search of its own.
@@ -136,6 +140,16 @@ impl Aside {
     pub(crate) fn is_refused(&self, arc: usize, at: usize) -> bool {
         let refused = self.refused.borrow();
         refused.get(&arc).is_some_and(|marked| marked.holds(at))
+    }
+
+    /// What the firings counted hold at quantitative places.
+    pub(crate) fn amounts(&self) -> &CountedAmounts {
+        &self.amounts
+    }
+
+    /// Counts one more firing that moves `amounts`, at the places of its net.
+    pub(crate) fn count_amounts(&mut self, places: &[crate::place::PlaceSlot], amounts: &Amounts) {
+        amounts.count(places, &mut self.amounts);
     }
 
     /// The room passed over as if reserved, by place.

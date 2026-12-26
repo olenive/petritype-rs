@@ -479,6 +479,7 @@ fn an_err_from_a_routed_transition_function_is_a_failure_and_loses_its_inputs() 
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing,
@@ -487,6 +488,7 @@ fn an_err_from_a_routed_transition_function_is_a_failure_and_loses_its_inputs() 
                 error: String::from("refused"),
                 put_back,
                 abandoned: false,
+                amounts: vec![],
             },
         ]
     );
@@ -559,12 +561,14 @@ fn landed_names_the_place_each_routed_token_landed_in() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing,
                 transition: spread,
                 produced: vec![complaint_tokens[0], receipt_tokens[0], receipt_tokens[1]],
                 note: None,
+                amounts: vec![],
             },
         ]
     );

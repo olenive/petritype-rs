@@ -371,6 +371,7 @@ impl Loaded {
                 transition,
                 produced,
                 note,
+                amounts: _,
             } => (*firing, *transition, Ok((produced, note))),
             Event::Failed {
                 firing,

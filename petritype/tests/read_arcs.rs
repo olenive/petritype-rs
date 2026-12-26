@@ -141,6 +141,7 @@ fn a_read_arc_lends_the_front_token_and_nothing_moves() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing,
@@ -151,6 +152,7 @@ fn a_read_arc_lends_the_front_token_and_nothing_moves() {
                     id: produced,
                 }],
                 note: None,
+                amounts: vec![],
             },
         ],
         "the front gauge is named as read, and no other"

@@ -216,6 +216,7 @@ impl Entry {
                 transition,
                 produced,
                 note,
+                amounts: _,
             } => Entry::Landed {
                 firing: *firing,
                 transition: *transition,
@@ -2099,6 +2100,7 @@ mod tests {
                     room_reserved: Vec::new(),
                     left_behind: Vec::new(),
                     times: None,
+                    amounts: vec![],
                 },
                 Entry::Launched {
                     firing: f,
@@ -2113,6 +2115,7 @@ mod tests {
                     transition: t,
                     produced: produced.clone(),
                     note: Some("sorted at hub 2".to_owned()),
+                    amounts: vec![],
                 },
                 Entry::Landed {
                     firing: f,
@@ -2129,6 +2132,7 @@ mod tests {
                     error: "no".to_owned(),
                     put_back: put_back.clone(),
                     abandoned: false,
+                    amounts: vec![],
                 },
                 Entry::Failed {
                     firing: f,

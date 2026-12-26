@@ -965,6 +965,7 @@ fn a_failing_go_restores_the_cars_oldest_first_with_their_ids() {
                 placed(0, junction.waiting.id(), cars[1]),
             ],
             abandoned: false,
+            amounts: vec![],
         }),
         "{events:?}"
     );

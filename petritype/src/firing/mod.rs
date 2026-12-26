@@ -447,6 +447,9 @@ pub(crate) enum Arg {
     /// The next this many tokens read, oldest first, for a survey arc or a
     /// read that declares a list, a list of 1 included.
     ReadMany(usize),
+    /// What an arc that takes an amount hands, as its place stood at the
+    /// firing's first moment, for every try.
+    Amount(crate::amount_arcs::AnyAmountArc),
     /// The transition function's own firing, for
     /// [`AskFiring`](crate::AskFiring).
     Firing,
@@ -464,6 +467,7 @@ impl Arg {
                 Arg::TakeMany(count) => Arg::TakeMany(*count),
                 Arg::Read => Arg::Read,
                 Arg::ReadMany(count) => Arg::ReadMany(*count),
+                Arg::Amount(amount) => Arg::Amount(*amount),
                 Arg::Firing => Arg::Firing,
             })
             .collect()
@@ -829,6 +833,7 @@ pub(crate) fn loans<'a>(
             Arg::TakeMany(count) => ErasedInput::TakenMany(held.by_ref().take(count).collect()),
             Arg::Read => ErasedInput::Lent(read.next().expect(PACKED)),
             Arg::ReadMany(count) => ErasedInput::LentMany(read.by_ref().take(count).collect()),
+            Arg::Amount(amount) => ErasedInput::Token(amount.token()),
             Arg::Firing => ErasedInput::Token(Arc::new(crate::FiringInfo {
                 watch: Arc::clone(watch),
             })),
@@ -870,6 +875,7 @@ pub(crate) fn owned_loans(
             Arg::TakeMany(count) => OwnedInput::TakenMany(held.by_ref().take(count).collect()),
             Arg::Read => OwnedInput::Lent(read.next().expect(PACKED)),
             Arg::ReadMany(count) => OwnedInput::LentMany(read.by_ref().take(count).collect()),
+            Arg::Amount(amount) => OwnedInput::Token(amount.token()),
             Arg::Firing => OwnedInput::Token(Arc::new(crate::FiringInfo {
                 watch: Arc::clone(watch),
             })),

@@ -207,6 +207,7 @@ fn launch_consumes_its_inputs_now() {
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         }]
     );
 
@@ -393,6 +394,7 @@ fn landing_writes_the_tokens_and_says_which() {
             transition: double,
             produced,
             note: None,
+            amounts: vec![],
         }],
         "what landed, and not what was consumed: Launched said that"
     );
@@ -498,6 +500,7 @@ fn a_failing_transition_function_is_reported_when_its_firing_lands() {
             error: "refused".to_owned(),
             put_back: vec![placed(0, inbox.id(), refused)],
             abandoned: false,
+            amounts: vec![],
         }],
         "Failed and not Landed"
     );
@@ -592,12 +595,14 @@ fn a_reading_transition_runs_its_function_in_flight() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing,
                 transition: bump,
                 produced,
                 note: None,
+                amounts: vec![],
             },
         ],
         "Launched, then the event that ends the firing"
@@ -824,12 +829,14 @@ fn step_reports_one_firing_as_launched_then_landed() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing,
                 transition: double,
                 produced,
                 note: None,
+                amounts: vec![],
             },
         ],
         "Launched and Landed, as any firing logs them"
@@ -857,12 +864,14 @@ fn step_reports_one_firing_as_launched_then_landed() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing,
                 transition: bump,
                 produced,
                 note: None,
+                amounts: vec![],
             },
         ]
     );

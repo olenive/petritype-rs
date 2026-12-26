@@ -20,6 +20,11 @@ help: the following other types implement trait `InputArc`
    | impl InputArc for AskFiring {}
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ `AskFiring`
    |
+  ::: src/amount_arcs.rs
+   |
+   | impl<Q: Quantity> InputArc for Amount<Q> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Amount<Q>`
+   |
   ::: src/param.rs
    |
    | impl<T: Clone + Send + Sync + 'static> InputArc for Param<T> {}

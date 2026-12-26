@@ -35,6 +35,7 @@ fn untimed(event: Event) -> Event {
             room_reserved,
             left_behind,
             times,
+            amounts,
             ..
         } => Event::Reserved {
             firing,
@@ -45,6 +46,7 @@ fn untimed(event: Event) -> Event {
             room_reserved,
             left_behind,
             times,
+            amounts,
         },
         Event::Launched {
             firing,
@@ -56,6 +58,7 @@ fn untimed(event: Event) -> Event {
             room_reserved,
             left_behind,
             times,
+            amounts,
             ..
         } => Event::Launched {
             firing,
@@ -68,6 +71,7 @@ fn untimed(event: Event) -> Event {
             room_reserved,
             left_behind,
             times,
+            amounts,
         },
         Event::Nested {
             place,

@@ -944,10 +944,16 @@ impl Net {
             .collect();
         own.sort_unstable_by_key(|(_, flight)| flight.id.0);
         let mut switched_off = Vec::new();
+        // What each quantitative place would stand at, as the events tell it.
+        let mut quantities = Vec::new();
         for (index, flight) in own {
             let Some(ending) = over(flight) else {
                 continue;
             };
+            let amounts = self.transitions[index].amounts.as_deref();
+            let amounts = amounts.map_or_else(Vec::new, |amounts| {
+                amounts.told_as_failed(&self.places, flight.id, &mut quantities)
+            });
             let failed = self.failed_waiting(index, flight, ending);
             let transition = TransitionId::of(self.id, index);
             let said = crate::said::Said::of_failure(
@@ -962,6 +968,7 @@ impl Net {
                 error: failed.error_text(),
                 put_back: put_back(flight.consumed.iter().copied(), flight.arcs.iter().copied()),
                 abandoned: false,
+                amounts,
             };
             let switches = failed.switched_off
                 && self.transitions[index].switched_on

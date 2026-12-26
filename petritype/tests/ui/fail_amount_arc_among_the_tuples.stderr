@@ -1,0 +1,193 @@
+error[E0277]: `petritype::FixedAmountArc<i64>` is no input of the transition function
+  --> tests/ui/fail_amount_arc_among_the_tuples.rs:11:26
+   |
+11 |     b.transition("Pay", (till.take(1).named("coin"),), (), |_: i64| ());
+   |       ----------         ^^^^^^^^^^^^^^^^^^^^^^^^^^ not an input the transition function is handed
+   |       |
+   |       required by a bound introduced by this call
+   |
+   = help: the trait `petritype::wiring::ArcSealed` is not implemented for `petritype::FixedAmountArc<i64>`
+   = note: an `InhibitorArc` hands the transition function nothing, so it is no input: add it on the transition, `.inhibitor(InhibitorArc::new(p).named("none_waiting"))`
+   = note: an arc that moves an amount stands beside the tuple: add it on the transition, `.amount_arc(vat.take(0.5).named("syrup"))`, and where the transition function wants its number, ask with `Amount::<f64>::named("syrup")` here
+   = help: the following other types implement trait `petritype::wiring::ArcSealed`:
+             Amount<Q>
+             AskFiring
+             ListOf<ReadArc<T>>
+             ListOf<TakeArc<T>>
+             NamedArc<A>
+             Param<T>
+             ReadArc<T>
+             ResetArc<T>
+           and $N others
+   = note: required for `NamedArc<petritype::FixedAmountArc<i64>>` to implement `InputArc`
+   = note: required for `(NamedArc<petritype::FixedAmountArc<i64>>,)` to implement `InputArcs`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         Arcs: InputArcs,
+   |               ^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0277]: a transition's outputs must be a tuple of output arcs
+  --> tests/ui/fail_amount_arc_among_the_tuples.rs:12:30
+   |
+12 |     b.transition("Earn", (), (till.put(1).named("coin"),), || (1_i64,));
+   |       ----------             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a tuple of output arcs
+   |       |
+   |       required by a bound introduced by this call
+   |
+   = help: the trait `OutputPlaces` is not implemented for `(NamedArc<petritype::FixedAmountArc<i64>>,)`
+   = note: write `(heavy.named("heavy"), light.named("light"))`, or `()` for a transition that produces nothing; a single output needs the trailing comma: `(count.named("count"),)`
+   = note: or wire them by name: derive `Outputs` on the struct the transition function returns and pass the `...Arcs` struct it generates, whole, as the outputs
+   = help: the following other types implement trait `OutputPlaces`:
+             (T₁, T₂, …, Tₙ) up to tuples of arity 16
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         Outputs: OutputPlaces,
+   |                  ^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0277]: a transition function must return its outputs, or a `Result` of them
+  --> tests/ui/fail_amount_arc_among_the_tuples.rs:12:60
+   |
+12 |     b.transition("Earn", (), (till.put(1).named("coin"),), || (1_i64,));
+   |       ----------                                           ^^^^^^^^^^^ `(i64,)` is not a transition outcome
+   |       |
+   |       required by a bound introduced by this call
+   |
+   = help: the trait `IntoOutcome<(NamedArc<petritype::FixedAmountArc<i64>>,), _>` is not implemented for `(i64,)`
+   = note: positional: outputs `(NamedArc<petritype::FixedAmountArc<i64>>,)` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
+   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
+   = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
+   = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
+   = note: a `Placement` is answered by a placement function, never by a transition function: return the value and declare `f.placement_function("name", |value| Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`
+help: the trait `IntoOutcome<Outputs, Failing<M>>` is implemented for `Result<O, E>`
+  --> src/transition_fn.rs
+   |
+   | / impl<Outputs, O, E, M> IntoOutcome<Outputs, marker::Failing<M>> for Result<O, E>
+   | | where
+   | |     O: IntoOutcome<Outputs, M>,
+   | |     E: Error + Send + Sync + 'static,
+   | |_____________________________________^
+   = note: required for `{closure@$DIR/tests/ui/fail_amount_arc_among_the_tuples.rs:12:60: 12:62}` to implement `TransitionFn<(), (NamedArc<petritype::FixedAmountArc<i64>>,), (_, (i64,))>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_amount_arc_among_the_tuples.rs:15:20
+   |
+15 |     pay.amount_arc(till.take(1));
+   |         ---------- ^^^^^^^^^^^^ expected `NamedArc<FixedAmountArc<_>>`, found `FixedAmountArc<i64>`
+   |         |
+   |         arguments to this method are incorrect
+   |
+   = note: expected struct `NamedArc<FixedAmountArc<_>>`
+              found struct `FixedAmountArc<i64>`
+note: method defined here
+  --> src/amount_arcs.rs
+   |
+   | impl TransitionBuilder<'_> {
+...
+   |     pub fn amount_arc<Q: Quantity>(&mut self, arc: NamedArc<FixedAmountArc<Q>>) -> &mut Self {
+   |            ^^^^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_amount_arc_among_the_tuples.rs:16:20
+   |
+16 |     pay.amount_arc(TakeArc::new(orders).named("order"));
+   |         ---------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `NamedArc<FixedAmountArc<_>>`, found `NamedArc<TakeArc<i64>>`
+   |         |
+   |         arguments to this method are incorrect
+   |
+   = note: expected struct `NamedArc<petritype::FixedAmountArc<_>>`
+              found struct `NamedArc<TakeArc<i64>>`
+note: method defined here
+  --> src/amount_arcs.rs
+   |
+   | impl TransitionBuilder<'_> {
+...
+   |     pub fn amount_arc<Q: Quantity>(&mut self, arc: NamedArc<FixedAmountArc<Q>>) -> &mut Self {
+   |            ^^^^^^^^^^
+
+error[E0277]: an arc's name is written last
+  --> tests/ui/fail_amount_arc_among_the_tuples.rs:17:47
+   |
+17 |     pay.amount_arc(till.take(1).named("coin").at_least(1));
+   |                                               ^^^^^^^^ this comes after `.named(..)`
+   |
+   = help: the trait `petritype::sealed::NameWrittenLast` is not implemented for `NamedArc<petritype::FixedAmountArc<i64>>`
+   = note: write the arc's other methods before its name: `TakeArc::new(p).filter(f).named("order")`
+note: required by a bound in `NamedArc::<A>::at_least`
+  --> src/arc.rs
+   |
+   | impl<A> NamedArc<A> {
+...
+   |     pub fn at_least(self, _at_least: u32) -> Self
+   |     where
+   |         Self: NameWrittenLast,
+   |               ^^^^^^^^^^^^^^^ required by this bound in `NamedArc::<A>::at_least`
+
+error[E0277]: an arc's name is written last
+  --> tests/ui/fail_amount_arc_among_the_tuples.rs:18:47
+   |
+18 |     pay.amount_arc(till.take(1).named("coin").list_of(2));
+   |                                               ^^^^^^^ this comes after `.named(..)`
+   |
+   = help: the trait `petritype::sealed::NameWrittenLast` is not implemented for `NamedArc<petritype::FixedAmountArc<i64>>`
+   = note: write the arc's other methods before its name: `TakeArc::new(p).filter(f).named("order")`
+note: required by a bound in `NamedArc::<A>::list_of`
+  --> src/arc.rs
+   |
+   | impl<A> NamedArc<A> {
+...
+   |     pub fn list_of(self, _count: u32) -> Self
+   |     where
+   |         Self: NameWrittenLast,
+   |               ^^^^^^^^^^^^^^^ required by this bound in `NamedArc::<A>::list_of`
+
+error[E0277]: a transition function must return its outputs, or a `Result` of them
+  --> tests/ui/fail_amount_arc_among_the_tuples.rs:20:34
+   |
+20 |     b.transition("Give", (), (), || (1_i64,))
+   |       ----------                 ^^^^^^^^^^^ `(i64,)` is not a transition outcome
+   |       |
+   |       required by a bound introduced by this call
+   |
+   = help: the trait `IntoOutcome<(), _>` is not implemented for `(i64,)`
+   = note: positional: outputs `()` want a tuple of that many slots, where slot i is `T`, `Option<T>` or `Vec<T>` for the token type of output arc i, and `()` for no outputs at all
+   = note: named: the struct whose `#[derive(Outputs)]` generated the outputs' `...Arcs` struct, each field going to the output of the same name
+   = note: routed: a value that is not a tuple, whose every payload goes along the output arc its type fits. Derive `Routed` on the enum or struct you return
+   = note: any of these may be wrapped in `Result<_, E>` where `E: std::error::Error + Send + Sync + 'static`; a `Result` always means failure, never routing
+   = note: a `Placement` is answered by a placement function, never by a transition function: return the value and declare `f.placement_function("name", |value| Placement::new().along(&arc, token))`, with each arc's handle from `arc_ref()`
+help: the trait `IntoOutcome<Outputs, Failing<M>>` is implemented for `Result<O, E>`
+  --> src/transition_fn.rs
+   |
+   | / impl<Outputs, O, E, M> IntoOutcome<Outputs, marker::Failing<M>> for Result<O, E>
+   | | where
+   | |     O: IntoOutcome<Outputs, M>,
+   | |     E: Error + Send + Sync + 'static,
+   | |_____________________________________^
+   = note: required for `{closure@$DIR/tests/ui/fail_amount_arc_among_the_tuples.rs:20:34: 20:36}` to implement `TransitionFn<(), (), (_, (i64,))>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

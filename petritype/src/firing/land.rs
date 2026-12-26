@@ -832,6 +832,8 @@ impl Net {
                 net.lift(place, token);
             }
         });
+        // Its amounts land once its tokens have, in the same change.
+        self.let_go_amounts(transition, id, true);
         self.end_change();
         // What it took and read was told at launch. Counted first, so that
         // an observer reads the net as the landing left it.
@@ -846,11 +848,13 @@ impl Net {
             note: note.clone(),
         });
         let told = TransitionId::of(self.id, transition.0 as usize);
+        let amounts = self.amounts_told(transition);
         self.emit(|| Event::Landed {
             firing: id,
             transition: told,
             produced,
             note,
+            amounts,
         });
         if let Some(panic) = cancelling.or(panicked).or(lifting) {
             std::panic::resume_unwind(panic);
@@ -1851,11 +1855,15 @@ impl Net {
             let taken = self.release_taken(place, token);
             self.settle(place, taken);
         }
+        // What it took of an amount is free at once, whoever still holds its
+        // tokens: a function is handed numbers, which are copies.
+        self.let_go_amounts(transition, id, false);
         self.keep_put_back(id, held_by, &consumed);
         let abandoned = held_by == HeldBy::Function;
         self.transitions[transition.0 as usize].counts.failed += 1;
         // The text and the list are made only for a net something observes.
         let told = TransitionId::of(self.id, transition.0 as usize);
+        let amounts = self.amounts_told(transition);
         self.emit_said(|| {
             let event = Event::Failed {
                 firing: id,
@@ -1864,6 +1872,7 @@ impl Net {
                 error: failed.error_text(),
                 put_back: put_back(consumed.into_iter(), arcs.into_iter()),
                 abandoned,
+                amounts,
             };
             (event, said())
         });

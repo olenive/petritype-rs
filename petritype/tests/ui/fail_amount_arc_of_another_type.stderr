@@ -1,0 +1,110 @@
+error[E0308]: mismatched types
+  --> tests/ui/fail_amount_arc_of_another_type.rs:11:23
+   |
+11 |     let _ = till.take(1.5);
+   |                  ---- ^^^ expected `i64`, found floating-point number
+   |                  |
+   |                  arguments to this method are incorrect
+   |
+help: the return type of this call is `{float}` due to the type of the argument passed
+  --> tests/ui/fail_amount_arc_of_another_type.rs:11:13
+   |
+11 |     let _ = till.take(1.5);
+   |             ^^^^^^^^^^---^
+   |                       |
+   |                       this argument influences the return type of `take`
+note: method defined here
+  --> src/amount_arcs.rs
+   |
+   | impl<Q: Quantity> QuantityRef<Q> {
+...
+   |     pub fn take(self, amount: Q) -> FixedAmountArc<Q> {
+   |            ^^^^
+note: the `take` call is resolved to the method in `petritype::amount_arcs::<impl petritype::QuantityRef<Q>>`, shadowing the method of the same name on trait `std::iter::Iterator`
+  --> tests/ui/fail_amount_arc_of_another_type.rs:11:18
+   |
+11 |     let _ = till.take(1.5);
+   |                  ^^^^ refers to `petritype::amount_arcs::<impl petritype::QuantityRef<Q>>::take`
+   = note: additionally, there is 1 other available method that isn't in scope
+help: you might have meant to call one of the other methods; you can use the fully-qualified path to call one of them explicitly
+   |
+11 -     let _ = till.take(1.5);
+11 +     let _ = <_ as std::iter::Iterator>::take(till, 1.5);
+   |
+11 -     let _ = till.take(1.5);
+11 +     let _ = <_ as std::io::Read>::take(till, 1.5);
+   |
+
+error[E0308]: mismatched types
+  --> tests/ui/fail_amount_arc_of_another_type.rs:12:23
+   |
+12 |     let _ = water.put(1);
+   |                   --- ^ expected `f64`, found integer
+   |                   |
+   |                   arguments to this method are incorrect
+   |
+help: the return type of this call is `{integer}` due to the type of the argument passed
+  --> tests/ui/fail_amount_arc_of_another_type.rs:12:13
+   |
+12 |     let _ = water.put(1);
+   |             ^^^^^^^^^^-^
+   |                       |
+   |                       this argument influences the return type of `put`
+note: method defined here
+  --> src/amount_arcs.rs
+   |
+   | impl<Q: Quantity> QuantityRef<Q> {
+...
+   |     pub fn put(self, amount: Q) -> FixedAmountArc<Q> {
+   |            ^^^
+help: use a float literal
+   |
+12 |     let _ = water.put(1.0);
+   |                        ++
+
+error[E0599]: the associated function or constant `named` exists for struct `Amount<u32>`, but its trait bounds were not satisfied
+  --> tests/ui/fail_amount_arc_of_another_type.rs:13:28
+   |
+13 |     let _ = Amount::<u32>::named("water");
+   |                            ^^^^^ associated function or constant cannot be called on `Amount<u32>` due to unsatisfied trait bounds
+   |
+   = note: the following trait bounds were not satisfied:
+           `u32: petritype::quantity::Quantity`
+
+error[E0631]: type mismatch in closure arguments
+  --> tests/ui/fail_amount_arc_of_another_type.rs:15:7
+   |
+15 |     b.transition("Pour", (Amount::<f64>::named("water"),), (), |_: AmountArc<i64>| ())
+   |       ^^^^^^^^^^ expected due to this                          ------------------- found signature defined here
+   |
+   = note: expected closure signature `fn(AmountArc<f64>) -> _`
+              found closure signature `fn(AmountArc<i64>) -> _`
+   = note: required for `{closure@$DIR/tests/ui/fail_amount_arc_of_another_type.rs:15:64: 15:83}` to implement `TransitionFn<(Amount<f64>,), (), (_, _)>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`
+
+error[E0631]: type mismatch in closure arguments
+  --> tests/ui/fail_amount_arc_of_another_type.rs:17:7
+   |
+17 |     b.transition("Drink", (Amount::<f64>::named("water"),), (), |_: f64| ())
+   |       ^^^^^^^^^^ expected due to this                           -------- found signature defined here
+   |
+   = note: expected closure signature `fn(AmountArc<f64>) -> _`
+              found closure signature `fn(f64) -> _`
+   = note: required for `{closure@$DIR/tests/ui/fail_amount_arc_of_another_type.rs:17:65: 17:73}` to implement `TransitionFn<(Amount<f64>,), (), (_, _)>`
+note: required by a bound in `NetBuilder::transition`
+  --> src/builder/mod.rs
+   |
+   | impl NetBuilder {
+...
+   |     pub fn transition<Arcs, Outputs, F, Marker>(
+...
+   |         F: TransitionFn<Arcs, Outputs, Marker>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `NetBuilder::transition`

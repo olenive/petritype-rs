@@ -2,6 +2,7 @@
 //! [`build`](NetBuilder::build) for: the net's token flow, followed
 //! through its subnet places, and the walk that finds a cycle in it.
 
+use crate::amount_arcs::AmountDoes;
 use crate::ids::PlaceId;
 use crate::net::Net;
 use crate::place::PlaceSlot;
@@ -64,6 +65,10 @@ impl Flow {
                     consumers[place.0 as usize].push(index as u32);
                 }
             }
+            // An amount is above 0, so an arc that takes one always does.
+            for arc in slot.amount_arcs(AmountDoes::Take) {
+                consumers[arc.place.0 as usize].push(index as u32);
+            }
         }
         let mut through: Vec<Vec<u32>> = vec![Vec::new(); places.len()];
         for (at, slot) in places.iter().enumerate() {
@@ -95,10 +100,12 @@ impl Flow {
     /// declaration order.
     fn successor(&self, transitions: &[TransitionSlot], node: Node, index: usize) -> Option<Node> {
         match node {
-            Node::Transition(id) => transitions[id as usize]
-                .outputs
-                .get(index)
-                .map(|place| Node::Place(place.0)),
+            Node::Transition(id) => {
+                let slot = &transitions[id as usize];
+                let amounts = slot.amount_arcs(AmountDoes::Put).map(|arc| arc.place);
+                let mut places = slot.outputs.iter().copied().chain(amounts);
+                places.nth(index).map(|place| Node::Place(place.0))
+            }
             Node::Place(id) => {
                 let consumers = &self.consumers[id as usize];
                 match consumers.get(index) {

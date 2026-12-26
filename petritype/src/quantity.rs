@@ -24,11 +24,15 @@
 //! `tests/quantity_vectors.json`, written by the Python library, holds
 //! questions with its answers, and the tests below replay every one.
 
-// Judging, landings and writes are not called yet: the piece that calls the
-// last of them removes this one attribute.
+// Reads, surveys, inhibitors, named amounts and batch firings of amounts are
+// not called yet: the piece that calls the last of them removes this one
+// attribute.
 #![cfg_attr(
     not(test),
-    expect(dead_code, reason = "no arc on a quantitative place is built yet")
+    expect(
+        dead_code,
+        reason = "arcs that take or put a fixed amount are the only ones built"
+    )
 )]
 
 use std::fmt;
@@ -60,6 +64,9 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
     type Reckoned: Copy
         + PartialOrd
         + fmt::Debug
+        + Send
+        + Sync
+        + 'static
         + Add<Output = Self::Reckoned>
         + Sub<Output = Self::Reckoned>;
 
@@ -944,6 +951,54 @@ pub(crate) fn total<Q: Quantity>(amounts: impl IntoIterator<Item = Q>) -> Q::Rec
         })
 }
 
+/// What the firings at one place hold, added up in the order of their holds,
+/// each figure from 0 and one addition after another, as [`total`] adds. One
+/// more that comes last may be added to them ([`and_one_more`]), which gives
+/// the same number to the bit as adding all of them afresh; once one leaves or
+/// changes they are added up afresh, never taken from.
+///
+/// [`and_one_more`]: QuantityTotals::and_one_more
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct QuantityTotals<Q: QuantitySealed> {
+    /// What they took that is still in the place's number.
+    taken: Q::Reckoned,
+    /// All they took, before a set of the number too.
+    out: Q::Reckoned,
+    coming: Q::Reckoned,
+    /// The most that any of them reads, `None` where none does.
+    reading: Option<Q>,
+}
+
+impl<Q: Quantity> QuantityTotals<Q> {
+    /// `holds` added up in the order given.
+    pub(crate) fn of<'a>(holds: impl IntoIterator<Item = &'a QuantityHold<Q>>) -> Self
+    where
+        Q: 'a,
+    {
+        let nothing = Self {
+            taken: Q::ZERO.reckoned(),
+            out: Q::ZERO.reckoned(),
+            coming: Q::ZERO.reckoned(),
+            reading: None,
+        };
+        holds.into_iter().fold(nothing, Self::and_one_more)
+    }
+
+    /// These with `hold`, which comes after every hold in them.
+    pub(crate) fn and_one_more(self, hold: &QuantityHold<Q>) -> Self {
+        Self {
+            taken: if hold.before_set {
+                self.taken
+            } else {
+                self.taken + hold.take.reckoned()
+            },
+            out: self.out + hold.take.reckoned(),
+            coming: self.coming + hold.coming.reckoned(),
+            reading: self.reading.into_iter().chain(hold.read).reduce(larger),
+        }
+    }
+}
+
 // ----- the level ------------------------------------------------------------------
 
 /// What stands at a quantitative place, as its limits judge it. `out` and
@@ -980,14 +1035,21 @@ impl<Q: Quantity> QuantityStanding<Q> {
     where
         Q: 'a,
     {
-        let each = || holds.clone().into_iter();
-        let in_the_number = each().filter(|hold| !hold.before_set).map(|hold| hold.take);
+        Self::of_totals(limits, number, &QuantityTotals::of(holds))
+    }
+
+    /// [`new`](Self::new), what the firings hold added up already.
+    pub(crate) fn of_totals(
+        limits: QuantityLimits<Q>,
+        number: Q,
+        totals: &QuantityTotals<Q>,
+    ) -> Self {
         Self {
             limits,
-            amount: Q::step(number.reckoned() - total(in_the_number)),
-            out: total(each().map(|hold| hold.take)),
-            coming: total(each().map(|hold| hold.coming)),
-            reading: each().filter_map(|hold| hold.read).reduce(larger),
+            amount: Q::step(number.reckoned() - totals.taken),
+            out: totals.out,
+            coming: totals.coming,
+            reading: totals.reading,
         }
     }
 
@@ -1186,6 +1248,44 @@ pub(crate) fn waits_for_a_read<Q>(held_back: &[QuantityHeldBack<Q>]) -> bool {
 }
 
 // ----- the amounts of arcs --------------------------------------------------------
+
+/// `amount`, declared by an arc that takes from the place named `place`, of
+/// these `limits`, or that `puts` into it, as the place keeps it; or why no
+/// such arc may declare it, in words. It is a finite number above 0, more than
+/// the place's tolerance ([`fixed_amount_contradiction`]), and no more than
+/// the capacity less the minimum, one subtraction, compared exactly as every
+/// figure declared is.
+pub(crate) fn declared_amount<Q: Quantity>(
+    place: &str,
+    limits: &QuantityLimits<Q>,
+    amount: Q,
+    puts: bool,
+) -> Result<Q, String> {
+    let amount = settled_number(amount, "the amount").map_err(|unfit| unfit.to_string())?;
+    if amount <= Q::ZERO {
+        let given = amount.text();
+        return Err(format!("the amount is {given}: an arc moves more than 0"));
+    }
+    if let Some(nothing) = fixed_amount_contradiction(place, limits, amount) {
+        return Err(nothing);
+    }
+    match limits.capacity {
+        Some(capacity) if amount.reckoned() > capacity.reckoned() - limits.minimum.reckoned() => {
+            Err(format!(
+                "the amount is {}, more than the capacity {} less the minimum {}: {}",
+                amount.text(),
+                capacity.text(),
+                limits.minimum.text(),
+                if puts {
+                    "it would fit only while the place stands below its minimum"
+                } else {
+                    "no firing could take it"
+                }
+            ))
+        }
+        _ => Ok(amount),
+    }
+}
 
 /// Why no arc on the place named `place`, of these `limits`, may declare the
 /// fixed `amount`, a number above 0, in words; `None` where one may. At a

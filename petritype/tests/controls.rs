@@ -625,6 +625,7 @@ fn fire_fires_or_says_why_not() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing,
@@ -635,6 +636,7 @@ fn fire_fires_or_says_why_not() {
                     id: passed,
                 }],
                 note: None,
+                amounts: vec![],
             },
         ],
         "an ordinary firing, as Net::fire gives"

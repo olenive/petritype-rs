@@ -9,7 +9,9 @@ error[E0277]: `InhibitorArc<u32>` is no input of the transition function
    |
    = help: the trait `petritype::wiring::ArcSealed` is not implemented for `InhibitorArc<u32>`
    = note: an `InhibitorArc` hands the transition function nothing, so it is no input: add it on the transition, `.inhibitor(InhibitorArc::new(p).named("none_waiting"))`
+   = note: an arc that moves an amount stands beside the tuple: add it on the transition, `.amount_arc(vat.take(0.5).named("syrup"))`, and where the transition function wants its number, ask with `Amount::<f64>::named("syrup")` here
    = help: the following other types implement trait `petritype::wiring::ArcSealed`:
+             Amount<Q>
              AskFiring
              ListOf<ReadArc<T>>
              ListOf<TakeArc<T>>
@@ -17,8 +19,7 @@ error[E0277]: `InhibitorArc<u32>` is no input of the transition function
              Param<T>
              ReadArc<T>
              ResetArc<T>
-             SurveyArc<T>
-             TakeArc<T>
+           and $N others
    = note: required for `NamedArc<InhibitorArc<u32>>` to implement `InputArc`
    = note: required for `(NamedArc<TakeArc<u32>>, NamedArc<InhibitorArc<u32>>)` to implement `InputArcs`
 note: required by a bound in `NetBuilder::transition`

@@ -183,12 +183,14 @@ fn two_oxygen_radicals_make_one_molecule_and_one_radical_waits() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing,
                 transition: bond,
                 produced: vec![placed(0, molecules.id(), produced)],
                 note: None,
+                amounts: vec![],
             },
         ],
         "each arc's token, in arc order"
@@ -244,6 +246,7 @@ fn each_arc_is_named_in_the_read_api_the_topology_and_the_events() {
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         }]
     );
     assert!(net.wait(&[firing]).unwrap()[0].landed());

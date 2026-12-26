@@ -1432,9 +1432,34 @@ impl Net {
 
     /// The place's limit that holds `slot` back, where a binding would fire
     /// were no limit looked at; `None` where a shortage of tokens holds it
-    /// back, or nothing does. A stage of its working-out, which asks
-    /// nothing `notes` hold.
+    /// back, or nothing does. Of a place of tokens and an amount that both hold
+    /// it back one is told: a minimum before room, the arcs of tokens first,
+    /// and the room in a net a token carries last. A stage of its working-out,
+    /// which asks nothing `notes` hold.
     pub(crate) fn held_back_by_limits(
+        &self,
+        slot: &TransitionSlot,
+        notes: &std::cell::RefCell<crate::search::Notes>,
+    ) -> Option<NotEnabledReason> {
+        let amounts = slot.amounts.as_deref();
+        let Some(short) = amounts.and_then(|amounts| amounts.held_back(&self.places)) else {
+            return self.held_back_by_tokens(slot, notes);
+        };
+        search_without_limits(self, slot, Busy::enabling(), notes)?;
+        let order = |reason: &NotEnabledReason| match reason {
+            NotEnabledReason::KeepsMinimum { .. } => 0,
+            NotEnabledReason::AmountKeepsMinimum { .. } => 1,
+            NotEnabledReason::NoRoom { .. } => 2,
+            NotEnabledReason::NoRoomForAmount { .. } => 3,
+            _ => 4,
+        };
+        let of_tokens = self.held_back_by_tokens(slot, notes);
+        of_tokens.into_iter().chain([short]).min_by_key(order)
+    }
+
+    /// [`held_back_by_limits`](Net::held_back_by_limits), by the limits of
+    /// places of tokens alone.
+    fn held_back_by_tokens(
         &self,
         slot: &TransitionSlot,
         notes: &std::cell::RefCell<crate::search::Notes>,

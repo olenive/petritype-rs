@@ -15,6 +15,10 @@
 //! while a place beside it holds nets, in each of which firings are
 //! reserved, so that what a call costs to look through the nets inside shows.
 //!
+//! The under-way cases (`under-way-...`) time one firing that takes one from
+//! a place and puts one back, while N other firings, N 10 and 1,000, are
+//! reserved there: what a place where many firings are under way costs shows.
+//!
 //! `just bench` runs it in release mode and prints a table of nanoseconds
 //! per firing; `just bench --json PATH` also writes the figures as JSON, a
 //! relative path read from where `just` was started.
@@ -56,6 +60,10 @@ const SMALL_TOKENS: [u64; 2] = [1, 5];
 const RUNS: usize = 200;
 /// The tokens, and so the firings, of each run of a carrying case.
 const CARRYING_TOKENS: [u64; 1] = [1_000];
+/// The firings reserved at the place of the under-way cases.
+const UNDER_WAY: [u64; 2] = [10, 1_000];
+/// The firings timed in each run of an under-way case.
+const CALLS: u64 = 30;
 
 // The transition functions, which the net and the plain loop share.
 
@@ -117,6 +125,10 @@ enum Case {
     CarryingFire(Carried),
     /// Runs of it.
     CarryingRun(Carried),
+    /// Named fires at a place of tokens where firings are reserved.
+    UnderWayTokens,
+    /// The same at a quantitative place.
+    UnderWayAmount,
 }
 
 /// The nets a carrying case's net carries, and the firings reserved in each.
@@ -139,7 +151,7 @@ impl Carried {
 }
 
 impl Case {
-    const ALL: [Case; 18] = [
+    const ALL: [Case; 20] = [
         Case::Run,
         Case::Step,
         Case::Fire,
@@ -158,6 +170,8 @@ impl Case {
         Case::CarryingRun(Carried::OneBy100),
         Case::CarryingRun(Carried::TenBy100),
         Case::CarryingRun(Carried::HundredBy10),
+        Case::UnderWayTokens,
+        Case::UnderWayAmount,
     ];
 
     fn name(self) -> &'static str {
@@ -180,6 +194,8 @@ impl Case {
             Case::CarryingRun(Carried::OneBy100) => "run-1x100",
             Case::CarryingRun(Carried::TenBy100) => "run-10x100",
             Case::CarryingRun(Carried::HundredBy10) => "run-100x10",
+            Case::UnderWayTokens => "under-way-tokens",
+            Case::UnderWayAmount => "under-way-amount",
         }
     }
 
@@ -209,6 +225,8 @@ impl Case {
             Case::CarryingRun(Carried::HundredBy10) => {
                 "run beside 100 nets with 10 reservations each"
             }
+            Case::UnderWayTokens => "fire at a place of tokens where firings are reserved",
+            Case::UnderWayAmount => "fire at a quantitative place where firings are reserved",
         }
     }
 
@@ -228,9 +246,16 @@ impl Case {
         }
     }
 
+    /// Whether it fires beside firings reserved at the same place.
+    fn is_under_way(self) -> bool {
+        matches!(self, Case::UnderWayTokens | Case::UnderWayAmount)
+    }
+
     /// The firings of one run from `tokens` tokens.
     fn firings(self, tokens: u64) -> u64 {
-        if self.is_small() || self.carried().is_some() {
+        if self.is_under_way() {
+            CALLS
+        } else if self.is_small() || self.carried().is_some() {
             tokens
         } else {
             tokens * FIRINGS_PER_TOKEN
@@ -544,6 +569,74 @@ fn time_carrying(case: Case, carried: Carried, tokens: u64) -> Duration {
     elapsed
 }
 
+/// The net of the under-way cases: `Tank`, with a capacity it is one short of
+/// reaching; `Hold`, whose firings take one from it and wait for their
+/// launch, `reserved` of them made here; and `Turn`, which takes one and puts
+/// one back.
+fn under_way_net(case: Case, reserved: u64) -> (Net, TransitionId) {
+    let most = u32::try_from(reserved).expect("a few");
+    let mut b = NetBuilder::new();
+    let (hold, turn) = if case == Case::UnderWayTokens {
+        let tank = b.place::<u64>("Tank");
+        b.capacity(tank, most + 2);
+        b.seed(tank, 0..=reserved);
+        let taken = || (TakeArc::new(tank).named("taken"),);
+        let hold = b
+            .transition("Hold", taken(), (), |_: Lent<u64>| {})
+            .auto_concurrency(most)
+            .waits_for_launch()
+            .inline()
+            .id();
+        let turn = b
+            .transition("Turn", taken(), (tank.named("back"),), |one: Lent<u64>| {
+                (*one,)
+            })
+            .inline()
+            .id();
+        (hold, turn)
+    } else {
+        let tank = b.quantitative_place::<f64>("Tank");
+        b.capacity(tank, f64::from(most + 2));
+        b.seed_amount(tank, f64::from(most + 1));
+        let hold = b
+            .transition("Hold", (), (), || {})
+            .amount_arc(tank.take(1.0).named("taken"))
+            .auto_concurrency(most)
+            .waits_for_launch()
+            .inline()
+            .id();
+        let turn = b
+            .transition("Turn", (), (), || {})
+            .amount_arc(tank.take(1.0).named("taken"))
+            .amount_arc(tank.put(1.0).named("back"))
+            .inline()
+            .id();
+        (hold, turn)
+    };
+    let mut net = b.build().expect("the tank builds");
+    for _ in 0..reserved {
+        net.fire(hold).expect("Hold is reserved");
+    }
+    (net, turn)
+}
+
+/// One run of an under-way case beside `reserved` firings, checked: how long
+/// `CALLS` firings of `Turn` took.
+fn time_under_way(case: Case, reserved: u64) -> Duration {
+    let name = case.name();
+    let (mut net, turn) = under_way_net(case, reserved);
+    let started = Instant::now();
+    for _ in 0..CALLS {
+        net.fire(turn).expect("a named fire is refused nothing");
+    }
+    let elapsed = started.elapsed();
+    let counts = net.counts();
+    assert_eq!((counts.landed, counts.failed), (CALLS, 0), "{name}");
+    let held = net.in_flight_summary().reserved as u64;
+    assert_eq!(held, reserved, "{name}: firings reserved");
+    elapsed
+}
+
 /// The spawner of a Tokio runtime with threads of its own, for the async
 /// functions of the `small-async` case.
 fn spawner_of(runtime: &tokio::runtime::Runtime) -> Spawner {
@@ -731,6 +824,8 @@ fn measure(case: Case, tokens: u64, repeats: usize, runs: usize, spawner: Option
             time_small(case, tokens, runs, spawner)
         } else if let Some(carried) = case.carried() {
             time_carrying(case, carried, tokens)
+        } else if case.is_under_way() {
+            time_under_way(case, tokens)
         } else {
             time_once(case, tokens, &expected)
         }
@@ -893,14 +988,14 @@ fn print_header(setting: &Setting, repeats: usize, runs: usize) {
     );
     println!();
     println!(
-        "{:<14} {:<56} {:>7} {:>8} {:>5} {:>9} {:>9} {:>9}",
+        "{:<16} {:<56} {:>7} {:>8} {:>5} {:>9} {:>9} {:>9}",
         "case", "how", "tokens", "firings", "runs", "median", "min", "max"
     );
 }
 
 fn print_row(row: &Row) {
     println!(
-        "{:<14} {:<56} {:>7} {:>8} {:>5} {:>9.1} {:>9.1} {:>9.1}",
+        "{:<16} {:<56} {:>7} {:>8} {:>5} {:>9.1} {:>9.1} {:>9.1}",
         row.case.name(),
         row.case.what(),
         row.tokens,
@@ -1037,7 +1132,8 @@ struct Asked {
 const USAGE: &str = "usage: firing [--case NAME] [--tokens N] [--runs R] [--repeats R] [--json PATH]\n\
      cases: run, step, fire, concurrent, observed, recorded, threads, plain, small-inline,\n\
      small-thread, small-async, small-observed, fire-1x100, fire-10x100, fire-100x10,\n\
-     run-1x100, run-10x100, run-100x10\n\
+     run-1x100, run-10x100, run-100x10, under-way-tokens,\n\
+     under-way-amount\n\
      N, the benchmark net's tokens, is even and at least 2; R is at least 1";
 
 fn asked(arguments: impl IntoIterator<Item = String>) -> Result<Asked, String> {
@@ -1123,6 +1219,8 @@ fn main() -> ExitCode {
             &SMALL_TOKENS
         } else if case.carried().is_some() {
             &CARRYING_TOKENS
+        } else if case.is_under_way() {
+            &UNDER_WAY
         } else {
             &asked.tokens
         };

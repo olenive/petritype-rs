@@ -64,12 +64,14 @@ fn first_firing(
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         },
         Event::Landed {
             firing,
             transition,
             produced,
             note: None,
+            amounts: vec![],
         },
     ]
 }
@@ -610,6 +612,7 @@ fn a_failed_firing_puts_both_back_where_they_stood_with_their_ids() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing,
@@ -621,6 +624,7 @@ fn a_failed_firing_puts_both_back_where_they_stood_with_their_ids() {
                     placed(1, unit_place.id(), unit_ids[1]),
                 ],
                 abandoned: false,
+                amounts: vec![],
             },
         ]
     );

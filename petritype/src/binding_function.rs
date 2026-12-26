@@ -831,6 +831,12 @@ impl BindingFunction {
         }
     }
 
+    /// Whether it asks for `arc`, or, a standard one, decides it.
+    pub(crate) fn names(&self, arc: &str) -> bool {
+        let decided = self.standard.iter().flat_map(|standard| &standard.arcs);
+        self.asks().iter().chain(decided).any(|name| name == arc)
+    }
+
     /// Its name: a standard one's is `as_much_as_fits`,
     /// `declaration_order` or `even_shares`.
     pub fn name(&self) -> &str {

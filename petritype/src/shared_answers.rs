@@ -51,6 +51,8 @@ pub(crate) enum Part {
     Tokens(Option<PlaceId>, Vec<TokenId>),
     /// The figures of a place's level, whichever place's.
     Level(crate::Level<i64>),
+    /// What is handed for an arc that takes an amount, by its figures.
+    Amount(Box<[u64; 15]>),
     /// A parameter of the net, by its name, as it stands.
     Param(String),
     /// The transitions a selector is offered.

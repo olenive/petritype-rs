@@ -726,3 +726,47 @@ fn a_net_with_something_enabled_that_waits_is_not_taken_to_have_nothing() {
             .unwrap();
     }
 }
+
+/// A firing that moves an amount looks at no net but its own.
+#[test]
+fn a_firing_of_an_amount_looks_alike_among_few_nets_and_many() {
+    let looks = |count: usize| -> Vec<usize> {
+        let looks = Arc::new(AtomicUsize::new(0));
+        let mut b = NetBuilder::new();
+        let vats = b.place_nested::<Carrier>("Vats");
+        b.stepping(vats, Stepping::Passive);
+        b.exposed();
+        let mut net = b.build().unwrap();
+        let tokens: Vec<TokenId> = (0..count)
+            .map(|_| {
+                let mut b = NetBuilder::new();
+                let vat = b.quantitative_place::<f64>("Vat");
+                b.seed_amount(vat, 9.0);
+                b.port(vat);
+                b.transition("Turn", (), (), || ())
+                    .amount_arc(vat.take(1.0).named("out"))
+                    .amount_arc(vat.put(1.0).named("back"))
+                    .inline();
+                net.put(vats, carrier(b.build().unwrap(), &looks))
+            })
+            .collect();
+        let mut turn = |at: usize| {
+            net.nested_scope(vats.id(), tokens[at], |nets| {
+                let turn = nets[0].1.transition_named("Turn").expect("Turn");
+                nets[0].1.fire(turn).expect("it fits");
+            })
+            .unwrap();
+        };
+        turn(1);
+        [0, count / 2, count - 1]
+            .map(|at| {
+                let before = looks.load(Ordering::Relaxed);
+                turn(at);
+                looks.load(Ordering::Relaxed) - before
+            })
+            .to_vec()
+    };
+    if !world(0).net.checks_kept_answers() {
+        assert_eq!(looks(FEW), looks(MANY));
+    }
+}

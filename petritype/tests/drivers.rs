@@ -571,6 +571,7 @@ fn concurrent_runs_reading_and_taking_functions_side_by_side() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             &Event::Landed {
                 firing: FiringId::new(1),
@@ -581,6 +582,7 @@ fn concurrent_runs_reading_and_taking_functions_side_by_side() {
                     id: sum,
                 }],
                 note: None,
+                amounts: vec![],
             },
         ],
         "{events:?}"

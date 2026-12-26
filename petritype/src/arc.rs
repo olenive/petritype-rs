@@ -374,6 +374,14 @@ pub enum InputSpec {
         /// [`BuildError::MissingParam`](crate::BuildError::MissingParam).
         type_name: &'static str,
     },
+    /// An [`Amount<Q>`](crate::Amount): an arc of the transition that takes an
+    /// amount, declared beside the tuple, by its name.
+    Amount {
+        /// The arc's name.
+        name: String,
+        /// The type of its place's number.
+        kind: crate::quantity_place::QuantityKind,
+    },
     /// [`AskFiring`](crate::AskFiring): the transition function's own
     /// firing, no place and no parameter.
     Firing,
@@ -1114,6 +1122,11 @@ impl<A> NamedArc<A> {
 }
 
 impl<A> NamedArc<A> {
+    /// `arc` named `name`.
+    pub(crate) fn new(name: String, arc: A) -> NamedArc<A> {
+        NamedArc { name, arc }
+    }
+
     /// The arc's name.
     pub fn name(&self) -> &str {
         &self.name

@@ -80,7 +80,7 @@ use crate::filter_answers::FilterAnswers;
 use crate::ids::{PlaceId, TokenId, TransitionId};
 use crate::net::Net;
 use crate::priority::PriorityInfo;
-use crate::search::{Found, Notes, handed, question, search_setting_aside};
+use crate::search::{Found, Notes, amounts_handed, handed, question, search_setting_aside};
 use crate::shared_answers::SharedAnswers;
 use crate::transition::TransitionSlot;
 
@@ -478,13 +478,17 @@ impl Kept {
                     }
                 }
             }
+            // A quantitative place reaches the transitions that take from it
+            // and those that put into it.
+            let amounts = slot.amounts.iter().flat_map(|amounts| amounts.places());
             // A place with a capacity reaches the transitions that produce
             // into it too: its room is part of their answer.
             let producing = slot
                 .outputs
                 .iter()
                 .filter(|place| places[place.0 as usize].meta.capacity.is_some());
-            for &place in slot.inputs.iter().map(|(place, _)| place).chain(producing) {
+            let of_tokens = slot.inputs.iter().map(|(place, _)| place);
+            for place in of_tokens.chain(producing).copied().chain(amounts) {
                 let list = &mut on_place[place.0 as usize];
                 if !list.contains(&transition) {
                     list.push(transition);
@@ -803,7 +807,7 @@ fn names_params(slot: &TransitionSlot) -> Vec<&str> {
         .chain(&slot.priority_asked)
         .filter_map(|input| match input {
             crate::guard::AskedInput::Param(name) => Some(name.as_str()),
-            crate::guard::AskedInput::Arc(_) => None,
+            crate::guard::AskedInput::Arc(_) | crate::guard::AskedInput::Amount(_) => None,
         });
     let bound = slot
         .binding
@@ -1393,19 +1397,25 @@ impl Net {
                 // Of a batch firing, the first time's binding.
                 let binding = crate::search::first_time(slot, binding);
                 let asked = &slot.priority_asked;
+                let counted = crate::amount_arcs::CountedAmounts::default();
+                let amounts = amounts_handed(&self.places, slot, asked, &counted);
                 self.kept.shared_answers.once(
                     function.id(),
                     works,
                     || {
                         (
-                            question(&self.places, slot, asked, |arc| binding.get(arc)),
+                            question(&self.places, slot, asked, |arc| binding.get(arc), &amounts),
                             Vec::new(),
                         )
                     },
                     || {
-                        function.ask(&handed(&self.places, &self.params, slot, asked, |arc| {
-                            binding.get(arc)
-                        }))
+                        function.ask(&handed(
+                            (&self.places, &self.params),
+                            slot,
+                            asked,
+                            |arc| binding.get(arc),
+                            &amounts,
+                        ))
                     },
                 )
             }
@@ -1497,6 +1507,10 @@ impl Net {
                     nothing &= reserving.is_empty();
                     aside.reserve(&reserving);
                 }
+            }
+            if let Some(amounts) = slot.amounts.as_deref() {
+                aside.count_amounts(&self.places, amounts);
+                nothing = false;
             }
             if nothing {
                 // A binding that takes nothing and reserves no room is found

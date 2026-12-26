@@ -198,15 +198,17 @@ pub enum BuildError {
         /// Each reason, in words.
         reasons: Vec<String>,
     },
-    /// Arcs of tokens stand on quantitative places, where no arc is built
-    /// yet. The typed API refuses each when it compiles, since a
-    /// [`QuantityRef`](crate::QuantityRef) is no
-    /// [`PlaceRef`](crate::PlaceRef); this is the check behind that.
+    /// Arcs on quantitative places declare what no firing could keep to, or
+    /// what is not built yet
+    /// ([`TransitionBuilder::amount_arc`](crate::TransitionBuilder::amount_arc)):
+    /// every reason of the net, transition by transition, each arc's in the
+    /// order declared and then those of its arcs together. Hidden: its name is
+    /// not settled.
     #[doc(hidden)]
-    #[error("arcs on quantitative places are not built yet: {}", arcs.join(ALSO))]
-    ArcsOnQuantitativePlaces {
-        /// Each such arc, in words.
-        arcs: Vec<String>,
+    #[error("{}", reasons.join(ALSO))]
+    AmountArcsRefused {
+        /// Each reason, in words.
+        reasons: Vec<String>,
     },
     /// A place declares a limit no net can keep to: a
     /// [capacity](crate::NetBuilder::capacity) of 0, a
@@ -4815,7 +4817,7 @@ impl WaitWouldBlock {
 /// first of these that applies, in this order. Where a shortage of tokens
 /// and a place's limit both hold it back, the shortage is told,
 /// [`NoBinding`](NotEnabledReason::NoBinding).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum NotEnabledReason {
     /// It is switched off ([`Net::switch_off`](crate::Net::switch_off)).
@@ -4898,7 +4900,52 @@ pub enum NotEnabledReason {
         /// The room the firing needs there.
         needs: u32,
     },
+    /// A quantitative place it takes an amount from has less than that
+    /// available above its [minimum](crate::NetBuilder::minimum). Hidden: its
+    /// name is not settled.
+    #[doc(hidden)]
+    AmountKeepsMinimum {
+        /// The input arc whose amount does not fit.
+        arc: String,
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message.
+        name: String,
+        /// The amount the arc takes.
+        asked: AnyAmount,
+        /// What is available there.
+        had: AnyAmount,
+        /// Whether only rounding stands between the two, at a place that
+        /// declares no [tolerance](crate::NetBuilder::tolerance).
+        rounding: bool,
+        /// The reason in words, after the place's name.
+        why: Box<str>,
+    },
+    /// A quantitative place it puts an amount into has less room than that,
+    /// once the firing's own take there has gone. Hidden: its name is not
+    /// settled.
+    #[doc(hidden)]
+    NoRoomForAmount {
+        /// The output arc whose amount does not fit.
+        arc: String,
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message.
+        name: String,
+        /// The amount the arc puts.
+        asked: AnyAmount,
+        /// The room there.
+        had: AnyAmount,
+        /// Whether only rounding stands between the two, at a place that
+        /// declares no [tolerance](crate::NetBuilder::tolerance).
+        rounding: bool,
+        /// The reason in words, after the place's name.
+        why: Box<str>,
+    },
 }
+
+/// The figures of a reason are finite, so each is equal to itself.
+impl Eq for NotEnabledReason {}
 
 impl std::fmt::Display for NotEnabledReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -4943,6 +4990,10 @@ impl std::fmt::Display for NotEnabledReason {
                  {from_name:?} carries: it has room for {room} and the firing needs {needs}",
                 token.0
             ),
+            NotEnabledReason::AmountKeepsMinimum { name, why, .. }
+            | NotEnabledReason::NoRoomForAmount { name, why, .. } => {
+                write!(f, "place {name:?} {why}")
+            }
         }
     }
 }

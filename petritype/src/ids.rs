@@ -404,7 +404,9 @@ impl<T> PlaceRef<T> {
 ///
 /// The place holds no tokens, so this is not a [`PlaceRef`]: no arc of
 /// tokens and no call that puts, takes or reads tokens can name it, and that
-/// is a compile error. [`Net::level`](crate::Net::level) reads the place.
+/// is a compile error. [`take`](QuantityRef::take) and
+/// [`put`](QuantityRef::put) make the arcs that move an amount there, and
+/// [`Net::level`](crate::Net::level) reads the place.
 /// Like a `PlaceRef` it carries the [`NetId`] of the net that handed it out.
 pub struct QuantityRef<Q> {
     pub(crate) place: PlaceId,

@@ -316,6 +316,7 @@ impl Loaded {
                 transition,
                 produced,
                 note,
+                amounts: _,
             } => {
                 let (consumed, started_at, told) = ended(*firing);
                 (

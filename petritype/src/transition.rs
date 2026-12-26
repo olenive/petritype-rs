@@ -47,6 +47,17 @@ pub(crate) enum ArgSource {
         /// the read API hands it out as a slice.
         type_name: &'static str,
     },
+    /// The amount of one of this transition's [`amounts`], with its place's
+    /// level, as they stood at the firing's first moment.
+    ///
+    /// [`amounts`]: TransitionSlot::amounts
+    Amount {
+        /// The arc's name, which the build checks takes an amount.
+        name: String,
+        /// The type of number asked for, which the build checks its place's
+        /// against.
+        kind: crate::quantity_place::QuantityKind,
+    },
     /// The transition function's own firing
     /// ([`AskFiring`](crate::AskFiring)).
     Firing,
@@ -155,6 +166,9 @@ pub(crate) struct TransitionSlot {
     /// Beside [`outputs`](TransitionSlot::outputs): what a landing checks
     /// of each arc, its names resolved to input arcs.
     pub(crate) output_rules: Vec<OutputRule>,
+    /// What its arcs on quantitative places move, `None` for a transition with
+    /// no such arc: boxed, so that one without, as most are, stays small.
+    pub(crate) amounts: Option<Box<crate::amount_arcs::Amounts>>,
     /// Whether a place it takes from has a minimum or a place it produces
     /// into has a capacity, set when the net is built: only then are a
     /// place's limits looked at for it ([`limits`](crate::limits)).
@@ -286,6 +300,7 @@ impl fmt::Debug for TransitionSlot {
             .field("output_names", &self.output_names)
             .field("output_counts", &self.output_counts)
             .field("passes_on", &self.passes_on)
+            .field("amounts", &self.amounts)
             .field("limited", &self.limited)
             .field("frees_room", &self.frees_room)
             .field("frees_levels", &self.frees_levels)
@@ -313,6 +328,15 @@ impl fmt::Debug for TransitionSlot {
 }
 
 impl TransitionSlot {
+    /// Its arcs that move an amount and do as `does`, in the order declared.
+    pub(crate) fn amount_arcs(
+        &self,
+        does: crate::amount_arcs::AmountDoes,
+    ) -> impl Iterator<Item = &crate::amount_arcs::DeclaredAmount> {
+        let arcs = self.amounts.iter().flat_map(|amounts| &amounts.arcs);
+        arcs.filter(move |arc| arc.does == does)
+    }
+
     /// Whether a firing of this transition is in flight, launched, as the
     /// net last found it: one dropped or out of time since is in flight
     /// until the net's next call that launches, lands, waits or cancels

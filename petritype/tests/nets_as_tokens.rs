@@ -958,6 +958,7 @@ fn a_failing_transition_function_restores_its_tokens_and_its_inner_write_never_l
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing: FiringId::new(1),
@@ -969,6 +970,7 @@ fn a_failing_transition_function_restores_its_tokens_and_its_inner_write_never_l
                     placed(1, depot.id(), bus)
                 ],
                 abandoned: false,
+                amounts: vec![],
             },
         ],
         "nothing inside to lift"

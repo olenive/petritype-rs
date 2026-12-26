@@ -16,6 +16,7 @@ mod a_sequential_run_launches_nothing_after_a_failure_in_its_tree;
 mod a_sequential_run_that_waits_for_its_own_firing_lands_those_inside;
 mod an_amount_is_written_by_a_command;
 mod an_observer_is_told_of_an_amount;
+mod an_observer_is_told_of_the_amounts_a_firing_moves;
 mod auto_concurrency;
 mod commands;
 mod drivers;

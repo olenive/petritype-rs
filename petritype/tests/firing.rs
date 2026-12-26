@@ -186,12 +186,14 @@ fn the_weigh_example_fires() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing,
                 transition: weigh,
                 produced,
                 note: None,
+                amounts: vec![],
             },
         ]
     );
@@ -894,6 +896,7 @@ fn a_transition_function_that_returns_err_has_its_inputs_back_and_leaves_the_net
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing,
@@ -902,6 +905,7 @@ fn a_transition_function_that_returns_err_has_its_inputs_back_and_leaves_the_net
                 error: "refused".to_owned(),
                 put_back: vec![placed(0, inbox.id(), refused)],
                 abandoned: false,
+                amounts: vec![],
             },
         ]
     );

@@ -353,8 +353,10 @@ impl NetBuilder {
     /// # Ok::<(), petritype::BuildError>(())
     /// ```
     ///
-    /// No arc stands on one yet, and a net that holds one is not loaded or
-    /// served by the protocol runner: each is refused, saying so.
+    /// A transition takes a fixed amount from it or puts one into it along an
+    /// arc of its own ([`TransitionBuilder::amount_arc`]). A net that holds one
+    /// is not loaded or served by the protocol runner yet: each is refused,
+    /// saying so.
     ///
     /// # Errors
     ///
@@ -1725,6 +1727,7 @@ impl NetBuilder {
                         type_name,
                     });
                 }
+                InputSpec::Amount { name, kind } => args.push(ArgSource::Amount { name, kind }),
                 InputSpec::Firing => args.push(ArgSource::Firing),
             }
         }
@@ -1773,6 +1776,7 @@ impl NetBuilder {
             output_counts: vec![crate::arc::OutputCount::ONE; outputs],
             passes_on: vec![None; outputs],
             output_rules: vec![crate::transition::OutputRule::ONE; outputs],
+            amounts: None,
             limited: false,
             frees_room: false,
             frees_levels: false,
@@ -2237,6 +2241,20 @@ impl NetBuilder {
         reaches.push(Vec::new());
         slot.reaches = reaches.into();
         slot.shared = crate::sharing::shared_arcs(&slot.inputs);
+    }
+
+    /// Adds an arc on a quantitative place of the net `net` to a transition
+    /// already declared: [`TransitionBuilder::amount_arc`]. It fills no
+    /// argument of the transition function.
+    pub(crate) fn record_amount(
+        &mut self,
+        id: TransitionId,
+        net: NetId,
+        arc: crate::amount_arcs::DeclaredAmount,
+    ) {
+        self.index_of_erased(arc.place, net, "amount_arc");
+        let amounts = &mut self.transition_slot(id).amounts;
+        amounts.get_or_insert_default().arcs.push(arc);
     }
 
     pub(crate) fn transition_slot(&mut self, id: TransitionId) -> &mut TransitionSlot {

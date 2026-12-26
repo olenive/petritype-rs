@@ -405,6 +405,7 @@ impl Net {
         }
         // The room it reserves is held from its first moment.
         self.reserve_room(&room);
+        self.hold_amounts(transition, id);
         self.mark_transition(transition);
         // Chosen: its start is set again as the event is noted.
         self.chosen(index);
@@ -481,6 +482,7 @@ impl Net {
         });
         // Told once the firing is kept and its tokens taken: an observer
         // reads the net as the firing left it.
+        let amounts = self.amounts_told(transition);
         if reserve {
             let told = TransitionId::of(self.id, index);
             self.emit(|| Event::Reserved {
@@ -492,6 +494,7 @@ impl Net {
                 room_reserved,
                 left_behind,
                 times,
+                amounts,
             });
         } else {
             let told = TransitionId::of(self.id, index);
@@ -506,6 +509,7 @@ impl Net {
                 room_reserved,
                 left_behind,
                 times,
+                amounts,
             });
         }
         launched
@@ -573,6 +577,7 @@ impl Net {
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: Vec::new(),
         });
         launched
     }
@@ -911,6 +916,8 @@ enum Bound {
     Ready(ErasedInput<'static>),
     /// A parameter of a reserved firing, read at its launch.
     Param,
+    /// What an arc that takes an amount hands.
+    Amount(crate::amount_arcs::AnyAmountArc),
     /// The transition function's own firing, made when the function is
     /// called.
     Firing,
@@ -1007,6 +1014,18 @@ fn binding(
                 bound.push(Bound::Ready(ErasedInput::Token(slot.clone_value())));
                 continue;
             }
+            ArgSource::Amount { ref name, .. } => {
+                let amounts = transition.amounts.as_deref();
+                let (amounts, (index, _)) = amounts
+                    .and_then(|amounts| Some((amounts, amounts.asked(name)?)))
+                    .expect("the build checked that an arc of this name takes an amount");
+                bound.push(Bound::Amount(amounts.handed(
+                    places,
+                    index,
+                    &crate::amount_arcs::CountedAmounts::default(),
+                )));
+                continue;
+            }
             ArgSource::Firing => {
                 bound.push(Bound::Firing);
                 continue;
@@ -1095,7 +1114,9 @@ fn mark_taken(
     let taken = |step: &Bound| match step {
         Bound::Take { arc, place, at, .. } => Some((*arc, *place, vec![*at])),
         Bound::TakeMany { arc, place, at, .. } => Some((*arc, *place, at.clone())),
-        Bound::Ready(_) | Bound::Param | Bound::Firing | Bound::Read { .. } => None,
+        Bound::Ready(_) | Bound::Param | Bound::Amount(_) | Bound::Firing | Bound::Read { .. } => {
+            None
+        }
     };
     // How many tokens each input arc takes, which a most that follows an
     // arc reads.
@@ -1226,6 +1247,7 @@ fn take(
         .map(|step| match step {
             Bound::Ready(arg) => Arg::Ready(arg),
             Bound::Param => Arg::Param,
+            Bound::Amount(amount) => Arg::Amount(amount),
             Bound::Firing => Arg::Firing,
             Bound::Take {
                 arc,

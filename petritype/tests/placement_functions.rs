@@ -236,6 +236,7 @@ fn a_fallible_transition_function_lands_its_ok_and_fails_on_its_err() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing: second,
@@ -244,6 +245,7 @@ fn a_fallible_transition_function_lands_its_ok_and_fails_on_its_err() {
                 error: String::from("refused"),
                 put_back: vec![placed(0, paint.id(), consumed[0])],
                 abandoned: false,
+                amounts: vec![],
             },
         ]
     );
@@ -552,12 +554,14 @@ fn an_empty_placement_fires_and_produces_nothing() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing,
                 transition: swallow,
                 produced: Vec::new(),
                 note: None,
+                amounts: vec![],
             },
         ]
     );
@@ -619,6 +623,7 @@ fn landed_names_the_arc_and_the_place_of_each_placed_token_in_the_order_of_the_l
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing,
@@ -629,6 +634,7 @@ fn landed_names_the_arc_and_the_place_of_each_placed_token_in_the_order_of_the_l
                     placed(1, blue.id(), blues[1]),
                 ],
                 note: None,
+                amounts: vec![],
             },
         ]
     );
@@ -736,6 +742,7 @@ fn an_arc_of_another_transition_fails_the_whole_firing() {
                     room_reserved: Vec::new(),
                     left_behind: Vec::new(),
                     times: None,
+                    amounts: vec![],
                 },
                 Event::Failed {
                     firing,
@@ -747,6 +754,7 @@ fn an_arc_of_another_transition_fails_the_whole_firing() {
                     ),
                     put_back: vec![placed(0, inbox, consumed)],
                     abandoned: false,
+                    amounts: vec![],
                 },
             ],
             "{stray:?}"

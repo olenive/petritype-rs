@@ -236,12 +236,14 @@ fn fired(
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         },
         Event::Landed {
             firing,
             transition,
             produced,
             note: None,
+            amounts: vec![],
         },
     ]
 }
@@ -909,6 +911,7 @@ fn a_failed_outer_firing_puts_back_what_it_took_from_two_ports() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing: FiringId::new(1),
@@ -921,6 +924,7 @@ fn a_failed_outer_firing_puts_back_what_it_took_from_two_ports() {
                     placed(1, w.hall.id(), hall[1]),
                 ],
                 abandoned: false,
+                amounts: vec![],
             },
         ]
     );

@@ -121,6 +121,7 @@ fn a_net_counts_its_firings_from_one_and_gives_the_id_when_the_tokens_are_taken(
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         },
         "the launch is logged before the firing lands"
     );
@@ -154,6 +155,7 @@ fn a_net_counts_its_firings_from_one_and_gives_the_id_when_the_tokens_are_taken(
             transition: copy,
             produced: vec![placed(0, out.id(), seeded[0])],
             note: None,
+            amounts: vec![],
         },
         "a token passed on keeps its id"
     );
@@ -205,12 +207,14 @@ fn step_fire_and_a_press_each_log_both_moments() {
                     room_reserved: Vec::new(),
                     left_behind: Vec::new(),
                     times: None,
+                    amounts: vec![],
                 },
                 Event::Landed {
                     firing,
                     transition: double,
                     produced: vec![placed(0, out.id(), made[n])],
                     note: None,
+                    amounts: vec![],
                 },
             ]
         })
@@ -270,6 +274,7 @@ fn a_failed_function_logs_launched_then_failed_of_kind_transition_function_with_
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         }
     );
     assert_eq!(
@@ -281,6 +286,7 @@ fn a_failed_function_logs_launched_then_failed_of_kind_transition_function_with_
             error: "refused".into(),
             put_back: vec![placed(0, inbox.id(), items[0])],
             abandoned: false,
+            amounts: vec![],
         },
         "the token read never left its place, so is not put back"
     );
@@ -372,6 +378,7 @@ fn launched_lists_every_token_taken_or_read_in_arc_order() {
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         },
         "a reset arc on an empty place and an inhibitor arc list nothing"
     );
@@ -413,6 +420,7 @@ fn landed_names_the_output_arc_of_each_token_a_placement_included() {
             transition: sort,
             produced: vec![placed(1, large.id(), item)],
             note: None,
+            amounts: vec![],
         }
     );
 }

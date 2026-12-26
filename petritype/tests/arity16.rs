@@ -433,6 +433,7 @@ fn a_failing_serve_restores_the_order_and_nothing_else() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing,
@@ -445,6 +446,7 @@ fn a_failing_serve_restores_the_order_and_nothing_else() {
                     id: wanted,
                 }],
                 abandoned: false,
+                amounts: vec![],
             },
         ]
     );

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use crate::amount_arcs::AmountDoes;
 use crate::arc::{ArcKind, Count, Does};
 use crate::erased::RoutingProblem;
 use crate::error::{BuildError, FunctionRefusal, FunctionUse, Named, NetError};
@@ -365,7 +366,8 @@ impl NetBuilder {
             }
         }
         self.check_limits()?;
-        self.check_no_arcs_on_quantities()?;
+        crate::amount_arcs::settle_all(&mut self.transitions, &self.places)
+            .map_err(|reasons| BuildError::AmountArcsRefused { reasons })?;
 
         let mut seen = HashSet::with_capacity(self.transitions.len());
         // Each transition's guard checked, found below with its other
@@ -386,8 +388,12 @@ impl NetBuilder {
             }
             // An arc is known by its transition, its direction and its
             // name.
-            for (direction, names) in [("input", &slot.input_names), ("output", &slot.output_names)]
-            {
+            let of_amounts = |does| slot.amount_arcs(does).map(|arc| &arc.name);
+            let of_tokens = slot.input_names.iter();
+            let inputs: Vec<&String> = of_tokens.chain(of_amounts(AmountDoes::Take)).collect();
+            let of_tokens = slot.output_names.iter();
+            let outputs_named = of_tokens.chain(of_amounts(AmountDoes::Put)).collect();
+            for (direction, names) in [("input", &inputs), ("output", &outputs_named)] {
                 if let Some((_, name)) = names
                     .iter()
                     .enumerate()
@@ -396,20 +402,19 @@ impl NetBuilder {
                     return Err(BuildError::DuplicateArcName {
                         transition: slot.name.clone(),
                         direction,
-                        name: name.clone(),
+                        name: (*name).clone(),
                     });
                 }
             }
             // An input's name and a parameter's are both names a
             // definition lists a transition's inputs by.
-            if let Some(name) = slot
-                .input_names
+            if let Some(name) = inputs
                 .iter()
-                .find(|name| self.params.iter().any(|param| param.name == **name))
+                .find(|name| self.params.iter().any(|param| param.name == ***name))
             {
                 return Err(BuildError::InputNamedAsParam {
                     transition: slot.name.clone(),
-                    name: name.clone(),
+                    name: (*name).clone(),
                 });
             }
             // A count of 0, which no input arc can have, before anything is
@@ -1095,8 +1100,11 @@ impl NetBuilder {
         if self.assert_no_source_transitions {
             for slot in &self.transitions {
                 // A reset arc with no least consumes, but may take nothing: only an arc that
-                // always takes a token makes a firing pay for itself.
-                if !slot.inputs.iter().any(|(_, kind)| kind.always_consumes()) {
+                // always takes a token, or an amount, makes a firing pay for itself.
+                let mut inputs = slot.inputs.iter();
+                if !inputs.any(|(_, kind)| kind.always_consumes())
+                    && slot.amount_arcs(AmountDoes::Take).next().is_none()
+                {
                     return Err(BuildError::SourceTransition {
                         transition: slot.name.clone(),
                     });
@@ -1334,31 +1342,6 @@ impl NetBuilder {
         Ok(())
     }
 
-    /// Refuses every arc that stands on a quantitative place: none is built
-    /// yet. The typed API cannot make one, so this is the check behind that.
-    fn check_no_arcs_on_quantities(&self) -> Result<(), BuildError> {
-        let mut arcs = Vec::new();
-        for slot in &self.transitions {
-            let inputs = slot.inputs.iter().map(|(place, _)| place);
-            let inputs = inputs.zip(&slot.input_names).map(|each| ("input", each));
-            let outputs = slot.outputs.iter().zip(&slot.output_names);
-            for (way, (&place, arc)) in inputs.chain(outputs.map(|each| ("output", each))) {
-                if self.places[place.0 as usize].meta.quantity.is_some() {
-                    let on = crate::quantity_place::place_words(&self.places, place);
-                    let transition = &slot.name;
-                    arcs.push(format!(
-                        "{way} arc {arc:?} of transition {transition:?} is on {on}"
-                    ));
-                }
-            }
-        }
-        if arcs.is_empty() {
-            Ok(())
-        } else {
-            Err(BuildError::ArcsOnQuantitativePlaces { arcs })
-        }
-    }
-
     fn group_error(&self, problem: GroupProblem) -> BuildError {
         let group = |index: u32| self.groups[index as usize].clone();
         match problem {
@@ -1423,6 +1406,7 @@ impl NetBuilder {
             slot.input_names
                 .iter()
                 .chain(&slot.output_names)
+                .chain(slot.amounts.iter().flat_map(|amounts| amounts.names()))
                 .any(String::is_empty)
         }) {
             return Some(Named::Arc {
@@ -2306,11 +2290,11 @@ mod tests {
         );
     }
 
-    /// An arc on a quantitative place cannot be written with the typed API,
-    /// since a `QuantityRef` is no `PlaceRef`, so the check behind that is
+    /// An arc of tokens on a quantitative place cannot be written with the typed
+    /// API, since a `QuantityRef` is no `PlaceRef`, so the check behind that is
     /// asked with handles made in here.
     #[test]
-    fn every_arc_on_a_quantitative_place_is_refused_at_once() {
+    fn every_arc_of_tokens_on_a_quantitative_place_is_refused_at_once() {
         use crate::{InhibitorArc, ReadArc, TakeArc};
 
         let mut b = NetBuilder::new();
@@ -2335,11 +2319,16 @@ mod tests {
         )
         .inhibitor(InhibitorArc::new(water).named("full"));
         assert_eq!(
-            b.build().expect_err("no arc is built yet").to_string(),
-            "arcs on quantitative places are not built yet: input arc \"water\" of transition \
-             \"Mix\" is on place \"Water\"; also, input arc \"keg\" of transition \"Mix\" is on port \
-             \"Keg\" of subnet place \"Cellar\"; also, input arc \"full\" of transition \"Mix\" is on \
-             place \"Water\"; also, output arc \"back\" of transition \"Mix\" is on place \"Water\""
+            b.build().expect_err("they are arcs of tokens").to_string(),
+            ["input arc \"water\" of transition \"Mix\" on place \"Water\"",
+             "input arc \"keg\" of transition \"Mix\" on port \"Keg\" of subnet place \"Cellar\"",
+             "input arc \"full\" of transition \"Mix\" on place \"Water\"",
+             "output arc \"back\" of transition \"Mix\" on place \"Water\""]
+            .map(|arc| format!(
+                "{arc}: it declares no amount, and the place holds a number and no tokens: \
+                 declare one, with take or put on the place's handle"
+            ))
+            .join("; also, ")
         );
     }
 

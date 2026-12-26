@@ -293,6 +293,7 @@ fn the_oldest_match_is_taken_not_the_front_and_nothing_else_moves() {
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         }]
     );
     let outcomes = net.wait(&[firing]).unwrap();
@@ -395,12 +396,14 @@ fn a_keyed_take_puts_the_chosen_token_back_changed_as_the_newest() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing,
                 transition: trip,
                 produced: vec![placed(0, barn.id(), tripped)],
                 note: None,
+                amounts: vec![],
             },
         ]
     );
@@ -517,6 +520,7 @@ fn a_token_a_failed_firing_took_goes_back_where_it_was_with_its_id() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing,
@@ -525,6 +529,7 @@ fn a_token_a_failed_firing_took_goes_back_where_it_was_with_its_id() {
                 error: String::from("dropped it"),
                 put_back: vec![placed(0, barn.id(), hen)],
                 abandoned: false,
+                amounts: vec![],
             },
         ]
     );

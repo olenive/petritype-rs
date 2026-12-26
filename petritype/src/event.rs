@@ -90,6 +90,12 @@ pub enum Event {
         /// other, and with serde then not written.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         times: Option<u32>,
+        /// Every amount the firing moves at a quantitative place, what it
+        /// takes and then what it puts, each in the order declared and with
+        /// the place's level as the reservation left it. Empty for a firing that moves
+        /// tokens alone, and with serde then not written.
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+        amounts: Vec<crate::amount_arcs::FiringAmount>,
     },
     /// A firing was launched: its tokens are taken and its transition
     /// function may run.
@@ -163,6 +169,14 @@ pub enum Event {
         /// written.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         times: Option<u32>,
+        /// Every amount the firing moves at a quantitative place, what it
+        /// takes and then what it puts, each in the order declared and with
+        /// the place's level as the launch left it. Empty for a firing that moves
+        /// tokens alone,
+        /// and for one that was reserved, whose [`Reserved`](Event::Reserved)
+        /// told them, and with serde then not written.
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+        amounts: Vec<crate::amount_arcs::FiringAmount>,
     },
     /// A firing landed: what its transition function produced is in its
     /// output places. What it took and read was told by the
@@ -185,6 +199,12 @@ pub enum Event {
         /// written.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
         note: Option<String>,
+        /// Every amount the firing moves at a quantitative place, what it
+        /// takes and then what it puts, each in the order declared and with
+        /// the place's level as the landing left it. Empty for a firing that moves
+        /// tokens alone, and with serde then not written.
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+        amounts: Vec<crate::amount_arcs::FiringAmount>,
     },
     /// A firing failed: its transition function failed or did what it may
     /// not, or what it returned could not be placed (`kind` says which).
@@ -219,6 +239,13 @@ pub enum Event {
         /// serde it is written only when true.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "std::ops::Not::not"))]
         abandoned: bool,
+        /// Every amount the firing moves at a quantitative place, what it
+        /// takes and then what it puts, each in the order declared and with
+        /// the place's level as the failure left it, all it took
+        /// back. Empty for a firing that moves
+        /// tokens alone, and with serde then not written.
+        #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+        amounts: Vec<crate::amount_arcs::FiringAmount>,
     },
     /// A try of a firing failed and another follows
     /// ([`TransitionBuilder::tries`](crate::TransitionBuilder::tries)): the

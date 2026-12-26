@@ -85,6 +85,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
+use crate::amount_arcs::{AnyAmountArc, CountedAmounts};
 use crate::arc::Count;
 use crate::aside::{Aside, Marked, Marks, Walk};
 use crate::deep::Busy;
@@ -179,8 +180,8 @@ pub(crate) struct Notes {
     chose: HashMap<(FunctionId, PlaceId, Vec<usize>), Vec<usize>>,
     /// What each guard said, by its index among the transition's guards
     /// and the positions each arc it names chose, each arc's after their
-    /// count.
-    said: HashMap<(usize, Vec<usize>), bool>,
+    /// count, and then the figures of each amount it names.
+    said: HashMap<(usize, Vec<u64>), bool>,
     /// What the binding function answered, by what it was handed: the
     /// positions each arc it names chose or is handed as candidates, each
     /// after their count, and the figures of each level ([`Search::answered`]).
@@ -519,10 +520,18 @@ struct Search<'s> {
     busy: Busy,
     /// What is passed over: see [`search_setting_aside`].
     aside: &'s Aside,
-    /// Whether the places' limits are looked at: for a transition that has
-    /// any ([`TransitionSlot::limited`]), unless the search asks what holds
-    /// it back.
+    /// Whether the places' limits are looked at, unless the search asks what
+    /// holds the transition back.
+    limits: bool,
+    /// [`limits`](Search::limits), of a transition that has any on its places
+    /// of tokens ([`TransitionSlot::limited`]).
     limited: bool,
+    /// Whether the firing's amounts fit their quantitative places, beside
+    /// those `aside` counts: they depend on no token, so this is judged once.
+    /// Where they do not, a search that looks at the limits finds nothing, and
+    /// one that asks what holds the transition back asks no guard of an amount
+    /// that does not fit.
+    amounts_fit: bool,
     /// Per input arc, for an arc of every token that takes, the most a
     /// place's limit lets it take; `None` for every other arc.
     take_all: Vec<Option<u32>>,
@@ -571,7 +580,12 @@ impl<'s> Search<'s> {
             transition,
             busy,
             aside,
+            limits,
             limited: limits && transition.limited,
+            amounts_fit: transition
+                .amounts
+                .as_deref()
+                .is_none_or(|amounts| amounts.fit(places, aside.amounts())),
             take_all: Vec::new(),
             follows: Vec::new(),
             first: None,
@@ -1050,6 +1064,9 @@ impl<'s> Search<'s> {
             )
             .is_err()
         {
+            return None;
+        }
+        if self.limits && !self.amounts_fit {
             return None;
         }
         if transition.binding.is_some() {
@@ -2215,8 +2232,11 @@ impl<'s> Search<'s> {
     fn all_pass(&self, asked: &[usize], arc: usize, chosen: &[Option<Chosen>]) -> bool {
         let mut alone = true;
         for &guard in asked {
-            let mut arcs = self.transition.asked[guard].arcs();
-            alone = alone && arcs.all(|named| named == arc);
+            // One that names an amount may answer otherwise in the next search
+            // of a count, whose level is another.
+            let asked = &self.transition.asked[guard];
+            let of_the_arc = asked.arcs().all(|named| named == arc);
+            alone = alone && of_the_arc && !asked.asks_for_an_amount();
             if self.passes(guard, chosen) {
                 continue;
             }
@@ -2234,17 +2254,29 @@ impl<'s> Search<'s> {
     /// read from its notes after.
     fn passes(&self, guard: usize, chosen: &[Option<Chosen>]) -> bool {
         let asked = &self.transition.asked[guard];
+        if !self.amounts_fit && asked.asks_for_an_amount() {
+            return true;
+        }
         let mut positions = Vec::new();
         for arc in asked.arcs() {
             match &chosen[arc] {
-                Some(Chosen::One(at, _)) => positions.extend([1, *at]),
+                Some(Chosen::One(at, _)) => positions.extend([1, *at as u64]),
                 Some(Chosen::Many(list)) => {
-                    positions.push(list.len());
-                    positions.extend(list.iter().map(|&(at, _)| at));
+                    positions.push(list.len() as u64);
+                    positions.extend(list.iter().map(|&(at, _)| at as u64));
                 }
                 _ => positions.push(0),
             }
         }
+        // An amount is no token: its question is known by its figures, which
+        // the firings counted before change.
+        let amounts = amounts_handed(
+            self.places,
+            self.transition,
+            &asked.inputs,
+            self.aside.amounts(),
+        );
+        positions.extend(amounts.iter().flat_map(AnyAmountArc::figures));
         let key = (guard, positions);
         if let Some(&said) = self.notes.borrow().said.get(&key) {
             return said;
@@ -2254,22 +2286,48 @@ impl<'s> Search<'s> {
             asked.function.id(),
             self.works(),
             || {
-                let handed = question(self.places, self.transition, &asked.inputs, chose);
+                let inputs = &asked.inputs;
+                let handed = question(self.places, self.transition, inputs, chose, &amounts);
                 (handed, Vec::new())
             },
             || {
                 asked.function.passes(&handed(
-                    self.places,
-                    self.params,
+                    (self.places, self.params),
                     self.transition,
                     &asked.inputs,
                     chose,
+                    &amounts,
                 ))
             },
         );
         self.notes.borrow_mut().said.insert(key, said);
         said
     }
+}
+
+/// Why [`amounts_handed`] has what each arc that takes an amount hands.
+const HANDED: &str = "an amount is made for each arc of one that is asked for";
+
+/// What a function that names `asked` is handed for each arc of `transition`
+/// that takes an amount, in the order it asks for them, with the firings
+/// `counted` before it in the enabling degree. Only where the firing's amounts
+/// fit.
+pub(crate) fn amounts_handed(
+    places: &[PlaceSlot],
+    transition: &TransitionSlot,
+    asked: &[AskedInput],
+    counted: &CountedAmounts,
+) -> Vec<AnyAmountArc> {
+    let Some(amounts) = transition.amounts.as_deref() else {
+        return Vec::new();
+    };
+    asked
+        .iter()
+        .filter_map(|input| match input {
+            AskedInput::Amount(index) => Some(amounts.handed(places, *index, counted)),
+            AskedInput::Arc(_) | AskedInput::Param(_) => None,
+        })
+        .collect()
 }
 
 /// What [`handed`] hands a function that names `asked`, as a question that
@@ -2279,11 +2337,16 @@ pub(crate) fn question<'c>(
     transition: &TransitionSlot,
     asked: &[AskedInput],
     chosen: impl Fn(usize) -> Option<&'c Chosen>,
+    amounts: &[AnyAmountArc],
 ) -> Vec<Part> {
+    let mut amounts = amounts.iter();
     asked
         .iter()
         .map(|input| match input {
             AskedInput::Arc(arc) => tokens_of(places, transition, *arc, chosen(*arc)),
+            AskedInput::Amount(_) => {
+                Part::Amount(Box::new(amounts.next().expect(HANDED).figures()))
+            }
             AskedInput::Param(name) => Part::Param(name.clone()),
         })
         .collect()
@@ -2309,15 +2372,17 @@ fn tokens_of(
 
 /// What a designer's function of a transition's inputs is handed, one per
 /// name it asks for, `asked`: each arc's tokens as `chosen` says the arc
-/// chose them, and each parameter's value as it stands. A guard's, asked
-/// as the search goes, and a priority's, asked of a binding found.
+/// chose them, each arc that takes an amount as `amounts` has it, and each
+/// parameter's value as it stands. A guard's, asked as the search goes, and a
+/// priority's, asked of a binding found.
 pub(crate) fn handed<'a, 'c>(
-    places: &'a [PlaceSlot],
-    params: &'a [ParamSlot],
+    (places, params): (&'a [PlaceSlot], &'a [ParamSlot]),
     transition: &TransitionSlot,
     asked: &[AskedInput],
     chosen: impl Fn(usize) -> Option<&'c Chosen>,
+    amounts: &'a [AnyAmountArc],
 ) -> Vec<GuardInput<'a>> {
+    let mut amounts = amounts.iter();
     let token = |arc: usize, at: usize| -> &'a dyn Any {
         let slot = slot_of(places, transition.inputs[arc].0)
             .expect("a chosen token's place is in the net");
@@ -2339,6 +2404,7 @@ pub(crate) fn handed<'a, 'c>(
                 }
                 _ => unreachable!("a function is asked once every arc it names chose"),
             },
+            AskedInput::Amount(_) => GuardInput::One(amounts.next().expect(HANDED).as_any()),
             AskedInput::Param(name) => GuardInput::One(
                 &*param_slot(params, name)
                     .expect("the build checked the net has the parameter")

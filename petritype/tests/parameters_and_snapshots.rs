@@ -554,6 +554,7 @@ fn a_read_arc_after_a_parameter_still_reads_its_own_token() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing: FiringId::new(1),
@@ -564,6 +565,7 @@ fn a_read_arc_after_a_parameter_still_reads_its_own_token() {
                     id: token,
                 }],
                 note: None,
+                amounts: vec![],
             },
         ],
     );
@@ -620,6 +622,7 @@ fn a_firing_neither_consumes_nor_reports_a_parameter() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing: FiringId::new(1),
@@ -630,6 +633,7 @@ fn a_firing_neither_consumes_nor_reports_a_parameter() {
                     id: page,
                 }],
                 note: None,
+                amounts: vec![],
             },
         ],
         "the url, nothing for the parameter, and no ParamChanged"

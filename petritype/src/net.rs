@@ -547,7 +547,9 @@ impl Net {
     /// A place nothing reads or writes appears in no arc; it is still a
     /// node, and [`places`](Net::places) is where a diagram gets its nodes.
     /// An arc with a filter carries it in `filter`, which is `None` on
-    /// every other input arc.
+    /// every other input arc. These are the arcs of tokens: one that moves an
+    /// amount ([`amount_arc`](crate::TransitionBuilder::amount_arc)) is not
+    /// among them yet.
     pub fn arcs(&self) -> impl Iterator<Item = ArcInfo> {
         arcs_of(self.transitions())
     }

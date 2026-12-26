@@ -609,6 +609,7 @@ fn the_launch_hands_the_transition_function_its_value_and_tells_no_tokens_again(
             room_reserved: Vec::new(),
             left_behind: Vec::new(),
             times: None,
+            amounts: vec![],
         }
     );
     assert!(matches!(&events[2], Event::Landed { firing, .. } if *firing == id));

@@ -199,6 +199,7 @@ fn a_panicking_transition_function_fails_its_firing_and_comes_home() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing,
@@ -207,6 +208,7 @@ fn a_panicking_transition_function_fails_its_firing_and_comes_home() {
                 error: String::from("panicked: boom"),
                 put_back: placed(0, &consumed),
                 abandoned: false,
+                amounts: vec![],
             },
         ],
     );
@@ -287,6 +289,7 @@ fn a_reading_transition_function_that_panics_fails_its_firing() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing,
@@ -295,6 +298,7 @@ fn a_reading_transition_function_that_panics_fails_its_firing() {
                 error: String::from("panicked: boom"),
                 put_back: placed(0, &consumed),
                 abandoned: false,
+                amounts: vec![],
             },
         ],
         "a read takes nothing, so only the taken token is put back",
@@ -363,6 +367,7 @@ fn a_panic_on_a_worker_thread_kills_neither_the_thread_nor_the_transition() {
             error: String::from("panicked: boom 1"),
             put_back: placed(0, &consumed),
             abandoned: false,
+            amounts: vec![],
         }],
         "Failed and not Landed",
     );
@@ -480,6 +485,7 @@ fn a_failed_firing_has_every_token_back_where_it_was_with_its_id() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing,
@@ -488,6 +494,7 @@ fn a_failed_firing_has_every_token_back_where_it_was_with_its_id() {
                 error: String::from("refused"),
                 put_back: [placed(0, &before_jobs[..1]), placed(1, &before_batch)].concat(),
                 abandoned: false,
+                amounts: vec![],
             },
         ]
     };
@@ -573,6 +580,7 @@ fn a_firing_whose_transition_function_panicked_has_its_tokens_back() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing,
@@ -581,6 +589,7 @@ fn a_firing_whose_transition_function_panicked_has_its_tokens_back() {
                 error: String::from("panicked: boom"),
                 put_back: placed(0, &before[..1]),
                 abandoned: false,
+                amounts: vec![],
             },
         ],
     );
@@ -710,6 +719,7 @@ fn a_read_place_is_untouched_by_a_failure() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Failed {
                 firing,
@@ -718,6 +728,7 @@ fn a_read_place_is_untouched_by_a_failure() {
                 error: String::from("refused"),
                 put_back: placed(0, &before_jobs),
                 abandoned: false,
+                amounts: vec![],
             },
         ],
         "a read takes nothing, so it is not put back either",
@@ -778,12 +789,14 @@ fn a_firing_that_stands_reports_nothing_extra() {
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Landed {
                 firing,
                 transition: double,
                 produced: placed(0, &produced),
                 note: None,
+                amounts: vec![],
             },
         ],
         "one Launched and one Landed",
@@ -936,6 +949,7 @@ fn a_failure_has_its_tokens_back_when_launched_and_landed_in_separate_calls_too(
                 room_reserved: Vec::new(),
                 left_behind: Vec::new(),
                 times: None,
+                amounts: vec![],
             },
             Event::Added {
                 place: jobs.id(),
@@ -949,6 +963,7 @@ fn a_failure_has_its_tokens_back_when_launched_and_landed_in_separate_calls_too(
                 error: String::from("refused"),
                 put_back: placed(0, &consumed),
                 abandoned: false,
+                amounts: vec![],
             },
         ],
         "Launched, then whatever happened meanwhile, then Failed",

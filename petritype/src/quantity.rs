@@ -758,8 +758,8 @@ impl<Q: Quantity> QuantityLimits<Q> {
     /// ([`QuantityHold::as_a_set_leaves`]). `PlaceFull` where `value`, plus
     /// what is out, plus what is coming, added in that order, passes the
     /// capacity: that sum was asked. `BelowMinimum` where `value` is less
-    /// than is present and less than the minimum. `AmountBeingRead` while
-    /// any firing reads the place. A `value` within the tolerance of what is
+    /// than is present, compared exactly, and less than the minimum.
+    /// `AmountBeingRead` while any firing reads the place. A `value` within the tolerance of what is
     /// present is set like any other: it says what is there, and is no amount
     /// moved.
     pub(crate) fn set_to<'a>(
@@ -776,7 +776,9 @@ impl<Q: Quantity> QuantityLimits<Q> {
         let mut refused = Vec::new();
         refused.extend(self.past(QuantityRefusalReason::PlaceFull, in_all, self.top()));
         let (asked, minimum) = (value.reckoned(), self.minimum.reckoned());
-        if self.less(asked, standing.amount) && self.less(asked, minimum) {
+        // Exactly: with the tolerance, a place below its minimum could be set
+        // down a tolerance at a time.
+        if asked < standing.amount && self.less(asked, minimum) {
             refused.push(QuantityRefusal {
                 reason: QuantityRefusalReason::BelowMinimum,
                 asked: value,
@@ -2511,9 +2513,10 @@ mod tests {
         );
         assert_eq!(
             place.set_to(0.625, &[], 0.5),
-            Ok(0.5),
-            "it stands lower, and 0.5 is as much as before"
+            refused([(BelowMinimum, 0.5, 1.0)]),
+            "it stands lower, and 0.5 is less than before, compared exactly"
         );
+        assert_eq!(place.set_to(0.625, &[], 0.625), Ok(0.625));
     }
 
     #[test]

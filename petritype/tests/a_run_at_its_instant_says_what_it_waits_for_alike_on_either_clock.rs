@@ -29,7 +29,7 @@ use petritype::{
     PlaceRef, Priority, ReadArc, SelectionFault, Stepping, TakeArc, Timing, TransitionId, Waiting,
 };
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 
 const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];

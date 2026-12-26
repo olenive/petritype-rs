@@ -1,0 +1,27 @@
+//! The net's clock: timings, deadlines, limits, and what is due when.
+
+mod support;
+
+mod a_deadline_told_late_says_who_held_the_net;
+mod a_firing_lands_by_its_deadline;
+mod a_firing_tells_when_it_was_due;
+mod a_net_says_what_it_waits_for_as_one_typed_answer;
+mod a_net_that_never_catches_up;
+mod a_net_that_waits_for_the_clock_says_what_is_first_due;
+mod a_net_waits_for_the_clock;
+mod a_real_time_limit_has_passed_once_the_time_reaches_it;
+mod a_recheck_is_due_on_the_clock;
+mod a_refused_advance_tells_everything_it_would_pass;
+mod a_timed_transition_is_firable_once_due;
+mod a_timed_transition_notes_when_it_became_enabled;
+mod a_transition_declares_a_timing;
+mod a_transition_function_slower_than_its_cadence;
+mod an_instant_handed_out_is_accepted_when_given_back;
+mod every_instant_is_on_the_clock;
+mod real_time_is_read_from_the_source;
+mod real_time_limits;
+mod the_deadline_of_a_firing_whose_cancel_was_asked_is_due_nowhere;
+mod what_can_launch_is_asked_again_as_a_run_is_given_an_instant;
+mod what_comes_due_as_a_net_is_asked_what_can_launch_is_not_missed;
+mod what_the_rules_say_of_tries_and_deadlines;
+mod when_a_timed_transition_that_reads_external_state_is_noted;

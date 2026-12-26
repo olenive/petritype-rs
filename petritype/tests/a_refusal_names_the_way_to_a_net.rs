@@ -8,7 +8,7 @@
 //! import's refusal and the hold's are pinned in `import_in_flight.rs` and
 //! `fire_and_step.rs`, and a failure's through subnets in `subnet.rs`.
 
-mod support;
+use crate::support;
 
 use petritype::{BuildError, Lent, Net, NetBuilder, NetError, ReadArc, TakeArc};
 use support::gate::Gate;

@@ -20,9 +20,7 @@ use petritype_runner::{
 };
 use serde_json::{Value, json};
 
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
+use crate::gate;
 
 use gate::{Gate, Wakes, settle};
 

@@ -11,13 +11,7 @@ use petritype_runner::protocol::Request;
 use petritype_runner::{Input, NetEntry, Outgoing, Owner};
 use serde_json::{Value, json};
 
-#[path = "../examples/parcel_runner/nets.rs"]
-#[allow(
-    dead_code,
-    reason = "the conformance nets, of which this uses the two that carry nets with a capacity and \
-              with a subnet"
-)]
-mod nets;
+use crate::nets;
 
 /// Why the net `token` does not load, a text for each reason, as an
 /// `inject` of it at `place` is refused: a place of nets that is no port, of

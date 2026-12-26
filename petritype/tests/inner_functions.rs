@@ -19,7 +19,7 @@ use petritype::{
     Stepping, TakeArc, TokenId, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::{Waiting, timeless};
 
 // ----- a few nets -----------------------------------------------------------------

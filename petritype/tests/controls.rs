@@ -24,7 +24,7 @@ use petritype::{
     TokenId, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 use support::{UNTIMED, Waiting, timeless};
 

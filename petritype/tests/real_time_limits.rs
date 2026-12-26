@@ -22,7 +22,7 @@ use petritype::{
     NetBuilder, NetError, Outcome, PlaceRef, PlacedToken, TakeArc, TimedOut, TokenId, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 use support::gate::{Gate, Returns};
 

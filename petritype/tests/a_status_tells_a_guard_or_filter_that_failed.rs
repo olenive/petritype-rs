@@ -17,8 +17,7 @@
 //! of work asks again the call that failed alone (`rules/enabling.md` 7,
 //! `rules/nets-and-tokens.md` 13, 14). Each function records its call.
 
-#[path = "support/call_counts.rs"]
-mod call_counts;
+use crate::call_counts;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;

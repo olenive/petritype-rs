@@ -14,7 +14,7 @@ use petritype::{
     ReadArc, TakeArc, TokenId, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 
 /// The ids of the tokens of `place`, oldest first.

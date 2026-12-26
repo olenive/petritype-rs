@@ -4,7 +4,7 @@
 //! or a cancelling, of every firing or of that one. While its transition is
 //! switched off, it is not launched.
 
-mod support;
+use crate::support;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

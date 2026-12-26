@@ -21,7 +21,7 @@ use petritype::{
     TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 
 /// So many threads, as a limit.

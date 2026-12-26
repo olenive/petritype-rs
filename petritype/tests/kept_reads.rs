@@ -7,7 +7,7 @@
 
 use petritype::{Lent, NetBuilder, Stepping, TakeArc};
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 /// A worker: `Todo -Done->`, with `n` to do, its `Todo` a port.

@@ -18,7 +18,7 @@ use petritype::{
     ReadArc, ResetArc, TakeArc, TokenId, TransitionId, Waited,
 };
 
-mod support;
+use crate::support;
 use support::{UNTIMED, Waiting, timeless};
 
 /// A transition function's failure, erased into [`petritype::FiringFailed`]

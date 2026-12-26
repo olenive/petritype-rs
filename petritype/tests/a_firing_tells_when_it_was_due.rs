@@ -15,7 +15,7 @@ use petritype::{
     AskFiring, Clock, Event, Firing, FiringInfo, ManualTime, Net, NetBuilder, Timing, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 
 /// 2027-01-15T09:00:00Z.

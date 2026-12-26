@@ -5,7 +5,7 @@
 //! could outrank the one asked about. Each designer's function records its
 //! call; the one thread is held by a firing at a gate.
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 
 use std::num::NonZeroUsize;

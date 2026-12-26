@@ -15,7 +15,7 @@ use std::thread;
 
 use petritype::control::Value as Pressing;
 
-mod support;
+use crate::support;
 use petritype::drivers::{self, Mode, RunSignal};
 use petritype::{
     AskFiring, Command, CommandError, Event, FailureKind, FiringInfo, Launch, Lent, Net,

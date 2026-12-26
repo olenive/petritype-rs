@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{Event, Lent, Net, NetBuilder, Stepping, TakeArc};
 
-mod support;
+use crate::support;
 use support::gate::{Gate, patiently};
 
 /// `name`, on a thread, at `gate`, once it has opened `opens` where given.

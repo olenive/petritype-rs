@@ -14,7 +14,7 @@ use petritype::{
     NetError, PathStep, TakeArc, Timing,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 
 /// What the firings of `Fetch` are.

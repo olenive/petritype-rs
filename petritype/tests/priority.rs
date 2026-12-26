@@ -13,7 +13,7 @@ use petritype::{
     SelectionFault, Selector, Stepping, TakeArc, TransitionId, TransitionStatus,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 use support::gate::{Gate, PATIENCE, Returns};
 

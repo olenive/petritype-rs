@@ -10,7 +10,7 @@ use petritype::{
     PlaceRef, Placement, PlacementFunction, ReadArc, ResetArc, Routed, TakeArc,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 // ----- refused when the net is built ------------------------------------------

@@ -17,7 +17,7 @@ use petritype::{
     Priority, Query, Reach, ReadArc, TakeArc, TimedOut, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 use support::gate::{Gate, Returns};
 

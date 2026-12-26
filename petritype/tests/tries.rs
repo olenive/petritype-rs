@@ -15,7 +15,7 @@ use petritype::{
     TimingRefusal, TransitionBuilder, TransitionId, Waited,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, PATIENCE, Returns, meet, patiently, within_patience};
 
 /// 2027-01-15T08:00:00Z.

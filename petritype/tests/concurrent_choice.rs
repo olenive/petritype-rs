@@ -15,7 +15,7 @@
 //! selector and priority cases of a concurrent run landing what is in
 //! flight.
 
-mod support;
+use crate::support;
 
 use std::sync::{Arc, Mutex};
 

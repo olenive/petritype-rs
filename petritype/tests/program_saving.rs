@@ -1,0 +1,18 @@
+//! Saving, loading and duplicating a net, and its JSON.
+
+mod support;
+
+mod a_load_is_whole_before_anyone_is_told;
+mod a_net_comes_back_with_the_shape_it_was_built_with;
+mod a_parameter_is_data_that_can_be_saved;
+mod a_refused_save_tells_every_reason;
+mod a_save_keeps_each_stepping_rule;
+mod a_saved_form_gives_every_parameter_and_switch;
+mod a_token_that_does_not_decode_tells_the_other_reasons;
+mod import_in_flight;
+mod json_form;
+mod json_is_read_strictly;
+mod parameters_and_snapshots;
+mod saving_and_duplicating;
+mod subnet_saving;
+mod what_the_wire_tells;

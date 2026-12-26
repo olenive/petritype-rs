@@ -14,7 +14,7 @@ use petritype::{
     TakeArc,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, PATIENCE};
 
 const ROOM: Launch = Launch {

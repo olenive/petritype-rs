@@ -23,7 +23,7 @@ use petritype::{
     Stepping, TakeArc, TokenId, TokenUse, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 
 /// A worker's handles, which stay its own once its net is in a token.

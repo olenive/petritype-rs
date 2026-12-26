@@ -6,7 +6,7 @@
 //! async function was stopped is said in it, and between tries the try it
 //! last failed follows it. Functions wait at gates; no test waits by time.
 
-mod support;
+use crate::support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};

@@ -16,7 +16,7 @@ use petritype::{
     TakeArc,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 // ----- names --------------------------------------------------------------------

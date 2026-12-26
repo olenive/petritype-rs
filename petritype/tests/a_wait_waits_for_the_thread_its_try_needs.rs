@@ -20,7 +20,7 @@ use petritype::{
     PlaceRef, TakeArc, TransitionId, Waited,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns, patiently};
 
 /// A launch judged against a thread limit of `threads`, returning at

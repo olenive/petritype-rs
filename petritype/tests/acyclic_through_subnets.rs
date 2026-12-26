@@ -8,7 +8,7 @@
 
 use petritype::{BuildError, Lent, Net, NetBuilder, ReadArc, ResetArc, SubnetRef, TakeArc};
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 /// A subnet `In -Pass-> Out`, both of them ports.

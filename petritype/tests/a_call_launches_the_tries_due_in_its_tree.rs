@@ -18,7 +18,7 @@ use petritype::{
     TakeArc, Timing, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Deadline, Gate, Returns, patiently};
 
 /// A launch judged against a thread limit of `threads`, returning at

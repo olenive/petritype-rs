@@ -10,12 +10,9 @@ use petritype_runner::protocol::Request;
 use petritype_runner::{Input, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
 
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
+use crate::gate;
 
-#[path = "../../petritype/tests/support/call_counts.rs"]
-mod call_counts;
+use crate::call_counts;
 
 use call_counts::{
     AUTO_CONCURRENCY_TWO, CAN_LAUNCH, Call, Calls, DECLARED, GUARD_SAYS_NO, Hold,

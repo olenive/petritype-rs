@@ -8,7 +8,7 @@
 //! a firing that fails cancels nothing. Only an arc that takes, on a place
 //! of nets, may declare it.
 
-mod support;
+use crate::support;
 
 use std::sync::{Arc, Mutex};
 

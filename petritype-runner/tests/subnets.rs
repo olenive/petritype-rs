@@ -15,15 +15,11 @@ use petritype_runner::{Host, Input, LoadError, NetEntry, Outgoing, Owner, ParamS
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
+use crate::gate;
 
 use gate::{Gate, Wakes, settle};
 
-#[path = "../examples/parcel_runner/nets.rs"]
-#[allow(dead_code)]
-mod nets;
+use crate::nets;
 
 use nets::levels_net::Hero;
 

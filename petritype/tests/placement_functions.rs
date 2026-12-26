@@ -18,7 +18,7 @@ use petritype::{
     PlacementError, PlacementFunction, ResetArc, TakeArc, TokenId, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::{UNTIMED, Waiting, timeless};
 
 /// The DESIGN §4.5 coloured balls: three output places of one type, and only

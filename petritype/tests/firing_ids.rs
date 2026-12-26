@@ -9,7 +9,7 @@ use petritype::{
     TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::{UNTIMED, Waiting, timeless};
 
 /// A transition function's own failure.

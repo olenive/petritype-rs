@@ -10,8 +10,6 @@
 //! one of 14 panics. The nets check nothing they keep: that check asks the
 //! key functions too.
 
-mod support;
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 

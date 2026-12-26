@@ -17,7 +17,7 @@ use petritype::{
     TakeArc, Timing,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, patiently};
 
 fn secs(seconds: u64) -> Duration {

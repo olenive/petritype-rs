@@ -12,7 +12,7 @@ use petritype::{
     SelectionFault, Selector, TakeArc, TokenId, TransitionId, Waited,
 };
 
-mod support;
+use crate::support;
 use support::{UNTIMED, Waiting, timeless};
 
 #[derive(Debug, Clone, PartialEq)]

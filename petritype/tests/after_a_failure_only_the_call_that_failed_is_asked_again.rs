@@ -7,8 +7,7 @@
 //! (`rules/nets-and-tokens.md` 14). Each function records its call, and
 //! every transition function is inline.
 
-#[path = "support/call_counts.rs"]
-mod call_counts;
+use crate::call_counts;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;

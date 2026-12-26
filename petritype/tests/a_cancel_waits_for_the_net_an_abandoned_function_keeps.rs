@@ -17,7 +17,7 @@ use petritype::{
     ReadArc, ReadLoan, Reservation, Stepping, TakeArc, Timing, TokenId, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::executors::Pool;
 use support::gate::{Gate, Returns, patiently};
 use support::held::{MINUTE, nine};

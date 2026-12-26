@@ -20,7 +20,7 @@ use petritype::{
     TokenId,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 /// A unit: `Orders In` and `Shots Out`, both ports, and `Notes`, which is

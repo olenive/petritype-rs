@@ -22,7 +22,7 @@ use petritype::{
     SurveyArc, TakeArc, TokenId, TokenUse, TransitionId, Waited,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 use support::gate::{Gate, InTurn, PATIENCE, Returns};
 

@@ -10,12 +10,9 @@ use petritype_runner::protocol::Request;
 use petritype_runner::{Input, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
 
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
+use crate::gate;
 
-#[path = "../../petritype/tests/support/picking_calls.rs"]
-mod picking_calls;
+use crate::picking_calls;
 
 use gate::{Wakes, settle};
 use picking_calls::{Asked, FAILS, GOES_BACK, net_of};

@@ -26,7 +26,7 @@ use petritype::{
     Outcome, PlaceRef, ReadArc, TakeArc, TimedOut, Timing, TransitionBuilder, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, PATIENCE, Returns, patiently};
 
 const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];

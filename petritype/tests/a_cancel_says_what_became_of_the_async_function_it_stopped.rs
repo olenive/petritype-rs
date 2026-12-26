@@ -6,7 +6,7 @@
 //! of by its executor, on a thread, or of a firing reserved or between
 //! tries. Functions wait at signals and gates; no test waits by time.
 
-mod support;
+use crate::support;
 
 use std::fmt;
 use std::sync::{Arc, Mutex};

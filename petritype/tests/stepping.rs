@@ -16,7 +16,7 @@ use std::num::NonZeroUsize;
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{Event, Firing, Launch, Lent, Net, NetBuilder, NetId, PlaceRef, Stepping, TakeArc};
 
-mod support;
+use crate::support;
 use support::Waiting;
 use support::gate::Gate;
 

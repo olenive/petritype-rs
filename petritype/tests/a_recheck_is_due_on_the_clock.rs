@@ -18,7 +18,7 @@ use petritype::{
     TakeArc, Timing,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Deadline, PATIENCE};
 
 fn start() -> SystemTime {

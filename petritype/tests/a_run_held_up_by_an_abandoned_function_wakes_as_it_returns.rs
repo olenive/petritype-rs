@@ -9,7 +9,7 @@ use std::time::Duration;
 use petritype::drivers::{self, Limits, Mode, RunSignal};
 use petritype::{Clock, Event, Lent, ManualTime, NetBuilder, TakeArc, Timing};
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns, patiently};
 
 fn secs(seconds: u64) -> Duration {

@@ -11,18 +11,11 @@ use petritype_runner::protocol::Request;
 use petritype_runner::{Input, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
 
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
+use crate::gate;
 
 use gate::{Wakes, settle};
 
-#[path = "../examples/parcel_runner/nets.rs"]
-#[allow(
-    dead_code,
-    reason = "the conformance nets, of which this uses the bakery"
-)]
-mod nets;
+use crate::nets;
 
 // ----- the harness -----------------------------------------------------------------
 

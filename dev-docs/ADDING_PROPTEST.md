@@ -6,7 +6,7 @@ Property-based and stateful tests with `proptest`, checking invariants across ra
 
 - `proptest` is a workspace dependency used only as a dev-dependency of `petritype`, `petritype-runner` and `petritype-layout`, so published crates and `wasm32-unknown-unknown` builds do not pull it in.
 - Stateful tests drive generated action lists (`Vec<Op>`) with plain `proptest`; no state-machine crate is needed and `Net` need not be `Clone`.
-- One integration test target per crate (`petritype/tests/proptest/main.rs`, `petritype-runner/tests/proptest.rs`, `petritype-layout/tests/proptest.rs`) keeps link time and `target/` small.
+- One program of property tests per crate (`petritype/tests/proptest/main.rs`, `petritype-runner/tests/proptest.rs`, `petritype-layout/tests/proptest.rs`) keeps link time and `target/` small.
 - Default case counts keep `just check`, which runs the tests three times, fast: 64 to 128 for pure oracles, 32 to 48 for stateful tests. Every suite honours `PROPTEST_CASES`; `just proptest` runs 500.
 - Every net built in a property test calls `check_kept_answers(true)`, so kept answers are checked at every step without the `check-kept-answers` feature.
 - `FileFailurePersistence::Off` keeps the working tree clean. A bug `proptest` finds becomes a named deterministic test in the relevant `tests/*.rs` file.

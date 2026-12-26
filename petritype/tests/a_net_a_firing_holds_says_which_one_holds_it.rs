@@ -14,7 +14,7 @@ use petritype::{
     Stepping, TakeArc, Timing, TokenId, Waiting,
 };
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 use support::held::{BY_ITS_TOKEN, HOLDS, HOW, Holds, How, MINUTE, What, Yard, nine};
 

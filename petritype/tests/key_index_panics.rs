@@ -22,7 +22,7 @@ use petritype::{
     TokenId,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 /// A place of names keyed by the name, whose key function panics on the name

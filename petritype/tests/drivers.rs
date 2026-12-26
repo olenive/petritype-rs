@@ -24,7 +24,7 @@ use petritype::{
     ReadArc, SelectionFault, Selector, Stepping, TakeArc, Timing, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, PATIENCE, Returns, within_patience};
 use support::{UNTIMED, Waiting, timeless};
 

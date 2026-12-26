@@ -15,7 +15,7 @@
 //! and declares `batch`. Rows 21 and 22, the drawing and the wire, are
 //! tested by `petritype-dot` and `petritype-runner`.
 
-mod support;
+use crate::support;
 
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};

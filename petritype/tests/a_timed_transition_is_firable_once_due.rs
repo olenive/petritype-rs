@@ -16,7 +16,7 @@ use petritype::{
     ReadArc, Selector, TakeArc, Timing, TransitionBuilder, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 
 /// 2027-01-15T09:00:00Z.

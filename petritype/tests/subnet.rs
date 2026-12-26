@@ -30,7 +30,7 @@ use petritype::{
     TokenId, TransitionId, Waited,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, InTurn};
 use support::{UNTIMED, Waiting, timeless};
 

@@ -25,7 +25,7 @@ use petritype::{
     Outcome, PlaceRef, Spawner, TakeArc, Timing, TransitionBuilder, TransitionId, Waited,
 };
 
-mod support;
+use crate::support;
 use support::executors::{ByHand, Pool, Signal};
 use support::gate::Gate;
 

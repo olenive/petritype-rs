@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{Clock, Lent, ManualTime, Net, NetBuilder, Priority, Stepping, TakeArc, Timing};
 
-mod support;
+use crate::support;
 use support::gate::patiently;
 
 /// 2027-01-15T09:00:00Z.

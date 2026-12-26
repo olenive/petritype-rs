@@ -6,7 +6,7 @@
 //! that token: an arc of the net around that takes there waits for a free
 //! token, launched or reserved alike, and takes it once that firing ends.
 
-mod support;
+use crate::support;
 
 use petritype::control::{Control, Value};
 use petritype::{

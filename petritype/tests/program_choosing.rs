@@ -1,0 +1,60 @@
+//! Choosing what fires and with which tokens: bindings, guards, filters, keys,
+//! binding functions, priorities and stepping rules, and how often each is asked.
+
+#[path = "support/binding_calls.rs"]
+mod binding_calls;
+#[path = "support/call_counts.rs"]
+mod call_counts;
+#[path = "support/picking_calls.rs"]
+mod picking_calls;
+mod support;
+
+mod a_binding_function_against_a_plain_reckoning;
+mod a_binding_function_decides_what_a_firing_takes;
+mod a_binding_function_is_asked_again_only_for_a_reason;
+mod a_binding_function_is_declared;
+mod a_binding_function_is_read_as_declared;
+mod a_binding_function_is_tested_without_a_net;
+mod a_binding_function_picking_an_arc_of_a_number_against_a_plain_reckoning;
+mod a_binding_function_picks_the_tokens_of_an_arc_of_a_number;
+mod a_count_passes_over_what_a_guard_refused_and_lists_a_survey_once;
+mod a_filter_is_asked_once_of_a_token_in_a_piece_of_work;
+mod a_function_is_handed_the_same_once_in_one_piece_of_work;
+mod a_function_that_panics_is_asked_once_in_its_piece_of_work;
+mod a_function_two_transitions_share_is_asked_once;
+mod a_key_that_fails_as_its_net_changes;
+mod a_minimum_is_judged_before_a_binding_function_is_asked;
+mod a_named_fire_asks_only_what_could_outrank_its_transition;
+mod a_net_in_a_port_that_changes_is_asked_about_again_around;
+mod a_selector_is_asked_once_of_the_same_names_in_one_piece_of_work;
+mod a_status_tells_a_guard_or_filter_that_failed;
+mod a_token_s_keys_are_worked_out_once_as_the_call_ends;
+mod a_transition_with_a_lawful_binding_is_enabled_though_its_enabling_degree_failed;
+mod a_waiting_reset_arc_holds_every_net_its_filter_would_be_handed;
+mod a_write_asks_each_key_once;
+mod a_write_notices_nothing;
+mod after_a_failure_only_the_call_that_failed_is_asked_again;
+mod concurrent_choice;
+mod filters_as_functions;
+mod filters_on_arcs;
+mod guards;
+mod kept_answers;
+mod kept_reads;
+mod key_index_panics;
+mod keys_and_queries;
+mod priority;
+mod same_key;
+mod selection_errors;
+mod stepping;
+mod taking_turns;
+mod the_first_binding_is_the_one_declaration_order_finds;
+mod the_library_asks_a_designers_function_these_questions;
+mod the_search_asks_a_filter_only_about_tokens_it_has_come_to;
+mod the_standard_binding_functions;
+mod the_standard_binding_functions_against_a_plain_reckoning;
+mod the_standard_binding_functions_share_the_oldest_tokens;
+mod the_status_of_one_transition_asks_what_could_outrank_it;
+mod what_a_binding_function_may_ask_for;
+mod what_a_net_asks_of_a_binding_function_that_picks;
+mod what_a_net_asks_of_its_binding_function;
+mod whether_a_transition_waits_for_a_thread_asks_what_could_outrank_it;

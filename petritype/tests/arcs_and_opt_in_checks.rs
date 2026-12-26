@@ -13,7 +13,7 @@ use petritype::{
     ResetArc, SurveyArc, TakeArc,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 /// A read arc of one token.

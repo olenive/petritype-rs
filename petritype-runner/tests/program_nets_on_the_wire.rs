@@ -1,0 +1,30 @@
+//! What the wire tells of a net: its places, arcs, limits, groups, nets inside
+//! it, stepping rules, and what it waits for.
+
+#[path = "common/gate.rs"]
+#[allow(dead_code)]
+mod gate;
+#[path = "../examples/parcel_runner/nets.rs"]
+#[allow(dead_code)]
+mod nets;
+
+mod a_batch_firing_on_the_wire;
+mod a_binding_function_on_the_wire;
+mod a_net_a_firing_holds_is_in_the_loaded_net_s_tree;
+mod a_net_carried_on_the_wire_says_what_it_was_built_with;
+mod a_net_with_a_binding_function;
+mod a_reach_tells_its_removal_on_the_wire;
+mod depot;
+mod encapsulated_nets;
+mod groups;
+mod guards;
+mod kiln;
+mod place_limits_on_the_wire;
+mod priority;
+mod subnets;
+mod the_stepping_rules_on_the_wire;
+mod the_wire_names_the_firing_that_holds_a_net_something_is_due_in;
+mod the_wire_says_which_firing_holds_the_net_asked;
+mod the_wire_tells_what_a_net_waits_for;
+mod the_wire_tells_who_holds_a_net;
+mod what_the_wire_tells;

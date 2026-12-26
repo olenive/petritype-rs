@@ -16,7 +16,7 @@ use petritype::{
     Stepping, TakeArc, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 /// An encapsulated post: `Inbox`, its port, and `Ledger`. Exposed when `exposed` is.

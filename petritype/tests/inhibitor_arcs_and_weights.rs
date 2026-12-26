@@ -8,7 +8,7 @@ use petritype::{
     ReadArc, ResetArc, SurveyArc, TakeArc, TokenId, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 fn take(arc: usize, place: PlaceId, id: TokenId) -> InputToken {

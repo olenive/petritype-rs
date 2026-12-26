@@ -15,7 +15,7 @@ use petritype::{
     PathStep, PlaceRef, Reach, TakeArc, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 use support::gate::{Deadline, Gate, within_patience};
 

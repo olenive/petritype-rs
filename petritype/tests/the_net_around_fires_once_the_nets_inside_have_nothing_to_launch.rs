@@ -19,7 +19,7 @@ use petritype::{
     Clock, Event, Launch, Lent, Net, NetBuilder, PlaceId, PlaceRef, Stepping, TakeArc, Timing,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, patiently};
 
 const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];

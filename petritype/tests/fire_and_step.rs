@@ -13,7 +13,7 @@ use petritype::{
     Waited,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 
 fn threads(n: usize) -> Option<NonZeroUsize> {

@@ -14,7 +14,7 @@ use petritype::{
     SelectionFailed, SelectionFault, Selector, TakeArc, TieBreak, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 const TIE_BREAKS: [TieBreak; 3] = [

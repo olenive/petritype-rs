@@ -11,12 +11,7 @@ use petritype_runner::protocol::Request;
 use petritype_runner::{Input, Outgoing, Owner};
 use serde_json::{Value, json};
 
-#[path = "../examples/parcel_runner/nets.rs"]
-#[allow(
-    dead_code,
-    reason = "the conformance nets, of which this uses the workshop"
-)]
-mod nets;
+use crate::nets;
 
 /// An owner of the workshop alone, and what tells it a transition function
 /// returned.

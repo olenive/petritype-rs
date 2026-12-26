@@ -20,7 +20,7 @@ use petritype::{
     PlacementFunction, ReadArc, Routed, TakeArc, TokenId, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, PATIENCE, Returns};
 use support::{UNTIMED, Waiting, timeless};
 

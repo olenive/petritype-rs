@@ -13,9 +13,7 @@ use petritype_runner::protocol::{Request, Waiting, WaitingHolderState};
 use petritype_runner::{Input, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
 
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
+use crate::gate;
 
 use gate::Gate;
 

@@ -18,7 +18,7 @@ use petritype::{
     TakeArc, Timing, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 use support::held::{HOLDS, Holds, How, What, Yard};
 

@@ -20,7 +20,7 @@ use petritype::{
     TakeArc, Topology,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 /// A read arc of one token, lent where it lies.

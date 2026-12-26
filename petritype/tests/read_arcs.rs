@@ -19,7 +19,7 @@ use petritype::{
     TakeArc, TokenId,
 };
 
-mod support;
+use crate::support;
 use support::{UNTIMED, Waiting, timeless};
 
 /// A read arc of one token.

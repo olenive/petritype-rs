@@ -17,7 +17,7 @@ use petritype::{
     Timing, Waiting,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns, patiently};
 use support::held::{MINUTE, nine};
 

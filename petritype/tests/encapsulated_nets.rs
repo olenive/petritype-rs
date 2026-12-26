@@ -32,7 +32,7 @@ use petritype::{
     Stepping, TakeArc, TieBreak, TransitionId, Waited,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 use support::{Waiting, timeless};
 

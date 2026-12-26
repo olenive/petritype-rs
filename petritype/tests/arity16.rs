@@ -16,7 +16,7 @@ use petritype::{
     TakeArc, TokenId, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::{UNTIMED, Waiting, timeless};
 
 /// A read arc of one token.

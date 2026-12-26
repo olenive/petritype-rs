@@ -14,7 +14,7 @@ use petritype::{
     NetBuilder, Outcome, Stepping, TakeArc, Timing, Waiting,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns, patiently};
 
 const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];

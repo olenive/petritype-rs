@@ -18,7 +18,7 @@
 //! test shows what the library asked and when. The nets check nothing they
 //! keep: that check asks the key functions too.
 
-mod support;
+use crate::support;
 use support::gate;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

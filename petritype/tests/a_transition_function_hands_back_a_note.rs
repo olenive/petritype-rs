@@ -15,7 +15,7 @@ use petritype::{
     PassOn, Placement, PlacementFunction, TakeArc,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, PATIENCE, Returns};
 
 /// The note of each landing the net told, in order.

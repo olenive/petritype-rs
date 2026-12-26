@@ -8,8 +8,7 @@
 //! would land; neither is asked again until a change reaches it. Each
 //! function records its call.
 
-#[path = "support/call_counts.rs"]
-mod call_counts;
+use crate::call_counts;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;

@@ -13,7 +13,7 @@ use petritype::{
     PlacedToken, Placement, PlacementFunction, Query, ResetArc, TakeArc, TokenId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, InTurn};
 use support::{UNTIMED, Waiting, timeless};
 

@@ -17,7 +17,7 @@ use petritype::{
     TieBreak, TransitionBuilder,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 // ----- a level and a world --------------------------------------------------------

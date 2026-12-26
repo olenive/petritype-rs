@@ -18,7 +18,7 @@ use petritype::{
     ReadArc, Stepping, TakeArc, TokenId, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::{UNTIMED, Waiting, timeless};
 
 /// An inner net with work to do: `Todo -> Work -> Done`, jobs arriving at

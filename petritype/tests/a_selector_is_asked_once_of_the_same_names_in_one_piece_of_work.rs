@@ -8,8 +8,7 @@
 //! tokens and may fire twice at once, and it answers the last of those
 //! offered.
 
-#[path = "support/call_counts.rs"]
-mod call_counts;
+use crate::call_counts;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

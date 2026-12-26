@@ -13,7 +13,7 @@ use petritype::control::Value;
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{Launch, Lent, Net, NetBuilder, NetError, PlaceRef, TakeArc, TransitionId};
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 
 /// A launch judged against a thread limit of `threads`, returning at launch.

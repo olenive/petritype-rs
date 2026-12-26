@@ -9,9 +9,7 @@ use petritype::{Lent, Net, NetBuilder, NetId, ReadArc, Stepping, TakeArc};
 use petritype_runner::Host;
 use serde_json::{Value, json};
 
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
+use crate::gate;
 
 use gate::Gate;
 

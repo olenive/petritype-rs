@@ -10,7 +10,7 @@
 //! the one it runs: it wakes for that firing's next try, and for what was due
 //! in the net held once it is let go, two holding firings alike.
 
-mod support;
+use crate::support;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

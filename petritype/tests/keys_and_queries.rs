@@ -24,7 +24,7 @@ use petritype::{
     NetError, Parameter, PlaceId, PlaceRef, Query, ResetArc, TakeArc, TokenId,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 #[derive(Debug, Clone, PartialEq)]

@@ -22,3 +22,10 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# No incremental cache for what `cargo test` compiles: the caches of the test
+# programs took most of the room the programs themselves did. Cargo sets this for a
+# package, not for its tests alone, so the libraries built for the tests have
+# none either; `cargo build` and `cargo run` keep theirs.
+[profile.test]
+incremental = false

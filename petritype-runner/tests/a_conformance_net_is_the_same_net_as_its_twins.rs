@@ -4,9 +4,7 @@
 use petritype::{Launch, Net, Outcome, Params, Templates};
 use serde_json::{Value, json};
 
-#[path = "../examples/parcel_runner/nets.rs"]
-#[allow(dead_code, reason = "the conformance nets, of which this uses some")]
-mod nets;
+use crate::nets;
 
 /// The first net in the place of nets `place` of `net`.
 fn first<'a>(net: &'a Net, place: &str) -> &'a Net {

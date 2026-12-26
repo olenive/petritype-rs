@@ -15,7 +15,7 @@ use petritype::{
     Stepping, TakeArc, Timing, TokenId, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 
 /// The counts of nets compared: a call costs the same looks among each.

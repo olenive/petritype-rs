@@ -14,9 +14,7 @@ use petritype::{Clock, Lent, Net, NetBuilder, ReadArc, Stepping, TakeArc, Timing
 use petritype_runner::Host;
 use serde_json::{Value, json};
 
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
+use crate::gate;
 
 use gate::{Gate, PATIENCE};
 

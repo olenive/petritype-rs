@@ -12,7 +12,7 @@ use std::num::NonZeroUsize;
 use petritype::drivers::{self, Mode, RunSignal};
 use petritype::{Event, Launch, Lent, Net, NetBuilder, TakeArc};
 
-mod support;
+use crate::support;
 use support::gate::{Deadline, Gate, Returns};
 
 /// The call of `each_round` that lands the firing inside.

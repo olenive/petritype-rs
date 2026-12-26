@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use petritype::drivers::{self, Mode, RunSignal};
 use petritype::{Command, Lent, Net, NetBuilder, PlaceRef, TakeArc};
 
-mod support;
+use crate::support;
 use support::gate::{Deadline, PATIENCE, within_patience};
 
 const MODES: [Mode; 2] = [Mode::Sequential, Mode::Concurrent];

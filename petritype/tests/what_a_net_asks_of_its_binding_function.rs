@@ -15,9 +15,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::binding_calls;
 use petritype::drivers::{self, Limits, Mode};
-#[path = "support/binding_calls.rs"]
-mod binding_calls;
 
 use binding_calls::{Asked, CAN_LAUNCH, DECLARED, FAILS, GOES_BACK, SAME_INPUTS, net_of};
 

@@ -10,8 +10,7 @@
 //! its call; the lists are those of the Python library's twin, whose arcs
 //! share one filter where each arc's here is its own.
 
-#[path = "support/call_counts.rs"]
-mod call_counts;
+use crate::call_counts;
 
 use petritype::drivers::{self, Limits, Mode};
 use petritype::{

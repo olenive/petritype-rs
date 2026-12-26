@@ -1,0 +1,53 @@
+//! One firing: launched, on a thread or async, tried again, landed, failed,
+//! cancelled or abandoned.
+
+mod support;
+
+mod a_call_holds_its_thread_until_its_end_is_recorded;
+mod a_call_lands_across_its_tree_before_it_judges_the_thread_limit;
+mod a_call_launches_the_tries_due_in_its_tree;
+mod a_call_states_the_thread_limit_without_launching;
+mod a_call_that_fails_lands_first_what_it_launched;
+mod a_call_that_fails_says_what_it_did_itself;
+mod a_call_tries_an_inline_firing_again_at_once_and_looks_no_second_time;
+mod a_cancel_fails_first_what_failed_between_tries;
+mod a_cancel_says_what_became_of_the_async_function_it_stopped;
+mod a_cancel_waits_for_the_net_an_abandoned_function_keeps;
+mod a_due_try_that_gets_no_thread_holds_back_none_that_needs_none;
+mod a_firing_lands_once_whoever_lands_it;
+mod a_firing_s_number_carries_on;
+mod a_firing_says_whether_its_cancel_was_asked;
+mod a_function_on_a_thread_has_begun_once_launched;
+mod a_function_s_refused_write_tells_every_reason;
+mod a_function_that_fails_as_its_firing_is_stopped_says_so;
+mod a_refusal_says_that_a_firing_is_between_tries;
+mod a_refusal_says_what_the_firing_it_names_does;
+mod a_refused_write_tells_every_reason;
+mod a_reservation_whose_cancel_was_asked_waits_for_no_launch;
+mod a_spent_fuse_blows_only_at_a_launch;
+mod a_token_a_transition_function_may_not_put_fails_its_try;
+mod a_transition_function_asks_for_its_firing;
+mod a_transition_function_hands_back_a_note;
+mod a_transition_function_s_writes_meet_the_minimum_as_the_firing_lands;
+mod a_tree_keeps_one_count_of_threads_in_use;
+mod a_try_due_that_gets_no_thread_ends_the_call;
+mod a_wait_waits_for_the_thread_its_try_needs;
+mod a_write_past_its_firing_s_limit_is_refused_at_once;
+mod abandoned_functions;
+mod an_abandoned_function_that_fails_says_so;
+mod an_async_function_let_go_of_past_its_limit_fails_by_the_limit;
+mod async_functions;
+mod bounded_workers;
+mod cancel_in_flight;
+mod failed_firings;
+mod fire_and_step;
+mod firing;
+mod firing_counts;
+mod firing_ids;
+mod functions_on_another_thread;
+mod launch_and_land;
+mod reserved_firings;
+mod starting_a_firing;
+mod the_librarys_cancel_of_a_firing_is_told_in_one_sentence;
+mod tries;
+mod wake_on_return;

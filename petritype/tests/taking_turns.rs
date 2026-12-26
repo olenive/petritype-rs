@@ -14,7 +14,7 @@ use petritype::{
     Stepping, TakeArc, TieBreak, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 // ----- round robin -------------------------------------------------------------

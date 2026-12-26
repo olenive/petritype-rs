@@ -19,7 +19,7 @@ use petritype::{
     NetBuilder, Outcome, Stepping, TakeArc, Timing, TransitionBuilder, Waiting,
 };
 
-mod support;
+use crate::support;
 use support::executors::{Pool, Signal};
 use support::gate::{Gate, Returns, patiently};
 

@@ -17,7 +17,7 @@ use petritype::{
     TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::{UNTIMED, Waiting, timeless};
 
 fn take(arc: usize, place: PlaceId, id: TokenId) -> InputToken {

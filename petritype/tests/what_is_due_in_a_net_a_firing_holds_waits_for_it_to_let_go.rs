@@ -16,7 +16,7 @@ use std::time::Duration;
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{FailureKind, Firing, Lent, Net, NetBuilder, TakeArc, Timing};
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 use support::held::{
     BY_ITS_TOKEN, HOLDS, HOW, Holds, How, MINUTE, What, Yard, begin, count, nine, till,

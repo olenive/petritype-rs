@@ -10,7 +10,7 @@
 //! its firing, in the program's words. A reservation in a net a firing
 //! holds is not reached by the program to launch or cancel it.
 
-mod support;
+use crate::support;
 
 use petritype::control::Value;
 use petritype::{

@@ -32,7 +32,7 @@ use petritype::{
     Spawner, TakeArc, Timing, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 
 /// What a net's functions were asked, in order.

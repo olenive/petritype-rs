@@ -26,7 +26,7 @@ use petritype::{
     TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::executors::Pool;
 use support::gate::{Gate, PATIENCE, Returns, patiently};
 

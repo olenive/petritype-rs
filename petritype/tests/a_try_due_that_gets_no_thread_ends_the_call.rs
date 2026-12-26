@@ -20,7 +20,7 @@ use petritype::{
     Timing, TransitionId, Waited,
 };
 
-mod support;
+use crate::support;
 use support::executors::Pool;
 use support::gate::Returns;
 

@@ -12,12 +12,9 @@ use petritype_runner::protocol::Request;
 use petritype_runner::{Input, NetEntry, Outgoing, Owner, Params};
 use serde_json::{Value, json};
 
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
+use crate::gate;
 
-#[path = "../../petritype/tests/support/binding_calls.rs"]
-mod binding_calls;
+use crate::binding_calls;
 
 use binding_calls::{Asked, CAN_LAUNCH, DECLARED, FAILS, GOES_BACK, SAME_INPUTS, net_of};
 use gate::{Wakes, settle};

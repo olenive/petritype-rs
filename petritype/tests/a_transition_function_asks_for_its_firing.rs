@@ -12,7 +12,7 @@ use petritype::{
     AskFiring, Event, FailureKind, FiringId, FiringInfo, Inputs, Lent, NetBuilder, Param, TakeArc,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 use support::gate::PATIENCE;
 

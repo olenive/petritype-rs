@@ -10,7 +10,7 @@ use petritype::{
     Waiting,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 use support::held::{MINUTE, nine};
 

@@ -11,7 +11,7 @@ use petritype::{
     NetBuilder, NetError, PlaceId, PlacedToken, Routed, TakeArc,
 };
 
-mod support;
+use crate::support;
 use support::{UNTIMED, Waiting, timeless};
 
 /// The DESIGN §4.5 web-scrape shape: one page in, one of two answers out.

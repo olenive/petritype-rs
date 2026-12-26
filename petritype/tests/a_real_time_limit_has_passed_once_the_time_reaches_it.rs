@@ -22,7 +22,7 @@ use petritype::{
     ManualTime, Net, NetBuilder, NetError, Outcome, PassOn, PlaceRef, TakeArc, TimedOut, Timing,
 };
 
-mod support;
+use crate::support;
 use support::executors::{ByHand, Signal};
 use support::gate::{Gate, PATIENCE, Returns};
 

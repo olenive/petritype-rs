@@ -14,7 +14,7 @@ use petritype::{
     PlaceId, PlaceRef, Placement, PlacementFunction, Query, TakeArc, TokenId,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 use support::gate::Gate;
 

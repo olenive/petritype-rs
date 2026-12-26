@@ -16,15 +16,11 @@ use petritype_runner::protocol::Request;
 use petritype_runner::{Input, Outgoing, Owner};
 use serde_json::{Value, json};
 
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
+use crate::gate;
 
 use gate::{Wakes, settle};
 
-#[path = "../examples/parcel_runner/nets.rs"]
-#[allow(dead_code)]
-mod nets;
+use crate::nets;
 
 use nets::depot::{Pallet, Parcel};
 

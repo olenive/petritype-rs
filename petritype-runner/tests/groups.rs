@@ -13,15 +13,11 @@ use petritype_runner::protocol::Request;
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner};
 use serde_json::{Value, json};
 
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
+use crate::gate;
 
 use gate::{Wakes, settle};
 
-#[path = "../examples/parcel_runner/nets.rs"]
-#[allow(dead_code)]
-mod nets;
+use crate::nets;
 
 /// An owner over some nets: ids `"1"`, `"2"`, ... in order, and each
 /// request followed while a firing is in flight, each transition function's

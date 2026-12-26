@@ -10,6 +10,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# The test programs are the ones listed below, and no other file is one.
+autotests = false
 
 [dependencies]
 petritype-derive = { path = "../petritype-derive", version = "0.5.0" }
@@ -130,6 +132,67 @@ required-features = ["serde"]
 [[example]]
 name = "hike"
 test = true
+
+# The test programs. Each `program_*.rs` names its files of tests, so that the
+# library is linked into a few programs; the rest need a process or a feature
+# of their own, each for the reason given.
+[[test]]
+name = "declaring"
+path = "tests/program_declaring.rs"
+
+[[test]]
+name = "choosing"
+path = "tests/program_choosing.rs"
+
+[[test]]
+name = "firing"
+path = "tests/program_firing.rs"
+
+[[test]]
+name = "timing"
+path = "tests/program_timing.rs"
+
+[[test]]
+name = "nesting"
+path = "tests/program_nesting.rs"
+
+[[test]]
+name = "running"
+path = "tests/program_running.rs"
+
+[[test]]
+name = "saving"
+path = "tests/program_saving.rs"
+
+# A long run of random nets, which `just proptest` runs alone.
+[[test]]
+name = "proptest"
+path = "tests/proptest/main.rs"
+
+# Runs the compiler, on the cases in `tests/ui`.
+[[test]]
+name = "ui"
+path = "tests/ui.rs"
+
+# Expects a type's path that starts with the program's name.
+[[test]]
+name = "a_refused_load_tells_every_reason"
+path = "tests/a_refused_load_tells_every_reason.rs"
+
+# Starts its own program again, asking for one test by name.
+[[test]]
+name = "a_key_that_ends_a_program_says_so"
+path = "tests/a_key_that_ends_a_program_says_so.rs"
+
+# Installs a logger, of which a process has one.
+[[test]]
+name = "observer_log"
+path = "tests/observer_log.rs"
+
+# The `tokio` feature's.
+[[test]]
+name = "tokio"
+path = "tests/tokio.rs"
 
 # The firing benchmark of `dev-docs/BENCHMARK.md`, which `just bench` runs in
 # release mode: a program of its own, timed with the standard library, so

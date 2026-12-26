@@ -22,7 +22,7 @@ use petritype::{
     TimingRefusal, TransitionId, Waiting, control::Value,
 };
 
-mod support;
+use crate::support;
 use support::executors::ByHand;
 use support::gate::{Deadline, Gate, PATIENCE, Returns, within_patience};
 

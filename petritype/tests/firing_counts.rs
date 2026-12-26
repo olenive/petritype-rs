@@ -5,7 +5,7 @@
 use petritype::drivers::{self, DriverError, Limits, Mode};
 use petritype::{Counts, Lent, Net, NetBuilder, Outcome, PlaceRef, TakeArc, TransitionId};
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 /// A transition function's own failure.

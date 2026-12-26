@@ -4,10 +4,9 @@
 //! call marked `=` asks a question again, and its note says why; `|` marks
 //! where the program's next call begins.
 
-mod support;
+use crate::support;
 
-#[path = "support/call_counts.rs"]
-mod call_counts;
+use crate::call_counts;
 
 use std::sync::Arc;
 use std::time::Duration;

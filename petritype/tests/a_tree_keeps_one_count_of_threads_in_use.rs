@@ -16,7 +16,7 @@ use petritype::{
     Firing, Launch, Lent, Nested, Net, NetBuilder, NetError, PlaceRef, TakeArc, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 
 /// A launch that states a thread limit of `threads`, returning at launch.

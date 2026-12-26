@@ -60,14 +60,10 @@ use petritype_runner::protocol::Request;
 use petritype_runner::{Input, NetEntry, Outgoing, Owner};
 use serde_json::{Value, json};
 
-#[path = "common/gate.rs"]
-#[allow(dead_code)]
-mod gate;
+use crate::gate;
 
 /// The executors the core crate's tests share; they read [`gate::PATIENCE`].
-#[path = "../../petritype/tests/support/executors.rs"]
-#[allow(dead_code)]
-mod executors;
+use crate::executors;
 
 use executors::Pool;
 use gate::{Gate, PATIENCE};

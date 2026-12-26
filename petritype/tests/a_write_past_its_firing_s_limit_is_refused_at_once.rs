@@ -22,7 +22,7 @@ use petritype::{
     Outcome, PassOn, PlaceRef, TakeArc, Timing, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, PATIENCE, Returns};
 
 /// 2027-01-15T08:00:00Z.

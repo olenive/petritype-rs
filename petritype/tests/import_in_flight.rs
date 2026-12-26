@@ -11,7 +11,7 @@
 
 #![cfg(feature = "serde")]
 
-mod support;
+use crate::support;
 
 use std::error::Error;
 

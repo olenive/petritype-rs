@@ -18,7 +18,7 @@ use petritype::{
     NetError, Outcome, PlaceRef, Stepping, SubnetRef, TakeArc, Timing, TokenId, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 
 /// A launch that hands a transition function to a thread and does not wait

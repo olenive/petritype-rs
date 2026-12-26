@@ -23,7 +23,7 @@ use petritype::{
     control::Value,
 };
 
-mod support;
+use crate::support;
 use support::executors::{ByHand, Dropped, Pool, Signal};
 use support::gate::{Gate, Returns, patiently, within_patience};
 

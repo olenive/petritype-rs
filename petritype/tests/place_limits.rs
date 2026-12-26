@@ -13,7 +13,7 @@ use petritype::{
     TakeArc, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 
 /// Room for every transition function a test here holds in flight at once.

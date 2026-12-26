@@ -27,7 +27,7 @@ use petritype::{
 };
 use serde::{Deserialize, Serialize};
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 type BoxedError = Box<dyn Error + Send + Sync>;

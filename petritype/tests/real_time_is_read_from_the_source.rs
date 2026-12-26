@@ -17,7 +17,7 @@ use petritype::{
     TakeArc, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Deadline, Gate, PATIENCE};
 
 const HOUR: Duration = Duration::from_secs(3_600);

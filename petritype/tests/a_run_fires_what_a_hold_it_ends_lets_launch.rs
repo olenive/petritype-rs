@@ -17,7 +17,7 @@ use petritype::{
     Clock, Lent, ManualTime, Net, NetBuilder, PlaceRef, ReadArc, Stepping, TakeArc, Waiting,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, PATIENCE, patiently};
 
 /// 2026-12-12T09:00:00Z.

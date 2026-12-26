@@ -1,0 +1,21 @@
+//! Runs, the commands given to one, and what observers are told.
+
+mod support;
+
+mod a_run_and_a_firing_that_holds_its_net;
+mod a_run_at_its_instant_says_what_it_waits_for_alike_on_either_clock;
+mod a_run_at_its_limit_on_launches_launches_the_tries_due;
+mod a_run_fires_what_a_hold_it_ends_lets_launch;
+mod a_run_held_up_by_an_abandoned_function_wakes_as_it_returns;
+mod a_run_in_a_net_a_scope_lends_leaves_what_is_out_of_time_around_it;
+mod a_run_inside_a_net_names_what_waits_for_a_thread_of_the_net_around;
+mod a_run_launches_nothing_past_its_instant;
+mod a_run_that_ends_at_its_instant_names_what_it_left_due;
+mod a_run_wakes_for_what_comes_due_while_a_firing_is_in_flight;
+mod a_sequential_run_launches_nothing_after_a_failure_in_its_tree;
+mod a_sequential_run_that_waits_for_its_own_firing_lands_those_inside;
+mod auto_concurrency;
+mod commands;
+mod drivers;
+mod observation;
+mod rounds;

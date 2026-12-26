@@ -18,7 +18,7 @@ use petritype::{
     TakeArc, Timing, TransitionBuilder, Waiting,
 };
 
-mod support;
+use crate::support;
 use support::executors::Pool;
 use support::gate::{Gate, Returns, patiently};
 

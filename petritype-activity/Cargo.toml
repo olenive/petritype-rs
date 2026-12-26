@@ -10,6 +10,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# The test programs are the ones listed below, and no other file is one.
+autotests = false
 
 [dependencies]
 petritype = { path = "../petritype", version = "0.5.0" }
@@ -31,6 +33,12 @@ serde = { version = "1", features = ["derive"] }
 # grid's nodes and the bins' ids serialise by the layout's and the core's
 # own `serde` features.
 serde = ["dep:serde", "dep:serde_json", "petritype/serde", "petritype-layout/serde"]
+
+# The test programs. Each `program_*.rs` names its files of tests, so that the
+# library is linked into a few programs.
+[[test]]
+name = "activity"
+path = "tests/program_activity.rs"
 
 [package.metadata.docs.rs]
 all-features = true

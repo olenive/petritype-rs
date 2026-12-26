@@ -13,7 +13,7 @@
 //! `Bays(2)`, so each test shows what was asked, of what and in what order.
 //! The nets check nothing they keep: that check asks the key functions too.
 
-mod support;
+use crate::support;
 use support::gate;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

@@ -17,7 +17,7 @@ use petritype::{
 };
 use serde::{Deserialize, Serialize};
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 // ----- a few nets -------------------------------------------------------------

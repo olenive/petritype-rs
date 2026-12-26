@@ -27,7 +27,7 @@
 
 use petritype::{Lent, Net, NetBuilder, NetError, NetId, PlaceRef, TakeArc, TransitionId};
 
-mod support;
+use crate::support;
 use support::ended;
 use support::gate::Gate;
 

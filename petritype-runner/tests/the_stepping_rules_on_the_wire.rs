@@ -10,19 +10,9 @@ use petritype_runner::protocol::Request;
 use petritype_runner::{Input, NetEntry, Outgoing, Owner};
 use serde_json::{Value, json};
 
-#[path = "../examples/parcel_runner/nets.rs"]
-#[allow(
-    dead_code,
-    reason = "the conformance nets, of which this uses the one with every stepping rule"
-)]
-mod nets;
+use crate::nets;
 
-#[path = "common/gate.rs"]
-#[allow(
-    dead_code,
-    reason = "shared by several tests, each of which uses a part"
-)]
-mod gate;
+use crate::gate;
 
 use gate::{Wakes, settle};
 

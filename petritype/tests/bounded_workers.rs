@@ -8,7 +8,7 @@
 //! which threads, and wait at a gate until as many run at once as the test
 //! expects, so that they overlap whatever the speed of the machine.
 
-mod support;
+use crate::support;
 
 use std::collections::HashSet;
 use std::num::NonZeroUsize;

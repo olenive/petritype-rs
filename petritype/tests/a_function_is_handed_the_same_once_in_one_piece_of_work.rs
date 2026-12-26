@@ -12,8 +12,7 @@
 //! program makes the change between two calls of one piece of work
 //! (`Net::piece_of_work`).
 
-#[path = "support/call_counts.rs"]
-mod call_counts;
+use crate::call_counts;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;

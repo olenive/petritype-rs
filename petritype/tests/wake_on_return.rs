@@ -17,7 +17,7 @@ use petritype::{
     Event, FailureKind, Lent, Net, NetBuilder, NetError, Outcome, PlaceRef, TakeArc, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 
 /// A limit a transition function held at a gate runs out of. Its function is

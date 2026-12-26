@@ -18,7 +18,7 @@ use petritype::{
     TakeArc, Timing,
 };
 
-mod support;
+use crate::support;
 use support::executors::ByHand;
 use support::gate::{Gate, Returns};
 

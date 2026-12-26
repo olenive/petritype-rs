@@ -10,7 +10,7 @@ use petritype::{
     Lent, Net, NetBuilder, Param, PlaceRef, ReadArc, ResetArc, SurveyArc, TakeArc,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 /// The values a place holds, in queue order.

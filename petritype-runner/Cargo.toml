@@ -15,6 +15,8 @@ repository.workspace = true
 # spawns the example, so neither folder builds from the package alone. Both
 # run from the repository.
 exclude = ["tests/", "examples/"]
+# The test programs are the ones listed below, and no other file is one.
+autotests = false
 
 [dependencies]
 petritype = { path = "../petritype", version = "0.5.0", features = ["serde"] }
@@ -26,6 +28,41 @@ rustix = { version = "1", features = ["stdio"] }
 
 [dev-dependencies]
 proptest = { workspace = true }
+
+# The test programs. Each `program_*.rs` names its files of tests, so that the
+# library is linked into a few programs.
+[[test]]
+name = "requests"
+path = "tests/program_requests.rs"
+
+[[test]]
+name = "nets_on_the_wire"
+path = "tests/program_nets_on_the_wire.rs"
+
+[[test]]
+name = "firings_on_the_wire"
+path = "tests/program_firings_on_the_wire.rs"
+
+# These two start the example as a process, which may inherit a socket or a
+# pipe that another test of the same program has open at that moment, and so
+# keep a port the tests of `host.rs` then find taken.
+[[test]]
+name = "process"
+path = "tests/process.rs"
+
+[[test]]
+name = "transcripts"
+path = "tests/transcripts.rs"
+
+# Expects a type's path that starts with the program's name.
+[[test]]
+name = "owner"
+path = "tests/owner.rs"
+
+# A long run of random nets, which `just proptest` runs alone.
+[[test]]
+name = "proptest"
+path = "tests/proptest.rs"
 
 # The many-nets benchmark of `dev-docs/BENCHMARK.md`, which
 # `just bench-many-nets` runs in release mode: a program of its own, timed

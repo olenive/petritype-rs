@@ -15,9 +15,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::picking_calls;
 use petritype::drivers::{self, Limits, Mode};
-#[path = "support/picking_calls.rs"]
-mod picking_calls;
 
 use picking_calls::{Asked, FAILS, GOES_BACK, READ, SHORT, WAITING, net_of};
 

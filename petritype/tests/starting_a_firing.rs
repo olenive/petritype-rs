@@ -11,7 +11,7 @@ use petritype::{
     Event, FailureKind, Firing, Lent, Net, NetBuilder, Outcome, PlaceRef, TakeArc, TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 
 /// `Inbox -Work-> Out` with one token, the transition function waiting at

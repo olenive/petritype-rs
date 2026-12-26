@@ -8,9 +8,7 @@ use petritype::{ArcInfo, Lent, Net, NetBuilder, PlaceId, Reach, TakeArc};
 use petritype_layout::{ArrowEnd, Bounds, Direction, GhostSide, Layout, LayoutNode, Point};
 use petritype_runner::Params;
 
-#[path = "../../petritype-runner/examples/parcel_runner/nets.rs"]
-#[allow(dead_code, unreachable_pub)]
-mod nets;
+use crate::nets;
 
 /// Each conformance net of the runner's example, by its name.
 fn conformance() -> Vec<(&'static str, Net)> {

@@ -14,7 +14,7 @@ use petritype::{
     Stepping, TakeArc,
 };
 
-mod support;
+use crate::support;
 use support::held::{BY_ITS_TOKEN, HOW, Holds, How, MINUTE, What, Yard, begin, nine, till};
 
 const PASSED: &str = "firing 1 of transition \"Charge\" had not landed by its net-time deadline, \

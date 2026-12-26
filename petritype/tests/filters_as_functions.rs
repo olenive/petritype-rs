@@ -8,7 +8,7 @@ use petritype::{
     ReadArc, ResetArc, SurveyArc, TakeArc,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 #[derive(Debug, Clone, PartialEq)]

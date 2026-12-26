@@ -10,6 +10,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# The test programs are the ones listed below, and no other file is one.
+autotests = false
 
 [dependencies]
 petritype = { path = "../petritype", version = "0.5.0" }
+
+# The test programs. Each `program_*.rs` names its files of tests, so that the
+# library is linked into a few programs.
+[[test]]
+name = "drawing"
+path = "tests/program_drawing.rs"

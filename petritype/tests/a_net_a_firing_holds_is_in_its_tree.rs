@@ -15,7 +15,7 @@ use petritype::{
     TakeArc, Timing, Waiting,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Gate, Returns};
 
 const MINUTE: Duration = Duration::from_secs(60);

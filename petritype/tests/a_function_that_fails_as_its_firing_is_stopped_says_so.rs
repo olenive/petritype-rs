@@ -31,7 +31,7 @@ use petritype::{
     TransitionId,
 };
 
-mod support;
+use crate::support;
 use support::executors::{ByHand, Signal};
 use support::gate::{Gate, PATIENCE, Returns};
 

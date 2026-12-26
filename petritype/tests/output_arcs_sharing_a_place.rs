@@ -21,7 +21,7 @@ use petritype::{
     PlaceRef, Placement, PlacementFunction, ResetArc, Routed, TakeArc, TokenId,
 };
 
-mod support;
+use crate::support;
 use support::Waiting;
 
 /// The values a place holds, in queue order.

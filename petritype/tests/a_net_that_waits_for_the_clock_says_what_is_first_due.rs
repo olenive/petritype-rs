@@ -27,7 +27,7 @@ use petritype::{
     TakeArc, TieBreak, Timing, TransitionBuilder, TransitionId, Waiting,
 };
 
-mod support;
+use crate::support;
 use support::gate::{PATIENCE, within_patience};
 
 /// 2027-01-15T08:00:00Z.

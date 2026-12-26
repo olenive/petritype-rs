@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 
 use petritype::{Clock, Firing, Launch, ManualTime, Net, NetBuilder, Timing, TransitionId};
 
-mod support;
+use crate::support;
 use support::gate::{Gate, InTurn};
 
 /// 2027-01-15T09:00:00Z.

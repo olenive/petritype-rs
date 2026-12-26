@@ -18,7 +18,7 @@ use petritype::{
     ReadArc, Stepping, TakeArc, Timing, TransitionBuilder, TransitionId, Waiting,
 };
 
-mod support;
+use crate::support;
 use support::gate::{Deadline, Gate, PATIENCE, within_patience};
 
 /// 2027-01-15T09:00:00Z.

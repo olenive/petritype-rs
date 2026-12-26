@@ -13,7 +13,7 @@ use petritype::{
     SubnetRef, TakeArc, Timing, Waiting,
 };
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 
 const ENDS: &str = "until it lands, fails for good or is cancelled";

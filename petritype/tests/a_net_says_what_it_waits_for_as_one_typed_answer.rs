@@ -21,7 +21,7 @@ use petritype::{
     TransitionBuilder, TransitionId, Waiting,
 };
 
-mod support;
+use crate::support;
 use support::gate::Gate;
 
 /// 2027-01-15T08:00:00Z.

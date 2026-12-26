@@ -19,16 +19,53 @@ what each part must settle when it is specified.
 - **No aliases**: an old name goes when its new one lands.
 - **Nothing is merged, pushed, tagged or published without the owner's word.**
 
+## The parts
+
+| Part | What |
+|---|---|
+| 5. Quantitative places | Places that hold a whole or real number in place of a bag of tokens; arcs that move an amount or read it without taking (read, inhibitor and survey arcs, which rates will need, `FUTURE.md`). With them (the owner): an example net in the libraries, a reaction whose gas dissolves or escapes according to the room left, written to teach how such a transition works; the viewer drawing a quantitative place as a level that fills; and user documentation saying plainly that the binding function holds the logic and only calculates, that the engine does the moving, and that a transition function is only for something extra |
+| 6. Nets inside nets | A net's id as its address; events and order per net; autonomous and driven nets, the one rotation and the `quiescent` key in place of the four stepping rules; port directions |
+| 7. Definitions | A definition derived from code, reported, and accepted as data; registered names; templates and net instances; the initial marking; whether a type travels, and its schema; the drawing document |
+| 8. Operations | The rest of the wire: `create`, `replace`, `discard`, `list`; `subscribe`; `inject` and `remove`; `save`, `restore`, `duplicate`; the one list of refusals |
+| 9. Release | The viewer brought fully into line, examples and notebooks rewritten, the documents shrunk to what the code does not say, the people who depend on the libraries told |
+
+The binding function, on which quantitative places rest, is built
+(`rules/enabling.md` 16 to 23).
+
 ## The order
 
-| Part | What | Why here |
+Agreed with the owner on 2026-12-26. **The release waits for parts 5 to
+8 whole: no tag in between, and no smaller cut of the wire as a stopping
+point.** Finished pieces land on `main`. The parts are not built one after
+another, because they depend on each other less, and otherwise, than
+their numbers suggest:
+
+- Quantitative places, nets inside nets, and net ids with the events are
+  three lines of work that meet only at definitions. Nothing in part 6
+  needs quantitative places; of part 8 only `create` from a definition and
+  `replace` need part 7; the shape of events needs net ids and nothing
+  else of part 6.
+- Quantitative places and nets inside nets edit the same files of the
+  Python and Rust libraries, so they go one after the other.
+- A change to the wire made before the new shape of events is made twice:
+  in the recordings, `PROTOCOL.md`, three libraries and the viewer.
+
+| Stage | What | Why here |
 |---|---|---|
-| The binding function | A transition's function that decides what a firing takes, seeing its input and output places (`API_MODEL.md`, "A transition's three functions"). One function for token places and quantitative places alike, in place of the amounts function first planned for quantitative places | Quantitative places rest on it. The firing benchmark (`BENCHMARK.md`) is taken before it, since it changes the path every firing takes |
-| 5. Quantitative places | Places that hold a whole or real number in place of a bag of tokens; arcs that move an amount or read it without taking (read, inhibitor and survey arcs, which rates will need, `FUTURE.md`). With them (the owner): an example net in both libraries, a reaction whose gas dissolves or escapes according to the room left, written to teach how such a transition works; the viewer drawing a quantitative place as a level that fills; and user documentation saying plainly that the binding function holds the logic and only calculates, that the engine does the moving, and that a transition function is only for something extra | Definitions and Operations are then written once with these places in them |
-| 6. Nets inside nets | A net's id as its address; events and order per net; autonomous and driven nets, the one rotation and the `quiescent` key in place of the four stepping rules; port directions | Rests on the firing, places and reach already built |
-| 7. Definitions | A definition derived from code, reported, and accepted as data; registered names; templates and net instances; the initial marking; whether a type travels, and its schema; the drawing document | Needs the final shape of arcs and places |
-| 8. Operations | The rest of the wire: `create`, `replace`, `discard`, `list`; `subscribe`; `inject` and `remove`; `save`, `restore`, `duplicate`; the one list of refusals | Needs everything before it |
-| 9. Release | The viewer brought fully into line, examples and notebooks rewritten, the documents shrunk to what the code does not say, the people who depend on the libraries told | Last |
+| 1 | Quantitative places in the libraries: writes from outside, saves, arcs, firings, batch firing. Python, then Rust; TypeScript follows piece by piece. The wire still refuses a net with such a place | Half built on branches that every other landing would force a rebase of |
+| 2 | Net ids in every library and for the loaded net on the wire; the new shape of events and `subscribe`; the renames, `remove`, the refusals and the split of `get_state`; then ids as the only addresses | Every later change to the wire is written once |
+| 3 | Nets inside nets: `quiescent` and the event for changed keys; autonomous and driven nets, the one rotation, the four stepping rules gone; `step` in every autonomous net and a started net run by maximal steps; a read arc on a subnet place; port directions | The largest change of behaviour: a net with nets inside may fire in another order |
+| 4 | Quantitative places inside nets, on the wire, in the recordings, the drawing and the viewer; the teaching example | After 2, so the wire is written once; after 3, whose rules the piece on nets inside nets rests on |
+| 5 | Definitions: one registry as a value, a definition derived and reported, then accepted as data, with the initial marking kept | Needs the final shape of arcs, places, autonomous nets and port directions |
+| 6 | The rest of the wire: several nets in a runner; `save`, `restore` and `duplicate` with the clock, the waits and whose turn it is; the record of events; `create` from a definition and `replace`; the thread limit across nets | The save's form changes here for the last time, after parts 5 and 6 have changed it |
+| 7 | The release (part 9) | Last |
+
+Making a firing in a net inside an ordinary firing in flight needs
+nothing else and may go beside stage 1 where its files are free; the
+small items of part 7 (a Rust transition function's name, a control map
+as an outside writer, constants, one name for a parameter, a timing by
+name alone) may go between stages. TypeScript builds each stage after
+Python and Rust; the viewer changes in stages 2, 3, 4 and 6.
 
 ## What each part must settle
 

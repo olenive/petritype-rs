@@ -176,7 +176,7 @@ use crate::transition::{Amount, OutputRule, TransitionSlot};
 /// or reals, as the place's type is.
 ///
 /// `amount`, `minimum` and `capacity` may be below 0, at a quantitative
-/// place; no other figure may.
+/// place; no other figure may. Minus zero is kept as zero.
 ///
 /// A binding function is handed it as the arcs the engine picks leave the
 /// place: what they take there is gone from `amount`, and at a place with a
@@ -502,6 +502,21 @@ impl<Q: Quantity> LevelBuilder<Q> {
     /// In reals what is present and out may add up to a rounding step past
     /// the capacity, so that sum is not judged.
     pub fn build(self) -> Result<Level<Q>, LevelRefused<Q>> {
+        // As a place keeps them, minus zero as zero, before any is compared or
+        // told; one that is no number stays, to be refused.
+        let kept = |figure: Q| figure.settled().unwrap_or(figure);
+        let any_kept = |figure: Option<Q>| figure.map(kept);
+        let stated = Level {
+            amount: kept(self.stated.amount),
+            out: kept(self.stated.out),
+            coming: kept(self.stated.coming),
+            minimum: kept(self.stated.minimum),
+            capacity: any_kept(self.stated.capacity),
+            available: self.stated.available, // not read
+            room: any_kept(self.stated.room),
+            reading: any_kept(self.stated.reading),
+            tolerance: any_kept(self.stated.tolerance),
+        };
         let Level {
             amount,
             out,
@@ -511,16 +526,15 @@ impl<Q: Quantity> LevelBuilder<Q> {
             room,
             reading,
             ..
-        } = self.stated;
+        } = stated;
         // One worked out from a figure that is no number would be none either,
         // and refused beside it: 0 stands for it, which then judges nothing.
         let worked_out = |figure: Q| figure.settled().map_or(Q::ZERO, |_| figure);
         let level = Level {
-            available: self
-                .stated_available
+            available: any_kept(self.stated_available)
                 .unwrap_or_else(|| worked_out(available_of(amount, minimum, reading))),
             room: room.or_else(|| room_of(amount, out, coming, capacity).map(worked_out)),
-            ..self.stated
+            ..stated
         };
         let reasons = level.contradictions();
         if reasons.is_empty() {

@@ -8,6 +8,7 @@ mod support;
 mod a_batch_firing_does_its_transition_several_times;
 mod a_hand_made_level_agrees_with_itself;
 mod a_level_is_made_in_named_steps;
+mod a_level_made_by_hand_keeps_minus_zero_as_zero;
 mod a_level_tells_the_tolerance_of_its_place;
 mod a_net_has_a_clock;
 mod a_net_holds_quantitative_places;

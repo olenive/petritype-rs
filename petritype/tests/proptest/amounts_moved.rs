@@ -1,7 +1,7 @@
 //! Any story of reservations, landings, failures and writes at a quantitative
-//! place, against a plain reckoning: what may start starts and nothing else,
-//! the number is what landed work and writes come to, and at rest it never
-//! passes a limit.
+//! place, against a plain reckoning: what may start starts and nothing else, no
+//! take and no write leaves less than a firing reads, the number is what landed
+//! work and writes come to, and at rest it never passes a limit.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -32,34 +32,90 @@ fn acts() -> impl Strategy<Value = Vec<(Act, i64)>> {
     prop::collection::vec((act, 0..=20_i64), 0..=16)
 }
 
-/// Transition by transition, what it takes and what it puts, 0 for no such
-/// arc.
-fn moves() -> impl Strategy<Value = Vec<(i64, i64)>> {
-    let one = (0..=9_i64, 0..=9_i64).prop_filter("moves something", |&(t, p)| t + p > 0);
+/// What a transition does at the place: what it takes, puts and reads, 0 for no
+/// such arc, the least of its survey and the amount of its inhibitor arc.
+#[derive(Debug, Clone, Copy)]
+struct Move {
+    take: i64,
+    put: i64,
+    read: i64,
+    at_least: Option<i64>,
+    full: Option<i64>,
+}
+
+impl Move {
+    /// Whether some firing could do it at a place of this capacity: the build
+    /// refuses what none could.
+    fn could_fit(&self, capacity: i64) -> bool {
+        let least = self.at_least.unwrap_or(0).max(0);
+        self.read <= capacity && self.take + self.read + least <= capacity
+    }
+}
+
+fn moves() -> impl Strategy<Value = Vec<Move>> {
+    let amounts = (0..=9_i64, 0..=9_i64, 0..=9_i64);
+    let one = (
+        amounts,
+        prop::option::of(-9..=9_i64),
+        prop::option::of(1..=20_i64),
+    );
+    let one = one.prop_map(|((take, put, read), at_least, full)| Move {
+        take,
+        put,
+        read,
+        at_least,
+        full,
+    });
     prop::collection::vec(one, 1..=3)
 }
 
 /// The place as a reckoning keeps it: what is present, and what each firing
-/// under way took and puts, with its transition, by its id.
+/// under way does there, with its transition, by its id.
 #[derive(Debug, Clone)]
 struct Plain {
     present: i64,
     minimum: i64,
     capacity: Option<i64>,
-    under_way: BTreeMap<u64, (i64, i64, usize)>,
+    under_way: BTreeMap<u64, (Move, usize)>,
 }
 
 impl Plain {
     fn out(&self) -> i64 {
-        self.under_way.values().map(|(take, ..)| take).sum()
+        self.under_way.values().map(|(each, _)| each.take).sum()
     }
 
     fn coming(&self) -> i64 {
-        let coming = |&(take, put, _): &(i64, i64, usize)| (put - take).max(0);
+        let coming = |(each, _): &(Move, usize)| (each.put - each.take).max(0);
         self.under_way.values().map(coming).sum()
     }
 
-    fn fits(&self, take: i64, put: i64) -> bool {
+    /// The most a firing under way reads, 0 for none: no arc reads 0.
+    fn reading(&self) -> i64 {
+        let reads = self.under_way.values().map(|(each, _)| each.read);
+        reads.max().unwrap_or(0)
+    }
+
+    /// The firing that reads the most, the lowest id of several.
+    fn reads_most(&self) -> Option<u64> {
+        let most = self.reading();
+        let mut firings = self.under_way.iter();
+        firings.find_map(|(id, (each, _))| (each.read == most).then_some(*id))
+    }
+
+    /// Whether the arcs that move nothing are met, and the take leaves its own
+    /// firing's read.
+    fn met(&self, each: Move) -> bool {
+        let left = self.present - each.take;
+        (each.read == 0 || left >= each.read)
+            && each.at_least.is_none_or(|least| left - each.read >= least)
+            && each.full.is_none_or(|full| self.present < full)
+    }
+
+    fn leaves_what_is_read(&self, take: i64) -> bool {
+        take == 0 || self.reading() == 0 || self.present - take >= self.reading()
+    }
+
+    fn fits(&self, Move { take, put, .. }: Move) -> bool {
         if take > 0 && self.present - take < self.minimum {
             return false;
         }
@@ -68,23 +124,24 @@ impl Plain {
     }
 
     fn running(&self, at: usize) -> usize {
-        self.under_way.values().filter(|each| each.2 == at).count()
+        self.under_way.values().filter(|each| each.1 == at).count()
     }
 
-    fn start(&mut self, id: u64, (take, put): (i64, i64), at: usize) {
-        self.present -= take;
-        self.under_way.insert(id, (take, put, at));
+    fn start(&mut self, id: u64, each: Move, at: usize) {
+        self.present -= each.take;
+        self.under_way.insert(id, (each, at));
     }
 
     /// The enabling degree of the transition at `at`, counted one by one.
-    fn degree(&self, moves: (i64, i64), at: usize) -> usize {
+    fn degree(&self, each: Move, at: usize) -> usize {
         let mut ahead = self.clone();
         let room = 4 - self.running(at);
         (0..room)
             .take_while(|&more| {
-                let fits = ahead.fits(moves.0, moves.1);
+                let fits =
+                    ahead.met(each) && ahead.fits(each) && ahead.leaves_what_is_read(each.take);
                 if fits {
-                    ahead.start(u64::MAX - more as u64, moves, at);
+                    ahead.start(u64::MAX - more as u64, each, at);
                 }
                 fits
             })
@@ -92,12 +149,24 @@ impl Plain {
     }
 }
 
+/// Which reason a write is refused for.
+fn reason(refused: &NetError) -> &'static str {
+    match refused {
+        NetError::AmountPastCapacity { .. } => "full",
+        NetError::AmountBelowMinimum { .. } => "low",
+        NetError::AmountBeingRead { .. } => "read",
+        other => panic!("another refusal: {other}"),
+    }
+}
+
 /// The story at a place of `$number`, `$n` making its number of a whole one.
 macro_rules! story {
     ($number:ty, $n:expr, $minimum:expr, $span:expr, $start:expr, $moves:expr, $acts:expr) => {{
         let n: fn(i64) -> $number = $n;
-        let (moves, minimum): (&[(i64, i64)], i64) = ($moves, $minimum);
+        let (moves, minimum): (&[Move], i64) = ($moves, $minimum);
         let capacity: Option<i64> = $span.map(|span: i64| minimum + span);
+        let could = |each: &&Move| capacity.is_none_or(|capacity| each.could_fit(capacity));
+        let moves: Vec<Move> = moves.iter().filter(could).copied().collect();
         let mut plain = Plain {
             present: capacity.map_or($start, |capacity| capacity.min($start)),
             minimum,
@@ -114,7 +183,7 @@ macro_rules! story {
             b.capacity(vat, n(capacity));
         }
         let mut pumps = Vec::new();
-        for (at, &(take, put)) in moves.iter().enumerate() {
+        for (at, each) in moves.iter().enumerate() {
             let fails = Arc::clone(&fails);
             let pump = move |firing: FiringInfo| {
                 if fails.lock().unwrap().contains(&firing.id()) {
@@ -124,11 +193,20 @@ macro_rules! story {
             };
             let mut pump = b.transition(format!("T{at}"), (AskFiring,), (), pump);
             pump.waits_for_launch().auto_concurrency(4).inline();
-            if take > 0 {
-                pump.amount_arc(vat.take(n(take)).named("take"));
+            if each.take > 0 {
+                pump.amount_arc(vat.take(n(each.take)).named("take"));
             }
-            if put > 0 {
-                pump.amount_arc(vat.put(n(put)).named("put"));
+            if each.put > 0 {
+                pump.amount_arc(vat.put(n(each.put)).named("put"));
+            }
+            if each.read > 0 {
+                pump.amount_arc(vat.read(n(each.read)).named("read"));
+            }
+            if let Some(at_least) = each.at_least {
+                pump.amount_arc(vat.survey().at_least(n(at_least)).named("rest"));
+            }
+            if let Some(full) = each.full {
+                pump.amount_arc(vat.inhibit_from(n(full)).named("full"));
             }
             pumps.push(pump.id());
         }
@@ -136,12 +214,28 @@ macro_rules! story {
         for &(act, which) in $acts {
             match act {
                 Act::Reserve => {
-                    let at = which as usize % moves.len();
-                    let (take, put) = moves[at];
+                    let Some(at) = (which as usize).checked_rem(moves.len()) else {
+                        continue;
+                    };
+                    let each = moves[at];
+                    let status = net.transition_status(pumps[at]).unwrap();
                     let fired = net.fire(pumps[at]);
-                    if plain.fits(take, put) && plain.running(at) < 4 {
+                    let may = plain.met(each) && plain.fits(each) && plain.running(at) < 4;
+                    prop_assert_eq!(status.enabled, may);
+                    if may && !plain.leaves_what_is_read(each.take) {
+                        prop_assert_eq!(status.enabling_degree, 0, "it waits");
+                        let Err(NetError::AmountBeingRead { read_by, .. }) = fired else {
+                            panic!("a take that waits for a read is refused so");
+                        };
+                        prop_assert_eq!(read_by.firing.map(FiringId::get), plain.reads_most());
+                    } else if may {
                         let firing = fired.expect("it fits").expect("a named fire");
-                        plain.start(firing.id().get(), moves[at], at);
+                        plain.start(firing.id().get(), each, at);
+                        prop_assert!(
+                            each.take == 0
+                                || plain.reading() == 0
+                                || plain.present >= plain.reading()
+                        );
                     } else {
                         let refused = matches!(fired, Err(NetError::NotEnabled { .. }));
                         prop_assert!(refused, "it does not fit");
@@ -152,7 +246,8 @@ macro_rules! story {
                     let Some(&id) = ids.get(which as usize % ids.len().max(1)) else {
                         continue;
                     };
-                    let (take, put, _) = plain.under_way.remove(&id).expect("it is under way");
+                    let (Move { take, put, .. }, _) =
+                        plain.under_way.remove(&id).expect("it is under way");
                     let firing = FiringId::new(id);
                     if act == Act::Cancel {
                         net.cancel(firing).expect("it is reserved");
@@ -179,14 +274,18 @@ macro_rules! story {
                     let passes = capacity.is_some_and(|capacity| after + held > capacity);
                     let full = act != Act::Remove && passes;
                     let low = after < minimum && after < before;
-                    match written {
-                        Ok(()) => {
-                            prop_assert!(!full && !low);
-                            plain.present = after;
-                        }
-                        Err(NetError::AmountPastCapacity { .. }) => prop_assert!(full),
-                        Err(NetError::AmountBelowMinimum { .. }) => prop_assert!(low && !full),
-                        Err(other) => panic!("another refusal: {other}"),
+                    let reading = plain.reading();
+                    let read =
+                        reading > 0 && (act == Act::Set || act == Act::Remove && after < reading);
+                    let told: Vec<&str> = written.as_ref().err().map_or(Vec::new(), |refused| {
+                        refused.reasons().map(reason).collect()
+                    });
+                    let reasons = [("full", full), ("low", low), ("read", read)];
+                    let reasons = reasons.into_iter().filter(|(_, holds)| *holds);
+                    let reasons: Vec<&str> = reasons.map(|(reason, _)| reason).collect();
+                    prop_assert_eq!(told, reasons, "every reason");
+                    if written.is_ok() {
+                        plain.present = after;
                     }
                 }
             }
@@ -197,6 +296,8 @@ macro_rules! story {
             );
             let coming = capacity.map_or(0, |_| plain.coming());
             prop_assert_eq!(level.coming, n(coming));
+            let reading = Some(plain.reading()).filter(|reading| *reading > 0);
+            prop_assert_eq!(level.reading, reading.map(n));
             for (at, &pump) in pumps.iter().enumerate() {
                 let degree = net.transition_status(pump).unwrap().enabling_degree;
                 prop_assert_eq!(degree as usize, plain.degree(moves[at], at));

@@ -15,6 +15,7 @@ mod a_batch_firing_on_the_wire;
 mod a_binding_function_on_the_wire;
 mod a_net_a_firing_holds_is_in_the_loaded_net_s_tree;
 mod a_net_carried_on_the_wire_says_what_it_was_built_with;
+mod a_net_that_arrives_is_told_on_the_wire;
 mod a_net_with_a_binding_function;
 mod a_reach_tells_its_removal_on_the_wire;
 mod depot;

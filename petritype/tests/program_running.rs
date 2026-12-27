@@ -2,6 +2,7 @@
 
 mod support;
 
+mod a_net_that_arrives_is_told_as_it_stands;
 mod a_run_and_a_firing_that_holds_its_net;
 mod a_run_at_its_instant_says_what_it_waits_for_alike_on_either_clock;
 mod a_run_at_its_limit_on_launches_launches_the_tries_due;

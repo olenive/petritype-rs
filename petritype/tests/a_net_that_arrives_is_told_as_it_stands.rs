@@ -1,0 +1,524 @@
+//! A net that arrives inside an observed net is told as it stands, whichever
+//! net of it changed out of sight: itself, a net inside it, or one of its own
+//! by a firing around it (`rules/from-outside.md` 8). The first time all it
+//! holds is told, at every depth; one told of before, taken out, changed and put
+//! back says of itself that it is to be read again, and so does each net inside
+//! it that is not known.
+//!
+//! The cellar stands in the tavern, as its subnet or carried by a token there,
+//! and the tavern arrives on the road of an observed town. In each case the
+//! lines told are compared whole, and an observer that knows only what it is
+//! told ([`Notebook`]) knows what every net of the tavern holds.
+
+use std::sync::{Arc, Mutex};
+
+use petritype::{
+    Event, Lent, Net, NetBuilder, NetError, ObserverId, PlaceId, PlaceRef, QuantityRef, Reach,
+    Stepping, SubnetRef, TakeArc, TransitionId,
+};
+
+use crate::support::notebook::{Notebook, label, nets_inside};
+
+// ----- the nets --------------------------------------------------------------------
+
+/// What the cellar holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Tokens,
+    Amount,
+}
+
+/// How the cellar stands in the tavern.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum How {
+    Subnet,
+    Carried,
+}
+
+/// Who changes what the cellar holds, each by a firing that takes 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum By {
+    /// The cellar's own `Tap`.
+    Itself,
+    /// The tavern's `Pour`.
+    Around,
+    /// `Tap`, then `Pour`.
+    Both,
+}
+
+/// Each way a change is made, for each kind and standing it can be made in: a
+/// transition function changes no amount in a net it took.
+fn cases() -> Vec<(Kind, How, By)> {
+    let mut cases = Vec::new();
+    for kind in [Kind::Tokens, Kind::Amount] {
+        for how in [How::Subnet, How::Carried] {
+            for by in [By::Itself, By::Around, By::Both] {
+                if (kind, how) != (Kind::Amount, How::Carried) || by == By::Itself {
+                    cases.push((kind, how, by));
+                }
+            }
+        }
+    }
+    cases
+}
+
+/// A cellar: nine `Jobs`, or 9 in a `Keg`, and `Tap`, which takes 1.
+fn cellar(kind: Kind) -> Net {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    match kind {
+        Kind::Tokens => {
+            let jobs = b.place::<u32>("Jobs");
+            b.port(jobs);
+            b.seed(jobs, 0..9);
+            let job = (TakeArc::new(jobs).named("job"),);
+            b.transition("Tap", job, (), |_: Lent<u32>| ()).inline();
+        }
+        Kind::Amount => {
+            let keg = b.quantitative_place::<i64>("Keg");
+            b.port(keg);
+            b.seed_amount(keg, 9);
+            b.transition("Tap", (), (), || ())
+                .inline()
+                .amount_arc(keg.take(1).named("beer"));
+        }
+    }
+    b.build().expect("a cellar")
+}
+
+fn tap(cellar: &mut Net) {
+    let tap = cellar.transition_named("Tap").expect("a cellar has a tap");
+    cellar.fire(tap).expect("it can launch");
+}
+
+/// The ways into a tavern, which hold wherever it stands.
+#[derive(Debug, Clone, Copy)]
+struct Tavern {
+    how: How,
+    till: PlaceRef<u32>,
+    /// The subnet place, or the place of the token that carries the cellar.
+    cellar: PlaceId,
+    pour: Option<TransitionId>,
+}
+
+/// A tavern: a coin in the `Till`, the cellar `inside`, and `Pour`, which takes
+/// 1 of what the cellar holds: at the cellar's port, or in the net of the token
+/// it takes, which goes back to its place.
+fn around(inside: Net, kind: Kind, how: How) -> (Net, Tavern) {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let till = b.place::<u32>("Till");
+    b.seed(till, [7]);
+    let (cellar, pour) = match how {
+        How::Subnet => {
+            let cellar: SubnetRef = b.subnet_place("Cellar", inside);
+            let pour = match kind {
+                Kind::Tokens => {
+                    let jobs = b.port_of::<u32>(cellar, "Jobs");
+                    let job = (TakeArc::new(jobs).named("job"),);
+                    b.transition("Pour", job, (), |_: Lent<u32>| ())
+                        .inline()
+                        .id()
+                }
+                Kind::Amount => {
+                    let keg: QuantityRef<i64> = b.quantitative_port_of(cellar, "Keg");
+                    b.transition("Pour", (), (), || ())
+                        .inline()
+                        .amount_arc(keg.take(1).named("beer"))
+                        .id()
+                }
+            };
+            (cellar.id(), Some(pour))
+        }
+        How::Carried => {
+            let cellars = b.place_nested::<Net>("Cellar");
+            b.stepping(cellars, Stepping::Passive);
+            b.seed(cellars, [inside]);
+            let pour = (kind == Kind::Tokens).then(|| {
+                let taken = TakeArc::new(cellars)
+                    .reaching([Reach::new("Jobs").removes(1)])
+                    .named("cellar");
+                let back = cellars.named("same").passing_on("cellar");
+                b.transition("Pour", (taken,), (back,), |cellar: Lent<Net>| {
+                    let jobs = cellar.place_ref::<u32>("Jobs").expect("a cellar has jobs");
+                    let (oldest, _) = cellar.tokens(jobs.id()).next().expect("a job is left");
+                    cellar.net().remove(jobs, oldest)?;
+                    Ok::<_, NetError>((cellar.pass_on(),))
+                })
+                .inline()
+                .id()
+            });
+            (cellars.id(), pour)
+        }
+    };
+    let net = b.build().expect("a tavern");
+    let tavern = Tavern {
+        how,
+        till,
+        cellar,
+        pour,
+    };
+    (net, tavern)
+}
+
+fn tavern(kind: Kind, how: How) -> (Net, Tavern) {
+    around(cellar(kind), kind, how)
+}
+
+/// What `act` does in the cellar of the tavern `net`.
+fn inside<R>(net: &mut Net, tavern: &Tavern, act: impl FnOnce(&mut Net) -> R) -> R {
+    let went = match tavern.how {
+        How::Subnet => net.subnet_scope(tavern.cellar, act),
+        How::Carried => {
+            let (token, _) = net.tokens(tavern.cellar).next().expect("a cellar");
+            net.nested_scope(tavern.cellar, token, |nets| act(nets[0].1))
+        }
+    };
+    went.expect("nothing holds the cellar")
+}
+
+fn change(net: &mut Net, tavern: &Tavern, by: By) {
+    if by != By::Around {
+        inside(net, tavern, tap);
+    }
+    if by != By::Itself {
+        net.fire(tavern.pour).expect("it can launch");
+    }
+}
+
+/// How the place that holds the cellar's token is told, where one does.
+fn shelf(how: How) -> usize {
+    usize::from(how == How::Carried)
+}
+
+// ----- the town ----------------------------------------------------------------------
+
+/// What an observer was told since it was last asked, a line for each event, by the
+/// name of its net, and what it wrote down.
+#[derive(Default)]
+struct Told {
+    lines: Vec<String>,
+    notes: Notebook,
+}
+
+type Log = Arc<Mutex<Told>>;
+
+/// `event` of `net` in words: its kind and, where it has one, its place, after the
+/// net's name, which is that of its first place.
+fn line(event: &Event, net: &Net) -> String {
+    let (_, first) = net.places().next().expect("a net here has a place");
+    let named = match first.name {
+        "Jobs" | "Keg" => "cellar",
+        "Till" => "tavern",
+        "Floor" => "inn",
+        "Road" => "town",
+        other => other,
+    };
+    let what = match event {
+        Event::Added { place, .. } => format!("added {}", label(net, *place)),
+        Event::Removed { place, .. } => format!("removed {}", label(net, *place)),
+        Event::Mutated { place, .. } => format!("mutated {}", label(net, *place)),
+        Event::AmountAdded { place, amount, .. } => {
+            format!("amount added {} {amount}", label(net, *place))
+        }
+        Event::Launched { .. } => "launched".to_owned(),
+        Event::Landed { .. } => "landed".to_owned(),
+        Event::Resynced => "resynced".to_owned(),
+        other => format!("{other:?}"),
+    };
+    format!("{named}: {what}")
+}
+
+fn observed(net: &mut Net) -> (ObserverId, Log) {
+    let log = Log::default();
+    let kept = Arc::clone(&log);
+    let id = net.observe(move |event, _, net| {
+        let mut told = kept.lock().unwrap();
+        told.lines.push(line(event, net));
+        told.notes.write(event, net);
+    });
+    (id, log)
+}
+
+/// A town with a road, which an observer watches from the start.
+struct Town {
+    net: Net,
+    road: PlaceRef<Net>,
+    log: Log,
+}
+
+fn town() -> Town {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let road = b.place_nested::<Net>("Road");
+    b.stepping(road, Stepping::Passive);
+    b.port(road);
+    let mut net = b.build().expect("a town");
+    let (_, log) = observed(&mut net);
+    Town { net, road, log }
+}
+
+fn drained(log: &Log) -> Vec<String> {
+    std::mem::take(&mut log.lock().unwrap().lines)
+}
+
+/// The observer that wrote `log` knows what `net` and every net inside it holds.
+fn known(log: &Log, net: &Net) {
+    let wrong = log.lock().unwrap().notes.wrong(net);
+    assert!(wrong.is_empty(), "written down, and held: {wrong:?}");
+    nets_inside(net)
+        .into_iter()
+        .for_each(|inner| known(log, inner));
+}
+
+impl Town {
+    /// Puts `net` on the road: what is told beside its own token.
+    fn arrives(&mut self, net: Net) -> Vec<String> {
+        drained(&self.log);
+        self.net.put(self.road, net);
+        let mut told = drained(&self.log);
+        assert_eq!(told.remove(0), "town: added Road");
+        told
+    }
+
+    /// [`arrives`](Town::arrives), the observer knowing then what every net of the
+    /// tree holds.
+    fn is_told_all(&mut self, net: Net) -> Vec<String> {
+        let told = self.arrives(net);
+        self.knows_all();
+        told
+    }
+
+    fn knows_all(&self) {
+        nets_inside(&self.net)
+            .into_iter()
+            .for_each(|net| known(&self.log, net));
+    }
+
+    fn leaves(&mut self) -> Net {
+        let net = self.net.take(self.road, 1).pop().expect("on the road");
+        drained(&self.log);
+        net
+    }
+
+    /// The observer is told all of the tavern `net`, changed out of sight, which
+    /// leaves again.
+    fn told_of_once(&mut self, mut net: Net, tavern: &Tavern) -> Net {
+        net.put(tavern.till, 8);
+        let told = self.is_told_all(net);
+        assert!(!told.is_empty() && told.iter().all(|line| !line.contains("resynced")));
+        self.leaves()
+    }
+}
+
+fn lines(of: &[(&str, usize)]) -> Vec<String> {
+    let each = of.iter();
+    each.flat_map(|(line, times)| std::iter::repeat_n((*line).to_owned(), *times))
+        .collect()
+}
+
+/// All a tavern of one coin and its cellar hold, `left` of the nine there.
+fn contents(kind: Kind, how: How, left: usize) -> Vec<String> {
+    let mut told = lines(&[
+        ("tavern: added Till", 1),
+        ("tavern: added Cellar", shelf(how)),
+    ]);
+    match kind {
+        Kind::Tokens => told.extend(lines(&[("cellar: added Jobs", left)])),
+        Kind::Amount => told.push(format!("cellar: amount added Keg {left}")),
+    }
+    told
+}
+
+fn left(by: By) -> usize {
+    if by == By::Both { 7 } else { 8 }
+}
+
+// ----- the first time ------------------------------------------------------------------
+
+#[test]
+fn a_net_changed_out_of_sight_tells_all_it_and_the_nets_inside_it_hold() {
+    for (kind, how, by) in cases() {
+        let (mut net, tavern) = tavern(kind, how);
+        change(&mut net, &tavern, by);
+        let told = town().is_told_all(net);
+        assert_eq!(
+            told,
+            contents(kind, how, left(by)),
+            "{kind:?} {how:?} {by:?}"
+        );
+    }
+}
+
+#[test]
+fn one_that_takes_another_s_place_is_told_as_one_put_there() {
+    for (kind, how, by) in cases() {
+        let (mut net, ways) = tavern(kind, how);
+        change(&mut net, &ways, by);
+        let mut town = town();
+        let there = town.net.put(town.road, tavern(kind, how).0);
+        drained(&town.log);
+        town.net
+            .replace(town.road, there, net)
+            .expect("it is there");
+        let mut told = drained(&town.log);
+        assert_eq!(told.remove(0), "town: mutated Road");
+        assert_eq!(
+            told,
+            contents(kind, how, left(by)),
+            "{kind:?} {how:?} {by:?}"
+        );
+        town.knows_all();
+    }
+}
+
+#[test]
+fn one_a_firing_puts_out_is_told_as_one_put_there() {
+    for (kind, how, by) in cases() {
+        let (mut net, ways) = tavern(kind, how);
+        change(&mut net, &ways, by);
+        let built = Mutex::new(Some(net));
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let road = b.place_nested::<Net>("Road");
+        b.stepping(road, Stepping::Passive);
+        let orders = b.place::<String>("Orders");
+        b.seed(orders, ["a tavern".to_owned()]);
+        let order = (TakeArc::new(orders).named("order"),);
+        let build = b
+            .transition("Build", order, (road.named("tavern"),), {
+                move |_: Lent<String>| (built.lock().unwrap().take().expect("one order"),)
+            })
+            .inline()
+            .id();
+        let mut net = b.build().expect("a town");
+        let (_, log) = observed(&mut net);
+        net.fire(build).expect("it can launch");
+        let mut told = drained(&log);
+        assert_eq!(told.remove(0), "town: launched");
+        // The nets of a token a firing makes are told before its landing.
+        let landed = told.iter().position(|line| line == "town: landed");
+        told.remove(landed.expect("it landed"));
+        assert_eq!(
+            told,
+            contents(kind, how, left(by)),
+            "{kind:?} {how:?} {by:?}"
+        );
+        for on_the_road in nets_inside(&net) {
+            known(&log, on_the_road);
+        }
+    }
+}
+
+// ----- as it comes back ------------------------------------------------------------------
+
+#[test]
+fn one_that_did_not_change_tells_nothing() {
+    for (kind, how, _) in cases() {
+        let ((net, ways), mut town) = (tavern(kind, how), town());
+        assert!(town.arrives(net).is_empty(), "as it was built");
+        let net = town.leaves();
+        let net = town.told_of_once(net, &ways);
+        assert!(town.is_told_all(net).is_empty(), "as it was told");
+    }
+}
+
+#[test]
+fn what_was_told_as_it_happened_is_not_told_again() {
+    for (kind, how, by) in cases() {
+        let ((net, ways), mut town) = (tavern(kind, how), town());
+        let net = town.told_of_once(net, &ways);
+        town.arrives(net);
+        let (token, _) = town.net.tokens(town.road.id()).next().expect("on the road");
+        town.net
+            .nested_scope(town.road.id(), token, |nets| change(nets[0].1, &ways, by))
+            .expect("nothing holds it");
+        assert!(!drained(&town.log).is_empty());
+        town.knows_all();
+        let net = town.leaves();
+        assert!(town.is_told_all(net).is_empty(), "{kind:?} {how:?} {by:?}");
+    }
+}
+
+#[test]
+fn a_net_in_a_token_that_is_known_tells_nothing_as_the_one_around_it_comes_back() {
+    let ((net, ways), mut town) = (tavern(Kind::Tokens, How::Carried), town());
+    let mut net = town.told_of_once(net, &ways);
+    net.put(ways.till, 9);
+    assert_eq!(town.is_told_all(net), ["tavern: resynced"]);
+}
+
+#[test]
+fn one_that_was_empty_as_it_came_is_to_be_read_again_once_it_holds_something() {
+    let mut b = NetBuilder::new();
+    b.exposed();
+    let till = b.place::<u32>("Till");
+    b.seed(till, [7]);
+    let mut net = b.build().expect("a till");
+    net.take(till, 1);
+    let mut town = town();
+    assert!(town.is_told_all(net).is_empty(), "it holds nothing to tell");
+    let mut net = town.leaves();
+    net.put(till, 8);
+    assert_eq!(town.is_told_all(net), ["tavern: resynced"]);
+}
+
+// ----- an observer, or a record, of the net's own ------------------------------------------------
+
+/// Never told to the town, though its own observer or record heard all of it.
+#[test]
+fn one_heard_only_by_its_own_observer_or_record_is_told_whole() {
+    for a_record in [false, true] {
+        for (kind, how, by) in cases() {
+            let (mut net, ways) = tavern(kind, how);
+            if a_record {
+                net.record_events(true);
+            } else {
+                observed(&mut net);
+            }
+            change(&mut net, &ways, by);
+            assert_eq!(
+                town().is_told_all(net),
+                contents(kind, how, left(by)),
+                "{kind:?} {how:?} {by:?}, a record: {a_record}"
+            );
+        }
+    }
+}
+
+/// The tavern has an observer of its own, and no one watches the road at first.
+#[test]
+fn one_on_a_road_no_one_watched_is_told_whole_once_someone_does() {
+    for (kind, how, by) in cases() {
+        let ((mut net, ways), mut town) = (tavern(kind, how), town());
+        observed(&mut net);
+        let mut quiet = NetBuilder::new();
+        quiet.exposed();
+        let lane = quiet.place_nested::<Net>("Lane");
+        quiet.stepping(lane, Stepping::Passive);
+        let mut quiet = quiet.build().expect("a quiet town");
+        let there = quiet.put(lane, net);
+        quiet
+            .nested_scope(lane.id(), there, |nets| change(nets[0].1, &ways, by))
+            .expect("nothing holds it");
+        let net = quiet.take(lane, 1).pop().expect("the tavern");
+        assert_eq!(
+            town.is_told_all(net),
+            contents(kind, how, left(by)),
+            "{kind:?} {how:?} {by:?}"
+        );
+    }
+}
+
+// ----- told to another ------------------------------------------------------------------
+
+/// A net told to one observer, taken out unchanged and put under another tells
+/// nothing there.
+#[test]
+fn one_told_to_another_observer_and_unchanged_since_tells_nothing() {
+    for (kind, how, _) in cases() {
+        let ((net, ways), mut first) = (tavern(kind, how), town());
+        let net = first.told_of_once(net, &ways);
+        assert!(town().arrives(net).is_empty(), "{kind:?} {how:?}");
+    }
+}

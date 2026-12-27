@@ -1117,7 +1117,6 @@ impl Net {
         observation.said.clear();
         observation.pending.clear();
         observation.unlifted = 0;
-        observation.told = self.state_counter;
     }
 
     /// Tells the nets around, which lend this net what they observe it

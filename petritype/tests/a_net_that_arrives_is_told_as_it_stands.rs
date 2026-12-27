@@ -523,6 +523,23 @@ fn one_that_was_empty_as_it_came_is_to_be_read_again_once_it_holds_something() {
     assert_eq!(town.is_told_all(net), ["tavern: resynced"]);
 }
 
+// ----- a net told of that arrives inside another ----------------------------------------------
+
+/// A cellar changed before it was seeded into a tavern is taken out and arrives
+/// alone.
+#[test]
+fn a_net_changed_before_it_was_seeded_is_told_as_it_arrives_alone() {
+    let mut inside = cellar(Kind::Tokens);
+    tap(&mut inside);
+    let (mut net, _) = around(inside, Kind::Tokens, How::Carried);
+    let shelf = net.place_ref::<Net>("Cellar").expect("the shelf");
+    let alone = net.take(shelf, 1).pop().expect("the cellar");
+    assert_eq!(
+        town().is_told_all(alone),
+        lines(&[("cellar: added Jobs", 8)])
+    );
+}
+
 // ----- an observer, or a record, of the net's own ------------------------------------------------
 
 /// Never told to the town, though its own observer or record heard all of it.

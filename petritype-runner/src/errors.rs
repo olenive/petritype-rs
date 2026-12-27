@@ -82,6 +82,8 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // token's `Deserialize`, so each is the token that did not
             // decode.
             NetError::InvalidToken { .. } => ErrorCode::InvalidToken,
+            // An act on tokens where the place holds a number (§3).
+            NetError::QuantitativePlace { .. } => ErrorCode::QuantitativePlace,
             // A launch while a function the engine abandoned has not
             // returned (§6.3).
             NetError::FunctionStillRunning(_) => ErrorCode::FunctionStillRunning,
@@ -152,6 +154,7 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // be asked of a place it covers: the request's parameters are
             // wrong.
             FilterError::Shape(_) | FilterError::Refused(_) => ErrorCode::InvalidParams,
+            FilterError::QuantitativePlace(_) => ErrorCode::QuantitativePlace,
             // A port its subnet place does not have, or a port beside a
             // place that is no subnet place (PROTOCOL.md §12.7).
             FilterError::UnknownPlace(_) | FilterError::UnknownPort { .. } => {

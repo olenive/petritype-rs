@@ -439,6 +439,7 @@ impl Owner {
                 let target = self.target(args, method)?;
                 let view = self.view(&target)?;
                 let place_id = view.place(place, port)?;
+                translate::check_hold_tokens(view.net, &[place_id]).map_err(filter_error)?;
                 // Under the connection's filter the page is of the tokens it
                 // keeps, and `has_more` is relative to them (§13.4). A port
                 // is read in its subnet, under the subnet's filter (§12.7),
@@ -493,7 +494,10 @@ impl Owner {
                                     format!("in \"places\", {why}"),
                                 )
                             })?;
-                        Some(translate::place_ids(&names, view.net).map_err(filter_error)?)
+                        let places = translate::place_ids(&names, view.net);
+                        let places = places.map_err(filter_error)?;
+                        translate::check_hold_tokens(view.net, &places).map_err(filter_error)?;
+                        Some(places)
                     }
                     Some(_) => return Err(not_place_names()),
                 };

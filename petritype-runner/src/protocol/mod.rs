@@ -33,7 +33,10 @@ mod timing;
 mod topology;
 
 pub use address::{PathStep, PlaceName, parse_path};
-pub use amount::{Amount, AmountLimit, ArcAmount, PlaceQuantity, QuantityKind};
+pub use amount::{
+    Amount, AmountDoes, AmountLimit, ArcAmount, FiringAmount, Level, PlaceQuantity, QuantityKind,
+    WaitingAmount,
+};
 pub use binding_function::BindingFunction;
 pub use filter::Filter;
 pub use framing::{
@@ -52,9 +55,9 @@ pub use results::{
 };
 pub use state::{
     AbandonedFiring, Clock, ClockKind, Counts, HeldBack, Holder, InFlightFiring, InFlightToken,
-    InnerNet, LeftBehind, Limit, Marking, PlaceEntry, PlaceMarking, Progress, Rate, ReservedFiring,
-    RoomReserved, State, SubnetEntry, SubnetMarking, Token, TransitionState, Waiting, WaitingDue,
-    WaitingHolder, WaitingHolderState, WaitingKind, WaitingToken, WaitingUse,
+    InnerNet, LeftBehind, Limit, Marking, PlaceEntry, PlaceMarking, PortEntry, Progress, Rate,
+    ReservedFiring, RoomReserved, State, SubnetEntry, SubnetMarking, Token, TransitionState,
+    Waiting, WaitingDue, WaitingHolder, WaitingHolderState, WaitingKind, WaitingToken, WaitingUse,
 };
 pub use timing::{Timing, TimingArgument};
 pub use topology::{

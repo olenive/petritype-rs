@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Does, FailureKind, Keys, OutrankedBy, PathStep, ThreadLimit, Topology};
+use super::{
+    Amount, Does, FailureKind, FiringAmount, Keys, Level, OutrankedBy, PathStep, ThreadLimit,
+    Topology, WaitingAmount,
+};
 
 /// The answer to `get_state` (PROTOCOL.md §5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -104,6 +107,10 @@ pub struct Waiting {
     /// where the net whose state it is, at `path`, is itself held.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<WaitingToken>,
+    /// For a free token, what the transition would take of an amount that other
+    /// firings read too much of, in place of `token`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<WaitingAmount>,
     /// For a free token, what the transition would do with it.
     #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
     pub token_use: Option<WaitingUse>,
@@ -373,8 +380,10 @@ pub struct TransitionState {
 /// Why a transition that has the tokens for a firing is not enabled, when
 /// a limit alone keeps it so, as its state and its entry in an
 /// `enabled` tell it (PROTOCOL.md §5.2): which limit, the transition's arc
-/// whose limit it is, and the place. It carries no numbers: the marking and
-/// the topology hold them.
+/// whose limit it is, and the place. It carries no numbers of a place of tokens:
+/// the marking and the topology hold them. At a quantitative place it carries
+/// `asked` and `had`, `rounding` where rounding alone stands between the two, and
+/// every further reason in `also`.
 ///
 /// `arc` is the input arc for a minimum or for its own most, the output arc for room, and the
 /// input arc that reaches for room in a net its token carries. A place of
@@ -382,7 +391,7 @@ pub struct TransitionState {
 /// with `port` for a port of a subnet place; a place of a net a token
 /// carries by that net's `nested_id` and the place's name there, the net
 /// of the oldest token the arc would otherwise take.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeldBack {
     /// Which limit.
     pub limit: Limit,
@@ -396,7 +405,24 @@ pub struct HeldBack {
     /// The nested id of the net a token carries that the place is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested_id: Option<String>,
+    /// At a quantitative place, the amount asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Amount>,
+    /// The figure it was compared with: what the minimum or a read leaves, the
+    /// room, or the arc's own most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub had: Option<Amount>,
+    /// Whether rounding alone stands between the two; written only when it does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rounding: bool,
+    /// Every further reason the same take does not fit, in the same form; written
+    /// only when there are some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<HeldBack>,
 }
+
+/// Its numbers are finite, so it is equal to itself.
+impl Eq for HeldBack {}
 
 /// Which limit a [`HeldBack`] or a [`LeftBehind`] names: a place's, or, in a
 /// `HeldBack` alone, an arc's own.
@@ -411,8 +437,13 @@ pub enum Limit {
     /// `"room"`: the room under the place's capacity.
     Room,
     /// `"at_most"`: an input arc's own most, which its binding function's
-    /// answer is above.
+    /// answer is above; of an amount, an output arc's too.
     AtMost,
+    /// `"read"`: what other firings read of a quantitative place.
+    Read,
+    /// `"own_read"`: what the transition itself reads there, in a `HeldBack`'s
+    /// `also` alone.
+    OwnRead,
     /// A word this version does not know, written back unchanged.
     #[serde(untagged)]
     Other(String),
@@ -488,6 +519,11 @@ pub struct ReservedFiring {
     /// a firing alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub times: Option<u64>,
+    /// What it moves and reads at quantitative places, what it takes, then what it
+    /// reads, then what it puts, each as declared, with no level; written only when
+    /// there is some (§5.2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amounts: Vec<FiringAmount>,
     /// Whether its cancel was asked and it has not ended: `true` on the wire
     /// once it was, the key absent otherwise (§6.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -533,6 +569,11 @@ pub struct InFlightFiring {
     /// asked; written for a firing between tries alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_try_at: Option<String>,
+    /// What it moves and reads at quantitative places, what it takes, then what it
+    /// reads, then what it puts, each as declared, with no level; written only when
+    /// there is some (§5.2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub amounts: Vec<FiringAmount>,
     /// Whether its cancel was asked and it has not ended: `true` on the wire
     /// once it was, the key absent otherwise (§6.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -576,6 +617,19 @@ pub enum PlaceEntry {
     Tokens(PlaceMarking),
     /// A subnet place's `{subnet, ports}`.
     Subnet(SubnetMarking),
+    /// A quantitative place's level.
+    Amount(Level),
+}
+
+/// A port's entry in a [`SubnetMarking`]: what a place of its kind has in a
+/// [`Marking`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PortEntry {
+    /// Its tokens.
+    Tokens(PlaceMarking),
+    /// Its level, where it is a quantitative place.
+    Amount(Level),
 }
 
 /// A subnet place's entry in a [`Marking`] (PROTOCOL.md §12.7).
@@ -583,8 +637,8 @@ pub enum PlaceEntry {
 pub struct SubnetMarking {
     /// Its subnet, as a token's `nets[]` entry names a net, without `name`.
     pub subnet: SubnetEntry,
-    /// Each port's tokens, by the port's name, as a place gives them.
-    pub ports: BTreeMap<String, PlaceMarking>,
+    /// Each port's tokens, or its level, by the port's name, as a place gives them.
+    pub ports: BTreeMap<String, PortEntry>,
 }
 
 /// The subnet of a subnet place, as its [`SubnetMarking`] names it.
@@ -902,13 +956,13 @@ mod tests {
             },
             ports: BTreeMap::from([(
                 "Lobby".to_owned(),
-                PlaceMarking {
+                PortEntry::Tokens(PlaceMarking {
                     count: 1,
                     out: None,
                     coming: None,
                     matching: None,
                     tokens: Vec::new(),
-                },
+                }),
             )]),
         });
         let value = to_value(&entry);
@@ -1104,6 +1158,7 @@ mod tests {
                 left_behind: Vec::new(),
                 times: None,
                 cancel_asked: false,
+                amounts: Vec::new(),
             }],
             in_flight: vec![InFlightFiring {
                 deadline_at: None,
@@ -1117,6 +1172,7 @@ mod tests {
                 try_number: None,
                 next_try_at: None,
                 cancel_asked: false,
+                amounts: Vec::new(),
             }],
             between_tries: Vec::new(),
             counts: Counts {

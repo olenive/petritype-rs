@@ -548,9 +548,6 @@ impl Owner {
     pub(super) fn state(&self, target: &Target, token_limit: usize) -> Result<State, RpcError> {
         let view = self.view(target)?;
         let net = view.net;
-        // A net a host serves, or one that arrived since the load.
-        net.check_sent_over_the_wire()
-            .map_err(|refused| RpcError::core(CoreError::Net(&refused)))?;
         // Each priority as its binding gives it, left out where there is
         // none and where it cannot be told (§5.2): a function that panics or
         // answers what is not a finite number, whose transition is then
@@ -589,15 +586,21 @@ impl Owner {
                         waiting_for_free_token: enabling.waiting_for_free_token,
                         firable: enabling.firable,
                         waiting_for_thread,
-                        reserved: view
-                            .names
-                            .reserved(t.id, &reserved, |token| view.in_flight_entry(token)),
-                        in_flight: view
-                            .names
-                            .in_flight(t.id, &in_flight, |token| view.in_flight_entry(token)),
-                        between_tries: view
-                            .names
-                            .between_tries(t.id, &between, |token| view.in_flight_entry(token)),
+                        reserved: view.names.reserved(
+                            t.id,
+                            &reserved,
+                            (net, |token| view.in_flight_entry(token)),
+                        ),
+                        in_flight: view.names.in_flight(
+                            t.id,
+                            &in_flight,
+                            (net, |token| view.in_flight_entry(token)),
+                        ),
+                        between_tries: view.names.between_tries(
+                            t.id,
+                            &between,
+                            (net, |token| view.in_flight_entry(token)),
+                        ),
                         counts: net.transition_counts(t.id).into(),
                         priority: status.priority,
                         outranked_by: enabling.outranked_by,
@@ -640,6 +643,10 @@ impl Owner {
                         .iter()
                         .filter_map(|&(window, _)| Some((window, view.port(window)?)))
                         .map(|(window, port)| {
+                            if let Some(level) = port.net.any_level(port.place) {
+                                let level = protocol::Level::of(level);
+                                return (port.name, protocol::PortEntry::Amount(level));
+                            }
                             let (count, matching, tokens) = port.page(0, token_limit);
                             // A port is one place, counted once for both
                             // nets: the subnet reads it.
@@ -652,7 +659,7 @@ impl Owner {
                                 matching,
                                 tokens,
                             };
-                            (port.name, marking)
+                            (port.name, protocol::PortEntry::Tokens(marking))
                         })
                         .collect();
                     let entry = SubnetMarking {
@@ -666,6 +673,11 @@ impl Owner {
                         ports,
                     };
                     return (p.name.clone(), PlaceEntry::Subnet(entry));
+                }
+                // A connection's filter is of tokens, and hides no number (§5.3).
+                if let Some(level) = net.any_level(p.id) {
+                    let level = protocol::Level::of(level);
+                    return (p.name.clone(), PlaceEntry::Amount(level));
                 }
                 let held = view.held(p.id);
                 let told: (translate::Holders<'_>, translate::Stamps<'_>) =

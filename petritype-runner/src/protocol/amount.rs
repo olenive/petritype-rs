@@ -179,6 +179,101 @@ impl Serialize for ArcAmount {
     }
 }
 
+/// What a quantitative place holds, its **level** (PROTOCOL.md §5.3): its entry in
+/// a marking, and what each line that changes it tells it is left with, so that a
+/// reader replaces the level it has and never adds or subtracts. Each is a number of
+/// the place's kind, and a port's counts the firings of both nets.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Level {
+    /// What is present.
+    pub amount: Amount,
+    /// What firings reserved, in flight or between tries took from it.
+    pub out: Amount,
+    /// The room they reserved in it beyond that; written exactly for a place that
+    /// declares a capacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coming: Option<Amount>,
+    /// The most that one of them reads there; absent where none does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<Amount>,
+}
+
+/// Its numbers are finite, so it is equal to itself.
+impl Eq for Level {}
+
+impl Level {
+    /// The wire's form of a level as the net has it.
+    pub fn of(level: petritype::AnyLevel) -> Level {
+        fn of<Q: Copy>(level: petritype::Level<Q>, amount: impl Fn(Q) -> Amount) -> Level {
+            Level {
+                amount: amount(level.amount),
+                out: amount(level.out),
+                coming: level.capacity.map(|_| amount(level.coming)),
+                reading: level.reading.map(amount),
+            }
+        }
+        match level {
+            petritype::AnyLevel::Whole(level) => of(level, Amount::Whole),
+            petritype::AnyLevel::Real(level) => of(level, Amount::Real),
+        }
+    }
+}
+
+/// An amount a firing moves along one arc, or reads and holds until it ends
+/// (PROTOCOL.md §5.2, §7.1, §8): a batch firing's whole amount, every time counted;
+/// and of one left to the transition function the most, for which room is kept,
+/// until the firing lands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FiringAmount {
+    /// The arc's name.
+    pub arc: String,
+    /// The quantitative place, or the subnet place of a port.
+    pub place: String,
+    /// The port of the subnet place `place`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// Whether the firing takes it, reads it or puts it.
+    pub does: AmountDoes,
+    /// How much.
+    pub amount: Amount,
+    /// What the place holds once the line's change is done: written in a line and in
+    /// an answer's landed firing, and neither in a state nor in the log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
+}
+
+/// Its numbers are finite, so it is equal to itself.
+impl Eq for FiringAmount {}
+
+/// What a firing does with a [`FiringAmount`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AmountDoes {
+    /// Takes it.
+    Take,
+    /// Reads it, and holds it until it ends.
+    Read,
+    /// Puts it.
+    Put,
+}
+
+/// The amount a [`Waiting`](super::Waiting) of kind `free_token` names in place of a
+/// token (PROTOCOL.md §5): what a transition would take, once what others read there
+/// ends.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaitingAmount {
+    /// The quantitative place, or the subnet place whose port it is.
+    pub place: String,
+    /// The port, for an amount at one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// How much it would take.
+    pub amount: Amount,
+}
+
+/// Its number is finite, so it is equal to itself.
+impl Eq for WaitingAmount {}
+
 /// What an arc does where it stands, as far as its amount goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Moves {

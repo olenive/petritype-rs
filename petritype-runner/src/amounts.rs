@@ -3,7 +3,10 @@
 
 use std::collections::HashMap;
 
-use petritype::{AmountArcDoes, AmountArcInfo, AnyLevel, BindingBound, Net, PlaceId};
+use petritype::{
+    AmountArcDoes, AmountArcInfo, AnyLevel, BindingBound, FiringId, Net, NotEnabledReason, PlaceId,
+    TransitionId,
+};
 
 use crate::protocol::{self, Amount, ArcAmount, PlaceQuantity, QuantityKind};
 use crate::translate::Names;
@@ -104,6 +107,125 @@ fn amount_of(arc: AmountArcInfo) -> ArcAmount {
             at_most: arc.at_most,
         },
     }
+}
+
+/// What the firing `by` of `transition` of `net`, reserved, in flight or between tries,
+/// moves and reads, as its entry in a state lists it (§5.2).
+pub(crate) fn under_way(
+    net: &Net,
+    names: &Names,
+    transition: TransitionId,
+    by: FiringId,
+) -> Vec<protocol::FiringAmount> {
+    without_levels(moved(names, &net.amounts_under_way(transition, by)))
+}
+
+/// `amounts`, what a firing moves and reads, each with what its place holds, as a
+/// line tells them (§7.1).
+pub(crate) fn moved(
+    names: &Names,
+    amounts: &[petritype::FiringAmount],
+) -> Vec<protocol::FiringAmount> {
+    let of = |each: &petritype::FiringAmount| {
+        let (place, port) = names.split(each.place);
+        protocol::FiringAmount {
+            arc: each.arc.clone(),
+            place,
+            port,
+            does: match each.does {
+                petritype::AmountDoes::Take => protocol::AmountDoes::Take,
+                petritype::AmountDoes::Read => protocol::AmountDoes::Read,
+                petritype::AmountDoes::Put => protocol::AmountDoes::Put,
+            },
+            amount: each.amount,
+            level: Some(protocol::Level::of(each.level)),
+        }
+    };
+    amounts.iter().map(of).collect()
+}
+
+/// `amounts` without what their places hold, which a state's marking says and a log
+/// entry leaves out (§5.2, §8).
+pub(crate) fn without_levels(
+    mut amounts: Vec<protocol::FiringAmount>,
+) -> Vec<protocol::FiringAmount> {
+    for each in &mut amounts {
+        each.level = None;
+    }
+    amounts
+}
+
+/// `reason` where it is a limit met by an amount, with its numbers (§5.2); `None` for
+/// any other.
+pub(crate) fn held_back(names: &Names, reason: &NotEnabledReason) -> Option<protocol::HeldBack> {
+    use NotEnabledReason as Why;
+    use protocol::Limit;
+    let (limit, also) = match reason {
+        Why::AmountKeepsMinimum { also, .. } => (Limit::Minimum, also.as_slice()),
+        Why::NoRoomForAmount { .. } => (Limit::Room, &[][..]),
+        Why::AmountAtMost { .. } => (Limit::AtMost, &[][..]),
+        Why::AmountRead { .. } => (Limit::Read, &[][..]),
+        Why::AmountOwnRead { .. } => (Limit::OwnRead, &[][..]),
+        _ => return None,
+    };
+    let (Why::AmountKeepsMinimum {
+        arc,
+        place,
+        asked,
+        had,
+        rounding,
+        ..
+    }
+    | Why::NoRoomForAmount {
+        arc,
+        place,
+        asked,
+        had,
+        rounding,
+        ..
+    }
+    | Why::AmountAtMost {
+        arc,
+        place,
+        asked,
+        had,
+        rounding,
+        ..
+    }
+    | Why::AmountRead {
+        arc,
+        place,
+        asked,
+        had,
+        rounding,
+        ..
+    }
+    | Why::AmountOwnRead {
+        arc,
+        place,
+        asked,
+        had,
+        rounding,
+        ..
+    }) = reason
+    else {
+        return None;
+    };
+    let (place, port) = names.split(*place);
+    Some(protocol::HeldBack {
+        limit,
+        arc: arc.clone(),
+        place,
+        port,
+        nested_id: None,
+        asked: Some(*asked),
+        had: Some(*had),
+        rounding: *rounding,
+        also: also
+            .iter()
+            .filter_map(|why| held_back(names, why))
+            .collect(),
+    })
 }
 
 #[cfg(test)]

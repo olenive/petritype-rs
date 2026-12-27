@@ -213,6 +213,10 @@ pub enum ErrorCode {
     NotSerializable,
     /// The JSON did not decode to the place's type.
     InvalidToken,
+    /// An act on tokens at a quantitative place, which holds a number (§3, §5.1): an
+    /// `inject` of a token, a press's command, or a request for tokens that names it
+    /// (§13.3). Told alone.
+    QuantitativePlace,
     /// This runtime cannot do this.
     Unsupported,
     /// `press` named a control the net does not declare.
@@ -323,6 +327,7 @@ impl ErrorCode {
             ErrorCode::UnknownToken => "unknown_token",
             ErrorCode::NotSerializable => "not_serializable",
             ErrorCode::InvalidToken => "invalid_token",
+            ErrorCode::QuantitativePlace => "quantitative_place",
             ErrorCode::Unsupported => "unsupported",
             ErrorCode::UnknownControl => "unknown_control",
             ErrorCode::EncapsulatedNet => "encapsulated_net",
@@ -518,6 +523,7 @@ mod tests {
             ErrorCode::UnknownToken,
             ErrorCode::NotSerializable,
             ErrorCode::InvalidToken,
+            ErrorCode::QuantitativePlace,
             ErrorCode::Unsupported,
             ErrorCode::UnknownControl,
             ErrorCode::EncapsulatedNet,

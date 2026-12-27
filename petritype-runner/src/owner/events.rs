@@ -11,6 +11,7 @@ use petritype::{
     TransitionId, TransitionStatus,
 };
 
+use crate::amounts;
 use crate::projection::{Lens, Seen, SubnetLens};
 use crate::protocol::{self, EnabledTransitions, Enabling, HiddenKind, Notification};
 use crate::time::iso8601;
@@ -283,7 +284,8 @@ pub(super) fn enablings(net: &Net, names: &Names, room: &Room) -> Vec<(String, E
 /// outranks it, whether its guard or a filter failed, whether its binding
 /// function failed, whether its priority function failed, a timed one's
 /// wait, and what a place's limit alone holds it back by, told only of a
-/// transition an arc of which touches a limit (PROTOCOL.md §5.2); not yet
+/// transition an arc of which touches a limit, and of any limit an amount meets, its
+/// place's minimum of 0 included (PROTOCOL.md §5.2); not yet
 /// whether it waits for a thread. A guard that panics leaves its transition
 /// `enabling_failed`, a binding function that fails `binding_failed`, not
 /// enabled, or where it stopped the count of the enabling degree enabled
@@ -311,11 +313,12 @@ pub(super) fn enabling(
         enabled_since: status.enabled_since.map(iso8601),
         due: status.due.map(iso8601),
         timing_failed: status.timing_failed,
-        held_back: status
-            .held_back
-            .as_ref()
-            .filter(|_| names.is_limited(transition))
-            .and_then(|reason| names.held_back(reason)),
+        held_back: status.held_back.as_ref().and_then(|reason| {
+            match amounts::held_back(names, reason) {
+                None if names.is_limited(transition) => names.held_back(reason),
+                of_an_amount => of_an_amount,
+            }
+        }),
     }
 }
 

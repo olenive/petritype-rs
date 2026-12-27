@@ -1,6 +1,6 @@
 //! The quantitative place itself: what a place that holds one number in
-//! place of tokens declares and keeps, how its level is read, and what
-//! refuses it for now. The arithmetic is in [`quantity`](crate::quantity).
+//! place of tokens declares and keeps, and how its level is read. The
+//! arithmetic is in [`quantity`](crate::quantity).
 
 use std::any::TypeId;
 use std::borrow::Borrow;
@@ -798,51 +798,6 @@ impl Net {
             holds_a_subnet: meta.subnet,
             act,
         })
-    }
-
-    /// Refuses `act` on this net as a whole where it or a subnet has a
-    /// quantitative place, for which it is not built yet, and `why`.
-    fn check_built_for_quantities(
-        &self,
-        act: &'static str,
-        why: &'static str,
-    ) -> Result<(), NetError> {
-        let mut places = Vec::new();
-        self.quantities_within("", &mut places);
-        if places.is_empty() {
-            Ok(())
-        } else {
-            Err(NetError::NotBuiltForQuantities { act, why, places })
-        }
-    }
-
-    /// Each quantitative place of this net and of its subnets, at any depth,
-    /// in words: `"Keg"`, or `"Keg" of subnet place "Cellar"`. `way` is that
-    /// of this net's own. A window keeps no number, and is not told.
-    fn quantities_within(&self, way: &str, found: &mut Vec<String>) {
-        for slot in &self.places {
-            let name = &slot.meta.name;
-            if slot.quantity.is_some() {
-                found.push(format!("{name:?}{way}"));
-            } else if let Some(subnet) = &slot.subnet {
-                let way = format!(" of subnet place {name:?}{way}");
-                subnet.net.quantities_within(&way, found);
-            }
-        }
-    }
-
-    /// Refuses this net where it, or a net inside it at any depth, is one the
-    /// protocol does not carry yet. Hidden: for the runner.
-    #[doc(hidden)]
-    pub fn check_sent_over_the_wire(&self) -> Result<(), NetError> {
-        self.check_built_for_quantities("sending over the wire", "whose number would be left out")?;
-        let mut found = Ok(());
-        self.each_net_within(&mut |_, inner| {
-            if found.is_ok() {
-                found = inner.check_sent_over_the_wire();
-            }
-        });
-        found
     }
 }
 

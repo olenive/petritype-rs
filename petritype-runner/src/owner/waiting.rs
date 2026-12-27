@@ -109,6 +109,7 @@ pub(super) fn wire_held(
         switched_off: None,
         clock: None,
         token: None,
+        amount: None,
         token_use: None,
         holder: None,
     };
@@ -153,6 +154,7 @@ pub(super) fn wire_held(
             said.kind = WaitingKind::FreeToken;
             said.transition = Some(free.name.clone());
             said.token = free.token.as_ref().map(token);
+            said.amount = free.amount.as_ref().map(amount);
             said.token_use = Some(match free.token_use {
                 petritype::TokenUse::Read => WaitingUse::Read,
                 petritype::TokenUse::Handed => WaitingUse::Handed,
@@ -288,6 +290,19 @@ fn token(token: &petritype::WaitingToken) -> protocol::WaitingToken {
         place,
         port,
         id: token.id.to_string(),
+    }
+}
+
+/// An amount, by its place, a port's by its pair.
+fn amount(amount: &petritype::WaitingAmount) -> protocol::WaitingAmount {
+    let (place, port) = match &amount.subnet {
+        Some(subnet) => (subnet.clone(), Some(amount.name.clone())),
+        None => (amount.name.clone(), None),
+    };
+    protocol::WaitingAmount {
+        place,
+        port,
+        amount: amount.amount,
     }
 }
 

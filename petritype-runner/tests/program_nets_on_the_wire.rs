@@ -7,6 +7,9 @@ mod gate;
 #[path = "../examples/parcel_runner/nets.rs"]
 #[allow(dead_code)]
 mod nets;
+#[path = "common/served.rs"]
+#[allow(dead_code)]
+mod served;
 
 mod a_batch_firing_on_the_wire;
 mod a_binding_function_on_the_wire;
@@ -25,6 +28,7 @@ mod subnets;
 mod the_stepping_rules_on_the_wire;
 mod the_wire_names_the_firing_that_holds_a_net_something_is_due_in;
 mod the_wire_says_which_firing_holds_the_net_asked;
+mod the_wire_tells_the_level_of_an_amount;
 mod the_wire_tells_what_a_net_waits_for;
 mod the_wire_tells_who_holds_a_net;
 mod what_the_wire_tells;

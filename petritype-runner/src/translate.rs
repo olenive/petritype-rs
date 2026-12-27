@@ -7,8 +7,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::control::{ControlKind, Node};
 use petritype::{
-    ArcInfo, BindingBound, Does, Filter, FiringInFlight, FiringReserved, InputToken, Net, NetId,
-    NotEnabledReason, PlaceId, PlacedToken, Query, Stepping, TokenId, Topology, TransitionId,
+    ArcInfo, BindingBound, Does, Filter, FiringInFlight, FiringReserved, InputToken, Net, NetError,
+    NetId, NotEnabledReason, PlaceId, PlacedToken, Query, Stepping, TokenId, Topology,
+    TransitionId,
 };
 use serde_json::Value;
 
@@ -285,7 +286,8 @@ impl Names {
     }
 
     /// A transition's `held_back` (PROTOCOL.md §5.2): the limit `reason`
-    /// names, or `None` for a reason that is no limit.
+    /// names, or `None` for a reason that is no limit, and for one an amount meets,
+    /// which has numbers ([`amounts::held_back`]).
     pub(crate) fn held_back(&self, reason: &NotEnabledReason) -> Option<protocol::HeldBack> {
         let (limit, arc, (place, port, nested_id)) = match reason {
             NotEnabledReason::AtMost {
@@ -328,6 +330,10 @@ impl Names {
             place,
             port,
             nested_id,
+            asked: None,
+            had: None,
+            rounding: false,
+            also: Vec::new(),
         })
     }
 
@@ -446,12 +452,13 @@ impl Names {
     /// (PROTOCOL.md §5.2): each firing's id, its launch and its tokens, each
     /// with its arc, its place and what the arc does, as a `launched` names
     /// them, and its token entry, `entry` giving it from the token's place
-    /// and its id.
+    /// and its id; and what it moves and reads at quantitative places of `net`, its
+    /// net.
     pub(crate) fn in_flight(
         &self,
         transition: TransitionId,
         firings: &[FiringInFlight],
-        entry: impl Fn(&InputToken) -> Option<protocol::Token>,
+        (net, entry): (&Net, impl Fn(&InputToken) -> Option<protocol::Token>),
     ) -> Vec<protocol::InFlightFiring> {
         firings
             .iter()
@@ -468,6 +475,7 @@ impl Names {
                 try_number: (each.try_number > 1).then_some(each.try_number),
                 next_try_at: None,
                 cancel_asked: each.cancel_asked,
+                amounts: amounts::under_way(net, self, transition, each.firing),
             })
             .collect()
     }
@@ -479,7 +487,7 @@ impl Names {
         &self,
         transition: TransitionId,
         firings: &[petritype::FiringBetweenTries],
-        entry: impl Fn(&InputToken) -> Option<protocol::Token>,
+        (net, entry): (&Net, impl Fn(&InputToken) -> Option<protocol::Token>),
     ) -> Vec<protocol::InFlightFiring> {
         firings
             .iter()
@@ -496,6 +504,7 @@ impl Names {
                 try_number: Some(each.try_number),
                 next_try_at: Some(crate::time::iso8601(each.next_try_at)),
                 cancel_asked: each.cancel_asked,
+                amounts: amounts::under_way(net, self, transition, each.firing),
             })
             .collect()
     }
@@ -507,7 +516,7 @@ impl Names {
         &self,
         transition: TransitionId,
         firings: &[FiringReserved],
-        entry: impl Fn(&InputToken) -> Option<protocol::Token>,
+        (net, entry): (&Net, impl Fn(&InputToken) -> Option<protocol::Token>),
     ) -> Vec<protocol::ReservedFiring> {
         firings
             .iter()
@@ -521,6 +530,7 @@ impl Names {
                 left_behind: self.left_behind(&each.left_behind),
                 times: each.times,
                 cancel_asked: each.cancel_asked,
+                amounts: amounts::under_way(net, self, transition, each.firing),
             })
             .collect()
     }
@@ -688,6 +698,9 @@ pub(crate) enum FilterError {
     /// (§13.2), such as equality on a key that is a number with a fraction:
     /// `invalid_params`.
     Refused(String),
+    /// The request asks for the tokens of a quantitative place by name, which
+    /// holds a number and none (§13.3): `quantitative_place`.
+    QuantitativePlace(String),
     /// `places` names a port its subnet place does not have, or a port
     /// beside a place that is no subnet place (PROTOCOL.md §12.7):
     /// `unknown_place`.
@@ -704,7 +717,9 @@ impl fmt::Display for FilterError {
         match self {
             FilterError::Shape(message) => f.write_str(message),
             FilterError::UnknownPlace(name) => write!(f, "no place named {name:?}"),
-            FilterError::Refused(message) => f.write_str(message),
+            FilterError::Refused(message) | FilterError::QuantitativePlace(message) => {
+                f.write_str(message)
+            }
             FilterError::UnknownPort { place, port } => {
                 write!(f, "no subnet place {place:?} with a port {port:?}")
             }
@@ -760,9 +775,28 @@ pub(crate) fn query(
         places,
         prefix,
     };
-    net.check_query(&query)
-        .map_err(|refused| FilterError::Refused(refused.to_string()))?;
+    check_query(net, &query)?;
     Ok(Some(query))
+}
+
+/// Refuses `query` where `net` would ([`Net::check_query`]).
+fn check_query(net: &Net, query: &Query) -> Result<(), FilterError> {
+    net.check_query(query).map_err(|refused| match refused {
+        NetError::QuantitativePlace { .. } => {
+            FilterError::QuantitativePlace(refused.message_naming(None, None))
+        }
+        refused => FilterError::Refused(refused.to_string()),
+    })
+}
+
+/// Refuses a request for the tokens of `places` of `net` where one of them is a
+/// quantitative place, the first (§13.3).
+pub(crate) fn check_hold_tokens(net: &Net, places: &[PlaceId]) -> Result<(), FilterError> {
+    let named = Query {
+        places: Some(places.to_vec()),
+        ..Query::new()
+    };
+    check_query(net, &named)
 }
 
 /// A request's filter as the core's: the standard functions only. A

@@ -201,8 +201,7 @@ pub enum BuildError {
         /// Each reason, in words.
         reasons: Vec<String>,
     },
-    /// Arcs on quantitative places declare what no firing could keep to, or
-    /// what is not built yet
+    /// Arcs on quantitative places declare what no firing could keep to
     /// ([`TransitionBuilder::amount_arc`](crate::TransitionBuilder::amount_arc)):
     /// every reason of the net, transition by transition, each arc's in the
     /// order declared and then those of its arcs together. Hidden: its name is
@@ -3246,21 +3245,6 @@ pub enum NetError {
         /// How the message ends, after the place.
         why: Box<str>,
         also: Box<Vec<NetError>>,
-    },
-    /// An act on a net as a whole that is not built yet for one with a
-    /// quantitative place. The net is unchanged.
-    #[doc(hidden)]
-    #[error(
-        "{act} is not built yet for a net with a quantitative place, {why}: this one has {}",
-        places.join(", ")
-    )]
-    NotBuiltForQuantities {
-        /// What was asked.
-        act: &'static str,
-        /// What would become of the number.
-        why: &'static str,
-        /// Each such place of the net and of its subnets, in words.
-        places: Vec<String>,
     },
     /// [`Net::set_stepping`](crate::Net::set_stepping) was asked to change
     /// the rule of a place that holds no nets, and so has none.

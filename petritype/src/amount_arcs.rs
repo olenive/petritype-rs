@@ -2391,6 +2391,27 @@ impl Net {
         }
     }
 
+    /// What the firing `by` of `transition`, reserved, in flight or between tries,
+    /// moves and reads at quantitative places, as its first event told it, but for the
+    /// levels, which are those of now: empty for one that moves and reads none.
+    /// Hidden: for the runner, until the lists of firings under way tell it.
+    ///
+    /// # Panics
+    ///
+    /// If `transition` does not belong to this net.
+    #[doc(hidden)]
+    pub fn amounts_under_way(&self, transition: TransitionId, by: FiringId) -> Vec<FiringAmount> {
+        let slot = &self.transitions[transition.0 as usize];
+        let Some(amounts) = slot.amounts.as_deref() else {
+            return Vec::new();
+        };
+        let moves = slot.flight(by).and_then(|flight| flight.moves.as_ref());
+        moves.map_or_else(Vec::new, |moves| {
+            let amounts = amounts.of_a_firing(moves);
+            amounts.told(None, |place| self.any_level(place))
+        })
+    }
+
     /// What a firing of `transition` that does as `moves` has it moves, for an
     /// event, with the levels of now: empty where nothing observes the net.
     /// `landed` is what the function of one that landed gave, and `None` of any

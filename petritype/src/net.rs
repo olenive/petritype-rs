@@ -1669,14 +1669,15 @@ impl Net {
     /// ([`NetError::NetsShareName`]), or that carries a net with a capacity
     /// at a place that an arc taking from `place` reaches with no most, so
     /// that no firing could reserve room for what its transition function
-    /// puts there: [`NetError::ReachWithoutMost`], for the first such arc.
+    /// puts there: [`NetError::ReachWithoutMost`]; or one with a quantitative
+    /// place where such an arc reaches, whatever the reach declares there:
+    /// [`NetError::ReachesAnAmount`]. For the first such arc.
     ///
     /// The arcs that take from a port are the subnet's own and those of the
     /// net around that take from it through its window, whichever net the
     /// token arrives by: the subnet's first, in transition order, then arc
     /// order, then entry order, then the net around's in the same order. A
-    /// place that holds no nets, and an arc whose reach declares a most at
-    /// every place, or states a removal alone there, ask nothing.
+    /// place that holds no nets, and an arc with no reach, ask nothing.
     pub(crate) fn admit_reach(&self, place: PlaceId, value: &ErasedToken) -> Result<(), NetError> {
         let Some(nested) = self
             .places
@@ -1700,7 +1701,8 @@ impl Net {
     /// Hands `found` each refusal of [`admit_reach`](Net::admit_reach) for a
     /// token that carries `nets`, in order: a name two of its nets share, each
     /// such name once; then, by arc and by the arc's entries, each net with a
-    /// capacity where the arc reaches with no most.
+    /// quantitative place where the arc reaches, whatever the entry declares, or
+    /// with a capacity where it reaches with no most.
     pub(crate) fn reach_reasons(
         &self,
         place: PlaceId,
@@ -1726,12 +1728,22 @@ impl Net {
                 });
             }
         }
-        let mut refuse = |transition: &str, arc: &str, reached: &str| {
+        let mut refuse = |transition: &str, arc: &str, reached: &str, no_most: bool| {
             for (_, inner) in nets {
                 let Some(at) = inner.place_named(reached) else {
                     continue;
                 };
-                if let Some(capacity) = inner.places[at.0 as usize].meta.capacity {
+                let meta = &inner.places[at.0 as usize].meta;
+                if meta.quantity.is_some() {
+                    found(NetError::ReachesAnAmount {
+                        arriving: slot.meta.name.as_str().into(),
+                        net: inner.display_name().into(),
+                        transition: transition.to_owned(),
+                        arc: arc.to_owned(),
+                        reached: reached.to_owned(),
+                        also: Box::default(),
+                    });
+                } else if let Some(capacity) = meta.capacity.filter(|_| no_most) {
                     found(NetError::ReachWithoutMost {
                         arriving: Some(slot.meta.name.clone()),
                         transition: transition.to_owned(),
@@ -1754,9 +1766,9 @@ impl Net {
                     continue;
                 };
                 for (reach, rule) in reaches.iter().zip(rules.iter()) {
-                    if rule.at_most.is_none() {
-                        refuse(&transition.name, &transition.input_names[arc], &reach.place);
-                    }
+                    let arc = &transition.input_names[arc];
+                    let no_most = rule.at_most.is_none();
+                    refuse(&transition.name, arc, &reach.place, no_most);
                 }
             }
         }
@@ -1765,7 +1777,12 @@ impl Net {
             .iter()
             .filter(|around| around.port == place)
         {
-            refuse(&around.transition, &around.arc, &around.place);
+            refuse(
+                &around.transition,
+                &around.arc,
+                &around.place,
+                around.no_most,
+            );
         }
     }
 

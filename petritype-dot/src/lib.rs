@@ -925,7 +925,8 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
     };
     for arc in &amount_arcs {
         let lit = style.highlights_place(arc.place) && style.highlights_transition(arc.transition);
-        let (Some((node, _)), Some(at)) = (end(arc.place), transitions.get(&arc.transition)) else {
+        let (Some((node, cell)), Some(at)) = (end(arc.place), transitions.get(&arc.transition))
+        else {
             continue;
         };
         let highlight = lit.then(|| style.colour());
@@ -936,9 +937,15 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
         if hands(arc) && amount_arcs.iter().filter(beside).count() > 1 {
             attrs.push_str(&format!(", label=\"{}\"", escape(&arc.name)));
         }
-        match arc.does {
-            AmountArcDoes::Put => writeln!(out, "  t{at} -> p{node} [{attrs}];")?,
-            _ => writeln!(out, "  p{node} -> t{at} [{attrs}];")?,
+        let puts = arc.does == AmountArcDoes::Put;
+        if let Some(cell) = cell {
+            let end = if puts { "headport" } else { "tailport" };
+            attrs.push_str(&format!(", {end}=port{cell}"));
+        }
+        if puts {
+            writeln!(out, "  t{at} -> p{node} [{attrs}];")?;
+        } else {
+            writeln!(out, "  p{node} -> t{at} [{attrs}];")?;
         }
     }
 

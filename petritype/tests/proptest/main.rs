@@ -1,5 +1,6 @@
 //! Property-based and stateful tests for `petritype`, organized by stage.
 
+mod amounts_at_a_port;
 mod amounts_given;
 mod amounts_moved;
 mod amounts_of_batches;

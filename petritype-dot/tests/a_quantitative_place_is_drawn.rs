@@ -555,3 +555,41 @@ fn a_named_amount_is_marked_by_its_name_and_not_as_chosen() {
     let arc = source.lines().find(|line| line.contains("->")).unwrap();
     assert!(!arc.contains("chosen"), "{arc}");
 }
+
+/// An arc of the net around at a quantitative port draws its amount and ends at
+/// the port's cell, as an arc of tokens does.
+#[test]
+fn an_arc_at_a_port_of_a_net_inside_draws_its_amount_and_ends_at_the_port_s_cell() {
+    let mut b = NetBuilder::new();
+    let keg = b.quantitative_place::<f64>("Keg");
+    b.seed_amount(keg, 5.0);
+    b.capacity(keg, 8.0);
+    b.port(keg);
+    let cellar = b.build().expect("a cellar");
+    let mut b = NetBuilder::new();
+    let cellar = b.subnet_place("Cellar", cellar);
+    let keg = b.quantitative_port_of::<f64>(cellar, "Keg");
+    let back = keg.put_by_function().at_most(2.0).named("back");
+    b.transition("Serve", (), (back,), || (1.0_f64,))
+        .amount_arc(keg.take(3.0).named("beer"))
+        .amount_arc(keg.survey().at_least(2.0).named("rest"));
+    let net = b.build().expect("a tavern");
+    let text = dot(&net);
+    let of = |start: &str| -> Vec<&str> {
+        let lines = text.lines().map(str::trim_start);
+        lines.filter(|line| line.starts_with(start)).collect()
+    };
+    let hands = of("p0 -> t0 ");
+    assert_eq!(hands.len(), 2, "{text}");
+    assert!(hands[0].contains("taillabel=\"3.0\""), "{text}");
+    assert!(hands[1].contains("taillabel=\"2.0\""), "{text}");
+    assert!(
+        hands.iter().all(|arc| arc.contains("tailport=port0")),
+        "{text}"
+    );
+    let puts = of("t0 -> p0 ");
+    assert_eq!(puts.len(), 1, "{text}");
+    assert!(puts[0].contains("headlabel=\"0.0..2.0\""), "{text}");
+    assert!(puts[0].contains("headport=port0"), "{text}");
+    assert_eq!(text, dot(&net.snapshot().expect("a snapshot")));
+}

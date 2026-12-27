@@ -198,8 +198,7 @@ fn a_quantitative_port_is_listed_by_the_net_around_and_is_no_place_of_tokens() {
 }
 
 /// A transition function that takes the net reads its level as it reads its
-/// places, also where its arc names the place as one it reaches: it has no
-/// way to put a token there.
+/// places, which needs no reach.
 #[test]
 fn a_transition_function_reads_the_level_of_a_net_it_takes() {
     let Tavern { net, till, .. } = tavern();
@@ -210,7 +209,7 @@ fn a_transition_function_reads_the_level_of_a_net_it_takes() {
     b.seed(taverns, [net]);
     b.transition(
         "Count",
-        (TakeArc::new(taverns).reaching(["Till"]).named("tavern"),),
+        (TakeArc::new(taverns).reaching(["Orders"]).named("tavern"),),
         (
             taverns.named("back").passing_on("tavern"),
             seen.named("seen"),

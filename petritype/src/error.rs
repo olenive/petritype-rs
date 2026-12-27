@@ -456,6 +456,25 @@ pub enum BuildError {
         /// That place's capacity.
         capacity: u32,
     },
+    /// A token of the initial marking carries a net with a quantitative place
+    /// that an arc taking from the token's place reaches:
+    /// [`NetError::ReachesAnAmount`], refused when the net is built. Hidden: its
+    /// name is not settled.
+    #[doc(hidden)]
+    #[error("{}", reaches_an_amount_words(.place, .net, .transition, .arc, .reached))]
+    ReachesAnAmount {
+        /// The place the token starts in.
+        place: Box<str>,
+        /// The net it carries, by the template that built it or its id, boxed as
+        /// that name is, to keep the error small.
+        net: Box<str>,
+        /// The transition whose arc reaches into the token's net.
+        transition: String,
+        /// The input arc's name.
+        arc: String,
+        /// The quantitative place it reaches, in the token's net.
+        reached: String,
+    },
     /// A token of the initial marking whose
     /// [`Nested::nets`](crate::Nested::nets) gives one name to two nets:
     /// [`NetError::NetsShareName`], refused when the net is built.
@@ -3708,6 +3727,30 @@ pub enum NetError {
         /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
         also: Box<Vec<NetError>>,
     },
+    /// A net with a quantitative place that an input arc reaches, whatever the
+    /// entry declares: a token that carries such a net, arriving in the place
+    /// the arc takes from by any path, as for
+    /// [`ReachWithoutMost`](NetError::ReachWithoutMost). No transition function
+    /// changes an amount in a net it takes. Hidden: its name is not settled.
+    #[doc(hidden)]
+    #[error("{}", refusal_words(self))]
+    ReachesAnAmount {
+        /// The place the token arrives in, by its name in the net that
+        /// holds it.
+        arriving: Box<str>,
+        /// The net it carries, by the template that built it or its id, boxed as
+        /// that name is, to keep the error small.
+        net: Box<str>,
+        /// The transition whose arc reaches into the token's net.
+        transition: String,
+        /// The input arc's name.
+        arc: String,
+        /// The quantitative place it reaches, in the token's net.
+        reached: String,
+        /// The other reasons the write is refused for, in their order: see
+        /// [the reasons of a refused write](NetError#the-reasons-of-a-refused-write).
+        also: Box<Vec<NetError>>,
+    },
     /// A token whose [`Nested::nets`](crate::Nested::nets) gives one name to
     /// two of its nets, arriving in a place by any path (a put, a command, a
     /// load, a firing's output, a transition function's write, the initial
@@ -5118,6 +5161,24 @@ fn reach_without_most_message(
     }
 }
 
+/// The message of a [`NetError::ReachesAnAmount`] or a
+/// [`BuildError::ReachesAnAmount`].
+fn reaches_an_amount_words(
+    place: &str,
+    net: &str,
+    transition: &str,
+    arc: &str,
+    reached: &str,
+) -> String {
+    format!(
+        "a token that carries net {net:?} arriving in place {place:?} is refused: input arc \
+         {arc:?} of transition {transition:?} takes from there and reaches place {reached:?} of \
+         that net, a quantitative place, and no transition function changes an amount in a net it \
+         takes. Leave the place out of the reach, and put what is to change it at another place \
+         there, as a token"
+    )
+}
+
 /// The message of a [`NetError::NetsShareName`] or a
 /// [`BuildError::NetsShareName`].
 fn nets_share_name_words(place: &str, name: &str) -> String {
@@ -5900,6 +5961,21 @@ impl NetError {
                 arc: arc.clone(),
                 reached: reached.clone(),
                 capacity: *capacity,
+                also: copies(also),
+            },
+            NetError::ReachesAnAmount {
+                arriving,
+                net,
+                transition,
+                arc,
+                reached,
+                also,
+            } => NetError::ReachesAnAmount {
+                arriving: arriving.clone(),
+                net: net.clone(),
+                transition: transition.clone(),
+                arc: arc.clone(),
+                reached: reached.clone(),
                 also: copies(also),
             },
             NetError::NetsShareName { place, name, also } => NetError::NetsShareName {
@@ -8090,13 +8166,18 @@ fn pass_on_sentence(name: &str, transition: &TransitionId, why: &PassOnFault) ->
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AmountReadBy {
     /// The transition of the firing that reads the most, the lowest id of
-    /// several, with its name; of the net the place is in, a subnet's where it
-    /// is a port.
+    /// several, at a port one of the port's own net before one of the net around,
+    /// with its name.
     pub reader: Option<(TransitionId, Box<str>)>,
     /// That firing, in the same net.
     pub firing: Option<FiringId>,
     /// The transition asked to fire, with its name; `None` for a write.
     pub transition: Option<(TransitionId, Box<str>)>,
+    /// The way down to that firing's net from the one asked: empty for its own.
+    pub path: Vec<PathStep>,
+    /// The way's place and net by name, for the message; `None` for the net
+    /// asked.
+    pub names: Option<Box<CarrierNames>>,
 }
 
 /// What a refusal names by name on the way down to a net inside the net
@@ -8725,6 +8806,16 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
             reached,
             *capacity,
         ))],
+        NetError::ReachesAnAmount {
+            arriving,
+            net,
+            transition,
+            arc,
+            reached,
+            ..
+        } => vec![Piece::text(reaches_an_amount_words(
+            arriving, net, transition, arc, reached,
+        ))],
         NetError::EncapsulatedNet {
             place, act, why, ..
         } => encapsulated_pieces(place.as_deref(), act, why),
@@ -8809,19 +8900,26 @@ pub(crate) fn refusal_alone(error: &NetError) -> Vec<Piece> {
                 reader,
                 firing,
                 transition,
+                path,
+                names,
             } = &**read_by;
-            let (says, rest) = match transition {
-                None => (
-                    format!("firings read {reading} of the {present} that "),
-                    format!(" holds{why}"),
-                ),
+            let (mut pieces, rest) = match transition {
+                None => {
+                    let says = format!("firings read {reading} of the {present} that ");
+                    (vec![Piece::text(says)], format!(" holds{why}"))
+                }
                 Some((_, waits)) => {
                     let reader = firing.zip(reader.as_ref().map(|(_, name)| &**name));
-                    let says = crate::amount_arcs::waiting_words(waits, reader, *reading, *present);
-                    (says, why.to_string())
+                    let says = crate::amount_arcs::waiting_words(waits, reader);
+                    let mut pieces = vec![Piece::text(says)];
+                    pieces.extend(way_pieces(path, names.as_deref()));
+                    // The way to the reader's net ends in a clause of its own.
+                    let after_way = if path.is_empty() { "" } else { "," };
+                    let reads = crate::amount_arcs::reads_words(*reading, *present);
+                    pieces.push(Piece::text(format!("{after_way}{reads}")));
+                    (pieces, why.to_string())
                 }
             };
-            let mut pieces = vec![Piece::text(says)];
             pieces.extend(at_place(name, *place, rest));
             pieces
         }
@@ -9232,6 +9330,7 @@ impl NetError {
             | NetError::AmountPastCapacity { also, .. }
             | NetError::AmountBelowMinimum { also, .. }
             | NetError::ReachWithoutMost { also, .. }
+            | NetError::ReachesAnAmount { also, .. }
             | NetError::NetsShareName { also, .. }
             | NetError::BeingRead { also, .. }
             | NetError::SubnetHeld { also, .. }
@@ -9278,6 +9377,7 @@ impl NetError {
             | NetError::AmountPastCapacity { also, .. }
             | NetError::AmountBelowMinimum { also, .. }
             | NetError::ReachWithoutMost { also, .. }
+            | NetError::ReachesAnAmount { also, .. }
             | NetError::NetsShareName { also, .. }
             | NetError::BeingRead { also, .. }
             | NetError::SubnetHeld { also, .. }
@@ -10264,6 +10364,14 @@ mod tests {
                 arc: "arc".into(),
                 reached: "place".into(),
                 capacity: 7,
+                also: Box::default(),
+            },
+            NetError::ReachesAnAmount {
+                arriving: "place".into(),
+                net: "net".into(),
+                transition: text(),
+                arc: "arc".into(),
+                reached: "place".into(),
                 also: Box::default(),
             },
             NetError::NetsShareName {

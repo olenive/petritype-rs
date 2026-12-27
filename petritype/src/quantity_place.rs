@@ -31,7 +31,7 @@ pub enum QuantityKind {
 impl QuantityKind {
     /// The type name such a place reports, a stand-in in the style of
     /// `"<subnet>"`: it holds no tokens, so it has no token type to name.
-    fn type_name(self) -> &'static str {
+    pub(crate) fn type_name(self) -> &'static str {
         match self {
             QuantityKind::Whole => "<whole>",
             QuantityKind::Real => "<real>",
@@ -96,10 +96,6 @@ pub(crate) enum HeldFrom {
     /// The net the place is in.
     ItsNet,
     /// The net around, at a port.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no arc on a port of a net inside is built yet")
-    )]
     TheNetAround,
 }
 
@@ -323,15 +319,35 @@ impl<Q: Quantity> QuantityPlace<Q> {
         QuantityStanding::of_totals(self.limits, number, &totals).room()
     }
 
+    /// Whether a firing of the net around holds something here, a port.
+    pub(crate) fn is_held_from_around(&self) -> bool {
+        let last = self.holds.last_key_value();
+        last.is_some_and(|((from, _), _)| *from == HeldFrom::TheNetAround)
+    }
+
+    /// What the firings of the place's own net hold here comes to: one more of
+    /// that net comes before those of the net around.
+    pub(crate) fn totals_of_its_net(&self) -> QuantityTotals<Q> {
+        let own = ..(HeldFrom::TheNetAround, 0);
+        QuantityTotals::of(self.holds.range(own).map(|(_, hold)| hold))
+    }
+
+    /// `totals`, of firings of the place's own net, with what those of the net
+    /// around hold here, which come after them.
+    pub(crate) fn with_the_net_around(&self, totals: &QuantityTotals<Q>) -> QuantityTotals<Q> {
+        let around = self.holds.range((HeldFrom::TheNetAround, 0)..);
+        around.fold(*totals, |totals, (_, hold)| totals.and_one_more(hold))
+    }
+
     /// The firing whose hold reads the most here, the first of several in the
-    /// order of the holds, by its id in its own net.
-    fn reads_most(&self) -> Option<u64> {
+    /// order of the holds: whose it is, and its id in its own net.
+    fn reads_most(&self) -> Option<(HeldFrom, u64)> {
         let reads = self
             .holds
             .iter()
             .filter_map(|(by, hold)| Some((by, hold.read?)));
         let most = reads.reduce(|most, next| if next.1 > most.1 { next } else { most });
-        most.map(|((_, firing), _)| *firing)
+        most.map(|(by, _)| *by)
     }
 
     pub(crate) fn limits(&self) -> &QuantityLimits<Q> {
@@ -413,7 +429,7 @@ impl AnyQuantity {
     }
 
     /// [`QuantityPlace::reads_most`].
-    pub(crate) fn reads_most(&self) -> Option<u64> {
+    pub(crate) fn reads_most(&self) -> Option<(HeldFrom, u64)> {
         match self {
             AnyQuantity::Whole(place) => place.reads_most(),
             AnyQuantity::Real(place) => place.reads_most(),
@@ -881,7 +897,7 @@ mod tests {
             assert!(place.totals.get().is_some(), "added to what was kept");
             assert_eq!(*place.totals(), QuantityTotals::of(place.holds()));
             assert_eq!(place.level().reading, Some(reading));
-            assert_eq!(place.reads_most(), Some(most));
+            assert_eq!(place.reads_most(), Some(own(most)));
         }
         for (firing, reading, most) in [
             (2, Some(0.3), Some(4)),
@@ -891,7 +907,7 @@ mod tests {
         ] {
             place.let_go(own(firing), Some(None));
             assert_eq!(place.level().reading, reading);
-            assert_eq!(place.reads_most(), most);
+            assert_eq!(place.reads_most(), most.map(own));
             assert_eq!(place.number, 9.0, "a read that lands moves nothing");
         }
     }

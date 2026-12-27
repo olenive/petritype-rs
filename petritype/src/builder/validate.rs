@@ -1163,12 +1163,15 @@ impl NetBuilder {
         // of them is in flight, the subnet takes no turn. An inhibitor arc
         // holds nothing and writes nothing, so it reaches no subnet.
         for (index, transition) in self.transitions.iter().enumerate() {
+            let amounts = transition.amounts.iter().flat_map(|amounts| &amounts.arcs);
+            let amounts = amounts.filter(|arc| arc.does != AmountArcDoes::Inhibit);
             let reached: Vec<Window> = transition
                 .inputs
                 .iter()
                 .filter(|(_, kind)| !kind.inhibits())
                 .map(|(place, _)| place)
                 .chain(&transition.outputs)
+                .chain(amounts.map(|arc| &arc.place))
                 .filter_map(|place| self.places[place.0 as usize].meta.window)
                 .collect();
             for window in reached {
@@ -1183,7 +1186,7 @@ impl NetBuilder {
             }
         }
 
-        // The entries with no most of each arc that takes from a window:
+        // The entries of the reach of each arc that takes from a window:
         // its subnet checks a net arriving at the port against them as
         // against its own arcs, whichever net it arrives by.
         for transition in &self.transitions {
@@ -1204,14 +1207,13 @@ impl NetBuilder {
                     .expect("a window's place holds a subnet")
                     .net;
                 for (reach, rule) in reaches.iter().zip(rules.iter()) {
-                    if rule.at_most.is_none() {
-                        subnet.reached_around.push(crate::reach::ReachedAround {
-                            port: window.port,
-                            transition: transition.name.clone(),
-                            arc: transition.input_names[arc].clone(),
-                            place: reach.place.clone(),
-                        });
-                    }
+                    subnet.reached_around.push(crate::reach::ReachedAround {
+                        port: window.port,
+                        transition: transition.name.clone(),
+                        arc: transition.input_names[arc].clone(),
+                        place: reach.place.clone(),
+                        no_most: rule.at_most.is_none(),
+                    });
                 }
             }
         }
@@ -1309,7 +1311,10 @@ impl NetBuilder {
                     Err(refusal @ NetError::InFlight { .. }) => {
                         return Err(under_no_clock(&net.places[index].meta.name, refusal));
                     }
-                    Err(refusal @ NetError::ReachWithoutMost { .. }) => {
+                    Err(
+                        refusal @ (NetError::ReachWithoutMost { .. }
+                        | NetError::ReachesAnAmount { .. }),
+                    ) => {
                         return Err(starts_without_most(&net.places[index].meta.name, refusal));
                     }
                     Err(NetError::NetsShareName { place, name, .. }) => {
@@ -2122,7 +2127,8 @@ fn never_present_together(
 
 /// [`BuildError::ReachWithoutMost`] for a token `place` starts with, given
 /// the [`NetError::ReachWithoutMost`] its arrival there was refused with,
-/// or [`BuildError::NetsShareName`] for [`NetError::NetsShareName`].
+/// [`BuildError::ReachesAnAmount`] for [`NetError::ReachesAnAmount`], or
+/// [`BuildError::NetsShareName`] for [`NetError::NetsShareName`].
 fn starts_without_most(place: &str, refusal: NetError) -> BuildError {
     match refusal {
         NetError::ReachWithoutMost {
@@ -2138,12 +2144,25 @@ fn starts_without_most(place: &str, refusal: NetError) -> BuildError {
             reached,
             capacity,
         },
+        NetError::ReachesAnAmount {
+            net,
+            transition,
+            arc,
+            reached,
+            ..
+        } => BuildError::ReachesAnAmount {
+            place: place.into(),
+            net,
+            transition,
+            arc,
+            reached,
+        },
         // A port's token whose `nets` has come to give one name twice.
         NetError::NetsShareName { name, .. } => BuildError::NetsShareName {
             place: place.to_owned(),
             name,
         },
-        other => unreachable!("only a reach with no most is refused here: {other}"),
+        other => unreachable!("only a reach is refused here: {other}"),
     }
 }
 

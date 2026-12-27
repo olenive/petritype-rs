@@ -462,6 +462,8 @@ pub(crate) struct ReachedAround {
     pub(crate) arc: String,
     /// The place the entry names, in the nets the port's tokens carry.
     pub(crate) place: String,
+    /// Whether the entry declares no most for what the function puts there.
+    pub(crate) no_most: bool,
 }
 
 impl From<&str> for Reach {

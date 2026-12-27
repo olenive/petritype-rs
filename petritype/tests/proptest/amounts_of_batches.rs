@@ -22,14 +22,14 @@ use crate::common::seeded;
 /// arc; whether each time takes an order; and the least and the most of its
 /// batch, `None` for one that does not fire in batches.
 #[derive(Debug, Clone, Copy)]
-struct Move {
-    take: i64,
-    put: i64,
-    read: i64,
-    at_least: Option<i64>,
-    full: Option<i64>,
-    order: bool,
-    batch: Option<(i64, Option<i64>)>,
+pub(crate) struct Move {
+    pub(crate) take: i64,
+    pub(crate) put: i64,
+    pub(crate) read: i64,
+    pub(crate) at_least: Option<i64>,
+    pub(crate) full: Option<i64>,
+    pub(crate) order: bool,
+    pub(crate) batch: Option<(i64, Option<i64>)>,
 }
 
 impl Move {
@@ -39,7 +39,7 @@ impl Move {
 
     /// Whether the net builds with it: it takes something to count its times
     /// by, and its least could be done at a place of these limits.
-    fn builds(&self, minimum: i64, capacity: Option<i64>) -> bool {
+    pub(crate) fn builds(&self, minimum: i64, capacity: Option<i64>) -> bool {
         let take = self.least() * self.take;
         let least = self.at_least.unwrap_or(0).max(0);
         (self.take > 0 || self.order)
@@ -51,7 +51,7 @@ impl Move {
     }
 }
 
-fn moves() -> impl Strategy<Value = Vec<Move>> {
+pub(crate) fn moves() -> impl Strategy<Value = Vec<Move>> {
     let one = (
         (0..=4_i64, 0..=4_i64, 0..=6_i64),
         prop::option::of(-9..=9_i64),
@@ -72,7 +72,7 @@ fn moves() -> impl Strategy<Value = Vec<Move>> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Act {
+pub(crate) enum Act {
     Reserve,
     Land,
     Cancel,
@@ -80,7 +80,7 @@ enum Act {
     Order,
 }
 
-fn acts() -> impl Strategy<Value = Vec<(Act, i64)>> {
+pub(crate) fn acts() -> impl Strategy<Value = Vec<(Act, i64)>> {
     use Act::{Add, Cancel, Land, Order, Reserve};
     let act = prop::sample::select(vec![Reserve, Reserve, Land, Cancel, Add, Order]);
     prop::collection::vec((act, 0..=20_i64), 0..=14)
@@ -88,37 +88,37 @@ fn acts() -> impl Strategy<Value = Vec<(Act, i64)>> {
 
 /// What one firing under way does, all its times together, with its transition.
 #[derive(Debug, Clone, Copy)]
-struct Running {
-    at: usize,
-    take: i64,
-    put: i64,
-    read: i64,
-    orders: i64,
+pub(crate) struct Running {
+    pub(crate) at: usize,
+    pub(crate) take: i64,
+    pub(crate) put: i64,
+    pub(crate) read: i64,
+    pub(crate) orders: i64,
 }
 
 /// The place and the orders as a reckoning keeps them.
 #[derive(Debug, Clone)]
-struct Plain {
-    present: i64,
-    minimum: i64,
-    capacity: Option<i64>,
-    orders: i64,
-    under_way: BTreeMap<u64, Running>,
+pub(crate) struct Plain {
+    pub(crate) present: i64,
+    pub(crate) minimum: i64,
+    pub(crate) capacity: Option<i64>,
+    pub(crate) orders: i64,
+    pub(crate) under_way: BTreeMap<u64, Running>,
 }
 
 impl Plain {
     /// The room the firings under way keep, with what they took.
-    fn held(&self) -> i64 {
+    pub(crate) fn held(&self) -> i64 {
         self.under_way.values().map(|it| it.take.max(it.put)).sum()
     }
 
-    fn running(&self, at: usize) -> usize {
+    pub(crate) fn running(&self, at: usize) -> usize {
         self.under_way.values().filter(|it| it.at == at).count()
     }
 
     /// The most times `each` may be done as one firing, each number of times
     /// tried, 0 for none.
-    fn most_times(&self, each: Move) -> i64 {
+    pub(crate) fn most_times(&self, each: Move) -> i64 {
         let met = each.full.is_none_or(|full| self.present < full);
         if !met || each.read > 0 && self.present < each.read {
             return 0;
@@ -140,7 +140,7 @@ impl Plain {
         times.find(|&times| fits(times)).unwrap_or(0)
     }
 
-    fn start(&mut self, id: u64, each: Move, at: usize, times: i64) {
+    pub(crate) fn start(&mut self, id: u64, each: Move, at: usize, times: i64) {
         let running = Running {
             at,
             take: times * each.take,
@@ -154,7 +154,7 @@ impl Plain {
     }
 
     /// The enabling degree of the transition at `at`, counted one by one.
-    fn degree(&self, each: Move, at: usize) -> usize {
+    pub(crate) fn degree(&self, each: Move, at: usize) -> usize {
         let mut ahead = self.clone();
         let more = 0..3 - self.running(at);
         more.take_while(|&more| {
@@ -170,7 +170,7 @@ impl Plain {
 
 /// The times and the amounts that the one event since the last call, a
 /// reservation, tells, with how many tokens.
-fn reserved(net: &mut Net) -> (Option<u64>, Vec<AnyAmount>, usize) {
+pub(crate) fn reserved(net: &mut Net) -> (Option<u64>, Vec<AnyAmount>, usize) {
     let told: Vec<Event> = net.drain_events().collect();
     let [
         Event::Reserved {

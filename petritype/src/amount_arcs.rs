@@ -41,10 +41,10 @@ use crate::arc::{ArcKind, Count, Does, InputArc, InputSpec, NamedArc, Reads, own
 use crate::arc_limits::Contradiction;
 use crate::binding_function::{BindingBound, Level};
 use crate::erased::ErasedCursor;
-use crate::error::{AmountReadBy, NotEnabledReason};
+use crate::error::{AmountReadBy, CarrierNames, NotEnabledReason, PathStep};
 use crate::guard::AskedInput;
 use crate::ids::{FiringId, NetId, PlaceId, QuantityRef, TransitionId};
-use crate::net::Net;
+use crate::net::{Net, slot_of};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::{ErasedToken, PlaceSlot};
 use crate::quantity::{
@@ -1048,19 +1048,43 @@ fn passed_by_given(
         let passed = passed_limit(at, amount, least, most.and_then(Q::of_any))?;
         Some((passed.limit.any(), passed.rounding))
     }
-    let place = places[place.0 as usize].quantity.as_deref();
-    match place.expect(HOLDS_A_NUMBER) {
+    match quantity_at(places, place).expect(HOLDS_A_NUMBER) {
         AnyQuantity::Whole(at) => of(at.limits(), amount, limits),
         AnyQuantity::Real(at) => of(at.limits(), amount, limits),
     }
 }
 
-/// The place at `place` in `places`, one of `Q` and of this net's own.
+/// What the place at `place` in `places` keeps, a port's as its subnet keeps it;
+/// `None` for a place of tokens.
+fn quantity_at(places: &[impl Borrow<PlaceSlot>], place: PlaceId) -> Option<&AnyQuantity> {
+    slot_of(places, place)?.quantity.as_deref()
+}
+
+/// [`quantity_at`], for a change.
+fn quantity_mut(places: &mut [PlaceSlot], place: PlaceId) -> &mut AnyQuantity {
+    let slot = match places[place.0 as usize].meta.window {
+        None => &mut places[place.0 as usize],
+        Some(window) => {
+            let subnet = places[window.subnet.0 as usize].subnet.as_deref_mut();
+            let subnet = subnet.expect("a window's subnet place holds its subnet");
+            &mut subnet.net.places[window.port.0 as usize]
+        }
+    };
+    slot.quantity.as_deref_mut().expect(HOLDS_A_NUMBER)
+}
+
+/// Whose a firing of the net the places are in is among those that hold
+/// something at `place`: of the net around, where that is a port of a subnet.
+fn held_from(places: &[impl Borrow<PlaceSlot>], place: PlaceId) -> HeldFrom {
+    match places[place.0 as usize].borrow().meta.window {
+        None => HeldFrom::ItsNet,
+        Some(_) => HeldFrom::TheNetAround,
+    }
+}
+
+/// The place at `place` in `places`, one of `Q`.
 fn kept<Q: Quantity>(places: &[impl Borrow<PlaceSlot>], place: PlaceId) -> &QuantityPlace<Q> {
-    places[place.0 as usize]
-        .borrow()
-        .quantity
-        .as_deref()
+    quantity_at(places, place)
         .and_then(Q::of)
         .expect(HOLDS_A_NUMBER)
 }
@@ -1156,8 +1180,21 @@ impl<Q: AmountSealed> AmountAt<Q> {
         let place = kept::<Q>(places, self.place);
         match ahead {
             None => place.standing(),
+            Some(totals) if self.comes_before(places) => {
+                let totals = place.with_the_net_around(Q::totals_of(totals));
+                place.standing_with(&totals)
+            }
             Some(totals) => place.standing_with(Q::totals_of(totals)),
         }
+    }
+
+    /// Whether one more firing comes before others that hold something there: it
+    /// is of the place's own net, a port, and firings of the net around hold
+    /// something. A count then adds up those of the own net, and
+    /// [`standing`](Self::standing) the others after them.
+    fn comes_before(&self, places: &[PlaceSlot]) -> bool {
+        held_from(places, self.place) == HeldFrom::ItsNet
+            && kept::<Q>(places, self.place).is_held_from_around()
     }
 
     /// What each firing moves or reads there along the arc that does as `does`,
@@ -1257,9 +1294,15 @@ impl<Q: AmountSealed> AmountAt<Q> {
         Some(Short::Put(arc, held_back, standing, take))
     }
 
-    /// The totals with one more firing of the transition, after all of them.
+    /// The totals with one more firing of the transition, after all of them of
+    /// its net.
     fn count(&self, places: &[PlaceSlot], ahead: Option<&AnyTotals>) -> AnyTotals {
+        let own;
         let totals = match ahead {
+            None if self.comes_before(places) => {
+                own = kept::<Q>(places, self.place).totals_of_its_net();
+                &own
+            }
             None => kept::<Q>(places, self.place).totals(),
             Some(totals) => Q::totals_of(totals),
         };
@@ -1367,7 +1410,8 @@ impl<Q: AmountSealed> AmountAt<Q> {
         // Room was kept for a most that is a number. For any none was, and what
         // the firing took there counts as gone, asked only where it matters.
         if most.is_none() && place.standing().judge_put(amount, None).is_some() {
-            let landing = place.room_as_it_lands((HeldFrom::ItsNet, by.get()));
+            let by = (held_from(places, self.place), by.get());
+            let landing = place.room_as_it_lands(by);
             if !place
                 .limits()
                 .no_more(amount.reckoned(), landing.reckoned())
@@ -1384,8 +1428,7 @@ impl<Q: AmountSealed> AmountAt<Q> {
     }
 
     fn place_mut<'p>(&self, places: &'p mut [PlaceSlot]) -> &'p mut QuantityPlace<Q> {
-        let quantity = places[self.place.0 as usize].quantity.as_deref_mut();
-        self.of_its_type(quantity.expect(HOLDS_A_NUMBER))
+        self.of_its_type(quantity_mut(places, self.place))
     }
 
     /// `place`, this place's, as one of `Q`.
@@ -1395,12 +1438,12 @@ impl<Q: AmountSealed> AmountAt<Q> {
 
     /// The firing `by` ended at `place`, this place: it `landed`, putting what
     /// its function gave where its arc leaves that to it, or it failed.
-    fn let_go(&self, place: &mut QuantityPlace<Q>, by: FiringId, landed: Option<&Given>) {
+    fn let_go(&self, place: &mut QuantityPlace<Q>, by: (HeldFrom, u64), landed: Option<&Given>) {
         let put = landed.map(|given| match self.left {
             None => self.put.map(|(put, _)| put),
             Some(arc) => given.along(arc).and_then(Q::of_any),
         });
-        place.let_go((HeldFrom::ItsNet, by.get()), put);
+        place.let_go(by, put);
     }
 }
 
@@ -2108,7 +2151,8 @@ impl Moving<'_> {
     pub(crate) fn hold(&self, places: &mut [PlaceSlot], by: FiringId) {
         for at in self.at {
             of_its_type!(at, at => if let Some(hold) = at.hold {
-                at.place_mut(places).hold((HeldFrom::ItsNet, by.get()), hold);
+                let by = (held_from(places, at.place), by.get());
+                at.place_mut(places).hold(by, hold);
             });
         }
     }
@@ -2120,6 +2164,7 @@ impl Moving<'_> {
     pub(crate) fn let_go(&self, places: &mut [PlaceSlot], by: FiringId, landed: Option<&Given>) {
         for at in self.at {
             of_its_type!(at, at => if at.hold.is_some() {
+                let by = (held_from(places, at.place), by.get());
                 at.let_go(at.place_mut(places), by, landed);
             });
         }
@@ -2136,7 +2181,7 @@ impl Moving<'_> {
     ) -> Vec<FiringAmount> {
         for place in self.held_places() {
             if !ended.iter().any(|(at, _)| *at == place) {
-                let quantity = places[place.0 as usize].quantity.as_deref();
+                let quantity = quantity_at(places, place);
                 ended.push((place, quantity.expect(HOLDS_A_NUMBER).clone()));
             }
         }
@@ -2146,6 +2191,7 @@ impl Moving<'_> {
                     .iter_mut()
                     .find(|(place, _)| *place == at.place)
                     .expect("each place was put there above");
+                let by = (held_from(places, at.place), by.get());
                 at.let_go(at.of_its_type(place), by, None);
             });
         }
@@ -2214,6 +2260,10 @@ pub(crate) struct ReadsMost {
     /// firing any more.
     pub(crate) transition: Option<(TransitionId, String)>,
     pub(crate) cancel_asked: bool,
+    /// The way down to its net from the one asked, empty for its own.
+    pub(crate) path: Vec<PathStep>,
+    /// The way's place and net by name.
+    names: Option<Box<CarrierNames>>,
 }
 
 impl ReadsMost {
@@ -2223,44 +2273,58 @@ impl ReadsMost {
             reader: self.transition.map(|(id, name)| (id, name.into())),
             firing: Some(self.firing),
             transition: waits,
+            path: self.path,
+            names: self.names,
         }
     }
 }
 
-/// The first words of a transition that waits for a read to end, up to the
-/// place's name.
-pub(crate) fn waiting_words(
-    transition: &str,
-    reader: Option<(FiringId, &str)>,
-    reading: AnyAmount,
-    present: AnyAmount,
-) -> String {
+/// The first words of a transition that waits for a read to end, up to where the
+/// net of the firing that reads is said; [`reads_words`] follow.
+pub(crate) fn waiting_words(transition: &str, reader: Option<(FiringId, &str)>) -> String {
     let who = match reader {
         Some((firing, name)) => crate::error::firing_of(firing, name),
-        None => "a firing".to_owned(),
+        None => "a firing of a net around this one".to_owned(),
     };
-    format!(
-        "transition {transition:?} waits for a read to end: {who} reads {reading} of the {present} \
-         that "
-    )
+    format!("transition {transition:?} waits for a read to end: {who}")
+}
+
+/// What a firing reads, up to the place's name.
+pub(crate) fn reads_words(reading: AnyAmount, present: AnyAmount) -> String {
+    format!(" reads {reading} of the {present} that ")
 }
 
 impl Net {
     /// The firing that reads the most at `place`, a quantitative place of this
-    /// net's own. Looked for among all under way there, only as a refusal or a
-    /// [`Waiting`](crate::Waiting) names it.
+    /// net or a port of one of its subnets, where one of the subnet's own comes
+    /// before one of this net's that reads as much. Looked for among all under way
+    /// there, only as a refusal or a [`Waiting`](crate::Waiting) names it. `None`
+    /// for a firing of the net around this one, which no net sees.
     pub(crate) fn reads_most(&self, place: PlaceId) -> Option<ReadsMost> {
-        let quantity = self.places[place.0 as usize].quantity.as_deref()?;
-        let firing = FiringId::new(quantity.reads_most()?);
-        let mut slots = self.transitions.iter().enumerate();
+        let (from, firing) = quantity_at(&self.places, place)?.reads_most()?;
+        let firing = FiringId::new(firing);
+        let window = self.places[place.0 as usize].meta.window;
+        let (net, path) = match (from, window) {
+            (HeldFrom::ItsNet, None) | (HeldFrom::TheNetAround, Some(_)) => (self, Vec::new()),
+            (HeldFrom::ItsNet, Some(window)) => {
+                let step = PathStep::Subnet {
+                    place: window.subnet,
+                };
+                (self.subnet(window.subnet)?, vec![step])
+            }
+            (HeldFrom::TheNetAround, None) => return None,
+        };
+        let mut slots = net.transitions.iter().enumerate();
         let found = slots.find_map(|(index, slot)| Some((index, slot, slot.flight(firing)?)));
         Some(ReadsMost {
             firing,
             transition: found.map(|(index, slot, _)| {
-                let transition = TransitionId::of(self.id, index);
+                let transition = TransitionId::of(net.id, index);
                 (transition, slot.name.clone())
             }),
             cancel_asked: found.is_some_and(|(.., flight)| flight.cancel_asked()),
+            names: self.way_names(&path),
+            path,
         })
     }
 
@@ -2635,7 +2699,7 @@ fn settled<'v>(
     }
     let least = batch.map_or(1, Batch::least);
     let name = &slot.meta.name;
-    arc.amount = match (slot.quantity.as_deref(), arc.amount) {
+    arc.amount = match (quantity_at(places, arc.place), arc.amount) {
         (Some(AnyQuantity::Whole(place)), Some(AnyAmount::Whole(amount))) => {
             Some(of(arc.does, (name, place.limits()), amount, least)?)
         }
@@ -2860,7 +2924,7 @@ fn refused_gift(
 
 /// Whether the quantitative place at `place` declares a capacity.
 fn has_a_capacity(places: &[PlaceSlot], place: PlaceId) -> bool {
-    match places[place.0 as usize].quantity.as_deref() {
+    match quantity_at(places, place) {
         Some(AnyQuantity::Whole(at)) => at.limits().capacity.is_some(),
         Some(AnyQuantity::Real(at)) => at.limits().capacity.is_some(),
         None => false,
@@ -3015,7 +3079,7 @@ fn limits_as_they_stand<'v>(
     }
     let slot = &places[place.0 as usize];
     let name = &slot.meta.name;
-    match slot.quantity.as_deref().expect(HOLDS_A_NUMBER) {
+    match quantity_at(places, place).expect(HOLDS_A_NUMBER) {
         AnyQuantity::Whole(place) => of(chosen, does, (name, place.limits()), value),
         AnyQuantity::Real(place) => of(chosen, does, (name, place.limits()), value),
     }
@@ -3206,7 +3270,7 @@ fn refused_at_one_place(
             ]
             .map(of_kind);
             let said = (&*slot.name, &*on, slot.batch.map_or(1, Batch::least));
-            found.extend(match places[place.0 as usize].quantity.as_deref() {
+            found.extend(match quantity_at(places, place) {
                 Some(AnyQuantity::Whole(at)) => too_much(said, at, [taking, reading, surveying]),
                 Some(AnyQuantity::Real(at)) => too_much(said, at, [taking, reading, surveying]),
                 None => None,

@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use crate::amount_arcs::{AmountHeld, waiting_words};
+use crate::amount_arcs::{AmountHeld, reads_words, waiting_words};
 use crate::clock::{Due, DueKind, SystemTime};
 use crate::deep::Level;
 use crate::error::{PathStep, SelectionFailed, TokenUse, carrier_said, token_use_words};
@@ -1668,10 +1668,16 @@ impl Net {
             let (_, name) = reads.transition.as_ref()?;
             Some((reads.firing, &**name))
         });
+        let of = (reads.as_ref())
+            .and_then(|reads| self.step_into(reads.path.first()?))
+            .map_or_else(String::new, |net| {
+                format!(" of net {:?}", net.display_name())
+            });
         FreeTokenWaiting {
             words: format!(
-                "{}{}{}{}",
-                waiting_words(&slot.name, reader, held.reading, held.present),
+                "{}{of}{}{}{}{}",
+                waiting_words(&slot.name, reader),
+                reads_words(held.reading, held.present),
                 self.place_said(held.place),
                 held.words(slot),
                 top.where_said(path)
@@ -1683,7 +1689,10 @@ impl Net {
             amount: Some(WaitingAmount {
                 place: held.place,
                 name: self.place_name(held.place),
-                subnet: None,
+                subnet: self.places[held.place.0 as usize]
+                    .meta
+                    .window
+                    .map(|window| self.place_name(window.subnet)),
                 amount: held.asked,
             }),
             token_use: TokenUse::Take,
@@ -1693,7 +1702,7 @@ impl Net {
                     firing: reads.firing,
                     transition,
                     name,
-                    path: Some(path.to_vec()),
+                    path: Some(below(path, &reads.path)),
                     state: HolderState::Reads,
                     cancel_asked: reads.cancel_asked,
                 })

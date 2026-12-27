@@ -128,9 +128,9 @@ pub(crate) fn code_of(error: CoreError<'_>) -> ErrorCode {
             // reaches one of its places with a capacity and declares no
             // most: the token brought is refused, as one that does not
             // decode is.
-            NetError::ReachWithoutMost { .. } | NetError::NetsShareName { .. } => {
-                ErrorCode::InvalidToken
-            }
+            NetError::ReachWithoutMost { .. }
+            | NetError::ReachesAnAmount { .. }
+            | NetError::NetsShareName { .. } => ErrorCode::InvalidToken,
             // An `advance` to an instant before the clock's reading or past
             // the last it keeps, or to the next time anything is due with
             // nothing due, and a rate or a start a clock cannot have: the

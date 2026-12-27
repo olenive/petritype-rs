@@ -1,0 +1,23 @@
+error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
+  --> tests/ui/fail_amount_in_a_net_a_function_took.rs:20:13
+   |
+20 |             barge.net().add_amount(grain, 1);
+   |             ^^^^^^^^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
+
+error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
+  --> tests/ui/fail_amount_in_a_net_a_function_took.rs:21:13
+   |
+21 |             barge.net().remove_amount(grain, 1);
+   |             ^^^^^^^^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`
+
+error[E0596]: cannot borrow data in dereference of `CarriedNet<'_>` as mutable
+  --> tests/ui/fail_amount_in_a_net_a_function_took.rs:22:13
+   |
+22 |             barge.net().set_amount(grain, 1);
+   |             ^^^^^^^^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `CarriedNet<'_>`

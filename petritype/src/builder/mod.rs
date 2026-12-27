@@ -383,12 +383,19 @@ impl NetBuilder {
     ///
     /// As [`seed`](NetBuilder::seed) it is setup, not change.
     ///
+    /// # Errors
+    ///
+    /// [`BuildError::PortOption`] from [`build`](NetBuilder::build) for a port of
+    /// a subnet place, whose number the subnet's own definition gives.
+    ///
     /// # Panics
     ///
     /// If `place` came from a different builder.
     pub fn seed_amount<Q: Quantity>(&mut self, place: QuantityRef<Q>, amount: Q) {
         let index = self.index_of_erased(place.id(), place.net(), "seed_amount");
-        quantity_place::seed(&mut self.places[index], amount);
+        if self.own_place(index, "seed_amount") {
+            quantity_place::seed(&mut self.places[index], amount);
+        }
     }
 
     /// Declares a place whose tokens carry Petri nets of their own: inner
@@ -668,22 +675,95 @@ impl NetBuilder {
     where
         T: fmt::Debug + Send + Sync + 'static,
     {
-        let at = self.index_of_erased(subnet.place, subnet.net, "port_of");
-        let found = self.places.iter().position(|slot| {
+        let holds = |meta: &PlaceMeta| meta.type_id == TypeId::of::<T>();
+        match self.window_on((subnet, "port_of"), name, holds, type_name::<T>()) {
+            Some(window) => PlaceRef::new(self.net, window),
+            // A stand-in of the asked-for type, so that the typed options work
+            // on the handle until the build refuses the net.
+            None => self.insert::<T>(name.to_owned(), None),
+        }
+    }
+
+    /// [`port_of`](NetBuilder::port_of) for a port that is a
+    /// [quantitative place](NetBuilder::quantitative_place): the handle its arcs
+    /// are made from, as from one of this net's own places. Its number and its
+    /// level are the port's, whichever net asks. Hidden: its name is not settled.
+    ///
+    /// What the port declares, its number at first included, is the subnet's to
+    /// say: `capacity`, `minimum`, `tolerance` and `seed_amount` refuse such a
+    /// handle with [`BuildError::PortOption`].
+    ///
+    /// ```
+    /// use petritype::NetBuilder;
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let keg = b.quantitative_place::<f64>("Keg");
+    /// b.seed_amount(keg, 10.0);
+    /// b.port(keg);
+    /// let cellar = b.build()?;
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let cellar = b.subnet_place("Cellar", cellar);
+    /// let keg = b.quantitative_port_of::<f64>(cellar, "Keg");
+    /// let pour = b
+    ///     .transition_no_function("Pour")
+    ///     .amount_arc(keg.take(0.5).named("beer"))
+    ///     .id();
+    /// let mut net = b.build()?;
+    /// net.fire(pour)?;
+    /// assert_eq!(net.level(keg).amount, 9.5);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`port_of`](NetBuilder::port_of): from [`build`](NetBuilder::build),
+    /// where the subnet has no port of that name, or one that holds tokens or the
+    /// other type of number.
+    ///
+    /// # Panics
+    ///
+    /// If `subnet` came from a different builder.
+    #[doc(hidden)]
+    pub fn quantitative_port_of<Q: Quantity>(
+        &mut self,
+        subnet: SubnetRef,
+        name: &str,
+    ) -> QuantityRef<Q> {
+        let holds = |meta: &PlaceMeta| meta.quantity == Some(Q::KIND);
+        let asked = (subnet, "quantitative_port_of");
+        match self.window_on(asked, name, holds, Q::KIND.type_name()) {
+            Some(window) => QuantityRef::new(self.net, window),
+            None => self.quantitative_place(name),
+        }
+    }
+
+    /// The place this net has for the port `name` of `subnet`, whose meta
+    /// `holds` what was asked for, `found` by its type's name; or `None`, the
+    /// problem kept for the build to report. `method` asked.
+    fn window_on(
+        &mut self,
+        (subnet, method): (SubnetRef, &str),
+        name: &str,
+        holds: impl Fn(&PlaceMeta) -> bool,
+        found: &'static str,
+    ) -> Option<PlaceId> {
+        let at = self.index_of_erased(subnet.place, subnet.net, method);
+        let there = self.places.iter().position(|slot| {
             slot.meta
                 .window
                 .is_some_and(|window| window.subnet.0 as usize == at)
                 && slot.meta.name == name
         });
-        let problem = match found {
-            Some(index) if self.places[index].meta.type_id == TypeId::of::<T>() => {
-                return PlaceRef::new(self.net, PlaceId(index as u32));
+        let problem = match there {
+            Some(index) if holds(&self.places[index].meta) => {
+                return Some(PlaceId(index as u32));
             }
             Some(index) => BuildError::PortTypeMismatch {
                 subnet: self.places[at].meta.name.clone(),
                 port: name.to_owned(),
                 expected: self.places[index].meta.type_name,
-                found: type_name::<T>(),
+                found,
             },
             None => BuildError::NoSuchPort {
                 subnet: self.places[at].meta.name.clone(),
@@ -691,9 +771,7 @@ impl NetBuilder {
             },
         };
         self.port_problem.get_or_insert(problem);
-        // A stand-in of the asked-for type, so that the typed options work
-        // on the handle until the build refuses the net.
-        self.insert::<T>(name.to_owned(), None)
+        None
     }
 
     /// Sets how the nets a place holds take their turns beside the net

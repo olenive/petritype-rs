@@ -323,8 +323,10 @@ fn every_try_keeps_what_a_firing_reads_while_others_wait() {
     }
     let level = Level::of(7).reading(5).build().unwrap();
     let first = AmountArc {
-        arc_amount: 5,
+        arc_amount: Some(5),
         level,
+        at_least: 0,
+        at_most: None,
     };
     assert_eq!(
         *tried.lock().unwrap(),
@@ -812,7 +814,11 @@ macro_rules! a_survey_hands {
                       gauge: AmountArc<$number>,
                       rest: AmountArc<$number>| {
                     assert_eq!((taken.level, gauge.level), (gauge.level, rest.level));
-                    let numbers = (taken.arc_amount, gauge.arc_amount, rest.arc_amount);
+                    let numbers = (
+                        taken.arc_amount.unwrap(),
+                        gauge.arc_amount.unwrap(),
+                        rest.arc_amount.unwrap(),
+                    );
                     noted.lock().unwrap().push(numbers);
                 },
             )
@@ -906,7 +912,7 @@ fn a_balance_below_0_is_surveyed_once_a_take_has_gone() {
                 "Pay",
                 (Amount::<i64>::named("rest"),),
                 (),
-                move |rest: AmountArc<i64>| noted.lock().unwrap().push(rest.arc_amount),
+                move |rest: AmountArc<i64>| noted.lock().unwrap().push(rest.arc_amount.unwrap()),
             )
             .amount_arc(vat.take(amount).named("taken"))
             .amount_arc(vat.survey().named("rest"))
@@ -1048,7 +1054,7 @@ fn cellar() -> Cellar {
             "Taste",
             (Amount::<i64>::named("rest"),),
             (),
-            move |rest: AmountArc<i64>| noted.lock().unwrap().push(rest.arc_amount),
+            move |rest: AmountArc<i64>| noted.lock().unwrap().push(rest.arc_amount.unwrap()),
         )
         .amount_arc(wine.take(2).named("taken"))
         .amount_arc(wine.read(5).named("gauge"))
@@ -1285,12 +1291,16 @@ fn a_guard_a_priority_and_the_function_are_handed_the_one_shape() {
     assert_eq!(level.available, 2.0);
     let (gauge, rest) = (
         AmountArc {
-            arc_amount: 3.0,
+            arc_amount: Some(3.0),
             level,
+            at_least: 0.0,
+            at_most: None,
         },
         AmountArc {
-            arc_amount: 2.0,
+            arc_amount: Some(2.0),
             level,
+            at_least: 0.0,
+            at_most: None,
         },
     );
     let mut asked = asked.lock().unwrap().clone();

@@ -119,8 +119,10 @@ macro_rules! each_is_handed_the_same {
             (4 as $number, Some(4 as $number))
         );
         let shape = AmountArc {
-            arc_amount: 2 as $number,
+            arc_amount: Some(2 as $number),
             level,
+            at_least: 0 as $number,
+            at_most: None,
         };
         assert_eq!(
             once(&net, read(&asked)),
@@ -278,8 +280,10 @@ fn every_try_is_handed_the_level_of_the_first_moment() {
     net.catch_up().unwrap();
     let level = Level::of(5).build().unwrap();
     let shape = AmountArc {
-        arc_amount: 2,
+        arc_amount: Some(2),
         level,
+        at_least: 0,
+        at_most: None,
     };
     assert_eq!(*handed.lock().unwrap(), [shape, shape]);
 }
@@ -354,7 +358,7 @@ fn two_transitions_that_share_a_function_are_each_answered_for_their_own_amount(
 #[test]
 fn a_function_is_asked_again_for_another_amount_at_the_same_level() {
     let largest = Priority::function("largest", ("water",), |water: &AmountArc<i64>| {
-        water.arc_amount as f64
+        water.arc_amount.unwrap() as f64
     });
     let mut b = NetBuilder::new();
     let drains = [(1, 9), (2, 10)].map(|(takes, holds)| {
@@ -397,7 +401,9 @@ fn a_struct_of_inputs_has_an_amount_in_a_field() {
             |Pour { order, syrup }: Pour| {
                 (format!(
                     "{}: {} of {}",
-                    *order, syrup.arc_amount, syrup.level.amount
+                    *order,
+                    syrup.arc_amount.unwrap(),
+                    syrup.level.amount
                 ),)
             },
         )
@@ -437,22 +443,26 @@ fn an_async_function_is_handed_one_too() {
     net.catch_up().unwrap();
     let level = Level::of(1.0).build().unwrap();
     let shape = AmountArc {
-        arc_amount: 0.5,
+        arc_amount: Some(0.5),
         level,
+        at_least: 0.0,
+        at_most: None,
     };
     assert_eq!(*handed.lock().unwrap(), [shape]);
     assert_eq!(net.level(vat), level);
 }
 
-/// One made by hand, to test a function without a net, is two public fields.
+/// One made by hand, to test a function without a net, is its public fields.
 #[test]
 fn one_is_made_by_hand() {
     let level = Level::of(1.5).capacity(2.0).build().unwrap();
     let made = AmountArc {
-        arc_amount: 0.5,
+        arc_amount: Some(0.5),
         level,
+        at_least: 0.0,
+        at_most: None,
     };
-    assert_eq!((made.arc_amount, made.level.room), (0.5, Some(0.5)));
+    assert_eq!((made.arc_amount, made.level.room), (Some(0.5), Some(0.5)));
     let asks = Amount::<f64>::named("syrup");
     assert_eq!(format!("{:?}", asks.clone()), "Amount<f64>(\"syrup\")");
 }

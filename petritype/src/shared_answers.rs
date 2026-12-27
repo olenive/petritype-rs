@@ -57,7 +57,7 @@ pub(crate) enum Part {
     /// most: the same function is asked again where these differ.
     Limits(u32, Option<u32>),
     /// What is handed for an arc of an amount, by its figures.
-    Amount(Box<[u64; 15]>),
+    Amount(Box<[u64; crate::amount_arcs::FIGURES]>),
     /// A parameter of the net, by its name, as it stands.
     Param(String),
     /// The transitions a selector is offered.
@@ -75,8 +75,7 @@ pub(crate) enum GivenPart {
     /// `None` in its place for a token that is not one of them, or was answered
     /// already.
     Tokens(Vec<Option<usize>>),
-    /// For an amount, the number: read once such amounts are moved.
-    #[allow(dead_code)]
+    /// For an amount, the number.
     Amount(AnyAmount),
 }
 

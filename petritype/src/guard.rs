@@ -368,7 +368,7 @@ impl Asked {
     pub(crate) fn arcs(&self) -> impl Iterator<Item = usize> + '_ {
         self.inputs.iter().filter_map(|input| match input {
             AskedInput::Arc(arc) => Some(*arc),
-            AskedInput::Amount(_) | AskedInput::Param(_) => None,
+            AskedInput::Amount(_) | AskedInput::Given(_) | AskedInput::Param(_) => None,
         })
     }
 
@@ -376,7 +376,7 @@ impl Asked {
     pub(crate) fn amounts(&self) -> impl Iterator<Item = usize> + '_ {
         self.inputs.iter().filter_map(|input| match input {
             AskedInput::Amount(arc) => Some(*arc),
-            AskedInput::Arc(_) | AskedInput::Param(_) => None,
+            AskedInput::Arc(_) | AskedInput::Given(_) | AskedInput::Param(_) => None,
         })
     }
 }
@@ -390,6 +390,9 @@ pub(crate) enum AskedInput {
     /// the transition's arcs of amounts
     /// ([`Amounts::asked`](crate::amount_arcs::Amounts::asked)).
     Amount(usize),
+    /// An amount the transition's binding function gave, by its index among those
+    /// its arcs name: handed as the number.
+    Given(usize),
     /// A parameter of the net, by its name.
     Param(String),
 }
@@ -552,6 +555,8 @@ pub(crate) fn find_asked(
             });
         } else if let Some((index, hands)) = amounts.and_then(|amounts| amounts.asked(name)) {
             (AskedInput::Amount(index), hands)
+        } else if let Some((named, hands)) = amounts.and_then(|all| all.asked_as_given(name)) {
+            (AskedInput::Given(named), hands)
         } else if let Some(param) = param_slot(params, name) {
             let hands = Handed {
                 list: false,

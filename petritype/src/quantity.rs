@@ -905,6 +905,18 @@ impl<Q: Quantity> QuantityLimits<Q> {
     }
 }
 
+impl<Q: Quantity> QuantityLimits<Q> {
+    /// These, as `amount`, one that a function gave, is compared: with no
+    /// tolerance where that takes the amount as nothing, so that one so small is
+    /// not moved out of an empty place, or into a full one, a little at a time.
+    fn to_judge(self, amount: Q) -> Self {
+        QuantityLimits {
+            tolerance: self.tolerance.filter(|_| !self.is_nothing(amount)),
+            ..self
+        }
+    }
+}
+
 // ----- what firings hold ----------------------------------------------------------
 
 /// What one firing, reserved, in flight or between tries, holds at one
@@ -1174,8 +1186,20 @@ pub(crate) struct QuantityHeldBack<Q> {
 impl<Q: Quantity> QuantityStanding<Q> {
     /// What holds back `asked`, which `by` lets be no more than `had`.
     fn held_back(&self, by: QuantityBound, asked: Q, had: Q) -> Option<QuantityHeldBack<Q>> {
+        self.held_back_as(&self.limits, by, asked, had)
+    }
+
+    /// [`held_back`](Self::held_back), the two compared as at a place of the
+    /// limits `compares`.
+    fn held_back_as(
+        &self,
+        compares: &QuantityLimits<Q>,
+        by: QuantityBound,
+        asked: Q,
+        had: Q,
+    ) -> Option<QuantityHeldBack<Q>> {
         let (first, second) = (asked.reckoned(), had.reckoned());
-        (!self.limits.no_more(first, second)).then(|| QuantityHeldBack {
+        (!compares.no_more(first, second)).then(|| QuantityHeldBack {
             by,
             asked,
             had,
@@ -1190,13 +1214,32 @@ impl<Q: Quantity> QuantityStanding<Q> {
     /// would break is told, in that order, with what is present above that
     /// one: the smallest of them is what is available.
     pub(crate) fn judge_take(&self, asked: Q, own_read: Option<Q>) -> Vec<QuantityHeldBack<Q>> {
+        self.judge_take_as(&self.limits, asked, own_read)
+    }
+
+    /// [`judge_take`](Self::judge_take), of an amount that a function gave
+    /// ([`QuantityLimits::to_judge`]).
+    pub(crate) fn judge_given_take(
+        &self,
+        asked: Q,
+        own_read: Option<Q>,
+    ) -> Vec<QuantityHeldBack<Q>> {
+        self.judge_take_as(&self.limits.to_judge(asked), asked, own_read)
+    }
+
+    fn judge_take_as(
+        &self,
+        compares: &QuantityLimits<Q>,
+        asked: Q,
+        own_read: Option<Q>,
+    ) -> Vec<QuantityHeldBack<Q>> {
         [
             (QuantityBound::Minimum, Some(self.limits.minimum)),
             (QuantityBound::OwnRead, own_read),
             (QuantityBound::Read, self.reading),
         ]
         .into_iter()
-        .filter_map(|(by, floor)| self.held_back(by, asked, self.above(floor?)))
+        .filter_map(|(by, floor)| self.held_back_as(compares, by, asked, self.above(floor?)))
         .collect()
     }
 
@@ -1207,8 +1250,27 @@ impl<Q: Quantity> QuantityStanding<Q> {
     /// It fits where, less `named_take`, a named take of the firing there,
     /// it is no more than the room.
     pub(crate) fn judge_put(&self, asked: Q, named_take: Option<Q>) -> Option<QuantityHeldBack<Q>> {
+        self.judge_put_as(&self.limits, asked, named_take)
+    }
+
+    /// [`judge_put`](Self::judge_put), of an amount that a function gave
+    /// ([`QuantityLimits::to_judge`]).
+    pub(crate) fn judge_given_put(
+        &self,
+        asked: Q,
+        named_take: Option<Q>,
+    ) -> Option<QuantityHeldBack<Q>> {
+        self.judge_put_as(&self.limits.to_judge(asked), asked, named_take)
+    }
+
+    fn judge_put_as(
+        &self,
+        compares: &QuantityLimits<Q>,
+        asked: Q,
+        named_take: Option<Q>,
+    ) -> Option<QuantityHeldBack<Q>> {
         let asked = Q::within(asked.reckoned() - or_zero(named_take));
-        self.held_back(QuantityBound::Room, asked, self.room())
+        self.held_back_as(compares, QuantityBound::Room, asked, self.room())
     }
 
     /// Judges a read of `asked`: it fits where it is no more than what is
@@ -1447,10 +1509,7 @@ pub(crate) fn passed_limit<Q: Quantity>(
     at_least: Q,
     at_most: Option<Q>,
 ) -> Option<PassedLimit<Q>> {
-    let compares = QuantityLimits {
-        tolerance: limits.tolerance.filter(|_| !limits.is_nothing(amount)),
-        ..*limits
-    };
+    let compares = limits.to_judge(amount);
     let passed = |least, limit: Q| PassedLimit {
         least,
         limit,

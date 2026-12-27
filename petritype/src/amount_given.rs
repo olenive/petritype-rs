@@ -105,7 +105,7 @@ impl<Q: Quantity> QuantityRef<Q> {
     ///             water.put_by_function().at_most(2.0).named("dissolved"),
     ///             notes.named("note"),
     ///         ),
-    ///         |gas: AmountArc<f64>| (gas.arc_amount / 2.0, "half of it".to_owned()),
+    ///         |gas: AmountArc<f64>| (gas.arc_amount.map(|gas| gas / 2.0), "half of it".to_owned()),
     ///     )
     ///     .amount_arc(gas.take(1.0).named("gas"))
     ///     .waits_for_launch()

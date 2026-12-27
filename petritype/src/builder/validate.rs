@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use crate::amount_arcs::AmountArcDoes;
+use crate::amount_arcs::{AmountArcDoes, DeclaredAmount};
 use crate::arc::{ArcKind, Count, Does};
 use crate::erased::RoutingProblem;
 use crate::error::{BuildError, FunctionRefusal, FunctionUse, Named, NetError};
@@ -1141,7 +1141,9 @@ impl NetBuilder {
                 // always takes a token, or an amount, makes a firing pay for itself.
                 let mut inputs = slot.inputs.iter();
                 if !inputs.any(|(_, kind)| kind.always_consumes())
-                    && slot.amount_arcs(AmountArcDoes::Take).next().is_none()
+                    && !slot
+                        .amount_arcs(AmountArcDoes::Take)
+                        .any(DeclaredAmount::always_takes)
                 {
                     return Err(BuildError::SourceTransition {
                         transition: slot.name.clone(),

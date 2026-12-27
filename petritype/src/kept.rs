@@ -806,7 +806,9 @@ fn names_params(slot: &TransitionSlot) -> Vec<&str> {
         .chain(&slot.priority_asked)
         .filter_map(|input| match input {
             crate::guard::AskedInput::Param(name) => Some(name.as_str()),
-            crate::guard::AskedInput::Arc(_) | crate::guard::AskedInput::Amount(_) => None,
+            crate::guard::AskedInput::Arc(_)
+            | crate::guard::AskedInput::Amount(_)
+            | crate::guard::AskedInput::Given(_) => None,
         });
     let bound = slot
         .binding
@@ -1393,7 +1395,8 @@ impl Net {
                 let binding = crate::search::first_time(slot, binding);
                 let asked = &slot.priority_asked;
                 let counted = crate::amount_arcs::CountedAmounts::default();
-                let amounts = amounts_handed(&self.places, slot, asked, &counted);
+                let amounts =
+                    amounts_handed(&self.places, slot, asked, &counted, binding.moves.as_ref());
                 self.kept.shared_answers.once(
                     function.id(),
                     works,
@@ -1504,6 +1507,8 @@ impl Net {
                 }
             }
             if let Some(amounts) = slot.amounts.as_deref() {
+                let moves = found.moves.as_ref().unwrap_or(amounts.moves());
+                let amounts = amounts.of_a_firing(moves);
                 aside.count_amounts(&self.places, amounts);
                 // Reads are shared: one more finds as much there.
                 nothing &= !amounts.move_any();

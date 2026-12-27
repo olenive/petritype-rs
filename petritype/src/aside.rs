@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::amount_arcs::{Amounts, CountedAmounts};
+use crate::amount_arcs::{CountedAmounts, Moving};
 use crate::ids::PlaceId;
 use crate::keys::KeyValue;
 
@@ -148,8 +148,12 @@ impl Aside {
     }
 
     /// Counts one more firing that moves `amounts`, at the places of its net.
-    pub(crate) fn count_amounts(&mut self, places: &[crate::place::PlaceSlot], amounts: &Amounts) {
-        amounts.as_declared().count(places, &mut self.amounts);
+    pub(crate) fn count_amounts(
+        &mut self,
+        places: &[crate::place::PlaceSlot],
+        amounts: Moving<'_>,
+    ) {
+        amounts.count(places, &mut self.amounts);
     }
 
     /// The room passed over as if reserved, by place.

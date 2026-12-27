@@ -234,8 +234,10 @@ fn with_a_take_at_the_same_place_the_larger_of_the_two_is_held() {
         assert_eq!(
             *seen.lock().unwrap(),
             [AmountArc {
-                arc_amount: take,
+                arc_amount: Some(take),
                 level: level.build().unwrap(),
+                at_least: 0.0,
+                at_most: None,
             }]
         );
     }
@@ -325,7 +327,12 @@ fn a_run_gives_what_the_room_allows() {
                 water.put_by_function().at_most(1.0).named("water"),
                 air.put_by_function().at_most_any().named("air"),
             ),
-            |gas: AmountArc<f64>| (gas.arc_amount / 2.0, gas.arc_amount / 2.0),
+            |gas: AmountArc<f64>| {
+                (
+                    gas.arc_amount.map(|gas| gas / 2.0),
+                    gas.arc_amount.map(|gas| gas / 2.0),
+                )
+            },
         )
         .amount_arc(gas.take(1.0).named("gas"));
         let mut net = b.build().unwrap();

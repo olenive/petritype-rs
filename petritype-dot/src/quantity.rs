@@ -1,7 +1,9 @@
 //! The drawing of a quantitative place: what its label says of its number,
 //! and how full it is drawn, as the Python renderer draws both.
 
-use petritype::{AmountArcDoes, AmountArcInfo, AnyAmount, AnyLevel, Level, text_of_a_real};
+use petritype::{
+    AmountArcDoes, AmountArcInfo, AnyAmount, AnyLevel, BindingBound, Level, text_of_a_real,
+};
 
 /// What a quantitative place's label says under its name, a line each: its
 /// kind, `whole` or `real`; with `limits`, `capacity 2.0`, `keeps 0.5` and
@@ -178,19 +180,36 @@ pub(crate) fn arc_attrs(arc: &AmountArcInfo, highlight: Option<&str>) -> String 
         AnyAmount::Whole(whole) => *whole == 1,
         AnyAmount::Real(real) => *real == 1.0,
     };
+    let end = match does {
+        AmountArcDoes::Put => "headlabel",
+        _ => "taillabel",
+    };
     if let Some(least) = &arc.at_least {
         let most = arc.at_most.as_ref();
+        let limited = most.is_some() || !is_nothing(least);
         let most = most.map_or_else(|| "any".to_owned(), crate::bound_words);
-        let words = format!("{}..{most}", crate::bound_words(least));
-        attrs.push(format!("headlabel=\"{}\"", crate::escape(&words)));
-    } else if let Some(amount) = amount.filter(|amount| surveys || !is_one(amount)) {
-        let end = match does {
-            AmountArcDoes::Put => "headlabel",
-            _ => "taillabel",
+        let limits = format!("{}..{most}", crate::bound_words(least));
+        // One that a binding function gives goes by its name, and has limits only
+        // where the arc declares them.
+        let words = match &arc.named {
+            None => limits,
+            Some(name) if limited => format!("{name} {limits}"),
+            Some(name) => name.clone(),
         };
+        attrs.push(format!("{end}=\"{}\"", crate::escape(&words)));
+    } else if let Some(amount) = amount.filter(|amount| surveys || !is_one(amount)) {
         attrs.push(format!("{end}=\"{amount}\""));
     }
     crate::join_attrs(attrs, highlight)
+}
+
+/// Whether `least` is a least of 0, as an arc with none has.
+fn is_nothing(least: &BindingBound<AnyAmount>) -> bool {
+    match least {
+        BindingBound::Number(AnyAmount::Whole(least)) => *least == 0,
+        BindingBound::Number(AnyAmount::Real(least)) => *least == 0.0,
+        BindingBound::Parameter(_) => false,
+    }
 }
 
 #[cfg(test)]

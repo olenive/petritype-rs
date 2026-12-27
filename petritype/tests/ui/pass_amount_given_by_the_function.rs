@@ -29,7 +29,7 @@ fn main() {
         water: water.put_by_function().at_most(2.0),
         air: gas.put_by_function().at_most_any(),
         note: OutputArc::new(papers).at_most(1),
-    }, |gas: AmountArc<f64>| Split { water: gas.arc_amount, air: None, note: None })
+    }, |gas: AmountArc<f64>| Split { water: gas.arc_amount.unwrap_or_default(), air: None, note: None })
     .amount_arc(gas.take(1.0).named("gas"));
     b.build().unwrap();
 }

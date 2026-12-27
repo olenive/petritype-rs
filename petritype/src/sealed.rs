@@ -662,7 +662,8 @@ pub enum BindingInput<'a> {
     label = "a binding function cannot take `{Self}`",
     note = "a binding function is handed `Candidates<'_, T>` for each input arc it decides, \
             `&T` or `&[&T]` for an arc the engine picks, as a guard is, `&Level<i64>` for an \
-            output arc and `&T` for a net parameter"
+            output arc, `&AmountArc<i64>` or `&AmountArc<f64>` for an arc at a quantitative \
+            place and `&T` for a net parameter"
 )]
 pub trait BindingArg {
     /// The argument as the function is handed it, borrowed for `'v`.

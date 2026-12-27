@@ -1,5 +1,6 @@
 //! Property-based and stateful tests for `petritype`, organized by stage.
 
+mod amounts_given;
 mod amounts_moved;
 mod asynchronous;
 mod clock;

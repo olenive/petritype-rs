@@ -86,7 +86,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-use crate::amount_arcs::{AmountsFit, AnyAmountArc, CountedAmounts};
+use crate::amount_arcs::{AmountsFit, AnyAmountArc, CountedAmounts, Moves};
 use crate::arc::Count;
 use crate::aside::{Aside, Marked, Marks, Walk};
 use crate::binding_function::GivenFor;
@@ -100,6 +100,7 @@ use crate::keys::{key_at, keys_at};
 use crate::net::{Net, slot_of};
 use crate::param::{ParamSlot, param_slot};
 use crate::place::PlaceSlot;
+use crate::quantity_place::AnyAmount;
 use crate::sealed::{Answered, BindingInput, GuardInput};
 use crate::shared_answers::{Given, GivenPart, Part};
 use crate::transition::TransitionSlot;
@@ -136,8 +137,48 @@ impl Chosen {
 }
 
 /// A binding: what each input arc chose, in arc order, an inhibitor arc's
-/// [`Chosen::Nothing`] included.
-pub(crate) type Found = Vec<Chosen>;
+/// [`Chosen::Nothing`] included, and what the firing moves at quantitative
+/// places.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Found {
+    chosen: Vec<Chosen>,
+    /// What it does at quantitative places, where its transition's binding
+    /// function gives an amount; `None` for any other, whose every firing does
+    /// what its arcs declare.
+    pub(crate) moves: Option<Moves>,
+}
+
+impl FromIterator<Chosen> for Found {
+    fn from_iter<I: IntoIterator<Item = Chosen>>(chosen: I) -> Found {
+        Found {
+            chosen: chosen.into_iter().collect(),
+            moves: None,
+        }
+    }
+}
+
+impl std::ops::Deref for Found {
+    type Target = Vec<Chosen>;
+
+    fn deref(&self) -> &Vec<Chosen> {
+        &self.chosen
+    }
+}
+
+impl std::ops::DerefMut for Found {
+    fn deref_mut(&mut self) -> &mut Vec<Chosen> {
+        &mut self.chosen
+    }
+}
+
+impl<'f> IntoIterator for &'f Found {
+    type Item = &'f Chosen;
+    type IntoIter = std::slice::Iter<'f, Chosen>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.chosen.iter()
+    }
+}
 
 /// One `same_key` as the search uses it, its arcs found by name when the
 /// net was built: the later arc `arc` is looked up by the value the earlier
@@ -187,12 +228,27 @@ pub(crate) struct Notes {
     /// What the binding function answered, by what it was handed: the
     /// positions each arc it names chose or is handed as candidates, each
     /// after their count, and the figures of each level ([`Search::answered`]).
-    bound: HashMap<Vec<u64>, Option<Vec<Vec<usize>>>>,
+    bound: HashMap<Vec<u64>, Option<Bound>>,
     /// How many tokens its searches looked at, and passed over, one by one:
     /// what the tests count.
     #[cfg(test)]
     looks: u64,
 }
+
+/// What a binding function answered, judged on its own: the positions of the
+/// tokens each arc it gives takes, in the order of its gives, and each amount
+/// its transition's arcs name, in their order ([`Amounts::named`]).
+///
+/// [`Amounts::named`]: crate::amount_arcs::Amounts::named
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Bound {
+    tokens: Vec<Vec<usize>>,
+    amounts: Vec<AnyAmount>,
+}
+
+/// What the arcs a binding function decides take, each by its index with the
+/// positions of its tokens, and the amounts it gives, as [`Bound`] has them.
+type Decided = (Vec<(usize, Vec<usize>)>, Vec<AnyAmount>);
 
 impl Notes {
     /// These, for an answer worked out to check the one kept: a function is
@@ -367,7 +423,9 @@ fn batch_binding(
         let Some(next) = search(aside, Some(&first)) else {
             break;
         };
-        for ((&(_, kind), into), chosen) in transition.inputs.iter().zip(&mut whole).zip(&next) {
+        for ((&(_, kind), into), chosen) in
+            transition.inputs.iter().zip(whole.iter_mut()).zip(&next)
+        {
             if kind.consumes() {
                 let mut list = match std::mem::replace(into, Chosen::Nothing) {
                     Chosen::One(at, token) => vec![(at, token)],
@@ -398,7 +456,7 @@ fn batch_binding(
     }
     // An arc that takes a list hands it whatever the times: one of a list
     // of 1 too.
-    for ((_, kind), chosen) in transition.inputs.iter().zip(&mut whole) {
+    for ((_, kind), chosen) in transition.inputs.iter().zip(whole.iter_mut()) {
         if kind.consumes()
             && let Chosen::One(at, token) = *chosen
         {
@@ -446,9 +504,9 @@ pub(crate) fn times_of(transition: &TransitionSlot, found: &[Chosen]) -> u32 {
 /// number its first tokens; every other arc as it is. What a priority is
 /// asked of. `found` itself for a transition that does not fire in
 /// batches.
-pub(crate) fn first_time(transition: &TransitionSlot, found: &[Chosen]) -> Found {
+pub(crate) fn first_time(transition: &TransitionSlot, found: &Found) -> Found {
     if transition.batch.is_none() {
-        return found.to_vec();
+        return found.clone();
     }
     transition
         .inputs
@@ -566,6 +624,10 @@ struct Search<'s> {
     /// Whether no choice at all would find room
     /// ([`note_whether_it_never_fits`](Search::note_whether_it_never_fits)).
     never_fits: Cell<bool>,
+    /// What the firing does at quantitative places with the last answer of the
+    /// binding function that gives an amount: that of the binding found, once
+    /// one is.
+    moves: RefCell<Option<Moves>>,
 }
 
 impl<'s> Search<'s> {
@@ -604,6 +666,7 @@ impl<'s> Search<'s> {
             works: std::cell::OnceCell::new(),
             asking: RefCell::default(),
             never_fits: Cell::new(false),
+            moves: RefCell::default(),
         };
         if search.limited || transition.capped {
             search.take_all = transition
@@ -1134,7 +1197,7 @@ impl<'s> Search<'s> {
         // A guard that names parameters alone is asked once, before any
         // arc chooses.
         for (at, asked) in transition.asked.iter().enumerate() {
-            if asked.arcs().next().is_none() && !self.passes(at, &chosen) {
+            if asked.arcs().next().is_none() && !self.passes(at, &chosen, None) {
                 return None;
             }
         }
@@ -1506,8 +1569,14 @@ impl<'s> Search<'s> {
                 chosen[arc] = Some(Chosen::Nothing);
             }
         }
+        // One that depends on an amount the binding function gives is asked once
+        // it has.
+        let amounts = transition.amounts.as_deref();
+        let late = |asked: &crate::guard::Asked| {
+            amounts.is_some_and(|amounts| asked.inputs.iter().any(|it| amounts.is_given_late(it)))
+        };
         for (at, asked) in transition.asked.iter().enumerate() {
-            if asked.arcs().next().is_none() && !self.passes(at, &chosen) {
+            if asked.arcs().next().is_none() && !late(asked) && !self.passes(at, &chosen, None) {
                 return None;
             }
         }
@@ -1526,6 +1595,10 @@ impl<'s> Search<'s> {
         let mut asked_at: Vec<Vec<usize>> = vec![Vec::new(); engine.len()];
         let mut after = Vec::new();
         for (guard, asked) in transition.asked.iter().enumerate() {
+            if late(asked) {
+                after.push(guard);
+                continue;
+            }
             if asked.arcs().next().is_none() {
                 continue;
             }
@@ -1541,12 +1614,12 @@ impl<'s> Search<'s> {
         if !self.dfs_deciding(&engine, 0, &mut chosen, &asked_at, &after) {
             return None;
         }
-        Some(
-            chosen
-                .into_iter()
-                .map(|chosen| chosen.expect("the search chose for every arc"))
-                .collect(),
-        )
+        let chosen = chosen.into_iter();
+        let mut found: Found = chosen
+            .map(|chosen| chosen.expect("the search chose for every arc"))
+            .collect();
+        found.moves = self.moves.take();
+        Some(found)
     }
 
     /// Whether each inhibitor arc finds fewer than its count: it counts
@@ -1613,9 +1686,28 @@ impl<'s> Search<'s> {
     /// where every part accepts it.
     fn settled(&self, chosen: &mut [Option<Chosen>], after: &[usize]) -> bool {
         let transition = self.transition;
-        let Some(answer) = self.decided(chosen) else {
+        let Some(handed) = self.enough_to_decide(chosen) else {
             return false;
         };
+        // Where a fixed amount does not fit, which only a search that looks at no
+        // limit meets, that is what holds the transition back, whatever a function
+        // that gives an amount, or is handed an arc of one, would answer: it is not
+        // asked, and the arcs that depend on its answer have no tokens.
+        if self.amounts_fit != AmountsFit::Fit && self.decides_by_amounts() {
+            for (chosen, (_, kind)) in chosen.iter_mut().zip(&transition.inputs) {
+                if chosen.is_none() && !kind.inhibits() {
+                    *chosen = Some(Chosen::Many(Vec::new()));
+                }
+            }
+            return true;
+        }
+        let Some((answer, gave)) = self.decided(chosen, &handed) else {
+            return false;
+        };
+        let given = transition.amounts.as_deref().filter(|_| !gave.is_empty());
+        if given.is_some_and(|amounts| amounts.below_a_least(self.places, &gave)) {
+            return false;
+        }
         for (arc, positions) in answer {
             let (place, kind) = transition.inputs[arc];
             let (at_least, at_most) = kind.limits();
@@ -1706,20 +1798,66 @@ impl<'s> Search<'s> {
                 return false;
             }
         }
-        after.iter().all(|&guard| self.passes(guard, chosen))
+        let mut fit = AmountsFit::Fit;
+        if let Some(amounts) = given {
+            let moves = amounts.given_by_function(&gave);
+            let takes_a_token = chosen
+                .iter()
+                .zip(&transition.inputs)
+                .any(|(chosen, (_, kind))| {
+                    kind.consumes()
+                        && chosen
+                            .as_ref()
+                            .is_some_and(|it| crate::limits::chosen_count(it) > 0)
+                });
+            let puts_more = !transition.outputs.is_empty() || amounts.leaves_any();
+            if !takes_a_token
+                && !puts_more
+                && amounts.of_a_firing(&moves).moves_nothing(self.places)
+            {
+                return false;
+            }
+            // Above a most of its own, or past what a place allows, it holds the
+            // transition back, which a search that looks at no limit goes on to
+            // tell.
+            let waits = !self.busy.passes_over_reads();
+            let counted = self.aside.amounts();
+            fit = amounts.of_a_firing(&moves).fit(self.places, counted, waits);
+            match fit {
+                AmountsFit::Fit => {}
+                AmountsFit::Short if !self.limits => {}
+                AmountsFit::NotMet | AmountsFit::Short => return false,
+            }
+            self.moves.replace(Some(moves));
+        }
+        let gave = self.moves.borrow();
+        let gave = gave.as_ref().map(|moves| (moves, fit));
+        after.iter().all(|&guard| self.passes(guard, chosen, gave))
     }
 
-    /// What the arcs the binding function decides take once the engine
-    /// chose `chosen`: for each, in declaration order, the positions of its
-    /// tokens, oldest first; `None` for no binding.
+    /// Whether the binding function gives an amount, or is handed an arc of one.
+    fn decides_by_amounts(&self) -> bool {
+        let amounts = self.transition.amounts.as_deref();
+        let gives = amounts.is_some_and(|amounts| !amounts.named.is_empty());
+        let inputs = self
+            .transition
+            .binding
+            .iter()
+            .flat_map(|binding| &binding.inputs);
+        let of_amounts = |asked: &_| matches!(asked, crate::binding_function::Asked::Amount(_));
+        gives || inputs.into_iter().any(of_amounts)
+    }
+
+    /// The candidates of each arc the binding function decides once the engine
+    /// chose `chosen`, in declaration order, where each has enough; `None` for no
+    /// binding.
     ///
     /// Each is handed its candidates ([`candidates_decided`](Search::candidates_decided)).
     /// Where an arc of a number has fewer than its number, or an arc of all
     /// fewer than its `at least`, no answer could be enough: the
     /// function is not asked and the choice has no binding, whether or not
-    /// tokens in use would make up the number. Else a designer's function
-    /// is asked ([`answered`](Search::answered)).
-    fn decided(&self, chosen: &[Option<Chosen>]) -> Option<Vec<(usize, Vec<usize>)>> {
+    /// tokens in use would make up the number.
+    fn enough_to_decide(&self, chosen: &[Option<Chosen>]) -> Option<Vec<Vec<(usize, TokenId)>>> {
         let transition = self.transition;
         let binding = transition
             .binding
@@ -1740,12 +1878,32 @@ impl<'s> Search<'s> {
                 return None;
             }
         }
+        Some(handed)
+    }
+
+    /// What the arcs the binding function decides take once the engine
+    /// chose `chosen`: for each, in declaration order, the positions of its
+    /// tokens, oldest first, of its candidates, `handed`
+    /// ([`enough_to_decide`](Search::enough_to_decide)); and the amounts it gives.
+    /// `None` for no binding. A designer's function is asked
+    /// ([`answered`](Search::answered)).
+    fn decided(
+        &self,
+        chosen: &[Option<Chosen>],
+        handed: &[Vec<(usize, TokenId)>],
+    ) -> Option<Decided> {
+        let binding = self
+            .transition
+            .binding
+            .as_ref()
+            .expect("the build checked a binding function");
         if let Some(standard) = &binding.standard {
-            return self.standard(standard, &handed, chosen);
+            let tokens = self.standard(standard, handed, chosen)?;
+            return Some((tokens, Vec::new()));
         }
-        let mut answer = self.answered(chosen, &handed)?;
-        answer.sort_unstable_by_key(|&(arc, _)| arc);
-        Some(answer)
+        let (mut tokens, amounts) = self.answered(chosen, handed)?;
+        tokens.sort_unstable_by_key(|&(arc, _)| arc);
+        Some((tokens, amounts))
     }
 
     /// What the standard binding function `standard` answers once the
@@ -1881,34 +2039,22 @@ impl<'s> Search<'s> {
         &self,
         chosen: &[Option<Chosen>],
         candidates: &[Vec<(usize, TokenId)>],
-    ) -> Option<Vec<(usize, Vec<usize>)>> {
+    ) -> Option<Decided> {
         use crate::binding_function::Asked;
         let binding = self
             .transition
             .binding
             .as_ref()
             .expect("the build checked a binding function");
-        let answer = self.asked_of(chosen, candidates)?;
-        Some(
-            answer
-                .into_iter()
-                .zip(
-                    binding
-                        .gives
-                        .iter()
-                        .filter(|gives| matches!(gives, GivenFor::Tokens(_))),
-                )
-                .map(|(positions, gives)| {
-                    let GivenFor::Tokens(asked) = *gives else {
-                        unreachable!("the amounts are left out");
-                    };
-                    let Asked::Decided(arc) = binding.inputs[asked] else {
-                        unreachable!("the build checked it gives the arcs it decides");
-                    };
-                    (arc, positions)
-                })
-                .collect(),
-        )
+        let Bound { tokens, amounts } = self.asked_of(chosen, candidates)?;
+        let decided = binding.gives.iter().filter_map(|gives| match gives {
+            GivenFor::Amount(_) => None,
+            GivenFor::Tokens(asked) => match binding.inputs[*asked] {
+                Asked::Decided(arc) => Some(arc),
+                _ => unreachable!("the build checked it gives the arcs it decides"),
+            },
+        });
+        Some((decided.zip(tokens).collect(), amounts))
     }
 
     /// [`answered`](Search::answered), each arc's positions in the order of
@@ -1917,7 +2063,7 @@ impl<'s> Search<'s> {
         &self,
         chosen: &[Option<Chosen>],
         candidates: &[Vec<(usize, TokenId)>],
-    ) -> Option<Vec<Vec<usize>>> {
+    ) -> Option<Bound> {
         use crate::binding_function::Asked;
         let transition = self.transition;
         let binding = transition
@@ -1948,6 +2094,9 @@ impl<'s> Search<'s> {
         };
         let mut key: Vec<u64> = Vec::new();
         let mut handed: Vec<Handing> = Vec::with_capacity(binding.inputs.len());
+        // What it is handed for each arc of an amount it names, in the order it
+        // asks for them.
+        let mut amounts: Vec<AnyAmountArc> = Vec::new();
         let figures = |key: &mut Vec<u64>, level: &crate::Level<i64>| {
             let figure = |value: Option<i64>| value.map_or(u64::MAX, |value| value.unsigned_abs());
             key.extend([
@@ -1993,6 +2142,15 @@ impl<'s> Search<'s> {
                     figures(&mut key, &level);
                     handed.push((None, Some(level)));
                 }
+                Asked::Amount(arc) => {
+                    let all = transition.amounts.as_deref().expect(HAS_AMOUNTS);
+                    let arc = all
+                        .as_declared()
+                        .handed(self.places, *arc, self.aside.amounts());
+                    key.extend(arc.figures());
+                    amounts.push(arc);
+                    handed.push((None, None));
+                }
                 Asked::Param(_) => handed.push((None, None)),
             }
         }
@@ -2004,6 +2162,7 @@ impl<'s> Search<'s> {
                 .expect("a chosen token's place is in the net");
             &*slot.tokens[at].1
         };
+        let mut of_amounts = amounts.iter();
         let inputs: Vec<BindingInput<'_>> = binding
             .inputs
             .iter()
@@ -2029,6 +2188,9 @@ impl<'s> Search<'s> {
                     }
                 }
                 (Asked::Level(_), _, Some(level)) => BindingInput::One(level),
+                (Asked::Amount(_), _, _) => {
+                    BindingInput::One(of_amounts.next().expect(HANDED).as_any())
+                }
                 (Asked::Param(name), _, _) => BindingInput::One(
                     &*param_slot(self.params, name)
                         .expect("the build checked the net has the parameter")
@@ -2038,7 +2200,7 @@ impl<'s> Search<'s> {
             })
             .collect();
         let asked = catch_unwind(AssertUnwindSafe(|| {
-            self.given(function, &handed, &inputs)
+            self.given(function, (&handed, &amounts), &inputs)
                 .map(|given| self.judged(&handed, given))
         }));
         let answer = match asked {
@@ -2057,7 +2219,7 @@ impl<'s> Search<'s> {
     fn given(
         &self,
         function: &crate::BindingFunction,
-        handed: &[Handing],
+        (handed, amounts): (&[Handing], &[AnyAmountArc]),
         inputs: &[BindingInput<'_>],
     ) -> Given {
         use crate::binding_function::Asked;
@@ -2090,6 +2252,7 @@ impl<'s> Search<'s> {
             )
         };
         let question = || {
+            let mut amounts = amounts.iter();
             let parts = binding
                 .inputs
                 .iter()
@@ -2100,6 +2263,10 @@ impl<'s> Search<'s> {
                             Some(tokens_of(self.places, transition, *arc, tokens.as_ref()))
                         }
                         Asked::Param(name) => Some(Part::Param(name.clone())),
+                        Asked::Amount(_) => {
+                            let figures = amounts.next().expect(HANDED).figures();
+                            Some(Part::Amount(Box::new(figures)))
+                        }
                         Asked::Level(_) => None,
                     };
                     let limits = match input {
@@ -2134,7 +2301,7 @@ impl<'s> Search<'s> {
     /// Where it answered a token it was not handed for that arc, or one
     /// token twice, or one token for two arcs: its error, which goes on to
     /// the caller as its panic does.
-    fn judged(&self, handed: &[Handing], given: Vec<GivenPart>) -> Vec<Vec<usize>> {
+    fn judged(&self, handed: &[Handing], given: Vec<GivenPart>) -> Bound {
         use crate::binding_function::Asked;
         let transition = self.transition;
         let binding = transition
@@ -2155,9 +2322,15 @@ impl<'s> Search<'s> {
         let cuts = function.is_some_and(|function| function.cuts());
         let mut taken = Marks::default();
         let mut judged = Vec::with_capacity(given.len());
+        let mut amounts = Vec::new();
         for (found, gives) in given.into_iter().zip(&binding.gives) {
-            let (GivenPart::Tokens(found), GivenFor::Tokens(asked)) = (found, *gives) else {
-                continue;
+            let (found, asked) = match (found, *gives) {
+                (GivenPart::Tokens(found), GivenFor::Tokens(asked)) => (found, asked),
+                (GivenPart::Amount(amount), GivenFor::Amount(named)) => {
+                    amounts.push((named, self.judged_amount(said, named, amount)));
+                    continue;
+                }
+                _ => unreachable!("the build checked what it gives for each name"),
             };
             let Asked::Decided(arc) = binding.inputs[asked] else {
                 unreachable!("the build checked it gives the arcs it decides");
@@ -2209,7 +2382,35 @@ impl<'s> Search<'s> {
             positions.sort_unstable();
             judged.push(positions);
         }
-        judged
+        amounts.sort_unstable_by_key(|&(named, _)| named);
+        Bound {
+            tokens: judged,
+            amounts: amounts.into_iter().map(|(_, amount)| amount).collect(),
+        }
+    }
+
+    /// `amount`, what the binding function answered for the amount at `named`
+    /// among those its transition's arcs name, as their places keep it; `said`
+    /// names the function.
+    ///
+    /// # Panics
+    ///
+    /// Where it is not finite, or below 0, as for a token it was not handed.
+    fn judged_amount(
+        &self,
+        said: impl Fn() -> String,
+        named: usize,
+        amount: AnyAmount,
+    ) -> AnyAmount {
+        let amounts = self.transition.amounts.as_deref().expect(HAS_AMOUNTS);
+        match amount.moved() {
+            Ok(amount) => amount,
+            Err(why) => panic!(
+                "{}: the amount {:?} it answered is {amount}: {why}",
+                said(),
+                amounts.named[named].name
+            ),
+        }
     }
 
     /// The positions the other arcs on the place of the arc at `arc` chose,
@@ -2249,7 +2450,7 @@ impl<'s> Search<'s> {
             let asked = &self.transition.asked[guard];
             let of_the_arc = asked.arcs().all(|named| named == arc);
             alone = alone && of_the_arc && asked.amounts().next().is_none();
-            if self.passes(guard, chosen) {
+            if self.passes(guard, chosen, None) {
                 continue;
             }
             if alone && let Some(Chosen::One(at, _)) = &chosen[arc] {
@@ -2264,9 +2465,26 @@ impl<'s> Search<'s> {
     /// passes what the arcs it names chose and the parameters it names as
     /// they stand: asked once of the same tokens in the working-out, and
     /// read from its notes after.
-    fn passes(&self, guard: usize, chosen: &[Option<Chosen>]) -> bool {
+    ///
+    /// `gave` is what the firing does at quantitative places, with whether that
+    /// fits, where its binding function has given an amount that the guard
+    /// depends on.
+    fn passes(
+        &self,
+        guard: usize,
+        chosen: &[Option<Chosen>],
+        gave: Option<(&Moves, AmountsFit)>,
+    ) -> bool {
         let asked = &self.transition.asked[guard];
-        if self.amounts_fit != AmountsFit::Fit
+        if let (Some((moves, fit)), Some(amounts)) = (gave, self.transition.amounts.as_deref()) {
+            // None is asked of an amount that does not fit.
+            let moving = amounts.of_a_firing(moves);
+            if fit != AmountsFit::Fit
+                && !moving.fit_a_guard(self.places, &asked.inputs, self.aside.amounts())
+            {
+                return true;
+            }
+        } else if self.amounts_fit != AmountsFit::Fit
             && let Some(amounts) = self.transition.amounts.as_deref()
             && !asked.amounts().all(|arc| {
                 amounts
@@ -2294,6 +2512,7 @@ impl<'s> Search<'s> {
             self.transition,
             &asked.inputs,
             self.aside.amounts(),
+            gave.map(|(moves, _)| moves),
         );
         positions.extend(amounts.iter().flat_map(AnyAmountArc::figures));
         let key = (guard, positions);
@@ -2332,28 +2551,33 @@ pub(crate) fn fewer(one: Option<u32>, other: Option<u32>) -> Option<u32> {
     }
 }
 
+/// Why a transition whose function asks for an arc of an amount has amounts.
+const HAS_AMOUNTS: &str = "the build found the arc among the transition's arcs of amounts";
+
 /// Why [`amounts_handed`] has what each arc of an amount hands.
 const HANDED: &str = "an amount is made for each arc of one that is asked for";
 
 /// What a function that names `asked` is handed for each arc of `transition`
 /// of an amount, in the order it asks for them, with the firings
 /// `counted` before it in the enabling degree. Only where the firing's amounts
-/// fit.
+/// fit. `moves` is what the firing does there where its binding function gave an
+/// amount.
 pub(crate) fn amounts_handed(
     places: &[PlaceSlot],
     transition: &TransitionSlot,
     asked: &[AskedInput],
     counted: &CountedAmounts,
+    moves: Option<&Moves>,
 ) -> Vec<AnyAmountArc> {
     let Some(amounts) = transition.amounts.as_deref() else {
         return Vec::new();
     };
+    let amounts = amounts.of_a_firing(moves.unwrap_or(amounts.moves()));
     asked
         .iter()
         .filter_map(|input| match input {
-            AskedInput::Amount(index) => {
-                Some(amounts.as_declared().handed(places, *index, counted))
-            }
+            AskedInput::Amount(index) => Some(amounts.handed(places, *index, counted)),
+            AskedInput::Given(named) => Some(AnyAmountArc::Given(amounts.given_as(*named))),
             AskedInput::Arc(_) | AskedInput::Param(_) => None,
         })
         .collect()
@@ -2373,7 +2597,7 @@ pub(crate) fn question<'c>(
         .iter()
         .map(|input| match input {
             AskedInput::Arc(arc) => tokens_of(places, transition, *arc, chosen(*arc)),
-            AskedInput::Amount(_) => {
+            AskedInput::Amount(_) | AskedInput::Given(_) => {
                 Part::Amount(Box::new(amounts.next().expect(HANDED).figures()))
             }
             AskedInput::Param(name) => Part::Param(name.clone()),
@@ -2433,7 +2657,9 @@ pub(crate) fn handed<'a, 'c>(
                 }
                 _ => unreachable!("a function is asked once every arc it names chose"),
             },
-            AskedInput::Amount(_) => GuardInput::One(amounts.next().expect(HANDED).as_any()),
+            AskedInput::Amount(_) | AskedInput::Given(_) => {
+                GuardInput::One(amounts.next().expect(HANDED).as_any())
+            }
             AskedInput::Param(name) => GuardInput::One(
                 &*param_slot(params, name)
                     .expect("the build checked the net has the parameter")

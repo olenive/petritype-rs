@@ -179,7 +179,7 @@ fn two_output_arcs_of_one_name_are_refused_also_where_one_leaves_its_amount() {
 }
 
 #[test]
-fn what_is_not_built_yet_says_so() {
+fn a_binding_function_of_another_shape_and_a_batch_are_refused() {
     let mut b = NetBuilder::new();
     let vat = b.quantitative_place::<i64>("Vat");
     let mix = || vat.put_by_function().at_most(1).named("mix");
@@ -191,8 +191,8 @@ fn what_is_not_built_yet_says_so() {
             |_: &Level<i64>| Some(()),
         ));
     assert!(refusal(b.build()).ends_with(
-        "the binding function \"share\" of its transition asks for it, and an amount handed to a \
-         binding function is not built yet"
+        "the binding function \"share\" of its transition asks for it as `&Level<i64>`, and the \
+         place holds a whole number: take it as `&AmountArc<i64>`"
     ));
     let mut b = NetBuilder::new();
     let vat = b.quantitative_place::<i64>("Vat");

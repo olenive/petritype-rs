@@ -1528,16 +1528,28 @@ impl Net {
         slot: &TransitionSlot,
         notes: &std::cell::RefCell<crate::search::Notes>,
     ) -> Option<NotEnabledReason> {
-        let amounts = slot.amounts.as_deref();
-        let Some(short) = amounts.and_then(|amounts| amounts.as_declared().held_back(&self.places))
-        else {
+        let Some(amounts) = slot.amounts.as_deref() else {
             return self.held_back_by_tokens(slot, notes);
         };
-        search_without_limits(self, slot, Busy::enabling(), notes)?;
+        // What its binding function gives is known once a binding is found, and
+        // its notes hold the answer.
+        let found = if amounts.named.is_empty() {
+            None
+        } else {
+            Some(search_without_limits(self, slot, Busy::enabling(), notes)?)
+        };
+        let moves = found.as_ref().and_then(|found| found.moves.as_ref());
+        let moving = amounts.of_a_firing(moves.unwrap_or(amounts.moves()));
+        let Some(short) = moving.held_back(&self.places) else {
+            return self.held_back_by_tokens(slot, notes);
+        };
+        if found.is_none() {
+            search_without_limits(self, slot, Busy::enabling(), notes)?;
+        }
         let order = |reason: &NotEnabledReason| match reason {
-            NotEnabledReason::AtMost { .. } => 0,
+            NotEnabledReason::AtMost { .. } | NotEnabledReason::AmountAtMost { .. } => 0,
             NotEnabledReason::KeepsMinimum { .. } => 1,
-            NotEnabledReason::AmountKeepsMinimum { .. } => 2,
+            NotEnabledReason::AmountKeepsMinimum { .. } | NotEnabledReason::AmountRead { .. } => 2,
             NotEnabledReason::NoRoom { .. } => 3,
             NotEnabledReason::NoRoomForAmount { .. } => 4,
             _ => 5,

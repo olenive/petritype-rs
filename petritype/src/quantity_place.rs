@@ -55,6 +55,24 @@ impl QuantityKind {
     }
 }
 
+impl AnyAmount {
+    /// This as a place keeps what an arc moves, or why no arc moves so much, in
+    /// words: it is finite, and 0 or more.
+    pub(crate) fn moved(self) -> Result<AnyAmount, &'static str> {
+        fn of<Q: Quantity>(amount: Q) -> Result<AnyAmount, &'static str> {
+            let amount = amount.settled().ok_or("a real number is finite")?;
+            if amount < Q::ZERO {
+                return Err("an arc moves 0 or more");
+            }
+            Ok(amount.any())
+        }
+        match self {
+            AnyAmount::Whole(amount) => of(amount),
+            AnyAmount::Real(amount) => of(amount),
+        }
+    }
+}
+
 /// The type id of a quantitative place: a type no value outside this crate
 /// can have, so that no token type is found to be its own.
 #[derive(Debug)]

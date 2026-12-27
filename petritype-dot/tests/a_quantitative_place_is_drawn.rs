@@ -2,7 +2,7 @@
 //! the place declares a capacity, and its number alone where it declares
 //! none.
 
-use petritype::{Net, NetBuilder, Parameter};
+use petritype::{AmountArc, BindingFunction, Net, NetBuilder, Parameter};
 use petritype_dot::{Highlight, Style, dot, dot_with};
 
 fn net(declare: impl FnOnce(&mut NetBuilder)) -> Net {
@@ -478,4 +478,80 @@ fn a_launch_lights_the_places_its_firing_reads_an_amount_at() {
         .map(|event| Highlight::from_event(&event).expect("a firing's").places)
         .collect();
     assert_eq!(lit, [vec![vat.id()], vec![]]);
+}
+
+/// What is written at the place end of the two arcs of `Draw`, which moves the
+/// amount `x`, which a binding function gives, from `Vat` into `Tank`.
+macro_rules! named {
+    ($number:ty, [$($take:tt)*], [$($put:tt)*]) => {{
+        let net = net(|b| {
+            let vat = b.quantitative_place::<$number>("Vat");
+            let tank = b.quantitative_place::<$number>("Tank");
+            b.param("few", 1 as $number);
+            b.param("load", 3 as $number);
+            let gives = |_: &AmountArc<$number>| Some((1 as $number,));
+            b.transition_no_function("Draw")
+                .amount_arc(vat.take_named("x")$($take)*.named("vat"))
+                .amount_arc(tank.put_named("x")$($put)*.named("tank"))
+                .binding_function(BindingFunction::function("ask", ("vat",), ("x",), gives));
+        });
+        let arcs = |source: String| -> Vec<String> {
+            let arcs = source.lines().filter(|line| line.contains("->"));
+            arcs.map(|line| line.trim().to_owned()).collect()
+        };
+        let drawn = arcs(dot(&net));
+        assert_eq!(drawn, arcs(dot(&net.snapshot().expect("a snapshot"))));
+        let [take, put] = &drawn[..] else { panic!("{drawn:?}") };
+        let words = |line: &str, before: &str| {
+            let words = line.strip_prefix(before).expect("the line of the arc");
+            words.strip_suffix("\"];").unwrap().to_owned()
+        };
+        (
+            words(take, "p0 -> t0 [color=black, penwidth=1, taillabel=\""),
+            words(put, "t0 -> p1 [color=black, penwidth=1, headlabel=\""),
+        )
+    }};
+}
+
+#[test]
+fn the_name_and_the_limits_are_drawn_at_the_arc() {
+    let two = |take: &str, put: &str| (take.to_owned(), put.to_owned());
+    assert_eq!(named!(i64, [], []), two("x", "x"));
+    assert_eq!(
+        named!(i64, [.at_most(5)], [.at_least(2)]),
+        two("x 0..5", "x 2..any")
+    );
+    let few = || Parameter::named("few");
+    let load = || Parameter::named("load");
+    assert_eq!(
+        named!(i64, [.at_least(few()).at_most(load())], [.at_most(4)]),
+        two("x <few>..<load>", "x 0..4")
+    );
+    assert_eq!(
+        named!(f64, [.at_most(5.0)], [.at_least(few())]),
+        two("x 0.0..5.0", "x <few>..any")
+    );
+    // A least of 0 is none.
+    assert_eq!(named!(i64, [.at_least(0)], []), two("x", "x"));
+}
+
+#[test]
+fn a_named_amount_is_marked_by_its_name_and_not_as_chosen() {
+    let net = net(|b| {
+        let vat = b.quantitative_place::<i64>("Vat");
+        let gives = |_: &AmountArc<i64>| Some((1_i64,));
+        b.transition_no_function("Draw")
+            .amount_arc(vat.take_named("x").at_most(5).named("vat"))
+            .binding_function(BindingFunction::cut_to_limits(
+                "wish",
+                ("vat",),
+                ("x",),
+                gives,
+            ));
+    });
+    let source = dot(&net);
+    assert!(source.contains("binding wish cut to limits"), "{source}");
+    assert!(source.contains("x 0..5"), "{source}");
+    let arc = source.lines().find(|line| line.contains("->")).unwrap();
+    assert!(!arc.contains("chosen"), "{arc}");
 }

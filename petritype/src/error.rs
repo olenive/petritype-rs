@@ -2064,6 +2064,13 @@ pub enum BindingFunctionRefusal {
         /// What its argument is.
         asked: String,
     },
+    /// It asks for an amount it gives itself.
+    AsksForItsAmount {
+        /// The function's name.
+        function: String,
+        /// The amount.
+        name: String,
+    },
     /// It gives one arc, or one amount, twice.
     GivesTwice {
         /// The function's name.
@@ -2317,6 +2324,11 @@ impl BindingFunctionRefusal {
             } => format!(
                 "{} asks for {input:?} as `{asked}`, but {input:?} hands a binding function \
                  `{hands}`",
+                said(function)
+            ),
+            R::AsksForItsAmount { function, name } => format!(
+                "{} asks for {name:?}, an amount it gives: it answers it by that name, and is \
+                 handed the arcs that move it",
                 said(function)
             ),
             R::GivesTwice { function, name } => {
@@ -4929,6 +4941,25 @@ pub enum NotEnabledReason {
         /// then an [`AmountRead`](NotEnabledReason::AmountRead).
         also: Box<Vec<NotEnabledReason>>,
     },
+    /// An amount its binding function gave is above the most of an arc that
+    /// moves it. Hidden: its name is not settled.
+    #[doc(hidden)]
+    AmountAtMost {
+        /// The arc, an input arc that takes or an output arc that puts.
+        arc: String,
+        /// The place.
+        place: PlaceId,
+        /// Its name, for the message.
+        name: String,
+        /// The amount given.
+        asked: AnyAmount,
+        /// The arc's most, as it stands.
+        had: AnyAmount,
+        /// As for [`AmountKeepsMinimum`](NotEnabledReason::AmountKeepsMinimum).
+        rounding: bool,
+        /// The reason in words.
+        why: Box<str>,
+    },
     /// What the transition itself reads at the place forbids its take too:
     /// told beside a minimum alone, in its `also`. Hidden: its name is not
     /// settled.
@@ -5056,7 +5087,8 @@ impl std::fmt::Display for NotEnabledReason {
             NotEnabledReason::NoRoomForAmount { name, why, .. } => {
                 write!(f, "place {name:?} {why}")
             }
-            NotEnabledReason::AmountOwnRead { why, .. }
+            NotEnabledReason::AmountAtMost { why, .. }
+            | NotEnabledReason::AmountOwnRead { why, .. }
             | NotEnabledReason::AmountRead { why, .. } => f.write_str(why),
         }
     }

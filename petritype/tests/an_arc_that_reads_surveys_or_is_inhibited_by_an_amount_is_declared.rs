@@ -421,8 +421,8 @@ fn a_key_of_an_amount_read_and_a_binding_function_that_asks_for_it_are_refused()
         assert_eq!(
             own,
             format!(
-                "{before} binding function \"share\" of its transition asks for it, and an amount \
-                 handed to a binding function is not built yet"
+                "{before} binding function \"share\" of its transition asks for it as `&Level<i64>`, \
+                 and the place holds a whole number: take it as `&AmountArc<i64>`"
             )
         );
         let key = refused(&|look| {

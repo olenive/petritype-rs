@@ -177,6 +177,7 @@ mod tests {
             &mut crate::aside::Aside::default(),
             &std::cell::RefCell::default(),
         )
+        .map(|found| found.to_vec())
     }
 
     /// Of an electrician who is also a supervisor, and older, and one who

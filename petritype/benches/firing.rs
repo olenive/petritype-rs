@@ -20,7 +20,8 @@
 //! reserved there: what a place where many firings are under way costs shows.
 //! The firings reserved take one each or, in `under-way-reads`, read one; the
 //! firing timed is an inline one or, in `under-way-no-function`, one of a
-//! transition with no transition function.
+//! transition with no transition function; in `under-way-named` its binding
+//! function gives its amounts besides.
 //!
 //! `just bench` runs it in release mode and prints a table of nanoseconds
 //! per firing; `just bench --json PATH` also writes the figures as JSON, a
@@ -39,8 +40,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use petritype::drivers::{self, Limits, Mode, RunSummary};
 use petritype::{
-    Event, FiringTask, Guard, Lent, Loan, Net, NetBuilder, PlaceRef, ReadArc, Spawner, TakeArc,
-    TransitionBuilder, TransitionId,
+    AmountArc, BindingFunction, Event, FiringTask, Guard, Lent, Loan, Net, NetBuilder, PlaceRef,
+    ReadArc, Spawner, TakeArc, TransitionBuilder, TransitionId,
 };
 
 /// The one token of `Settings`, which `Scale` reads.
@@ -136,6 +137,8 @@ enum Case {
     UnderWayNoFunction,
     /// The same, where each firing reserved reads there.
     UnderWayReads,
+    /// The same, of amounts a binding function gives and no transition function.
+    UnderWayNamed,
 }
 
 /// The nets a carrying case's net carries, and the firings reserved in each.
@@ -158,7 +161,7 @@ impl Carried {
 }
 
 impl Case {
-    const ALL: [Case; 22] = [
+    const ALL: [Case; 23] = [
         Case::Run,
         Case::Step,
         Case::Fire,
@@ -181,6 +184,7 @@ impl Case {
         Case::UnderWayAmount,
         Case::UnderWayNoFunction,
         Case::UnderWayReads,
+        Case::UnderWayNamed,
     ];
 
     fn name(self) -> &'static str {
@@ -207,6 +211,7 @@ impl Case {
             Case::UnderWayAmount => "under-way-amount",
             Case::UnderWayNoFunction => "under-way-no-function",
             Case::UnderWayReads => "under-way-reads",
+            Case::UnderWayNamed => "under-way-named",
         }
     }
 
@@ -240,6 +245,9 @@ impl Case {
             Case::UnderWayAmount => "fire at a quantitative place where firings are reserved",
             Case::UnderWayNoFunction => "the same, of a transition with no transition function",
             Case::UnderWayReads => "the same, where each firing reserved reads there",
+            Case::UnderWayNamed => {
+                "the same, of amounts a binding function gives and no transition function"
+            }
         }
     }
 
@@ -267,6 +275,7 @@ impl Case {
                 | Case::UnderWayAmount
                 | Case::UnderWayNoFunction
                 | Case::UnderWayReads
+                | Case::UnderWayNamed
         )
     }
 
@@ -628,7 +637,15 @@ fn under_way_net(case: Case, reserved: u64) -> (Net, TransitionId) {
             .inline()
             .id();
         let (taken, back) = (tank.take(1.0).named("taken"), tank.put(1.0).named("back"));
-        let turn = if case == Case::UnderWayNoFunction {
+        let turn = if case == Case::UnderWayNamed {
+            let one = |taken: &AmountArc<f64>| Some((taken.level.available.min(taken.at_most?),));
+            let taken = tank.take_named("x").at_most(1.0).named("taken");
+            b.transition_no_function("Turn")
+                .amount_arc(taken)
+                .amount_arc(tank.put_named("x").named("back"))
+                .binding_function(BindingFunction::function("one", ("taken",), ("x",), one))
+                .id()
+        } else if case == Case::UnderWayNoFunction {
             let mut turn = b.transition_no_function("Turn");
             turn.amount_arc(taken).amount_arc(back).id()
         } else {
@@ -1157,7 +1174,8 @@ const USAGE: &str = "usage: firing [--case NAME] [--tokens N] [--runs R] [--repe
      cases: run, step, fire, concurrent, observed, recorded, threads, plain, small-inline,\n\
      small-thread, small-async, small-observed, fire-1x100, fire-10x100, fire-100x10,\n\
      run-1x100, run-10x100, run-100x10, under-way-tokens,\n\
-     under-way-amount, under-way-reads\n\
+     under-way-amount, under-way-no-function, under-way-reads,\n\
+     under-way-named\n\
      N, the benchmark net's tokens, is even and at least 2; R is at least 1";
 
 fn asked(arguments: impl IntoIterator<Item = String>) -> Result<Asked, String> {

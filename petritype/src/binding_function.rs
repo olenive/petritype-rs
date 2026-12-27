@@ -26,12 +26,68 @@
 //! | an input arc the engine picks, a take or a read | `&T`, or `&[&T]` for a list, as a guard is |
 //! | a survey arc | `&[&T]`, what the engine's picks leave |
 //! | an output arc | `&Level<i64>`, the level of its place |
+//! | an arc at a [quantitative place](crate::NetBuilder::quantitative_place), input or output | `&AmountArc<Q>`, its number, its place's level and its limits |
 //! | a parameter of the net | `&T` |
 //!
-//! It answers an `Option` of a tuple, one element for each arc it gives, in
-//! the order of its gives: the tokens that arc takes, a `Vec<&T>` of those
-//! it was handed for it. `None` says that nothing can move. The engine
-//! judges the answer against every limit and never cuts it.
+//! It answers an `Option` of a tuple, one element for each name it gives, in
+//! the order of its gives: for an arc it decides the tokens that arc takes, a
+//! `Vec<&T>` of those it was handed for it, and for an amount that arcs of its
+//! transition name an `i64` or an `f64`. `None` says that nothing can move. The
+//! engine judges the answer against every limit and never cuts it.
+//!
+//! # Amounts
+//!
+//! An arc at a quantitative place may name its amount, with
+//! [`take_named`](crate::QuantityRef::take_named) or
+//! [`put_named`](crate::QuantityRef::put_named), and the binding function gives
+//! every amount so named: arcs that name one amount move the same. It is handed
+//! an [`AmountArc`](crate::AmountArc) for each arc there that it asks for, whose
+//! level leaves out the amounts it gives. Below the least of an arc that moves
+//! it, nothing can move; above a most, or past what a place allows, it holds the
+//! transition back by that limit. A firing that would move nothing is no
+//! binding. An amount that is not finite, or below 0, is the function's failure.
+//!
+//! Up to 1.0 of acid reacts at each firing. Its gas dissolves in proportion to
+//! the room left in the water, and the rest escapes:
+//!
+//! ```
+//! use petritype::drivers::{self, Limits, Mode};
+//! use petritype::{AmountArc, BindingFunction, NetBuilder};
+//!
+//! /// The logic, and only a calculation: the engine does the moving.
+//! fn share_by_room(acid: &AmountArc<f64>, water: &AmountArc<f64>) -> Option<(f64, f64, f64)> {
+//!     let extent = acid.level.available.min(acid.at_most?);
+//!     if extent <= 0.0 {
+//!         return None; // nothing can move
+//!     }
+//!     let (room, capacity) = (water.level.room?, water.level.capacity?);
+//!     let into_water = (extent * room / capacity).min(room);
+//!     Some((extent, into_water, extent - into_water))
+//! }
+//!
+//! let mut b = NetBuilder::new();
+//! let acid = b.quantitative_place::<f64>("Acid");
+//! let water = b.quantitative_place::<f64>("Dissolved");
+//! let air = b.quantitative_place::<f64>("Escaped");
+//! b.seed_amount(acid, 3.0);
+//! b.capacity(water, 2.0);
+//! b.transition_no_function("React")
+//!     .amount_arc(acid.take_named("extent").at_most(1.0).named("acid"))
+//!     .amount_arc(water.put_named("into_water").named("water"))
+//!     .amount_arc(air.put_named("into_air").named("air"))
+//!     .binding_function(BindingFunction::function(
+//!         "share_by_room",
+//!         ("acid", "water"),
+//!         ("extent", "into_water", "into_air"),
+//!         share_by_room,
+//!     ));
+//! let mut net = b.build()?;
+//! drivers::run(&mut net, Mode::Sequential, Limits::default())?;
+//! assert_eq!((net.level(water).amount, net.level(air).amount), (1.75, 1.25));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # How it is asked
 //!
 //! Its answer borrows what it was handed, so it is a function defined with
 //! `fn`, whose signature ties the two together: a closure cannot say that
@@ -65,7 +121,8 @@
 //! fire, a step or a run panics with it, as with a guard's.
 //!
 //! A test asks a designer's of values made by hand, without a net:
-//! [`Candidates::new`] and [`Level::of`].
+//! [`Candidates::new`], [`Level::of`] and an [`AmountArc`](crate::AmountArc), whose
+//! fields are public.
 //!
 //! Three standard binding functions decide arcs of all alone, and the
 //! engine works their answers out, which always fit: each chooses among
@@ -728,8 +785,8 @@ pub struct BindingFunction {
 
 impl BindingFunction {
     /// A designer's binding function: `f`, named `name`, handed what `asks`
-    /// names, in that order, and answering the tokens of each arc `gives`
-    /// names, in that order, or `None` where nothing can move.
+    /// names, in that order, and answering the tokens of each arc and each amount
+    /// `gives` names, in that order, or `None` where nothing can move.
     ///
     /// `asks` is a tuple of names, each an input arc of the transition it
     /// is given to, an output arc of it, or a parameter of the net,
@@ -740,7 +797,9 @@ impl BindingFunction {
     /// `Candidates<'_, T>` is one it decides. `gives` names the arcs it
     /// decides, and `f` answers `Option` of a tuple of one `Vec<&T>` per
     /// name, `()` where it gives none: exactly its number of tokens for an
-    /// arc of a number.
+    /// arc of a number. It names there too each amount that arcs of its transition
+    /// name, and answers an `i64` or an `f64` for it
+    /// ([amounts](crate::binding_function#amounts)).
     ///
     /// The name is what the wire and a drawing show of it, and one name
     /// stands for one function in a net, among its filters, guards,
@@ -893,6 +952,12 @@ impl BindingFunction {
         }
     }
 
+    /// What it asks for `name` as, `None` where it does not.
+    pub(crate) fn asks_as(&self, name: &str) -> Option<&BindingHanded> {
+        let at = self.asks.iter().position(|asked| asked == name)?;
+        Some(&self.handed[at])
+    }
+
     /// What it gives for `name`, `None` where it does not name it among its
     /// gives.
     pub(crate) fn gives_for(&self, name: &str) -> Option<Gives> {
@@ -936,8 +1001,8 @@ impl BindingFunction {
         &self.asks
     }
 
-    /// The arcs it gives the tokens of, by name, in the order of its
-    /// answer's elements; none for a standard one.
+    /// The arcs it gives the tokens of and the amounts it gives, by name, in the
+    /// order of its answer's elements; none for a standard one.
     pub fn gives(&self) -> &[String] {
         &self.gives
     }
@@ -1208,6 +1273,9 @@ pub(crate) enum Asked {
     /// An output arc, by its index among the transition's output arcs:
     /// handed the level of its place.
     Level(usize),
+    /// An arc at a quantitative place, by its index among the transition's arcs of
+    /// amounts: handed as an [`AmountArc`](crate::AmountArc).
+    Amount(usize),
     /// A parameter of the net, by its name.
     Param(String),
 }
@@ -1304,6 +1372,24 @@ pub(crate) fn check(
                         function: named(),
                         arc: name.clone(),
                         as_candidates: candidates,
+                    });
+                }
+                if let Some((arc, hands)) = amounts.and_then(|all| all.asked_by_binding(name)) {
+                    let handed = BindingHanded {
+                        candidates: false,
+                        handed: hands,
+                    };
+                    inputs.push(Asked::Amount(arc));
+                    debug_assert_eq!(
+                        handed.handed.type_id,
+                        function.handed[inputs.len() - 1].handed.type_id
+                    );
+                    continue;
+                }
+                if amounts.is_some_and(|amounts| amounts.asked_as_given(name).is_some()) {
+                    return Err(R::AsksForItsAmount {
+                        function: named(),
+                        name: name.clone(),
                     });
                 }
                 let Some(param) = param else {
@@ -1737,7 +1823,7 @@ fn one(type_id: TypeId, type_name: &'static str) -> BindingHanded {
 }
 
 /// An argument as it is written: `&T`, `&[&T]` or `Candidates<'_, T>`.
-fn written(handed: &BindingHanded) -> String {
+pub(crate) fn written(handed: &BindingHanded) -> String {
     let name = handed.handed.type_name;
     if handed.candidates {
         format!("Candidates<'_, {name}>")

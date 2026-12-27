@@ -60,6 +60,9 @@ struct Launch {
     room_reserved: Vec<RoomReserved>,
     /// Each arc of every token a limit held to fewer than it accepted.
     left_behind: Vec<crate::limits::LeftBehind>,
+    /// What it does at quantitative places, where its binding function gave an
+    /// amount.
+    moves: Option<crate::amount_arcs::Moves>,
     /// For a batch firing, its times; `None` for any other.
     times: Option<u32>,
 }
@@ -375,6 +378,7 @@ impl Net {
             room,
             room_reserved,
             left_behind,
+            moves,
             times,
         } = self.launch_inputs(index, &watch, reserve);
         if let Some(times) = times {
@@ -405,7 +409,7 @@ impl Net {
         }
         // The room it reserves is held from its first moment.
         self.reserve_room(&room);
-        let moves = self.hold_amounts(transition, id);
+        let moves = self.hold_amounts(transition, id, moves);
         self.mark_transition(transition);
         // Chosen: its start is set again as the event is noted.
         self.chosen(index);
@@ -783,6 +787,7 @@ impl Net {
         } else {
             Vec::new()
         };
+        let moves = found.moves.clone();
         let bound = binding(places, params, transition, found, reserve, times);
         // As it is told: its own net's places in output order, then those
         // of the nets it takes.
@@ -813,6 +818,7 @@ impl Net {
             room,
             room_reserved,
             left_behind,
+            moves,
             times: transition.batch.map(|_| times),
         }
     }
@@ -1024,7 +1030,8 @@ fn binding(
                 let (amounts, (index, _)) = amounts
                     .and_then(|amounts| Some((amounts, amounts.asked(name)?)))
                     .expect("the build checked that an arc of this name hands an amount");
-                bound.push(Bound::Amount(amounts.as_declared().handed(
+                let moves = found.moves.as_ref().unwrap_or(amounts.moves());
+                bound.push(Bound::Amount(amounts.of_a_firing(moves).handed(
                     places,
                     index,
                     &crate::amount_arcs::CountedAmounts::default(),

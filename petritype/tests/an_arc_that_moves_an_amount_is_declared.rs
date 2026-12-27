@@ -308,16 +308,12 @@ fn a_binding_function_that_asks_for_the_arc_and_a_key_of_it_are_refused() {
         refusal(b.build())
     };
     let before = "input arc \"syrup\" of transition \"Pour\" on place \"Vat\": the";
-    let not_built = |name: &str| {
-        format!(
-            "{before} binding function {name:?} of its transition asks for it, and an amount handed \
-             to a binding function is not built yet"
-        )
-    };
     let standard = refused(&|pour| {
         pour.binding_function(BindingFunction::as_much_as_fits("syrup"));
     });
-    assert_eq!(standard, not_built("as_much_as_fits"));
+    let words = "binding function \"as_much_as_fits\" of its transition names it, and decides arcs \
+                 that take all tokens, or an amount by the amount's own name";
+    assert_eq!(standard, format!("{before} {words}"));
     let own = refused(&|pour| {
         pour.binding_function(BindingFunction::function(
             "share",
@@ -326,7 +322,9 @@ fn a_binding_function_that_asks_for_the_arc_and_a_key_of_it_are_refused() {
             |_: &Level<i64>| Some(()),
         ));
     });
-    assert_eq!(own, not_built("share"));
+    let words = "binding function \"share\" of its transition asks for it as `&Level<i64>`, and the \
+                 place holds a whole number: take it as `&AmountArc<i64>`";
+    assert_eq!(own, format!("{before} {words}"));
     let key = refused(&|pour| {
         pour.guard(Guard::same_key(("order", "size"), ("syrup", "size")));
     });
@@ -372,8 +370,8 @@ fn a_binding_function_that_asks_for_an_output_arc_of_an_amount_is_refused_as_for
             ));
         refusal(b.build())
     };
-    let said = "the binding function \"share\" of its transition asks for it, and an amount handed to \
-                a binding function is not built yet";
+    let said = "the binding function \"share\" of its transition asks for it as `&Level<i64>`, and \
+                the place holds a whole number: take it as `&AmountArc<i64>`";
     let mix = format!("output arc \"mix\" of transition \"Pour\" on place \"Tank\": {said}");
     let syrup = |way| {
         format!("{way} arc \"syrup\" of transition \"Pour\" on place \"Vat\": {said}; also, {mix}")

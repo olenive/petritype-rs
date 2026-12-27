@@ -12,6 +12,7 @@ mod support;
 mod a_binding_function_against_a_plain_reckoning;
 mod a_binding_function_and_the_limits_of_its_arcs;
 mod a_binding_function_decides_what_a_firing_takes;
+mod a_binding_function_gives_the_amounts_of_a_firing;
 mod a_binding_function_is_asked_again_only_for_a_reason;
 mod a_binding_function_is_declared;
 mod a_binding_function_is_read_as_declared;

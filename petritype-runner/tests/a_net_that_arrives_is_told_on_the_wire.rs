@@ -167,3 +167,21 @@ fn a_viewer_is_sent_what_every_net_of_the_arriving_token_holds() {
         assert_eq!(arrives(&mut host, road, net), all, "{case:?}");
     }
 }
+
+#[test]
+fn a_viewer_is_sent_which_nets_to_read_again_as_a_token_comes_back() {
+    for case in cases() {
+        let mut net = tavern(case);
+        change(&mut net, case);
+        let (mut host, road) = town();
+        arrives(&mut host, road, net);
+        let (net, _) = host.change(|town| town.take(road, 1).pop());
+        let mut net = net.expect("on the road");
+        change(&mut net, case);
+        assert_eq!(
+            arrives(&mut host, road, net),
+            ["Road: reloaded resync", "Road/Cellar: reloaded resync"],
+            "{case:?}"
+        );
+    }
+}

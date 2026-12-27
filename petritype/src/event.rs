@@ -415,10 +415,12 @@ pub enum Event {
     /// [`Removed`](Event::Removed) or [`Added`](Event::Added) per token: it
     /// emits this once, and moves [`state_counter`](crate::Net::state_counter)
     /// by one; every token after it has an id the reader has not seen.
-    /// A net that comes inside an observed net says it too,
-    /// as its own event, when the nets around were told of it before and it
-    /// changed since unseen: then it moves no version, and its tokens keep
-    /// their ids.
+    /// A net that comes inside an observed net says it too, as its own event,
+    /// when the nets around were told of it before and it, or a net inside
+    /// it, changed since unseen: then it moves no version, and its tokens
+    /// keep their ids. It speaks of that net alone: each subnet inside says it
+    /// of itself after it, and so does each net a token there carries, but
+    /// for one whose every change was told.
     /// Python petritype has an event of the same name, recorded per place
     /// with the place's name; an import here replaces every place at once,
     /// so it is one event with no fields. The runner reports it as
@@ -436,8 +438,8 @@ pub enum Event {
     /// arrived, rules 2 and 3 below, is not its history: a net that comes
     /// inside an observed net holding changes the nets around were never
     /// told says what it holds now, one `Added` per token and one
-    /// `AmountAdded` per quantitative place, at every depth,
-    /// or, told of before, [`Resynced`](Event::Resynced):
+    /// `AmountAdded` per quantitative place, at every depth, or, where it was
+    /// told of before, [`Resynced`](Event::Resynced):
     ///
     /// 1. after an inner firing made by an unnamed
     ///    [`fire`](crate::Net::fire), its [`Launched`](Event::Launched) and

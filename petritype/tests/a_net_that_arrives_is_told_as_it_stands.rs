@@ -334,6 +334,10 @@ fn left(by: By) -> usize {
     if by == By::Both { 7 } else { 8 }
 }
 
+fn read_again() -> Vec<String> {
+    lines(&[("tavern: resynced", 1), ("cellar: resynced", 1)])
+}
+
 // ----- the first time ------------------------------------------------------------------
 
 #[test]
@@ -410,7 +414,63 @@ fn one_a_firing_puts_out_is_told_as_one_put_there() {
     }
 }
 
+#[test]
+fn a_change_two_nets_down_is_told_the_first_time_and_as_it_comes_back() {
+    for how in [How::Subnet, How::Carried] {
+        let (inner, ways) = tavern(Kind::Tokens, how);
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let floor = b.place::<u32>("Floor");
+        b.seed(floor, [1]);
+        let taverns = match how {
+            How::Subnet => b.subnet_place("Tavern", inner).id(),
+            How::Carried => {
+                let taverns = b.place_nested::<Net>("Tavern");
+                b.stepping(taverns, Stepping::Passive);
+                b.seed(taverns, [inner]);
+                taverns.id()
+            }
+        };
+        let mut inn = b.build().expect("an inn");
+        let deep = |inn: &mut Net| match how {
+            How::Subnet => inn
+                .subnet_scope(taverns, |net| inside(net, &ways, tap))
+                .expect("nothing holds it"),
+            How::Carried => {
+                let (token, _) = inn.tokens(taverns).next().expect("a tavern");
+                inn.nested_scope(taverns, token, |nets| inside(nets[0].1, &ways, tap))
+                    .expect("nothing holds it")
+            }
+        };
+        deep(&mut inn);
+        let mut town = town();
+        let mut all = lines(&[("inn: added Floor", 1), ("inn: added Tavern", shelf(how))]);
+        all.extend(contents(Kind::Tokens, how, 8));
+        assert_eq!(town.is_told_all(inn), all, "{how:?}");
+        let mut inn = town.leaves();
+        deep(&mut inn);
+        let mut again = lines(&[("inn: resynced", 1)]);
+        again.extend(read_again());
+        assert_eq!(town.is_told_all(inn), again, "{how:?}");
+        let inn = town.leaves();
+        assert!(town.is_told_all(inn).is_empty(), "{how:?}: told up to here");
+    }
+}
+
 // ----- as it comes back ------------------------------------------------------------------
+
+#[test]
+fn one_told_of_before_and_changed_out_of_sight_says_so_of_each_net_of_its_tree() {
+    for (kind, how, by) in cases() {
+        let ((net, ways), mut town) = (tavern(kind, how), town());
+        let mut net = town.told_of_once(net, &ways);
+        change(&mut net, &ways, by);
+        let told = town.is_told_all(net);
+        assert_eq!(told, read_again(), "{kind:?} {how:?} {by:?}");
+        let net = town.leaves();
+        assert!(town.is_told_all(net).is_empty(), "told up to here");
+    }
+}
 
 #[test]
 fn one_that_did_not_change_tells_nothing() {
@@ -507,6 +567,116 @@ fn one_on_a_road_no_one_watched_is_told_whole_once_someone_does() {
             contents(kind, how, left(by)),
             "{kind:?} {how:?} {by:?}"
         );
+    }
+}
+
+// ----- a firing that takes it out ----------------------------------------------------------------
+
+/// A world around the town, whose firings take a tavern from the town's road, a
+/// port, out of what the town's observer hears, and put it back.
+#[test]
+fn one_a_firing_took_out_of_the_observed_net_is_told_as_one_taken_out() {
+    for told_before in [false, true] {
+        for (kind, how, by) in cases() {
+            let (mut net, ways) = tavern(kind, how);
+            if told_before {
+                net.put(ways.till, 8);
+            }
+            let Town {
+                net: mut inner,
+                road,
+                log,
+            } = town();
+            inner.put(road, net);
+            let mut b = NetBuilder::new();
+            b.exposed();
+            let place = b.subnet_place("Town", inner);
+            let port = b.port_of::<Net>(place, "Road");
+            let yard = b.place_nested::<Net>("Yard");
+            b.stepping(yard, Stepping::Passive);
+            let out = (TakeArc::new(port).named("tavern"),);
+            let on = (yard.named("same").passing_on("tavern"),);
+            let leave = b
+                .transition("Leave", out, on, |tavern: Lent<Net>| (tavern.pass_on(),))
+                .inline()
+                .id();
+            let back = (TakeArc::new(yard).named("tavern"),);
+            let on = (port.named("same").passing_on("tavern"),);
+            let come = b
+                .transition("Come", back, on, |tavern: Lent<Net>| (tavern.pass_on(),))
+                .inline()
+                .id();
+            let mut world = b.build().expect("a world");
+            world.fire(leave).expect("it can launch");
+            drained(&log);
+            let (token, _) = world.tokens(yard.id()).next().expect("in the yard");
+            world
+                .nested_scope(yard.id(), token, |nets| change(nets[0].1, &ways, by))
+                .expect("nothing holds it");
+            assert!(drained(&log).is_empty(), "out of its hearing");
+            world.fire(come).expect("it can launch");
+            let case = format!("{kind:?} {how:?} {by:?}, told before: {told_before}");
+            let told = drained(&log);
+            if told_before {
+                assert_eq!(told, read_again(), "{case}");
+            } else {
+                assert_eq!(told, contents(kind, how, left(by)), "{case}");
+            }
+            let inner = world.subnet(place.id()).expect("the town");
+            for net in nets_inside(inner) {
+                known(&log, net);
+            }
+            world.fire(leave).expect("it can launch");
+            drained(&log);
+            world.fire(come).expect("it can launch");
+            assert!(drained(&log).is_empty(), "{case}: told up to here");
+        }
+    }
+}
+
+// ----- a record -----------------------------------------------------------------------------------
+
+/// The events a town's record holds beside those of its own, in the words of
+/// [`line`], but for the net's name: each with how deep its net is.
+fn recorded(net: &mut Net) -> Vec<(usize, &'static str)> {
+    fn deep(event: Event, depth: usize) -> (usize, &'static str) {
+        match event {
+            Event::Nested { event, .. } | Event::Subnet { event, .. } => deep(*event, depth + 1),
+            Event::Added { .. } => (depth, "added"),
+            Event::AmountAdded { .. } => (depth, "amount added"),
+            Event::Resynced => (depth, "resynced"),
+            other => panic!("not told here: {other:?}"),
+        }
+    }
+    let events: Vec<Event> = net.drain_events().collect();
+    let told = events.into_iter().map(|event| deep(event, 0));
+    told.filter(|(depth, _)| *depth > 0).collect()
+}
+
+#[test]
+fn a_record_holds_what_an_observer_would_be_told() {
+    for (kind, how, by) in cases() {
+        let (mut net, ways) = tavern(kind, how);
+        change(&mut net, &ways, by);
+        let mut b = NetBuilder::new();
+        b.exposed();
+        let road = b.place_nested::<Net>("Road");
+        b.stepping(road, Stepping::Passive);
+        let mut town = b.build().expect("a town");
+        town.record_events(true);
+        town.put(road, net);
+        let mut all = vec![(1, "added"); 1 + shelf(how)];
+        match kind {
+            Kind::Tokens => all.extend(vec![(2, "added"); left(by)]),
+            Kind::Amount => all.push((2, "amount added")),
+        }
+        assert_eq!(recorded(&mut town), all, "{kind:?} {how:?} {by:?}");
+        let mut net = town.take(road, 1).pop().expect("the tavern");
+        town.drain_events().for_each(drop);
+        change(&mut net, &ways, by);
+        town.put(road, net);
+        let again = [(1, "resynced"), (2, "resynced")];
+        assert_eq!(recorded(&mut town), again, "{kind:?} {how:?} {by:?}");
     }
 }
 

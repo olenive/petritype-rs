@@ -19,8 +19,8 @@
 //!
 //! What a net that arrives inside an observed net has to tell is decided by
 //! one number it keeps: the version up to which the nets around were told
-//! of it. Below its version, it is told as it is now
-//! ([`Net::tell_as_it_is`]).
+//! of it. Below its version, it and the nets inside it are told as they are
+//! now ([`Net::tell_as_it_is`]).
 
 use std::any::Any;
 use std::fmt;
@@ -1121,35 +1121,38 @@ impl Net {
     }
 
     /// Tells the nets around, which lend this net what they observe it
-    /// with, what it holds now, if it holds changes they were never told:
-    /// for a net that comes to be inside an observed net. A net none of
-    /// whose events were ever told is told as it is, one
-    /// [`Added`](Event::Added) per token it holds, at every depth, in the
-    /// order the tokens stand ([`tell_contents`](Net::tell_contents)). A net
-    /// told up to some version and changed since is told
-    /// [`Resynced`](Event::Resynced): its marking is to be read again. Either
-    /// way, as its own events, which move no version: nothing changed.
+    /// with, what it holds now, if it or a net inside it, at any depth, holds
+    /// changes they were never told, whichever of them changed: for a net that
+    /// comes to be inside an observed net. Told as the nets' own events, which
+    /// move no version: nothing changed.
+    ///
+    /// A net unchanged since it was built, or since the nets around were told
+    /// of it, tells nothing.
     pub(crate) fn tell_as_it_is(&mut self) {
         let told = self.observation.told;
-        if told == self.state_counter {
-            return;
+        if told != self.state_counter {
+            self.tell_whole(told != 0);
         }
-        if told == 0 {
-            self.tell_contents();
-        } else if self.observed() {
-            self.tell((Event::Resynced, None));
-        }
-        self.observation.told = self.state_counter;
     }
 
-    /// What this net holds now, told as its own events: one
-    /// [`Added`](Event::Added) per token of each of its places, in place
-    /// order and oldest first, one [`AmountAdded`](Event::AmountAdded) of
-    /// what is present at a quantitative place, and after a token that carries nets, what
-    /// each of them holds, the same way; a subnet's at its subnet place. A
-    /// port's tokens are its subnet's, told there. Every net told so is told
-    /// up to its version.
-    pub(crate) fn tell_contents(&mut self) {
+    /// Tells this net and every net inside it, at any depth: what it holds, or,
+    /// with `again`, that its marking is to be read again.
+    ///
+    /// What it holds is one [`Added`](Event::Added) per token of each of its
+    /// places, in place order and oldest first, and one
+    /// [`AmountAdded`](Event::AmountAdded) of what is present at a quantitative
+    /// place. That cannot say what has left a net told of before, which says
+    /// [`Resynced`](Event::Resynced) instead, once for the net. After that the
+    /// nets inside, each where it stands: a subnet at its subnet place, a
+    /// carried net after its token. A port's tokens are its subnet's, told there.
+    ///
+    /// A net inside one that is to be read again is to be read again too, but
+    /// for a carried one that is known: whose every change was told. Every net
+    /// told so is told up to its version.
+    fn tell_whole(&mut self, again: bool) {
+        if again && self.observed() {
+            self.tell((Event::Resynced, None));
+        }
         for index in 0..self.places.len() {
             let place = PlaceId(index as u32);
             let slot = &self.places[index];
@@ -1164,7 +1167,7 @@ impl Net {
                     .expect("a subnet place holds its subnet")
                     .net;
                 subnet.set_lent(lent);
-                subnet.tell_contents();
+                subnet.tell_whole(again);
                 subnet.set_lent(None);
                 let nested_id = subnet.id;
                 let lifted = subnet.take_lifted();
@@ -1173,7 +1176,7 @@ impl Net {
             }
             if let Some(quantity) = slot.quantity.as_deref() {
                 let (amount, level) = quantity.present();
-                if self.observed() {
+                if !again && self.observed() {
                     let told = Event::AmountAdded {
                         place,
                         amount,
@@ -1184,9 +1187,12 @@ impl Net {
                 continue;
             }
             let nested = slot.meta.nested;
+            if again && nested.is_none() {
+                continue;
+            }
             let tokens: Vec<TokenId> = slot.tokens.iter().map(|(token, _)| *token).collect();
             for token in tokens {
-                if self.observed() {
+                if !again && self.observed() {
                     self.tell((
                         Event::Added {
                             place,
@@ -1215,7 +1221,9 @@ impl Net {
                                     .find(|(at, _)| *at == id)
                                     .and_then(|(_, above)| above.take());
                                 inner.set_lent(above);
-                                inner.tell_contents();
+                                if !again || inner.observation.told != inner.state_counter {
+                                    inner.tell_whole(again);
+                                }
                                 inner.set_lent(None);
                                 (name.to_owned(), id, inner.take_lifted())
                             })

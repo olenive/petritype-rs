@@ -23,14 +23,14 @@ use crate::support::notebook::{Notebook, label, nets_inside};
 
 /// What the cellar holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Tokens,
     Amount,
 }
 
 /// How the cellar stands in the tavern.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum How {
+pub(super) enum How {
     Subnet,
     Carried,
 }
@@ -64,7 +64,7 @@ fn cases() -> Vec<(Kind, How, By)> {
 
 /// A cellar: nine `Jobs`, or 9 in a `Keg`, `Tap`, which takes 1, and `Order`, which
 /// takes 1 and waits for its launch.
-fn cellar(kind: Kind) -> Net {
+pub(super) fn cellar(kind: Kind) -> Net {
     let mut b = NetBuilder::new();
     b.exposed();
     match kind {
@@ -93,25 +93,25 @@ fn cellar(kind: Kind) -> Net {
     b.build().expect("a cellar")
 }
 
-fn tap(cellar: &mut Net) {
+pub(super) fn tap(cellar: &mut Net) {
     let tap = cellar.transition_named("Tap").expect("a cellar has a tap");
     cellar.fire(tap).expect("it can launch");
 }
 
 /// The ways into a tavern, which hold wherever it stands.
 #[derive(Debug, Clone, Copy)]
-struct Tavern {
+pub(super) struct Tavern {
     how: How,
-    till: PlaceRef<u32>,
+    pub(super) till: PlaceRef<u32>,
     /// The subnet place, or the place of the token that carries the cellar.
-    cellar: PlaceId,
+    pub(super) cellar: PlaceId,
     pour: Option<TransitionId>,
 }
 
 /// A tavern: a coin in the `Till`, the cellar `inside`, and `Pour`, which takes
 /// 1 of what the cellar holds: at the cellar's port, or in the net of the token
 /// it takes, which goes back to its place.
-fn around(inside: Net, kind: Kind, how: How) -> (Net, Tavern) {
+pub(super) fn around(inside: Net, kind: Kind, how: How) -> (Net, Tavern) {
     let mut b = NetBuilder::new();
     b.exposed();
     let till = b.place::<u32>("Till");
@@ -168,12 +168,12 @@ fn around(inside: Net, kind: Kind, how: How) -> (Net, Tavern) {
     (net, tavern)
 }
 
-fn tavern(kind: Kind, how: How) -> (Net, Tavern) {
+pub(super) fn tavern(kind: Kind, how: How) -> (Net, Tavern) {
     around(cellar(kind), kind, how)
 }
 
 /// What `act` does in the cellar of the tavern `net`.
-fn inside<R>(net: &mut Net, tavern: &Tavern, act: impl FnOnce(&mut Net) -> R) -> R {
+pub(super) fn inside<R>(net: &mut Net, tavern: &Tavern, act: impl FnOnce(&mut Net) -> R) -> R {
     let went = match tavern.how {
         How::Subnet => net.subnet_scope(tavern.cellar, act),
         How::Carried => {
@@ -194,7 +194,7 @@ fn change(net: &mut Net, tavern: &Tavern, by: By) {
 }
 
 /// How the place that holds the cellar's token is told, where one does.
-fn shelf(how: How) -> usize {
+pub(super) fn shelf(how: How) -> usize {
     usize::from(how == How::Carried)
 }
 
@@ -203,16 +203,16 @@ fn shelf(how: How) -> usize {
 /// What an observer was told since it was last asked, a line for each event, by the
 /// name of its net, and what it wrote down.
 #[derive(Default)]
-struct Told {
-    lines: Vec<String>,
-    notes: Notebook,
+pub(super) struct Told {
+    pub(super) lines: Vec<String>,
+    pub(super) notes: Notebook,
 }
 
-type Log = Arc<Mutex<Told>>;
+pub(super) type Log = Arc<Mutex<Told>>;
 
 /// `event` of `net` in words: its kind and, where it has one, its place, after the
 /// net's name, which is that of its first place.
-fn line(event: &Event, net: &Net) -> String {
+pub(super) fn line(event: &Event, net: &Net) -> String {
     let (_, first) = net.places().next().expect("a net here has a place");
     let named = match first.name {
         "Jobs" | "Keg" => "cellar",
@@ -236,7 +236,7 @@ fn line(event: &Event, net: &Net) -> String {
     format!("{named}: {what}")
 }
 
-fn observed(net: &mut Net) -> (ObserverId, Log) {
+pub(super) fn observed(net: &mut Net) -> (ObserverId, Log) {
     let log = Log::default();
     let kept = Arc::clone(&log);
     let id = net.observe(move |event, _, net| {
@@ -265,12 +265,12 @@ fn town() -> Town {
     Town { net, road, log }
 }
 
-fn drained(log: &Log) -> Vec<String> {
+pub(super) fn drained(log: &Log) -> Vec<String> {
     std::mem::take(&mut log.lock().unwrap().lines)
 }
 
 /// The observer that wrote `log` knows what `net` and every net inside it holds.
-fn known(log: &Log, net: &Net) {
+pub(super) fn known(log: &Log, net: &Net) {
     let wrong = log.lock().unwrap().notes.wrong(net);
     assert!(wrong.is_empty(), "written down, and held: {wrong:?}");
     nets_inside(net)
@@ -318,7 +318,7 @@ impl Town {
     }
 }
 
-fn lines(of: &[(&str, usize)]) -> Vec<String> {
+pub(super) fn lines(of: &[(&str, usize)]) -> Vec<String> {
     let each = of.iter();
     each.flat_map(|(line, times)| std::iter::repeat_n((*line).to_owned(), *times))
         .collect()
@@ -341,7 +341,7 @@ fn left(by: By) -> usize {
     if by == By::Both { 7 } else { 8 }
 }
 
-fn read_again() -> Vec<String> {
+pub(super) fn read_again() -> Vec<String> {
     lines(&[("tavern: resynced", 1), ("cellar: resynced", 1)])
 }
 
@@ -766,21 +766,21 @@ fn one_a_firing_took_out_of_the_observed_net_is_told_as_one_taken_out() {
 
 /// What a transition function does in a net it brings, at one place.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Writes {
+pub(super) enum Writes {
     Nothing,
     PutsOne,
     RemovesOne,
 }
 
 impl Writes {
-    fn reach(self, place: &str) -> Reach {
+    pub(super) fn reach(self, place: &str) -> Reach {
         match self {
             Writes::RemovesOne => Reach::new(place).removes(1),
             Writes::Nothing | Writes::PutsOne => Reach::new(place),
         }
     }
 
-    fn into(self, net: &Lent<Net>, place: &str) -> Result<(), NetError> {
+    pub(super) fn into(self, net: &Lent<Net>, place: &str) -> Result<(), NetError> {
         let place = net.place_ref::<u32>(place).expect("a place of numbers");
         match self {
             Writes::Nothing => {}
@@ -804,7 +804,7 @@ impl Writes {
 }
 
 /// [`contents`] of a tavern with `coins` in its `Till`.
-fn contents_with(coins: usize, kind: Kind, how: How, left: usize) -> Vec<String> {
+pub(super) fn contents_with(coins: usize, kind: Kind, how: How, left: usize) -> Vec<String> {
     let mut told = lines(&[("tavern: added Till", coins)]);
     told.extend(contents(kind, how, left).split_off(1));
     told

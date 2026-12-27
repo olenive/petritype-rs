@@ -503,11 +503,12 @@ impl Observation {
             .map(|told| told.version)
     }
 
-    /// Adds to what is lent through a window the observers with
-    /// [`Inside::Yes`] of the subnet that holds the token, `step` the way
-    /// to the token's net from that subnet.
+    /// Adds to what is lent through a window what the subnet that holds the
+    /// token hears with: its observers with [`Inside::Yes`], `step` the way
+    /// to the token's net from that subnet, and whether to keep the events for
+    /// its record ([`Net::record_through`]).
     pub(crate) fn lend_also(&self, lent: &mut Option<Box<Above>>, step: impl FnOnce() -> PathStep) {
-        if !self.observers.iter().any(|observer| observer.inside) {
+        if !self.recording && !self.has_inside() {
             return;
         }
         let step = step();
@@ -520,11 +521,25 @@ impl Observation {
                 hearer: None,
             })
         });
+        lent.keep |= self.recording;
         lent.hearer
             .get_or_insert_with(|| Arc::clone(&self.failures));
         for observer in self.observers.iter().filter(|observer| observer.inside) {
             lent.observers
                 .push((vec![step.clone()], observer.watcher.clone()));
+        }
+    }
+
+    /// Keeps in this net's record, while it keeps one, what a net inside it
+    /// that `level` leads to had to tell, `lifted`, each event wrapped in this
+    /// net's terms.
+    pub(crate) fn record_lifted(&mut self, lifted: &Lifted, level: &Level) {
+        if !self.recording {
+            return;
+        }
+        for ((event, said), _) in &lifted.events {
+            self.events.push(level.wrap(event.clone()));
+            self.said.push(said.clone());
         }
     }
 

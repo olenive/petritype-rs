@@ -1097,6 +1097,7 @@ impl Net {
             self.touch(place);
             self.keys_changed(place, token);
         }
+        self.record_through(window, token, &lifted);
         self.lift_all(place, token, lifted);
         // Through a window, the token is in its subnet's port.
         let through = window.map(|window| Level {
@@ -1137,8 +1138,8 @@ impl Net {
 
     /// What this net lends each of the nets of the token `token` in `place`
     /// while a scope reaches into them, by the net's id: its own, and,
-    /// through a window, the observers with [`Inside`](crate::Inside) of
-    /// the subnet that holds the token; and the runs that listen for
+    /// through a window, the observers with [`Inside`](crate::Inside) and the
+    /// record of the subnet that holds the token; and the runs that listen for
     /// failures. Nothing when nothing observes and no run listens.
     fn lend_token(
         &self,
@@ -1181,6 +1182,28 @@ impl Net {
         let mut stands = self.clock.stands();
         stands.extend(window.map(|window| (window.subnet, Arrival(0), 0)));
         stands
+    }
+
+    /// Keeps what the nets of the token `token` had to tell, `lifted`, in the
+    /// record of the subnet that `window`, the place the token is reached at,
+    /// looks into, while that subnet keeps one: they are inside it, whoever
+    /// reaches them, and it hears of them under its port and the token's id.
+    pub(crate) fn record_through(
+        &mut self,
+        window: Option<crate::place::Window>,
+        token: TokenId,
+        lifted: &[(String, NetId, Lifted)],
+    ) {
+        let Some(window) = window else {
+            return;
+        };
+        let Some(subnet) = self.places[window.subnet.0 as usize].subnet.as_deref_mut() else {
+            return;
+        };
+        for (name, nested_id, lifted) in lifted {
+            let level = Level::of_token(window.port, token, name.clone(), *nested_id);
+            subnet.net.observation.record_lifted(lifted, &level);
+        }
     }
 
     /// Lifts what the nets of the token `token` in `place` had to tell, as
@@ -2396,7 +2419,7 @@ impl Net {
     /// What waits to be told, the writes a transition function made into a
     /// net its firing carries, is told here to the observers of this net,
     /// and, through a window, to those with [`Inside`](crate::Inside) of
-    /// the subnet that holds the token.
+    /// the subnet that holds the token, whose record keeps it all.
     pub(crate) fn lift(&mut self, place: PlaceId, token: TokenId) {
         // A window carries its port's vtable, so this is asked here before
         // the token is looked for where it is.
@@ -2451,6 +2474,7 @@ impl Net {
             }
             lift_from(nested, slot.tokens.value_mut(index))
         };
+        self.record_through(window, token, &lifted);
         // Through a window, the untold events for the subnet's observers,
         // under the port and the token as the subnet has them.
         let for_subnet: Vec<Event> = match window {

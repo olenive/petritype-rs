@@ -1054,6 +1054,7 @@ impl Net {
                 first = first.or(kept).or(panicked);
                 lifted.push((name.to_owned(), inner.id(), inner.take_lifted()));
             }
+            self.record_through(window, token, &lifted);
             for (name, nested_id, lifted) in lifted {
                 changed[carrier] |= lifted.changed();
                 let level = Level::of_token(from, token, name, nested_id);

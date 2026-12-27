@@ -3,7 +3,7 @@
 //! any other, and in words a least above 1 or, with a most, both limits,
 //! `0..5` or `2..<load>`, a net parameter in angle brackets.
 
-use petritype::{Lent, Net, NetBuilder, Parameter, ResetArc};
+use petritype::{BindingFunction, Lent, Net, NetBuilder, Parameter, ResetArc};
 use petritype_dot::dot;
 
 type Declare = fn(ResetArc<u32>) -> ResetArc<u32>;
@@ -64,4 +64,20 @@ fn the_limits_are_drawn_on_the_arc() {
             "what is declared, whatever a parameter holds"
         );
     }
+}
+
+/// Below `chosen`, where the transition's binding function decides the arc.
+#[test]
+fn the_limits_stand_below_what_chooses_the_tokens() {
+    let mut b = NetBuilder::new();
+    let shelf = b.place::<u32>("Shelf");
+    b.param("low", 1_u32);
+    let cases = ResetArc::new(shelf)
+        .at_least(Parameter::named("low"))
+        .at_most(3);
+    b.transition("Load", (cases.named("cases"),), (), |_: Vec<Lent<u32>>| ())
+        .binding_function(BindingFunction::as_much_as_fits("cases"));
+    let text = dot(&b.build().expect("it builds"));
+    let tail = "arrowtail=box, taillabel=\"chosen\\n<low>..3\"";
+    assert!(text.contains(tail), "{text}");
 }

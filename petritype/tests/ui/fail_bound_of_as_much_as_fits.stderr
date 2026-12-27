@@ -1,0 +1,38 @@
+error[E0277]: a binding function has no limits of its own
+ --> tests/ui/fail_bound_of_as_much_as_fits.rs:7:63
+  |
+7 |     let _ = BindingFunction::as_much_as_fits("parcels").least(1);
+  |                                                         ----- ^ declare this on the arc it decides
+  |                                                         |
+  |                                                         required by a bound introduced by this call
+  |
+  = help: the trait `petritype::sealed::LimitsOnTheArc` is not implemented for `{integer}`
+  = note: an arc that takes all declares the least and the most one firing moves through it: `ResetArc::new(p).at_least(1).at_most(4).named("parcels")`, each a `u32` or a net parameter, and `BindingFunction::as_much_as_fits("parcels")` moves the most that fits within them
+note: required by a bound in `BindingFunction::least`
+ --> src/binding_function.rs
+  |
+  | impl BindingFunction {
+  |     pub fn least<L>(self, _least: L) -> Self
+  |     where
+  |         L: LimitsOnTheArc,
+  |            ^^^^^^^^^^^^^^ required by this bound in `BindingFunction::least`
+
+error[E0277]: a binding function has no limits of its own
+ --> tests/ui/fail_bound_of_as_much_as_fits.rs:8:62
+  |
+8 |     let _ = BindingFunction::as_much_as_fits("parcels").most(Parameter::named("load"));
+  |                                                         ---- ^^^^^^^^^^^^^^^^^^^^^^^^ declare this on the arc it decides
+  |                                                         |
+  |                                                         required by a bound introduced by this call
+  |
+  = help: the trait `petritype::sealed::LimitsOnTheArc` is not implemented for `petritype::Parameter`
+  = note: an arc that takes all declares the least and the most one firing moves through it: `ResetArc::new(p).at_least(1).at_most(4).named("parcels")`, each a `u32` or a net parameter, and `BindingFunction::as_much_as_fits("parcels")` moves the most that fits within them
+note: required by a bound in `BindingFunction::most`
+ --> src/binding_function.rs
+  |
+  | impl BindingFunction {
+...
+  |     pub fn most<L>(self, _most: L) -> Self
+  |     where
+  |         L: LimitsOnTheArc,
+  |            ^^^^^^^^^^^^^^ required by this bound in `BindingFunction::most`

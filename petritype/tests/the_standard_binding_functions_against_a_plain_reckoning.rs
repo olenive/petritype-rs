@@ -94,8 +94,9 @@ struct Shape {
     filtered: bool,
     b_first: bool,
     function: Function,
-    least: Option<u32>,
-    most: Option<u32>,
+    /// The most of `a`, and of `b`.
+    mosts: [Option<u32>; 2],
+    /// Whether each limit is a net parameter.
     parameters: bool,
 }
 
@@ -105,14 +106,11 @@ fn shape(random: &mut Seeded) -> Shape {
     let b_into_c = random.chance();
     let need = la + if b_into_c { lb } else { 0 } + u32::from(x);
     let function = FUNCTIONS[usize::try_from(random.below(6)).unwrap_or(0)];
-    let decided_least = if function == Function::AsMuchAsFitsA {
-        la
-    } else {
-        lb
+    let mut most = |least: u32| {
+        let floor = least.max(1);
+        [None, Some(floor), Some(floor + 2)][usize::try_from(random.below(3)).unwrap_or(0)]
     };
-    let least = [None, Some(decided_least), Some(decided_least + 1)]
-        [usize::try_from(random.below(3)).unwrap_or(0)];
-    let floor = least.unwrap_or(decided_least).max(1);
+    let mosts = [most(la), most(lb)];
     let c: Vec<u32> = (70..70 + random.up_to(3)).collect();
     Shape {
         a: (10..10 + random.up_to(6)).collect(),
@@ -129,35 +127,15 @@ fn shape(random: &mut Seeded) -> Shape {
         filtered: random.chance(),
         b_first: random.chance(),
         function,
-        least,
-        most: [None, Some(floor), Some(floor + 2)][usize::try_from(random.below(3)).unwrap_or(0)],
+        mosts,
         parameters: random.chance(),
     }
 }
 
 fn binding_of(shape: &Shape) -> BindingFunction {
-    let bound = |value: Option<u32>, name: &str| {
-        value.map(|value| {
-            if shape.parameters {
-                Parameter::named(name).into()
-            } else {
-                petritype::BindingBound::from(value)
-            }
-        })
-    };
-    let fits = |arc: &str| {
-        let mut made = BindingFunction::as_much_as_fits(arc);
-        if let Some(least) = bound(shape.least, "least") {
-            made = made.least(least);
-        }
-        if let Some(most) = bound(shape.most, "most") {
-            made = made.most(most);
-        }
-        BindingFunction::from(made)
-    };
     match shape.function {
-        Function::AsMuchAsFitsA => fits("a"),
-        Function::AsMuchAsFitsB => fits("b"),
+        Function::AsMuchAsFitsA => BindingFunction::as_much_as_fits("a"),
+        Function::AsMuchAsFitsB => BindingFunction::as_much_as_fits("b"),
         Function::DeclarationOrder => BindingFunction::declaration_order(&[]),
         Function::DeclarationOrderB => BindingFunction::declaration_order(&["b"]),
         Function::EvenShares => BindingFunction::even_shares(&[]),
@@ -185,20 +163,33 @@ fn build(shape: &Shape, binding: Option<BindingFunction>) -> Built {
     b.seed(bb, shape.b.iter().copied());
     b.seed(x, shape.xs.iter().copied());
     b.seed(c, shape.c.iter().copied());
-    if shape.parameters {
-        if let Some(least) = shape.least {
-            b.param("least", least);
+    // The limits of an arc, each a number or the parameter it is read from.
+    let mut limited = |arc: ResetArc<u32>, name: &str, least: u32, most: Option<u32>| {
+        if !shape.parameters {
+            let arc = arc.at_least(least);
+            return match most {
+                Some(most) => arc.at_most(most),
+                None => arc,
+            };
         }
-        if let Some(most) = shape.most {
-            b.param("most", most);
+        let (few, load) = (format!("few_{name}"), format!("load_{name}"));
+        b.param(&few, least);
+        let arc = arc.at_least(Parameter::named(few));
+        match most {
+            Some(most) => {
+                b.param(&load, most);
+                arc.at_most(Parameter::named(load))
+            }
+            None => arc,
         }
-    }
-    let mut arc_a = ResetArc::new(a).at_least(shape.la);
+    };
+    let mut arc_a = limited(ResetArc::new(a), "a", shape.la, shape.mosts[0]);
+    let arc_b = limited(ResetArc::new(bb), "b", shape.lb, shape.mosts[1]);
     if shape.filtered {
         arc_a = arc_a.filter(Filter::function("even", even));
     }
     let arc_a = arc_a.named("a");
-    let arc_b = ResetArc::new(bb).at_least(shape.lb).named("b");
+    let arc_b = arc_b.named("b");
     let b_into = if shape.b_into_c { c } else { e };
     let pass = |tokens: Vec<Lent<u32>>| tokens.into_iter().map(Lent::pass_on).collect::<Vec<_>>();
     let mut t = match (shape.b_first, shape.x) {
@@ -271,7 +262,8 @@ fn reckoned(shape: &Shape, marking: &[Vec<u32>; 5]) -> Option<Binding> {
             .collect(),
         b_place.clone(),
     ];
-    let mut leasts = [shape.la as usize, shape.lb as usize];
+    let leasts = [shape.la as usize, shape.lb as usize];
+    let mosts = (shape.mosts).map(|most| most.map_or(INFINITE, |most| most as usize));
     let present = [a_place.len(), b_place.len()];
     let minimum = [shape.a_minimum as usize, shape.b_minimum as usize];
     let into_c = [true, shape.b_into_c];
@@ -285,24 +277,13 @@ fn reckoned(shape: &Shape, marking: &[Vec<u32>; 5]) -> Option<Binding> {
         Function::AsMuchAsFitsB | Function::DeclarationOrderB => vec![1],
         Function::DeclarationOrder | Function::EvenShares => order.to_vec(),
     };
-    let mut most = INFINITE;
-    if matches!(
-        shape.function,
-        Function::AsMuchAsFitsA | Function::AsMuchAsFitsB
-    ) {
-        let arc = decided[0];
-        leasts[arc] = shape
-            .least
-            .map_or(leasts[arc], |least| (least as usize).max(leasts[arc]));
-        most = shape.most.map_or(INFINITE, |most| most as usize);
-    }
     let mut taking = leasts;
     let bound = |arc: usize, taking: &[usize; 2]| -> usize {
-        let mut found = if minimum[arc] > 0 {
+        let mut found = mosts[arc].min(if minimum[arc] > 0 {
             present[arc].saturating_sub(minimum[arc])
         } else {
             INFINITE
-        };
+        });
         if into_c[arc] {
             let others: usize = (0..2)
                 .filter(|&other| other != arc && into_c[other])
@@ -332,7 +313,7 @@ fn reckoned(shape: &Shape, marking: &[Vec<u32>; 5]) -> Option<Binding> {
         }
     } else {
         for &arc in &decided {
-            taking[arc] = candidates[arc].len().min(bound(arc, &taking)).min(most);
+            taking[arc] = candidates[arc].len().min(bound(arc, &taking));
             if taking[arc] < leasts[arc] {
                 return None;
             }
@@ -471,7 +452,7 @@ fn a_standard_binding_function_meets_the_reckoning() {
     );
 }
 
-/// `T` takes all from `A` along `a`, at least `least`, optionally through
+/// `T` takes all from `A` along `a`, at least `least` and at most `most`, optionally through
 /// a filter, and optionally one token along `x` from `A` itself, which the
 /// engine picks; it passes `a` on into `C`, which has a capacity, and puts
 /// as many copies there where `copies`, and a stamp into `C`, or into `D`
@@ -487,6 +468,7 @@ struct Lone {
     minimum: u32,
     filtered: bool,
     engine: bool,
+    most: Option<u32>,
 }
 
 fn lone_shape(random: &mut Seeded) -> Lone {
@@ -505,6 +487,7 @@ fn lone_shape(random: &mut Seeded) -> Lone {
         minimum: random.up_to(2),
         filtered: random.chance(),
         engine: random.chance(),
+        most: (random.chance()).then(|| least.max(1) + random.up_to(3)),
     }
 }
 
@@ -518,6 +501,9 @@ fn lone(shape: &Lone, binding: Option<BindingFunction>) -> (Net, TransitionId, [
     b.seed(a, shape.a.iter().copied());
     b.seed(c, shape.c.iter().copied());
     let mut arc_a = ResetArc::new(a).at_least(shape.least);
+    if let Some(most) = shape.most {
+        arc_a = arc_a.at_most(most);
+    }
     if shape.filtered {
         arc_a = arc_a.filter(Filter::function("even", even));
     }
@@ -599,8 +585,7 @@ fn as_much_as_fits_on_a_lone_arc_of_all_with_no_token_in_use_takes_what_the_defa
     let mut fired = 0;
     for case in 0..600 {
         let shape = lone_shape(&mut random);
-        let (mut standard, t, places) =
-            lone(&shape, Some(BindingFunction::as_much_as_fits("a").into()));
+        let (mut standard, t, places) = lone(&shape, Some(BindingFunction::as_much_as_fits("a")));
         let (mut default, t_default, places_default) = lone(&shape, None);
         for firing in 0..5 {
             let context = format!(

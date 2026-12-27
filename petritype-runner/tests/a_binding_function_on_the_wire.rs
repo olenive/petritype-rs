@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use petritype::{BindingBound, BindingFunction, Candidates, Lent, NetBuilder, Parameter};
+use petritype::{BindingFunction, Candidates, Lent, NetBuilder};
 use petritype::{ResetArc, TakeArc};
 use petritype_runner::protocol::{self, Request, Topology};
 use petritype_runner::{Input, LoadError, NetEntry, Outgoing, Owner, Params};
@@ -155,29 +155,9 @@ type Kind = (fn() -> BindingFunction, &'static str, Vec<&'static str>);
 fn kinds() -> Vec<Kind> {
     vec![
         (
-            || BindingFunction::as_much_as_fits("a").into(),
+            || BindingFunction::as_much_as_fits("a"),
             r#"{"function":"as_much_as_fits","arc":"a"}"#,
             vec!["a"],
-        ),
-        (
-            || {
-                BindingFunction::as_much_as_fits("a")
-                    .least(1)
-                    .most(2)
-                    .into()
-            },
-            r#"{"function":"as_much_as_fits","arc":"a","least":1,"most":2}"#,
-            vec!["a"],
-        ),
-        (
-            || {
-                BindingFunction::as_much_as_fits("b")
-                    .least(Parameter::named("low"))
-                    .most(Parameter::named("high"))
-                    .into()
-            },
-            r#"{"function":"as_much_as_fits","arc":"b","least":{"parameter":"low"},"most":{"parameter":"high"}}"#,
-            vec!["b"],
         ),
         (
             || BindingFunction::declaration_order(&[]),
@@ -406,45 +386,6 @@ fn a_step_that_meets_the_failure_is_answered_net_function_failed_and_a_run_stops
     );
 }
 
-/// A standard binding function whose bound's parameter is set to what no
-/// bound can be fails (`rules/enabling.md` 23), told and answered as a
-/// designer's that fails, in the words its build would refuse it with.
-#[test]
-fn a_standard_one_whose_parameter_holds_no_bound_fails_as_a_designer_s_does() {
-    let mut h = H::loaded(
-        vec![merging("merging", || {
-            BindingFunction::as_much_as_fits("a")
-                .most(Parameter::named("high"))
-                .into()
-        })],
-        "merging",
-    );
-    let lines = h.send("set_param", json!({"param": "high", "value": 0}));
-    assert_eq!(
-        enabled_entry(&lines, "Merge"),
-        &json!({"enabling_degree": 0, "waiting_for_free_token": false, "firable": false,
-                "waiting_for_thread": false, "binding_failed": true}),
-        "{lines:#?}"
-    );
-    assert_eq!(h.state()["transitions"]["Merge"]["binding_failed"], true);
-    let lines = h.send("fire", json!({"transition": "Merge"}));
-    let refused = error(&lines);
-    assert_eq!(refused["code"], "net_function_failed", "{lines:#?}");
-    assert_eq!(
-        refused["message"],
-        "firing \"Merge\" by name met an error before any launch: the net's own code \
-         panicked: the binding function \"as_much_as_fits\" of transition \"Merge\" reads its \
-         most from parameter \"high\", which holds 0; a most is a whole number, 1 or more"
-    );
-    let lines = h.send("set_param", json!({"param": "high", "value": 2}));
-    assert!(
-        enabled_entry(&lines, "Merge")
-            .get("binding_failed")
-            .is_none(),
-        "{lines:#?}"
-    );
-}
-
 /// A transition entry of the Python library's topology, as its runner
 /// writes one: its `detail` its own, its fields in its order.
 fn python_transition(name: &str, function: &str, binding: Option<Value>) -> Value {
@@ -579,16 +520,6 @@ fn what_the_python_library_writes_for_the_same_nets_reads_here_and_is_what_this_
             arc: "a".into(),
             least: None,
             most: None,
-        },
-        protocol::BindingFunction::AsMuchAsFits {
-            arc: "a".into(),
-            least: Some(BindingBound::Number(1)),
-            most: Some(BindingBound::Number(2)),
-        },
-        protocol::BindingFunction::AsMuchAsFits {
-            arc: "b".into(),
-            least: Some(BindingBound::Parameter("low".into())),
-            most: Some(BindingBound::Parameter("high".into())),
         },
         protocol::BindingFunction::DeclarationOrder { arcs: Vec::new() },
         protocol::BindingFunction::DeclarationOrder {

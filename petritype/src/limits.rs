@@ -39,7 +39,6 @@ use crate::error::{NetError, PathStep};
 use crate::ids::{NetId, PlaceId, TokenId};
 use crate::nested::NestedVtable;
 use crate::net::{Net, slot_of};
-use crate::param::ParamSlot;
 use crate::place::{PlaceSlot, count_u32};
 use crate::search::Chosen;
 use crate::transition::{Amount, OutputRule, TransitionSlot};
@@ -160,6 +159,14 @@ pub struct RoomReserved {
 /// Why a binding does not fit a place's limits: the first limit it breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Unfit {
+    /// The binding function gave the input arc `arc` this many tokens, above
+    /// its own most.
+    AtMost {
+        arc: usize,
+        place: PlaceId,
+        at_most: u32,
+        taking: u32,
+    },
     /// The place keeps its minimum: this many are present, and the firing
     /// would take this many. `arc` is the input arc whose limit it is.
     Keeps {
@@ -874,14 +881,13 @@ impl Net {
 /// in batches, its numbers judged for the whole firing.
 pub(crate) fn held_back(
     places: &[PlaceSlot],
-    params: &[ParamSlot],
     transition: &TransitionSlot,
     found: &[Chosen],
     reserved: &[(PlaceId, u32)],
     times: u32,
 ) -> Option<Unfit> {
     if transition.binding.is_some() {
-        return held_back_deciding(places, params, transition, found, reserved);
+        return held_back_deciding(places, transition, found, reserved);
     }
     if let Err(unfit) = minimum_kept(places, transition, |_| 0, times) {
         return Some(unfit);
@@ -1211,7 +1217,8 @@ fn minimum_kept_counting(
 
 /// [`held_back`] for a transition with a binding function: the first limit
 /// that holds it back, which `found`, a binding found with no limit looked
-/// at, its function's answer in it, would fire. A place an arc takes a
+/// at, its function's answer in it, would fire. An arc given more than its own
+/// most, in the order declared; then a place an arc takes a
 /// number from, or one its function decides, that keeps its minimum, in
 /// arc order; then an arc of all left to the default whose least the
 /// limits hold it below, its bound worked out once the other arcs chose
@@ -1221,7 +1228,6 @@ fn minimum_kept_counting(
 /// decides counts at its least, `as_much_as_fits`'s read from `params`.
 fn held_back_deciding(
     places: &[PlaceSlot],
-    params: &[ParamSlot],
     transition: &TransitionSlot,
     found: &[Chosen],
     reserved: &[(PlaceId, u32)],
@@ -1229,23 +1235,26 @@ fn held_back_deciding(
     let binding = transition.binding.as_ref()?;
     let decides = &binding.decides[..];
     let mut counts: Vec<u32> = found.iter().map(chosen_count).collect();
-    if let Some(standard) = &binding.standard {
+    if binding.standard.is_some() {
         for &arc in decides {
             if let Count::All { at_least, .. } = transition.inputs[arc].1.count {
                 counts[arc] = at_least;
             }
         }
-        if standard.kind == crate::binding_function::StandardKind::AsMuchAsFits
-            && let Some(&arc) = decides.first()
+    }
+    // An answer above an arc's own most, which no change of the places would
+    // let go, before any place's limit.
+    for &arc in decides {
+        let (place, kind) = transition.inputs[arc];
+        if let Some(at_most) = kind.at_most()
+            && counts[arc] > at_most
         {
-            match standard.bounds(counts[arc], params) {
-                Ok((least, _)) => counts[arc] = least,
-                Err(refusal) => {
-                    std::panic::resume_unwind(Box::new(crate::binding_function::Failed(Box::new(
-                        refusal.sentence(Some(&transition.name)),
-                    ))))
-                }
-            }
+            return Some(Unfit::AtMost {
+                arc,
+                place,
+                at_most,
+                taking: counts[arc],
+            });
         }
     }
     // The takes known before the arcs of all left to the default choose.

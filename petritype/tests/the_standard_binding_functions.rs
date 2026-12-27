@@ -3,10 +3,9 @@
 //! first, and never waits for one in use; the engine works its answer out,
 //! judges it as a designer's, and it always fits.
 //!
-//! - `BindingFunction::as_much_as_fits(arc)`, with `.least` and `.most`,
-//!   decides one arc of all: the most that fits there, up to its most, and
-//!   nothing can move below its least, the arc's `at least` unless given.
-//!   Either bound may be a net parameter.
+//! - `BindingFunction::as_much_as_fits(arc)`,
+//!   decides one arc of all: the most that fits there, within the arc's own
+//!   limits, and nothing can move below its least.
 //! - `BindingFunction::declaration_order(arcs)`: in declaration order each
 //!   takes as much as fits, leaving the later ones their leasts.
 //! - `BindingFunction::even_shares(arcs)`: each first gets its least, then
@@ -17,8 +16,6 @@
 //! transition's where none is named. Worked example 1 of the rules is here:
 //! `Merge` passes on all of `A` (a1 to a3) and all of `B` (b1 to b4), at
 //! least 1 of each, into `C`, whose capacity is 5.
-
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use petritype::control::Value;
 use petritype::{
@@ -37,21 +34,6 @@ fn values<T: Clone + 'static>(net: &Net, place: PlaceRef<T>) -> Vec<T> {
 fn status(net: &Net, transition: TransitionId) -> TransitionStatus {
     net.transition_status(transition)
         .expect("a transition of the net")
-}
-
-/// The words a panic of `call` carried, or `None` where it did not panic.
-fn panicked<R>(call: impl FnOnce() -> R) -> Option<String> {
-    catch_unwind(AssertUnwindSafe(call)).err().map(|payload| {
-        payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| {
-                payload
-                    .downcast_ref::<&str>()
-                    .map(|words| (*words).to_owned())
-            })
-            .unwrap_or_default()
-    })
 }
 
 fn strings(tokens: &[&str]) -> Vec<String> {
@@ -87,12 +69,12 @@ fn merging(
     b_first: bool,
     params: &[(&str, u32)],
 ) -> Merging {
-    merging_at_least(1, binding, c_holds, b_first, params)
+    merging_within(|a| a.at_least(1), binding, c_holds, b_first, params)
 }
 
-/// [`merging`], `a` taking at least `a_least`.
-fn merging_at_least(
-    a_least: u32,
+/// [`merging`], `a` taking within the limits `a_limits` declares.
+fn merging_within(
+    a_limits: impl Fn(ResetArc<String>) -> ResetArc<String>,
     binding: impl Into<BindingFunction>,
     c_holds: &[&str],
     b_first: bool,
@@ -120,7 +102,7 @@ fn merging_at_least(
             "Merge",
             (
                 ResetArc::new(bb).at_least(1).named("b"),
-                ResetArc::new(a).at_least(a_least).named("a"),
+                a_limits(ResetArc::new(a)).named("a"),
             ),
             outputs,
             move |b: Vec<Lent<String>>, a: Vec<Lent<String>>| (pass(a), pass(b)),
@@ -129,7 +111,7 @@ fn merging_at_least(
         b.transition(
             "Merge",
             (
-                ResetArc::new(a).at_least(a_least).named("a"),
+                a_limits(ResetArc::new(a)).named("a"),
                 ResetArc::new(bb).at_least(1).named("b"),
             ),
             outputs,
@@ -220,7 +202,7 @@ fn with_c_holding_one_token_they_part() {
             "even shares",
         ),
         (
-            BindingFunction::as_much_as_fits("a").into(),
+            BindingFunction::as_much_as_fits("a"),
             false,
             3,
             1,
@@ -261,8 +243,9 @@ fn the_arcs_named_are_decided_and_the_others_left_to_the_default() {
 
 #[test]
 fn as_much_as_fits_up_to_its_most() {
-    let mut m = merging(
-        BindingFunction::as_much_as_fits("a").most(2),
+    let mut m = merging_within(
+        |a| a.at_least(1).at_most(2),
+        BindingFunction::as_much_as_fits("a"),
         &[],
         false,
         &[],
@@ -276,8 +259,9 @@ fn as_much_as_fits_up_to_its_most() {
 
 #[test]
 fn as_much_as_fits_up_to_a_parameter_and_asked_again_once_it_is_set() {
-    let mut m = merging(
-        BindingFunction::as_much_as_fits("a").most(Parameter::named("most")),
+    let mut m = merging_within(
+        |a| a.at_least(1).at_most(Parameter::named("most")),
+        BindingFunction::as_much_as_fits("a"),
         &[],
         false,
         &[("most", 1)],
@@ -296,8 +280,9 @@ fn as_much_as_fits_up_to_a_parameter_and_asked_again_once_it_is_set() {
 
 #[test]
 fn as_much_as_fits_moves_nothing_below_its_least() {
-    let mut m = merging(
-        BindingFunction::as_much_as_fits("a").least(Parameter::named("least")),
+    let mut m = merging_within(
+        |a| a.at_least(Parameter::named("least")),
+        BindingFunction::as_much_as_fits("a"),
         &["c0", "c1"],
         false,
         &[("least", 3)],
@@ -483,12 +468,9 @@ fn where_even_the_leasts_do_not_fit_the_room_holds_it_back() {
 // ----- Making one --------------------------------------------------------------------
 
 #[test]
-fn each_goes_by_its_name_and_asks_for_the_parameters_its_bounds_name() {
+fn each_goes_by_its_name_and_asks_for_nothing() {
     let made: [BindingFunction; 3] = [
-        BindingFunction::as_much_as_fits("a")
-            .least(1)
-            .most(Parameter::named("most"))
-            .into(),
+        BindingFunction::as_much_as_fits("a"),
         BindingFunction::declaration_order(&["a", "b"]),
         BindingFunction::even_shares(&[]),
     ];
@@ -496,8 +478,9 @@ fn each_goes_by_its_name_and_asks_for_the_parameters_its_bounds_name() {
         made.iter().map(BindingFunction::name).collect::<Vec<_>>(),
         ["as_much_as_fits", "declaration_order", "even_shares"]
     );
-    assert_eq!(made[0].asks(), ["most"]);
-    assert!(made[1].asks().is_empty() && made[1].gives().is_empty());
+    for made in made {
+        assert!(made.asks().is_empty() && made.gives().is_empty());
+    }
 }
 
 #[test]
@@ -506,23 +489,23 @@ fn two_made_alike_are_equal_and_others_not() {
     assert_eq!(order(&["a", "b"]), order(&["a", "b"]));
     assert_ne!(order(&["a", "b"]), order(&["b", "a"]));
     assert_ne!(order(&[]), BindingFunction::even_shares(&[]));
-    let fits = |most: u32| BindingFunction::from(BindingFunction::as_much_as_fits("a").most(most));
-    assert_eq!(fits(2), fits(2));
-    assert_ne!(fits(2), fits(3));
+    let fits = |arc: &str| BindingFunction::as_much_as_fits(arc);
+    assert_eq!(fits("a"), fits("a"));
+    assert_ne!(fits("a"), fits("b"));
 }
 
 // ----- Refused when the net is built -------------------------------------------------
 
 /// `T` takes all from `A` (1, 2) along `a`, one from `B` (3) along `b`,
 /// and, where `survey`, surveys `C` (4) along `c`; it puts one token into
-/// `Out`, whose capacity is 5. `a` takes all, at least `at_least`, or one
+/// `Out`, whose capacity is 5. `a` takes all, within `limits`, or one
 /// token where `a_of_one`, with the filter over all `first` where
 /// `over_all`.
 #[derive(Default)]
 struct Shape {
     survey: bool,
     a_of_one: bool,
-    at_least: u32,
+    limits: Option<fn(ResetArc<u32>) -> ResetArc<u32>>,
     over_all: bool,
 }
 
@@ -560,7 +543,10 @@ fn built(
         .binding_function(binding);
         return b.build();
     }
-    let mut arc_a = ResetArc::new(a).at_least(shape.at_least);
+    let mut arc_a = ResetArc::new(a);
+    if let Some(limits) = shape.limits {
+        arc_a = limits(arc_a);
+    }
     if shape.over_all {
         arc_a = arc_a.filter_all("first", |tokens: &[&u32]| {
             tokens.iter().copied().take(1).collect()
@@ -753,70 +739,61 @@ fn param_string(value: &'static str) -> impl Fn(&mut NetBuilder, &str) {
     move |b: &mut NetBuilder, name: &str| b.param(name, value.to_owned())
 }
 
+/// What a limit of the arc it decides may be is the arc's to say, whether or
+/// not a binding function decides it.
 #[test]
-fn a_bound_that_cannot_be() {
-    let fits = || BindingFunction::as_much_as_fits("a");
-    let said = "the binding function \"as_much_as_fits\" of transition \"T\"";
-    let at_least = |at_least: u32| Shape {
-        at_least,
+fn a_limit_of_its_arc_that_cannot_be() {
+    let said = "input arc \"a\" of transition \"T\"";
+    let within = |limits: fn(ResetArc<u32>) -> ResetArc<u32>| Shape {
+        limits: Some(limits),
         ..Shape::default()
     };
     let (zero, three, text) = (param_u32(0), param_u32(3), param_string("two"));
-    let cases: Vec<(BindingFunction, Shape, Vec<Param<'_>>, String)> = vec![
+    let cases: Vec<(Shape, Vec<Param<'_>>, String)> = vec![
         (
-            fits().most(Parameter::named("most")).into(),
-            at_least(0),
+            within(|a| a.at_most(Parameter::named("most"))),
             vec![],
             format!(
-                "{said} reads its most from parameter \"most\", which is no parameter of the net"
+                "{said} reads its at_most from parameter \"most\", which is no parameter of the net"
             ),
         ),
         (
-            fits().most(Parameter::named("most")).into(),
-            at_least(0),
+            within(|a| a.at_most(Parameter::named("most"))),
             vec![("most", &zero)],
             format!(
-                "{said} reads its most from parameter \"most\", which holds 0; a most is a whole \
-                 number, 1 or more"
+                "{said} reads its at_most from parameter \"most\", which holds 0; an at_most is a \
+                 whole number, 1 or more"
             ),
         ),
         (
-            fits().least(Parameter::named("least")).into(),
-            at_least(0),
+            within(|a| a.at_least(Parameter::named("least"))),
             vec![("least", &text)],
             format!(
-                "{said} reads its least from parameter \"least\", of type `alloc::string::String`; \
-                 a least is a whole number, 0 or more, of type `u32`"
+                "{said} reads its at_least from parameter \"least\", of type \
+                 `alloc::string::String`; an at_least is a whole number, 0 or more, of type `u32`"
             ),
         ),
         (
-            fits().least(Parameter::named("least")).most(2).into(),
-            at_least(0),
+            within(|a| a.at_least(Parameter::named("least")).at_most(2)),
             vec![("least", &three)],
-            format!("{said} has a least of 3 above its most of 2, so nothing could ever move"),
+            format!(
+                "{said} has an at_least of 3 above its at_most of 2, so nothing could ever move"
+            ),
         ),
         (
-            fits().most(1).into(),
-            at_least(2),
+            within(|a| a.at_least(3).at_most(2)),
             vec![],
-            format!("{said} has a least of 2 above its most of 1, so nothing could ever move"),
+            format!("{said} has at_least=3 above at_most=2, so nothing could ever move"),
         ),
         (
-            fits().least(3).most(2).into(),
-            at_least(0),
+            within(|a| a.at_most(0)),
             vec![],
-            format!("{said} has a least of 3 above its most of 2, so nothing could ever move"),
-        ),
-        (
-            fits().most(0).into(),
-            at_least(0),
-            vec![],
-            format!("{said} has a most of 0; a most is a whole number, 1 or more"),
+            format!("{said} has at_most=0; a most is a number of tokens, 1 or more"),
         ),
     ];
-    for (binding, shape, params, words) in cases {
-        let (_, said) = refused(built(binding, shape, &params));
-        assert_eq!(said, words);
+    for (shape, params, words) in cases {
+        let refused = built(BindingFunction::as_much_as_fits("a"), shape, &params);
+        assert_eq!(refused.map(|_| ()).unwrap_err().to_string(), words);
     }
 }
 
@@ -868,80 +845,47 @@ fn two_transitions_may_declare_one_standard_function() {
 // ----- Not worked out where no answer could be enough --------------------------------
 
 /// Where an arc of all it decides has fewer candidates than its `at
-/// least`, or than the least given to `as_much_as_fits`, that choice has
-/// no binding and nothing holds the transition back.
+/// least`, that choice has no binding and nothing holds the transition back.
 #[test]
 fn with_three_candidates_and_a_least_of_four_there_is_no_binding() {
-    let cases: [(BindingFunction, u32); 5] = [
-        (BindingFunction::as_much_as_fits("a").into(), 4),
-        (BindingFunction::as_much_as_fits("a").least(4).into(), 1),
-        (
-            BindingFunction::as_much_as_fits("a")
-                .least(Parameter::named("least"))
-                .into(),
-            1,
-        ),
-        (BindingFunction::declaration_order(&[]), 4),
-        (BindingFunction::even_shares(&[]), 4),
-    ];
-    for (at, (binding, a_least)) in cases.into_iter().enumerate() {
-        let m = merging_at_least(a_least, binding, &[], false, &[("least", 4)]);
-        let told = status(&m.net, m.merge);
-        assert_eq!(
-            (told.enabled, told.binding_failed),
-            (false, false),
-            "case {at}"
-        );
-        assert_eq!(told.held_back, None, "case {at}");
+    type Limits = fn(ResetArc<String>) -> ResetArc<String>;
+    let four: [Limits; 2] = [|a| a.at_least(4), |a| a.at_least(Parameter::named("least"))];
+    for limits in four {
+        for binding in [
+            BindingFunction::as_much_as_fits("a"),
+            BindingFunction::declaration_order(&[]),
+            BindingFunction::even_shares(&[]),
+        ] {
+            let context = format!("{binding:?}");
+            let m = merging_within(limits, binding, &[], false, &[("least", 4)]);
+            let told = status(&m.net, m.merge);
+            assert_eq!(
+                (told.enabled, told.binding_failed),
+                (false, false),
+                "{context}"
+            );
+            assert_eq!(told.held_back, None, "{context}");
+        }
     }
 }
 
-/// Its most is read only where it is worked out: with too few candidates a
-/// most that cannot be is no failure, and with enough it is.
+/// A parameter is never set to what no limit can be, so a standard function
+/// never fails for one.
 #[test]
-fn a_most_that_cannot_be_is_no_failure_while_it_is_not_worked_out() {
-    // The least given and the arc's `at least`, short, then met by three.
-    for (short, enough) in [((None, 4), (None, 3)), ((Some(4), 1), (Some(3), 1))] {
-        let net_of = |(least, a_least): (Option<u32>, u32)| {
-            let mut made = BindingFunction::as_much_as_fits("a").most(Parameter::named("most"));
-            if let Some(least) = least {
-                made = made.least(least);
-            }
-            let mut m = merging_at_least(a_least, made, &[], false, &[("most", 5)]);
-            m.net.set_param("most", 0_u32).expect("set");
-            m
-        };
-        let mut m = net_of(short);
-        let told = status(&m.net, m.merge);
-        assert_eq!((told.enabled, told.binding_failed), (false, false));
-        assert!(m.net.fire(None).expect("nothing fails").is_none());
-        let m = net_of(enough);
-        assert!(
-            status(&m.net, m.merge).binding_failed,
-            "with candidates enough it is worked out, and its most fails"
-        );
-    }
-}
-
-// ----- A failure -----------------------------------------------------------------------
-
-#[test]
-fn a_parameter_set_to_what_no_bound_can_be_is_a_failure() {
-    let mut m = merging(
-        BindingFunction::as_much_as_fits("a").most(Parameter::named("most")),
+fn a_parameter_set_to_what_no_limit_can_be_is_refused_and_the_function_does_not_fail() {
+    let mut m = merging_within(
+        |a| a.at_most(Parameter::named("most")),
+        BindingFunction::as_much_as_fits("a"),
         &[],
         false,
         &[("most", 1)],
     );
-    m.net.set_param("most", 0_u32).expect("set");
+    let refused = m.net.set_param("most", 0_u32).unwrap_err().to_string();
+    let why = "reads its at_most from parameter \"most\", which holds 0";
+    assert!(refused.contains(why), "{refused}");
     let told = status(&m.net, m.merge);
-    assert_eq!((told.binding_failed, told.enabled), (true, false));
-    assert_eq!(
-        panicked(|| m.net.fire(None)).as_deref(),
-        Some(
-            "the binding function \"as_much_as_fits\" of transition \"Merge\" reads its most \
-             from parameter \"most\", which holds 0; a most is a whole number, 1 or more"
-        )
-    );
-    assert_eq!(values(&m.net, m.c), Vec::<String>::new(), "nothing taken");
+    assert_eq!((told.binding_failed, told.enabled), (false, true));
+    m.net.fire(None).expect("Merge fires");
+    let took = strings(&["a1", "b1", "b2", "b3", "b4"]);
+    assert_eq!(values(&m.net, m.c), took);
 }

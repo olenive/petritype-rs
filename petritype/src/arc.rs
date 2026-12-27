@@ -285,9 +285,15 @@ impl ArcKind {
     /// The most tokens one firing moves through an arc of every token that
     /// declares one; `None` for every other arc.
     pub(crate) fn at_most(self) -> Option<u32> {
+        self.limits().1
+    }
+
+    /// The least and the most of an arc of every token, as they stand; 0 and
+    /// none for an arc of a number, which declares no limits.
+    pub(crate) fn limits(self) -> (u32, Option<u32>) {
         match self.count {
-            Count::All { at_most, .. } => at_most,
-            Count::One | Count::Number(_) => None,
+            Count::All { at_least, at_most } => (at_least, at_most),
+            Count::One | Count::Number(_) => (0, None),
         }
     }
 

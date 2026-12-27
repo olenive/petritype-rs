@@ -18,6 +18,8 @@ pub(crate) struct Sharer {
     pub(crate) candidates: usize,
     /// The fewest tokens it takes.
     pub(crate) least: usize,
+    /// The most it takes: its own, `usize::MAX` for none.
+    pub(crate) most: usize,
 }
 
 /// The tokens given so far, by the place's [`Sharer::place`] and position.
@@ -86,7 +88,8 @@ pub(crate) fn even_shares(
     while moved {
         moved = false;
         for at in 0..arcs.len() {
-            if fits(at, &taking).is_some_and(|bound| taking[at] >= bound) {
+            let bound = fits(at, &taking).unwrap_or(usize::MAX);
+            if taking[at] >= bound.min(arcs[at].most) {
                 continue;
             }
             if let Some(position) = next(at, &mut given) {
@@ -100,7 +103,7 @@ pub(crate) fn even_shares(
 }
 
 /// What each arc of `arcs` takes, by position in its place, in declaration
-/// order: each as much as fits, no more than `most` where one is given,
+/// order: each as much as fits, no more than its own most,
 /// leaving each later one its least of the candidates they share. `None`
 /// where an arc cannot have its least. `candidate` and `fits` are as for
 /// [`even_shares`], a later arc counting at its least.
@@ -108,7 +111,6 @@ pub(crate) fn declaration_order(
     arcs: &[Sharer],
     candidate: impl Fn(usize, usize) -> usize,
     fits: impl Fn(usize, &[usize]) -> Option<usize>,
-    most: Option<usize>,
 ) -> Option<Vec<Vec<usize>>> {
     let mut given = Given(vec![Vec::new(); arcs.len()]);
     let mut taking: Vec<usize> = arcs.iter().map(|arc| arc.least).collect();
@@ -119,7 +121,7 @@ pub(crate) fn declaration_order(
             .filter(|&position| !given.holds(arc.place, position))
             .collect();
         let bound = fits(at, &taking).unwrap_or(usize::MAX);
-        let count = free.len().min(bound).min(most.unwrap_or(usize::MAX));
+        let count = free.len().min(bound).min(arc.most);
         if count < arc.least {
             return None;
         }
@@ -202,6 +204,7 @@ mod tests {
             place: 0,
             candidates: tokens,
             least,
+            most: usize::MAX,
         })
     }
 
@@ -236,7 +239,7 @@ mod tests {
             };
             let in_order = |tokens: usize| {
                 looks(tokens, |candidate| {
-                    declaration_order(&two(tokens, least(tokens)), candidate, |_, _| None, None)
+                    declaration_order(&two(tokens, least(tokens)), candidate, |_, _| None)
                 })
             };
             for tokens in [800, 1600, 3200] {

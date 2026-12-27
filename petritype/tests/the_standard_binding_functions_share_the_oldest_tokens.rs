@@ -43,13 +43,14 @@ enum Function {
 use Function::{DeclarationOrder, EvenShares};
 
 /// Three arcs of all, `a`, `b` and `c`, on one place, each with its filter
-/// and its least, which a standard binding function decides, each putting
+/// and its limits, which a standard binding function decides, each putting
 /// as many tokens as it takes into one other place.
 #[derive(Debug, Clone, Copy)]
 struct Case {
     held: &'static [u32],
     accepts: [Accepts; 3],
     leasts: [u32; 3],
+    mosts: [Option<u32>; 3],
     minimum: u32,
     /// The capacity of the place the three feed.
     room: Option<u32>,
@@ -90,10 +91,13 @@ fn answered(case: &Case) -> Shares {
     }
     b.seed(from, case.held.iter().copied());
     let arc = |at: usize, name: &str| {
-        ResetArc::new(from)
+        let mut arc = ResetArc::new(from)
             .at_least(case.leasts[at])
-            .filter(case.accepts[at].filter())
-            .named(name)
+            .filter(case.accepts[at].filter());
+        if let Some(most) = case.mosts[at] {
+            arc = arc.at_most(most);
+        }
+        arc.named(name)
     };
     let t = b
         .transition(
@@ -129,15 +133,17 @@ fn left(case: &Case, at: usize, given: &[Vec<u32>]) -> Vec<u32> {
     free
 }
 
-/// How many tokens fit an arc beside the `others` that the other two take:
-/// no more than may leave the place, nor than the room holds.
-fn fits(case: &Case, others: usize) -> usize {
+/// How many tokens fit the arc at `at` beside the `others` that the other two
+/// take: no more than its own most, than may leave the place, and than the
+/// room holds.
+fn fits(case: &Case, at: usize, others: usize) -> usize {
+    let most = case.mosts[at].map_or(usize::MAX, |most| most as usize);
     let leave = match case.minimum as usize {
         0 => usize::MAX,
         minimum => case.held.len().saturating_sub(minimum + others),
     };
     let room = case.room.map_or(usize::MAX, |room| room as usize);
-    leave.min(room.saturating_sub(others))
+    leave.min(room.saturating_sub(others)).min(most)
 }
 
 /// What the rule gives: in declaration order each takes as much as fits,
@@ -155,13 +161,13 @@ fn reckoned(case: &Case) -> Shares {
         let others = |given: &[Vec<u32>], at: usize| -> usize {
             (0..3).filter(|&o| o != at).map(|o| given[o].len()).sum()
         };
-        if (0..3).any(|at| fits(case, others(&given, at)) < leasts[at]) {
+        if (0..3).any(|at| fits(case, at, others(&given, at)) < leasts[at]) {
             return None;
         }
         loop {
             let before: usize = given.iter().map(Vec::len).sum();
             for at in 0..3 {
-                let more = given[at].len() < fits(case, others(&given, at));
+                let more = given[at].len() < fits(case, at, others(&given, at));
                 if let Some(&next) = left(case, at, &given).first().filter(|_| more) {
                     given[at].push(next);
                 }
@@ -177,7 +183,7 @@ fn reckoned(case: &Case) -> Shares {
                 .map(|o| if o < at { given[o].len() } else { leasts[o] })
                 .sum();
             let free = left(case, at, &given);
-            let most = free.len().min(fits(case, others));
+            let most = free.len().min(fits(case, at, others));
             // The most that leaves each later arc its least.
             let count = (leasts[at]..=most).rev().find(|&count| {
                 let mut given = given.clone();
@@ -239,6 +245,7 @@ fn the_answers_written_out() {
                 held,
                 accepts,
                 leasts,
+                mosts: [None; 3],
                 minimum,
                 room,
                 function,
@@ -263,11 +270,17 @@ fn a_spread_of_small_cases_gives_what_the_reckoning_does() {
                 for leasts in [[0, 0, 0], [1, 1, 1], [0, 2, 1], [2, 0, 1], [0, 0, 3]] {
                     for (minimum, room) in [(0, None), (2, None), (0, Some(4)), (1, Some(3))] {
                         for held in [&[4, 1, 6, 3, 2, 5][..], &[1, 2, 3, 4], &[6, 5, 2]] {
-                            for function in [DeclarationOrder, EvenShares] {
+                            for (function, mosts) in [
+                                (DeclarationOrder, [None; 3]),
+                                (EvenShares, [None; 3]),
+                                (DeclarationOrder, [Some(2), None, Some(3)]),
+                                (EvenShares, [Some(3), Some(2), None]),
+                            ] {
                                 let case = Case {
                                     held,
                                     accepts: [a, b, c],
                                     leasts,
+                                    mosts,
                                     minimum,
                                     room,
                                     function,
@@ -292,7 +305,7 @@ fn a_spread_of_small_cases_gives_what_the_reckoning_does() {
 /// left to the default counted at its own.
 #[test]
 fn as_much_as_fits_takes_the_oldest_up_to_its_most() {
-    /// The least and the most given, the room, and what `a` and `d` take.
+    /// The least and the most of `a`, the room, and what `a` and `d` take.
     type Row = (u32, Option<u32>, u32, Option<[&'static [u32]; 2]>);
     #[rustfmt::skip]
     let rows: [Row; 6] = [
@@ -312,15 +325,15 @@ fn as_much_as_fits_takes_the_oldest_up_to_its_most() {
         b.capacity(into, room);
         b.seed(from, 1..=5);
         b.seed(other, 21..=23);
-        let mut function = BindingFunction::as_much_as_fits("a").least(least);
+        let mut a = ResetArc::new(from).at_least(least);
         if let Some(most) = most {
-            function = function.most(most);
+            a = a.at_most(most);
         }
         let t = b
             .transition(
                 "T",
                 (
-                    ResetArc::new(from).named("a"),
+                    a.named("a"),
                     TakeArc::new(from).named("x"),
                     ResetArc::new(other).at_least(1).named("d"),
                 ),
@@ -334,9 +347,17 @@ fn as_much_as_fits_takes_the_oldest_up_to_its_most() {
                 },
             )
             .waits_for_launch()
-            .binding_function(function)
+            .binding_function(BindingFunction::as_much_as_fits("a"))
             .id();
-        let mut net = b.build().expect("the net builds");
+        let mut net = match b.build() {
+            Ok(net) => net,
+            // Its least never fits the capacity.
+            Err(refused) if refused.to_string().contains("could never be enabled") => {
+                assert_eq!(expected, None, "{context}");
+                continue;
+            }
+            Err(refused) => panic!("{context}: {refused}"),
+        };
         let expected = expected.map(|[a, d]| vec![a.to_vec(), vec![1], d.to_vec()]);
         assert_eq!(shares(&mut net, t, 3), expected, "{context}");
     }

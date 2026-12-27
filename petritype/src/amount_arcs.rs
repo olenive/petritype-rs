@@ -1813,7 +1813,7 @@ fn refused_askers(
         let taken = slot.input_names.contains(arc) || input_names.contains(arc);
         let binding = slot.binding_function.iter();
         let asks = binding.filter(|binding| !taken && binding.asks().contains(arc));
-        return asks.map(|binding| asked_for(binding.name())).collect();
+        return asks.map(|binding| asked_for(binding.own_name())).collect();
     }
     if let Some(guard) = &slot.guard {
         guard.visit(&mut |part| {
@@ -1835,7 +1835,7 @@ fn refused_askers(
         && (binding.asks().contains(arc)
             || declared.does == AmountArcDoes::Take && binding.names(arc))
     {
-        found.push(asked_for(binding.name()));
+        found.push(asked_for(binding.own_name()));
     }
     found
 }

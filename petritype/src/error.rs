@@ -1892,10 +1892,8 @@ fn figure_words(figure: &str) -> &'static str {
 /// it decides, tokens of another type than the arc's, and an arc it decides
 /// that it does not give. A standard one is refused for an arc it names
 /// twice, a name that is no input arc of its transition or one that does
-/// not take all, no arc of all to decide, an arc it decides with a filter
-/// over all or whose number a reach entry follows, and, for
-/// `as_much_as_fits`, a bound that reads a parameter the net lacks or of
-/// another type than `u32`, a most of 0, and a least above the most.
+/// not take all, no arc of all to decide, and an arc it decides with a
+/// filter over all or whose number a reach entry follows.
 ///
 /// Its `Display` names the function; the [`BuildError`] names its
 /// transition too.
@@ -2130,50 +2128,6 @@ pub enum BindingFunctionRefusal {
     NoArcOfAll {
         /// The function's name.
         function: String,
-    },
-    /// A bound of `as_much_as_fits` reads a parameter the net does not
-    /// have.
-    NoSuchBoundParameter {
-        /// The function's name.
-        function: String,
-        /// Which bound: `"least"` or `"most"`.
-        bound: &'static str,
-        /// The parameter.
-        parameter: String,
-    },
-    /// A bound of `as_much_as_fits` reads a parameter of another type than
-    /// `u32`.
-    BoundParameterType {
-        /// The function's name.
-        function: String,
-        /// Which bound: `"least"` or `"most"`.
-        bound: &'static str,
-        /// The parameter.
-        parameter: String,
-        /// The parameter's type.
-        has: &'static str,
-    },
-    /// A bound of `as_much_as_fits` below what it may be: a most of 0,
-    /// given or held by a parameter.
-    BoundOutOfRange {
-        /// The function's name.
-        function: String,
-        /// Which bound: `"least"` or `"most"`.
-        bound: &'static str,
-        /// The parameter it reads, `None` for a number given.
-        parameter: Option<String>,
-        /// The number.
-        holds: u32,
-    },
-    /// The least of `as_much_as_fits`, the arc's `at least` where that is
-    /// larger, is above its most, so nothing could ever move.
-    LeastAboveMost {
-        /// The function's name.
-        function: String,
-        /// The least.
-        least: u32,
-        /// The most.
-        most: u32,
     },
 }
 
@@ -2415,52 +2369,6 @@ impl BindingFunctionRefusal {
                  all, and it has none",
                 said(function)
             ),
-            R::NoSuchBoundParameter {
-                function,
-                bound,
-                parameter,
-            } => format!(
-                "{} reads its {bound} from parameter {parameter:?}, which is no parameter of the \
-                 net",
-                said(function)
-            ),
-            R::BoundParameterType {
-                function,
-                bound,
-                parameter,
-                has,
-            } => format!(
-                "{} reads its {bound} from parameter {parameter:?}, of type `{has}`; a {bound} is \
-                 a whole number, {} or more, of type `u32`",
-                said(function),
-                lowest_bound(bound)
-            ),
-            R::BoundOutOfRange {
-                function,
-                bound,
-                parameter,
-                holds,
-            } => match parameter {
-                Some(parameter) => format!(
-                    "{} reads its {bound} from parameter {parameter:?}, which holds {holds}; a \
-                     {bound} is a whole number, {} or more",
-                    said(function),
-                    lowest_bound(bound)
-                ),
-                None => format!(
-                    "{} has a {bound} of {holds}; a {bound} is a whole number, {} or more",
-                    said(function),
-                    lowest_bound(bound)
-                ),
-            },
-            R::LeastAboveMost {
-                function,
-                least,
-                most,
-            } => format!(
-                "{} has a least of {least} above its most of {most}, so nothing could ever move",
-                said(function)
-            ),
         }
     }
 }
@@ -2515,12 +2423,6 @@ fn arc_words(kind: crate::arc::ArcKind) -> &'static str {
         (Does::Read, Count::All { .. }) => "survey arc",
         (_, _) => "read arc",
     }
-}
-
-/// The lowest a bound of `as_much_as_fits` may be: 0 for its least, 1 for
-/// its most.
-fn lowest_bound(bound: &str) -> u32 {
-    u32::from(bound == "most")
 }
 
 impl std::fmt::Display for BindingFunctionRefusal {
@@ -4898,6 +4800,24 @@ pub enum NotEnabledReason {
     /// It has no binding: an input place holds too few tokens, an
     /// inhibitor arc's place too many, or a filter or its guard says no.
     NoBinding,
+    /// Its [binding function](crate::binding_function) answered more tokens
+    /// for an arc than the arc's own
+    /// [`at_most`](crate::ResetArc::at_most), which no change of the places
+    /// would let go: told before any place's limit. The answer is never cut
+    /// ([`cut_to_limits`](crate::BindingFunction::cut_to_limits) cuts one). The
+    /// first such arc, in the order declared.
+    AtMost {
+        /// The input arc.
+        arc: String,
+        /// Its place.
+        place: PlaceId,
+        /// The place's name.
+        name: String,
+        /// The most one firing moves through the arc.
+        at_most: u32,
+        /// How many the firing would take.
+        taking: u32,
+    },
     /// A place it takes from keeps its
     /// [minimum](crate::NetBuilder::minimum): what the firing would take
     /// would leave fewer present. The first such place, in arc order.
@@ -5064,6 +4984,15 @@ impl std::fmt::Display for NotEnabledReason {
                 write!(f, "its auto-concurrency, {auto_concurrency}, is reached")
             }
             NotEnabledReason::NoBinding => f.write_str("no binding"),
+            NotEnabledReason::AtMost {
+                arc,
+                at_most,
+                taking,
+                ..
+            } => write!(
+                f,
+                "input arc {arc:?} takes at most {at_most}: the firing would take {taking}"
+            ),
             NotEnabledReason::KeepsMinimum {
                 name,
                 minimum,

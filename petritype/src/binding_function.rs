@@ -41,8 +41,11 @@
 //!
 //! It is asked within the search for a binding, once the engine has picked
 //! the tokens of the arcs of a number, and its answer is judged there: an
-//! arc given fewer than its `at least` is no binding, and an answer past a
-//! place's minimum or room holds the transition back by that limit. Then
+//! arc given fewer than its `at least` is no binding, and an answer above an
+//! arc's own [`at_most`](crate::ResetArc::at_most), or past a place's minimum
+//! or room, holds the transition back by that limit. The answer is never
+//! changed, but by [`cut_to_limits`](BindingFunction::cut_to_limits), which
+//! cuts a designer's down to each arc's `at most`. Then
 //! each arc of all it leaves to the default takes what fits beside its
 //! answer, each survey arc reads what is left, the whole firing is judged
 //! against its places' limits, and the guards that name an arc the engine
@@ -67,12 +70,12 @@
 //! Three standard binding functions decide arcs of all alone, and the
 //! engine works their answers out, which always fit: each chooses among
 //! the free tokens, oldest first, a token for one arc. What fits an arc is
-//! what the default would let it take beside the other arcs' takes, an arc
+//! what the default would let it take, its own `at most` included, beside
+//! the other arcs' takes, an arc
 //! it decides that has none yet counted at its least and an arc of all it
 //! leaves to the default at its `at least`.
 //! [`as_much_as_fits`](BindingFunction::as_much_as_fits) takes the most
-//! that fits along one arc, within a least and a most that may be net
-//! parameters; [`declaration_order`](BindingFunction::declaration_order)
+//! that fits along one arc; [`declaration_order`](BindingFunction::declaration_order)
 //! takes as much as fits along each arc it decides in turn, leaving each
 //! later one its least; [`even_shares`](BindingFunction::even_shares) gives
 //! each its least, then one token at a time in turn to each that can take
@@ -165,6 +168,7 @@ use crate::quantity::{
 use crate::sealed::{
     BindingAnswer, BindingArg, BindingArgs, BindingCall, BindingFnSealed, BindingGive,
     BindingHanded, BindingInput, ErasedBinding, ErasedBindingFn, GivesNames, Handed,
+    LimitsOnTheArc,
 };
 use crate::transition::{Amount, OutputRule, TransitionSlot};
 
@@ -590,6 +594,16 @@ pub(crate) fn room_of<Q: Quantity>(amount: Q, out: Q, coming: Q, capacity: Optio
 pub struct Candidates<'a, T> {
     tokens: &'a [&'a T],
     level: &'a Level<i64>,
+    /// The least one firing moves through the arc
+    /// ([`ResetArc::at_least`](crate::ResetArc::at_least)), a net parameter as
+    /// its value: with fewer, nothing can move. 0 where it declares none, as
+    /// an arc of a number does.
+    pub at_least: u32,
+    /// The most one firing moves through the arc
+    /// ([`ResetArc::at_most`](crate::ResetArc::at_most)), a net parameter as its
+    /// value: with more the transition is held back. `None` where it declares
+    /// none, as an arc of a number does.
+    pub at_most: Option<u32>,
 }
 
 impl<'a, T> Candidates<'a, T> {
@@ -619,7 +633,12 @@ impl<'a, T> Candidates<'a, T> {
     /// # Ok::<(), petritype::LevelRefused>(())
     /// ```
     pub fn new(tokens: &'a [&'a T], level: &'a Level<i64>) -> Candidates<'a, T> {
-        Candidates { tokens, level }
+        Candidates {
+            tokens,
+            level,
+            at_least: 0,
+            at_most: None,
+        }
     }
 
     /// The level of the arc's place, as the arcs the engine picks leave it.
@@ -659,6 +678,8 @@ impl<T: fmt::Debug> fmt::Debug for Candidates<'_, T> {
         f.debug_struct("Candidates")
             .field("tokens", &self.tokens)
             .field("level", self.level)
+            .field("at_least", &self.at_least)
+            .field("at_most", &self.at_most)
             .finish()
     }
 }
@@ -675,9 +696,10 @@ impl<T: fmt::Debug> fmt::Debug for Candidates<'_, T> {
 /// [module](crate::binding_function) for what it is handed and answers.
 #[derive(Clone)]
 pub struct BindingFunction {
+    /// A designer's name for it, or a standard one's.
     name: String,
-    /// The names it asks for, in the order of the function's arguments; a
-    /// standard one's, the parameters its bounds name.
+    /// The names it asks for, in the order of the function's arguments; none
+    /// for a standard one.
     asks: Vec<String>,
     /// The arcs it gives, in the order of its answer's elements; none for
     /// a standard one.
@@ -694,6 +716,9 @@ pub struct BindingFunction {
     /// Whether the function captures nothing, so that its type alone says
     /// which function it is.
     captures_nothing: bool,
+    /// Whether a designer's answer is cut to its arcs' limits
+    /// ([`cut_to_limits`](BindingFunction::cut_to_limits)).
+    cut: bool,
     /// A designer's function, erased; `None` for a standard one.
     call: Option<Arc<ErasedBindingFn>>,
     /// What a standard one decides and how; `None` for a designer's.
@@ -749,85 +774,121 @@ impl BindingFunction {
             given,
             function: TypeId::of::<F>(),
             captures_nothing: size_of::<F>() == 0,
+            cut: false,
             call: Some(call),
             standard: None,
         }
     }
 
+    /// The standard binding function "cut to limits", which wraps a
+    /// designer's: it asks `f`, once, and cuts its answer down to the
+    /// [`at_most`](crate::ResetArc::at_most) of each arc it decides, keeping
+    /// the first tokens of the answer in the order `f` gave them. It is given
+    /// what [`function`](BindingFunction::function) is. An arc given fewer than
+    /// its [`at_least`](crate::ResetArc::at_least) is still no binding, and the
+    /// places' limits still judge what is left. The whole answer is judged
+    /// before it is cut: one that names a token `f` was not handed is its
+    /// failure, wherever it stands.
+    ///
+    /// The wire and a drawing show both names, `cut_to_limits` and `name`,
+    /// which stands for `f` in the net as it would for a function given alone.
+    ///
+    /// ```
+    /// use petritype::{BindingFunction, Candidates, Launch, Lent, NetBuilder, ResetArc};
+    ///
+    /// fn heaviest_first(cases: Candidates<'_, u32>) -> Option<(Vec<&u32>,)> {
+    ///     let mut cases = cases.to_vec();
+    ///     cases.sort_unstable_by(|one, other| other.cmp(one));
+    ///     Some((cases,))
+    /// }
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let shelf = b.place::<u32>("Shelf");
+    /// b.seed(shelf, [3, 9, 4, 8]);
+    /// b.transition(
+    ///     "Load",
+    ///     (ResetArc::new(shelf).at_most(2).named("cases"),),
+    ///     (),
+    ///     |cases: Vec<Lent<u32>>| assert_eq!((*cases[0], *cases[1]), (9, 8)),
+    /// )
+    /// .binding_function(BindingFunction::cut_to_limits(
+    ///     "heaviest_first",
+    ///     ("cases",),
+    ///     ("cases",),
+    ///     heaviest_first,
+    /// ));
+    /// let mut net = b.build()?;
+    /// net.fire_with(None, Launch::WAIT)?;
+    /// assert_eq!(net.count(shelf.id()), 2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn cut_to_limits<Names, Gives, Args, Answer, F>(
+        name: impl Into<String>,
+        asks: Names,
+        gives: Gives,
+        f: F,
+    ) -> BindingFunction
+    where
+        F: BindingFn<Names, Gives, Args, Answer> + 'static,
+    {
+        BindingFunction {
+            cut: true,
+            ..BindingFunction::function(name, asks, gives, f)
+        }
+    }
+
     /// The standard binding function "as much as fits", which decides one
     /// input arc of all, `arc`: it takes the most there that fits, oldest
-    /// first, up to its [most](AsMuchAsFits::most), and says that nothing
-    /// can move where that is below its [least](AsMuchAsFits::least); with
-    /// fewer candidates than its least it is not worked out. Every
-    /// other arc of all of its transition takes the default, after it. It
-    /// chooses among the free tokens, so it takes what the default would,
-    /// but never waits for a token in use.
+    /// first, within the arc's own limits
+    /// ([`at_least`](crate::ResetArc::at_least),
+    /// [`at_most`](crate::ResetArc::at_most)), and says that nothing can move
+    /// where that is below its least. Every other arc of all of its transition
+    /// takes the default, after it. It chooses among the free tokens, so it
+    /// takes what the default would, but never waits for a token in use.
     ///
     /// What fits is what the default would let the arc take
-    /// (`rules/places.md` 11) beside the other arcs' takes: no more than
-    /// leaves its place's minimum, and no more than the room in each place
-    /// with a capacity that output arcs following it feed, an arc of all
+    /// (`rules/places.md` 11) beside the other arcs' takes: no more than its
+    /// own most, than leaves its place's minimum, and than the room in each
+    /// place with a capacity that output arcs following it feed, an arc of all
     /// left to the default counted at its `at least`.
-    pub fn as_much_as_fits(arc: impl Into<String>) -> AsMuchAsFits {
-        AsMuchAsFits {
-            arc: arc.into(),
-            least: None,
-            most: None,
-        }
+    pub fn as_much_as_fits(arc: impl Into<String>) -> BindingFunction {
+        BindingFunction::standard(StandardKind::AsMuchAsFits, vec![arc.into()])
     }
 
     /// The standard binding function "declaration order", which decides
     /// the input arcs of all named in `arcs`, every one of its
     /// transition's where none is named: in the order the transition
     /// declares them, whatever the order they are named in, each takes as
-    /// much as fits, oldest first, leaving each later one its least of the
-    /// room and of the tokens they share. Nothing can move where one cannot
+    /// much as fits, up to its own most, oldest first, leaving each later one
+    /// its least of the room and of the tokens they share. Nothing can move where one cannot
     /// take its least.
     pub fn declaration_order(arcs: &[&str]) -> BindingFunction {
-        BindingFunction::standard(Standard {
-            kind: StandardKind::DeclarationOrder,
-            arcs: arcs.iter().map(|&arc| arc.to_owned()).collect(),
-            least: None,
-            most: None,
-        })
+        BindingFunction::standard(StandardKind::DeclarationOrder, owned(arcs))
     }
 
     /// The standard binding function "even shares", which decides the
     /// input arcs of all named in `arcs`, every one of its transition's
     /// where none is named: each first gets its least, then each that can
-    /// take more gets one token more in turn, in the order the transition
-    /// declares them, until none can, each arc's tokens oldest first.
+    /// take more, up to its own most, gets one token more in turn, in the
+    /// order the transition declares them, until none can, each arc's tokens oldest first.
     /// Nothing can move where the leasts do not fit.
     pub fn even_shares(arcs: &[&str]) -> BindingFunction {
-        BindingFunction::standard(Standard {
-            kind: StandardKind::EvenShares,
-            arcs: arcs.iter().map(|&arc| arc.to_owned()).collect(),
-            least: None,
-            most: None,
-        })
+        BindingFunction::standard(StandardKind::EvenShares, owned(arcs))
     }
 
-    /// A standard binding function, named after its kind, asking for the
-    /// parameters its bounds name.
-    fn standard(standard: Standard) -> BindingFunction {
-        let asks = [&standard.least, &standard.most]
-            .into_iter()
-            .flatten()
-            .filter_map(|bound| match bound {
-                BindingBound::Parameter(name) => Some(name.clone()),
-                BindingBound::Number(_) => None,
-            })
-            .collect();
+    /// The standard binding function `kind`, named after it, which names `arcs`.
+    fn standard(kind: StandardKind, arcs: Vec<String>) -> BindingFunction {
         BindingFunction {
-            name: standard.kind.name().to_owned(),
-            asks,
+            name: kind.name().to_owned(),
+            asks: Vec::new(),
             gives: Vec::new(),
             handed: Vec::new(),
             given: Vec::new(),
             function: TypeId::of::<Standard>(),
             captures_nothing: true,
+            cut: false,
             call: None,
-            standard: Some(standard),
+            standard: Some(Standard { kind, arcs }),
         }
     }
 
@@ -838,14 +899,25 @@ impl BindingFunction {
     }
 
     /// Its name: a standard one's is `as_much_as_fits`,
-    /// `declaration_order` or `even_shares`.
+    /// `declaration_order`, `even_shares` or `cut_to_limits`, whose
+    /// [`info`](BindingFunction::info) names the function it cuts.
     pub fn name(&self) -> &str {
+        if self.cut { CUT_TO_LIMITS } else { &self.name }
+    }
+
+    /// The name of the designer's function, whether or not its answer is cut,
+    /// or a standard one's: what a refusal and a failure name.
+    pub(crate) fn own_name(&self) -> &str {
         &self.name
     }
 
+    /// Whether its answer is cut to its arcs' limits.
+    pub(crate) fn cuts(&self) -> bool {
+        self.cut
+    }
+
     /// The input arcs, output arcs and parameters it asks for, by name, in
-    /// the order of the function's arguments; a standard one's, the
-    /// parameters its bounds name.
+    /// the order of the function's arguments; none for a standard one.
     pub fn asks(&self) -> &[String] {
         &self.asks
     }
@@ -865,32 +937,26 @@ impl BindingFunction {
     /// [`TransitionInfo::chosen_by_binding_function`](crate::TransitionInfo::chosen_by_binding_function).
     ///
     /// ```
-    /// use petritype::{BindingBound, BindingFunction, BindingFunctionInfo, Parameter};
+    /// use petritype::{BindingFunction, BindingFunctionInfo};
     ///
-    /// let fits = BindingFunction::from(
-    ///     BindingFunction::as_much_as_fits("parcels").least(1).most(Parameter::named("load")),
-    /// );
-    /// assert_eq!(
-    ///     fits.info(),
-    ///     BindingFunctionInfo::AsMuchAsFits {
-    ///         arc: "parcels",
-    ///         least: Some(&BindingBound::Number(1)),
-    ///         most: Some(&BindingBound::Parameter("load".into())),
-    ///     }
-    /// );
+    /// let fits = BindingFunction::as_much_as_fits("parcels");
+    /// assert_eq!(fits.info(), BindingFunctionInfo::AsMuchAsFits { arc: "parcels" });
     /// let shares = BindingFunction::even_shares(&[]);
     /// assert_eq!(shares.info(), BindingFunctionInfo::EvenShares { arcs: &[] });
     /// ```
     pub fn info(&self) -> BindingFunctionInfo<'_> {
         let Some(standard) = &self.standard else {
-            return BindingFunctionInfo::Function { name: &self.name };
+            let name = &self.name;
+            return if self.cut {
+                BindingFunctionInfo::CutToLimits { cuts: name }
+            } else {
+                BindingFunctionInfo::Function { name }
+            };
         };
         match standard.kind {
-            // Made with its one arc (`From<AsMuchAsFits>`).
+            // Made with its one arc.
             StandardKind::AsMuchAsFits => BindingFunctionInfo::AsMuchAsFits {
                 arc: &standard.arcs[0],
-                least: standard.least.as_ref(),
-                most: standard.most.as_ref(),
             },
             StandardKind::DeclarationOrder => BindingFunctionInfo::DeclarationOrder {
                 arcs: &standard.arcs,
@@ -935,24 +1001,24 @@ impl BindingFunction {
 impl fmt::Debug for BindingFunction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut debug = f.debug_struct("BindingFunction");
-        debug.field("name", &self.name);
+        debug.field("name", &self.name());
+        if self.cut {
+            debug.field("cuts", &self.name);
+        }
         match &self.standard {
-            Some(standard) => debug
-                .field("arcs", &standard.arcs)
-                .field("least", &standard.least)
-                .field("most", &standard.most),
+            Some(standard) => debug.field("arcs", &standard.arcs),
             None => debug.field("asks", &self.asks).field("gives", &self.gives),
         };
         debug.finish_non_exhaustive()
     }
 }
 
-/// Two are equal when they have the same name, and, standard, decide the
-/// same arcs within the same bounds: the name is what the wire carries, and
+/// Two are equal when they have the same name, and, standard, name the same
+/// arcs: the name is what the wire carries, and
 /// a net holds one designer's function under a name.
 impl PartialEq for BindingFunction {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.standard == other.standard
+        self.name == other.name && self.cut == other.cut && self.standard == other.standard
     }
 }
 
@@ -970,10 +1036,6 @@ pub enum BindingFunctionInfo<'a> {
     AsMuchAsFits {
         /// The arc of all it decides, as named.
         arc: &'a str,
-        /// Its [least](AsMuchAsFits::least), where one was given.
-        least: Option<&'a BindingBound>,
-        /// Its [most](AsMuchAsFits::most), where one was given.
-        most: Option<&'a BindingBound>,
     },
     /// [`BindingFunction::declaration_order`].
     DeclarationOrder {
@@ -987,6 +1049,11 @@ pub enum BindingFunctionInfo<'a> {
         /// where it decides every arc of all of its transition.
         arcs: &'a [String],
     },
+    /// [`BindingFunction::cut_to_limits`].
+    CutToLimits {
+        /// The name of the designer's function whose answer it cuts.
+        cuts: &'a str,
+    },
     /// [`BindingFunction::function`]: a designer's function.
     Function {
         /// Its name.
@@ -996,52 +1063,35 @@ pub enum BindingFunctionInfo<'a> {
 
 // ----- the standard ones ------------------------------------------------------------
 
-/// [`BindingFunction::as_much_as_fits`] before it is given a least or a
-/// most: a [`BindingFunction`] by `Into`, which
-/// [`TransitionBuilder::binding_function`](crate::TransitionBuilder::binding_function)
-/// takes as it is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[must_use]
-pub struct AsMuchAsFits {
-    arc: String,
-    least: Option<BindingBound>,
-    most: Option<BindingBound>,
-}
-
-impl AsMuchAsFits {
-    /// Its least, 0 or more: nothing can move where fewer fit. The arc's
-    /// `at least` unless given, and never below it. A least above the most
-    /// is refused when the net is built, and is the function's failure
-    /// where a parameter set later makes it so.
-    pub fn least(mut self, least: impl Into<BindingBound>) -> AsMuchAsFits {
-        self.least = Some(least.into());
+/// `least` and `most`, which "as much as fits" once had, each refused when the
+/// program compiles (`LimitsOnTheArc` has no implementor). Here so that the
+/// refusal says where the limits are declared, where a missing method would say
+/// nothing.
+#[doc(hidden)]
+impl BindingFunction {
+    pub fn least<L>(self, _least: L) -> Self
+    where
+        L: LimitsOnTheArc,
+    {
         self
     }
 
-    /// Its most, 1 or more: the arc takes no more. None unless given. A
-    /// most of 0 is refused when the net is built, and is the function's
-    /// failure where a parameter set later holds it.
-    pub fn most(mut self, most: impl Into<BindingBound>) -> AsMuchAsFits {
-        self.most = Some(most.into());
+    pub fn most<L>(self, _most: L) -> Self
+    where
+        L: LimitsOnTheArc,
+    {
         self
     }
 }
 
-impl From<AsMuchAsFits> for BindingFunction {
-    fn from(made: AsMuchAsFits) -> BindingFunction {
-        BindingFunction::standard(Standard {
-            kind: StandardKind::AsMuchAsFits,
-            arcs: vec![made.arc],
-            least: made.least,
-            most: made.most,
-        })
-    }
+/// `names`, each its own.
+fn owned(names: &[&str]) -> Vec<String> {
+    names.iter().map(|&name| name.to_owned()).collect()
 }
 
 /// A limit of an arc that takes all tokens, its
 /// [`at_least`](crate::ResetArc::at_least) or its
-/// [`at_most`](crate::ResetArc::at_most), or a bound of
-/// [`BindingFunction::as_much_as_fits`]: a whole number, or the net parameter
+/// [`at_most`](crate::ResetArc::at_most): a whole number, or the net parameter
 /// of this name, a `u32`, as it stands.
 ///
 /// Made from a `u32` by `From`, and from a [`Parameter`].
@@ -1065,7 +1115,10 @@ impl From<Parameter> for BindingBound {
     }
 }
 
-/// Which standard binding function one is.
+/// The name of [`BindingFunction::cut_to_limits`].
+pub(crate) const CUT_TO_LIMITS: &str = "cut_to_limits";
+
+/// Which standard binding function one is, of those the engine works out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StandardKind {
     AsMuchAsFits,
@@ -1084,126 +1137,12 @@ impl StandardKind {
     }
 }
 
-/// A standard binding function as declared: its kind, the arcs it names,
-/// as named, none meaning every arc of all of its transition, and the
-/// least and most of `as_much_as_fits`, each `None` where not given.
+/// A standard binding function as declared: its kind and the arcs it names,
+/// as named, none meaning every arc of all of its transition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Standard {
     pub(crate) kind: StandardKind,
     pub(crate) arcs: Vec<String>,
-    pub(crate) least: Option<BindingBound>,
-    pub(crate) most: Option<BindingBound>,
-}
-
-impl Standard {
-    /// The parameters its bounds name.
-    pub(crate) fn parameters(&self) -> impl Iterator<Item = &str> {
-        [&self.least, &self.most]
-            .into_iter()
-            .flatten()
-            .filter_map(|bound| match bound {
-                BindingBound::Parameter(name) => Some(name.as_str()),
-                BindingBound::Number(_) => None,
-            })
-    }
-
-    /// The least and the most of `as_much_as_fits` of an arc whose `at
-    /// least` is `at_least`, each parameter read as it stands in `params`:
-    /// the least as [`least`](Standard::least) gives it, and `None` for no
-    /// most.
-    ///
-    /// # Errors
-    ///
-    /// A parameter the net lacks or of another type than `u32`, a most of
-    /// 0, and a least above the most.
-    pub(crate) fn bounds(
-        &self,
-        at_least: u32,
-        params: &[ParamSlot],
-    ) -> Result<(u32, Option<u32>), BindingFunctionRefusal> {
-        let least = self.least(at_least, params)?;
-        let most = self
-            .most
-            .as_ref()
-            .map(|most| self.read(most, "most", 1, params))
-            .transpose()?;
-        if let Some(most) = most
-            && least > most
-        {
-            return Err(BindingFunctionRefusal::LeastAboveMost {
-                function: self.kind.name().to_owned(),
-                least,
-                most,
-            });
-        }
-        Ok((least, most))
-    }
-
-    /// The fewest candidates with which the arc it decides, whose `at
-    /// least` is `at_least`, could have enough: the least of
-    /// `as_much_as_fits`, a parameter read as it stands in `params`, and
-    /// never below `at_least`, which stands where none is given.
-    ///
-    /// # Errors
-    ///
-    /// A parameter the net lacks or of another type than `u32`.
-    pub(crate) fn least(
-        &self,
-        at_least: u32,
-        params: &[ParamSlot],
-    ) -> Result<u32, BindingFunctionRefusal> {
-        match &self.least {
-            None => Ok(at_least),
-            Some(least) => Ok(self.read(least, "least", 0, params)?.max(at_least)),
-        }
-    }
-
-    /// `bound`, the `which` of `as_much_as_fits`, a parameter read as it
-    /// stands in `params`.
-    ///
-    /// # Errors
-    ///
-    /// A parameter the net lacks or of another type than `u32`, and a
-    /// number below `lowest`.
-    fn read(
-        &self,
-        bound: &BindingBound,
-        which: &'static str,
-        lowest: u32,
-        params: &[ParamSlot],
-    ) -> Result<u32, BindingFunctionRefusal> {
-        let function = || self.kind.name().to_owned();
-        let (value, parameter) = match bound {
-            BindingBound::Number(number) => (*number, None),
-            BindingBound::Parameter(name) => {
-                let Some(param) = param_slot(params, name) else {
-                    return Err(BindingFunctionRefusal::NoSuchBoundParameter {
-                        function: function(),
-                        bound: which,
-                        parameter: name.clone(),
-                    });
-                };
-                let Some(value) = param.value.downcast_ref::<u32>() else {
-                    return Err(BindingFunctionRefusal::BoundParameterType {
-                        function: function(),
-                        bound: which,
-                        parameter: name.clone(),
-                        has: param.type_name,
-                    });
-                };
-                (*value, Some(name.clone()))
-            }
-        };
-        if value < lowest {
-            return Err(BindingFunctionRefusal::BoundOutOfRange {
-                function: function(),
-                bound: which,
-                parameter,
-                holds: value,
-            });
-        }
-        Ok(value)
-    }
 }
 
 // ----- what a build reads -------------------------------------------------------
@@ -1265,7 +1204,7 @@ pub(crate) fn check(
         return Ok(None);
     };
     if let Some(standard) = &function.standard {
-        return check_standard(transition, standard, params, reach_rules)
+        return check_standard(transition, standard, reach_rules)
             .map(|checked| Some(Box::new(checked)));
     }
     let named = || function.name.clone();
@@ -1546,12 +1485,10 @@ pub(crate) fn check(
 /// [`check`] for a standard binding function: the arcs it names, each
 /// once, each an input arc of `transition` that takes all; the arcs it
 /// decides, those named or every one of the transition's, of which it has
-/// one at least; each decidable ([`decidable`]); and the bounds of
-/// `as_much_as_fits` as `params` hold them ([`Standard::bounds`]).
+/// one at least; and each decidable ([`decidable`]).
 fn check_standard(
     transition: &TransitionSlot,
     standard: &Standard,
-    params: &[ParamSlot],
     reach_rules: &[Vec<OutputRule>],
 ) -> Result<Checked, BindingFunctionRefusal> {
     use BindingFunctionRefusal as R;
@@ -1587,17 +1524,11 @@ fn check_standard(
         }
     }
     let decides = decided_by_standard(transition, standard);
-    let Some(&first) = decides.first() else {
+    if decides.is_empty() {
         return Err(R::NoArcOfAll { function: named() });
-    };
+    }
     for &arc in &decides {
         decidable(transition, function, arc, reach_rules)?;
-    }
-    if standard.kind == StandardKind::AsMuchAsFits {
-        let Count::All { at_least, .. } = transition.inputs[first].1.count else {
-            unreachable!("it decides an arc of all");
-        };
-        standard.bounds(at_least, params)?;
     }
     Ok(Checked {
         inputs: Vec::new(),
@@ -1840,7 +1771,7 @@ impl<T: 'static> BindingArg for &[&T] {
 
 impl<T: 'static> BindingArg for Candidates<'_, T> {
     type Of<'v> = Candidates<'v, T>;
-    type Gathered<'a> = (Vec<&'a T>, Level<i64>);
+    type Gathered<'a> = (Vec<&'a T>, Level<i64>, (u32, Option<u32>));
 
     fn handed() -> BindingHanded {
         BindingHanded {
@@ -1853,15 +1784,20 @@ impl<T: 'static> BindingArg for Candidates<'_, T> {
         }
     }
 
-    fn gather<'a>(input: &BindingInput<'a>) -> (Vec<&'a T>, Level<i64>) {
+    fn gather<'a>(input: &BindingInput<'a>) -> Self::Gathered<'a> {
         match input {
-            BindingInput::Candidates(values, level) => (typed(values), *level),
+            BindingInput::Candidates(values, level, limits) => (typed(values), *level, *limits),
             _ => unreachable!("the build checked the input hands candidates"),
         }
     }
 
-    fn view<'v>(gathered: &'v (Vec<&T>, Level<i64>)) -> Candidates<'v, T> {
-        Candidates::new(&gathered.0, &gathered.1)
+    fn view<'v>(gathered: &'v Self::Gathered<'_>) -> Candidates<'v, T> {
+        let (tokens, level, (at_least, at_most)) = gathered;
+        Candidates {
+            at_least: *at_least,
+            at_most: *at_most,
+            ..Candidates::new(tokens, level)
+        }
     }
 }
 
@@ -2023,6 +1959,8 @@ mod tests {
         let tokens = [3_u32, 1, 2];
         let handed: Vec<&u32> = tokens.iter().collect();
         let candidates = Candidates {
+            at_least: 0,
+            at_most: None,
             tokens: &handed,
             level: &LEVEL,
         };
@@ -2089,6 +2027,7 @@ mod tests {
         let inputs = [BindingInput::Candidates(
             tokens.iter().map(|token| token as &dyn Any).collect(),
             LEVEL,
+            (0, None),
         )];
         let answered = made.ask(&inputs).expect("something can move");
         let at = |i: usize| std::ptr::from_ref(&tokens[i]).cast::<()>();
@@ -2203,22 +2142,15 @@ mod tests {
     }
 
     #[test]
-    fn a_standard_one_keeps_its_arcs_and_bounds_and_asks_for_the_parameters_they_name() {
-        let made = BindingFunction::from(
-            BindingFunction::as_much_as_fits("a")
-                .least(1)
-                .most(Parameter::named("most")),
-        );
+    fn a_standard_one_keeps_its_arcs_as_named_and_asks_for_nothing() {
+        let made = BindingFunction::as_much_as_fits("a");
         assert_eq!(made.name(), "as_much_as_fits");
-        assert_eq!(made.asks(), ["most"]);
-        assert!(made.is_standard() && made.gives().is_empty());
+        assert!(made.is_standard() && made.asks().is_empty() && made.gives().is_empty());
         assert_eq!(
             made.standard,
             Some(Standard {
                 kind: StandardKind::AsMuchAsFits,
                 arcs: vec!["a".to_owned()],
-                least: Some(BindingBound::Number(1)),
-                most: Some(BindingBound::Parameter("most".to_owned())),
             })
         );
         let order = BindingFunction::declaration_order(&["b", "a"]);

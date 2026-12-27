@@ -3,19 +3,21 @@
 //! `places.md` 11 to 13).
 //!
 //! `T` takes all from `A` along `a`, at least `least`, which its binding
-//! function decides; optionally one token along `x`, which the engine
+//! function decides, and at most `most`, each limit a number or a net
+//! parameter; optionally one token along `x`, which the engine
 //! picks, from `A` itself or from `X`, through a filter; and optionally all
 //! from `D` along `d`, left to the default. It puts a new token into `C`,
 //! which has a capacity, for `x`, and passes `a` and `d` on into it. `A`
 //! and `D` may keep a minimum. The function picks a subset of its
 //! candidates, in an order of its own, or says nothing can move, by a seed
-//! and what it is handed alone, so the reckoning asks it the same.
+//! and what it is handed alone, the arc's limits among it, so the reckoning asks it the same.
 //!
 //! The reckoning tries the engine's choices for `x` oldest first; for each,
 //! it hands the function the tokens of `A` its filter accepts that `x` did
 //! not take, with the level of `A` as `x` leaves it, unless they are fewer
 //! than `least`, and judges the answer: below `least` is no binding, a take
-//! that would leave `A` below its minimum or a firing with no room in `C`
+//! above `most` holds `T` back, or is cut to its first tokens where the
+//! function is given with `cut_to_limits`; a take that would leave `A` below its minimum or a firing with no room in `C`
 //! is held back, never cut; then `d` takes the oldest tokens that fit
 //! beside the answer. The first choice
 //! that passes is the binding. The engine and the reckoning must agree,
@@ -24,8 +26,8 @@
 //! sequence, so that they repeat.
 
 use petritype::{
-    BindingFunction, Candidates, Filter, Lent, Level, Net, NetBuilder, NotEnabledReason, PlaceRef,
-    ResetArc, TakeArc, TransitionId,
+    BindingFunction, Candidates, Filter, Lent, Level, Net, NetBuilder, NotEnabledReason, Parameter,
+    PlaceRef, ResetArc, TakeArc, TransitionId,
 };
 
 /// A pseudo-random sequence, seeded, so that the cases repeat.
@@ -66,9 +68,12 @@ fn figures(level: &Level<i64>) -> Figures {
     ]
 }
 
+/// The limits of an arc, its least and its most.
+type Limits = (u32, Option<u32>);
+
 /// A sequence seeded by `seed` and what the function is handed alone: its
-/// candidates and the figures of their place's level.
-fn chooser(seed: u64, candidates: &[u32], level: &Figures) -> Seeded {
+/// candidates, the figures of their place's level and the arc's limits.
+fn chooser(seed: u64, candidates: &[u32], level: &Figures, limits: Limits) -> Seeded {
     // FNV-1a over everything handed.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut mix = |value: u64| {
@@ -85,13 +90,15 @@ fn chooser(seed: u64, candidates: &[u32], level: &Figures) -> Seeded {
     for figure in level {
         mix(figure.map_or(u64::MAX, i64::cast_unsigned));
     }
+    mix(u64::from(limits.0));
+    mix(limits.1.map_or(u64::MAX, u64::from));
     Seeded(hash | 1)
 }
 
 /// A random subset of `candidates`, in a random order, or `None`: by
 /// `seed` and what the function is handed alone.
-fn pick(seed: u64, candidates: &[u32], level: &Figures) -> Option<Vec<u32>> {
-    let mut chooser = chooser(seed, candidates, level);
+fn pick(seed: u64, candidates: &[u32], level: &Figures, limits: Limits) -> Option<Vec<u32>> {
+    let mut chooser = chooser(seed, candidates, level, limits);
     if chooser.chance(15) {
         return None;
     }
@@ -134,7 +141,13 @@ struct Shape {
     capacity: u32,
     a_minimum: u32,
     d_minimum: u32,
-    least: u32,
+    /// The limits of `a`, and whether each is a net parameter.
+    limits: Limits,
+    parameters: bool,
+    /// The most of `d`.
+    d_most: Option<u32>,
+    /// Whether the answer is cut to the limits.
+    cut: bool,
     filtered: bool,
     seed: u64,
 }
@@ -165,7 +178,14 @@ fn shape(random: &mut Seeded) -> Shape {
         capacity: 3 + count(random, 5),
         a_minimum: count(random, 2),
         d_minimum: count(random, 1),
-        least: count(random, 2),
+        limits: {
+            let least = count(random, 2);
+            let most = random.chance(60).then(|| least.max(1) + count(random, 2));
+            (least, most)
+        },
+        parameters: random.chance(50),
+        d_most: random.chance(40).then(|| 1 + count(random, 2)),
+        cut: random.chance(50),
         filtered: random.chance(50),
         seed: random.next(),
     }
@@ -191,20 +211,39 @@ fn build(shape: &Shape) -> Built {
     b.seed(d, shape.ds.iter().copied());
     b.seed(c, shape.c.iter().copied());
     let seed = shape.seed;
-    let chooses = BindingFunction::function(
-        "chooses",
-        ("a",),
-        ("a",),
-        deciding(move |handed: Candidates<'_, u32>| {
-            let values: Vec<u32> = handed.iter().map(|token| **token).collect();
-            let chosen = pick(seed, &values, &figures(handed.level()))?;
-            Some((chosen
-                .iter()
-                .map(|token| handed[values.iter().position(|value| value == token).unwrap_or(0)])
-                .collect(),))
-        }),
-    );
-    let mut arc_a = ResetArc::new(a).at_least(shape.least);
+    let chooses = deciding(move |handed: Candidates<'_, u32>| {
+        let values: Vec<u32> = handed.iter().map(|token| **token).collect();
+        let limits = (handed.at_least, handed.at_most);
+        let chosen = pick(seed, &values, &figures(handed.level()), limits)?;
+        Some((chosen
+            .iter()
+            .map(|token| handed[values.iter().position(|value| value == token).unwrap_or(0)])
+            .collect(),))
+    });
+    let chooses = if shape.cut {
+        BindingFunction::cut_to_limits("chooses", ("a",), ("a",), chooses)
+    } else {
+        BindingFunction::function("chooses", ("a",), ("a",), chooses)
+    };
+    let (least, most) = shape.limits;
+    let mut arc_a = ResetArc::new(a);
+    if shape.parameters {
+        b.param("few", least);
+        arc_a = arc_a.at_least(Parameter::named("few"));
+        if let Some(most) = most {
+            b.param("load", most);
+            arc_a = arc_a.at_most(Parameter::named("load"));
+        }
+    } else {
+        arc_a = arc_a.at_least(least);
+        if let Some(most) = most {
+            arc_a = arc_a.at_most(most);
+        }
+    }
+    let arc_d = || match shape.d_most {
+        Some(most) => ResetArc::new(d).at_most(most).named("d"),
+        None => ResetArc::new(d).named("d"),
+    };
     if shape.filtered {
         arc_a = arc_a.filter(Filter::function("even", even));
     }
@@ -229,7 +268,7 @@ fn build(shape: &Shape) -> Built {
         ),
         (None, true) => b.transition(
             "T",
-            (arc_a, ResetArc::new(d).named("d")),
+            (arc_a, arc_d()),
             (
                 c.named("from_a").passing_on("a"),
                 c.named("from_d").passing_on("d"),
@@ -244,7 +283,7 @@ fn build(shape: &Shape) -> Built {
         ),
         (Some(on), true) => b.transition(
             "T",
-            (arc_a, arc_x(on), ResetArc::new(d).named("d")),
+            (arc_a, arc_x(on), arc_d()),
             (
                 c.named("for_x"),
                 c.named("from_a").passing_on("a"),
@@ -318,19 +357,25 @@ fn reckoned(shape: &Shape, marking: &[Vec<u32>; 4]) -> (Option<Binding>, Option<
             Some((amount - minimum).max(0)),
             None,
         ];
-        if candidates.len() < shape.least as usize {
+        if candidates.len() < shape.limits.0 as usize {
             // No answer could be enough: it is not asked.
             continue;
         }
-        let Some(answer) = pick(shape.seed, &candidates, &level) else {
+        let Some(mut answer) = pick(shape.seed, &candidates, &level, shape.limits) else {
             continue;
         };
-        if answer.len() < shape.least as usize {
+        let most = shape.limits.1.map_or(usize::MAX, |most| most as usize);
+        if shape.cut {
+            answer.truncate(most);
+        }
+        if answer.len() < shape.limits.0 as usize {
             continue;
         }
         let took_a = answer.len() as i64 + i64::from(shape.x == XOn::A);
         let fixed = answer.len() as i64 + i64::from(shape.x != XOn::None);
-        let why = if took_a > 0 && a_place.len() as i64 - took_a < minimum {
+        let why = if answer.len() > most {
+            Some(("at_most", "a".to_owned(), "A".to_owned()))
+        } else if took_a > 0 && a_place.len() as i64 - took_a < minimum {
             Some((
                 "minimum",
                 if answer.is_empty() { "x" } else { "a" }.to_owned(),
@@ -354,7 +399,8 @@ fn reckoned(shape: &Shape, marking: &[Vec<u32>; 4]) -> (Option<Binding>, Option<
             let bound = (d_place.len() as i64 - i64::from(shape.d_minimum))
                 .max(0)
                 .min(room - fixed)
-                .max(0);
+                .max(0)
+                .min(shape.d_most.map_or(i64::MAX, i64::from));
             d_place[..usize::try_from(bound).unwrap_or(0)].to_vec()
         } else {
             Vec::new()
@@ -376,6 +422,7 @@ fn marking(built: &Built) -> [Vec<u32>; 4] {
 
 fn held_back(reason: Option<NotEnabledReason>) -> Option<Held> {
     match reason? {
+        NotEnabledReason::AtMost { arc, name, .. } => Some(("at_most", arc, name)),
         NotEnabledReason::KeepsMinimum { arc, name, .. } => Some(("minimum", arc, name)),
         NotEnabledReason::NoRoom { arc, name, .. } => Some(("room", arc, name)),
         other => panic!("held back by {other:?}"),

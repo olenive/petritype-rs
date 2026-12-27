@@ -1602,7 +1602,7 @@ impl<'s> Search<'s> {
 
     /// What follows a whole choice of the arcs the engine picks, in
     /// `chosen`, in order: what the arcs the binding function decides take
-    /// ([`decided`](Search::decided)), and the `at least` of each judged; each arc of all it leaves to the default takes what
+    /// ([`decided`](Search::decided)), judged by each arc's own limits; each arc of all it leaves to the default takes what
     /// fits, its bound worked out again counting the answer, and each
     /// survey arc reads what is left; the whole binding judged against the
     /// places' limits; and the guards named in `after`, which name an arc
@@ -1615,9 +1615,12 @@ impl<'s> Search<'s> {
         };
         for (arc, positions) in answer {
             let (place, kind) = transition.inputs[arc];
-            if let Count::All { at_least, .. } = kind.count
-                && positions.len() < at_least as usize
-            {
+            let (at_least, at_most) = kind.limits();
+            // Above its most the answer holds the transition back, which a
+            // search that looks at no limit goes on to tell
+            // ([`held_back`](crate::limits::held_back)).
+            let above = at_most.is_some_and(|most| positions.len() > most as usize);
+            if positions.len() < at_least as usize || (self.limits && above) {
                 return false;
             }
             let Some(slot) = slot_of(self.places, place) else {
@@ -1709,8 +1712,7 @@ impl<'s> Search<'s> {
     ///
     /// Each is handed its candidates ([`candidates_decided`](Search::candidates_decided)).
     /// Where an arc of a number has fewer than its number, or an arc of all
-    /// fewer than its `at least` or the least of `as_much_as_fits`
-    /// ([`least_of`](Search::least_of)), no answer could be enough: the
+    /// fewer than its `at least`, no answer could be enough: the
     /// function is not asked and the choice has no binding, whether or not
     /// tokens in use would make up the number. Else a designer's function
     /// is asked ([`answered`](Search::answered)).
@@ -1727,11 +1729,7 @@ impl<'s> Search<'s> {
             .collect();
         for (&arc, free) in binding.decides.iter().zip(&handed) {
             let short = match transition.inputs[arc].1.count {
-                // The arc's own first, so that no parameter is read where it
-                // decides.
-                Count::All { at_least, .. } => {
-                    free.len() < at_least as usize || free.len() < self.least_of(at_least) as usize
-                }
+                Count::All { at_least, .. } => free.len() < at_least as usize,
                 Count::One => free.is_empty(),
                 Count::Number(number) => free.len() < number as usize,
             };
@@ -1747,32 +1745,6 @@ impl<'s> Search<'s> {
         Some(answer)
     }
 
-    /// The fewest candidates with which an answer could be enough for an arc
-    /// of all the binding function decides, whose `at least` is `at_least`:
-    /// that, or the least given to `as_much_as_fits`, never smaller, a
-    /// parameter read as it stands. A parameter that holds no such least is
-    /// the function's failure.
-    fn least_of(&self, at_least: u32) -> u32 {
-        let standard = self
-            .transition
-            .binding
-            .as_ref()
-            .and_then(|binding| binding.standard.as_ref());
-        match standard.map(|standard| standard.least(at_least, self.params)) {
-            None => at_least,
-            Some(Ok(least)) => least,
-            Some(Err(refusal)) => self.bound_failed(&refusal),
-        }
-    }
-
-    /// Goes on with `refusal`, of a bound of `as_much_as_fits`, as a
-    /// binding function's failure.
-    fn bound_failed(&self, refusal: &crate::BindingFunctionRefusal) -> ! {
-        resume_unwind(Box::new(crate::binding_function::Failed(Box::new(
-            refusal.sentence(Some(&self.transition.name)),
-        ))))
-    }
-
     /// What the standard binding function `standard` answers once the
     /// engine chose `chosen`: for each arc it decides, in declaration order,
     /// the positions of the tokens it takes, the oldest of its candidates,
@@ -1784,9 +1756,7 @@ impl<'s> Search<'s> {
     /// beside what the engine's arcs take, the takes given the arcs before
     /// it, the leasts of those it has not, and the `at least` of each arc of
     /// all left to the default; every candidate where the limits are not
-    /// looked at. A bound of `as_much_as_fits` that cannot be, a parameter
-    /// set since the net was built, is its failure, marked as a binding
-    /// function's ([`Failed`](crate::binding_function::Failed)).
+    /// looked at; and in either case no more than the arc's own most.
     fn standard(
         &self,
         standard: &crate::binding_function::Standard,
@@ -1805,14 +1775,6 @@ impl<'s> Search<'s> {
             Count::All { at_least, .. } => at_least,
             _ => 0,
         };
-        let mut leasts: Vec<u32> = decides.iter().map(|&arc| at_least(arc)).collect();
-        let mut most = None;
-        if standard.kind == StandardKind::AsMuchAsFits {
-            match standard.bounds(leasts[0], self.params) {
-                Ok((least, bound)) => (leasts[0], most) = (least, bound),
-                Err(refusal) => self.bound_failed(&refusal),
-            }
-        }
         // What each arc takes, where known: the engine's picks, and each arc
         // of all left to the default at its least.
         let mut known: Vec<Option<u32>> = chosen
@@ -1854,15 +1816,16 @@ impl<'s> Search<'s> {
                     .find(|&first| place_of(first) == place_of(at))
                     .unwrap_or(at),
                 candidates: handed[at].len(),
-                least: leasts[at] as usize,
+                least: at_least(decides[at]) as usize,
+                most: (transition.inputs[decides[at]].1.at_most())
+                    .map_or(usize::MAX, |most| most as usize),
             })
             .collect();
         let candidate = |at: usize, n: usize| handed[at][n].0;
         let shares = if standard.kind == StandardKind::EvenShares {
             crate::shares::even_shares(&arcs, candidate, fits)
         } else {
-            let most = most.map(|most| most as usize);
-            crate::shares::declaration_order(&arcs, candidate, fits, most)
+            crate::shares::declaration_order(&arcs, candidate, fits)
         }?;
         // Each arc's are in the order of its candidates, oldest first.
         Some(decides.iter().copied().zip(shares).collect())
@@ -2047,7 +2010,10 @@ impl<'s> Search<'s> {
                         .map(|at| token(*arc, at))
                         .collect();
                     match level {
-                        Some(level) => BindingInput::Candidates(tokens, *level),
+                        Some(level) => {
+                            let limits = transition.inputs[*arc].1.limits();
+                            BindingInput::Candidates(tokens, *level, limits)
+                        }
                         None => BindingInput::Many(tokens),
                     }
                 }
@@ -2096,7 +2062,7 @@ impl<'s> Search<'s> {
             Some(
                 given
                     .map(|(answered, &asked)| match &inputs[asked] {
-                        BindingInput::Candidates(tokens, _) => {
+                        BindingInput::Candidates(tokens, ..) => {
                             let tokens: Vec<*const ()> = tokens
                                 .iter()
                                 .map(|&token| std::ptr::from_ref(token).cast::<()>())
@@ -2121,7 +2087,15 @@ impl<'s> Search<'s> {
                         Asked::Param(name) => Some(Part::Param(name.clone())),
                         Asked::Level(_) => None,
                     };
-                    tokens.into_iter().chain(level.map(Part::Level))
+                    let limits = match input {
+                        Asked::Decided(arc) => {
+                            let (at_least, at_most) = transition.inputs[*arc].1.limits();
+                            Some(Part::Limits(at_least, at_most))
+                        }
+                        _ => None,
+                    };
+                    let level = level.map(Part::Level);
+                    tokens.into_iter().chain(level).chain(limits)
                 });
             (parts.collect(), binding.gives.clone())
         };
@@ -2132,7 +2106,9 @@ impl<'s> Search<'s> {
     /// Where each token the binding function answered stands, `given`
     /// giving each by its position among the candidates `handed` for its
     /// arc, arc by arc in the order of its gives: in the same order,
-    /// ascending in each arc.
+    /// ascending in each arc; of an answer that is cut to its arcs' limits
+    /// ([`cut_to_limits`](crate::BindingFunction::cut_to_limits)), each arc's
+    /// first, up to its most.
     ///
     /// # Panics
     ///
@@ -2152,10 +2128,12 @@ impl<'s> Search<'s> {
                 transition
                     .binding_function
                     .as_ref()
-                    .map_or("", |function| function.name()),
+                    .map_or("", |function| function.own_name()),
                 transition.name
             )
         };
+        let function = transition.binding_function.as_ref();
+        let cuts = function.is_some_and(|function| function.cuts());
         let mut taken = Marks::default();
         let mut judged = Vec::with_capacity(given.len());
         for (found, &asked) in given.into_iter().zip(&binding.gives) {
@@ -2201,6 +2179,10 @@ impl<'s> Search<'s> {
                     if answered == 1 { "" } else { "s" },
                     transition.input_names[arc]
                 );
+            }
+            // Judged whole and then cut, in the order the function gave them.
+            if cuts && let Some(most) = transition.inputs[arc].1.at_most() {
+                positions.truncate(most as usize);
             }
             positions.sort_unstable();
             judged.push(positions);

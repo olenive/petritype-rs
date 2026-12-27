@@ -1,9 +1,8 @@
 //! A binding function is drawn (`rules/enabling.md` and `rules/arcs.md`,
 //! Drawn): a row in its transition's box, after the priority and above the
 //! guard, names it, `binding heaviest_two` for a designer's, `binding
-//! declaration order`, `binding even shares` or `binding parcels as much as
-//! fits, at least 1, up to 4`, a bound that is a net parameter in angle
-//! brackets, `up to <load>`; and each arc it decides writes `chosen` at its
+//! declaration order`, `binding even shares`, `binding parcels as much as
+//! fits`, or `binding heaviest_two cut to limits`; and each arc it decides writes `chosen` at its
 //! place end, on a line above any number and below `cancels reserved`. The
 //! row and the mark each have a tooltip line, in the Python renderer's
 //! words.
@@ -34,6 +33,8 @@ struct Declared {
     priority: bool,
     guard: bool,
     external: bool,
+    /// The arc `spare` takes at least `low` and at most 3.
+    limits: bool,
 }
 
 /// `Load` takes two parcels from `Shelf`, every spare from `Spares` and a
@@ -50,11 +51,15 @@ fn loading(binding: Option<BindingFunction>, declared: &Declared) -> Net {
     b.seed(shelf, [3, 9, 4, 8]);
     b.seed(spares, [1]);
     b.seed(pallets, [20]);
+    let mut spare = ResetArc::new(spares);
+    if declared.limits {
+        spare = spare.at_least(Parameter::named("low")).at_most(3);
+    }
     let mut load = b.transition(
         "Load",
         (
             TakeArc::new(shelf).list_of(2).named("parcels"),
-            ResetArc::new(spares).named("spare"),
+            spare.named("spare"),
             TakeArc::new(pallets).named("pallet"),
         ),
         (loaded.named("loaded"),),
@@ -129,30 +134,17 @@ fn its_row_names_the_function_after_the_priority_and_above_the_guard() {
             "binding even shares",
         ),
         (
-            BindingFunction::as_much_as_fits("spare").into(),
+            BindingFunction::as_much_as_fits("spare"),
             "binding spare as much as fits",
         ),
         (
-            BindingFunction::as_much_as_fits("spare").least(0).into(),
-            "binding spare as much as fits, at least 0",
-        ),
-        (
-            BindingFunction::as_much_as_fits("spare").most(4).into(),
-            "binding spare as much as fits, up to 4",
-        ),
-        (
-            BindingFunction::as_much_as_fits("spare")
-                .least(1)
-                .most(4)
-                .into(),
-            "binding spare as much as fits, at least 1, up to 4",
-        ),
-        (
-            BindingFunction::as_much_as_fits("spare")
-                .least(Parameter::named("low"))
-                .most(Parameter::named("load"))
-                .into(),
-            "binding spare as much as fits, at least <low>, up to <load>",
+            BindingFunction::cut_to_limits(
+                "heaviest_two",
+                ("parcels", "pallet"),
+                ("parcels",),
+                heaviest_two,
+            ),
+            "binding heaviest_two cut to limits",
         ),
     ];
     for (binding, row) in cases {
@@ -160,6 +152,7 @@ fn its_row_names_the_function_after_the_priority_and_above_the_guard() {
             priority: true,
             guard: true,
             external: false,
+            limits: false,
         };
         assert_eq!(
             rows(&loading(Some(binding.clone()), &declared)),
@@ -204,6 +197,7 @@ fn where_it_reads_external_state_the_mark_s_tooltip_line_names_it() {
         priority: false,
         guard: true,
         external: true,
+        limits: false,
     };
     let net = loading(Some(designer_s("heaviest_two")), &declared);
     assert_eq!(
@@ -417,13 +411,11 @@ fn graphviz_draws_the_row_and_the_mark() {
     use std::process::{Command, Stdio};
 
     let net = loading(
-        Some(
-            BindingFunction::as_much_as_fits("spare")
-                .least(Parameter::named("low"))
-                .most(3)
-                .into(),
-        ),
-        &Declared::default(),
+        Some(BindingFunction::as_much_as_fits("spare")),
+        &Declared {
+            limits: true,
+            ..Declared::default()
+        },
     );
     let Ok(mut child) = Command::new("dot")
         .arg("-Tsvg")
@@ -444,9 +436,7 @@ fn graphviz_draws_the_row_and_the_mark() {
     let warned = String::from_utf8_lossy(&drawn.stderr);
     assert!(drawn.status.success() && warned.is_empty(), "{warned}");
     let svg = String::from_utf8_lossy(&drawn.stdout);
-    assert!(
-        svg.contains("binding spare as much as fits, at least &lt;low&gt;, up to 3"),
-        "{svg}"
-    );
+    assert!(svg.contains("binding spare as much as fits"), "{svg}");
     assert!(svg.contains(">chosen<"), "{svg}");
+    assert!(svg.contains("&lt;low&gt;..3<"), "{svg}");
 }

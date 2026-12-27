@@ -51,6 +51,9 @@ pub(crate) enum Part {
     Tokens(Option<PlaceId>, Vec<TokenId>),
     /// The figures of a place's level, whichever place's.
     Level(crate::Level<i64>),
+    /// The limits of an arc a binding function decides, its least and its
+    /// most: the same function is asked again where these differ.
+    Limits(u32, Option<u32>),
     /// What is handed for an arc of an amount, by its figures.
     Amount(Box<[u64; 15]>),
     /// A parameter of the net, by its name, as it stands.

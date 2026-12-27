@@ -184,7 +184,7 @@ impl NetBuilder {
                 let designed = Designed::Binding(function.type_id(), asks, gives);
                 let transition = slot.name.clone();
                 let given = FunctionUse::BindingFunctionOf { transition };
-                found.push((function.name(), given, designed));
+                found.push((function.own_name(), given, designed));
             }
         }
         for slot in &self.transitions {
@@ -591,17 +591,6 @@ impl NetBuilder {
                     refusal: Box::new(refusal),
                 })?,
             );
-            let decides =
-                (bindings.last().and_then(Option::as_ref)).map_or(&[][..], |b| &b.decides);
-            if let Some(&arc) = decides.iter().find(|&&arc| slot.at_most[arc].is_some()) {
-                return Err(BuildError::ArcLimitsRefused {
-                    reasons: vec![format!(
-                        "the binding function of transition {:?} decides input arc {:?}, which has \
-                         an at_most; that is not built yet",
-                        slot.name, slot.input_names[arc]
-                    )],
-                });
-            }
             // The priority: a finite number, or a function asked of what
             // the transition's arcs and the net's parameters hand it.
             priorities.push(match &slot.priority {
@@ -1485,7 +1474,7 @@ impl NetBuilder {
             if slot
                 .binding_function
                 .as_ref()
-                .is_some_and(|function| function.name().is_empty())
+                .is_some_and(|function| function.own_name().is_empty())
             {
                 return Some(Named::BindingFunctionOf {
                     transition: transition(),
@@ -1564,8 +1553,12 @@ const STANDARD_TIMINGS: [&str; 4] = ["after", "every", "daily_at", "doubling"];
 
 /// The names of the standard binding functions, which no designer's binding
 /// function takes.
-const STANDARD_BINDING_FUNCTIONS: [&str; 3] =
-    ["as_much_as_fits", "declaration_order", "even_shares"];
+const STANDARD_BINDING_FUNCTIONS: [&str; 4] = [
+    "as_much_as_fits",
+    "declaration_order",
+    "even_shares",
+    crate::binding_function::CUT_TO_LIMITS,
+];
 
 /// A designer's function as the one-name rule tells two apart: its kind,
 /// the type of the function, and what it asks for where that is declared
@@ -1938,7 +1931,7 @@ fn room_shared_by_default(
         binding_function: transition
             .binding_function
             .as_ref()
-            .map(|function| function.name().to_owned()),
+            .map(|function| function.own_name().to_owned()),
     })
 }
 

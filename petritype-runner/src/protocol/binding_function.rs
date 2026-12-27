@@ -158,13 +158,11 @@ impl BindingFunction {
     /// declared.
     pub(crate) fn of(function: &petritype::BindingFunction) -> BindingFunction {
         match function.info() {
-            petritype::BindingFunctionInfo::AsMuchAsFits { arc, least, most } => {
-                BindingFunction::AsMuchAsFits {
-                    arc: arc.to_owned(),
-                    least: least.cloned(),
-                    most: most.cloned(),
-                }
-            }
+            petritype::BindingFunctionInfo::AsMuchAsFits { arc } => BindingFunction::AsMuchAsFits {
+                arc: arc.to_owned(),
+                least: None,
+                most: None,
+            },
             petritype::BindingFunctionInfo::DeclarationOrder { arcs } => {
                 BindingFunction::DeclarationOrder {
                     arcs: arcs.to_vec(),

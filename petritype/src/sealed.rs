@@ -129,6 +129,16 @@ pub trait ListOfOnTakeOrRead {}
 pub trait AtMostOnAll {}
 
 #[diagnostic::on_unimplemented(
+    message = "a binding function has no limits of its own",
+    label = "declare this on the arc it decides",
+    note = "an arc that takes all declares the least and the most one firing moves through it: \
+            `ResetArc::new(p).at_least(1).at_most(4).named(\"parcels\")`, each a `u32` or a net \
+            parameter, and `BindingFunction::as_much_as_fits(\"parcels\")` moves the most that \
+            fits within them"
+)]
+pub trait LimitsOnTheArc {}
+
+#[diagnostic::on_unimplemented(
     message = "only an inhibitor arc or an output arc has a count",
     label = "this arc has no count",
     note = "a `TakeArc` or a `ReadArc` says how many tokens it hands the transition function, as a \
@@ -623,7 +633,7 @@ pub enum BindingInput<'a> {
     Many(Vec<&'a dyn Any>),
     /// The candidates of an arc it decides, oldest first, and the level of
     /// its place.
-    Candidates(Vec<&'a dyn Any>, crate::Level<i64>),
+    Candidates(Vec<&'a dyn Any>, crate::Level<i64>, (u32, Option<u32>)),
 }
 
 /// What one argument of a binding function may be: `&T` or `&[&T]`, as a

@@ -1511,9 +1511,10 @@ impl Net {
         }
     }
 
-    /// The place's limit that holds `slot` back, where a binding would fire
-    /// were no limit looked at; `None` where a shortage of tokens holds it
-    /// back, or nothing does. Of a place of tokens and an amount that both hold
+    /// The limit that holds `slot` back, where a binding would fire were none
+    /// looked at; `None` where a shortage of tokens holds it back, or nothing
+    /// does. An arc's own most, which its binding function's answer is above,
+    /// is told before a place's. Of a place of tokens and an amount that both hold
     /// it back one is told: a minimum before room, the arcs of tokens first,
     /// and the room in a net a token carries last. A stage of its working-out,
     /// which asks nothing `notes` hold.
@@ -1528,24 +1529,28 @@ impl Net {
         };
         search_without_limits(self, slot, Busy::enabling(), notes)?;
         let order = |reason: &NotEnabledReason| match reason {
-            NotEnabledReason::KeepsMinimum { .. } => 0,
-            NotEnabledReason::AmountKeepsMinimum { .. } => 1,
-            NotEnabledReason::NoRoom { .. } => 2,
-            NotEnabledReason::NoRoomForAmount { .. } => 3,
-            _ => 4,
+            NotEnabledReason::AtMost { .. } => 0,
+            NotEnabledReason::KeepsMinimum { .. } => 1,
+            NotEnabledReason::AmountKeepsMinimum { .. } => 2,
+            NotEnabledReason::NoRoom { .. } => 3,
+            NotEnabledReason::NoRoomForAmount { .. } => 4,
+            _ => 5,
         };
         let of_tokens = self.held_back_by_tokens(slot, notes);
         of_tokens.into_iter().chain([short]).min_by_key(order)
     }
 
-    /// [`held_back_by_limits`](Net::held_back_by_limits), by the limits of
-    /// places of tokens alone.
+    /// [`held_back_by_limits`](Net::held_back_by_limits), by the arcs' own
+    /// limits and those of places of tokens.
     fn held_back_by_tokens(
         &self,
         slot: &TransitionSlot,
         notes: &std::cell::RefCell<crate::search::Notes>,
     ) -> Option<NotEnabledReason> {
-        if !slot.limited {
+        // A designer's answer may be above an arc's own most where no place has
+        // a limit.
+        let judged = slot.capped && slot.binding.is_some();
+        if !slot.limited && !judged {
             return None;
         }
         let found = search_without_limits(self, slot, Busy::enabling(), notes)?;
@@ -1553,12 +1558,23 @@ impl Net {
         Some(
             match held_back(
                 &self.places,
-                &self.params,
                 slot,
                 &found,
                 &self.held_room(),
                 crate::search::times_of(slot, &found),
             )? {
+                Unfit::AtMost {
+                    arc,
+                    place,
+                    at_most,
+                    taking,
+                } => NotEnabledReason::AtMost {
+                    arc: input(arc),
+                    place,
+                    name: self.place_name(place),
+                    at_most,
+                    taking,
+                },
                 Unfit::Keeps {
                     arc,
                     place,

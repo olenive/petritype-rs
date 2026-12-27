@@ -231,7 +231,7 @@ fn a_binding_function_that_decides_one_of_them_or_both() {
     for binding in [
         BindingFunction::declaration_order(&[]),
         BindingFunction::even_shares(&[]),
-        BindingFunction::as_much_as_fits("a").into(),
+        BindingFunction::as_much_as_fits("a"),
         BindingFunction::declaration_order(&["b"]),
     ] {
         let name = format!("{binding:?}");

@@ -8,8 +8,8 @@
 //! same as its net.
 
 use petritype::{
-    BindingBound, BindingFunction, BindingFunctionInfo, Candidates, InhibitorArc, Lent, Net,
-    NetBuilder, Parameter, ResetArc, TakeArc, TransitionInfo,
+    BindingFunction, BindingFunctionInfo, Candidates, InhibitorArc, Lent, Net, NetBuilder,
+    ResetArc, TakeArc, TransitionInfo,
 };
 
 fn strings(names: &[&str]) -> Vec<String> {
@@ -66,48 +66,8 @@ fn transition<'a>(net: &'a Net, name: &str) -> TransitionInfo<'a> {
 
 #[test]
 fn each_standard_one_reads_with_its_members_as_declared() {
-    let low = || BindingBound::Parameter("low".into());
-    let high = || BindingBound::Parameter("high".into());
-    let fits = BindingFunction::from(BindingFunction::as_much_as_fits("a"));
-    assert_eq!(
-        fits.info(),
-        BindingFunctionInfo::AsMuchAsFits {
-            arc: "a",
-            least: None,
-            most: None
-        }
-    );
-    let bounded = BindingFunction::from(BindingFunction::as_much_as_fits("a").least(1).most(2));
-    assert_eq!(
-        bounded.info(),
-        BindingFunctionInfo::AsMuchAsFits {
-            arc: "a",
-            least: Some(&BindingBound::Number(1)),
-            most: Some(&BindingBound::Number(2)),
-        }
-    );
-    let by_parameters = BindingFunction::from(
-        BindingFunction::as_much_as_fits("b")
-            .least(Parameter::named("low"))
-            .most(Parameter::named("high")),
-    );
-    assert_eq!(
-        by_parameters.info(),
-        BindingFunctionInfo::AsMuchAsFits {
-            arc: "b",
-            least: Some(&low()),
-            most: Some(&high()),
-        }
-    );
-    let most_alone = BindingFunction::from(BindingFunction::as_much_as_fits("b").most(4));
-    assert_eq!(
-        most_alone.info(),
-        BindingFunctionInfo::AsMuchAsFits {
-            arc: "b",
-            least: None,
-            most: Some(&BindingBound::Number(4)),
-        }
-    );
+    let fits = BindingFunction::as_much_as_fits("a");
+    assert_eq!(fits.info(), BindingFunctionInfo::AsMuchAsFits { arc: "a" });
     assert_eq!(
         BindingFunction::declaration_order(&[]).info(),
         BindingFunctionInfo::DeclarationOrder { arcs: &[] }
@@ -197,14 +157,8 @@ fn a_designer_s_reads_by_its_name() {
 #[test]
 fn a_net_tells_the_arcs_a_standard_one_decides() {
     let cases: [(BindingFunction, [bool; 2]); 6] = [
-        (BindingFunction::as_much_as_fits("b").into(), [false, true]),
-        (
-            BindingFunction::as_much_as_fits("a")
-                .least(Parameter::named("low"))
-                .most(Parameter::named("high"))
-                .into(),
-            [true, false],
-        ),
+        (BindingFunction::as_much_as_fits("b"), [false, true]),
+        (BindingFunction::as_much_as_fits("a"), [true, false]),
         (BindingFunction::declaration_order(&[]), [true, true]),
         (
             BindingFunction::declaration_order(&["b", "a"]),

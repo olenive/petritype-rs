@@ -4,6 +4,7 @@ mod amounts_at_a_port;
 mod amounts_given;
 mod amounts_moved;
 mod amounts_of_batches;
+mod arriving;
 mod asynchronous;
 mod clock;
 mod common;

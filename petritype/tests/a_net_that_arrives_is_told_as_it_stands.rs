@@ -509,6 +509,16 @@ fn a_net_in_a_token_that_is_known_tells_nothing_as_the_one_around_it_comes_back(
 }
 
 #[test]
+fn a_net_put_in_out_of_sight_is_to_be_read_as_the_one_around_it_comes_back() {
+    let ((net, ways), mut town) = (tavern(Kind::Tokens, How::Carried), town());
+    let mut net = town.told_of_once(net, &ways);
+    let shelf = net.place_ref::<Net>("Cellar").expect("the shelf");
+    net.put(shelf, cellar(Kind::Tokens));
+    // The cellar put in; the one there before is known.
+    assert_eq!(town.is_told_all(net), read_again());
+}
+
+#[test]
 fn one_that_was_empty_as_it_came_is_to_be_read_again_once_it_holds_something() {
     let mut b = NetBuilder::new();
     b.exposed();
@@ -524,6 +534,58 @@ fn one_that_was_empty_as_it_came_is_to_be_read_again_once_it_holds_something() {
 }
 
 // ----- a net told of that arrives inside another ----------------------------------------------
+
+/// The cellar, told of with nine jobs, is empty as it arrives in a tavern never told
+/// of: with no job to tell, only this says so.
+#[test]
+fn a_net_told_of_before_that_arrives_in_another_is_to_be_read_again() {
+    for by_the_road in [false, true] {
+        let ((first, ways), mut town) = (tavern(Kind::Tokens, How::Carried), town());
+        let mut first = town.told_of_once(first, &ways);
+        let shelf = first.place_ref::<Net>("Cellar").expect("the shelf");
+        let mut moved = first.take(shelf, 1).pop().expect("a cellar");
+        let jobs = moved.place_ref::<u32>("Jobs").expect("its jobs");
+        moved.take(jobs, 9);
+        if by_the_road {
+            assert_eq!(town.is_told_all(moved), ["cellar: resynced"]);
+            continue;
+        }
+        let (mut second, _) = tavern(Kind::Tokens, How::Carried);
+        let shelf = second.place_ref::<Net>("Cellar").expect("the shelf");
+        second.take(shelf, 1);
+        second.put(shelf, moved);
+        assert_eq!(
+            town.is_told_all(second),
+            [
+                "tavern: added Till",
+                "tavern: added Cellar",
+                "cellar: resynced"
+            ]
+        );
+    }
+}
+
+/// The cellar was told of on its own, and is then the subnet of a tavern.
+#[test]
+fn a_net_told_of_before_that_became_a_subnet_is_to_be_read_again() {
+    let mut town = town();
+    let mut alone = cellar(Kind::Tokens);
+    tap(&mut alone);
+    assert_eq!(town.is_told_all(alone).len(), 8);
+    let mut alone = town.leaves();
+    let jobs = alone.place_ref::<u32>("Jobs").expect("its jobs");
+    alone.take(jobs, 8);
+    let (mut net, ways) = around(alone, Kind::Tokens, How::Subnet);
+    net.put(ways.till, 8);
+    assert_eq!(
+        town.is_told_all(net),
+        [
+            "tavern: added Till",
+            "tavern: added Till",
+            "cellar: resynced"
+        ]
+    );
+}
 
 /// A cellar changed before it was seeded into a tavern is taken out and arrives
 /// alone.
@@ -541,6 +603,29 @@ fn a_net_changed_before_it_was_seeded_is_told_as_it_arrives_alone() {
 }
 
 // ----- an observer, or a record, of the net's own ------------------------------------------------
+
+/// What the tavern's own observer or record heard off the road was not told to the
+/// town.
+#[test]
+fn what_the_tavern_s_own_observer_or_record_heard_was_not_told_to_the_town() {
+    for a_record in [false, true] {
+        for (kind, how, by) in cases() {
+            let ((net, ways), mut town) = (tavern(kind, how), town());
+            let mut net = town.told_of_once(net, &ways);
+            if a_record {
+                net.record_events(true);
+            } else {
+                observed(&mut net);
+            }
+            change(&mut net, &ways, by);
+            assert_eq!(
+                town.is_told_all(net),
+                read_again(),
+                "{kind:?} {how:?} {by:?}, a record: {a_record}"
+            );
+        }
+    }
+}
 
 /// Never told to the town, though its own observer or record heard all of it.
 #[test]
@@ -585,6 +670,25 @@ fn one_on_a_road_no_one_watched_is_told_whole_once_someone_does() {
             "{kind:?} {how:?} {by:?}"
         );
     }
+}
+
+/// The town was told of the cellar, which then changed where only the tavern's own
+/// observer heard it, and comes back alone.
+#[test]
+fn one_changed_since_where_another_observer_heard_it_is_to_be_read_again() {
+    let mut town = town();
+    let mut alone = cellar(Kind::Tokens);
+    tap(&mut alone);
+    assert_eq!(town.is_told_all(alone).len(), 8);
+    let (mut net, _) = around(town.leaves(), Kind::Tokens, How::Carried);
+    let (_, log) = observed(&mut net);
+    let shelf = net.place_ref::<Net>("Cellar").expect("the shelf");
+    let (token, _) = net.tokens(shelf.id()).next().expect("a cellar");
+    net.nested_scope(shelf.id(), token, |nets| tap(nets[0].1))
+        .expect("nothing holds it");
+    assert_eq!(drained(&log), ["cellar: launched", "cellar: landed"]);
+    let alone = net.take(shelf, 1).pop().expect("the cellar");
+    assert_eq!(town.is_told_all(alone), ["cellar: resynced"]);
 }
 
 // ----- a firing that takes it out ----------------------------------------------------------------

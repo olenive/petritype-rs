@@ -18,15 +18,15 @@
 //! static is kept for this.
 //!
 //! What a net that arrives inside an observed net has to tell is decided by
-//! one number it keeps: the version up to which the nets around were told
-//! of it. Below its version, it and the nets inside it are told as they are
-//! now ([`Net::tell_as_it_is`]).
+//! what it keeps of who was told of it: each net around that was, and the
+//! version up to which ([`Told`]). Below its version, it and the nets inside
+//! it are told as they are now ([`Net::tell_as_it_is`]).
 
 use std::any::Any;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crate::deep::Level;
 use crate::error::{FiringFailed, KeyRefused, PathStep};
@@ -142,6 +142,9 @@ pub(crate) struct Above {
     /// The runs of the nets around that listen for its failures, each with
     /// the way down from its net to this one.
     listeners: Vec<Listening>,
+    /// The net around that hears of this one, the outermost of those that do,
+    /// known by its [`Observation::failures`]; `None` when none does.
+    hearer: Option<Arc<Failures>>,
 }
 
 impl Above {
@@ -233,6 +236,17 @@ struct Listening {
     listener: Arc<FailureListener>,
 }
 
+/// That a net around was told of a net, up to a version of it: by its events
+/// told while the nets around reached into it, by a lift while they did, or as
+/// it was when it came to be inside an observed net, or when the observing
+/// began. Below the version, the net holds changes that one was never told.
+struct Told {
+    /// The net around that heard ([`Above::hearer`]), which this does not
+    /// keep alive.
+    hearer: Weak<Failures>,
+    version: u64,
+}
+
 /// What a net keeps for observation: its observers, its record, what the
 /// nets around lend it, and what it keeps for them.
 #[derive(Default)]
@@ -255,11 +269,9 @@ pub(crate) struct Observation {
     /// The changes since the net around last lifted: what it adds to its
     /// own count of changes, observed or not.
     unlifted: u64,
-    /// The version up to which the nets around have been told of this net:
-    /// by its events told while they reached into it, by a lift while they
-    /// did, or as it was when it came to be inside an observed net. Below
-    /// the version, the net holds changes they were never told.
-    told: u64,
+    /// The nets around that were told of this net, one entry each: most
+    /// nets have one at most.
+    told: Vec<Told>,
     /// While above zero, an observer's panic is kept rather than let go
     /// ([`Net::keeping_panics`]).
     holding: u32,
@@ -442,7 +454,53 @@ impl Observation {
             keep: self.recording || above.is_some_and(|above| above.keep),
             defer: above.is_some_and(|above| above.defer),
             listeners,
+            hearer: self.hearer(),
         }))
+    }
+
+    /// The net that hears of a net inside this one, the outermost of those
+    /// that do: the one that hears of this net, or else this net, where it
+    /// has something to hear with.
+    fn hearer(&self) -> Option<Arc<Failures>> {
+        let around = self.above.as_deref().and_then(|above| above.hearer.clone());
+        around.or_else(|| {
+            let hears = self.recording || self.has_inside();
+            hears.then(|| Arc::clone(&self.failures))
+        })
+    }
+
+    /// Notes that `hearer` was told of this net up to `version`, forgetting
+    /// each other that is gone where it is new here.
+    fn told_up_to(&mut self, hearer: &Arc<Failures>, version: u64) {
+        let at = Arc::as_ptr(hearer);
+        match self.told.iter_mut().find(|told| told.hearer.as_ptr() == at) {
+            Some(told) => told.version = version,
+            None => {
+                self.told.retain(|told| told.hearer.strong_count() > 0);
+                self.told.push(Told {
+                    hearer: Arc::downgrade(hearer),
+                    version,
+                });
+            }
+        }
+    }
+
+    /// Notes that the net around that hears of this one was told of it up to
+    /// `version`, where one does.
+    fn heard_up_to(&mut self, version: u64) {
+        if let Some(hearer) = self.above.as_deref().and_then(|above| above.hearer.clone()) {
+            self.told_up_to(&hearer, version);
+        }
+    }
+
+    /// The version up to which the net around that hears of this one was told
+    /// of it, `None` where it was told nothing.
+    fn known_up_to(&self) -> Option<u64> {
+        let hearer = self.above.as_deref()?.hearer.as_ref()?;
+        let at = Arc::as_ptr(hearer);
+        let mut told = self.told.iter();
+        told.find(|told| told.hearer.as_ptr() == at)
+            .map(|told| told.version)
     }
 
     /// Adds to what is lent through a window the observers with
@@ -459,8 +517,11 @@ impl Observation {
                 keep: false,
                 defer: false,
                 listeners: Vec::new(),
+                hearer: None,
             })
         });
+        lent.hearer
+            .get_or_insert_with(|| Arc::clone(&self.failures));
         for observer in self.observers.iter().filter(|observer| observer.inside) {
             lent.observers
                 .push((vec![step.clone()], observer.watcher.clone()));
@@ -478,6 +539,7 @@ impl Observation {
                 keep: true,
                 defer: true,
                 listeners: Vec::new(),
+                hearer: self.hearer(),
             })
         })
     }
@@ -851,10 +913,8 @@ impl Net {
             Pending,
             Here(Event),
         }
+        self.observation.heard_up_to(self.state_counter);
         let observation = &mut self.observation;
-        if observation.above.as_deref().is_some_and(Above::observes) {
-            observation.told = self.state_counter;
-        }
         let for_around = observation.keeps_for_around();
         let told = !observation.defers();
         let at = if observation.recording {
@@ -1077,14 +1137,7 @@ impl Net {
                 (false, false) => {}
             }
         }
-        if self
-            .observation
-            .above
-            .as_deref()
-            .is_some_and(Above::observes)
-        {
-            self.observation.told = self.state_counter;
-        }
+        self.observation.heard_up_to(self.state_counter);
         self.note_changes();
         if let Some(panic) = first {
             self.observer_panicked(panic);
@@ -1125,12 +1178,15 @@ impl Net {
     /// comes to be inside an observed net. Told as the nets' own events, which
     /// move no version: nothing changed.
     ///
-    /// A net unchanged since it was built, or since the nets around were told
-    /// of it, tells nothing.
+    /// A net unchanged since it was built tells nothing, and neither does one
+    /// unchanged since another net was told of it, where the net that hears now
+    /// never was.
     pub(crate) fn tell_as_it_is(&mut self) {
-        let told = self.observation.told;
-        if told != self.state_counter {
-            self.tell_whole(told != 0);
+        let observation = &self.observation;
+        let latest = || observation.told.iter().map(|told| told.version).max();
+        let known = observation.known_up_to().or_else(latest);
+        if known.unwrap_or(0) != self.state_counter {
+            self.tell_whole(known.is_some());
         }
     }
 
@@ -1146,8 +1202,8 @@ impl Net {
     /// carried net after its token. A port's tokens are its subnet's, told there.
     ///
     /// A net inside one that is to be read again is to be read again too, but
-    /// for a carried one that is known: whose every change was told. Every net
-    /// told so is told up to its version.
+    /// for a carried one that is known: whose every change was told to the net
+    /// that hears this. Every net told so is told up to its version.
     fn tell_whole(&mut self, again: bool) {
         if again && self.observed() {
             self.tell((Event::Resynced, None));
@@ -1166,6 +1222,7 @@ impl Net {
                     .expect("a subnet place holds its subnet")
                     .net;
                 subnet.set_lent(lent);
+                let again = again || subnet.observation.known_up_to().is_some();
                 subnet.tell_whole(again);
                 subnet.set_lent(None);
                 let nested_id = subnet.id;
@@ -1220,8 +1277,9 @@ impl Net {
                                     .find(|(at, _)| *at == id)
                                     .and_then(|(_, above)| above.take());
                                 inner.set_lent(above);
-                                if !again || inner.observation.told != inner.state_counter {
-                                    inner.tell_whole(again);
+                                let known = inner.observation.known_up_to();
+                                if !again || known != Some(inner.state_counter) {
+                                    inner.tell_whole(again || known.is_some());
                                 }
                                 inner.set_lent(None);
                                 (name.to_owned(), id, inner.take_lifted())
@@ -1236,7 +1294,7 @@ impl Net {
                 }
             }
         }
-        self.observation.told = self.state_counter;
+        self.observation.heard_up_to(self.state_counter);
     }
 
     /// What this net lends each net of the token `token` in its own place
@@ -1259,15 +1317,19 @@ impl Net {
             .collect()
     }
 
-    /// Takes every net inside this one as told up to its version, at any
-    /// depth: an observer or a record that starts here reads the net as it
-    /// is, so what the nets inside held before is not told again when they
-    /// move.
+    /// Notes that this net was told of every net inside it, at any depth, up
+    /// to its version: an observer or a record that starts here reads the net
+    /// as it is, so what the nets inside held before is not told again when
+    /// they move. A subnet moves with the net around it, whose note serves.
     fn told_inside(&mut self) {
+        let hearer = Arc::clone(&self.observation.failures);
+        self.told_inside_to(&hearer);
+    }
+
+    fn told_inside_to(&mut self, hearer: &Arc<Failures>) {
         for slot in &mut self.places {
             if let Some(subnet) = slot.subnet.as_deref_mut() {
-                subnet.net.observation.told = subnet.net.state_counter;
-                subnet.net.told_inside();
+                subnet.net.told_inside_to(hearer);
                 continue;
             }
             let Some(nested) = slot.meta.nested else {
@@ -1281,10 +1343,35 @@ impl Net {
                     continue;
                 };
                 for (_, inner) in (nested.nets_mut)(value) {
-                    inner.observation.told = inner.state_counter;
-                    inner.told_inside();
+                    inner.observation.told_up_to(hearer, inner.state_counter);
+                    inner.told_inside_to(hearer);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Net, NetBuilder};
+
+    /// A net keeps no note of a net that heard of it and is gone.
+    #[test]
+    fn a_net_that_heard_and_is_gone_is_forgotten_as_another_hears() {
+        let mut b = NetBuilder::new();
+        let till = b.place::<u32>("Till");
+        b.port(till);
+        let mut moved = b.build().expect("a till");
+        for coin in 0..5 {
+            moved.put(till, coin);
+            let mut b = NetBuilder::new();
+            let road = b.place_nested::<Net>("Road");
+            b.port(road);
+            let mut town = b.build().expect("a town");
+            town.record_events(true);
+            town.put(road, moved);
+            moved = town.take(road, 1).pop().expect("on the road");
+        }
+        assert_eq!(moved.observation.told.len(), 1);
     }
 }

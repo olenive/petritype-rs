@@ -337,7 +337,7 @@ fn a_set_that_leaves_an_arc_no_limits_of_its_own_says_that_alone() {
     );
 }
 
-/// The point the owner has not decided: a least that is a parameter may be set
+/// A least that is a parameter may be set
 /// again to one that fits.
 #[test]
 fn a_least_that_is_a_net_parameter_is_not_compared_with_what_the_place_holds() {

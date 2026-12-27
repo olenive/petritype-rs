@@ -344,7 +344,7 @@ fn what_is_put_back_where_it_is_taken_sets_no_bound() {
     assert_eq!(net.level(mix).amount, 5);
 }
 
-/// The point the owner has not decided: the least is judged by the tolerance of
+/// The least is judged by the tolerance of
 /// the place that bounds the amount, and then every arc's by its own place's.
 #[test]
 fn with_a_tolerance_the_least_is_judged_with_that_of_the_place_that_bounds_the_amount() {

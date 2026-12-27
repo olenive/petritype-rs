@@ -4980,8 +4980,9 @@ pub enum NotEnabledReason {
         /// The reason in words.
         why: Box<str>,
     },
-    /// What other firings read at the place forbids the take too: told beside
-    /// a minimum alone, in its `also`. Hidden: its name is not settled.
+    /// What other firings read at the place forbids the take: told beside a
+    /// minimum, in its `also`, and alone of a take whose amount its binding
+    /// function gave, since a fixed one waits. Hidden: its name is not settled.
     #[doc(hidden)]
     AmountRead {
         /// The input arc whose amount does not fit.

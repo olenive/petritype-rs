@@ -283,7 +283,7 @@ fn what_the_function_gave_is_judged_by_the_limits_as_it_lands() {
     }
 }
 
-/// The reading the owner has not decided: a firing is judged by the limits as
+/// A firing is judged by the limits as
 /// it lands, and by the room it kept.
 #[test]
 fn a_most_set_higher_meanwhile_gives_a_firing_under_way_no_more_room_than_it_kept() {

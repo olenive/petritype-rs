@@ -67,7 +67,8 @@ nor a subnet place has a dashed outline.
     reached only at its ports, an exposed one at any place it declares.
     Reading needs no reach.
 12. A reach entry is a place's name, alone or with what the function
-    puts there and what it removes:
+    puts there and what it removes, each of tokens: an entry reaches no
+    quantitative place (rule 19).
     - A name alone lets the function put any number of new tokens there
       and remove none.
     - What it puts is given in an output arc's words (`arcs.md`), except
@@ -141,8 +142,10 @@ nor a subnet place has a dashed outline.
 19. A net arriving in a place by any path, the initial marking included,
     is refused when an arc that takes from that place reaches one of the
     net's places that has a capacity with no most for what the
-    transition function puts there. At a subnet's port the arcs of both
-    nets count.
+    transition function puts there, or that is a quantitative place,
+    whatever the entry says: no transition function changes an amount in
+    a net it took. What is to change one is put at another place there,
+    as a token. At a subnet's port the arcs of both nets count.
 
 Drawn: the place that holds the nets has a cell for each place a reach
 of an arc at it names, in the order first named, as a subnet place has
@@ -184,9 +187,9 @@ The arc that takes the token is drawn as any arc.
     step, or a fire with no transition named, in the net around that
     finds a firable transition waiting for such a token holds the nets
     the tokens of its binding carry, and those of every token a filter
-    over all of its reset arcs would be handed: each launches nothing
-    new, refusing a fire, a step, a run and the launch of a reservation,
-    but no cancel or write.
+    over all of its arcs that take all would be handed: each launches
+    nothing new, refusing a fire, a step, a run and the launch of a
+    reservation, but no cancel or write.
 
     Only such a step or fire ends the hold, once it finds the transition
     offered to the selector, no longer firable, or waiting only for

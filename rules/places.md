@@ -32,7 +32,8 @@ Drawn: under the place's name, each on a line of its own where declared,
 
    So a firing that takes from a place and may produce into it holds the
    larger of the two there, not the sum: one that takes 2 and may
-   produce 3 has 2 out and 1 coming.
+   produce 3 has 2 out and 1 coming. A quantitative place counts the
+   same three as amounts (`quantitative-places.md` 23).
 5. A token being read is present and counts once. A port is one place,
    counted once for both nets.
 6. The room in a place is its capacity less what it holds, so a place
@@ -58,7 +59,7 @@ a capacity where tokens are out or coming has a line
     place or the room is too small.
 11. An arc that takes all, unless a binding function decides it, takes
     the oldest tokens its filter accepts that may leave, no more than
-    each of these:
+    its own `at most` (`arcs.md` 6) and each of these:
     - the tokens present less the minimum and less what the firing's
       arcs of a number take there;
     - for another place with a capacity into which output arcs carry a
@@ -81,9 +82,10 @@ a capacity where tokens are out or coming has a line
     place with a capacity follow, passing their tokens on or carrying as
     many.
 12. Where a minimum or a room holds an arc of all to fewer tokens than
-    its filter accepted, the firing tells it at its first moment: the
-    arc, how many it left behind, the place whose limit held it, and
-    which limit. An arc a binding function decides is never held so.
+    its filter accepted and its own `at most` allows, the firing tells
+    it at its first moment: the arc, how many it left behind for that,
+    the place whose limit held it, and which limit. An arc a binding
+    function decides is never held so.
 13. A transition held back by a limit is not enabled, in every sense: it
     cannot be fired, its delay does not run, and it holds back nothing
     of lower priority. Its enabling degree counts room and the minimum
@@ -105,7 +107,8 @@ a capacity where tokens are out or coming has a line
       that takes all, plus the larger of the minimum and what its arcs
       read there, is above the capacity.
 
-    An inhibitor arc is not judged.
+    An inhibitor arc is not judged, and an `at least` that is a net
+    parameter counts as 0, since it may be set to one that fits.
 
 ## Writes from outside a firing
 

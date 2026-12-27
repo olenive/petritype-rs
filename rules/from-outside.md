@@ -9,6 +9,9 @@ beside its firings. Firing it is in `firing.md`.
    remove a token by its id, replace one, or set all of a place's
    tokens, where the rules of encapsulated nets allow
    (`nets-inside-nets.md`).
+
+   At a quantitative place it may add an amount, remove one or set the
+   number, under the same rules (`quantitative-places.md`).
 2. A write is checked whole before anything changes: a refused write
    changes nothing.
 
@@ -22,14 +25,19 @@ beside its firings. Firing it is in `firing.md`.
       is named does not exist: told alone;
    2. what is given cannot stand in the place: each token's type, then
       each key, then the nets it carries; a parameter's value of
-      another kind, or that is no data;
+      another kind, or that is no data, or else each arc whose limits it
+      contradicts (`arcs.md` 6); an amount that is no number of
+      its place's kind, that is not above 0 where it is added or
+      removed, or that its place's tolerance covers, the last told in
+      place of step 4 and of the amount being read;
    3. the net's definition does not let the write in: a place that is
       no port, then each encapsulated net around, the nearest first;
    4. the place as it stands: a token it does not hold, its capacity,
-      counted over every token given, its minimum;
+      counted over every token given, its minimum, an amount counted
+      as its place counts it;
    5. what a firing holds, each firing a reason of its own: the net,
-      the subnet, the token, or a net a token carries, one that would
-      enter before one that would leave.
+      the subnet, the token, the amount it reads, or a net a token
+      carries, one that would enter before one that would leave.
 
    A transition function's write into a net it took goes by the same
    order (`nets-inside-nets.md` 15).
@@ -51,7 +59,9 @@ beside its firings. Firing it is in `firing.md`.
 
    A set of a place's tokens is refused while any such token is there.
    It leaves out those such a firing took from the place; if that firing
-   fails they come back beside the new ones.
+   fails they come back beside the new ones. What a firing took of an
+   amount stays out beside a number set, and comes back, added, if that
+   firing fails.
 5. A write that would take a place over its capacity, or leave fewer
    tokens than before and fewer than its minimum, is refused
    (`places.md`).
@@ -71,7 +81,7 @@ beside its firings. Firing it is in `firing.md`.
    parameter is saved and shown.
 7. A net may declare controls. A control's function is handed the value
    pressed and the net; it reads what it likes, changes nothing, and
-   gives one command or none. The nine commands:
+   gives one command or none. The twelve commands:
    1. put tokens into a place;
    2. set all of a place's tokens;
    3. remove a token by its id;
@@ -82,7 +92,10 @@ beside its firings. Firing it is in `firing.md`.
    8. launch a reservation, the oldest of a transition or one by its
       firing's id;
    9. cancel a reservation, named the same way, or a firing between
-      tries by its id (`firing.md` 26).
+      tries by its id (`firing.md` 26);
+   10. add an amount to a quantitative place;
+   11. remove an amount from one;
+   12. set the number of one.
 
    A command is applied whole or refused whole, as the program's same
    act is, except that a control is inside its net, so what it writes
@@ -139,7 +152,8 @@ beside its firings. Firing it is in `firing.md`.
     or between tries took is written in its place, where it was among
     the others, and the nets it carries as they were before the firing
     wrote into them. The firing is not saved, so after a restore its
-    tokens are free and its transition may fire again.
+    tokens are free and its transition may fire again. A quantitative
+    place is written as its number, with what such firings took in it.
 12. A restored net counts the sum of landed and failed as both reserved
     and launched. Its next firing is numbered one more than that sum
     over its transitions, each net inside by its own; a firing under way
@@ -159,22 +173,24 @@ beside its firings. Firing it is in `firing.md`.
     form names that the net or a subnet lacks, a key that no saved form
     has among it, what it leaves out, and a form saved from another
     template or from a net built otherwise, are told alone, all of them
-    at once. A malformed part of
-    the form is of the second step, a subnet that has no saved form of
-    the third. The capacity counts the tokens given alone, and each
-    firing that holds the net or is under way in it is a reason of its
-    own.
+    at once; with a number left out, so is every entry that is of the
+    other kind of place. A malformed part of the form is of the second
+    step, a subnet that has no saved form of the third. The capacity
+    counts the tokens given alone, and each firing that holds the net or
+    is under way in it is a reason of its own.
 
     A saved form never takes a value from the template, which may have
     changed since the save: it gives its marking, every parameter the
     net declares, the switch of every transition, the stepping rule of
-    every place that has one and an entry for every subnet place, which
-    gives its template too; a `built_with` it gives is judged as its
-    parameters are. Any other place it leaves out loads empty, and a
-    transition its counts leave out has counted none. A marking alone
-    gives no parameter, no switch and no stepping rule: a subnet place
-    it leaves out has its subnet's places emptied and nothing else
-    changed.
+    every place that has one, the number of every quantitative place and
+    an entry for every subnet place, which gives its template too; a
+    `built_with` it gives is judged as its parameters are. Any other
+    place it leaves out loads empty, and a transition its counts leave
+    out has counted none. A marking alone gives no parameter, no switch
+    and no stepping rule, but it gives the number of every quantitative
+    place, those of a subnet it leaves out too, since a number has no
+    empty: a subnet place it leaves out has its subnet's places emptied
+    and nothing else changed.
 14. A load restores a marking below a minimum, never over a capacity. A
     load into a net inside an encapsulated net is refused; load the net
     around it as a whole.

@@ -183,7 +183,8 @@ parameter in angle brackets: `lands by after <grace>`.
       a thread, and the firing outside that net that has it;
     - the clock;
     - a firing between tries whose transition is switched off;
-    - a transition that waits for a token in use, and what holds it;
+    - a transition that waits for a token in use or an amount being
+      read, and what holds it;
     - a net with something enabled, but one of a passive place, carried
       by a token that a firing reads or its abandoned function keeps.
 21. On a clock that moves, a waiting net is not at rest: a run sleeps

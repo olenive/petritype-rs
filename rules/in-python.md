@@ -54,7 +54,10 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 6. A transition function returns `Results(arc=value, ...)`, by output
    arc name, or any other value, given by type along the one output arc
    whose place it lands in. An arc left out that must carry a token
-   fails the firing.
+   fails the firing. Along an arc that leaves its amount to the
+   function, `Arcs.output(name, place, at_least=0.1, at_most=2.0)`, the
+   value is that amount, a number, and an arc left out or given `None`
+   puts nothing.
 
    A placement function, where the transition has one, is handed what
    the transition function returns as its one argument, and answers the
@@ -188,7 +191,8 @@ library reads each, and when it checks; `in-rust.md` is its twin.
       supplies a positional-only one;
     - an arc that takes or reads, or a constant, under a name no
       argument receives by keyword, unless the function accepts any
-      keyword (`**kwargs`).
+      keyword (`**kwargs`); an arc of an amount needs no argument, and
+      is handed only to one of its name.
 
     The signature is read as `inspect.signature` reads it, a
     `functools.partial`'s, a callable object's and an async function's
@@ -249,13 +253,20 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 
 24. A binding function is `BindingFunctions.function(f)`, given `name=`
     where `f` has no name of its own, or a standard one:
-    `as_much_as_fits(arc, least=None, most=None)`, each bound an `int`
-    or a `Parameter`, `declaration_order(*arcs)` or
-    `even_shares(*arcs)`. Each argument of a designer's carries a type
-    hint, read with `typing.get_type_hints` when the net is built, a
-    type alias and `Annotated` looked through: `Candidates[T]`, or
-    `Candidates`, says it decides that arc, and any other hint is not
-    checked.
+    `cut_to_limits(f)`, which takes `f` as `function` does,
+    `as_much_as_fits(arc)`, `declaration_order(*arcs)` or
+    `even_shares(*arcs)`. A limit of an arc is an `int` or a
+    `Parameter`:
+    `Arcs.take(..., list_of="all", at_least=1, at_most=Parameter("load"))`.
+    An amount is named by a string,
+    `Arcs.take(..., amount="extent", at_most=2.0)`, its limits numbers
+    of the place's kind, and given by it, `as_much_as_fits("extent")`.
+    Each argument of a designer's carries a type hint, read with
+    `typing.get_type_hints` when the net is built, a type alias and
+    `Annotated` looked through: `Candidates[T]`, or `Candidates`, says
+    it decides that arc. For an arc at a quantitative place the hint is
+    `AmountArc`, `AmountArc[float]` at a real one, or `Any`. Any other
+    is not checked.
     - Refused when the net is built: an argument with no hint, hints
       that cannot be read, and a `functools.partial` or a callable
       object, whose hints the library does not read.
@@ -263,19 +274,22 @@ library reads each, and when it checks; `in-rust.md` is its twin.
       nothing.
 25. It is handed, for each arc it decides, a `Candidates`: a sequence
     that cannot be changed of the tokens themselves, as a guard is
-    handed them, oldest first, with `.level`, a frozen `Level`, which
-    is `Level[int]`. It
-    answers `None` where nothing can move, or a `dict` by arc name: for
-    each arc it decides a list of the tokens the arc takes, `[]` for
-    none, each known by identity among those it was handed, as a filter
-    over all's are. Where one object stands there several times, each
-    time it is given, along any arc, is the oldest of its tokens not yet
-    given. The arcs are read in the order declared: where an object was
-    changed between two puts and an arc declared later has a filter that
-    accepts only its older token, the answer is refused as one token for
-    two arcs, so declare that arc first. An answer that is neither, or
-    gives an arc what is no collection, raises `TypeError`, and an error
-    of `enabling.md` 19 `ValueError`, as it is asked.
+    handed them, oldest first, with `.level`, a frozen `Level`, which is
+    `Level[int]`, and `.at_least` and `.at_most`, the latter `None` for
+    none. For an arc at a quantitative place it is handed an `AmountArc`
+    (30), its `arc_amount` `None` for an amount not settled yet. It
+    answers `None` where nothing can move, or a `dict` by name: each
+    amount it gives, a number, and for each arc it decides a list of the
+    tokens the arc takes, `[]` for none, each known by identity among
+    those it was handed, as a filter over all's are. Where one object
+    stands there several times, each time it is given, along any arc, is
+    the oldest of its tokens not yet given. The arcs are read in the
+    order declared: where an object was changed between two puts and an
+    arc declared later has a filter that accepts only its older token,
+    the answer is refused as one token for two arcs, so declare that arc
+    first. An answer that is neither, or gives an arc what is no
+    collection, raises `TypeError`, and an error of `enabling.md` 19
+    `ValueError`, as it is asked.
 
 ## A refused write
 
@@ -325,15 +339,26 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     where a float holds it exactly. `tolerance=0.01`, by keyword, is a
     real place's alone, and `Level.tolerance` has it; how close rounding
     leaves two numbers is `math.isclose` with its own default.
-    `NestedNets.level` reads its level:
-    a `Level[int]`, which plain `Level` is too, or a `Level[float]` at
-    a real place. A level made by hand requires `amount` alone, the
-    others by keyword, `room=None` being one left out. It is refused
-    with one `ValidationError`, its reasons joined by `; also, `, what
-    pydantic itself refuses told before them. Figures of the other kind
-    are refused, and so is a net whose binding function asks for a
-    `Level[float]` of a place of tokens. An act on tokens at a
-    quantitative place raises `QuantitativePlaceError`. What is not
-    built yet (`quantitative-places.md` 15) raises
-    `NotImplementedError`, or `ValueError` for an arc as the net is
-    built.
+    `NestedNets.level` reads its level: a `Level[int]`, which plain
+    `Level` is too, or a `Level[float]` at a real place. A level made by
+    hand requires `amount` alone, the others by keyword, `room=None`
+    being one left out. It is refused with one `ValidationError`, its
+    reasons joined by `; also, `, what pydantic itself refuses told
+    before them. Figures of the other kind are refused, and so is a net
+    whose binding function asks for a `Level[float]` of a place of
+    tokens. An act on tokens at a quantitative place raises
+    `QuantitativePlaceError`. `NestedNets.add_amount`, `remove_amount`
+    and `set_amount` write one, and the commands are `AddAmount`,
+    `RemoveAmount` and `SetAmount`. An observer is told `AmountAdded`
+    and `AmountRemoved`. The errors are `UnfitAmountError`,
+    `WithinToleranceError`, `AmountBeingReadError`, `PlaceFullError` and
+    `BelowMinimumError`. A net whose
+    quantitative place a reach names is refused with
+    `QuantitativePlaceError`. An arc there is
+    `Arcs.take(name, place, amount=0.5)`,
+    `Arcs.output(name, place, amount=0.5)`, `Arcs.read` with a number or
+    `amount="all"`, a survey, or `Arcs.inhibit`. A transition with no
+    transition function is `Transition(name, None, ...)`. What a
+    function is handed for one is an `AmountArc`, with `arc_amount`,
+    `level`, `at_least` and `at_most`, the last `None` for none; at a
+    real place an `AmountArc[float]`.

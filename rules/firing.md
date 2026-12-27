@@ -93,11 +93,12 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
 9. A reservation counts against auto-concurrency, holds back nothing of
    lower priority until its launch, and is never timed out or waited
    for: a net with only reservations left is at rest.
-10. A transition's own function, its transition function, is handed what
-    its arcs take and read, the parameters it names and, if it asks, its
-    firing: its id, the instant of its first launch, its due instant and
-    deadline if any, the real time left, whether it was abandoned, and
-    its launch value.
+10. Where a transition has one, its own function, its transition
+    function, is handed what its arcs take and read, of an amount the
+    number and the place's level (`quantitative-places.md` 27), the
+    parameters it names and, if it asks, its firing: its id, the instant
+    of its first launch, its due instant and deadline if any, the real
+    time left, whether it was abandoned, and its launch value.
 11. A transition function reads the net only through what it is handed,
     and what it produces reaches the net only through its output arcs
     and its reach (`nets-inside-nets.md`). It must change nothing inside
@@ -115,9 +116,12 @@ Drawn: `waits for launch` in the transition's box.
 13. A transition function runs on a thread of its own unless it is async
     or its transition declares it inline. Each try of an inline one runs
     on the thread of the call that launches it, and the firing has
-    landed, failed or gone between tries before that call answers. Where
-    a function needs a thread and the machine gives none, the launch is
-    refused before anything is taken.
+    landed, failed or gone between tries before that call answers. A
+    firing of a transition with no transition function
+    (`quantitative-places.md` 39) takes no thread and lands as an inline
+    one does: within the call that launches it, in a step after the
+    step's last launch. Where a function needs a thread and the machine
+    gives none, the launch is refused before anything is taken.
 14. A transition function may be async: its call gives work for an
     executor to run to its end, rather than a value (`in-python.md` 21,
     `in-rust.md` 14). Each try runs as a new task of the executor in
@@ -391,13 +395,15 @@ its name, a net parameter in angle brackets: `waits <pause>`; and a row
     (`enabling.md` 3), each made with what the earlier times take set
     aside and their room reserved, stopping at the most. A time that
     would leave an arc that reads all fewer than its `at least` is no
-    binding. `times` is reckoned at the firing's first moment and fixed
-    from then.
+    binding. How many times its amounts fit is worked out from the
+    places' limits and not time by time, and the fewer of the two counts
+    (`quantitative-places.md` 45). `times` is reckoned at the firing's
+    first moment and fixed from then.
 
     A guard and a filter are asked of each time on its own, handed what
     a single firing would hand them. A priority that is a function is
-    asked of the first time's binding, an arc that reads all as the
-    firing reads it.
+    asked of the first time's binding, with the amounts of one time, an
+    arc that reads all or surveys an amount as the firing reads it.
 31. A batch transition whose `times` would be below its least is not
     enabled, in every sense (`places.md` 13). Where a limit holds it
     there, a refusal to fire it names the place and the limit, with the
@@ -406,15 +412,17 @@ its name, a net parameter in angle brackets: `waits <pause>`; and a row
     8).
 32. The input arcs of a batch firing:
 
+    - An arc that takes a fixed amount hands the function the whole of
+      it, `times` times its own.
     - An arc that takes a number hands the function a list of `times`
       times its weight, in the order of the times: the first time's
       tokens, then the second's.
     - A read arc reads once for the firing: its tokens are those of the
       first time, which no later time takes. Every later time is a
       binding with those same tokens, and the function is handed what a
-      single firing reads.
-    - An arc that reads all reads once, what is left after every time
-      has taken, and its `at least` holds then.
+      single firing reads. One of a fixed amount reads that once.
+    - An arc that reads all, or surveys an amount, reads once, what is
+      left after every time has taken, and its `at least` holds then.
     - An inhibitor arc is judged once, at the firing's first moment.
 33. An output arc's numbers are for one time, and the firing carries
     `times` of them:
@@ -434,8 +442,10 @@ its name, a net parameter in angle brackets: `waits <pause>`; and a row
     - an arc that takes all;
     - a reach entry;
     - a binding function;
-    - an arc that takes a number and declares no list;
-    - no arc that takes a number;
+    - an amount that an arc names or leaves to the transition function,
+      and a guard that names an arc of an amount;
+    - an arc that takes a number of tokens and declares no list;
+    - no arc that takes a number of tokens or a fixed amount;
     - the standard guard "same key" on any arcs except two that take a
       list of 1, or one such with a read arc of one token that declares
       no list.

@@ -62,7 +62,9 @@ what; `in-python.md` is its twin.
    one for none or one, and a `Vec` of one for any number, in order. A
    `CarryOn<T>` is a new token, built around stand-ins, into which the
    engine moves the taken token's nets as the firing lands; it lands
-   under a new id, along an arc that does not pass on.
+   under a new id, along an arc that does not pass on. For an arc that
+   leaves its amount to the function (27) it holds a number, or an
+   `Option` of one.
 7. The place's type decides, when the program compiles:
 
    | Place | One token | None or one | Any number, along an arc that declares how many |
@@ -127,7 +129,9 @@ what; `in-python.md` is its twin.
     that declares nothing included; one token or an `Option` along an
     output arc is refused when the net is built. `batch_at_most_any`
     unsets a most. The firing the function asks for has `times`, `None`
-    on any other transition.
+    on any other transition: an `Option<u64>` wherever it is told, where
+    a bound is a `u32`. An arc of a fixed amount is declared as on any
+    other transition (25), for one time.
 
 ## An async transition function
 
@@ -196,16 +200,29 @@ what; `in-python.md` is its twin.
     | --- | --- |
     | a net parameter, or an arc the engine picks that declares no list | `&T` |
     | an arc the engine picks that declares a list, or a survey arc | `&[&T]` |
-    | an arc it decides | `Candidates<'_, T>`, which derefs to `[&T]`, oldest first, with `.level()`, its place's `Level<i64>` |
+    | an arc it decides | `Candidates<'_, T>`, which derefs to `[&T]`, oldest first, with `.level()`, its place's `Level<i64>`, and `.at_least` and `.at_most`, the arc's limits, the latter `None` for none |
     | an output arc | `&Level<i64>` |
+    | an arc at a quantitative place, input or output | `&AmountArc<Q>` (25) |
 
-    It answers an `Option` of a tuple in the order of `gives`, for each
+    It answers an `Option` of a tuple in the order of `gives`: for each
     arc a `Vec<&T>` of its candidates, matched as `filter_all` matches,
-    or `None` where nothing can move; an error (`enabling.md` 19)
-    panics, as a guard that fails does. The standard ones are
-    `BindingFunction::as_much_as_fits(arc)`, with `.least` and `.most`,
-    `::declaration_order(arcs)` and `::even_shares(arcs)`. A refusal
-    when the net is built is `BuildError::BindingFunctionRefused`.
+    and for each amount an `i64` or an `f64`, as its places hold; or
+    `None` where nothing can move. An arc or an amount left out of
+    `gives`, a name there that is neither and a number of the other type
+    are refused when the net is built; any other error (`enabling.md`
+    19) panics, as a guard that fails does. The standard ones are
+    `BindingFunction::as_much_as_fits(name)`, an arc's or an amount's,
+    `::declaration_order(arcs)`, `::even_shares(arcs)` and
+    `::cut_to_limits(name, asks, gives, f)`, which takes what `function`
+    does. A refusal when the net is built is
+    `BuildError::BindingFunctionRefused`, or, of an amount left out or
+    of the other type, `BuildError::AmountArcsRefused`, hidden for now.
+
+    A limit of an arc that takes all is a `u32`, or a `Parameter` that
+    holds one: `ResetArc::new(p).at_least(1)` and
+    `.at_most(Parameter::named("load"))`. A survey arc's `at_least` is a
+    `u32` alone. `at_most` on any other input arc of tokens does not
+    compile.
 
 ## A refused write
 
@@ -222,6 +239,9 @@ what; `in-python.md` is its twin.
     reason. The names a load gives that are not there are told by the
     first of them, whose `also` holds the others; a restore tells every
     reason in words alone.
+
+## A quantitative place
+
 23. A quantitative place is `NetBuilder::quantitative_place::<Q>(name)`,
     `Q` an `i64` or an `f64`; `seed_amount` gives its initial number,
     and `capacity` and `minimum` take numbers of `Q`. `tolerance`
@@ -237,3 +257,62 @@ what; `in-python.md` is its twin.
     `f64` alone. `build` answers every `LevelRefusal`, in order, in one
     `LevelRefused`. How close rounding leaves two numbers
     (`quantitative-places.md` 11) is a part of 1e-09 of the larger.
+24. `Net::add_amount`, `remove_amount` and `set_amount` write one, by
+    its handle, in the net it is in; the commands are
+    `Command::AddAmount`, `RemoveAmount` and `SetAmount`, and one names
+    a port by the place the net around has for it. An observer is told
+    `Event::AmountAdded` and `AmountRemoved`. The errors are
+    `NetError::UnfitAmount`, `WithinTolerance` and `AmountBeingRead`,
+    and for the place's two limits `AmountPastCapacity` and
+    `AmountBelowMinimum`, both hidden for now. No transition function
+    writes one: a `CarriedNet` has no such call.
+25. An arc there is given to `amount_arc` on the transition, beside its
+    tuples: `place.take(q)`, `place.read(q)`, `place.survey()`, with
+    `.at_least(q)` where wanted, `place.inhibit_from(q)` or
+    `place.put(q)`, each then `.named(arc)`. `q` is of the place's type,
+    an inhibitor's is always written, and no result goes along such an
+    arc. A guard and a priority function that name one that takes, reads
+    or surveys are handed an `&AmountArc<Q>`, and a transition function
+    asks for an `AmountArc<Q>` with `Amount::<Q>::named(arc)` among its
+    inputs. It has `arc_amount`, an `Option`, `None` to a binding
+    function where the amount is not settled yet, `level`, `at_least`
+    and `at_most`, the last `None` for none. Where limits of one sort,
+    an arc's most, a minimum or the room, hold a transition back both
+    for tokens and for an amount, the one for tokens is told.
+26. A transition with no transition function is
+    `NetBuilder::transition_no_function(name)`, its arcs of tokens given
+    one by one with `input_arc(arc)`, hidden for now. What
+    `quantitative-places.md` 39 refuses does not compile there, but for
+    a reach and a transition that takes and puts no amount, which are
+    refused when the net is built. A launch that hands it a value is
+    refused, `NetError::LaunchValueForNoFunction`, hidden for now.
+27. An arc that leaves its amount to the transition function is
+    `place.put_by_function()`, with `at_least(q)` where wanted and
+    `at_most(q)` or `at_most_any()`, among the transition's outputs: in
+    a tuple `named(arc)` last, in a struct named by its field. The
+    function gives a number of the place's type in that position or
+    field, or an `Option` of one, where `None` puts nothing; it is never
+    routed by its type. An arc with no most does not compile.
+28. An arc that names its amount is `place.take_named(amount)` or
+    `place.put_named(amount)`, with `at_least(q)` and `at_most(q)` where
+    wanted, then `named(arc)`, given to `amount_arc`. Each limit, and
+    each of 27, is a number of `Q` or a `Parameter` that holds a `Q`; a
+    parameter of another type is refused when the net is built. A guard
+    and a priority function name an amount as they name an arc, and are
+    handed `&Q`; a transition function asks for an arc that moves it.
+29. A quantitative port of a subnet is
+    `NetBuilder::quantitative_port_of::<Q>(subnet, name)`, hidden for
+    now, a `QuantityRef<Q>`: the net around reads, writes and makes arcs
+    by it as at its own places. What the port declares, its initial
+    number included, is said where the subnet is defined, and refused on
+    this handle. A net refused as it arrives because an arc reaches a
+    quantitative place in it (`nets-inside-nets.md` 19) is a
+    `NetError::ReachesAnAmount`, or a `BuildError::ReachesAnAmount` in
+    the initial marking, both hidden for now.
+30. A net with quantitative places is saved and loaded, and the protocol
+    runner serves it, as any other. A real in a request is the `f64`
+    nearest to its text. A program that reads a saved text by
+    `serde_json` alone may be handed a real a last digit off, unless
+    that crate's feature `float_roundtrip` is on. A whole number in JSON
+    serves for the real nearest to it; an `i64` in a `Command` of a
+    program's own, only where an `f64` holds it exactly.

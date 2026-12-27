@@ -59,6 +59,9 @@
      or between tries at any depth, unless the arc cancels what is
      reserved (`arcs.md` 3) or every token it takes is passed on.
 
+   So waits a transition whose take of an amount fits but for what other
+   firings read there (`quantitative-places.md` 32).
+
    A token put back while its function is abandoned is in use until that
    function returns. Every token an arc takes is passed on where an
    output arc passes the arc on and declares nothing else, or where a
@@ -76,9 +79,9 @@ auto-concurrency is above 1, and the guard as one bracketed line,
 10. Any number of firings may read one token at once; a firing that
     takes it needs it alone.
 11. An arc that takes passes over a token in use and chooses among the
-    free ones as the search does. A reset arc waits while a token it
-    would take is in use, unless its binding function decides it (rule
-    17).
+    free ones as the search does. An arc that takes all waits while a
+    token it would take is in use, unless its binding function decides it
+    (rule 17).
 
 ## Priority and choice
 
@@ -115,9 +118,10 @@ and nothing for the default.
 16. A transition may have a binding function, which says what a firing
     takes before it starts, within the limits the arcs declare. It
     decides each input arc that takes, of a number or of all, that it
-    asks for as candidates. The engine's search picks the tokens of
-    every other arc, and an arc of all the function does not decide
-    takes after its answer (`places.md` 11).
+    asks for as candidates, and gives each amount that an arc of its
+    transition names (`quantitative-places.md` 40). The engine's search
+    picks the tokens of every other arc, and an arc of all the function
+    does not decide takes after its answer (`places.md` 11).
 17. An arc's candidates are the free tokens its filter accepts that no
     arc the engine picks chose, oldest first: none in use, none set
     aside for an earlier firing in the enabling degree, and on an arc
@@ -131,10 +135,13 @@ and nothing for the default.
 18. The function is handed:
     - what a guard is handed of the arcs the engine picks (rule 4);
     - the candidates of each arc it decides, with the level of its
-      place;
+      place and the arc's `at least` and `at most`, 0 and none where it
+      declares none, a net parameter as its value;
     - what a survey arc it names reads of what the engine's picks leave,
       no binding where that is short of its `at least`;
     - the level of the place of each output arc it names;
+    - of each arc it names at a quantitative place, its amount, its
+      limits and that level (`quantitative-places.md` 27);
     - the parameters it names.
 
     A level is the one the engine's picks leave, in whole numbers of
@@ -157,28 +164,30 @@ and nothing for the default.
     takes from there itself. An earlier firing in the enabling degree
     has its tokens out and its room coming.
 19. The function answers the tokens each arc it decides takes, of those
-    it was handed for that arc, or that nothing can move. The answer is
-    judged, never cut:
-    - an arc given fewer than its `at least` is no binding;
+    it was handed for that arc, and each amount it gives, in one answer,
+    or that nothing can move. The answer is judged, never cut:
+    - an arc given fewer, or less, than its `at least` is no binding;
+    - an arc given more than its `at most` holds the transition back by
+      that limit, which the net's state tells with the arc;
     - an answer past a place's minimum or room holds the transition back
       by that limit (`places.md` 13);
     - an answer that leaves out an arc it decides, names one it does
       not, gives a token it was not handed for that arc, one token twice
       or for two arcs, or an arc of a number more or fewer tokens than
-      that number, is an error, as a guard's that raises (`firing.md`
-      22).
+      that number, that leaves out an amount, or gives one below 0 or
+      that is no number of its places' kind, is an error, as a guard's
+      that raises (`firing.md` 22).
 
     Where an arc of all it decides has fewer candidates than its
-    `at least`, or than the least given to "as much as fits", it is not
-    asked and that choice has no binding. The transition function is
-    handed each arc's tokens oldest first.
+    `at least`, it is not asked and that choice has no binding. The
+    transition function is handed each arc's tokens oldest first.
 20. Once the engine's arcs are chosen, in this order:
     - the function is asked;
     - each arc of all it does not decide takes what fits;
     - each survey arc reads what is left;
-    - the firing is judged against its places' limits;
-    - the guard parts that name an arc the engine does not pick are
-      asked.
+    - the firing is judged against its arcs' and its places' limits;
+    - the guard parts that name an arc the engine does not pick, or that
+      depend on an amount the function gives, are asked.
 
     Where one refuses, the search goes on to the engine's next choice,
     trying every one in order. The function is asked once for what it is
@@ -196,16 +205,21 @@ and nothing for the default.
     - that decides an arc with a filter over all, one that "same key"
       pairs, or an arc of all whose number a reach entry follows;
     - that asks for a survey arc on a place where an arc of all of its
-      transition, or one it decides, takes.
-22. The standard binding functions decide arcs of all alone, and choose
-    among their candidates oldest first, each token for one arc. What
-    fits an arc is what `places.md` 11 allows it beside the other arcs'
-    takes, an arc the function decides that has none yet counting at its
-    least and an arc of all it leaves to the default at its `at least`.
-    Nothing can move where an arc cannot have its least.
-    - "As much as fits" decides one arc: the most that fits, up to its
-      most where one is given, its least the arc's `at least` or a
-      larger one given.
+      transition, or one it decides, or an amount it gives, takes;
+    - that asks for an amount it gives itself, or for candidates at a
+      quantitative place.
+22. Three standard binding functions decide arcs of all alone, and
+    choose among their candidates oldest first, each token for one arc.
+    What fits an arc is what its `at most` and `places.md` 11 allow it
+    beside the other arcs' takes, an arc the function decides that has
+    none yet counting at its least and an arc of all it leaves to the
+    default at its `at least`. Nothing can move where an arc cannot have
+    its least.
+    - "As much as fits" decides one arc: the most that fits. Or it gives
+      the one amount its transition's arcs name: the largest that fits
+      at every such arc, within their limits. That it is no less than an
+      `at least` is judged with the tolerance of the place that bounds
+      it, the first where two bound it alike, and then as any answer is.
     - "Declaration order" gives each arc as much as fits, leaving each
       later one its least of the room and the candidates they share.
     - "Even shares" gives each arc its least, then one token more in
@@ -213,17 +227,22 @@ and nothing for the default.
 
     The last two decide the arcs of all they name, or every one of their
     transition's where they name none, in the order it declares them.
-23. The least of "as much as fits", 0 or more, and its most, 1 or more,
-    are whole numbers or net parameters. Refused when the net is built
-    are a least above the most, a parameter the net lacks or that holds
-    no such number, and a standard binding function that names as an arc
-    what is no input arc of its transition that takes all, or names none
-    where there is none. A parameter set later to such a value is the
-    function's error.
+    None has limits of its own. Refused when the net is built is one
+    that names as an arc what is no input arc of its transition that
+    takes all, or names none where there is none; either of the last two
+    on a transition with a named amount; and "as much as fits" of an
+    amount beside another, or that nothing bounds: no arc takes it,
+    declares an `at most` or puts it into a place with a capacity.
+23. The standard binding function "cut to limits" wraps a designer's: it
+    asks that function, once, and cuts its answer down to each arc's
+    `at most`, keeping the first tokens of the answer in the order the
+    function gave them, and an amount to the smallest `at most` of the
+    arcs that share it. An arc given fewer than its `at least` is still
+    no binding (rule 19).
 
 Drawn: a row in the transition's box above the guard, `binding` and the
 function: `binding heaviest_two` for a designer's so named,
-`binding declaration order`, `binding even shares`, or
-`binding parcels as much as fits, at least 1, up to <load>`, each bound
-where given, a net parameter in angle brackets; and `chosen` at each arc
-it decides (`arcs.md`).
+`binding heaviest_two cut to limits`, `binding declaration order`,
+`binding even shares`, or `binding parcels as much as fits`, with the
+name of the arc or of the amount; and `chosen` at each arc it decides
+(`arcs.md`).

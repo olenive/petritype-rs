@@ -6835,7 +6835,7 @@ pub enum OutputFault {
         /// times: the arc's numbers are for one time, and the firing
         /// carries them that many times over. `None` for any other firing,
         /// and for an entry of a reach.
-        times: Option<u32>,
+        times: Option<u64>,
     },
     /// A new token, a token [carried on](crate::Lent::carry_on) included,
     /// along an arc that passes on the tokens of the input arc `passes_on`.

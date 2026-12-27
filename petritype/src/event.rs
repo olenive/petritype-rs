@@ -89,7 +89,7 @@ pub enum Event {
         /// times it does the transition, fixed from here; `None` for any
         /// other, and with serde then not written.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-        times: Option<u32>,
+        times: Option<u64>,
         /// Every amount the firing moves or reads at a quantitative place, what
         /// it takes, what it reads and then what it puts, each in the order
         /// declared and with the place's level as the reservation left it. What a
@@ -169,7 +169,7 @@ pub enum Event {
         /// [`Reserved`](Event::Reserved) told it; with serde then not
         /// written.
         #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-        times: Option<u32>,
+        times: Option<u64>,
         /// Every amount the firing moves or reads at a quantitative place, what
         /// it takes, what it reads and then what it puts, each in the order
         /// declared and with the place's level as the launch left it. Empty for a

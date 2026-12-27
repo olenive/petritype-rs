@@ -238,7 +238,7 @@ pub struct LogEntry {
     /// For a firing of a transition that fires in batches, how many times
     /// it did the transition, as its first moment told it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub times: Option<u32>,
+    pub times: Option<u64>,
     /// How long until it landed.
     pub duration_ms: f64,
     /// Whether it landed or failed.
@@ -276,7 +276,7 @@ struct UncheckedLogEntry {
     #[serde(default)]
     deadline_at: Option<String>,
     #[serde(default)]
-    times: Option<u32>,
+    times: Option<u64>,
     duration_ms: f64,
     outcome: LogOutcome,
     consumed: Vec<LogToken>,

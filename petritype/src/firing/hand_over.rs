@@ -88,7 +88,7 @@ pub(crate) struct FunctionWatch {
     /// set once, as it is chosen.
     due_at: OnceLock<SystemTime>,
     /// For a batch firing, its times: set once, at its first moment.
-    times: OnceLock<u32>,
+    times: OnceLock<u64>,
     /// Its net-time deadline, worked out at its launch, for a transition
     /// that declares one: the instant, or why it failed.
     deadline: OnceLock<Deadline>,
@@ -435,12 +435,12 @@ impl FunctionWatch {
     }
 
     /// Sets a batch firing's times, at its first moment.
-    pub(crate) fn set_times(&self, times: u32) {
+    pub(crate) fn set_times(&self, times: u64) {
         let _ = self.times.set(times);
     }
 
     /// A batch firing's times; `None` for any other firing.
-    pub(crate) fn times(&self) -> Option<u32> {
+    pub(crate) fn times(&self) -> Option<u64> {
         self.times.get().copied()
     }
 

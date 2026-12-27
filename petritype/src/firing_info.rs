@@ -125,9 +125,9 @@ impl FiringInfo {
     /// For a firing of a transition that
     /// [fires in batches](crate::TransitionBuilder::batch), how many times
     /// it does the transition, fixed at its first moment: each arc that
-    /// takes hands its number of tokens that many times over. `None` for
-    /// any other firing.
-    pub fn times(&self) -> Option<u32> {
+    /// takes hands its number of tokens, or its amount, that many times over.
+    /// `None` for any other firing.
+    pub fn times(&self) -> Option<u64> {
         self.watch.times()
     }
 

@@ -64,7 +64,7 @@ struct Launch {
     /// amount.
     moves: Option<crate::amount_arcs::Moves>,
     /// For a batch firing, its times; `None` for any other.
-    times: Option<u32>,
+    times: Option<u64>,
 }
 
 /// What [`take`] gathers, token by token in arc order.
@@ -777,7 +777,7 @@ impl Net {
         } = &mut *self;
         let transition = &transitions[index];
         // A batch firing's times, fixed from here.
-        let times = crate::search::times_of(transition, &found);
+        let times = found.times;
         // The room it reserves, read off the marking the binding was found
         // in.
         let room = if transition.limited {
@@ -1007,7 +1007,7 @@ fn binding(
     transition: &TransitionSlot,
     found: Found,
     reserve: bool,
-    times: u32,
+    times: u64,
 ) -> Vec<Bound> {
     let mut bound = Vec::with_capacity(transition.args.len());
 
@@ -1072,7 +1072,7 @@ fn binding(
                 let at = chosen.positions();
                 // A batch firing takes the arc's number once for each time.
                 debug_assert!(
-                    !matches!(count, Count::Number(n) if at.len() != (n * times) as usize),
+                    !matches!(count, Count::Number(n) if at.len() as u64 != u64::from(n) * times),
                     "{MATCHING}"
                 );
                 bound.push(Bound::TakeMany { arc, place, at });

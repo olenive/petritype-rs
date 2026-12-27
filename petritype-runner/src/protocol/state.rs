@@ -487,7 +487,7 @@ pub struct ReservedFiring {
     /// it does the transition, as its `reserved` told it; written for such
     /// a firing alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub times: Option<u32>,
+    pub times: Option<u64>,
     /// Whether its cancel was asked and it has not ended: `true` on the wire
     /// once it was, the key absent otherwise (§6.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -524,7 +524,7 @@ pub struct InFlightFiring {
     /// it does the transition, as its `reserved` or its `launched` told
     /// it; written for such a firing alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub times: Option<u32>,
+    pub times: Option<u64>,
     /// The number of its try: in flight, written only above 1; between
     /// tries, the tries made so far, always written.
     #[serde(default, skip_serializing_if = "Option::is_none")]

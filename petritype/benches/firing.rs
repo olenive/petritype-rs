@@ -23,6 +23,10 @@
 //! transition with no transition function; in `under-way-named` its binding
 //! function gives its amounts besides.
 //!
+//! The batch cases time one batch firing that does its transition N times:
+//! `batch-amount` of an amount alone, N 10 and 1,000,000, which should cost the
+//! same, and `batch-tokens` of tokens alone, N 10 and 200.
+//!
 //! `just bench` runs it in release mode and prints a table of nanoseconds
 //! per firing; `just bench --json PATH` also writes the figures as JSON, a
 //! relative path read from where `just` was started.
@@ -51,6 +55,10 @@ const FACTOR: u64 = 3;
 const FIRINGS_PER_TOKEN: u64 = 4;
 /// The numbers of tokens measured unless `--tokens` names one.
 const TOKENS: [u64; 2] = [1_000, 10_000];
+/// The times of each firing of the batch case of an amount.
+const TIMES: [u64; 2] = [10, 1_000_000];
+/// The times of each firing of the batch case of tokens.
+const TIMES_OF_TOKENS: [u64; 2] = [10, 200];
 /// Runs made and not timed before the timed ones, for each case and number.
 const WARM_UP: usize = 3;
 /// Samples timed for each case and number unless `--repeats` says
@@ -66,7 +74,7 @@ const RUNS: usize = 200;
 const CARRYING_TOKENS: [u64; 1] = [1_000];
 /// The firings reserved at the place of the under-way cases.
 const UNDER_WAY: [u64; 2] = [10, 1_000];
-/// The firings timed in each run of an under-way case.
+/// The firings timed in each run of an under-way case or a batch case.
 const CALLS: u64 = 30;
 
 // The transition functions, which the net and the plain loop share.
@@ -139,6 +147,10 @@ enum Case {
     UnderWayReads,
     /// The same, of amounts a binding function gives and no transition function.
     UnderWayNamed,
+    /// A batch firing of an amount alone.
+    BatchAmount,
+    /// A batch firing of tokens alone.
+    BatchTokens,
 }
 
 /// The nets a carrying case's net carries, and the firings reserved in each.
@@ -161,7 +173,7 @@ impl Carried {
 }
 
 impl Case {
-    const ALL: [Case; 23] = [
+    const ALL: [Case; 25] = [
         Case::Run,
         Case::Step,
         Case::Fire,
@@ -185,6 +197,8 @@ impl Case {
         Case::UnderWayNoFunction,
         Case::UnderWayReads,
         Case::UnderWayNamed,
+        Case::BatchAmount,
+        Case::BatchTokens,
     ];
 
     fn name(self) -> &'static str {
@@ -212,6 +226,8 @@ impl Case {
             Case::UnderWayNoFunction => "under-way-no-function",
             Case::UnderWayReads => "under-way-reads",
             Case::UnderWayNamed => "under-way-named",
+            Case::BatchAmount => "batch-amount",
+            Case::BatchTokens => "batch-tokens",
         }
     }
 
@@ -248,6 +264,8 @@ impl Case {
             Case::UnderWayNamed => {
                 "the same, of amounts a binding function gives and no transition function"
             }
+            Case::BatchAmount => "fire a batch transition that moves an amount, N times each",
+            Case::BatchTokens => "fire a batch transition that moves tokens, N times each",
         }
     }
 
@@ -279,9 +297,14 @@ impl Case {
         )
     }
 
+    /// Whether it times batch firings.
+    fn is_batch(self) -> bool {
+        matches!(self, Case::BatchAmount | Case::BatchTokens)
+    }
+
     /// The firings of one run from `tokens` tokens.
     fn firings(self, tokens: u64) -> u64 {
-        if self.is_under_way() {
+        if self.is_under_way() || self.is_batch() {
             CALLS
         } else if self.is_small() || self.carried().is_some() {
             tokens
@@ -678,6 +701,70 @@ fn time_under_way(case: Case, reserved: u64) -> Duration {
     elapsed
 }
 
+/// The net of the batch cases: `Syrup`, which holds `times`, and `Bottled`, with
+/// room for as much; `Bottle`, a batch transition whose every time moves one from
+/// `Syrup` into `Bottled`; and `Empty`, which moves it back.
+fn batch_net(case: Case, times: u64) -> (Net, [TransitionId; 2]) {
+    let mut b = NetBuilder::new();
+    let moving = |b: &mut NetBuilder| {
+        if case == Case::BatchAmount {
+            let whole = i64::try_from(times).expect("a few");
+            let places = ["Syrup", "Bottled"].map(|name| b.quantitative_place::<i64>(name));
+            let [syrup, bottled] = places;
+            for place in places {
+                b.capacity(place, whole);
+            }
+            b.seed_amount(syrup, whole);
+            [("Bottle", syrup, bottled), ("Empty", bottled, syrup)].map(|(name, from, into)| {
+                b.transition(name, (), (), || {})
+                    .amount_arc(from.take(1).named("taken"))
+                    .amount_arc(into.put(1).named("put"))
+                    .batch()
+                    .inline()
+                    .id()
+            })
+        } else {
+            let whole = u32::try_from(times).expect("a few");
+            let places = ["Syrup", "Bottled"].map(|name| b.place::<u64>(name));
+            let [syrup, bottled] = places;
+            for place in places {
+                b.capacity(place, whole);
+            }
+            b.seed(syrup, 0..times);
+            [("Bottle", syrup, bottled), ("Empty", bottled, syrup)].map(|(name, from, into)| {
+                let taken = (TakeArc::new(from).list_of(1).named("taken"),);
+                let put = (into.named("put").count(1),);
+                b.transition(name, taken, put, |taken: Vec<Lent<u64>>| {
+                    (taken.iter().map(|taken| **taken).collect::<Vec<u64>>(),)
+                })
+                .batch()
+                .inline()
+                .id()
+            })
+        }
+    };
+    let moving = moving(&mut b);
+    (b.build().expect("the bottles build"), moving)
+}
+
+/// One run of a batch case, checked: how long `CALLS` firings took, each of
+/// which does its transition `times` times, `Bottle` and `Empty` in turn.
+fn time_batches(case: Case, times: u64) -> Duration {
+    let name = case.name();
+    let (mut net, moving) = batch_net(case, times);
+    let started = Instant::now();
+    for &transition in moving.iter().cycle().take(CALLS as usize) {
+        net.fire(transition).expect("it moves all there is");
+    }
+    let elapsed = started.elapsed();
+    let counts = net.counts();
+    assert_eq!((counts.landed, counts.failed), (CALLS, 0), "{name}");
+    let [bottle, _] = moving;
+    let status = net.transition_status(bottle).expect("its status");
+    assert!(status.enabled == CALLS.is_multiple_of(2), "{name}");
+    elapsed
+}
+
 /// The spawner of a Tokio runtime with threads of its own, for the async
 /// functions of the `small-async` case.
 fn spawner_of(runtime: &tokio::runtime::Runtime) -> Spawner {
@@ -867,6 +954,8 @@ fn measure(case: Case, tokens: u64, repeats: usize, runs: usize, spawner: Option
             time_carrying(case, carried, tokens)
         } else if case.is_under_way() {
             time_under_way(case, tokens)
+        } else if case.is_batch() {
+            time_batches(case, tokens)
         } else {
             time_once(case, tokens, &expected)
         }
@@ -1175,7 +1264,7 @@ const USAGE: &str = "usage: firing [--case NAME] [--tokens N] [--runs R] [--repe
      small-thread, small-async, small-observed, fire-1x100, fire-10x100, fire-100x10,\n\
      run-1x100, run-10x100, run-100x10, under-way-tokens,\n\
      under-way-amount, under-way-no-function, under-way-reads,\n\
-     under-way-named\n\
+     under-way-named, batch-amount, batch-tokens\n\
      N, the benchmark net's tokens, is even and at least 2; R is at least 1";
 
 fn asked(arguments: impl IntoIterator<Item = String>) -> Result<Asked, String> {
@@ -1263,6 +1352,10 @@ fn main() -> ExitCode {
             &CARRYING_TOKENS
         } else if case.is_under_way() {
             &UNDER_WAY
+        } else if case == Case::BatchAmount {
+            &TIMES
+        } else if case == Case::BatchTokens {
+            &TIMES_OF_TOKENS
         } else {
             &asked.tokens
         };

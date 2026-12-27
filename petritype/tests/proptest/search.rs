@@ -1698,7 +1698,7 @@ fn check_against_oracle(
     );
     prop_assert_eq!(
         actual_times,
-        expected_times,
+        expected_times.map(u64::from),
         "batch times mismatch; places={:?}, params={:?}",
         places_before,
         params

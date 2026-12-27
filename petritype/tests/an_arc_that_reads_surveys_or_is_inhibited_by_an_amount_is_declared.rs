@@ -466,35 +466,6 @@ fn no_number_of_tokens_follows_an_amount_that_is_read() {
     }
 }
 
-#[test]
-fn on_a_batch_transition_none_is_built_yet() {
-    for kind in 0..3 {
-        let mut b = NetBuilder::new();
-        let vat = b.quantitative_place::<i64>("Vat");
-        let slips = b.place::<u32>("Slips");
-        let slip = (TakeArc::new(slips).list_of(1).named("slip"),);
-        let mut look = b.transition("Look", slip, (), |_: Vec<Lent<u32>>| ());
-        look.batch();
-        each_kind(&mut look, vat, kind);
-        assert_eq!(
-            refusal(b.build()),
-            "transition \"Look\" fires in batches, but input arc \"gauge\" declares an amount; an \
-             amount on a batch transition is not built yet"
-        );
-    }
-    let mut b = NetBuilder::new();
-    let vat = b.quantitative_place::<i64>("Vat");
-    b.transition("Bottle", (), (), || ())
-        .amount_arc(vat.put(1).named("back"))
-        .amount_arc(vat.survey().named("rest"))
-        .batch();
-    assert_eq!(
-        refusal(b.build()),
-        "transition \"Bottle\" fires in batches, but input arc \"rest\", output arc \"back\" \
-         declare an amount; an amount on a batch transition is not built yet"
-    );
-}
-
 /// Only an arc that takes makes a firing pay for itself, and only that is
 /// token flow.
 #[test]

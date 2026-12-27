@@ -437,7 +437,7 @@ pub(crate) fn minimum_kept(
     places: &[PlaceSlot],
     transition: &TransitionSlot,
     aside: impl Fn(PlaceId) -> usize,
-    times: u32,
+    times: u64,
 ) -> Result<(), Unfit> {
     // Whether what is taken from `place` is known only once a binding
     // function has answered.
@@ -473,7 +473,7 @@ pub(crate) fn minimum_kept(
         if minimum == 0 || settled_later(place) {
             continue;
         }
-        let taking = fixed_taken(transition, place).saturating_mul(times);
+        let taking = of_times(fixed_taken(transition, place), times);
         let present = present(slot, aside(place));
         if present < minimum.saturating_add(taking) {
             return Err(Unfit::Keeps {
@@ -623,6 +623,11 @@ fn fixed_taken(transition: &TransitionSlot, place: PlaceId) -> u32 {
         .sum()
 }
 
+/// `times` times `number` tokens, the most a `u32` holds where that is more.
+pub(crate) fn of_times(number: u32, times: u64) -> u32 {
+    u32::try_from(u64::from(number).saturating_mul(times)).unwrap_or(u32::MAX)
+}
+
 /// How many tokens an arc chose.
 pub(crate) fn chosen_count(chosen: &Chosen) -> u32 {
     match chosen {
@@ -644,7 +649,7 @@ pub(crate) fn reservation(
     transition: &TransitionSlot,
     counts: &[u32],
     reserved: &[(PlaceId, u32)],
-    times: u32,
+    times: u64,
 ) -> Result<Vec<(PlaceId, u32)>, Unfit> {
     let mut reserving = Vec::new();
     for (arc, &place) in transition.outputs.iter().enumerate() {
@@ -664,7 +669,7 @@ pub(crate) fn reservation(
             .filter(|&(_, &to)| to == place)
             .filter_map(|(rule, _)| rule.at_most)
             .map(|most| match most {
-                Amount::Number(most) => most.saturating_mul(times),
+                Amount::Number(most) => of_times(most, times),
                 Amount::Took(arc) => counts[arc],
             })
             .fold(0u32, u32::saturating_add);
@@ -689,6 +694,26 @@ pub(crate) fn reservation(
         }
     }
     Ok(reserving)
+}
+
+/// The most times, up to `most`, for which what the output arcs of the batch
+/// transition `transition` put into places of tokens fits there, with `reserved`
+/// set aside, where no arc of it takes a token: each time needs as much room
+/// as any other, so that is one division for each place.
+pub(crate) fn times_with_room(
+    places: &[PlaceSlot],
+    transition: &TransitionSlot,
+    reserved: &[(PlaceId, u32)],
+    most: u64,
+) -> u64 {
+    let counts = vec![0; transition.inputs.len()];
+    let each = reservation(places, transition, &counts, reserved, 1);
+    let each = each.expect("one time was found to fit");
+    let fit = each.into_iter().filter_map(|(place, needs)| {
+        let room = room(places, place, reserved)?;
+        Some(u64::from(room / needs))
+    });
+    fit.fold(most, u64::min)
 }
 
 impl Net {
@@ -884,7 +909,7 @@ pub(crate) fn held_back(
     transition: &TransitionSlot,
     found: &[Chosen],
     reserved: &[(PlaceId, u32)],
-    times: u32,
+    times: u64,
 ) -> Option<Unfit> {
     if transition.binding.is_some() {
         return held_back_deciding(places, transition, found, reserved);
@@ -1332,4 +1357,16 @@ fn held_back_deciding(
         });
     }
     reservation(places, transition, &counts, reserved, 1).err()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::of_times;
+
+    #[test]
+    fn a_number_of_tokens_times_over_stops_at_the_most_that_is_counted() {
+        assert_eq!(of_times(3, 4), 12);
+        assert_eq!(of_times(2, 1 << 31), u32::MAX);
+        assert_eq!(of_times(2, u64::MAX), u32::MAX);
+    }
 }

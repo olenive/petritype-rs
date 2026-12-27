@@ -3,6 +3,7 @@
 
 mod support;
 
+mod a_batch_firing_moves_amounts;
 mod a_call_holds_its_thread_until_its_end_is_recorded;
 mod a_call_lands_across_its_tree_before_it_judges_the_thread_limit;
 mod a_call_launches_the_tries_due_in_its_tree;

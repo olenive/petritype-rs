@@ -620,7 +620,7 @@ struct Flight {
     deadline_at: Option<SystemTime>,
     /// For a batch firing, its times, as its `reserved` or its `launched`
     /// told them, for its log entry.
-    times: Option<u32>,
+    times: Option<u64>,
     /// When its `launched` was told, as the real time the net's source had
     /// passed: what its log entry's `duration_ms` counts from, should it
     /// fail.
@@ -650,7 +650,7 @@ struct ReservedFlight {
     due_at: Option<SystemTime>,
     /// For a batch firing, its times, as its `reserved` told them, for its
     /// log entry.
-    times: Option<u32>,
+    times: Option<u64>,
 }
 
 /// A firing of a net inside the loaded one told reserved or launched and
@@ -669,7 +669,7 @@ struct InnerFlight {
     deadline_at: Option<SystemTime>,
     /// For a batch firing, its times, as its `reserved` or `launched` told
     /// them, for its log entry.
-    times: Option<u32>,
+    times: Option<u64>,
     /// While a try of it is in flight, when its time is up, by the loaded
     /// net's source of real time, as a [`Flight`]'s `deadline` is
     /// ([`Owner::wake_in`]); `None` while it is reserved or between tries.

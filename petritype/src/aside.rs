@@ -100,12 +100,36 @@ pub(crate) struct Aside {
     refused: RefCell<HashMap<usize, Marked>>,
 }
 
+/// The tokens an [`Aside`] set aside before a batch firing's times were found,
+/// and whether its searches were those of a count.
+pub(crate) struct BeforeABatch {
+    taken: Marks,
+    counting: bool,
+}
+
 /// The walks of a count, by the arc, by its index, and the values its keys
 /// are pinned to by a `same_key`, none for an arc that is the later one of
 /// no pair.
 type Walks = RefCell<HashMap<(usize, Vec<Option<KeyValue>>), Rc<RefCell<Walk>>>>;
 
 impl Aside {
+    /// What [`put_back`](Aside::put_back) has to restore, as a batch firing's
+    /// times begin to be found.
+    pub(crate) fn before_a_batch(&self) -> BeforeABatch {
+        BeforeABatch {
+            taken: self.taken.clone(),
+            counting: self.is_counting(),
+        }
+    }
+
+    /// Has the tokens of a batch firing's times set aside no more: those set
+    /// aside are as they were `before`. The searches begin their walks again,
+    /// since a walk passed over what is now back.
+    pub(crate) fn put_back(&mut self, before: BeforeABatch) {
+        self.taken = before.taken;
+        self.walks = before.counting.then(Walks::default);
+    }
+
     /// Nothing but the room `reserved`, by place.
     pub(crate) fn reserving(reserved: &[(PlaceId, u32)]) -> Aside {
         let mut aside = Aside::default();

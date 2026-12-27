@@ -280,22 +280,6 @@ fn no_number_of_tokens_follows_an_amount() {
 }
 
 #[test]
-fn an_amount_on_a_batch_transition_is_not_built_yet() {
-    let mut b = NetBuilder::new();
-    let vat = b.quantitative_place::<i64>("Vat");
-    let crates = b.quantitative_place::<i64>("Crates");
-    b.transition("Bottle", (), (), || ())
-        .amount_arc(crates.put(1).named("crate"))
-        .amount_arc(vat.take(1).named("syrup"))
-        .batch();
-    assert_eq!(
-        refusal(b.build()),
-        "transition \"Bottle\" fires in batches, but input arc \"syrup\", output arc \"crate\" move \
-         an amount; an amount on a batch transition is not built yet"
-    );
-}
-
-#[test]
 fn a_binding_function_that_asks_for_the_arc_and_a_key_of_it_are_refused() {
     let refused = |declare: &dyn Fn(&mut petritype::TransitionBuilder<'_>)| {
         let mut b = NetBuilder::new();

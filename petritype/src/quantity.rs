@@ -95,9 +95,16 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
     fn within(figure: Self::Reckoned) -> Self;
 
     /// `times` times this amount, one multiplication, so not what as many
-    /// additions give in reals; `None` where that passes the range, and so
-    /// fits at no place.
+    /// additions give in reals. It may pass the range.
+    fn multiplied(self, times: u64) -> Self::Reckoned;
+
+    /// [`multiplied`](Self::multiplied) as an amount; `None` where that passes
+    /// the range, and so fits at no place.
     fn times(self, times: u64) -> Option<Self>;
+
+    /// How often this amount, above 0, goes into `left`, one division, up to
+    /// `limit`; 0 where `left` is below 0.
+    fn goes_into(self, left: Self::Reckoned, limit: u64) -> u64;
 
     /// Whether two figures are as close as rounding leaves two sums of the
     /// same amounts: reals no more than a part of 1e-09 of the larger apart,
@@ -127,6 +134,11 @@ pub trait QuantitySealed: Copy + PartialOrd + fmt::Debug + Send + Sync + 'static
     /// `level`, its type set aside.
     fn any_level(level: Level<Self>) -> AnyLevel;
 
+    /// What a batch transition does at a place of this type, whichever that is.
+    fn batch(at: BatchAmountsAt<Self>) -> AnyBatchAmounts
+    where
+        Self: Quantity;
+
     /// `place`, its type set aside, as a net keeps it.
     fn kept(place: QuantityPlace<Self>) -> AnyQuantity;
 
@@ -153,6 +165,13 @@ macro_rules! told_apart {
 
         fn any_level(level: Level<Self>) -> AnyLevel {
             AnyLevel::$own(level)
+        }
+
+        fn batch(at: BatchAmountsAt<Self>) -> AnyBatchAmounts
+        where
+            Self: Quantity,
+        {
+            AnyBatchAmounts::$own(at)
         }
 
         fn kept(place: QuantityPlace<Self>) -> AnyQuantity {
@@ -200,8 +219,17 @@ impl QuantitySealed for i64 {
         figure.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
     }
 
+    fn multiplied(self, times: u64) -> i128 {
+        i128::from(self) * i128::from(times)
+    }
+
     fn times(self, times: u64) -> Option<Self> {
-        i64::try_from(i128::from(self) * i128::from(times)).ok()
+        i64::try_from(self.multiplied(times)).ok()
+    }
+
+    fn goes_into(self, left: i128, limit: u64) -> u64 {
+        let times = left.max(0) / i128::from(self);
+        u64::try_from(times).map_or(limit, |times| times.min(limit))
     }
 
     fn close(_: i128, _: i128) -> bool {
@@ -258,8 +286,18 @@ impl QuantitySealed for f64 {
         figure.clamp(f64::MIN, f64::MAX)
     }
 
+    fn multiplied(self, times: u64) -> f64 {
+        times as f64 * self
+    }
+
     fn times(self, times: u64) -> Option<Self> {
-        Some(times as f64 * self).filter(|product| product.is_finite())
+        Some(self.multiplied(times)).filter(|product| product.is_finite())
+    }
+
+    fn goes_into(self, left: f64, limit: u64) -> u64 {
+        // The cast cuts the part of a time off, and gives 0 for what is below it
+        // and the end of the range for what is past it.
+        ((left / self) as u64).min(limit)
     }
 
     fn close(first: f64, second: f64) -> bool {
@@ -1330,12 +1368,14 @@ pub(crate) fn waits_for_a_read<Q>(held_back: &[QuantityHeldBack<Q>]) -> bool {
 /// such arc may declare it, in words. It is a finite number above 0, more than
 /// the place's tolerance ([`fixed_amount_contradiction`]), and no more than
 /// the capacity less the minimum, one subtraction, compared exactly as every
-/// figure declared is.
+/// figure declared is. On a batch transition this last is asked of its `least`
+/// times the amount, 1 on any other.
 pub(crate) fn declared_amount<Q: Quantity>(
     place: &str,
     limits: &QuantityLimits<Q>,
     amount: Q,
     puts: bool,
+    least: u64,
 ) -> Result<Q, String> {
     let amount = declared_above_0(place, limits, amount, "an arc moves more than 0")?;
     let never = if puts {
@@ -1343,10 +1383,26 @@ pub(crate) fn declared_amount<Q: Quantity>(
     } else {
         NEVER_TAKEN
     };
-    match more_than_the_limits_leave(limits, amount, "the amount", never) {
+    let whole = amount.multiplied(least);
+    let shown = if least > 1 {
+        each_time_and_at_the_least(amount, least)
+    } else {
+        amount.text()
+    };
+    match more_than_the_limits_leave(limits, whole, ("the amount", &shown), never) {
         Some(more) => Err(more),
         None => Ok(amount),
     }
+}
+
+/// `3 each time, 12 at its least of 4 times`: what an arc of a batch
+/// transition moves of `amount`.
+pub(crate) fn each_time_and_at_the_least<Q: Quantity>(amount: Q, least: u64) -> String {
+    format!(
+        "{} each time, {} at its least of {least} times",
+        amount.text(),
+        Q::reckoned_text(amount.multiplied(least))
+    )
 }
 
 /// Why no arc may take more than the capacity less the minimum.
@@ -1355,20 +1411,20 @@ const NEVER_TAKEN: &str = "no firing could take it";
 /// Why no arc may put more than the capacity less the minimum.
 const FITS_BELOW_THE_MINIMUM: &str = "it would fit only while the place stands below its minimum";
 
-/// Why `value`, declared as `what`, which has to fit between the limits,
-/// `never` does, one subtraction, compared exactly; `None` where it does.
+/// Why `value`, declared as `what` and written as `shown`, which has to fit
+/// between the limits, `never` does, one subtraction, compared exactly; `None`
+/// where it does.
 fn more_than_the_limits_leave<Q: Quantity>(
     limits: &QuantityLimits<Q>,
-    value: Q,
-    what: &str,
+    value: Q::Reckoned,
+    (what, shown): (&str, &str),
     never: &str,
 ) -> Option<String> {
     let capacity = limits.capacity?;
-    let more = value.reckoned() > capacity.reckoned() - limits.minimum.reckoned();
+    let more = value > capacity.reckoned() - limits.minimum.reckoned();
     more.then(|| {
         format!(
-            "{what} is {}, more than the capacity {} less the minimum {}: {never}",
-            value.text(),
+            "{what} is {shown}, more than the capacity {} less the minimum {}: {never}",
             capacity.text(),
             limits.minimum.text()
         )
@@ -1430,7 +1486,10 @@ pub(crate) fn declared_limits<Q: Quantity>(
             }
             // One that is a parameter may be set to a least that fits.
             let alone = named && at_most.number == Ok(None) && at_least.from.is_none();
-            let more = alone.then(|| more_than_the_limits_leave(limits, least, &the_least, never));
+            let more = alone.then(|| {
+                let least = (least.reckoned(), &*least.text());
+                more_than_the_limits_leave(limits, least.0, (&the_least, least.1), never)
+            });
             more.flatten().map_or(Ok(least), Err)
         }),
     };
@@ -1451,7 +1510,10 @@ pub(crate) fn declared_limits<Q: Quantity>(
                 .tolerance
                 .filter(|_| limits.is_nothing(most))
                 .map(|within| nothing_words(place, most.any(), within.any(), &the_most));
-            let more = || more_than_the_limits_leave(limits, most, &the_most, never);
+            let more = || {
+                let shown = (&*the_most, &*most.text());
+                more_than_the_limits_leave(limits, most.reckoned(), shown, never)
+            };
             nothing.or_else(more).map_or(Ok(Some(most)), Err)
         }),
     };
@@ -1671,7 +1733,7 @@ pub(crate) fn moves_nothing(moved: impl IntoIterator<Item = AmountMoved>) -> boo
 /// What the arcs of a batch transition move at one place, each `None` where
 /// there is no such arc.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct BatchAmountsAt<Q: Quantity> {
+pub struct BatchAmountsAt<Q: Quantity> {
     /// What stands there before any arc of the firing.
     pub(crate) standing: QuantityStanding<Q>,
     /// The fixed amount one time takes.
@@ -1707,29 +1769,173 @@ impl<Q: Quantity> BatchAmountsAt<Q> {
                 .is_none()
             && put.is_none_or(|put| left.judge_put(put, None).is_none())
     }
+
+    /// About the most times, up to `limit`, that a firing fits here: what each
+    /// limit leaves, divided by what one time takes from it, the smallest. A
+    /// tolerance, less than any fixed amount, adds one time at the most.
+    fn about(&self, limit: u64) -> u64 {
+        let standing = &self.standing;
+        let mut about = limit;
+        if let Some(take) = self.take {
+            let floors = [standing.reading, self.read].into_iter().flatten();
+            let floor = floors.fold(standing.limits.minimum, larger);
+            about = about.min(take.goes_into(standing.above(floor).reckoned(), limit));
+            if let Some(at_least) = self.at_least {
+                let surveyed = standing.surveyed(None, self.read);
+                let left = surveyed.reckoned() - at_least.reckoned();
+                about = about.min(take.goes_into(left, limit));
+            }
+        }
+        if let Some(put) = self.put {
+            let more = put.reckoned() - or_zero(self.take);
+            if more > Q::ZERO.reckoned() {
+                let each = Q::within(more);
+                about = about.min(each.goes_into(standing.room().reckoned(), limit));
+            }
+        }
+        about
+    }
+}
+
+/// A [`BatchAmountsAt`] of either type.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AnyBatchAmounts {
+    Whole(BatchAmountsAt<i64>),
+    Real(BatchAmountsAt<f64>),
+}
+
+impl AnyBatchAmounts {
+    /// [`BatchAmountsAt::fits`].
+    fn fits(&self, times: u64) -> bool {
+        match self {
+            AnyBatchAmounts::Whole(at) => at.fits(times),
+            AnyBatchAmounts::Real(at) => at.fits(times),
+        }
+    }
+
+    /// [`BatchAmountsAt::about`].
+    fn about(&self, limit: u64) -> u64 {
+        match self {
+            AnyBatchAmounts::Whole(at) => at.about(limit),
+            AnyBatchAmounts::Real(at) => at.about(limit),
+        }
+    }
+
+    /// Whether rounding may let more times fit here where fewer do not: a real
+    /// place that is both taken from and put into.
+    pub(crate) fn rounds(&self) -> bool {
+        matches!(self, AnyBatchAmounts::Real(at) if at.take.is_some() && at.put.is_some())
+    }
+
+    /// This, or, where rounding may let more times fit, what is taken here
+    /// alone, which bounds the times as at any other place.
+    fn that_bounds(&self) -> AnyBatchAmounts {
+        match self {
+            AnyBatchAmounts::Real(at) if self.rounds() => {
+                AnyBatchAmounts::Real(BatchAmountsAt { put: None, ..*at })
+            }
+            _ => *self,
+        }
+    }
 }
 
 /// The most times, up to `limit`, what the transition's other arcs and its
-/// own bounds allow, for which a batch firing `fits`, at every place its arcs
-/// reach ([`BatchAmountsAt::fits`]), 0 where not even once does.
+/// own bounds allow, for which the whole firing fits at every one of `places`
+/// ([`BatchAmountsAt::fits`]), 0 where not even once does. It is worked out
+/// from what stands there, and never by asking of one number of times after
+/// another.
 ///
-/// The range from 0 to `limit` is halved until one number is left: the
+/// At a place that is taken from or put into, not both, a firing of more times
+/// never fits where one of fewer does not, and at one of whole numbers nothing
+/// is rounded. There the most is what a division gives, put right by the
+/// numbers beside it ([`most_by_division`]).
+///
+/// At a real place that is both, rounding may make one number of times miss
+/// and a larger one fit: a full place that is given back as much as is taken.
+/// There the range from 0 to `limit` is halved until one number is left: the
 /// middle, the higher of two, is kept where it fits, and it and all above it
-/// are dropped where it does not. So a large batch is not asked for one time
-/// after another, and the Python library comes to the same number.
-///
-/// The answer always fits. It may be less than the most at a full real place
-/// that is given back as much as is taken: rounding may make one number of
-/// times miss there and a larger one fit, unless a tolerance takes both as
-/// fitting.
-pub(crate) fn most_times(limit: u64, fits: impl Fn(u64) -> bool) -> u64 {
+/// are dropped where it does not. The Python library so comes to the same
+/// number. The answer always fits, and may be less than the most, but is at
+/// least `least`, the fewest times of the batch, where that fits.
+pub(crate) fn most_times(places: &[AnyBatchAmounts], limit: u64, least: u64) -> u64 {
+    most_times_judged(places, limit, least, &AnyBatchAmounts::fits)
+}
+
+/// [`most_times`], by `fits`, which a test counts.
+fn most_times_judged(
+    places: &[AnyBatchAmounts],
+    limit: u64,
+    least: u64,
+    fits: &dyn Fn(&AnyBatchAmounts, u64) -> bool,
+) -> u64 {
+    let bounding: Vec<AnyBatchAmounts> = places.iter().map(AnyBatchAmounts::that_bounds).collect();
+    let most = most_by_division(&bounding, limit, fits);
+    if !places.iter().any(AnyBatchAmounts::rounds) {
+        return most;
+    }
+    let rounded = places.iter().filter(|place| place.rounds());
+    let all_fit = |times| times <= most && rounded.clone().all(|place| fits(place, times));
     let (mut low, mut high) = (0, limit);
     while low < high {
         let middle = high - (high - low) / 2;
-        if fits(middle) {
+        if all_fit(middle) {
             low = middle;
         } else {
             high = middle - 1;
+        }
+    }
+    if low < least && all_fit(least) {
+        least
+    } else {
+        low
+    }
+}
+
+/// [`most_times`] at `places` where a firing of more times never fits where
+/// one of fewer does not. The smallest number that a division gives
+/// ([`BatchAmountsAt::about`]) is tried, and the one above it or below it: past
+/// 2^53, where a real no longer holds every whole number, the division may be
+/// further out, and the step to the next number tried is then doubled each time
+/// and what is left halved.
+fn most_by_division(
+    places: &[AnyBatchAmounts],
+    limit: u64,
+    fits: &dyn Fn(&AnyBatchAmounts, u64) -> bool,
+) -> u64 {
+    let all_fit = |times| places.iter().all(|place| fits(place, times));
+    if limit < 1 || !all_fit(1) {
+        return 0;
+    }
+    let about = places.iter().map(|place| place.about(limit));
+    let about = about.fold(limit, u64::min).max(1);
+    // `low` fits, and `high` does not, or is past the limit.
+    let (mut low, mut high, mut step) = (1, limit.saturating_add(1), 1_u64);
+    if about == 1 || all_fit(about) {
+        low = about;
+        while low + 1 < high {
+            let above = low.saturating_add(step).min(limit);
+            if !all_fit(above) {
+                high = above;
+                break;
+            }
+            (low, step) = (above, step.saturating_mul(2));
+        }
+    } else {
+        high = about;
+        while low < high.saturating_sub(step) {
+            if all_fit(high - step) {
+                low = high - step;
+                break;
+            }
+            (high, step) = (high - step, step.saturating_mul(2));
+        }
+    }
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if all_fit(middle) {
+            low = middle;
+        } else {
+            high = middle;
         }
     }
     low
@@ -3473,8 +3679,14 @@ mod tests {
         }
     }
 
+    /// The most times of any number, for `place` alone.
     fn most<Q: Quantity>(place: BatchAmountsAt<Q>) -> u64 {
-        most_times(i64::MAX as u64, |times| place.fits(times))
+        up_to(i64::MAX as u64, place)
+    }
+
+    /// The most times up to `limit`, for `place` alone.
+    fn up_to<Q: Quantity>(limit: u64, place: BatchAmountsAt<Q>) -> u64 {
+        most_times(&[Q::batch(place)], limit, 1)
     }
 
     #[test]
@@ -3504,10 +3716,10 @@ mod tests {
     fn the_times_fit_at_every_place_whichever_its_type() {
         let crates = batch(limits(0, None), 20, Some(3), None);
         let syrup = batch(limits(0.0, Some(9.25)), 3.0, None, Some(2.5));
-        let up_to = |limit| most_times(limit, |times| crates.fits(times) && syrup.fits(times));
-        assert_eq!((up_to(5), up_to(1), up_to(0)), (2, 1, 0));
-        assert_eq!(most_times(5, |times| crates.fits(times)), 5);
-        assert_eq!(most_times(5, |_| true), 5, "nothing else bounds it");
+        let both = |limit| most_times(&[i64::batch(crates), f64::batch(syrup)], limit, 1);
+        assert_eq!((both(5), both(1), both(0)), (2, 1, 0));
+        assert_eq!(up_to(5, crates), 5);
+        assert_eq!(most_times(&[], 5, 1), 5, "nothing else bounds it");
         let surveyed = BatchAmountsAt {
             at_least: Some(15),
             ..crates
@@ -3519,7 +3731,7 @@ mod tests {
     fn a_read_and_a_survey_act_once_and_the_minimum_is_left_after_every_time() {
         let of = |number, minimum, take| batch(limits(minimum, None), number, take, None);
         let reads = |place, read| BatchAmountsAt { read, ..place };
-        let up_to_4 = |place: BatchAmountsAt<i64>| most_times(4, |times| place.fits(times));
+        let up_to_4 = |place: BatchAmountsAt<i64>| up_to(4, place);
         assert_eq!(up_to_4(reads(of(5, 0, None), Some(5))), 4);
         assert_eq!(up_to_4(reads(of(4, 0, None), Some(5))), 0);
         assert_eq!(most(of(10, 1, Some(2))), 4);
@@ -3529,7 +3741,8 @@ mod tests {
 
     #[test]
     fn a_put_is_judged_beside_what_the_whole_take_leaves() {
-        let of = |number, take, put| most(batch(limits(0, Some(9)), number, Some(take), Some(put)));
+        let of =
+            |number: i64, take, put| most(batch(limits(0, Some(9)), number, Some(take), Some(put)));
         assert_eq!(of(9, 2, 2), 4);
         assert_eq!(of(8, 1, 2), 1);
         assert_eq!(of(1, 1, 3), 1, "one more would leave less than 0");
@@ -3566,13 +3779,86 @@ mod tests {
         let vat = batch(limits(0.0, Some(2.1)), 2.1, Some(0.1), Some(0.1));
         let fits: Vec<_> = (1..=5).map(|times| vat.fits(times)).collect();
         assert_eq!(fits, [true, false, true, false, true]);
-        let most: Vec<_> = (1..=5)
-            .map(|limit| most_times(limit, |times| vat.fits(times)))
-            .collect();
+        let most: Vec<_> = (1..=5).map(|limit| up_to(limit, vat)).collect();
         assert_eq!(most, [1, 1, 1, 1, 3], "always halved the same way");
         let near = tolerant(0.0, Some(2.1), 1e-9);
         let vat = batch(near, 2.1, Some(0.1), Some(0.1));
-        assert_eq!(most_times(4, |times| vat.fits(times)), 4);
+        assert_eq!(up_to(4, vat), 4);
+    }
+
+    #[test]
+    fn beside_such_a_place_every_other_bounds_it_and_the_least_is_tried_where_halving_finds_less() {
+        let vat = batch(limits(0.0, Some(2.1)), 2.1, Some(0.1), Some(0.1));
+        assert_eq!(most(vat), 21, "all that is there");
+        let of =
+            |beside: AnyBatchAmounts| most_times(&[f64::batch(vat), beside], i64::MAX as u64, 1);
+        let syrup = batch(limits(0.0, None), 0.7, Some(0.1), None);
+        assert_eq!(
+            of(f64::batch(syrup)),
+            1,
+            "6 would fit, and halving passes it by"
+        );
+        assert_eq!(
+            of(i64::batch(batch(limits(0, None), 16, Some(1), None))),
+            16
+        );
+        assert_eq!(up_to(4, vat), 1);
+        assert_eq!(most_times(&[f64::batch(vat)], 4, 3), 3);
+        assert_eq!(
+            most_times(&[f64::batch(vat)], 4, 4),
+            1,
+            "4 times do not fit"
+        );
+    }
+
+    /// Past 2^53 the division is some steps out, and those are not gone through
+    /// one by one.
+    #[test]
+    fn it_takes_few_reckonings_whatever_the_number() {
+        let takes = |number, take| batch(limits(0.0, None), number, Some(take), None);
+        let surveyed = BatchAmountsAt {
+            at_least: Some(3_409_721_626_161_520.5),
+            ..takes(8_081_679_119_907_268.0, 0.000_776_196_898_258_947_8)
+        };
+        let whole = batch(limits(0, None), 1_000_000_000_000_000_000, Some(7), None);
+        let read = BatchAmountsAt {
+            read: Some(9e8),
+            ..takes(1e9, 1.0)
+        };
+        let put_back = batch(
+            limits(0, Some(1_000_000_000)),
+            500_000_000,
+            Some(1),
+            Some(3),
+        );
+        let cases: [(AnyBatchAmounts, usize); 10] = [
+            (f64::batch(read), 5),
+            (i64::batch(put_back), 5),
+            (f64::batch(takes(10.0, 1.0)), 5),
+            (f64::batch(takes(1e9, 1.0)), 5),
+            (
+                i64::batch(batch(limits(0, None), 1_000_000_000, Some(1), None)),
+                5,
+            ),
+            (f64::batch(takes(7e16, 0.3)), 24),
+            (f64::batch(takes(7e16, 0.7)), 24),
+            (f64::batch(takes(9e16, 0.3)), 24),
+            (i64::batch(whole), 24),
+            (f64::batch(surveyed), 24),
+        ];
+        for (place, few) in cases {
+            let asked = std::cell::Cell::new(0);
+            let fits = |place: &AnyBatchAmounts, times| {
+                asked.set(asked.get() + 1);
+                place.fits(times)
+            };
+            let times = most_times_judged(&[place], i64::MAX as u64, 1, &fits);
+            assert!(place.fits(times) && !place.fits(times + 1), "{place:?}");
+            assert!(asked.get() <= few, "{} for {place:?}", asked.get());
+            for limit in times.saturating_sub(20)..=times {
+                assert_eq!(most_times(&[place], limit, 1), limit, "{place:?}");
+            }
+        }
     }
 
     // ----- the story of one place -----
@@ -4121,20 +4407,18 @@ mod vectors {
             "times" => {
                 let places = case.list("places", |place| {
                     let mut at = Fields::of(place);
-                    let read = BatchAmountsAt::<Q> {
+                    let read = Q::batch(BatchAmountsAt {
                         standing: at.place().standing(),
                         take: at.some("take"),
                         put: at.some("put"),
                         read: at.some("read"),
                         at_least: at.some("at_least"),
-                    };
+                    });
                     at.end();
                     read
                 });
                 let limit = case.take("limit").as_u64().expect("a number of times");
-                json!(most_times(limit, |times| {
-                    places.iter().all(|place| place.fits(times))
-                }))
+                json!(most_times(&places, limit, 1))
             }
             "fixed_amount" => {
                 let limits = case.of_tolerance::<Q>();
@@ -4922,7 +5206,7 @@ mod properties {
                 read: None,
                 at_least: None,
             };
-            let most = |limit| most_times(limit, |times| place.fits(times));
+            let most = |limit| most_times(&[f64::batch(place)], limit, 1);
             let times = most(1_000_000_000_000);
             prop_assert!((times == 0 || place.fits(times)) && !place.fits(times + 1));
             prop_assert_eq!(most(times.min(3)), times.min(3));

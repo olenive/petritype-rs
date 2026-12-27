@@ -86,7 +86,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-use crate::amount_arcs::{AmountsFit, AnyAmountArc, CountedAmounts, Moves};
+use crate::amount_arcs::{Amounts, AmountsFit, AnyAmountArc, CountedAmounts, Moves};
 use crate::arc::Count;
 use crate::aside::{Aside, Marked, Marks, Walk};
 use crate::binding_function::GivenFor;
@@ -103,7 +103,7 @@ use crate::place::PlaceSlot;
 use crate::quantity_place::AnyAmount;
 use crate::sealed::{Answered, BindingInput, GuardInput};
 use crate::shared_answers::{Given, GivenPart, Part};
-use crate::transition::TransitionSlot;
+use crate::transition::{Batch, TransitionSlot};
 
 /// What one input arc chose, by position in its place's queue (its port's,
 /// for a window) as the marking stands before anything moves.
@@ -139,13 +139,16 @@ impl Chosen {
 /// A binding: what each input arc chose, in arc order, an inhibitor arc's
 /// [`Chosen::Nothing`] included, and what the firing moves at quantitative
 /// places.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Found {
     chosen: Vec<Chosen>,
     /// What it does at quantitative places, where its transition's binding
-    /// function gives an amount; `None` for any other, whose every firing does
-    /// what its arcs declare.
+    /// function gives an amount or a batch firing does the transition several
+    /// times; `None` for any other, whose every firing does what its arcs declare.
     pub(crate) moves: Option<Moves>,
+    /// How many times the firing does its transition: 1 for one that does not
+    /// fire in batches.
+    pub(crate) times: u64,
 }
 
 impl FromIterator<Chosen> for Found {
@@ -153,6 +156,7 @@ impl FromIterator<Chosen> for Found {
         Found {
             chosen: chosen.into_iter().collect(),
             moves: None,
+            times: 1,
         }
     }
 }
@@ -283,22 +287,15 @@ pub(crate) fn search_without_limits(
 ) -> Option<Found> {
     match transition.batch {
         None => Search::new(net, transition, busy, &Aside::default(), false, notes).run(),
-        Some(batch) => batch_binding(
-            &net.places,
-            transition,
-            &mut Aside::default(),
-            (false, batch.at_least),
-            |aside, first| {
-                Search::new(net, transition, busy, aside, false, notes)
-                    .held_to(first)
-                    .run()
-            },
-            |aside, arc, last| {
-                Search::new(net, transition, busy, aside, false, notes).left_by(arc, last)
-            },
-        )
-        .filter(|&(_, times)| times >= batch.at_least)
-        .map(|(found, _)| found),
+        Some(batch) => {
+            let amounts = transition.amounts.as_deref();
+            if amounts.is_some_and(|amounts| !amounts.least_is_met(&net.places, batch)) {
+                return None;
+            }
+            let (asked, within) = ((net, transition, busy), (false, batch.least()));
+            batch_binding(asked, &mut Aside::default(), within, notes)
+                .filter(|found| found.times >= batch.least())
+        }
     }
 }
 
@@ -325,23 +322,64 @@ pub(crate) fn search_setting_aside(
 ) -> Option<Found> {
     match transition.batch {
         None => Search::new(net, transition, busy, aside, true, notes).run(),
-        Some(batch) => batch_binding(
-            &net.places,
-            transition,
-            aside,
-            (true, batch.most()),
-            |aside, first| {
-                Search::new(net, transition, busy, aside, true, notes)
-                    .held_to(first)
-                    .run()
-            },
-            |aside, arc, last| {
-                Search::new(net, transition, busy, aside, true, notes).left_by(arc, last)
-            },
-        )
-        .filter(|&(_, times)| times >= batch.at_least)
-        .map(|(found, _)| found),
+        Some(batch) => {
+            let asked = (net, transition, busy);
+            let Some(amounts) = transition.amounts.as_deref() else {
+                return batch_binding(asked, aside, (true, batch.most()), notes)
+                    .filter(|found| found.times >= batch.least());
+            };
+            batch_of_amounts(asked, amounts, batch, aside, notes)
+        }
     }
+}
+
+/// [`search_setting_aside`] for a transition that fires in batches and moves
+/// `amounts`. How often its amounts fit is worked out first, from what stands at
+/// their places ([`Amounts::most_times`]), and is then the most: no search is
+/// made for it. Each amount is multiplied by the times found, once.
+///
+/// [`Amounts::most_times`]: crate::amount_arcs::Amounts::most_times
+fn batch_of_amounts(
+    asked: (&Net, &TransitionSlot, Busy),
+    amounts: &Amounts,
+    batch: Batch,
+    aside: &mut Aside,
+    notes: &RefCell<Notes>,
+) -> Option<Found> {
+    let (net, _, busy) = asked;
+    let waits = !busy.passes_over_reads();
+    let fit = |aside: &Aside, limit| {
+        let counted = aside.amounts();
+        amounts.most_times(&net.places, counted, waits, (limit, batch.least()))
+    };
+    let most = fit(aside, batch.most());
+    if most == 0 {
+        return None;
+    }
+    // Where tokens allow fewer times than the amounts, fewer still may be what
+    // fits at a place where rounding lets more fit and not so many.
+    let before = amounts.rounds().then(|| aside.before_a_batch());
+    let mut found = batch_binding(asked, aside, (true, most), notes)?;
+    if let Some(before) = before
+        && found.times < most
+    {
+        let times = fit(aside, found.times);
+        if times < found.times {
+            aside.put_back(before);
+            if times == 0 {
+                return None;
+            }
+            // The same tokens as before, up to those of the last time that fits.
+            found = batch_binding(asked, aside, (true, times), notes)?;
+        }
+    }
+    if found.times < batch.least() {
+        return None;
+    }
+    if found.times > 1 {
+        found.moves = Some(amounts.of_times(found.times));
+    }
+    Some(found)
 }
 
 /// How many tokens the arc of every token at `arc` of `transition`, a
@@ -376,12 +414,15 @@ pub(crate) fn accepted_beside(
         .count()
 }
 
-/// The binding of a batch firing of `transition`, and its `times`: the
-/// search made again and again, `search` handed what is set aside and, for
-/// a later time, the first time's binding: each time with the tokens the
+/// The binding of a batch firing of `transition`, a transition of `net`, with
+/// its times: the search made again and again, for
+/// a later time held to the first time's binding: each time with the tokens the
 /// times before it take set aside and, where `limits`, the room they need
 /// reserved, beside what `aside` sets aside already, up to `most` times;
-/// the tokens stay set aside in it, the room does not.
+/// the tokens stay set aside in it, the room does not. Where no arc takes a
+/// token every time is a binding as the first is, and no search is made after
+/// it: the times are `most`, or as many as the places it puts tokens into have
+/// room for. What it does at quantitative places the caller judges and adds.
 /// Each arc that takes a number takes the tokens of every time, the first
 /// time's first; a read arc reads the first time's tokens, which every
 /// later time is held to; a survey arc beside an arc that takes reads what
@@ -391,15 +432,26 @@ pub(crate) fn accepted_beside(
 /// count of batch firings, whose first is found already, a survey's tokens
 /// are left out.
 fn batch_binding(
-    places: &[PlaceSlot],
-    transition: &TransitionSlot,
+    (net, transition, busy): (&Net, &TransitionSlot, Busy),
     aside: &mut Aside,
-    (limits, most): (bool, u32),
-    search: impl Fn(&Aside, Option<&Found>) -> Option<Found>,
-    rest: impl Fn(&Aside, usize, &Found) -> Chosen,
-) -> Option<(Found, u32)> {
+    (limits, most): (bool, u64),
+    notes: &RefCell<Notes>,
+) -> Option<Found> {
+    let places = &net.places[..];
+    let search = |aside: &Aside, first: Option<&Found>| {
+        let search = Search::new(net, transition, busy, aside, limits, notes);
+        search.held_to(first).run()
+    };
     let one_of_several = aside.is_counting();
-    let first = search(aside, None)?;
+    let mut first = search(aside, None)?;
+    if !transition.inputs.iter().any(|(_, kind)| kind.consumes()) {
+        first.times = if limits && transition.limited {
+            crate::limits::times_with_room(places, transition, aside.reserved(), most)
+        } else {
+            most
+        };
+        return Some(first);
+    }
     let reserved = aside.reserved().to_vec();
     aside.counting();
     let mut whole = first.clone();
@@ -448,7 +500,7 @@ fn batch_binding(
     for (arc, chosen) in whole.iter_mut().enumerate() {
         if reads_the_rest_of_a_batch(transition, arc) {
             *chosen = if times > 1 && !one_of_several && listed_last(transition, arc) {
-                rest(aside, arc, &last)
+                Search::new(net, transition, busy, aside, limits, notes).left_by(arc, &last)
             } else {
                 last[arc].clone()
             };
@@ -463,7 +515,8 @@ fn batch_binding(
             *chosen = Chosen::Many(vec![(at, token)]);
         }
     }
-    Some((whole, times))
+    whole.times = times;
+    Some(whole)
 }
 
 /// Whether the arc at `arc` of `transition` is a survey arc whose tokens no
@@ -477,26 +530,6 @@ fn listed_last(transition: &TransitionSlot, arc: usize) -> bool {
         && transition.binding.is_none()
         && !(transition.asked.iter()).any(|asked| asked.arcs().any(|named| named == arc))
         && (transition.filters[arc].as_ref()).is_none_or(|filter| filter.over_all().is_none())
-}
-
-/// How many times the firing whose binding is `found` does `transition`:
-/// its `times` for a transition that fires in batches, read off the first
-/// arc that takes a number, and 1 for any other.
-pub(crate) fn times_of(transition: &TransitionSlot, found: &[Chosen]) -> u32 {
-    if transition.batch.is_none() {
-        return 1;
-    }
-    transition
-        .inputs
-        .iter()
-        .zip(found)
-        .find_map(|(&(_, kind), chosen)| match (kind.does, kind.count) {
-            (crate::arc::Does::Take, Count::Number(n)) if n > 0 => {
-                Some(crate::limits::chosen_count(chosen) / n)
-            }
-            _ => None,
-        })
-        .unwrap_or(1)
 }
 
 /// The binding of the first time of the batch firing whose binding is
@@ -650,9 +683,9 @@ impl<'s> Search<'s> {
             aside,
             limits,
             limited: limits && transition.limited,
-            amounts_fit: transition
-                .amounts
-                .as_deref()
+            // A batch firing's are judged for all its times by who counts them.
+            amounts_fit: (transition.amounts.as_deref())
+                .filter(|_| transition.batch.is_none())
                 .map_or(AmountsFit::Fit, |amounts| {
                     amounts
                         .as_declared()
@@ -2956,7 +2989,7 @@ mod tests {
     /// The enabling degree of the net's one transition and the times of the
     /// firing it would launch, and how many tokens the searches that count
     /// them looked at.
-    fn counted(net: &Net) -> ((u32, u32), u64) {
+    fn counted(net: &Net) -> ((u32, u64), u64) {
         let slot = &net.transitions[0];
         let notes = RefCell::default();
         let launch =
@@ -2965,7 +2998,7 @@ mod tests {
         let (degree, fault) = net.degree_now(0, Some(&launch), &notes);
         assert!(fault.is_none(), "nothing fails");
         let looks = notes.borrow().looks;
-        ((degree, times_of(slot, &launch)), looks)
+        ((degree, launch.times), looks)
     }
 
     /// How many tokens the searches looked at that `token_in_use` made to
@@ -3283,11 +3316,12 @@ mod tests {
             ),
         ];
         let mut grown = Vec::new();
+        let whole = |(degree, times): (u32, u32)| (degree, u64::from(times));
         for (case, net, expected) in cases {
             let (answer, once) = counted(&net(150));
-            assert_eq!(answer, expected(150), "{case}");
+            assert_eq!(answer, whole(expected(150)), "{case}");
             let (answer, twice) = counted(&net(300));
-            assert_eq!(answer, expected(300), "{case}");
+            assert_eq!(answer, whole(expected(300)), "{case}");
             assert!(once >= 75, "{case}: looks are counted, {once}");
             if 2 * twice > 5 * once {
                 grown.push(format!("{case}: {once} looks at 150, {twice} at 300"));

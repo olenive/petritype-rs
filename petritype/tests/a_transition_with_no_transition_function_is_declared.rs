@@ -115,17 +115,13 @@ fn what_it_waits_for_when_it_fires_and_which_fires_first_are_its_own_to_declare(
 }
 
 #[test]
-fn a_batch_transition_with_none_is_refused_as_any_that_moves_an_amount() {
+fn a_batch_transition_that_moves_an_amount_may_have_none() {
     let mut b = NetBuilder::new();
     let well = b.quantitative_place::<i64>("Well");
     b.transition_no_function("Pump")
         .amount_arc(well.take(1).named("water"))
         .batch();
-    assert_eq!(
-        refusal(b),
-        "transition \"Pump\" fires in batches, but input arc \"water\" moves an amount; an amount \
-         on a batch transition is not built yet"
-    );
+    assert!(b.build().is_ok());
 }
 
 #[test]

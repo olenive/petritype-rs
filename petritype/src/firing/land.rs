@@ -46,7 +46,7 @@ struct Landing {
     carried: Vec<bool>,
     /// For a batch firing, its times: each output arc's fixed numbers
     /// count that many times over.
-    times: Option<u32>,
+    times: Option<u64>,
     /// What it does at quantitative places, as its first moment had it.
     moves: Option<crate::amount_arcs::Moves>,
     /// Where its outcome is kept for the program.
@@ -1184,7 +1184,7 @@ impl Net {
         // as many as an arc took in the whole firing.
         let times = firing.times.unwrap_or(1);
         let amount = |amount: Amount| match amount {
-            Amount::Number(number) => number.saturating_mul(times),
+            Amount::Number(number) => crate::limits::of_times(number, times),
             Amount::Took(arc) => took(arc),
         };
         for (arc, (rule, &produced)) in slot.output_rules.iter().zip(&produced).enumerate() {

@@ -67,7 +67,7 @@ pub enum Entry {
             feature = "serde",
             serde(default, skip_serializing_if = "Option::is_none")
         )]
-        times: Option<u32>,
+        times: Option<u64>,
     },
     /// A firing launched, its tokens taken: [`Event::Launched`].
     Launched {
@@ -96,7 +96,7 @@ pub enum Entry {
             feature = "serde",
             serde(default, skip_serializing_if = "Option::is_none")
         )]
-        times: Option<u32>,
+        times: Option<u64>,
     },
     /// A firing landed: [`Event::Landed`].
     Landed {

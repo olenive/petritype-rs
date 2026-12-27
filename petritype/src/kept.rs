@@ -77,6 +77,7 @@ use crate::clock::SystemTime;
 use crate::deep::Busy;
 use crate::error::{NotEnabledReason, SelectionFailed, SelectionFault};
 use crate::filter_answers::FilterAnswers;
+use crate::guard::AskedInput;
 use crate::ids::{PlaceId, TokenId, TransitionId};
 use crate::net::Net;
 use crate::priority::PriorityInfo;
@@ -1392,11 +1393,29 @@ impl Net {
             PriorityInfo::Number(number) => *number,
             PriorityInfo::Function(function) => {
                 // Of a batch firing, the first time's binding.
-                let binding = crate::search::first_time(slot, binding);
+                let (whole, binding) = (binding, crate::search::first_time(slot, binding));
                 let asked = &slot.priority_asked;
                 let counted = crate::amount_arcs::CountedAmounts::default();
-                let amounts =
-                    amounts_handed(&self.places, slot, asked, &counted, binding.moves.as_ref());
+                let handed_by = |moves: Option<&crate::amount_arcs::Moves>| {
+                    amounts_handed(&self.places, slot, asked, &counted, moves)
+                };
+                let mut amounts = handed_by(binding.moves.as_ref());
+                if whole.times > 1
+                    && let Some(of_the_slot) = slot.amounts.as_deref()
+                {
+                    // A survey hands what every time leaves, as an arc that reads
+                    // all does.
+                    let every_time = handed_by(whole.moves.as_ref());
+                    let arcs = asked.iter().filter_map(|asked| match asked {
+                        AskedInput::Amount(arc) => Some(*arc),
+                        _ => None,
+                    });
+                    for (at, arc) in arcs.enumerate() {
+                        if of_the_slot.surveys(arc) {
+                            amounts[at] = every_time[at];
+                        }
+                    }
+                }
                 self.kept.shared_answers.once(
                     function.id(),
                     works,
@@ -1497,10 +1516,9 @@ impl Net {
             }
             if slot.limited {
                 let counts: Vec<u32> = found.iter().map(crate::limits::chosen_count).collect();
-                let times = crate::search::times_of(slot, &found);
                 let reserved = aside.reserved();
                 if let Ok(reserving) =
-                    crate::limits::reservation(&self.places, slot, &counts, reserved, times)
+                    crate::limits::reservation(&self.places, slot, &counts, reserved, found.times)
                 {
                     nothing &= reserving.is_empty();
                     aside.reserve(&reserving);

@@ -1710,7 +1710,7 @@ fn build_core_fixture(
                   _shared: &u32,
                   info: petritype::FiringInfo|
                   -> Result<(Vec<PassOn<u32>>,), PlannedFailure> {
-                assert_eq!(info.times(), Some(items.len() as u32));
+                assert_eq!(info.times(), Some(items.len() as u64));
                 match h5.park(info.id()) {
                     FunctionAction::Fail => Err(PlannedFailure("batch fail")),
                     _ => Ok((items.into_iter().map(Lent::pass_on).collect(),)),
@@ -2220,7 +2220,7 @@ fn build_tries_fixture(orders_seed: &[u32], hold_seed: &[u32]) -> TriesFixture {
             move |items: Vec<Lent<u32>>,
                   info: petritype::FiringInfo|
                   -> Result<(Vec<PassOn<u32>>,), PlannedFailure> {
-                assert_eq!(info.times(), Some(items.len() as u32));
+                assert_eq!(info.times(), Some(items.len() as u64));
                 let ok = q3
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

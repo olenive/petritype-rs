@@ -19,7 +19,7 @@ use crate::place::{PlaceSlot, is_read};
 use crate::priority::Offered;
 use crate::sealed::GuardInput;
 use crate::search::{Found, search_setting_aside, search_without_limits};
-use crate::transition::{TransitionSlot, UnderWay};
+use crate::transition::{Batch, TransitionSlot, UnderWay};
 use crate::waits::Gate;
 
 use super::in_flight::Outranker;
@@ -1345,11 +1345,11 @@ impl Net {
         let index = transition.0 as usize;
         let slot = &self.transitions[index];
         let oldest = self.kept_enabling(index)?;
+        // Of a batch firing, what its least takes.
         let amount = || {
-            slot.amounts
-                .as_deref()?
-                .as_declared()
-                .being_read(&self.places)
+            let amounts = slot.amounts.as_deref()?;
+            let least = amounts.of_times(slot.batch.map_or(1, Batch::least));
+            amounts.of_a_firing(&least).being_read(&self.places)
         };
         let mut used = self.arcs_in_use(slot, &oldest);
         if used.len() > 1 || !used.is_empty() && amount().is_some() {
@@ -1539,8 +1539,13 @@ impl Net {
             Some(search_without_limits(self, slot, Busy::enabling(), notes)?)
         };
         let moves = found.as_ref().and_then(|found| found.moves.as_ref());
-        let moving = amounts.of_a_firing(moves.unwrap_or(amounts.moves()));
-        let Some(short) = moving.held_back(&self.places) else {
+        let short = match slot.batch {
+            Some(batch) => amounts.batch_held_back(&self.places, batch),
+            None => amounts
+                .of_a_firing(moves.unwrap_or(amounts.moves()))
+                .held_back(&self.places),
+        };
+        let Some(short) = short else {
             return self.held_back_by_tokens(slot, notes);
         };
         if found.is_none() {
@@ -1574,13 +1579,7 @@ impl Net {
         let found = search_without_limits(self, slot, Busy::enabling(), notes)?;
         let input = |arc: usize| slot.input_names[arc].clone();
         Some(
-            match held_back(
-                &self.places,
-                slot,
-                &found,
-                &self.held_room(),
-                crate::search::times_of(slot, &found),
-            )? {
+            match held_back(&self.places, slot, &found, &self.held_room(), found.times)? {
                 Unfit::AtMost {
                     arc,
                     place,

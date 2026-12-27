@@ -73,3 +73,24 @@ fn a_batch_transition_draws_a_row_for_its_bounds() {
     }
     assert_eq!(text, dot(&net.snapshot().expect("a snapshot")));
 }
+
+/// An arc of a fixed amount draws the amount of one time.
+#[test]
+fn an_arc_of_an_amount_of_a_batch_transition_draws_the_amount_of_one_time() {
+    let mut b = NetBuilder::new();
+    let vat = b.quantitative_place::<i64>("Vat");
+    b.seed_amount(vat, 50);
+    let crates = b.quantitative_place::<i64>("Crates");
+    b.transition("Bottle", (), (), || ())
+        .amount_arc(vat.take(3).named("syrup"))
+        .amount_arc(crates.put(2).named("crate"))
+        .batch_at_least(5)
+        .batch_at_most(10);
+    let text = dot(&b.build().expect("the net builds"));
+    let taking = lines_for(&text, "p0 -> t0 ")[0];
+    assert!(taking.contains("taillabel=\"3\""), "{taking}");
+    let putting = lines_for(&text, "t0 -> p1 ")[0];
+    assert!(putting.contains("headlabel=\"2\""), "{putting}");
+    let node = lines_for(&text, "t0 ")[0];
+    assert!(node.contains("label=\"Bottle\\nbatch 5..10\""), "{node}");
+}

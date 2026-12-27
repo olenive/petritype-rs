@@ -204,9 +204,10 @@ fn a_binding_function_of_another_shape_and_a_batch_are_refused() {
         |_: Vec<Lent<u32>>| (1,),
     )
     .batch();
-    let said = refusal(b.build());
-    assert!(
-        said.ends_with("an amount on a batch transition is not built yet"),
-        "{said}"
+    assert_eq!(
+        refusal(b.build()),
+        "output arc \"mix\" of transition \"Pour\" on place \"Vat\": it leaves its amount to the \
+         transition function, and a batch transition moves fixed amounts, each multiplied by its \
+         times: declare a number, put(2)"
     );
 }

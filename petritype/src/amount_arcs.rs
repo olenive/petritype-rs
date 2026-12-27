@@ -48,17 +48,18 @@ use crate::net::Net;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::{ErasedToken, PlaceSlot};
 use crate::quantity::{
-    AmountMoved, ChosenBy, LeavesTooLittle, LimitRead, NamedAmountAt, Quantity, QuantityBound,
-    QuantityHeldBack, QuantityHold, QuantityLimits, QuantityStanding, QuantityTotals,
-    as_much_as_fits, declared_amount, declared_inhibitor, declared_least, declared_limits,
-    declared_read, larger, leaves_too_little, moves_nothing, passed_limit, rounding_words,
-    settled_number, waits_for_a_read,
+    AmountMoved, AnyBatchAmounts, BatchAmountsAt, ChosenBy, LeavesTooLittle, LimitRead,
+    NamedAmountAt, Quantity, QuantityBound, QuantityHeldBack, QuantityHold, QuantityLimits,
+    QuantityStanding, QuantityTotals, as_much_as_fits, declared_amount, declared_inhibitor,
+    declared_least, declared_limits, declared_read, each_time_and_at_the_least, larger,
+    leaves_too_little, most_times, moves_nothing, passed_limit, rounding_words, settled_number,
+    waits_for_a_read,
 };
 use crate::quantity_place::{
     AnyAmount, AnyLevel, AnyQuantity, HeldFrom, QuantityKind, QuantityPlace, place_words,
 };
 use crate::sealed::{ArcSealed, Gives, Handed};
-use crate::transition::{ArgSource, TransitionBuilder, TransitionSlot};
+use crate::transition::{ArgSource, Batch, TransitionBuilder, TransitionSlot};
 use crate::wiring::Extract;
 
 // ----- what a designer writes -----------------------------------------------------
@@ -1098,6 +1099,45 @@ enum Short<Q: Quantity> {
 }
 
 impl<Q: AmountSealed> AmountAt<Q> {
+    /// This as a batch firing of `times` times moves it: what is taken and what
+    /// is put multiplied once, and what is read as it is. Past the range it is
+    /// the end of it.
+    fn of_times(mut self, times: u64) -> Self {
+        let whole = |arc: Option<(Q, usize)>| {
+            arc.map(|(amount, arc)| (Q::within(amount.multiplied(times)), arc))
+        };
+        (self.take, self.put) = (whole(self.take), whole(self.put));
+        self.settle(&[]);
+        self
+    }
+
+    /// What one time of a batch firing does here, beside the firings `ahead`,
+    /// for the most times to be worked out from; `None` where an inhibitor arc is
+    /// not met. With `waits` what other firings read holds nothing back.
+    fn of_a_batch(
+        &self,
+        places: &[PlaceSlot],
+        ahead: Option<&AnyTotals>,
+        waits: bool,
+    ) -> Option<AnyBatchAmounts> {
+        let mut standing = self.standing(places, ahead);
+        let inhibitor = self.inhibitor;
+        if inhibitor.is_some_and(|amount| standing.judge_inhibitor(amount).is_some()) {
+            return None;
+        }
+        if waits {
+            standing.reading = None;
+        }
+        let (take, read) = self.own();
+        Some(Q::batch(BatchAmountsAt {
+            standing,
+            take,
+            put: self.put.map(|(put, _)| put),
+            read,
+            at_least: self.at_least,
+        }))
+    }
+
     /// Takes, for each amount its arcs name, what the binding function `gave`.
     fn settle(&mut self, gave: &[AnyAmount]) {
         let given = |named: Option<(usize, usize)>| {
@@ -1743,6 +1783,11 @@ impl Amounts {
         }
     }
 
+    /// Whether the arc at `arc` is a survey arc.
+    pub(crate) fn surveys(&self, arc: usize) -> bool {
+        self.arcs[arc].does == AmountArcDoes::Survey
+    }
+
     /// Whether the arc named `name` is an inhibitor arc, which hands nothing.
     pub(crate) fn inhibits(&self, name: &str) -> bool {
         let inhibitor = |arc: &DeclaredAmount| arc.does == AmountArcDoes::Inhibit;
@@ -1770,6 +1815,73 @@ impl Amounts {
             AmountArcDoes::Put => return None,
         };
         Some(ArcKind { does, count })
+    }
+}
+
+/// A batch firing.
+impl Amounts {
+    /// What a batch firing of `times` times does: each take and each put
+    /// multiplied once. A read, a survey and an inhibitor arc act once.
+    pub(crate) fn of_times(&self, times: u64) -> Moves {
+        if times == 1 {
+            return self.at.clone();
+        }
+        let whole = |at: &AnyAmountAt| match at {
+            AnyAmountAt::Whole(at) => AnyAmountAt::Whole(at.of_times(times)),
+            AnyAmountAt::Real(at) => AnyAmountAt::Real(at.of_times(times)),
+        };
+        Moves(self.at.0.iter().map(whole).collect())
+    }
+
+    /// The most times, up to `limit`, that a batch firing fits its quantitative
+    /// places beside the firings `counted` ([`most_times`]); 0 where not even
+    /// `least` times do, or where an inhibitor arc is not met. With `waits` what
+    /// other firings read holds nothing back.
+    pub(crate) fn most_times(
+        &self,
+        places: &[PlaceSlot],
+        counted: &CountedAmounts,
+        waits: bool,
+        (limit, least): (u64, u64),
+    ) -> u64 {
+        let of = |(index, at): (usize, &AnyAmountAt)| of_its_type!(at, at => at.of_a_batch(places, counted.0.get(index), waits));
+        let there: Option<Vec<AnyBatchAmounts>> = self.at.0.iter().enumerate().map(of).collect();
+        let times = there.map_or(0, |there| most_times(&there, limit, least));
+        if times < least { 0 } else { times }
+    }
+
+    /// Whether an arc of a real place takes from it and another puts into it,
+    /// where rounding may let more times of a batch firing fit and fewer not.
+    pub(crate) fn rounds(&self) -> bool {
+        let rounds = |at: &AnyAmountAt| match at {
+            AnyAmountAt::Real(at) => at.take.is_some() && at.put.is_some(),
+            AnyAmountAt::Whole(_) => false,
+        };
+        self.at.0.iter().any(rounds)
+    }
+
+    /// What holds a batch firing of the least of `batch` back, told with the
+    /// amounts of that firing, or `None` where it fits, or where one of more times
+    /// does. What other firings read holds nothing back.
+    pub(crate) fn batch_held_back(
+        &self,
+        places: &[PlaceSlot],
+        batch: Batch,
+    ) -> Option<NotEnabledReason> {
+        let least = self.of_times(batch.least());
+        let short = self.of_a_firing(&least).held_back(places)?;
+        let bounds = (batch.most(), batch.least());
+        let more = self.most_times(places, &CountedAmounts::default(), true, bounds);
+        (more == 0).then_some(short)
+    }
+
+    /// Whether what a batch firing of the least of `batch` reads, surveys and is
+    /// inhibited by is met, whatever it takes and puts: where it is not there is
+    /// no binding, whatever the limits.
+    pub(crate) fn least_is_met(&self, places: &[PlaceSlot], batch: Batch) -> bool {
+        let least = self.of_times(batch.least());
+        let counted = CountedAmounts::default();
+        self.of_a_firing(&least).fit(places, &counted, true) != AmountsFit::NotMet
     }
 }
 
@@ -2333,7 +2445,7 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
         for (at, arc) in (arcs.enumerate()).filter(|(_, arc)| arc.does.way() == way) {
             let kind = places[arc.place.0 as usize].meta.quantity;
             let kind = kind.expect(HOLDS_A_NUMBER);
-            let refused = settled(arc, places, stands);
+            let refused = settled(arc, places, slot.batch, stands);
             let told = |reason| format!("{}: {reason}", said(way, &arc.name, arc.place));
             let refused = match refused {
                 Ok(()) => {
@@ -2357,9 +2469,17 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
         }
     }
     let arcs = amounts.as_ref().map_or(&[][..], |amounts| &amounts.arcs);
+    if slot.batch.is_some() {
+        found.extend(refused_on_a_batch(slot, arcs));
+        named.clear(); // no function gives them
+    }
     found.extend(refused_arguments(slot, arcs, places, &said));
     found.extend(refused_at_one_place(slot, arcs, places, &unsound));
-    let all_named = amounts.as_ref().map_or(&[][..], |amounts| &amounts.named);
+    let all_named = match &amounts {
+        // No function gives an amount to a batch firing.
+        Some(amounts) if slot.batch.is_none() => &amounts.named[..],
+        _ => &[],
+    };
     found.extend(refused_amounts(slot, (arcs, all_named), params));
     for named in &named {
         found.extend(refused_gift(slot, named, arcs, places));
@@ -2368,21 +2488,6 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
         found.extend(shared.map(|broken| broken.why));
     }
     found.extend(refused_names(slot, arcs, places));
-    if slot.batch.is_some() && !arcs.is_empty() {
-        let (inputs, outputs): (Vec<_>, Vec<_>) = arcs.iter().partition(|arc| arc.does.is_input());
-        let named = inputs.iter().chain(&outputs);
-        let named = named.map(|arc| format!("{} arc {:?}", arc.does.way(), arc.name));
-        let named: Vec<String> = named.collect();
-        let moves = inputs.iter().all(|arc| arc.does == AmountArcDoes::Take);
-        found.push(format!(
-            "transition {:?} fires in batches, but {} {}{} an amount; an amount on a batch \
-             transition is not built yet",
-            slot.name,
-            named.join(", "),
-            if moves { "move" } else { "declare" },
-            if named.len() == 1 { "s" } else { "" }
-        ));
-    }
     if found.is_empty()
         && let Some(amounts) = &mut amounts
     {
@@ -2390,6 +2495,65 @@ fn settle(slot: &mut TransitionSlot, places: &[PlaceSlot], params: &[ParamSlot])
     }
     slot.amounts = amounts;
     found
+}
+
+/// Why the batch transition `slot`, whose arcs on quantitative places are
+/// `arcs`, may not name their amounts, told with the refusal of its binding
+/// function where it has one, or name one of them in its guard. A standard guard
+/// that pairs such an arc by its key is refused as the arc is settled, since an
+/// amount has no key.
+fn refused_on_a_batch(slot: &TransitionSlot, arcs: &[DeclaredAmount]) -> Vec<String> {
+    let fires = format!("transition {:?} fires in batches, and", slot.name);
+    let mut found = Vec::new();
+    let naming = arcs.iter().filter(|arc| arc.amount_name().is_some());
+    let (inputs, outputs): (Vec<_>, Vec<_>) = naming.partition(|arc| arc.does.is_input());
+    let named = inputs.iter().chain(&outputs);
+    let named: Vec<String> = named.map(|arc| way_words(arc)).collect();
+    if !named.is_empty() {
+        let binding = crate::binding_function::refused_on_batch(slot);
+        found.extend(binding.map(|refusal| refusal.sentence(Some(&slot.name))));
+        found.push(format!(
+            "{fires} {} {} amount: a batch firing moves what each arc declares, multiplied by its \
+             times, and no binding function gives it an amount. Declare a number, take(n) or \
+             put(n)",
+            named.join(" and "),
+            if named.len() == 1 {
+                "names its"
+            } else {
+                "name their"
+            }
+        ));
+    }
+    let Some(guard) = &slot.guard else {
+        return found;
+    };
+    let mut asked = None;
+    guard.visit(&mut |part| {
+        let crate::guard::GuardInfo::Function(function) = part else {
+            return;
+        };
+        let of_an_amount = |name: &&String| {
+            let mut arcs = arcs.iter();
+            arcs.any(|arc| arc.name == **name && arc.does.is_input())
+        };
+        let arc = function.asks().iter().find(of_an_amount);
+        asked = asked.or(arc.map(|arc| (function.name(), arc)));
+    });
+    found.extend(asked.map(|(guard, arc)| {
+        format!(
+            "{fires} its guard {guard:?} names input arc {arc:?}, of an amount: a guard is asked \
+             of each time of a batch firing on its own, and what it would be handed of an amount \
+             there is not settled. Declare at_least on an arc that surveys the place, or a minimum \
+             on the place"
+        )
+    }));
+    found
+}
+
+/// Whether an arc of `slot` takes an amount.
+pub(crate) fn takes_an_amount(slot: &TransitionSlot) -> bool {
+    let mut arcs = slot.amounts.iter().flat_map(|amounts| &amounts.arcs);
+    arcs.any(|arc| arc.does == AmountArcDoes::Take)
 }
 
 /// Why `slot`, which has no transition function, needs one: it moves no
@@ -2425,20 +2589,23 @@ fn refused_with_no_function(
 
 /// Settles the numbers of `arc` as its place keeps them, each limit that is a
 /// net parameter as `value` gives it, or tells every reason it may not declare
-/// them, in words.
+/// them, in words. What a batch transition takes and puts is judged at its
+/// least: `batch`.
 fn settled<'v>(
     arc: &mut DeclaredAmount,
     places: &[PlaceSlot],
+    batch: Option<Batch>,
     value: impl Fn(&str) -> Option<(&'v dyn Any, &'static str)> + Copy,
 ) -> Result<(), Vec<String>> {
     fn of<Q: Quantity>(
         does: AmountArcDoes,
         (place, limits): (&str, &QuantityLimits<Q>),
         amount: Q,
+        least: u64,
     ) -> Result<AnyAmount, Vec<String>> {
         let settled = match does {
-            AmountArcDoes::Take => declared_amount(place, limits, amount, false),
-            AmountArcDoes::Put => declared_amount(place, limits, amount, true),
+            AmountArcDoes::Take => declared_amount(place, limits, amount, false, least),
+            AmountArcDoes::Put => declared_amount(place, limits, amount, true, least),
             AmountArcDoes::Read => declared_read(place, limits, amount),
             AmountArcDoes::Inhibit => declared_inhibitor(place, limits, amount),
             AmountArcDoes::Survey => declared_least(limits, amount),
@@ -2451,18 +2618,29 @@ fn settled<'v>(
              \"extent\", which a binding function gives"
         )]);
     }
+    let slot = &places[arc.place.0 as usize];
+    if batch.is_some() && arc.is_left() {
+        let example = match slot.meta.quantity.expect(HOLDS_A_NUMBER) {
+            QuantityKind::Whole => "2",
+            QuantityKind::Real => "2.0",
+        };
+        return Err(vec![format!(
+            "it leaves its amount to the transition function, and a batch transition moves fixed \
+             amounts, each multiplied by its times: declare a number, put({example})"
+        )]);
+    }
     if let Some(chosen) = &mut arc.chosen {
         chosen.stand = limits_as_they_stand(chosen, (arc.does, arc.place), places, value)?;
         return Ok(());
     }
-    let slot = &places[arc.place.0 as usize];
+    let least = batch.map_or(1, Batch::least);
     let name = &slot.meta.name;
     arc.amount = match (slot.quantity.as_deref(), arc.amount) {
         (Some(AnyQuantity::Whole(place)), Some(AnyAmount::Whole(amount))) => {
-            Some(of(arc.does, (name, place.limits()), amount)?)
+            Some(of(arc.does, (name, place.limits()), amount, least)?)
         }
         (Some(AnyQuantity::Real(place)), Some(AnyAmount::Real(amount))) => {
-            Some(of(arc.does, (name, place.limits()), amount)?)
+            Some(of(arc.does, (name, place.limits()), amount, least)?)
         }
         (Some(_), None) => None,
         _ => unreachable!("a handle names a place of its own type"),
@@ -3027,7 +3205,7 @@ fn refused_at_one_place(
                 AmountArcDoes::Survey,
             ]
             .map(of_kind);
-            let said = (&*slot.name, &*on);
+            let said = (&*slot.name, &*on, slot.batch.map_or(1, Batch::least));
             found.extend(match places[place.0 as usize].quantity.as_deref() {
                 Some(AnyQuantity::Whole(at)) => too_much(said, at, [taking, reading, surveying]),
                 Some(AnyQuantity::Real(at)) => too_much(said, at, [taking, reading, surveying]),
@@ -3039,9 +3217,10 @@ fn refused_at_one_place(
 }
 
 /// Why the arcs of the transition named `transition` that take, read and survey
-/// `at`, `on` in words, one of each or none, may not stand there together.
+/// `at`, `on` in words, one of each or none, may not stand there together. A
+/// batch transition is judged at the least of its times, `least`.
 fn too_much<Q: Quantity>(
-    (transition, on): (&str, &str),
+    (transition, on, least): (&str, &str, u64),
     at: &QuantityPlace<Q>,
     arcs: [Option<&DeclaredAmount>; 3],
 ) -> Option<String> {
@@ -3050,17 +3229,24 @@ fn too_much<Q: Quantity>(
     let text = |number: Option<Q>| number.map_or_else(String::new, Q::text);
     let [taking, reading, surveying] = arcs.map(|arc| arc.map_or("", |arc| &arc.name));
     let capacity = at.limits().top().text();
+    let whole = take.map(|take| Q::within(take.multiplied(least)));
+    let (each, of_the_least) = match take {
+        Some(take) if least > 1 => (
+            format!("{},", each_time_and_at_the_least(take, least)),
+            format!(" at its least of {least} times"),
+        ),
+        _ => (text(take), String::new()),
+    };
     Some(
-        match leaves_too_little(at.limits(), take, read, at_least)? {
+        match leaves_too_little(at.limits(), whole, read, at_least)? {
             LeavesTooLittle::ForTheRead => format!(
-                "transition {transition:?} takes {} and reads {} at {on}, along arcs {taking:?} and \
+                "transition {transition:?} takes {each} and reads {} at {on}, along arcs {taking:?} and \
              {reading:?}, more than the capacity {capacity} in all: no firing could do both",
-                text(take),
                 text(read)
             ),
             LeavesTooLittle::ForTheSurvey(left) => format!(
                 "transition {transition:?} surveys at least {} at {on}, along arc {surveying:?}, where \
-             its other arcs there leave no more than {} of the capacity {capacity}: no firing \
+             its other arcs there leave no more than {} of the capacity {capacity}{of_the_least}: no firing \
              could do both",
                 text(at_least),
                 left.text()

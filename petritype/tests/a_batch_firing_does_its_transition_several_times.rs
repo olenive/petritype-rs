@@ -112,7 +112,7 @@ fn react_in<'b>(b: &'b mut NetBuilder, places: &Places) -> petritype::Transition
 }
 
 /// The `times` each firing told at its first moment, in order.
-fn times_told(net: &mut Net) -> Vec<Option<u32>> {
+fn times_told(net: &mut Net) -> Vec<Option<u64>> {
     net.drain_events()
         .filter_map(|event| match event {
             Event::Launched {
@@ -423,7 +423,7 @@ type Pairs = Arc<Mutex<Vec<(Vec<String>, Vec<String>)>>>;
 type Loaded = (Vec<String>, String);
 
 /// What one try was handed: the values of `h` and of `o`, and its `times`.
-type Try = (Vec<u32>, Vec<u32>, Option<u32>);
+type Try = (Vec<u32>, Vec<u32>, Option<u64>);
 
 /// Places keyed by `zone`, the part of a value before its `-`.
 fn zoned(b: &mut NetBuilder, name: &str, values: &[&str]) -> PlaceRef<String> {
@@ -1117,9 +1117,9 @@ fn what_a_batch_transition_cannot_declare_is_refused_when_built() {
     let none = b.build().expect_err("refused");
     assert_eq!(
         none.to_string(),
-        "transition \"Look\" fires in batches, and takes no number of tokens: a batch firing does \
-         the transition as many times as its arcs that take a number find tokens, so declare one, \
-         a TakeArc with list_of"
+        "transition \"Look\" fires in batches, and takes no number of tokens and no amount: its \
+         times are counted in the tokens or the amounts each time takes, so declare an arc that \
+         takes a number, a TakeArc with list_of, or a fixed amount, take(n) on the place's handle"
     );
     assert_eq!(batch_refusal(none).0, None);
 
@@ -1510,7 +1510,7 @@ fn a_priority_is_asked_of_the_first_time() {
 fn a_function_that_asks_for_its_firing_reads_times() {
     let mut b = NetBuilder::new();
     let places = lab_places(&mut b, 100, 3, 6);
-    let seen: Arc<Mutex<Vec<Option<u32>>>> = Arc::default();
+    let seen: Arc<Mutex<Vec<Option<u64>>>> = Arc::default();
     let (batch, single) = (Arc::clone(&seen), Arc::clone(&seen));
     let react = b
         .transition(

@@ -1677,9 +1677,11 @@ fn under_no_clock(place: &str, refusal: NetError) -> BuildError {
 }
 
 /// What a transition that fires in batches is refused for, if anything: a
-/// bound of 0 or a least above the most; then, arc by arc, an arc that
-/// takes all, a reach, and an arc that takes one token and declares no
-/// list; then no arc that takes a number at all.
+/// bound of 0 or a least above the most; a binding function; then, arc by arc,
+/// an arc that takes all, a reach, and an arc that takes one token and declares
+/// no list; then no arc that takes a number of tokens or an amount at all. What
+/// it may not declare of amounts is told as its arcs are settled
+/// ([`settle_all`](crate::amount_arcs::settle_all)).
 fn batch_refusal(transition: &TransitionSlot) -> Result<(), BuildError> {
     let Some(batch) = transition.batch else {
         return Ok(());
@@ -1744,12 +1746,14 @@ fn batch_refusal(transition: &TransitionSlot) -> Result<(), BuildError> {
         .inputs
         .iter()
         .any(|&(_, kind)| kind.does == Does::Take && matches!(kind.count, Count::Number(_)))
+        && !crate::amount_arcs::takes_an_amount(transition)
     {
         return Err(refused(
             None,
             String::from(
-                "takes no number of tokens: a batch firing does the transition as many times as \
-                 its arcs that take a number find tokens, so declare one, a TakeArc with list_of",
+                "takes no number of tokens and no amount: its times are counted in the tokens or \
+                 the amounts each time takes, so declare an arc that takes a number, a TakeArc \
+                 with list_of, or a fixed amount, take(n) on the place's handle",
             ),
         ));
     }

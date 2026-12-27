@@ -2,6 +2,7 @@
 
 mod amounts_given;
 mod amounts_moved;
+mod amounts_of_batches;
 mod asynchronous;
 mod clock;
 mod common;

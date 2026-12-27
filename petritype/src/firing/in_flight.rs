@@ -56,7 +56,7 @@ pub struct FiringInFlight {
     /// [fires in batches](crate::TransitionBuilder::batch), how many times
     /// it does the transition, as its first moment told it; `None` for any
     /// other.
-    pub times: Option<u32>,
+    pub times: Option<u64>,
     /// The number of its try in flight: 1 for its first, more for a firing
     /// that tries again ([`TransitionBuilder::tries`](crate::TransitionBuilder::tries)).
     /// `launched_at` is its first try's launch all the same.
@@ -97,7 +97,7 @@ pub struct FiringReserved {
     /// [fires in batches](crate::TransitionBuilder::batch), how many times
     /// it does the transition, as its [`Reserved`](crate::Event::Reserved)
     /// told it; `None` for any other.
-    pub times: Option<u32>,
+    pub times: Option<u64>,
     /// Whether its cancel was asked
     /// ([`cancel_in_flight`](Net::cancel_in_flight)), its net held by a
     /// firing or an abandoned function: it is never launched, and ends as

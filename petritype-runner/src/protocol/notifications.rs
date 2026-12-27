@@ -61,7 +61,7 @@ pub enum Notification {
         /// times it does the transition, fixed from now; written for such a
         /// firing alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        times: Option<u32>,
+        times: Option<u64>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subnet_marking_stamps: Option<BTreeMap<String, u64>>,
@@ -120,7 +120,7 @@ pub enum Notification {
         /// for a firing that was reserved, whose `reserved` told it, and for
         /// any firing of a transition that does not fire in batches.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        times: Option<u32>,
+        times: Option<u64>,
         /// See the type's documentation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         subnet_marking_stamps: Option<BTreeMap<String, u64>>,

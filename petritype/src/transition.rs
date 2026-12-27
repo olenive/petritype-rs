@@ -573,7 +573,7 @@ pub(crate) struct Flight {
     pub(crate) moves: Option<crate::amount_arcs::Moves>,
     /// For a batch firing, its times, fixed at its first moment; `None` for
     /// a firing of a transition that does not fire in batches.
-    pub(crate) times: Option<u32>,
+    pub(crate) times: Option<u64>,
     /// How many tries of its function have been launched: 1 from its
     /// launch, 0 while it is reserved.
     pub(crate) try_number: u32,
@@ -1013,9 +1013,15 @@ impl Batch {
         at_most: None,
     };
 
-    /// The most times as a number, `u32::MAX` for any.
-    pub(crate) fn most(self) -> u32 {
-        self.at_most.unwrap_or(u32::MAX)
+    /// The most times as a number: for any the largest whole number a place
+    /// may hold, so that the other libraries count no further either.
+    pub(crate) fn most(self) -> u64 {
+        self.at_most.map_or(i64::MAX.unsigned_abs(), u64::from)
+    }
+
+    /// The fewest times as a number.
+    pub(crate) fn least(self) -> u64 {
+        u64::from(self.at_least)
     }
 }
 
@@ -1767,6 +1773,35 @@ impl<F> TransitionBuilder<'_, F> {
     /// tokens for every time. Alone, it declares 1 time at least and any
     /// number at most; either bound alone declares it too.
     ///
+    /// An [arc of a fixed amount](TransitionBuilder::amount_arc) declares it for
+    /// one time, and the firing takes or puts that much multiplied by its
+    /// `times`, once. How many times the amounts fit is worked out from the
+    /// places' limits, and costs the same however many. A read of an amount and
+    /// an inhibitor arc act once, and a survey hands what every time leaves:
+    ///
+    /// ```
+    /// use petritype::NetBuilder;
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let syrup = b.quantitative_place::<i64>("Syrup");
+    /// let crates = b.quantitative_place::<i64>("Crates");
+    /// b.seed_amount(syrup, 20);
+    /// b.capacity(crates, 5);
+    /// let bottle = b
+    ///     .transition_no_function("Bottle")
+    ///     .amount_arc(syrup.take(3).named("syrup"))
+    ///     .amount_arc(crates.put(2).named("crate"))
+    ///     .batch()
+    ///     .id();
+    /// let mut net = b.build()?;
+    ///
+    /// net.fire(bottle)?;
+    /// assert_eq!((net.level(syrup).amount, net.level(crates).amount), (14, 4), "2 times");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// Of tokens:
+    ///
     /// ```
     /// use petritype::{Event, Launch, Lent, NetBuilder, TakeArc};
     ///
@@ -1807,7 +1842,9 @@ impl<F> TransitionBuilder<'_, F> {
     /// bound of 0 or a least above the most;
     /// [`BuildError::BatchRefused`](crate::BuildError::BatchRefused) for an
     /// arc that takes all, a reach, an arc that takes one token and
-    /// declares no list, or no arc that takes a number;
+    /// declares no list, or no arc that takes a number of tokens or an amount;
+    /// a refusal of its arcs of amounts for an amount an arc names or leaves to
+    /// the transition function, and for a guard that names an arc of an amount;
     /// [`BuildError::OutputDoesNotFit`](crate::BuildError::OutputDoesNotFit)
     /// for one token or an `Option` along an output arc; and the refusals of
     /// a place's limits, every number multiplied by the least.

@@ -76,7 +76,7 @@ pub struct FiringBetweenTries {
     pub left_behind: Vec<LeftBehind>,
     /// For a batch firing, its times, as a firing in flight's; `None` for
     /// any other.
-    pub times: Option<u32>,
+    pub times: Option<u64>,
     /// How many tries have been launched: 1 after the first failed.
     pub try_number: u32,
     /// When its next try is due, on the net's clock, or would have been, where

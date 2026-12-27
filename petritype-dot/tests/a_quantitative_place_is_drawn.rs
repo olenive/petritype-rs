@@ -207,6 +207,79 @@ fn an_arc_that_moves_an_amount_has_it_at_its_place_end() {
     assert_eq!(arcs_of!(f64, 1e-7), labelled("1e-07"));
 }
 
+/// The attributes of the arc of a net whose `Pour` leaves the amount it puts
+/// into `Vat` to its function, drawn from the net and from a snapshot of it.
+macro_rules! left {
+    ($number:ty, .$($limit:ident($($value:expr)?)).+) => {{
+        let net = net(|b| {
+            let vat = b.quantitative_place::<$number>("Vat");
+            let mix = vat.put_by_function().$($limit($($value)?)).+.named("mix");
+            b.transition("Pour", (), (mix,), || (None::<$number>,));
+        });
+        let arc = |source: String| -> String {
+            let arc = source.lines().find(|line| line.contains("->"));
+            arc.expect("it is drawn").trim().to_owned()
+        };
+        let drawn = arc(dot(&net));
+        assert_eq!(drawn, arc(dot(&net.snapshot().expect("a snapshot"))));
+        let attrs = drawn.strip_prefix("t0 -> p0 [color=black, penwidth=1, headlabel=\"");
+        attrs.expect("the line of an output arc").strip_suffix("\"];").unwrap().to_owned()
+    }};
+}
+
+/// An arc that leaves its amount to the transition function has its least and
+/// its most at the place, the least also where it declares none.
+#[test]
+fn an_arc_that_leaves_its_amount_to_the_function_has_its_limits_at_its_place_end() {
+    assert_eq!(left!(i64, .at_most(2)), "0..2");
+    assert_eq!(left!(i64, .at_most(1)), "0..1");
+    assert_eq!(left!(i64, .at_least(1).at_most(1)), "1..1");
+    assert_eq!(left!(i64, .at_most_any()), "0..any");
+    assert_eq!(left!(i64, .at_least(1).at_most_any()), "1..any");
+    assert_eq!(left!(f64, .at_most(2.0)), "0.0..2.0");
+    assert_eq!(left!(f64, .at_least(0.25).at_most(1.5)), "0.25..1.5");
+    assert_eq!(left!(f64, .at_least(1.0).at_most_any()), "1.0..any");
+}
+
+/// The box of a transition with no transition function names none, and nothing
+/// its net sets for a function that fails.
+#[test]
+fn a_transition_with_no_function_is_drawn_with_nothing_of_one() {
+    let source = dot(&net(|b| {
+        let well = b.quantitative_place::<i64>("Well");
+        b.transition_no_function("Pump")
+            .amount_arc(well.take(1).named("water"))
+            .waits_for_launch();
+        b.transition("Drain", (), (), || ())
+            .amount_arc(well.take(1).named("water"))
+            .waits_for_launch();
+        b.tries(3).switched_off_when_failed(true);
+    }));
+    let boxed = |name: &str| {
+        let mut lines = source.lines();
+        let line = lines.find(|line| line.contains(&format!("label=\"{name}")));
+        line.expect("its box").to_owned()
+    };
+    let pump = boxed("Pump");
+    assert!(
+        pump.contains("label=\"Pump\\nwaits for launch\", tooltip="),
+        "{pump}"
+    );
+    assert!(
+        pump.contains(
+            "waits for launch: a firing chosen is reserved, its amounts and tokens taken, and \
+             lands once it is launched"
+        ),
+        "{pump}"
+    );
+    let drain = boxed("Drain");
+    assert!(
+        drain.contains("tries 3") && drain.contains("switched off when failed"),
+        "{drain}"
+    );
+    assert!(drain.contains("and its transition function runs once it is launched"));
+}
+
 /// The statements of the arcs of a net whose `Look` has the arc `$arc` of
 /// `Vat`, drawn from the net and from a snapshot of it.
 macro_rules! drawn {

@@ -1,7 +1,7 @@
 //! The drawing of a quantitative place: what its label says of its number,
 //! and how full it is drawn, as the Python renderer draws both.
 
-use petritype::{AmountArcDoes, AnyAmount, AnyLevel, Level, text_of_a_real};
+use petritype::{AmountArcDoes, AmountArcInfo, AnyAmount, AnyLevel, Level, text_of_a_real};
 
 /// What a quantitative place's label says under its name, a line each: its
 /// kind, `whole` or `real`; with `limits`, `capacity 2.0`, `keeps 0.5` and
@@ -148,15 +148,14 @@ fn sum(first: f64, second: f64) -> (f64, f64) {
     (sum, left)
 }
 
-/// The attributes of an arc on a quantitative place that does as `does`: the
-/// line and the head of such an arc of tokens; and at the place's end its
-/// `amount`, as its place keeps it, left out where it is 1, or, for a survey, a
-/// square, filled where it declares a least, which is then always beside it.
-pub(crate) fn arc_attrs(
-    does: AmountArcDoes,
-    amount: Option<AnyAmount>,
-    highlight: Option<&str>,
-) -> String {
+/// The attributes of `arc`, on a quantitative place: the line and the head of an
+/// arc of tokens that does the same; and at the place's end its amount, as its
+/// place keeps it, left out where it is 1; or, for one that leaves that to the
+/// transition function, its least and its most, `0..2`, `0.0..any`; or, for a
+/// survey, a square, filled where it declares a least, which is then always
+/// beside it.
+pub(crate) fn arc_attrs(arc: &AmountArcInfo, highlight: Option<&str>) -> String {
+    let (does, amount) = (arc.does, arc.amount);
     let head = match does {
         AmountArcDoes::Take | AmountArcDoes::Put => None,
         AmountArcDoes::Read | AmountArcDoes::Survey => Some("arrowhead=normal"),
@@ -179,7 +178,10 @@ pub(crate) fn arc_attrs(
         AnyAmount::Whole(whole) => *whole == 1,
         AnyAmount::Real(real) => *real == 1.0,
     };
-    if let Some(amount) = amount.filter(|amount| surveys || !is_one(amount)) {
+    if let Some(least) = arc.at_least {
+        let most = amount.map_or_else(|| "any".to_owned(), |most| most.to_string());
+        attrs.push(format!("headlabel=\"{least}..{most}\""));
+    } else if let Some(amount) = amount.filter(|amount| surveys || !is_one(amount)) {
         let end = match does {
             AmountArcDoes::Put => "headlabel",
             _ => "taillabel",

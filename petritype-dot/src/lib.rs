@@ -30,7 +30,7 @@
 //! |---|---|
 //! | place | `shape=oval, style=filled, fillcolor=deepskyblue, color=black, penwidth=1`; the label is the place name; then its limits, each on a line of its own where declared, `capacity 5` for its [capacity](petritype::NetBuilder::capacity) and `keeps 2` for its [minimum](petritype::NetBuilder::minimum); then, for a place with a capacity that has tokens out with a firing or room reserved for tokens coming ([`Net::holding`]), one line `3 here, 1 out, 1 coming`, a part that is 0 left out; then one line per token |
 //! | [quantitative place](petritype::NetBuilder::quantitative_place) | `shape=circle`; the label is the place name, `whole` or `real`, `capacity 2.0` and `keeps 0.5` where declared, and its number, or `1.2 here, 0.5 out, 0.3 coming` where it has a capacity and firings hold some; where it has a capacity it fills from its minimum to it, `fillcolor="deepskyblue;0.35:white", gradientangle=90`, and is white where it has none |
-//! | transition | `shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1`; straight under its name `×3`, its [auto-concurrency](petritype::TransitionBuilder::auto_concurrency), when it is above 1; then its [batch firing](petritype::TransitionBuilder::batch), `batch`, or with a bound `batch 5..any`, `batch 1..10` or `batch 5..10`; then `10 per thread`, how many calls of its transition function [count as one thread](petritype::TransitionBuilder::per_thread) against the thread limit, when it is not 1; then its [priority](petritype::priority) in words, `priority 5` for a number other than 0 and `priority urgency` for a function named `urgency`; then its [binding function](petritype::binding_function), `binding heaviest_two` for a designer's named `heaviest_two`, `binding declaration order`, `binding even shares`, or `binding parcels as much as fits, at least 1, up to <load>`, each bound where given and a net parameter in angle brackets; then its [guard](petritype::Guard) as one bracketed line, as coloured Petri nets draw one, never cut short: `[parcel.zone = van.zone and fits]`, a `same_key` as `arc.key = arc.key`, a designer's guard by its name, `all_of` joined by `and` with an inner one in round brackets; then `placement route` for a transition with a [placement function](petritype::PlacementFunction) named `route`; then `reads external state` for a transition that [declares](petritype::TransitionBuilder::reads_external_state) one of its functions reads what the net does not hold, with `: the clock` when it says what and `, rechecked every 1s` when it says how often; then its [timing](petritype::timing) as it writes itself, `after 30s`, `every 5min`, `every 1min from 2027-01-15T00:00:07.000Z`, `daily at 08:00 +01:00`, a designer's function by its name and a parameter in angle brackets, `after <wait>`; then its [net-time deadline](petritype::TransitionBuilder::net_time_deadline) as `lands by` and the same words, `lands by after 5min`, `lands by daily at 17:00 +00:00`, `lands by <name>` for a designer's function; then, for a transition of more than 1 [try](petritype::TransitionBuilder::tries), `tries 3,` and its [wait between tries](petritype::TransitionBuilder::wait_between_tries): `at once` for a wait of 0, `waits 30s`, `waits 1s doubling`, `waits until every 5min`, `waits until daily at 08:00 +01:00`, `waits` and a designer's function by its name; then `switched off when failed` for a transition [so declared](petritype::TransitionBuilder::switched_off_when_failed); then `waits for launch` for a transition whose firings [wait for their launch](petritype::TransitionBuilder::waits_for_launch); a last line `<paused>` or `<lower, upper>` names the net [parameters](petritype::Param) its transition function is handed, in the function's order, so square brackets mean its guard alone. A `tooltip` has a line for each row the box has, in its order, starting with what the row shows: `Cook: the transition's name`, `×3: auto-concurrency, up to 3 firings reserved, in flight or between tries at once`, `batch 5..10: batch firing: each firing does the transition as many times as fit, from 5 to 10, as one firing`, `10 per thread: 10 calls of its transition function count as one thread against the thread limit, each running on a thread of its own`, `priority 5: holds back transitions of lower priority in this net`, `binding heaviest_two: binding function, which says what a firing takes from each arc marked chosen`, `[open]: guard, which must pass for the transition to be enabled`, `placement route: placement function, which says along which output arc each token goes and in what order they land`, `reads external state: the clock: its guard, a filter, its priority or its binding function reads what the net does not hold, so the net asks again rather than keeping the answer`, `after 30s: timing: due then, counted from the instant it became enabled, and firable no sooner`, `lands by after 5min: net-time deadline: each firing must have landed by then, counted from its launch, or it fails`, `tries 3, waits 1s doubling: tries: a firing's function is started up to 3 times, each try after one that failed or ran out of its real-time limit once the wait is over`, `switched off when failed: a firing that fails, a cancel excepted, switches the transition off`, `waits for launch: a firing chosen is reserved, its tokens taken, and its transition function runs once it is launched`, `<rush>: parameters the transition function reads`. A length, a recheck's interval as a timing's, is written by [`Timing::length_words`](petritype::Timing::length_words): `2h`, `5min`, `90s`, `1500ms`, `0.5ms`, `0s` |
+//! | transition | `shape=box, style=filled, fillcolor=lightgreen, color=black, penwidth=1`; straight under its name `×3`, its [auto-concurrency](petritype::TransitionBuilder::auto_concurrency), when it is above 1; then its [batch firing](petritype::TransitionBuilder::batch), `batch`, or with a bound `batch 5..any`, `batch 1..10` or `batch 5..10`; then `10 per thread`, how many calls of its transition function [count as one thread](petritype::TransitionBuilder::per_thread) against the thread limit, when it is not 1; then its [priority](petritype::priority) in words, `priority 5` for a number other than 0 and `priority urgency` for a function named `urgency`; then its [binding function](petritype::binding_function), `binding heaviest_two` for a designer's named `heaviest_two`, `binding declaration order`, `binding even shares`, or `binding parcels as much as fits, at least 1, up to <load>`, each bound where given and a net parameter in angle brackets; then its [guard](petritype::Guard) as one bracketed line, as coloured Petri nets draw one, never cut short: `[parcel.zone = van.zone and fits]`, a `same_key` as `arc.key = arc.key`, a designer's guard by its name, `all_of` joined by `and` with an inner one in round brackets; then `placement route` for a transition with a [placement function](petritype::PlacementFunction) named `route`; then `reads external state` for a transition that [declares](petritype::TransitionBuilder::reads_external_state) one of its functions reads what the net does not hold, with `: the clock` when it says what and `, rechecked every 1s` when it says how often; then its [timing](petritype::timing) as it writes itself, `after 30s`, `every 5min`, `every 1min from 2027-01-15T00:00:07.000Z`, `daily at 08:00 +01:00`, a designer's function by its name and a parameter in angle brackets, `after <wait>`; then its [net-time deadline](petritype::TransitionBuilder::net_time_deadline) as `lands by` and the same words, `lands by after 5min`, `lands by daily at 17:00 +00:00`, `lands by <name>` for a designer's function; then, for a transition of more than 1 [try](petritype::TransitionBuilder::tries), `tries 3,` and its [wait between tries](petritype::TransitionBuilder::wait_between_tries): `at once` for a wait of 0, `waits 30s`, `waits 1s doubling`, `waits until every 5min`, `waits until daily at 08:00 +01:00`, `waits` and a designer's function by its name; then `switched off when failed` for a transition [so declared](petritype::TransitionBuilder::switched_off_when_failed); then `waits for launch` for a transition whose firings [wait for their launch](petritype::TransitionBuilder::waits_for_launch); a last line `<paused>` or `<lower, upper>` names the net [parameters](petritype::Param) its transition function is handed, in the function's order, so square brackets mean its guard alone. A `tooltip` has a line for each row the box has, in its order, starting with what the row shows: `Cook: the transition's name`, `×3: auto-concurrency, up to 3 firings reserved, in flight or between tries at once`, `batch 5..10: batch firing: each firing does the transition as many times as fit, from 5 to 10, as one firing`, `10 per thread: 10 calls of its transition function count as one thread against the thread limit, each running on a thread of its own`, `priority 5: holds back transitions of lower priority in this net`, `binding heaviest_two: binding function, which says what a firing takes from each arc marked chosen`, `[open]: guard, which must pass for the transition to be enabled`, `placement route: placement function, which says along which output arc each token goes and in what order they land`, `reads external state: the clock: its guard, a filter, its priority or its binding function reads what the net does not hold, so the net asks again rather than keeping the answer`, `after 30s: timing: due then, counted from the instant it became enabled, and firable no sooner`, `lands by after 5min: net-time deadline: each firing must have landed by then, counted from its launch, or it fails`, `tries 3, waits 1s doubling: tries: a firing's function is started up to 3 times, each try after one that failed or ran out of its real-time limit once the wait is over`, `switched off when failed: a firing that fails, a cancel excepted, switches the transition off`, `waits for launch: a firing chosen is reserved, its tokens taken, and its transition function runs once it is launched`, or, of a transition with [no transition function](petritype::NetBuilder::transition_no_function), of which the box says nothing else, `waits for launch: a firing chosen is reserved, its amounts and tokens taken, and lands once it is launched`, `<rush>: parameters the transition function reads`. A length, a recheck's interval as a timing's, is written by [`Timing::length_words`](petritype::Timing::length_words): `2h`, `5min`, `90s`, `1500ms`, `0.5ms`, `0s` |
 //! | transition, in flight | `fillcolor=gold, color=darkorange, penwidth=2` (this one is *working*) |
 //! | transition, a firing reserved and none in flight | `fillcolor=lightgoldenrod1`: it waits for someone to [launch](petritype::Net::launch) it and is not working; a highlight outlines it as any other |
 //! | transition, switched off | `fillcolor=lightgray, style="filled,dashed"` (*new*: the Python renderer had no switched-off state) |
@@ -39,6 +39,7 @@
 //! | input arc, the line: whether tokens stay, and whether there is a filter | `color=black` for an arc that takes; `style=dotted, color=dimgray` for one whose tokens stay, a read and an inhibitor arc; `style=dashed` for an arc with a [filter](petritype::TakeArc::filter), in the same colours (Graphviz has no line of dashes and dots by turns, so a read with a filter is dashed in the read's grey); `penwidth=1` |
 //! | input arc, the tail at the place: how many | nothing for a take or a read arc of one token; `taillabel="<n>"` for one that declares a [list](petritype::TakeArc::list_of), a 1 included, so that a number means the transition function is handed a list, and for an inhibitor arc's count above 1; `dir=both, arrowtail=obox`, a hollow square, for a [`ResetArc`](petritype::ResetArc) or a [`SurveyArc`](petritype::SurveyArc) with no least; `dir=both, arrowtail=box`, a filled square, for one with a least, and a least above 1 as `taillabel="<n>"` beside the square, since Graphviz cannot write inside it; for an arc that [cancels what is reserved](petritype::TakeArc::cancels_reserved), `cancels reserved` on a line of its own above any number, `taillabel="cancels reserved"` or `taillabel="cancels reserved\n3"`; for an arc its transition's [binding function](petritype::binding_function) decides, `chosen` on a line of its own below `cancels reserved` and above any number, `taillabel="chosen\n2"`, with `tooltip="chosen: the transition's binding function chooses the tokens it takes"` |
 //! | an arc that moves a fixed [amount](petritype::TransitionBuilder::amount_arc) at a quantitative place | as an arc of tokens that takes or produces: `color=black, penwidth=1`, and at the place the amount where it is not 1, `taillabel="0.5"` where it is taken and `headlabel="0.5"` where it is put |
+//! | an arc that [leaves its amount](petritype::QuantityRef::put_by_function) to the transition function | as an arc of tokens that is produced: `color=black, penwidth=1`, and at the place its least and its most as the place keeps them, `headlabel="0..2"`, `headlabel="0.0..2.0"`, the least also where it declares none, and `headlabel="0..any"` |
 //! | an arc that reads, surveys or is inhibited by an amount there | as such an arc of tokens: `style=dotted, color=dimgray`, `arrowhead=normal` or, inhibited, `arrowhead=odot`, `penwidth=1`; the amount read or inhibiting as one taken; for a survey `dir=both, arrowtail=obox`, a hollow square, or, with a least, `arrowtail=box`, a filled one, and that least as `taillabel="0.5"` beside it, also 0 and 1. Of the arcs of one transition that take, read and survey at one place each has its name written, as arcs of tokens have |
 //! | an input arc that names the places it [reaches](petritype::TakeArc::reaching) | drawn as any arc that takes, with no words: what its transition function changes is drawn as arrows at the place it takes from |
 //! | a place that holds nets, which an arc that reaches takes from | `shape=Mrecord`, its fill, style and outline as a place's: one box with rounded corners, its label a record with the place's label as the title and a cell for each place of the carried nets that a reach of any arc at that place names, in the order first named, showing that place's name; the cells are named `reach0`, `reach1`, ... by position, and for a port of a subnet place that holds nets, inside the port's cell, `port<k>reach0`, ... |
@@ -173,7 +174,7 @@ use petritype::{
     AmountArcDoes, AmountArcInfo, AmountDoes, AnyLevel, ArcInfo, ArcKind, AtMost, Batch,
     BindingBound, BindingFunction, BindingFunctionInfo, Count, Does, Event, ExternalState, Filter,
     FiringAmount, GuardInfo, Holding, Net, OutputCount, PlaceId, PlaceInfo, PriorityInfo, Reach,
-    Removal, Snapshot, TieBreak, Timing, TokenId, TransitionId, TransitionInfo,
+    Removal, Runs, Snapshot, TieBreak, Timing, TokenId, TransitionId, TransitionInfo,
 };
 
 mod quantity;
@@ -910,7 +911,7 @@ fn render(source: &impl DotSource, style: &Style, out: &mut String) -> fmt::Resu
             continue;
         };
         let highlight = lit.then(|| style.colour());
-        let mut attrs = quantity::arc_attrs(arc.does, arc.amount, highlight);
+        let mut attrs = quantity::arc_attrs(arc, highlight);
         let beside = |other: &&AmountArcInfo| {
             (other.transition, other.place) == (arc.transition, arc.place) && hands(other)
         };
@@ -1160,7 +1161,11 @@ fn transition_node(
             wait: info.wait_between_tries,
             switched_off: info.switched_off_when_failed,
         },
-        info.waits_for_launch,
+        info.waits_for_launch.then_some(if info.runs == Runs::None {
+            LANDS_ONCE_LAUNCHED
+        } else {
+            RUNS_ONCE_LAUNCHED
+        }),
         info.param_names,
     );
     format!(
@@ -1309,6 +1314,14 @@ fn record_text(text: &str) -> String {
     out
 }
 
+/// What a firing that waits for its launch does.
+const RUNS_ONCE_LAUNCHED: &str = "a firing chosen is reserved, its tokens taken, and its \
+                                  transition function runs once it is launched";
+
+/// The same of a transition with no transition function.
+const LANDS_ONCE_LAUNCHED: &str = "a firing chosen is reserved, its amounts and tokens taken, and \
+                                   lands once it is launched";
+
 /// The rows of a transition's box, each with what it is in words, so that
 /// its label and its tooltip are built from one list and cannot disagree:
 /// its name; its auto-concurrency, `×3`, when it is above 1, as an arc's
@@ -1332,6 +1345,8 @@ fn record_text(text: &str) -> String {
 /// launch` when its firings are reserved and wait to be launched; and the
 /// names of the net parameters its transition function is handed in angle
 /// brackets, so that square brackets on a transition mean its guard alone.
+/// `waits_for_launch` is what that row says of a transition whose firings wait,
+/// [`RUNS_ONCE_LAUNCHED`] or [`LANDS_ONCE_LAUNCHED`].
 /// The Python renderer words the rows it has alike
 /// (`NodeLabel.transition_rows`). It takes one argument for each thing the
 /// box shows, so that a test names each.
@@ -1349,7 +1364,7 @@ fn transition_rows(
     timing: Option<&Timing>,
     deadline: Option<&Timing>,
     tries: Tries<'_>,
-    waits_for_launch: bool,
+    waits_for_launch: Option<&str>,
     params: &[String],
 ) -> Vec<(String, String)> {
     let mut rows = vec![(name.to_owned(), "the transition's name".to_owned())];
@@ -1468,13 +1483,8 @@ fn transition_rows(
             "a firing that fails, a cancel excepted, switches the transition off".to_owned(),
         ));
     }
-    if waits_for_launch {
-        rows.push((
-            "waits for launch".to_owned(),
-            "a firing chosen is reserved, its tokens taken, and its transition function runs once \
-             it is launched"
-                .to_owned(),
-        ));
+    if let Some(what_then) = waits_for_launch {
+        rows.push(("waits for launch".to_owned(), what_then.to_owned()));
     }
     if !params.is_empty() {
         rows.push((
@@ -1773,8 +1783,8 @@ fn drawable(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Tries, caption, drawable, escape, join_attrs, output_attrs, output_label, record_text,
-        transition_label, transition_rows, transition_tooltip,
+        RUNS_ONCE_LAUNCHED, Tries, caption, drawable, escape, join_attrs, output_attrs,
+        output_label, record_text, transition_label, transition_rows, transition_tooltip,
     };
     use petritype::{AtMost, OutputCount, Priority, PriorityInfo, TieBreak};
 
@@ -1794,7 +1804,7 @@ mod tests {
             None,
             None,
             Tries::NONE,
-            false,
+            None,
             params,
         ))
     }
@@ -1815,7 +1825,7 @@ mod tests {
             None,
             None,
             Tries::NONE,
-            false,
+            None,
             params,
         ))
     }
@@ -1841,7 +1851,7 @@ mod tests {
                 None,
                 None,
                 Tries::NONE,
-                false,
+                None,
                 &names,
             );
             (transition_label(&rows), transition_tooltip(&rows))
@@ -1882,7 +1892,7 @@ mod tests {
             None,
             None,
             Tries::NONE,
-            false,
+            None,
             &[],
         );
         assert_eq!(transition_label(&rows), "Cook\npriority 2\n[open]");
@@ -1910,7 +1920,7 @@ mod tests {
                 None,
                 None,
                 Tries::NONE,
-                false,
+                None,
                 &[],
             );
             (transition_label(&rows), transition_tooltip(&rows))
@@ -1957,7 +1967,7 @@ mod tests {
                 None,
                 None,
                 Tries::NONE,
-                false,
+                None,
                 &names,
             );
             (transition_label(&rows), transition_tooltip(&rows))
@@ -1987,7 +1997,7 @@ mod tests {
             None,
             None,
             Tries::NONE,
-            false,
+            None,
             &[],
         );
         assert_eq!(transition_label(&rows), "Fetch\n3 per thread");
@@ -2019,7 +2029,7 @@ mod tests {
                 None,
                 None,
                 Tries::NONE,
-                false,
+                None,
                 &names,
             );
             (transition_label(&rows), transition_tooltip(&rows))
@@ -2091,7 +2101,7 @@ mod tests {
                 None,
                 Some(&deadline),
                 tries,
-                true,
+                Some(RUNS_ONCE_LAUNCHED),
                 &names,
             ))
         };
@@ -2158,7 +2168,7 @@ mod tests {
                 wait: Some(&wait),
                 switched_off: true,
             },
-            false,
+            None,
             &[],
         );
         assert_eq!(
@@ -2208,7 +2218,7 @@ mod tests {
                 timing,
                 None,
                 Tries::NONE,
-                true,
+                Some(RUNS_ONCE_LAUNCHED),
                 &names,
             );
             (transition_label(&rows), transition_tooltip(&rows))
@@ -2272,7 +2282,7 @@ mod tests {
                 Some(&timing),
                 deadline,
                 Tries::NONE,
-                true,
+                Some(RUNS_ONCE_LAUNCHED),
                 &names,
             );
             (transition_label(&rows), transition_tooltip(&rows))
@@ -2344,7 +2354,7 @@ mod tests {
                 Some(&Timing::after(interval)),
                 None,
                 Tries::NONE,
-                false,
+                None,
                 &[],
             );
             assert_eq!(
@@ -2476,7 +2486,7 @@ mod tests {
             None,
             None,
             Tries::NONE,
-            false,
+            None,
             &names,
         );
         let label = transition_label(&rows);

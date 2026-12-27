@@ -1795,18 +1795,28 @@ pub(crate) fn check_as_much_as_fits<Q: Quantity>(
 
 /// The standard binding function that gives a named amount: the largest that
 /// fits at every arc naming it, up to its `most`, or `None`, that nothing
-/// can move, where that is below its `least`. A fixed put beside a named
-/// take may still not fit, and is judged as every amount is.
+/// can move, where that is below its `least`, which is judged with the
+/// tolerance of the place whose figure bounds the amount, the first where two
+/// bound it alike. A fixed put beside a named take may still not fit, and is
+/// judged as every amount is.
 pub(crate) fn as_much_as_fits<Q: Quantity>(
     places: &[NamedAmountAt<Q>],
     least: Q,
     most: Option<Q>,
 ) -> Result<Option<Q>, QuantityContradiction<Q>> {
     check_as_much_as_fits(places, least, most)?;
-    let bounds = most
-        .into_iter()
-        .chain(places.iter().filter_map(NamedAmountAt::bound));
-    Ok(bounds.reduce(smaller).filter(|&fits| fits >= least))
+    let of_places = places.iter();
+    let of_places = of_places.filter_map(|at| Some((at.bound()?, Some(&at.standing.limits))));
+    let bounds = of_places.chain(most.map(|most| (most, None)));
+    // The first of several that bound it alike.
+    let first = bounds.reduce(|first, next| if next.0 < first.0 { next } else { first });
+    Ok(first.and_then(|(fits, limits)| {
+        let less = match limits {
+            Some(limits) => limits.less(fits.reckoned(), least.reckoned()),
+            None => fits < least,
+        };
+        (!less).then_some(fits)
+    }))
 }
 
 // ----- writes from outside --------------------------------------------------------

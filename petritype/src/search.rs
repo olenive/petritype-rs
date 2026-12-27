@@ -1898,6 +1898,12 @@ impl<'s> Search<'s> {
             .as_ref()
             .expect("the build checked a binding function");
         if let Some(standard) = &binding.standard {
+            if let [GivenFor::Amount(_)] = binding.gives[..] {
+                let amounts = self.transition.amounts.as_deref().expect(HAS_AMOUNTS);
+                let counted = self.aside.amounts();
+                let fits = amounts.as_much_as_fits(self.places, counted, self.limits)?;
+                return Some((Vec::new(), vec![fits]));
+            }
             let tokens = self.standard(standard, handed, chosen)?;
             return Some((tokens, Vec::new()));
         }
@@ -2294,7 +2300,8 @@ impl<'s> Search<'s> {
     /// arc, arc by arc in the order of its gives: in the same order,
     /// ascending in each arc; of an answer that is cut to its arcs' limits
     /// ([`cut_to_limits`](crate::BindingFunction::cut_to_limits)), each arc's
-    /// first, up to its most.
+    /// first, up to its most, and each amount no more than the smallest most of
+    /// the arcs that move it.
     ///
     /// # Panics
     ///
@@ -2383,6 +2390,14 @@ impl<'s> Search<'s> {
             judged.push(positions);
         }
         amounts.sort_unstable_by_key(|&(named, _)| named);
+        // The whole answer is judged first.
+        if cuts && let Some(all) = transition.amounts.as_deref() {
+            for (named, amount) in &mut amounts {
+                if let Some(most) = all.smallest_most(*named) {
+                    *amount = amount.smaller(most);
+                }
+            }
+        }
         Bound {
             tokens: judged,
             amounts: amounts.into_iter().map(|(_, amount)| amount).collect(),

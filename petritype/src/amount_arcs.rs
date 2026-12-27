@@ -48,10 +48,11 @@ use crate::net::Net;
 use crate::param::{ParamSlot, param_slot};
 use crate::place::{ErasedToken, PlaceSlot};
 use crate::quantity::{
-    AmountMoved, ChosenBy, LeavesTooLittle, LimitRead, Quantity, QuantityBound, QuantityHeldBack,
-    QuantityHold, QuantityLimits, QuantityStanding, QuantityTotals, declared_amount,
-    declared_inhibitor, declared_least, declared_limits, declared_read, leaves_too_little,
-    moves_nothing, passed_limit, rounding_words, settled_number, waits_for_a_read,
+    AmountMoved, ChosenBy, LeavesTooLittle, LimitRead, NamedAmountAt, Quantity, QuantityBound,
+    QuantityHeldBack, QuantityHold, QuantityLimits, QuantityStanding, QuantityTotals,
+    as_much_as_fits, declared_amount, declared_inhibitor, declared_least, declared_limits,
+    declared_read, larger, leaves_too_little, moves_nothing, passed_limit, rounding_words,
+    settled_number, waits_for_a_read,
 };
 use crate::quantity_place::{
     AnyAmount, AnyLevel, AnyQuantity, HeldFrom, QuantityKind, QuantityPlace, place_words,
@@ -1569,6 +1570,77 @@ impl Amounts {
         })
     }
 
+    /// What the standard binding function "as much as fits" gives for the one
+    /// amount the arcs name, beside the firings `counted`: the largest that fits
+    /// at every arc that names it, up to the smallest of their mosts, or `None`,
+    /// that nothing can move, where that is below the largest of their leasts
+    /// ([`as_much_as_fits`]). Where no limit is looked at, that least: it gives
+    /// what fits, so only its least can fail to.
+    pub(crate) fn as_much_as_fits(
+        &self,
+        places: &[PlaceSlot],
+        counted: &CountedAmounts,
+        limits: bool,
+    ) -> Option<AnyAmount> {
+        fn of<Q: AmountSealed>(
+            amounts: &Amounts,
+            at: impl Iterator<Item = (AmountAt<Q>, QuantityStanding<Q>)>,
+            limits: bool,
+        ) -> Option<AnyAmount> {
+            let chosen = amounts.named[0].arcs.iter();
+            let stands = chosen.filter_map(|&arc| Some(amounts.arcs[arc].chosen.as_ref()?.stand));
+            let leasts = stands.filter_map(|(least, _)| Q::of_any(least));
+            let least = leasts.reduce(larger).unwrap_or(Q::ZERO);
+            if !limits {
+                return Some(least.any());
+            }
+            let most = amounts.smallest_most(0).and_then(Q::of_any);
+            let named: Vec<NamedAmountAt<Q>> = at
+                .filter(|(at, _)| at.named_take.or(at.named_put).is_some())
+                .map(|(at, standing)| {
+                    let (take, read) = at.own();
+                    let put = at.put.map(|(put, _)| put);
+                    NamedAmountAt {
+                        standing: standing.as_own_arcs_leave(take, put, read),
+                        takes: at.named_take.is_some(),
+                        puts: at.named_put.is_some(),
+                    }
+                })
+                .collect();
+            let fits = as_much_as_fits(&named, least, most);
+            let fits = fits.expect("the build checked that something bounds the amount");
+            fits.map(Q::any)
+        }
+        let at = || self.at.0.iter().enumerate();
+        // One amount is of one kind, and a place of the other kind has none of it.
+        match self.kind_at(self.named[0].arcs[0]) {
+            QuantityKind::Whole => {
+                let of_it = at().filter_map(|(index, at)| match at {
+                    AnyAmountAt::Whole(at) => {
+                        Some((*at, at.standing(places, counted.0.get(index))))
+                    }
+                    AnyAmountAt::Real(_) => None,
+                });
+                of(self, of_it, limits)
+            }
+            QuantityKind::Real => {
+                let of_it = at().filter_map(|(index, at)| match at {
+                    AnyAmountAt::Real(at) => Some((*at, at.standing(places, counted.0.get(index)))),
+                    AnyAmountAt::Whole(_) => None,
+                });
+                of(self, of_it, limits)
+            }
+        }
+    }
+
+    /// The smallest most of the arcs that move the amount at `named`, `None` where
+    /// none declares one.
+    pub(crate) fn smallest_most(&self, named: usize) -> Option<AnyAmount> {
+        let arcs = self.named[named].arcs.iter();
+        let mosts = arcs.filter_map(|&arc| self.arcs[arc].chosen.as_ref()?.stand.1);
+        mosts.reduce(AnyAmount::smaller)
+    }
+
     /// Each arc that names an amount, with what the binding function `gave` for
     /// it: the amounts in their order, and the arcs of each in theirs.
     fn arcs_given(&self, gave: &[AnyAmount]) -> impl Iterator<Item = (&DeclaredAmount, AnyAmount)> {
@@ -2522,6 +2594,17 @@ fn refused_amounts(
             ));
             continue;
         };
+        // "As much as fits" gives one amount.
+        if let Some(fits) = binding.fits()
+            && fits != name
+            && named.iter().any(|named| named.name == fits)
+        {
+            let function = binding.own_name();
+            found.push(format!(
+                "{said}, and its binding function {function:?} gives the amount {fits:?} alone"
+            ));
+            continue;
+        }
         let gives_none = if binding.is_standard() {
             (binding.fits() != Some(name)).then_some("it decides arcs that take all tokens")
         } else {
@@ -2567,6 +2650,24 @@ fn refused_gift(
         ));
     }
     let binding = slot.binding_function.as_deref()?;
+    if binding.fits() == Some(name) {
+        let bounds = |arc: &&DeclaredAmount| {
+            let chosen = arc.chosen.as_ref();
+            arc.does.is_input()
+                || chosen.is_some_and(|chosen| chosen.at_most.is_some())
+                || has_a_capacity(places, arc.place)
+        };
+        let mut movers = named.arcs.iter().map(|&arc| &arcs[arc]);
+        return (!movers.any(|arc| bounds(&arc))).then(|| {
+            format!(
+                "the binding function {:?} of transition {:?} gives the amount {name:?}, and \
+                 nothing bounds it, so there is no largest that fits: no arc that moves it takes \
+                 it, declares an at_most, or puts it into a place with a capacity",
+                binding.own_name(),
+                slot.name
+            )
+        });
+    }
     let answers = match binding.gives_for(name)? {
         Gives::Amount(answers) if Some(answers) == kind(first) => return None,
         Gives::Amount(answers) => format!("an `{}`", answers.number_type()),
@@ -2577,6 +2678,15 @@ fn refused_gift(
         binding.own_name(),
         kind(first)?.number_type()
     ))
+}
+
+/// Whether the quantitative place at `place` declares a capacity.
+fn has_a_capacity(places: &[PlaceSlot], place: PlaceId) -> bool {
+    match places[place.0 as usize].quantity.as_deref() {
+        Some(AnyQuantity::Whole(at)) => at.limits().capacity.is_some(),
+        Some(AnyQuantity::Real(at)) => at.limits().capacity.is_some(),
+        None => false,
+    }
 }
 
 /// Why no amount is within the limits of all the arcs that move `named`, each of

@@ -132,7 +132,8 @@
 //! it decides that has none yet counted at its least and an arc of all it
 //! leaves to the default at its `at least`.
 //! [`as_much_as_fits`](BindingFunction::as_much_as_fits) takes the most
-//! that fits along one arc; [`declaration_order`](BindingFunction::declaration_order)
+//! that fits along one arc, or gives the one amount its transition's arcs name;
+//! [`declaration_order`](BindingFunction::declaration_order)
 //! takes as much as fits along each arc it decides in turn, leaving each
 //! later one its least; [`even_shares`](BindingFunction::even_shares) gives
 //! each its least, then one token at a time in turn to each that can take
@@ -846,7 +847,8 @@ impl BindingFunction {
     /// the first tokens of the answer in the order `f` gave them. It is given
     /// what [`function`](BindingFunction::function) is. An arc given fewer than
     /// its [`at_least`](crate::ResetArc::at_least) is still no binding, and the
-    /// places' limits still judge what is left. The whole answer is judged
+    /// places' limits still judge what is left. An amount it gives is cut down to
+    /// the smallest most of the arcs that name it. The whole answer is judged
     /// before it is cut: one that names a token `f` was not handed is its
     /// failure, wherever it stands.
     ///
@@ -898,7 +900,7 @@ impl BindingFunction {
     }
 
     /// The standard binding function "as much as fits", which decides one
-    /// input arc of all, `arc`: it takes the most there that fits, oldest
+    /// input arc of all, the one named `name`: it takes the most there that fits, oldest
     /// first, within the arc's own limits
     /// ([`at_least`](crate::ResetArc::at_least),
     /// [`at_most`](crate::ResetArc::at_most)), and says that nothing can move
@@ -906,13 +908,38 @@ impl BindingFunction {
     /// takes the default, after it. It chooses among the free tokens, so it
     /// takes what the default would, but never waits for a token in use.
     ///
+    /// Or `name` is that of the one amount its transition's arcs name, at
+    /// quantitative places ([`take_named`](crate::QuantityRef::take_named)): it
+    /// gives the largest that fits at every arc that names it, no more than any of
+    /// their mosts, and says that nothing can move where that is below one of their
+    /// leasts. A net in which nothing bounds the amount, or whose transition names
+    /// another beside it, is refused when it is built.
+    ///
+    /// ```
+    /// use petritype::{BindingFunction, NetBuilder};
+    ///
+    /// let mut b = NetBuilder::new();
+    /// let keg = b.quantitative_place::<f64>("Keg");
+    /// b.seed_amount(keg, 1.25);
+    /// let glass = b.quantitative_place::<f64>("Glass");
+    /// b.capacity(glass, 0.5);
+    /// b.transition_no_function("Fill")
+    ///     .amount_arc(keg.take_named("pour").named("beer"))
+    ///     .amount_arc(glass.put_named("pour").named("glass"))
+    ///     .binding_function(BindingFunction::as_much_as_fits("pour"));
+    /// let mut net = b.build()?;
+    /// net.fire(None)?;
+    /// assert_eq!((net.level(keg).amount, net.level(glass).amount), (0.75, 0.5));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
     /// What fits is what the default would let the arc take
     /// (`rules/places.md` 11) beside the other arcs' takes: no more than its
     /// own most, than leaves its place's minimum, and than the room in each
     /// place with a capacity that output arcs following it feed, an arc of all
     /// left to the default counted at its `at least`.
-    pub fn as_much_as_fits(arc: impl Into<String>) -> BindingFunction {
-        BindingFunction::standard(StandardKind::AsMuchAsFits, vec![arc.into()])
+    pub fn as_much_as_fits(name: impl Into<String>) -> BindingFunction {
+        BindingFunction::standard(StandardKind::AsMuchAsFits, vec![name.into()])
     }
 
     /// The standard binding function "declaration order", which decides
@@ -1113,7 +1140,7 @@ impl Eq for BindingFunction {}
 pub enum BindingFunctionInfo<'a> {
     /// [`BindingFunction::as_much_as_fits`].
     AsMuchAsFits {
-        /// The arc of all it decides, as named.
+        /// The arc of all it decides, or the amount it gives, as named.
         arc: &'a str,
     },
     /// [`BindingFunction::declaration_order`].
@@ -1660,6 +1687,20 @@ fn check_standard(
     use BindingFunctionRefusal as R;
     let function = standard.kind.name();
     let named = || function.to_owned();
+    // An amount that the transition's arcs name, which is its one, bounded
+    // (`amount_arcs`).
+    if standard.kind == StandardKind::AsMuchAsFits
+        && let Some(amounts) = transition.amounts.as_deref()
+        && let Some(amount) =
+            (amounts.named.iter()).position(|named| named.name == standard.arcs[0])
+    {
+        return Ok(Checked {
+            inputs: Vec::new(),
+            decides: Vec::new(),
+            gives: vec![GivenFor::Amount(amount)],
+            standard: Some(standard.clone()),
+        });
+    }
     if let Some((_, arc)) = standard
         .arcs
         .iter()

@@ -1,5 +1,6 @@
-//! Any story of firings whose amounts a binding function gives, between two
-//! quantitative places, against a plain reckoning: what may start starts and
+//! Any story of firings whose amounts a binding function gives, a designer's,
+//! one cut to the arcs' limits or "as much as fits", between two quantitative
+//! places, against a plain reckoning: what may start starts and
 //! nothing else, what holds a transition back is told, no firing ever moves an
 //! amount outside a limit of its arcs, and the number at rest never passes a
 //! place's.
@@ -25,6 +26,10 @@ type Limits = (i64, Option<i64>);
 enum Gives {
     /// A designer's function, which answers what the parameters say.
     Designer,
+    /// The same, cut to the limits.
+    Cut,
+    /// "As much as fits", which gives `x` alone.
+    Fits,
 }
 
 /// What a transition moves: the limits of the arc that takes `x` from `Vat`, of
@@ -44,7 +49,7 @@ fn limits() -> impl Strategy<Value = Limits> {
 }
 
 fn moves() -> impl Strategy<Value = Vec<Move>> {
-    let gives = prop::sample::select(vec![Gives::Designer]);
+    let gives = prop::sample::select(vec![Gives::Designer, Gives::Cut, Gives::Fits]);
     let one = (
         limits(),
         limits(),
@@ -55,7 +60,7 @@ fn moves() -> impl Strategy<Value = Vec<Move>> {
     let one = one.prop_map(|(takes, puts, backs, read, gives)| Move {
         takes,
         puts,
-        backs,
+        backs: backs.filter(|_| gives != Gives::Fits),
         read,
         gives,
     });
@@ -134,6 +139,30 @@ impl Plain {
     /// What a firing of `of` started now would move, `want` and `back` being
     /// asked, and what limit holds it back.
     fn judged(&self, of: &Move, want: i64, back: i64) -> (Option<(i64, i64)>, Option<Limit>) {
+        let most = |limits: Limits| limits.1.unwrap_or(99);
+        let shared = most(of.takes).min(most(of.puts));
+        let (want, back) = match of.gives {
+            Gives::Designer => (want, back),
+            Gives::Cut => (want.min(shared), back.min(of.backs.map_or(99, most))),
+            Gives::Fits => {
+                let read =
+                    self.reading()
+                        .unwrap_or(-99)
+                        .max(if of.read > 0 { of.read } else { -99 });
+                let available = self.above(self.minimum.max(read));
+                let room = self.room()[1].unwrap_or(99);
+                let (fits, least) = (available.min(room).min(shared), of.takes.0.max(of.puts.0));
+                if fits < least {
+                    // What the least lacks holds it back.
+                    let lacking = Move {
+                        gives: Gives::Designer,
+                        ..*of
+                    };
+                    return (None, self.judged(&lacking, least, back).1);
+                }
+                (fits, back)
+            }
+        };
         let back = of.backs.map_or(0, |_| back);
         let mut arcs = vec![(want, of.takes), (want, of.puts)];
         arcs.extend(of.backs.map(|limits| (back, limits)));
@@ -247,6 +276,11 @@ macro_rules! story {
                 (Gives::Designer, Some(_)) => {
                     BindingFunction::function(name, asks, ("x", "y"), both)
                 }
+                (Gives::Cut, None) => BindingFunction::cut_to_limits(name, asks, ("x",), one),
+                (Gives::Cut, Some(_)) => {
+                    BindingFunction::cut_to_limits(name, asks, ("x", "y"), both)
+                }
+                (Gives::Fits, _) => BindingFunction::as_much_as_fits("x"),
             };
             if let Some(limits) = of.backs {
                 pour.amount_arc(limited!(vat.put_named("y"), limits).named("back"));

@@ -56,6 +56,16 @@ impl QuantityKind {
 }
 
 impl AnyAmount {
+    /// The smaller of two amounts of one type.
+    pub(crate) fn smaller(self, other: AnyAmount) -> AnyAmount {
+        let less = match (self, other) {
+            (AnyAmount::Whole(one), AnyAmount::Whole(other)) => other < one,
+            (AnyAmount::Real(one), AnyAmount::Real(other)) => other < one,
+            _ => false,
+        };
+        if less { other } else { self }
+    }
+
     /// This as a place keeps what an arc moves, or why no arc moves so much, in
     /// words: it is finite, and 0 or more.
     pub(crate) fn moved(self) -> Result<AnyAmount, &'static str> {
